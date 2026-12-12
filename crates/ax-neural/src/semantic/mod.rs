@@ -9,6 +9,7 @@
 //! feature. Without it the catalogue, downloads and status still work; search stays lexical.
 
 pub mod answer_model;
+pub mod cli_backend;
 pub mod code;
 pub mod download;
 #[cfg(feature = "neural-tract")]

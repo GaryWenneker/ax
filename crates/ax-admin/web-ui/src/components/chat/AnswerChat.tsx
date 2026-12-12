@@ -221,7 +221,7 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
     saveChat(sessionStore(), chatKey, next);
   }, [chatKey]);
 
-  useEffect(() => { let live = true; void answerStatus(connectionId).then((s) => { if (live) { setModelOn(s?.available === true); setModelName(s?.available ? (s.modelName ?? s.model) : null); } }); return () => { live = false; }; }, [connectionId]);
+  useEffect(() => { let live = true; void answerStatus(connectionId).then((s) => { if (live) { setModelOn(s?.available === true); setModelName(s?.available ? (s.backend !== 'local' ? s.by : (s.modelName ?? s.model)) : null); } }); return () => { live = false; }; }, [connectionId]);
 
   /** Stops the job writing `replyId`, if any; the answer keeps what it has. */
   const stopJob = useCallback((replyId: string, mark: boolean) => {
@@ -244,7 +244,7 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
   const modelJob = useCallback(async (
     replyId: string,
     question: ChatMessage,
-    onText: (text: string, done: boolean, rate: number, reaction: string | null) => void,
+    onText: (text: string, done: boolean, rate: number, reaction: string | null, by: string) => void,
     onFail: () => void,
   ) => {
     const state = { job: null as string | null, timer: null as number | null, live: true };
@@ -281,7 +281,7 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
           if (!kept.trim()) { fail(); return; }
           jobs.current.delete(replyId);
         }
-        onText(p.text, p.done, p.tokensPerSec, p.reaction);
+        onText(p.text, p.done, p.tokensPerSec, p.reaction, p.by);
         if (!p.done) state.timer = window.setTimeout(() => void poll(), POLL_MS);
       } catch {
         fail();
@@ -325,9 +325,9 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
     }
     // Only a slow answer gets ax's 👀 on the question, gone once the answer is written.
     const looking = window.setTimeout(() => commit(markLooking(chatRef.current, replyId)), LOOKING_AFTER_MS);
-    await modelJob(replyId, question, (text, done, rate) => {
+    await modelJob(replyId, question, (text, done, rate, _reaction, by) => {
       if (text) window.clearTimeout(looking);
-      const patch = { text, state: done ? 'done' : text ? 'streaming' : 'pending', tokensPerSec: rate } as const;
+      const patch = { text, state: done ? 'done' : text ? 'streaming' : 'pending', tokensPerSec: rate, by } as const;
       commit(text || done ? settleReply(chatRef.current, replyId, patch) : update(chatRef.current, replyId, patch));
     }, () => { window.clearTimeout(looking); failed(); });
     window.clearTimeout(looking);
@@ -432,9 +432,11 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
   const stop = () => { if (writing) stopJob(writing.id, true); };
 
   const latestRate = [...chat.messages].reverse().find((m) => m.role === 'assistant' && (m.tokensPerSec ?? 0) > 0)?.tokensPerSec ?? 0;
+  const latestBy = [...chat.messages].reverse().find((m) => m.role === 'assistant' && m.by)?.by ?? "ax's local model";
+  const local = latestBy === "ax's local model";
   const description = modelOn === false
     ? 'ax\'s answer model is off: the page answers the first question; follow-ups need one (Settings → Local models).'
-    : `Answers by ax's local model${about ? ` ${about}` : ''}${latestRate > 0 ? ` · ${Math.round(latestRate)} tokens/s` : ''}. Follow-ups keep the earlier turns.`;
+    : `Answers by ${latestBy}${about ? ` ${about}` : ''}${local && latestRate > 0 ? ` · ${Math.round(latestRate)} tokens/s` : ''}. Follow-ups keep the earlier turns.`;
   const firstQuestion = chat.messages[0]?.id;
   // A model answer is shown and copied only as far as it passes the grounding check.
   const shownText = (m: ChatMessage) => (m.role === 'assistant' && !m.byPage && ground ? ground(m.text, m.state !== 'streaming') : m.text);
@@ -528,6 +530,7 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
                       <time className="chat-time" dateTime={new Date(m.at).toISOString()} title={fullTime(m.at)}>{timeOf(m.at)}</time>
                       {m.edited && <span className="chat-note">edited</span>}
                       {m.byPage && !m.fellBack && !m.summaryState && <span className="chat-note">by ax, not the model</span>}
+                      {!m.byPage && m.by && m.state !== 'pending' && <span className="chat-note" data-testid="chat-by">by {m.by}</span>}
                       {m.state === 'stopped' && <span className="chat-note">stopped</span>}
                     </p>
                     {m.state !== 'pending' && <MessageActions handlers={handlers} forceOpen={picker?.id === m.id} />}

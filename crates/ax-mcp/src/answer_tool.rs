@@ -25,8 +25,11 @@ fn with_text(mut value: Value, text: String) -> Value {
 
 fn status() -> Value {
     let s = answer_model::status_json();
+    let backend = ax_neural::semantic::cli_backend::chosen();
     json!({
-        "available": answer_model::available().is_some(),
+        "available": answer_model::can_answer(),
+        "backend": backend.map_or("local", |v| v.id()),
+        "by": backend.map_or(answer_model::BY_LOCAL, |v| v.label()),
         "model": s["model"],
         "modelName": s["modelName"],
         "loaded": s["loaded"],
@@ -56,13 +59,16 @@ where
         "status" => {
             let value = status();
             let text = match value["modelName"].as_str() {
+                _ if value["backend"] != "local" => {
+                    format!("Answers come from {}.", value["by"].as_str().unwrap_or(""))
+                }
                 Some(name) if value["available"] == true => format!("Answers come from {name}."),
                 _ => "No answer model is on; run `ax model list` to pick one.".to_string(),
             };
             Ok(with_text(value, text))
         }
         "start" => {
-            if answer_model::available().is_none() {
+            if !answer_model::can_answer() {
                 return Ok(with_text(
                     json!({ "available": false }),
                     "No answer model is on.".into(),
@@ -112,6 +118,7 @@ where
         }
         // Code search: a question as search terms, or an answer over the symbols found.
         "terms" | "code" => crate::code_meaning::answer_action(action, args),
+        "backends" | "backend" | "test" => crate::answer_backends::handle(action, args).await,
         "cancel" => {
             let id = job_arg(args)?;
             let stopped = if id.starts_with("pf_") {
@@ -190,7 +197,7 @@ where
             Ok(with_text(status(), "Loading the answer model.".into()))
         }
         other => Err(format!(
-            "unknown action '{other}'; use status, start, poll, cancel, choose, jobs, warm, terms or code"
+            "unknown action '{other}'; use status, start, poll, cancel, choose, jobs, warm, terms, code, backends, backend or test"
         )),
     }
 }
@@ -204,13 +211,13 @@ pub fn kind_of(job: &str) -> Option<JobKind> {
 pub fn schema() -> Value {
     json!({
         "name": "ax_answer",
-        "description": "A short Markdown answer from ax's local answer model over what ax found (history, memories); CLI: ax answer. It never replaces you, the agent. action=start {question, history?, memories?, earlierTurns?} returns {job} at once ({available:false} without a model); poll {job} returns {text, reaction, done}; cancel {job}; jobs lists running model jobs; choose {job, choice: wait|skip} answers a preflight model job; status. Code search: terms {question} writes search terms for code names (Dutch and English; poll returns `terms`), code {question, symbols:[{kind,name,file,signature?,doc?}]} a short answer citing them as [1], [2].",
+        "description": "A short Markdown answer from ax's local answer model over what ax found (history, memories); CLI: ax answer. It never replaces you, the agent. action=start {question, history?, memories?, earlierTurns?} returns {job} at once ({available:false} without a model); poll {job} returns {text, reaction, done}; cancel {job}; jobs lists running model jobs; choose {job, choice: wait|skip} answers a preflight model job; status. Code search: terms {question} writes search terms for code names (Dutch and English; poll returns `terms`), code {question, symbols:[{kind,name,file,signature?,doc?}]} a short answer citing them as [1], [2]. Answer backend of this machine: backends lists the vendor CLIs (Claude, Copilot, Codex, Cursor: installed, version, signed in, install help), backend {backend} chooses one or local, test {backend} runs a tiny probe. A CLI uses its own login, never an API key, with every tool off.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["status", "start", "poll", "cancel", "choose", "jobs", "warm", "terms", "code"],
+                    "enum": ["status", "start", "poll", "cancel", "choose", "jobs", "warm", "terms", "code", "backends", "backend", "test"],
                     "default": "status"
                 },
                 "question": { "type": "string" },
@@ -219,7 +226,8 @@ pub fn schema() -> Value {
                 "earlierTurns": { "type": "array", "items": { "type": "object" }, "description": "start and code: the earlier turns of a chat this question follows up on, oldest first: [{role: user|assistant, text}]; the last 6 are used." },
                 "job": { "type": "string" },
                 "symbols": { "type": "array", "items": { "type": "object" }, "description": "code: the symbols found, numbered in this order." },
-                "choice": { "type": "string", "enum": ["wait", "skip"] }
+                "choice": { "type": "string", "enum": ["wait", "skip"] },
+                "backend": { "type": "string", "enum": ["local", "claude", "copilot", "codex", "cursor"], "description": "backend: the answer backend of this machine to choose; test: the vendor CLI to probe." }
             }
         }
     })

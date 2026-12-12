@@ -10,6 +10,10 @@ export interface AnswerStatus {
   modelName: string | null;
   loaded: boolean;
   built: boolean;
+  /** This machine's answer backend: local, claude, copilot, codex or cursor. */
+  backend: string;
+  /** Who answers, after "by": "Claude CLI" or "ax's local model". */
+  by: string;
 }
 
 export interface AnswerPoll {
@@ -21,6 +25,8 @@ export interface AnswerPoll {
   tokens: number;
   elapsedMs: number;
   tokensPerSec: number;
+  /** Who wrote it, after "by": "Claude CLI", "Copilot CLI", "ax's local model". */
+  by: string;
 }
 
 export type JobKind = 'answer' | 'preflight';
@@ -49,6 +55,8 @@ export function parseAnswerStatus(raw: unknown): AnswerStatus | null {
     modelName: text(raw.modelName) || null,
     loaded: raw.loaded === true,
     built: raw.built !== false,
+    backend: text(raw.backend) || 'local',
+    by: text(raw.by) || "ax's local model",
   };
 }
 
@@ -70,6 +78,7 @@ export function parsePoll(raw: unknown): AnswerPoll | null {
     tokens: num(raw.tokens),
     elapsedMs: num(raw.elapsedMs),
     tokensPerSec: num(raw.tokensPerSec),
+    by: text(raw.by) || "ax's local model",
   };
 }
 

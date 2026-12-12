@@ -101,7 +101,12 @@ fn pascal(kind: &str) -> String {
 
 /// `ax_answer` `terms` {question} and `code` {question, symbols}: jobs read with `poll`.
 pub fn answer_action(action: &str, args: &Value) -> Result<Value, String> {
-    if semantic::answer_model::available().is_none() {
+    let can = if action == "terms" {
+        semantic::answer_model::available().is_some()
+    } else {
+        semantic::answer_model::can_answer()
+    };
+    if !can {
         return Ok(json!({ "available": false, "text": "No answer model is on." }));
     }
     let question = args

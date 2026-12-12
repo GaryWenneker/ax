@@ -936,8 +936,20 @@ impl JobView {
             }
             _ => text,
         };
+        let by = match self.kind {
+            JobKind::Answer => self
+                .data
+                .get("by")
+                .and_then(Value::as_str)
+                .unwrap_or(BY_LOCAL)
+                .to_string(),
+            JobKind::Preflight => BY_LOCAL.to_string(),
+        };
         json!({
             "job": self.job,
+            "by": by,
+            "backend": self.data.get("backend").cloned().unwrap_or(json!("local")),
+            "cliError": self.data.get("cliError").cloned().unwrap_or(Value::Null),
             "dropped": dropped,
             "text": text,
             "reaction": reaction,
@@ -1114,6 +1126,13 @@ pub fn start_generation(
     max_tokens: usize,
     data: Value,
 ) -> Result<String, String> {
+    // An answer over evidence may come from a vendor CLI chosen on this machine
+    // (`cli_backend`); search terms and preflight stay on the local model.
+    if kind == JobKind::Answer && data.get("evidence").is_some() {
+        if let Some(vendor) = super::cli_backend::chosen() {
+            return Ok(start_cli_generation(vendor, label, system, user, max_tokens, data));
+        }
+    }
     let spec = available().ok_or_else(|| "no answer model is installed and on".to_string())?;
     let (id, sink) = register_job(kind, label, session, data);
     #[cfg(feature = "neural-answer")]
@@ -1132,6 +1151,98 @@ pub fn start_generation(
         sink.finish(Err("this ax is built without the answer feature".into()));
     }
     Ok(id)
+}
+
+/// Who wrote a job's answer, as the UI says it after "by".
+pub const BY_LOCAL: &str = "ax's local model";
+
+/// Whether an answer can be written here: a local model, or a vendor CLI chosen.
+pub fn can_answer() -> bool {
+    available().is_some() || super::cli_backend::chosen().is_some()
+}
+
+impl JobSink {
+    /// Sets one key of the job's data (who answered, why a CLI failed).
+    pub fn set_data(&self, key: &str, value: Value) {
+        with_jobs(|jobs| {
+            if let Some(j) = jobs.get_mut(&self.id) {
+                if !j.data.is_object() {
+                    j.data = json!({});
+                }
+                j.data[key] = value;
+            }
+        });
+    }
+}
+
+/// An answer worded by a vendor CLI; on failure the local model writes it, and without
+/// one the job fails so the caller shows ax's own answer.
+fn start_cli_generation(
+    vendor: super::cli_backend::Vendor,
+    label: &str,
+    system: &'static str,
+    user: String,
+    max_tokens: usize,
+    mut data: Value,
+) -> String {
+    if data.is_object() {
+        data["by"] = json!(vendor.label());
+        data["backend"] = json!(vendor.id());
+    }
+    let (id, sink) = register_job(JobKind::Answer, label, None, data);
+    let spawned = std::thread::Builder::new()
+        .name(format!("ax-answer-cli-{id}"))
+        .spawn(move || {
+            let result = super::cli_backend::generate(
+                vendor,
+                system,
+                &user,
+                super::cli_backend::ANSWER_TIMEOUT,
+                &sink.cancel,
+            );
+            match result {
+                Ok(text) => {
+                    // The same cap as the local model: about 4 characters a token, cut at a line.
+                    let text = super::cli_backend::clip_lines(&text, max_tokens * 4);
+                    sink.push(&text);
+                    sink.finish(Ok(()));
+                }
+                Err(_) if sink.cancelled() => sink.finish(Ok(())),
+                Err(e) => {
+                    sink.set_data("cliError", json!(e));
+                    match available() {
+                        Some(spec) => {
+                            sink.set_data("by", json!(BY_LOCAL));
+                            sink.set_data("backend", json!("local"));
+                            #[cfg(feature = "neural-answer")]
+                            {
+                                let result = engine::generate(spec, system, &user, max_tokens, &sink);
+                                sink.finish(result);
+                            }
+                            #[cfg(not(feature = "neural-answer"))]
+                            {
+                                let _ = (spec, max_tokens);
+                                sink.finish(Err(e));
+                            }
+                        }
+                        None => {
+                            let _ = max_tokens;
+                            sink.finish(Err(e));
+                        }
+                    }
+                }
+            }
+        });
+    if let Err(e) = spawned {
+        with_jobs(|jobs| {
+            if let Some(j) = jobs.get_mut(&id) {
+                j.state = JobState::Failed;
+                j.error = Some(e.to_string());
+                j.finished_ms = Some(now_ms());
+            }
+        });
+    }
+    id
 }
 
 /// The user turn of an answer (chat format): the earlier turns of the chat, if any, then
@@ -1459,6 +1570,12 @@ mod tests {
         assert!(!v.done);
         assert_eq!(v.answer_json()["reaction"], "🎉");
         assert_eq!(v.answer_json()["text"], "Done.");
+        assert_eq!(v.answer_json()["by"], BY_LOCAL);
+        sink.set_data("by", json!("Claude CLI"));
+        sink.set_data("backend", json!("claude"));
+        let v = job(&id).unwrap();
+        assert_eq!(v.answer_json()["by"], "Claude CLI");
+        assert_eq!(v.answer_json()["backend"], "claude");
         sink.finish(Ok(()));
         assert_eq!(job(&id).unwrap().state, JobState::Done);
         assert!(!cancel(&id), "a finished job is not cancelled");

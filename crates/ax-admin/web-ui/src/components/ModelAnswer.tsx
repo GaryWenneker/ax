@@ -30,6 +30,8 @@ export interface ModelReply {
   text: string;
   reaction: string | null;
   tokensPerSec: number;
+  /** Who wrote it, after "by" ("Claude CLI", "ax's local model"). */
+  by?: string;
 }
 
 /**
@@ -59,7 +61,7 @@ export function useModelReply(question: string, ready: boolean, history: unknown
         if (!live) return;
         if (!p) { stop('failed'); return; }
         if (p.error && !p.text) { stop('failed'); return; }
-        setReply({ phase: p.done ? 'done' : p.text ? 'streaming' : 'thinking', text: p.text, reaction: p.reaction, tokensPerSec: p.tokensPerSec });
+        setReply({ phase: p.done ? 'done' : p.text ? 'streaming' : 'thinking', text: p.text, reaction: p.reaction, tokensPerSec: p.tokensPerSec, by: p.by });
         if (p.done) { finished = true; return; }
         timer = window.setTimeout(() => void poll(), POLL_MS);
       } catch {
