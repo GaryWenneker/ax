@@ -37,3 +37,45 @@ test('a preflight preview says why each note is in or out', async () => {
   assert.deepEqual(filterNotes(notes, 'admin conv').map((n) => n.topic), ['admin-ui']);
   assert.equal(indexChars(notes), '- admin-ui: AX Admin conventions\n- release: How to ship\n'.length);
 });
+
+test('ask the memory: a question gets the notes facts; an invented note is dropped', async () => {
+  const { isNoteQuestion, noteFacts, noteEvidence } = await import('./projectMemoryModel.ts');
+  const { checkAnswer } = await import('./groundedAnswer.ts');
+  const { parseModelAnswer, validModelLines } = await import('./historyEvidence.ts');
+  assert.equal(isNoteQuestion('hoe releasen we?'), true);
+  assert.equal(isNoteQuestion('How do we ship a release'), true);
+  assert.equal(isNoteQuestion('release'), false);
+  assert.equal(isNoteQuestion('admin conventions'), false);
+  const block = '- billing: Money rules\n- release-flow: How this project is released\n\n## release-flow\nRun the Release workflow by hand after CI is green.\n### Site\n- 2026-12-12: Publish the site after each release\n\nAlso about this prompt, not shown for size: billing.';
+  const picks = [
+    { topic: 'release-flow', score: 2, matched: ['release'], shown: true, reason: 'match' as const, chars: 120 },
+    { topic: 'billing', score: 1, matched: ['release'], shown: false, reason: 'over_budget' as const, chars: 9000 },
+  ];
+  const facts = noteFacts(block, picks);
+  assert.deepEqual(facts.map((f) => [f.n, f.topic, f.section, f.text]), [
+    [1, 'release-flow', null, 'Run the Release workflow by hand after CI is green.'],
+    [2, 'release-flow', 'Site', '2026-12-12: Publish the site after each release'],
+  ]);
+  const ev = noteEvidence('hoe releasen we?', facts);
+  const model = 'Zo release je:\n- Draai de Release workflow met de hand als CI groen is [1]\n- Publiceer daarna de site [2]\n- Zie ook deploy-checklist.md voor de stappen [1]\n- Volg ook de note payments-flow-guide [1]';
+  const checked = checkAnswer(model, ev.text, 'hoe releasen we?', 'nl');
+  assert.equal(checked.dropped, 2);
+  const lines = validModelLines(parseModelAnswer(checked.text, facts.length))!;
+  assert.deepEqual(lines.filter((l) => l.bullet).map((l) => [l.text, l.cites]), [
+    ['Draai de Release workflow met de hand als CI groen is', [1]],
+    ['Publiceer daarna de site', [2]],
+  ]);
+  assert.equal(checkAnswer('- Iets [1]', noteEvidence('q', []).text, 'q', 'nl').empty, true);
+});
+
+test('ask the memory: language and the notes a question is about', async () => {
+  const { questionLang, askedNotes } = await import('./projectMemoryModel.ts');
+  assert.equal(questionLang('hoe releasen we?'), 'nl');
+  assert.equal(questionLang('How do we release?'), 'en');
+  const picks = [
+    { topic: 'a', score: 1, matched: [], shown: false, reason: 'no_match' as const, chars: 1 },
+    { topic: 'b', score: 3, matched: ['x'], shown: false, reason: 'over_budget' as const, chars: 1 },
+    { topic: 'c', score: 1, matched: ['x'], shown: true, reason: 'match' as const, chars: 1 },
+  ];
+  assert.deepEqual(askedNotes(picks).map((p) => p.topic), ['c', 'b']);
+});

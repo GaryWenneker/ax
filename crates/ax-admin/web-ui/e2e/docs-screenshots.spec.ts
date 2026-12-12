@@ -488,6 +488,23 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
     },
   },
   {
+    // Project memory: a question in the notes box asks the memory. The notes are the preflight's
+    // choice; the stand-in model's answer is checked, its invented note dropped, and cites note lines.
+    name: 'ax-admin-detail-project-memory-ask', route: '/#/memory/notes',
+    ready: async (page) => {
+      await mockAnswerModel(page, () => ({
+        reaction: '',
+        text: 'To release this project:\n- Run the Release workflow by hand once CI is green [1]\n- Publish the site after each release [2]\n- Follow the deploy-checklist-v2 note before tagging [1]',
+      }));
+      const frame = page.locator('.page-frame:not([hidden])');
+      await frame.getByRole('searchbox', { name: 'Filter notes' }).fill('How do we release?');
+      await expect(frame.getByTestId('pm-answer')).toBeVisible({ timeout: 30_000 });
+      await expect(frame.getByTestId('pm-answer')).not.toContainText('deploy-checklist');
+      await page.setViewportSize({ width: 1440, height: 1000 });
+      await page.waitForTimeout(800);
+    },
+  },
+  {
     // History: "which files changed?" is worked out from the period's commits (the period in
     // the question wins over the All time chip), as a tree with status, lines and commits.
     name: 'ax-admin-detail-history-files', route: '/#/memory/history',

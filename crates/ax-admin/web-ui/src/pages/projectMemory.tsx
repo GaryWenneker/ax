@@ -1,16 +1,18 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useActiveConnection } from '../activeConnection';
 import { callTool } from '../api';
 import Code from '../components/Code';
+import { Cites } from '../components/GroundedAnswer';
 import CodeEditor from '../components/CodeEditor';
 import ConfirmDialog from '../components/ConfirmDialog';
 import Markdown from '../components/Markdown';
 import { useModelReply } from '../components/ModelAnswer';
 import { checkAnswer } from '../groundedAnswer';
+import { parseModelAnswer, validModelLines } from '../historyEvidence';
 import { UI_LOCALE } from '../locale';
 import {
-  budgetUse, explainPicks, filterNotes, indexChars, parseNote, parseNoteList, parsePreflight, picksEvidence, picksEvidenceText,
-  type NoteSummary, type PreflightPreview,
+  askedNotes, budgetUse, explainPicks, filterNotes, indexChars, isNoteQuestion, noteEvidence, noteFacts, parseNote, parseNoteList, parsePreflight,
+  picksEvidence, picksEvidenceText, questionLang, type NoteSummary, type PreflightPreview,
 } from '../projectMemoryModel';
 import { useQuery, useToast } from '../store/hooks';
 import Blade from '../ui/Blade';
@@ -18,6 +20,7 @@ import Icon from '../ui/Icon';
 import { useGrowing } from '../ui/InfiniteScroll';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
 import Thinking from '../ui/Thinking';
+import '../styles/answer.css';
 import '../styles/pages/projectMemory.css';
 
 const count = (n: number) => n.toLocaleString(UI_LOCALE);
@@ -36,7 +39,15 @@ export function ProjectMemoryPage() {
   const notes = useMemo(() => parsed?.notes ?? [], [parsed]);
   const indexMarkdown = list.result && !list.result.isError ? list.result.text : '';
   const [filter, setFilter] = useState('');
-  const shown = useMemo(() => filterNotes(notes, filter), [notes, filter]);
+  // A question in the box asks the memory: the notes come from the preflight choice, not from the words.
+  const question = useSettled(isNoteQuestion(filter) ? filter.trim() : '', 600);
+  const ask = useQuery('ax_project_memory', question ? { action: 'preflight', prompt: question } : null, { maxAgeMs: 10_000 });
+  const asked = question ? parsePreflight(ask.result?.structuredContent) : null;
+  const shown = useMemo(() => {
+    if (!asked) return filterNotes(notes, filter);
+    const byTopic = new Map(notes.map((n) => [n.topic, n]));
+    return askedNotes(asked.picks).map((p) => byTopic.get(p.topic)).filter((n): n is NoteSummary => Boolean(n));
+  }, [notes, filter, asked]);
   const grow = useGrowing(shown, 'notes');
   const [open, setOpen] = useState<Open>(null);
   const budget = parsed?.budgetChars || 6000;
@@ -76,18 +87,22 @@ export function ProjectMemoryPage() {
         actions={notes.length > 0 ? (
           <div className="search-field pm-filter">
             <Icon name="search" />
-            <input type="search" className="search-input" aria-label="Filter notes" placeholder="Filter by topic or description" value={filter} onChange={(e) => setFilter(e.target.value)} />
+            <input type="search" className="search-input" aria-label="Filter notes" placeholder="Filter, or ask a question" value={filter} onChange={(e) => setFilter(e.target.value)} />
           </div>
         ) : undefined}
       >
         {list.loading && !parsed ? <Skeleton lines={4} /> : list.error ? <PageEmpty title="Project memory could not be read">{list.error}</PageEmpty> : notes.length === 0 ? (
           <PageEmpty title="No project memory yet">Add a note for what every chat should know: how to release, where things run, decisions that hold.</PageEmpty>
-        ) : shown.length === 0 ? (
-          <PageEmpty title="No note matches">No topic or description holds “{filter}”.</PageEmpty>
+        ) : question && !asked ? <Skeleton lines={3} /> : shown.length === 0 ? (
+          asked ? <PageEmpty title="Nothing found in the notes">No note is about “{question}”.</PageEmpty>
+            : <PageEmpty title="No note matches">No topic or description holds “{filter}”.</PageEmpty>
         ) : (
+          <>
+          {asked && <MemoryAnswer key={question} question={question} preview={asked} onOpen={(topic) => setOpen({ kind: 'view', topic })} />}
           <ul className="pm-list" data-testid="project-notes">
             {grow.grown.map((note) => <NoteRow key={note.topic} note={note} budget={budget} onOpen={() => setOpen({ kind: 'view', topic: note.topic })} />)}
           </ul>
+          </>
         )}
         {grow.end}
       </PageCard>
@@ -303,6 +318,67 @@ function PreviewResult({ prompt, preview }: { prompt: string; preview: Preflight
           </ul>
         </div>
       )}
+    </div>
+  );
+}
+
+/** The value once it has not changed for a while, so typing does not ask on every key. */
+function useSettled(value: string, ms: number): string {
+  const [settled, setSettled] = useState(value);
+  useEffect(() => {
+    if (!value) { setSettled(''); return undefined; }
+    const t = window.setTimeout(() => setSettled(value), ms);
+    return () => window.clearTimeout(t);
+  }, [value, ms]);
+  return settled;
+}
+
+/**
+ * A short answer from ax's local model, made only from the lines of the notes
+ * the preflight picks for the question. checkAnswer drops every line it cannot
+ * back with those lines (an invented note, a name or number not in them); each
+ * kept line cites the note lines it came from. Without a model, nothing shows
+ * here and the matching notes below are the answer.
+ */
+function MemoryAnswer({ question, preview, onOpen }: { question: string; preview: PreflightPreview; onOpen: (topic: string) => void }) {
+  const facts = useMemo(() => noteFacts(preview.block, preview.picks), [preview]);
+  const lang = questionLang(question);
+  const evidence = useMemo(() => noteEvidence(question, facts), [question, facts]);
+  const model = useModelReply(question, facts.length > 0, evidence.history, null);
+  const lines = useMemo(() => {
+    if (model.phase !== 'done' || !model.text) return null;
+    const checked = checkAnswer(model.text, evidence.text, question, lang);
+    if (checked.empty) return null;
+    const parsed = validModelLines(parseModelAnswer(checked.text, facts.length));
+    return parsed ? { lines: parsed, dropped: checked.dropped } : null;
+  }, [model.phase, model.text, evidence.text, question, lang, facts.length]);
+  if (facts.length === 0 || model.phase === 'none' || model.phase === 'failed' || model.phase === 'checking') return null;
+  if (model.phase === 'thinking' || model.phase === 'streaming') return <div className="pm-answer"><Thinking label="ax's model is reading the notes" /></div>;
+  if (!lines) return null;
+  const cite = (n: number) => { const f = facts[n - 1]; if (f) onOpen(f.topic); };
+  const cited = [...new Set(lines.lines.flatMap((l) => l.cites))].sort((a, b) => a - b);
+  return (
+    <div className="pm-answer" data-testid="pm-answer">
+      {/* fixed-list: the one or two intro lines of a short answer */}
+      {lines.lines.filter((l) => !l.bullet).map((l, i) => <p key={`p${i}`} className="pm-answer-intro">{l.text}<Cites cites={l.cites} onCite={cite} /></p>)}
+      <ul className="pm-answer-items">
+        {/* fixed-list: a short answer, a handful of lines */}
+        {lines.lines.filter((l) => l.bullet).map((l, i) => <li key={i}>{l.text}<Cites cites={l.cites} onCite={cite} /></li>)}
+      </ul>
+      <ol className="pm-answer-sources" aria-label="Sources">
+        {/* fixed-list: the note lines this answer cites */}
+        {cited.map((n) => {
+          const f = facts[n - 1]!;
+          return (
+            <li key={n} value={n}>
+              <button type="button" className="pm-source" onClick={() => onOpen(f.topic)} title={`Open note ${f.topic}`}>
+                <span className="ga-cite">{n}</span><span className="pm-source-topic">{f.topic}{f.section ? ` › ${f.section}` : ''}</span><span className="pm-source-text">{f.text}</span>
+              </button>
+            </li>
+          );
+        })}
+      </ol>
+      <p className="hint"><Icon name="sparkle" /> Worded by ax's local model, only from the notes below{lines.dropped > 0 ? `; ${lines.dropped} line(s) without a source were left out` : ''}.</p>
     </div>
   );
 }

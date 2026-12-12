@@ -78,7 +78,7 @@ const KIND_LABEL: Record<Evidence['kind'], string> = { turn: 'Agent turn', commi
 const date = (ms: number) => (ms ? new Date(ms).toLocaleDateString(UI_LOCALE, { day: 'numeric', month: 'short', year: 'numeric' }) : '');
 
 /** Small numbered chips that jump to their source card. */
-function Cites({ cites, onCite }: { cites: readonly number[]; onCite: (n: number) => void }) {
+export function Cites({ cites, onCite }: { cites: readonly number[]; onCite: (n: number) => void }) {
   if (cites.length === 0) return null;
   return (
     <span className="ga-cites">

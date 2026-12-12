@@ -57,3 +57,15 @@
 .pm-pick--over_budget .pm-pick-badge { border-color: var(--warn); color: var(--warn); }
 
 @media (max-width: 900px) { .pm-stats { grid-template-columns: repeat(3, 1fr); } .pm-stat--meter { grid-column: 1 / -1; } }
+
+/* Ask the memory: a grounded answer above the notes a question is about. */
+.pm-answer { margin: 4px 18px 12px; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius, 8px); background: var(--bg-subtle, var(--bg-input)); }
+.pm-answer-intro { margin: 0 0 6px; }
+.pm-answer-items { margin: 0 0 10px; padding-left: 18px; display: grid; gap: 4px; }
+.pm-answer-sources { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 4px; }
+.pm-source { display: flex; align-items: baseline; gap: 8px; width: 100%; padding: 4px 6px; border: 0; border-radius: 6px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.pm-source:hover, .pm-source:focus-visible { background: var(--bg-hover, var(--bg-input)); }
+.pm-source .ga-cite { flex: none; }
+.pm-source-topic { flex: none; font-family: var(--font-mono); font-size: 12px; color: var(--accent-text); }
+.pm-source-text { min-width: 0; color: var(--text-secondary, inherit); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pm-answer .hint { margin: 0; }

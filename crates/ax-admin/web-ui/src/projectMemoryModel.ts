@@ -120,3 +120,62 @@ export function picksEvidence(prompt: string, picks: readonly NotePick[], budget
 export function picksEvidenceText(prompt: string, picks: readonly NotePick[], budget: number): string {
   return picksEvidence(prompt, picks, budget).evidence.map((e) => `[${e.n}] note ${e.title} ${e.outcome}`).join('\n') + `\n${prompt}`;
 }
+
+/** A line of a note, numbered for citations. */
+export interface NoteFact {
+  n: number;
+  topic: string;
+  /** The section heading it sits under, if any. */
+  section: string | null;
+  text: string;
+}
+
+const QUESTION_START = /^(wat|welke|wie|waar|waarom|hoe|wanneer|kan|mag|moet|is|zijn|what|which|who|where|why|how|when|can|may|must|should|is|are|do|does)\b/i;
+
+/** The box holds a question (ask the memory), not a filter word. */
+export function isNoteQuestion(text: string): boolean {
+  const t = text.trim();
+  return t.endsWith('?') || (QUESTION_START.test(t) && t.split(/\s+/).length >= 3);
+}
+
+/**
+ * The numbered facts of the notes a preflight shows for the question: one per
+ * line of each shown note's body in the block, with the heading it sits under.
+ */
+export function noteFacts(block: string, picks: readonly NotePick[]): NoteFact[] {
+  const shown = new Set(picks.filter((p) => p.shown).map((p) => p.topic));
+  const facts: NoteFact[] = [];
+  let topic: string | null = null;
+  let section: string | null = null;
+  let fence = false;
+  for (const raw of block.split('\n')) {
+    const line = raw.trim();
+    const head = /^##\s+(\S.*)$/.exec(line);
+    if (head && !fence) { topic = shown.has(head[1]!.trim()) ? head[1]!.trim() : null; section = null; continue; }
+    if (!topic) continue;
+    if (line.startsWith('```')) { fence = !fence; continue; }
+    const sub = /^#{3,6}\s+(\S.*)$/.exec(line);
+    if (sub && !fence) { section = sub[1]!.trim(); continue; }
+    if (!line || /^Also about this prompt/.test(line)) continue;
+    facts.push({ n: facts.length + 1, topic, section, text: line.replace(/^[-*•]\s+/, '') });
+  }
+  return facts;
+}
+
+/** The facts as numbered evidence for the answer model, and as the text checkAnswer reads. */
+export function noteEvidence(question: string, facts: readonly NoteFact[]): { history: { topic: string; evidence: { n: number; kind: string; date: string; title: string; outcome: string }[] }; text: string } {
+  return {
+    history: { topic: question, evidence: facts.map((f) => ({ n: f.n, kind: `note ${f.topic}`, date: '', title: f.text, outcome: f.section ?? '' })) },
+    text: facts.map((f) => `[${f.n}] note ${f.topic}${f.section ? ` (${f.section})` : ''}: ${f.text}`).join('\n'),
+  };
+}
+
+/** Dutch or English, from the words of the question. */
+export function questionLang(text: string): 'nl' | 'en' {
+  return /\b(wat|welke|wie|waar|waarom|hoe|wanneer|moet|moeten|wij|je|jij|de|het|een|van|niet|ook|bij|voor|met)\b/i.test(text) ? 'nl' : 'en';
+}
+
+/** The notes a question is about, computed by the preflight choice: shown first, then those left out for size. */
+export function askedNotes(picks: readonly NotePick[]): NotePick[] {
+  return picks.filter((p) => p.reason !== 'no_match').sort((a, b) => Number(b.shown) - Number(a.shown) || b.score - a.score);
+}
