@@ -869,7 +869,7 @@ async fn policy_reload_history_and_project_restore_are_the_policy_actions_availa
         assert_eq!(status, StatusCode::FORBIDDEN, "{action}");
         assert_eq!(
             body["error"],
-            "Only action=index, history and restore are available remotely"
+            "Only action=index, history, restore, shared, export, adopt, sources and source-sync are available remotely"
         );
     }
     let (status, body) = call(
