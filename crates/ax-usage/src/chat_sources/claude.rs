@@ -162,9 +162,13 @@ pub fn scan(home: &SourceHome, since_ms: Option<i64>) -> Vec<SessionRef> {
         .collect()
 }
 
-pub fn read(session: &SessionRef) -> Result<(Vec<ChatTurn>, Option<String>), String> {
+pub fn read(session: &SessionRef) -> Result<super::SessionData, String> {
     let text = safety::read_text(&session.path)?;
-    Ok((turns_of(&text), cwd_of(&text)))
+    Ok(super::SessionData {
+        turns: turns_of(&text),
+        cwd: cwd_of(&text),
+        title: None,
+    })
 }
 
 /// Every turn of a transcript, with the session each belongs to.

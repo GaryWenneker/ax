@@ -144,6 +144,51 @@ async fn world() -> World {
         }
     }
     db.close().await;
+    // VS Code Copilot Chat in a workspace of the project.
+    let user = world.home.app_data.join("Code/User");
+    write(
+        &user.join("workspaceStorage/ws1/workspace.json"),
+        &at_root("vscode_workspace.json"),
+    );
+    write(
+        &user.join("workspaceStorage/ws1/chatSessions/vsc-1.jsonl"),
+        &fixture("vscode_copilot.jsonl"),
+    );
+    // Gemini CLI.
+    write(
+        &world
+            .home
+            .home
+            .join(".gemini/tmp/abc/chats/session-2026-12-02T09-00-g1.jsonl"),
+        &at_root("gemini.jsonl"),
+    );
+    // Never read: Gemini's sign-in file.
+    write(
+        &world.home.home.join(".gemini/oauth_creds.json"),
+        r#"{"access_token":"ya29.test"}"#,
+    );
+    // Cursor IDE: a plain sqlite file, as Cursor keeps it.
+    let ide = cursor_ide::db_path(&world.home);
+    std::fs::create_dir_all(ide.parent().unwrap()).unwrap();
+    let ide_db = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(&ide)
+                .create_if_missing(true)
+                .journal_mode(sqlx::sqlite::SqliteJournalMode::Delete),
+        )
+        .await
+        .unwrap();
+    for statement in at_root("cursor_ide.sql").split(";\n") {
+        if !statement.trim().is_empty() {
+            sqlx::query(sqlx::AssertSqlSafe(statement.to_string()))
+                .execute(&ide_db)
+                .await
+                .unwrap();
+        }
+    }
+    ide_db.close().await;
     world
 }
 
@@ -177,7 +222,33 @@ fn each_parser_keeps_requests_and_answers_only() {
     assert_eq!(copilot[0].turn_key, "e1");
     assert_eq!(copilot[0].answer, "Renamed in 3 files.");
 
-    for turn in claude.iter().chain(&codex).chain(&cursor).chain(&copilot) {
+    let vsc = vscode_copilot::replay(&fixture("vscode_copilot.jsonl"));
+    assert_eq!(vscode_copilot::title_of(&vsc).as_deref(), Some("Speed up the build"));
+    let vsc = vscode_copilot::turns_of(&vsc);
+    let keys: Vec<&str> = vsc.iter().map(|t| t.turn_key.as_str()).collect();
+    assert_eq!(keys, ["request_a", "request_b"]);
+    assert_eq!(vsc[0].answer, "Incremental builds are off.");
+    assert_eq!(vsc[1].prompt, "Turn them on");
+    assert_eq!(vsc[1].answer, "Done: incremental builds are on.");
+    assert_eq!(vsc[1].end_ms, 1_796_120_070_000);
+
+    let gem = gemini::parse_session(&fixture("gemini.jsonl"));
+    assert_eq!(gem.title.as_deref(), Some("Open TODOs"));
+    assert_eq!(gem.cwd.as_deref(), Some("/work/app"));
+    let gem = gem.turns;
+    let keys: Vec<&str> = gem.iter().map(|t| t.turn_key.as_str()).collect();
+    assert_eq!(keys, ["m1", "m6"], "the rewound request is gone");
+    assert_eq!(gem[0].answer, "There are three TODOs.");
+    assert_eq!(gem[1].answer, "Fixed.");
+
+    for turn in claude
+        .iter()
+        .chain(&codex)
+        .chain(&cursor)
+        .chain(&copilot)
+        .chain(&vsc)
+        .chain(&gem)
+    {
         for marker in NOT_CHAT {
             assert!(!turn.prompt.contains(marker), "{marker} in {turn:?}");
             assert!(!turn.answer.contains(marker), "{marker} in {turn:?}");
@@ -214,16 +285,19 @@ async fn importing_twice_adds_nothing_the_second_time() {
     assert_eq!(by(&first, "codex"), (1, 2), "{first:?}");
     assert_eq!(by(&first, "cursor-cli"), (1, 2), "{first:?}");
     assert_eq!(by(&first, "copilot-cli"), (2, 3), "{first:?}");
-    assert_eq!(first.new_turns, 8);
-    assert_eq!(w.count("SELECT COUNT(*) FROM ax_session_turn").await, 8);
+    assert_eq!(by(&first, "cursor-ide"), (1, 2), "{first:?}");
+    assert_eq!(by(&first, "vscode-copilot"), (1, 2), "{first:?}");
+    assert_eq!(by(&first, "gemini"), (1, 2), "{first:?}");
+    assert_eq!(first.new_turns, 14);
+    assert_eq!(w.count("SELECT COUNT(*) FROM ax_session_turn").await, 14);
 
     let again = w.import(false).await;
     assert_eq!(again.new_turns, 0, "{again:?}");
-    assert_eq!(again.already_indexed, 8, "{again:?}");
-    assert_eq!(w.count("SELECT COUNT(*) FROM ax_session_turn").await, 8);
+    assert_eq!(again.already_indexed, 14, "{again:?}");
+    assert_eq!(w.count("SELECT COUNT(*) FROM ax_session_turn").await, 14);
     let unchanged: usize = again.vendors.iter().map(|v| v.unchanged_sessions).sum();
     assert_eq!(
-        unchanged, 5,
+        unchanged, 8,
         "the ledger skips every unchanged session: {again:?}"
     );
 
@@ -239,8 +313,11 @@ async fn importing_twice_adds_nothing_the_second_time() {
             "cpl_cp-1",
             "cpl_shim-1",
             "cur_cur-1",
+            "curide_ide-1",
             "cx_0199-codex-1",
-            "s-1"
+            "gem_session-2026-12-02T09-00-g1",
+            "s-1",
+            "vsc_vsc-1"
         ]
     );
     let (agent, source, origin): (String, String, String) = sqlx::query_as(
@@ -280,6 +357,7 @@ async fn non_chat_items_are_never_imported() {
             assert!(!body.contains(marker), "{marker} in {body}");
         }
         assert!(!body.contains("sk-test"), "{body}");
+        assert!(!body.contains("ya29"), "{body}");
     }
 }
 
@@ -337,7 +415,7 @@ async fn a_dry_run_writes_nothing() {
     let w = world().await;
     let dry = w.import(true).await;
     assert!(dry.dry_run);
-    assert_eq!(dry.new_turns, 8, "{dry:?}");
+    assert_eq!(dry.new_turns, 14, "{dry:?}");
     for table in [
         "ax_session_turn",
         "ax_session",
@@ -353,7 +431,7 @@ async fn a_dry_run_writes_nothing() {
         );
     }
     // And a real run afterwards finds the same.
-    assert_eq!(w.import(false).await.new_turns, 8);
+    assert_eq!(w.import(false).await.new_turns, 14);
 }
 
 #[tokio::test]
