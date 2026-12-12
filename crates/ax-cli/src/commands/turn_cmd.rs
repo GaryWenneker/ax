@@ -28,6 +28,9 @@ pub struct TurnArgs {
     pub outcome_stdin: bool,
     pub reason_stdin: bool,
     pub agent: Option<String>,
+    /// `ax turn finish --used`: the preflight blocks this turn used, as
+    /// feedback for the relevance gate (`rule:<id>,skill:<name>,…`).
+    pub used: Option<String>,
     pub json: bool,
 }
 
@@ -140,6 +143,15 @@ pub async fn run(mut args: TurnArgs) -> Result<(), String> {
                 ax_usage::turn_finish(&root, ax.db_pool(), &session, &turn_id, finish).await?
             };
             clear_open_turn(&root, &session, &turn_id);
+            if let Some(used) = args.used.as_deref() {
+                let used: Vec<String> = used
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .collect();
+                ax_mcp::preflight_gate::record_feedback(&root, &[], &used);
+            }
             print_json_or(
                 args.json,
                 &serde_json::to_value(&receipt).map_err(|e| e.to_string())?,
@@ -440,6 +452,9 @@ pub enum TurnCliAction {
         outcome_stdin: bool,
         #[arg(long = "input-stdin", action = clap::ArgAction::SetTrue)]
         input_stdin: bool,
+        /// Preflight blocks this turn used, comma-separated (rule:<id>, skill:<name>, …): feedback for the relevance gate
+        #[arg(long)]
+        used: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -486,6 +501,7 @@ impl From<TurnCliAction> for TurnArgs {
                 outcome_stdin: false,
                 reason_stdin: false,
                 agent,
+                used: None,
                 json,
             },
             TurnCliAction::Event {
@@ -504,6 +520,7 @@ impl From<TurnCliAction> for TurnArgs {
                 outcome_stdin: false,
                 reason_stdin: false,
                 agent: None,
+                used: None,
                 json,
             },
             TurnCliAction::Checkpoint {
@@ -522,6 +539,7 @@ impl From<TurnCliAction> for TurnArgs {
                 outcome_stdin: false,
                 reason_stdin: false,
                 agent: None,
+                used: None,
                 json,
             },
             TurnCliAction::Finish {
@@ -530,6 +548,7 @@ impl From<TurnCliAction> for TurnArgs {
                 path,
                 outcome_stdin,
                 input_stdin,
+                used,
                 json,
             } => TurnArgs {
                 action: TurnAction::Finish,
@@ -541,6 +560,7 @@ impl From<TurnCliAction> for TurnArgs {
                 outcome_stdin,
                 reason_stdin: false,
                 agent: None,
+                used,
                 json,
             },
             TurnCliAction::Fail {
@@ -559,6 +579,7 @@ impl From<TurnCliAction> for TurnArgs {
                 outcome_stdin: false,
                 reason_stdin,
                 agent: None,
+                used: None,
                 json,
             },
             TurnCliAction::Status {
@@ -576,6 +597,7 @@ impl From<TurnCliAction> for TurnArgs {
                 outcome_stdin: false,
                 reason_stdin: false,
                 agent: None,
+                used: None,
                 json,
             },
         }

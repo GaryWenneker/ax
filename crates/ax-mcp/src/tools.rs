@@ -1726,6 +1726,25 @@ async fn preflight_as(
             .unwrap_or((&[], &[]));
         gate.select_policy(&result, rule_rows, skill_rows)
     };
+    // Approved specs this prompt touches (shown in <ax_earlier> with their
+    // Vault decision); their decision memories are not listed twice.
+    let spec_hits = if gate.enabled {
+        let bodies: Vec<(String, String)> = selection
+            .required
+            .rules
+            .iter()
+            .chain(selection.optional.rules.iter())
+            .map(|r| (format!("rule:{}", r.id), r.body.clone()))
+            .collect();
+        crate::preflight_gate::matching_specs(ax.project_root(), &gate, &bodies, 2)
+    } else {
+        Vec::new()
+    };
+    memories.retain(|m| {
+        !spec_hits
+            .iter()
+            .any(|h| m.memory.source == crate::spec_decisions::source_of(&h.id))
+    });
     let required_result = MatchResult {
         rules: selection.required.rules.clone(),
         skills: selection.required.skills.clone(),
@@ -1956,19 +1975,12 @@ async fn preflight_as(
         // Approved specs (docs/specs/<id>/SPEC.md) this prompt touches: the
         // ones a sent rule names, and the closest by topic.
         if gate.enabled {
-            let bodies: Vec<(String, String)> = selection
-                .required
-                .rules
-                .iter()
-                .chain(selection.optional.rules.iter())
-                .map(|r| (format!("rule:{}", r.id), r.body.clone()))
-                .collect();
-            let hits = crate::preflight_gate::matching_specs(ax.project_root(), &gate, &bodies, 2);
+            let hits = spec_hits.as_slice();
             let mut decisions = Vec::new();
-            for h in &hits {
+            for h in hits {
                 decisions.push(crate::spec_decisions::decision_of(ax.db_pool(), &h.id).await);
             }
-            let block = crate::preflight_gate::earlier_block(&hits, &decisions);
+            let block = crate::preflight_gate::earlier_block(hits, &decisions);
             if !block.is_empty() {
                 gate.count("earlier", block.len(), true);
                 for (h, d) in hits.iter().zip(decisions.iter()) {

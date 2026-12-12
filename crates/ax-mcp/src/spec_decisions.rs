@@ -55,6 +55,42 @@ fn first_date(text: &str) -> Option<String> {
     })
 }
 
+/// A date written out, `27 November 2026` or `November 27, 2026`, as `YYYY-MM-DD`.
+fn written_date(text: &str) -> Option<String> {
+    const MONTHS: [&str; 12] = [
+        "january",
+        "february",
+        "march",
+        "april",
+        "may",
+        "june",
+        "july",
+        "august",
+        "september",
+        "october",
+        "november",
+        "december",
+    ];
+    let words: Vec<String> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    for (i, w) in words.iter().enumerate() {
+        let Some(m) = MONTHS.iter().position(|name| name == w) else {
+            continue;
+        };
+        let num = |j: usize| words.get(j).and_then(|x| x.parse::<u32>().ok());
+        let (day, year) = match (i.checked_sub(1).and_then(num), num(i + 1), num(i + 2)) {
+            (Some(d), Some(y), _) if d <= 31 && y > 1900 => (d, y),
+            (_, Some(d), Some(y)) if d <= 31 && y > 1900 => (d, y),
+            _ => continue,
+        };
+        return Some(format!("{year:04}-{:02}-{day:02}", m + 1));
+    }
+    None
+}
+
 /// Parse an approved spec's text. `None` for a draft or a spec without a
 /// status line that says approved.
 pub fn parse(id: &str, path: &str, text: &str) -> Option<SpecApproval> {
@@ -145,7 +181,7 @@ pub fn parse(id: &str, path: &str, text: &str) -> Option<SpecApproval> {
         path: path.to_string(),
         title,
         goal: goal.trim().to_string(),
-        approved_on: first_date(status),
+        approved_on: first_date(status).or_else(|| written_date(status)),
         approver,
         words,
         files,
@@ -357,6 +393,22 @@ mod tests {
         assert!(input
             .body
             .contains("approved on 2026-11-27 by Gary Wenneker (\"Approve spec\")"));
+    }
+
+    #[test]
+    fn a_written_out_date_is_read() {
+        let text = "# Fixes\n\nStatus: **approved by the owner on 27 November 2026**\n";
+        let spec = parse(
+            "full-review-fixes",
+            "docs/specs/full-review-fixes/SPEC.md",
+            text,
+        )
+        .unwrap();
+        assert_eq!(spec.approved_on.as_deref(), Some("2026-11-27"));
+        assert_eq!(
+            written_date("approved on November 3, 2026").as_deref(),
+            Some("2026-11-03")
+        );
     }
 
     #[test]
