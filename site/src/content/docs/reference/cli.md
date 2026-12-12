@@ -55,7 +55,7 @@ A command given a `path` uses that path. Without one, a command that reads or up
 | `AX_NO_POLICY=1` | Skip policy injection in prompt-hook |
 | `AX_NO_POLICY_CAPTURE=1` | Skip directive capture hints in prompt-hook |
 | `AX_READ_GUARD=off` | Disable the read-guard hook (every Read/Grep passes) |
-| `AX_READ_GUARD_STATE` | Path of the read-guard state file (default `~/.ax/read-guard.json`) |
+| `AX_READ_GUARD_STATE` | Path of the read-guard state file (default `<project>/.ax/read-guard.json`; `~/.ax/read-guard.json` outside an ax project) |
 | `AX_POLICY_MAX_CHARS` | Cap contextual policy inject (default `16000`). Always-apply rules are never hard-truncated. |
 | `AX_DAEMON_EXE_CHECK_MS` | How often the MCP daemon checks whether its binary was replaced, in milliseconds (default `30000`; `0` turns the check off). See [`ax daemon`](#ax-daemon-path-statusstoprestart) |
 | `AX_TELEMETRY=0` / `DO_NOT_TRACK=1` | Disable anonymous telemetry |
@@ -1125,7 +1125,7 @@ ax doctor --mode all --json
 
 `ax doctor` also runs a quick integrity check of `.ax/ax.db` and names `ax db repair` when that check finds a problem. When an older MCP build is registered, it names that process and its version and says to restart that MCP server in the agent you run (Cursor, VS Code with Copilot, Claude Code or Codex). It does not stop the server. A registered MCP process that has exited is removed first, so only servers that still run are named.
 
-The `turn_hooks` check tells whether agent turns are still recorded. When turn hooks are installed (Claude Code, Copilot or Cursor) and this project has no recorded turn for three days, it reports `degraded` and points to `~/.ax/hook-errors.log`. A hook never fails the agent's turn: when it cannot record a turn it writes one line there and exits 0.
+The `turn_hooks` check tells whether agent turns are still recorded. When turn hooks are installed (Claude Code, Copilot or Cursor) and this project has no recorded turn for three days, it reports `degraded`, points to the hook error log (the project's `.ax/hook-errors.log` first, then `~/.ax/hook-errors.log`, the log of hooks outside an ax project and of older ax versions) and quotes its latest line. A hook never fails the agent's turn: when it cannot record a turn it writes one line there and exits 0.
 
 ![ax doctor with the turn_hooks and mcp_builds checks](/screenshots/cli-doctor.png)
 
@@ -1342,7 +1342,7 @@ Pre-tool hook target, wired automatically by `ax install` and not meant to be ru
 - The **first search for a bare symbol name** that the graph knows (`Grep`, `rg`, `grep`, `git grep`) is denied. The reply lists the matches with file and line and points to `ax_node`, `ax_callers`, and `ax_impact`.
 - **Repeating the identical call is allowed**, so an agent that really needs the raw file (for example right before an edit) is never stuck.
 
-Partial reads (`offset`/`limit`, `head`, `sed -n`, a piped `cat`) pass where the IDE sends the range to the hook. Cursor's `preToolUse` payload carries only `file_path`, so in Cursor a partial Read of an indexed file is denied once too, and the identical retry passes. Non-source files, regex or free-text searches, symbols the graph does not know, and anything outside an indexed project always pass. Shell commands are only inspected for their first simple command. Every error allows the call. Memory of denied calls is kept per conversation for 4 hours in `~/.ax/read-guard.json`.
+Partial reads (`offset`/`limit`, `head`, `sed -n`, a piped `cat`) pass where the IDE sends the range to the hook. Cursor's `preToolUse` payload carries only `file_path`, so in Cursor a partial Read of an indexed file is denied once too, and the identical retry passes. Non-source files, regex or free-text searches, symbols the graph does not know, and anything outside an indexed project always pass. Shell commands are only inspected for their first simple command. Every error allows the call. Memory of denied calls is kept per conversation for 4 hours in the project's `.ax/read-guard.json` (per person, not shared); outside an ax project in `~/.ax/read-guard.json`. The guard never creates `.ax/` in a folder that is not an ax project.
 
 | `--ide` | Hooks file | Event (matcher) |
 |---|---|---|
@@ -1358,7 +1358,7 @@ Zed, Continue, Kiro, opencode, Antigravity, and Hermes have no blocking tool hoo
 
 `ax install` also wires the turn hooks that record every agent turn: `ax turn-hook start` when a prompt is sent and `ax stop-hook` / `ax turn-hook end` when the agent stops. Claude Code and Copilot in VS Code read them from `~/.claude/settings.json`; the GitHub Copilot CLI reads `~/.copilot/hooks/ax.json` (`$COPILOT_HOME/hooks/ax.json` when set), which `ax install --ide vscode` writes with `userPromptSubmitted` and `agentStop`. Copilot's camelCase payload (`sessionId`, `cwd`, `prompt`) is read as it comes, and the session is registered with agent `copilot`. After `ax upgrade` the hooks that were installed are written again for the new binary, so they keep to the hook contract of that version.
 
-A hook script of your own that runs `ax turn begin --session <chat id> --agent <name>` gets that chat's session started when it is new. Without `--agent`, a `--session` the project does not hold is still refused, so a mistyped id is reported. A hook that cannot record a turn writes one line to `~/.ax/hook-errors.log` and exits 0; `ax doctor` reports it under `turn_hooks`.
+A hook script of your own that runs `ax turn begin --session <chat id> --agent <name>` gets that chat's session started when it is new. Without `--agent`, a `--session` the project does not hold is still refused, so a mistyped id is reported. A hook that cannot record a turn writes one line to the project's `.ax/hook-errors.log` (outside an ax project to `~/.ax/hook-errors.log`) and exits 0; `ax doctor` reports it under `turn_hooks`.
 
 | Env var | Effect |
 |---|---|
