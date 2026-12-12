@@ -762,14 +762,21 @@ When a release is newer than what runs here, a bar at the top of every page says
 
 ![AX Admin: the update bar with the new version, the version you have, the update button and the release notes link](/screenshots/ax-admin-detail-update-banner.png)
 
-**Update ax and AX Admin** updates everything on the computer where AX Admin runs, in one go, and shows each step:
+**Update ax and AX Admin** first shows which ax processes on this computer will be stopped, and waits for **Stop, update and restart**. It then updates everything on the computer where AX Admin runs, in one go, and shows each step:
 
-1. **ax**: runs the headless installer (`install-slim.sh`, or `install-slim.ps1` on Windows) into the folder of the ax that runs now, pinned to the new version. Every download is checked against the release's `SHA256SUMS`, as when you install by hand.
-2. **AX Admin**: under `ax admin`, the new ax downloads and checks the interface of its own version (`ax admin prepare`). The separate `ax-admin` program runs its own installer (`install-admin.sh` or `install-admin.ps1`).
-3. **The local Ax server**: when the active connection points at an `ax mcp remote serve` on this computer that ax started from a configuration file, it is restarted on the new build. On Windows restart it where it runs.
-4. **AX Admin itself** starts again on the same port, in the background. The page waits and reloads by itself. Its output goes to `~/.ax-admin/logs/ax-admin-restart.log`.
+1. **Stop**: every process of your user that runs one of the programs being replaced is recorded (program, arguments, folder) and handled by what it is:
+   - servers (`ax mcp remote serve`, `ax server run`, `ax serve --mcp --daemon`, `ax watch`, another `ax admin` or `ax-admin`) are stopped, and started again in step 4 with the same command line;
+   - MCP servers that an editor or agent started (`ax serve --mcp`) are stopped. They cannot be started from here: reload the editor or agent, and its next call starts the new ax;
+   - short calls (hooks, turns, CLI commands) are waited for, up to five seconds;
+   - processes of other users, and ax programs in other folders, are never touched.
+2. **ax**: runs the headless installer (`install-slim.sh`, or `install-slim.ps1` on Windows) into the folder of the ax that runs now, pinned to the new version. Every download is checked against the release's `SHA256SUMS`, as when you install by hand.
+3. **AX Admin**: under `ax admin`, the new ax downloads and checks the interface of its own version (`ax admin prepare`). The separate `ax-admin` program runs its own installer (`install-admin.sh` or `install-admin.ps1`).
+4. **Start again**: the stopped servers start with the command lines they had, in their own folders: remote MCP servers first, then `ax server`, then other AX Admins. The step lists what started and what did not. When `ax-stack` is installed, its status is written to the installer output. When ax itself was already current but the local Ax server of the active connection is older, only that server is restarted (macOS and Linux).
+5. **AX Admin itself** starts again on the same port, in the background. The page waits and reloads by itself. Its output goes to `~/.ax-admin/logs/ax-admin-restart.log`.
 
-On Windows it works without administrator rights: the installers install per user under `%LOCALAPPDATA%` (`ax-slim\bin\ax.exe`, `ax-admin\bin\ax-admin.exe`) and run with PowerShell for this process only. A program that is running is moved aside, not overwritten.
+When the update fails after the stop, the old programs are still in place and the stopped servers are started again.
+
+On Windows it works without administrator rights: the installers install per user under `%LOCALAPPDATA%` (`ax-slim\bin\ax.exe`, `ax-admin\bin\ax-admin.exe`) and run with PowerShell for this process only. A running program cannot be overwritten there, so it is moved aside (`ax-admin.exe.old-…`) and the new one is put in its place; AX Admin removes the moved file on its next start. Processes are stopped with `taskkill`.
 
 The update is a local action: only this page can start it (loopback address and request token). It never changes a server on another computer. When the connected Ax server is older and runs elsewhere, the bar shows the command to run there, then restart `ax mcp remote serve`:
 
@@ -817,4 +824,6 @@ The button is not offered for a local build (a program in a Cargo `target` folde
 | No update bar although a release is out | The check runs every six hours and waits an hour after a failure. Check that `getax.wenneker.io` or `github.com` is reachable (proxy: `HTTPS_PROXY`), and that `AX_NO_UPDATE_CHECK` is not set |
 | The update stopped: install-slim.sh failed … | The installer's own message follows. **Installer output** under the steps shows all of it. Run the installer by hand to see more |
 | This is a local build … Build it again to update it. | The program runs from a Cargo `target` folder. Build it again, or install the released ax |
+| Started again: … not started: … | A stopped server did not start again. Its output is in `~/.ax-admin/logs/restart-<pid>.log`; start it by hand with the command shown |
+| Reload your editor or agent | Its MCP server (`ax serve --mcp`) was stopped for the update. The next call after the reload starts the new ax |
 | AX Admin has not come back yet. | The restart did not answer within 90 seconds. Start `ax admin` (or `ax-admin`) again; `~/.ax-admin/logs/ax-admin-restart.log` says why |

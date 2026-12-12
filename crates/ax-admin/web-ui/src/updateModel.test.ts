@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { afterPoll, bannerFor, footerBadge, isNewer, jobFrom, parseRelease, updateStatusFrom, type UpdateStatus } from './updateModel.ts';
+import { afterPoll, stopPlan, bannerFor, footerBadge, isNewer, jobFrom, parseRelease, updateStatusFrom, type UpdateStatus } from './updateModel.ts';
 
 function status(over: Partial<UpdateStatus> = {}): UpdateStatus {
   return {
@@ -95,4 +95,22 @@ test('polling waits through the restart and reloads on the new AX Admin', () => 
   assert.equal(afterPoll('a', status({ instance: 'b' })), 'reload');
   assert.equal(afterPoll('a', status({ job: jobFrom({ state: 'failed' }) })), 'stop');
   assert.equal(afterPoll('a', status({ job: jobFrom({ state: 'done' }) })), 'stop');
+});
+
+test('the confirmation lists what stops and what starts again', () => {
+  const s = updateStatusFrom({
+    processes: [
+      { pid: 12, kind: 'server', shown: '/bin/ax mcp remote serve --config /c.json' },
+      { pid: 13, kind: 'stdio', shown: '/bin/ax mcp' },
+      { pid: 14, kind: 'shortLived', shown: '/bin/ax turn-hook end' },
+      { pid: 15, kind: 'thisAdmin', shown: '/bin/ax admin' },
+      { pid: 'x', kind: 'server', shown: 'bad' },
+    ],
+  });
+  assert.equal(s.processes.length, 4);
+  assert.deepEqual(stopPlan(s.processes), {
+    restarted: ['/bin/ax mcp remote serve --config /c.json (pid 12)'],
+    editors: ['/bin/ax mcp (pid 13)'],
+    waited: ['/bin/ax turn-hook end (pid 14)'],
+  });
 });

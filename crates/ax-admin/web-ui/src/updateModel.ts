@@ -16,7 +16,17 @@ export interface UpdateJob {
   log: string[];
 }
 
+/** An ax process the update stops first. */
+export interface AxProcess {
+  pid: number;
+  kind: 'server' | 'stdio' | 'shortLived' | 'helper' | 'thisAdmin';
+  /** The command line, secret option values hidden by the server. */
+  shown: string;
+}
+
 export interface UpdateStatus {
+  /** Only when asked with `processes=1`: what the update stops. */
+  processes: AxProcess[];
   /** Changes when AX Admin restarts. */
   instance: string;
   program: string;
@@ -73,7 +83,16 @@ function notesLink(value: unknown): string | null {
 export function updateStatusFrom(value: unknown): UpdateStatus {
   const s = fields(value);
   const ax = fields(s.ax);
+  const kinds = ['server', 'stdio', 'shortLived', 'helper', 'thisAdmin'] as const;
   return {
+    processes: Array.isArray(s.processes)
+      ? s.processes.flatMap((item): AxProcess[] => {
+          const p = fields(item);
+          return typeof p.pid === 'number' && typeof p.shown === 'string'
+            ? [{ pid: p.pid, kind: oneOf(p.kind, kinds, 'shortLived'), shown: p.shown }]
+            : [];
+        })
+      : [],
     instance: text(s.instance),
     program: text(s.program),
     adminVersion: text(s.adminVersion),
@@ -173,4 +192,19 @@ export function afterPoll(startedInstance: string, polled: UpdateStatus | null):
   if (!polled) return 'wait'; // AX Admin is restarting: no answer yet.
   if (startedInstance && polled.instance && polled.instance !== startedInstance) return 'reload';
   return jobActive(polled.job) ? 'wait' : 'stop';
+}
+
+/** What the person confirms before the update: which processes stop, and what happens to them. */
+export interface StopPlan {
+  /** Stopped, then started again with the same command line. */
+  restarted: string[];
+  /** Editors' and agents' MCP servers: stopped; the editor starts the new one when reloaded. */
+  editors: string[];
+  /** Short calls (hooks, turns): waited for, never stopped. */
+  waited: string[];
+}
+
+export function stopPlan(processes: AxProcess[]): StopPlan {
+  const pick = (kind: AxProcess['kind']) => processes.filter((p) => p.kind === kind).map((p) => `${p.shown} (pid ${p.pid})`);
+  return { restarted: pick('server'), editors: pick('stdio'), waited: pick('shortLived') };
 }

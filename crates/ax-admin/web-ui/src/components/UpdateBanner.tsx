@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { startUpdate, updateStatus } from '../api';
-import { afterPoll, bannerFor, jobActive, type UpdateJob, type UpdateStatus } from '../updateModel';
+import { afterPoll, bannerFor, jobActive, stopPlan, type StopPlan, type UpdateJob, type UpdateStatus } from '../updateModel';
 import Icon from '../ui/Icon';
 import CopyBlock from './CopyBlock';
 
@@ -33,6 +33,9 @@ export default function UpdateBanner({ status, serverVersion, onStatus, focus }:
   const [error, setError] = useState<string | null>(null);
   const [hidden, setHidden] = useState(false);
   const [lost, setLost] = useState(false);
+  /** Set while the person reads what will be stopped, before the update starts. */
+  const [confirm, setConfirm] = useState<StopPlan | null>(null);
+  const [checking, setChecking] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const instance = useRef(status?.instance ?? '');
 
@@ -85,7 +88,16 @@ export default function UpdateBanner({ status, serverVersion, onStatus, focus }:
 
   if (!banner || (hidden && !job)) return null;
 
+  const ask = async () => {
+    setError(null);
+    setChecking(true);
+    const fresh = await updateStatus(false, true);
+    setChecking(false);
+    setConfirm(stopPlan(fresh?.processes ?? []));
+  };
+
   const run = async () => {
+    setConfirm(null);
     setError(null);
     instance.current = status?.instance ?? '';
     try {
@@ -107,6 +119,44 @@ export default function UpdateBanner({ status, serverVersion, onStatus, focus }:
             <span>The Ax server you are connected to runs {banner.remote.version} on another computer. Update it there, then restart <code>ax mcp remote serve</code>:</span>
             <CopyBlock label="macOS and Linux" value={banner.remote.command} shell />
             <CopyBlock label="Windows (PowerShell)" value={banner.remote.commandWindows} shell />
+          </div>
+        )}
+        {confirm && !job?.steps.length && (
+          <div className="update-confirm" data-testid="update-confirm">
+            <strong>Before the update</strong>
+            {confirm.restarted.length > 0 && (
+              <>
+                <span>These ax processes are stopped and started again with the same command line:</span>
+                <ul className="update-procs">
+                  {/* fixed-list: the few ax processes of this computer */}
+                  {confirm.restarted.map((p) => <li key={p}><code>{p}</code></li>)}
+                </ul>
+              </>
+            )}
+            {confirm.editors.length > 0 && (
+              <>
+                <span>These MCP servers of editors or agents are stopped. Reload the editor or agent afterwards; its next call starts the new ax:</span>
+                <ul className="update-procs">
+                  {/* fixed-list: the few ax processes of this computer */}
+                  {confirm.editors.map((p) => <li key={p}><code>{p}</code></li>)}
+                </ul>
+              </>
+            )}
+            {confirm.waited.length > 0 && (
+              <>
+                <span>Short calls that are waited for (a few seconds at most):</span>
+                <ul className="update-procs">
+                  {/* fixed-list: the few ax processes of this computer */}
+                  {confirm.waited.map((p) => <li key={p}><code>{p}</code></li>)}
+                </ul>
+              </>
+            )}
+            {confirm.restarted.length + confirm.editors.length + confirm.waited.length === 0 && <span>No other ax process runs these programs.</span>}
+            <span>AX Admin restarts itself last; this page reconnects by itself.</span>
+            <div className="update-actions">
+              <button type="button" className="btn btn-sm" onClick={() => void run()}>Stop, update and restart</button>
+              <button type="button" className="btn btn-sm btn-subtle" onClick={() => setConfirm(null)}>Cancel</button>
+            </div>
           </div>
         )}
         {job && job.state !== 'idle' && (
@@ -135,7 +185,7 @@ export default function UpdateBanner({ status, serverVersion, onStatus, focus }:
       </div>
       <div className="update-actions">
         {banner.canUpdate && job?.state !== 'done' && (
-          <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void run()}>
+          <button type="button" className="btn btn-sm" disabled={busy || checking || !!confirm} onClick={() => void ask()}>
             {busy ? (job?.state === 'restarting' ? 'Restarting…' : 'Updating…') : job?.state === 'failed' ? 'Try again' : 'Update ax and AX Admin'}
           </button>
         )}

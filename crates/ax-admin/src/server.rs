@@ -624,6 +624,9 @@ async fn active_local_server(app: &App) -> Option<(String, String)> {
 struct UpdateQuery {
     #[serde(default)]
     refresh: Option<String>,
+    /// `1`: also list the ax processes the update would stop.
+    #[serde(default)]
+    processes: Option<String>,
 }
 
 /// Whether a newer release exists, what the update would do, and how a
@@ -634,7 +637,8 @@ async fn update_status(
 ) -> Api {
     let force = query.refresh.as_deref() == Some("1");
     let server = active_local_server(&app).await;
-    ok(app.updater.status(force, server).await)
+    let with_processes = query.processes.as_deref() == Some("1");
+    ok(app.updater.status(force, server, with_processes).await)
 }
 
 #[derive(Deserialize, Default)]

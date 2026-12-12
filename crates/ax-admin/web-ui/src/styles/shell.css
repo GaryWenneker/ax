@@ -521,6 +521,9 @@ kbd {
 .update-step-detail { color: var(--text-dim); font-size: var(--fs-xs); }
 .update-message { margin: 0; color: var(--text-hi); }
 .update-message--failed { color: var(--danger); }
+.update-confirm { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-panel); }
+.update-procs { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 2px; }
+.update-procs code { font-family: var(--font-mono); font-size: 12px; word-break: break-all; }
 .update-log summary { cursor: pointer; color: var(--text-dim); }
 .foot-update {
   display: inline-flex; align-items: center; gap: 5px; padding: 1px 8px; border: 1px solid var(--accent); border-radius: 999px;

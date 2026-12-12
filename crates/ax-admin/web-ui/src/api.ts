@@ -347,9 +347,10 @@ export async function callTool(connectionId: string, name: string, args: Record<
 }
 
 /** Whether a newer release exists and how a running update goes. Never fails: null when unknown. */
-export async function updateStatus(refresh = false): Promise<UpdateStatus | null> {
+export async function updateStatus(refresh = false, processes = false): Promise<UpdateStatus | null> {
+  const query = [refresh && 'refresh=1', processes && 'processes=1'].filter(Boolean).join('&');
   try {
-    return updateStatusFrom(await request('GET', refresh ? '/update?refresh=1' : '/update'));
+    return updateStatusFrom(await request('GET', query ? `/update?${query}` : '/update'));
   } catch {
     return null;
   }

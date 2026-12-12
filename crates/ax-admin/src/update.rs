@@ -202,6 +202,11 @@ pub enum Step {
     InstallAdmin(PathBuf),
     /// `<ax> admin prepare`: fetch and check the interface of the new ax.
     PrepareUi(PathBuf),
+    /// Record and stop the processes that run the binaries being replaced
+    /// (short calls are waited for).
+    StopProcesses,
+    /// Start the stopped servers again with the command lines they had.
+    StartProcesses,
     /// Restart the local Ax server the active connection uses.
     RestartServer { id: String, name: String },
     /// Start AX Admin again on the new program.
@@ -215,6 +220,8 @@ impl Step {
             Step::InstallAdmin(_) => "admin",
             Step::PrepareUi(_) => "interface",
             Step::RestartServer { .. } => "server",
+            Step::StopProcesses => "stop",
+            Step::StartProcesses => "start",
             Step::RestartAdmin => "restart",
         }
     }
@@ -225,6 +232,8 @@ impl Step {
             Step::InstallAdmin(_) => format!("Update AX Admin to {latest}"),
             Step::PrepareUi(_) => format!("Get the AX Admin interface of {latest}"),
             Step::RestartServer { name, .. } => format!("Restart the local Ax server ({name})"),
+            Step::StopProcesses => "Stop the ax processes that use the old programs".into(),
+            Step::StartProcesses => "Start the stopped ax servers again".into(),
             Step::RestartAdmin => "Restart AX Admin".into(),
         }
     }
@@ -283,36 +292,41 @@ pub fn plan(input: &PlanInput<'_>) -> Result<Vec<Step>, String> {
         Host::Ax { full: false } => {
             let installing = is_newer(input.latest, input.admin_version);
             if installing {
+                steps.push(Step::StopProcesses);
                 steps.push(Step::InstallAx(exe.to_owned()));
                 steps.push(Step::PrepareUi(exe.to_owned()));
-            }
-            if let Some((id, name)) = input.server {
-                if installing || server_old {
-                    steps.push(Step::RestartServer {
-                        id: id.into(),
-                        name: name.into(),
-                    });
-                }
+                steps.push(Step::StartProcesses);
+            } else if let Some((id, name)) = input.server.filter(|_| server_old) {
+                // ax is current but the local server still runs an older build.
+                steps.push(Step::RestartServer {
+                    id: id.into(),
+                    name: name.into(),
+                });
             }
             if installing {
                 steps.push(Step::RestartAdmin);
             }
         }
         Host::Standalone => {
-            let mut ax_installed = false;
+            let mut installs = Vec::new();
             if let Some(ax) = input.ax {
                 let in_build = !input.allow_build_dir && is_build_dir(&ax.path);
                 if ax.headless && !in_build && is_newer(input.latest, &ax.version) {
-                    steps.push(Step::InstallAx(ax.path.clone()));
-                    ax_installed = true;
+                    installs.push(Step::InstallAx(ax.path.clone()));
                 }
             }
+            let ax_installed = !installs.is_empty();
             let admin = is_newer(input.latest, input.admin_version);
             if admin {
-                steps.push(Step::InstallAdmin(exe.to_owned()));
+                installs.push(Step::InstallAdmin(exe.to_owned()));
             }
-            if let Some((id, name)) = input.server {
-                if ax_installed || server_old {
+            if !installs.is_empty() {
+                steps.push(Step::StopProcesses);
+                steps.extend(installs);
+                steps.push(Step::StartProcesses);
+            }
+            if !ax_installed {
+                if let Some((id, name)) = input.server.filter(|_| server_old) {
                     steps.push(Step::RestartServer {
                         id: id.into(),
                         name: name.into(),
@@ -325,6 +339,32 @@ pub fn plan(input: &PlanInput<'_>) -> Result<Vec<Step>, String> {
         }
     }
     Ok(steps)
+}
+
+/// The program files the steps replace, and which of them is ax-admin.
+pub fn replaced(steps: &[Step]) -> (Vec<PathBuf>, Option<PathBuf>) {
+    let mut files = Vec::new();
+    let mut admin = None;
+    for step in steps {
+        match step {
+            Step::InstallAx(p) => files.push(p.clone()),
+            Step::InstallAdmin(p) => {
+                files.push(p.clone());
+                admin = Some(p.clone());
+            }
+            _ => {}
+        }
+    }
+    (files, admin)
+}
+
+/// The processes the update stops, in the order it stops them.
+pub fn inventory(steps: &[Step]) -> Vec<crate::processes::Running> {
+    let (files, admin) = replaced(steps);
+    if files.is_empty() {
+        return Vec::new();
+    }
+    crate::processes::list(&files, admin.as_deref(), std::process::id())
 }
 
 /// The program `ax` on this computer, for the standalone ax-admin: `AX_BIN`,
@@ -570,7 +610,13 @@ impl Updater {
     }
 
     /// Everything the page needs for the banner.
-    pub async fn status(&self, force: bool, server: Option<(String, String)>) -> Value {
+    /// `with_processes`: also list the ax processes the update would stop.
+    pub async fn status(
+        &self,
+        force: bool,
+        server: Option<(String, String)>,
+        with_processes: bool,
+    ) -> Value {
         let setup = self.setup();
         let (latest, checked_at) = self.latest(force).await;
         let ax = self.local_ax(force).await;
@@ -579,6 +625,7 @@ impl Updater {
             Host::Standalone => "ax-admin",
             Host::Ax { .. } => "ax admin",
         };
+        let mut planned = Vec::new();
         let (available, can_update, blocked) = match latest.as_deref() {
             None => (false, false, None),
             Some(latest) => {
@@ -596,12 +643,24 @@ impl Updater {
                     server_version: None,
                     allow_build_dir: test_mode(),
                 }) {
-                    Ok(steps) => (available, !steps.is_empty(), None),
+                    Ok(steps) => {
+                        let can = !steps.is_empty();
+                        planned = steps;
+                        (available, can, None)
+                    }
                     Err(reason) => (available, false, Some(reason)),
                 }
             }
         };
+        let processes = if with_processes && !planned.is_empty() {
+            tokio::task::spawn_blocking(move || inventory(&planned))
+                .await
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         json!({
+            "processes": processes,
             "instance": self.instance,
             "program": program,
             "adminVersion": admin_version,
@@ -697,9 +756,25 @@ impl Updater {
         setup: Setup,
         runtime_dir: Option<PathBuf>,
     ) {
+        // What was stopped, to start exactly those again.
+        let mut stopped: Vec<crate::processes::Running> = Vec::new();
+        let mut editors = 0usize;
         for (index, step) in steps.iter().enumerate() {
             self.mark(index, "running", "");
             let outcome = match step {
+                Step::StopProcesses => {
+                    let all = {
+                        let steps = steps.clone();
+                        tokio::task::spawn_blocking(move || inventory(&steps))
+                            .await
+                            .unwrap_or_default()
+                    };
+                    let (detail, servers, stdio) = self.stop_processes(&all).await;
+                    stopped = servers;
+                    editors = stdio;
+                    Ok(detail)
+                }
+                Step::StartProcesses => Ok(self.start_processes(&stopped, editors).await),
                 Step::InstallAx(bin) => {
                     self.install(&installers, Installer::Ax, bin, &latest).await
                 }
@@ -745,9 +820,15 @@ impl Updater {
                 Ok(detail) => self.mark(index, "done", detail),
                 Err(error) => {
                     self.mark(index, "failed", error.clone());
+                    // The old programs are still in place: start what was stopped.
+                    let again = if stopped.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" {}", self.start_processes(&stopped, editors).await)
+                    };
                     let mut job = lock(&self.job);
                     job.state = "failed";
-                    job.message = format!("The update stopped: {error}");
+                    job.message = format!("The update stopped: {error}.{again}");
                     return;
                 }
             }
@@ -757,6 +838,147 @@ impl Updater {
         let mut job = lock(&self.job);
         job.state = "done";
         job.message = format!("Everything here runs {latest} now.");
+    }
+
+    /// Waits for short calls, then stops editors' MCP servers and servers.
+    /// Returns the summary, the stopped servers and the number of editors'
+    /// MCP servers stopped.
+    async fn stop_processes(
+        &self,
+        all: &[crate::processes::Running],
+    ) -> (String, Vec<crate::processes::Running>, usize) {
+        use crate::processes::{stop, stop_order, wait_gone, Kind};
+        let mut servers = Vec::new();
+        let (mut waited, mut busy, mut stdio, mut stuck) = (0, 0, 0, Vec::new());
+        for r in stop_order(all) {
+            match r.kind {
+                Kind::ShortLived => {
+                    waited += 1;
+                    if !wait_gone(r.pid, Duration::from_secs(5)).await {
+                        busy += 1;
+                        self.log(&format!("still running: {}", r.shown));
+                    }
+                }
+                Kind::Stdio | Kind::Server => {
+                    self.log(&format!("stopping {} (pid {})", r.shown, r.pid));
+                    let gone = stop(r.pid) && wait_gone(r.pid, Duration::from_secs(15)).await;
+                    if !gone {
+                        stuck.push(r.shown.clone());
+                    }
+                    if r.kind == Kind::Stdio {
+                        stdio += 1;
+                    } else {
+                        servers.push(r.clone());
+                    }
+                }
+                Kind::Helper => {
+                    // It ends with its parent, which is stopped by now.
+                    if !wait_gone(r.pid, Duration::from_secs(3)).await {
+                        stop(r.pid);
+                    }
+                }
+                Kind::ThisAdmin => {}
+            }
+        }
+        let mut parts = Vec::new();
+        if !servers.is_empty() {
+            parts.push(format!("Stopped {} server(s)", servers.len()));
+        }
+        if stdio > 0 {
+            parts.push(format!(
+                "stopped {stdio} MCP server(s) of editors or agents"
+            ));
+        }
+        if waited > 0 {
+            parts.push(format!("waited for {waited} short call(s)"));
+        }
+        if busy > 0 {
+            parts.push(format!(
+                "{busy} still running (they keep the old version until they end)"
+            ));
+        }
+        if !stuck.is_empty() {
+            parts.push(format!("did not stop: {}", stuck.join("; ")));
+        }
+        let detail = if parts.is_empty() {
+            "No other ax process was running.".to_string()
+        } else {
+            format!("{}.", parts.join(", "))
+        };
+        (detail, servers, stdio)
+    }
+
+    /// Starts the stopped servers again with their own command lines.
+    async fn start_processes(
+        &self,
+        stopped: &[crate::processes::Running],
+        editors: usize,
+    ) -> String {
+        use crate::processes::{alive, list, restart_order, start_again};
+        let _ = std::fs::create_dir_all(&self.log_dir);
+        let mut started = Vec::new();
+        let mut failed = Vec::new();
+        let files: Vec<PathBuf> = stopped.iter().map(|r| r.program.clone()).collect();
+        let now_running = {
+            let files = files.clone();
+            tokio::task::spawn_blocking(move || list(&files, None, std::process::id()))
+                .await
+                .unwrap_or_default()
+        };
+        for r in restart_order(stopped) {
+            // Something else (a service manager) may have started it already.
+            if now_running
+                .iter()
+                .any(|n| n.program == r.program && n.args == r.args)
+            {
+                started.push(format!("{} (already running)", r.shown));
+                continue;
+            }
+            let log = self.log_dir.join(format!("restart-{}.log", r.pid));
+            match start_again(r, &log) {
+                Ok(pid) => {
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                    if alive(pid) {
+                        self.log(&format!("started {} (pid {pid})", r.shown));
+                        started.push(r.shown.clone());
+                    } else {
+                        failed.push(format!(
+                            "{} (stopped at once; see {})",
+                            r.shown,
+                            log.display()
+                        ));
+                    }
+                }
+                Err(e) => failed.push(e),
+            }
+        }
+        if let Some(stack) = crate::processes::ax_stack() {
+            // ax-stack keeps its own records; show what it sees now.
+            let mut command = tokio::process::Command::new(stack);
+            command.arg("status");
+            quiet(&mut command);
+            if let Ok(Ok(out)) =
+                tokio::time::timeout(Duration::from_secs(30), command.output()).await
+            {
+                self.log(&format!(
+                    "ax-stack status:\n{}",
+                    String::from_utf8_lossy(&out.stdout)
+                ));
+            }
+        }
+        let mut parts = Vec::new();
+        parts.push(if started.is_empty() {
+            "No server to start again".to_string()
+        } else {
+            format!("Started again: {}", started.join("; "))
+        });
+        if !failed.is_empty() {
+            parts.push(format!("not started: {}", failed.join("; ")));
+        }
+        if editors > 0 {
+            parts.push("reload your editor or agent: its next ax call starts the new ax".into());
+        }
+        format!("{}.", parts.join(". "))
     }
 
     async fn install(
@@ -1156,13 +1378,13 @@ mod tests {
         i.server = Some(("abc", "alpha"));
         assert_eq!(
             plan(&i).unwrap(),
+            // The local server runs the replaced ax: it is stopped and started
+            // again with the other processes.
             vec![
+                Step::StopProcesses,
                 Step::InstallAx(exe.clone()),
                 Step::PrepareUi(exe.clone()),
-                Step::RestartServer {
-                    id: "abc".into(),
-                    name: "alpha".into()
-                },
+                Step::StartProcesses,
                 Step::RestartAdmin,
             ]
         );
@@ -1200,7 +1422,7 @@ mod tests {
             .contains("local build"));
         let mut allowed = input(&slim, &built, "2026.12.0");
         allowed.allow_build_dir = true;
-        assert_eq!(plan(&allowed).unwrap().len(), 3);
+        assert_eq!(plan(&allowed).unwrap().len(), 5);
     }
 
     #[test]
@@ -1218,12 +1440,10 @@ mod tests {
         assert_eq!(
             plan(&i).unwrap(),
             vec![
+                Step::StopProcesses,
                 Step::InstallAx(ax.path.clone()),
                 Step::InstallAdmin(exe.clone()),
-                Step::RestartServer {
-                    id: "abc".into(),
-                    name: "alpha".into()
-                },
+                Step::StartProcesses,
                 Step::RestartAdmin,
             ]
         );
@@ -1236,8 +1456,24 @@ mod tests {
         i.server = None;
         assert_eq!(
             plan(&i).unwrap(),
-            vec![Step::InstallAdmin(exe.clone()), Step::RestartAdmin]
+            vec![
+                Step::StopProcesses,
+                Step::InstallAdmin(exe.clone()),
+                Step::StartProcesses,
+                Step::RestartAdmin
+            ]
         );
+        // Only ax-admin is replaced, the local server is older: it is restarted on its own.
+        i.server = Some(("abc", "alpha"));
+        i.server_version = Some("2026.10.0");
+        assert_eq!(
+            replaced(&plan(&i).unwrap()),
+            (vec![exe.clone()], Some(exe.clone()))
+        );
+        assert!(plan(&i).unwrap().contains(&Step::RestartServer {
+            id: "abc".into(),
+            name: "alpha".into()
+        }));
         // ax-admin current, ax old: only ax, no restart of AX Admin.
         let mut j = input(&host, &exe, "2026.11.0");
         let old = LocalAx {
@@ -1245,7 +1481,16 @@ mod tests {
             ..ax
         };
         j.ax = Some(&old);
-        assert_eq!(plan(&j).unwrap(), vec![Step::InstallAx(old.path.clone())]);
+        let steps = plan(&j).unwrap();
+        assert_eq!(
+            steps,
+            vec![
+                Step::StopProcesses,
+                Step::InstallAx(old.path.clone()),
+                Step::StartProcesses
+            ]
+        );
+        assert_eq!(replaced(&steps), (vec![old.path.clone()], None));
     }
 
     #[test]

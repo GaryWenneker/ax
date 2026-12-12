@@ -130,6 +130,10 @@ async fn serve(options: &Options, program: &str, ui: Ui, host: Host) -> Result<(
         port,
         ui,
     )?;
+    // A program moved aside by an update on Windows can go now.
+    if let Ok(exe) = std::env::current_exe() {
+        crate::processes::remove_moved_aside(&exe);
+    }
     app.updater.configure(Setup {
         restart_args: restart_args(&host, options, port),
         host,
