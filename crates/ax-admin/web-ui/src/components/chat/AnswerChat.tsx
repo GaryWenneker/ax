@@ -29,6 +29,8 @@ export interface AnswerChatProps {
   ready: boolean;
   /** The `ax_answer` arguments (action included) for a question and its earlier turns. */
   requestFor: (question: string, conversation: ContextTurn[]) => Record<string, unknown>;
+  /** The page answers the first question itself even with a model on (facts ax works out: time spent, files changed). */
+  pageFirst?: boolean;
   /** The page's own answer to the first question when no model is on. */
   fallback?: { text: string; reaction: string | null } | null;
   /**
@@ -73,11 +75,27 @@ function AnswerText({ message, shown }: { message: ChatMessage; shown: string })
   const [fresh] = useState(() => message.byPage === true && Date.now() - message.at < 3_000);
   if (fresh) return <Typewriter paragraphs={message.text.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean)} />;
   return (
-    <div className="model-answer" aria-busy={live} data-done={!live}>
+    <div className="model-answer" aria-busy={live} data-done={!live} data-testid="model-answer">
       <Markdown text={text} />
       {live && <span className="typewriter-caret" aria-hidden="true" />}
     </div>
   );
+}
+
+/**
+ * Its open `<details>` (sources lists) start folded: a follow-up repeats the sources of
+ * the first answer, which then stay one click away instead of filling the thread.
+ */
+export function Folded({ children }: { children: ReactNode }) {
+  const box = useRef<HTMLDivElement>(null);
+  const [done, setDone] = useState(false);
+  useLayoutEffect(() => {
+    if (done || !box.current) return;
+    const open = box.current.querySelectorAll('details[open]');
+    open.forEach((d) => d.removeAttribute('open'));
+    if (open.length > 0) setDone(true);
+  });
+  return <div ref={box} className="chat-folded">{children}</div>;
 }
 
 /**
@@ -86,7 +104,7 @@ function AnswerText({ message, shown }: { message: ChatMessage; shown: string })
  * first question comes from the page's search box; follow-ups from the composer
  * carry the earlier turns. Kept per page in sessionStorage; New chat clears it.
  */
-export default function AnswerChat({ chatKey, seed, ready, requestFor, fallback = null, ground, renderAnswer, title = 'Chat with ax', placeholder = 'Ask a follow-up question…' }: AnswerChatProps) {
+export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst = false, fallback = null, ground, renderAnswer, title = 'Chat with ax', placeholder = 'Ask a follow-up question…' }: AnswerChatProps) {
   const { id: connectionId } = useActiveConnection();
   const toast = useToast();
   const [chat, setChat] = useState<Chat>(() => loadChat(sessionStore(), chatKey));
@@ -105,6 +123,8 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, fallback 
   groundRef.current = ground;
   const fallbackRef = useRef(fallback);
   fallbackRef.current = fallback;
+  const pageFirstRef = useRef(pageFirst);
+  pageFirstRef.current = pageFirst;
 
   const commit = useCallback((next: Chat) => {
     chatRef.current = next;
@@ -134,7 +154,7 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, fallback 
     const status = await answerStatus(connectionId);
     const on = status?.available === true;
     setModelOn(on);
-    if (!on) {
+    if (!on || (first && pageFirstRef.current && fallbackRef.current)) {
       const own = fallbackRef.current;
       if (first && own) {
         let next = update(chatRef.current, replyId, { text: own.text, state: 'done', byPage: true, at: Date.now() });

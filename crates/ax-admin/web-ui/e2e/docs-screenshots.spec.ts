@@ -471,8 +471,79 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
       await frame.getByRole('button', { name: 'Search', exact: true }).click();
       await expect(frame.getByTestId('model-answer')).toBeVisible({ timeout: 60_000 });
       await expect(frame.getByTestId('model-answer').and(frame.locator('[data-done=true]'))).toBeVisible({ timeout: 120_000 });
-      await expect(frame.getByTestId('history-reaction')).toBeVisible();
+      await expect(frame.getByTestId('chat-reaction').first()).toBeVisible();
       await page.waitForTimeout(600);
+    },
+  },
+  {
+    // History as a chat with ax: two turns (the follow-up keeps the context), the model's reaction
+    // and one of yours on the question, and the reaction picker opened from the hover bar of the
+    // latest answer. The answer model is mocked, so the picture needs no model.
+    name: 'ax-admin-detail-history-chat-thread', route: '/#/memory/history',
+    ready: async (page) => {
+      await mockAnswerModel(page, (args) => (Array.isArray(args.conversation) && args.conversation.length > 0
+        ? { reaction: '👀', text: '- The cause came first: the ledger summed floats, so its total was off by a cent [1]\n- Rounding each invoice line to whole cents followed and made the totals agree [2]' }
+        : { reaction: '🔍', text: '- Found why the ledger total was off by a cent: it summed floats instead of cents [1]\n- Rounded each invoice line to whole cents, so invoice totals and the ledger agree [2]' }));
+      const frame = page.locator('.page-frame:not([hidden])');
+      await frame.getByRole('radio', { name: 'All time' }).click();
+      await frame.getByRole('searchbox', { name: 'Search all history' }).fill('what did we do about the ledger total?');
+      await frame.getByRole('button', { name: 'Search', exact: true }).click();
+      const chat = frame.getByTestId('answer-chat');
+      await expect(chat.getByTestId('chat-msg-assistant').first().locator('[data-done=true]').first()).toBeVisible({ timeout: 30_000 });
+      await chat.getByTestId('chat-composer').fill('Which of those came first?');
+      await chat.getByTestId('chat-composer').press('Enter');
+      await expect(chat.getByTestId('chat-msg-assistant')).toHaveCount(2);
+      await expect(chat.getByTestId('chat-msg-assistant').nth(1).locator('[data-done=true]').first()).toBeVisible({ timeout: 30_000 });
+      // Your reaction next to ax's on the question.
+      const question = chat.getByTestId('chat-msg-user').first();
+      await question.hover();
+      await question.getByRole('button', { name: 'Add reaction' }).first().click();
+      const picker = page.getByTestId('emoji-picker');
+      await picker.getByRole('textbox', { name: 'Search emoji' }).fill('tada');
+      await expect(picker.getByRole('option').first()).toHaveAccessibleName('party popper');
+      await picker.getByRole('textbox', { name: 'Search emoji' }).press('Enter');
+      await expect(question.getByTestId('chat-reaction')).toHaveCount(2);
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+      // The whole chat in view, from its first question.
+      await page.setViewportSize({ width: 1440, height: 1500 });
+      await chat.evaluate((el) => { el.scrollIntoView({ block: 'start' }); el.closest('.content')?.scrollBy(0, -12); el.querySelector('.chat-thread')?.scrollTo(0, 1e6); });
+      // The picker open from the hover bar of the latest answer.
+      const last = chat.getByTestId('chat-msg-assistant').nth(1);
+      await last.hover();
+      await expect(last.getByTestId('chat-actions')).toBeVisible();
+      await last.getByTestId('chat-actions').getByRole('button', { name: 'Add reaction' }).click();
+      await expect(picker).toBeVisible();
+      await expect(picker.getByRole('option').first()).toBeVisible();
+      await page.waitForTimeout(800);
+    },
+  },
+  {
+    // Jump to (⌘K) with an answer model on: a question gets "Ask ax" on top, which opens it as a
+    // new chat on History.
+    name: 'ax-admin-detail-palette-ask', route: '/#/overview',
+    ready: async (page) => {
+      const palette = page.getByRole('dialog', { name: 'Command palette' });
+      // Without an answer model it only jumps: no Ask ax entry.
+      await page.getByRole('button', { name: /Jump to/ }).click();
+      await palette.getByLabel('Search commands').fill('what did I change in the ledger last week?');
+      await expect(palette.getByText(/Nothing matches/)).toBeVisible();
+      await expect(palette.getByTestId('palette-ask')).toHaveCount(0);
+      await page.keyboard.press('Escape');
+      await mockAnswerModel(page, () => ({ reaction: '🔍', text: '- Nothing to add [1]' }));
+      await page.getByRole('button', { name: /Jump to/ }).click();
+      await palette.getByLabel('Search commands').fill('what did I change in the ledger last week?');
+      await expect(palette.getByTestId('palette-ask')).toBeVisible();
+      await expect(palette.getByRole('option').first()).toHaveAttribute('data-testid', 'palette-ask');
+      await page.waitForTimeout(400);
+      await shot(page, 'ax-admin-detail-palette-ask');
+      // Choosing it opens History with the question as the first message of a new chat.
+      await page.keyboard.press('Enter');
+      const chat = page.locator('.page-frame:not([hidden])').getByTestId('answer-chat');
+      await expect(chat.getByTestId('chat-msg-user').first()).toContainText('what did I change in the ledger last week?', { timeout: 30_000 });
+      await expect(chat.getByTestId('chat-msg-user')).toHaveCount(1);
+      await page.goto('/#/overview');
+      await page.getByRole('button', { name: /Jump to/ }).click();
+      await palette.getByLabel('Search commands').fill('what did I change in the ledger last week?');
     },
   },
   {
@@ -840,6 +911,33 @@ async function seedOldMemories() {
   const back = Math.floor(Date.now() / 1000) - 400 * 86_400;
   again.prepare("UPDATE memories SET created_at = ?, updated_at = ? WHERE title LIKE 'Old note %'").run(back, back);
   again.close();
+}
+
+/**
+ * Stands in for ax's answer model: `ax_answer` status says a model is on, start returns a job and
+ * poll returns the reply `reply` gives for the start arguments, at once and done. The page is
+ * reloaded so nothing it asked before the stand-in counts.
+ */
+async function mockAnswerModel(page: Page, reply: (args: Record<string, unknown>) => { text: string; reaction: string }) {
+  const jobs = new Map<string, { text: string; reaction: string }>();
+  await page.route('**/api/remote/tools/ax_answer', async (route) => {
+    const body = route.request().postDataJSON() as { arguments?: Record<string, unknown> };
+    const args = body.arguments ?? {};
+    const ok = (structuredContent: unknown) => route.fulfill({ json: { text: JSON.stringify(structuredContent), structuredContent, isError: false } });
+    if (args.action === 'status') return ok({ available: true, model: 'qwen2.5-1.5b-instruct', modelName: 'Qwen2.5 1.5B Instruct', loaded: true, built: true });
+    if (args.action === 'start' || args.action === 'code') {
+      const job = `ans_e2e_${jobs.size + 1}`;
+      jobs.set(job, reply(args));
+      return ok({ available: true, job });
+    }
+    if (args.action === 'poll') {
+      const r = jobs.get(String(args.job)) ?? { text: '', reaction: '' };
+      return ok({ job: args.job, text: r.text, reaction: r.reaction, done: true, error: null, tokens: 64, elapsedMs: 1400, tokensPerSec: 46 });
+    }
+    return ok({ job: args.job ?? null, cancelled: true });
+  });
+  await page.reload();
+  await settled(page);
 }
 
 for (const detail of DETAILS) {

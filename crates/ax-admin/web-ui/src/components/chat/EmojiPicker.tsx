@@ -20,10 +20,19 @@ function storage() {
 
 interface Section { id: string; label: string; icon: string; emoji: Emoji[] }
 
-/** Where the popover goes: under the anchor, or above it when there is no room; kept on screen. */
+/** The bar the anchor sits in, so the picker leaves it in view; else the anchor itself. */
+const rectOf = (anchor: HTMLElement) => (anchor.closest('[role=toolbar]') ?? anchor).getBoundingClientRect();
+
+/**
+ * Where the popover goes: beside the anchor on its right when there is room (so the
+ * message stays readable), else under it, or above it when there is no room below;
+ * always on screen.
+ */
 function place(anchor: DOMRect): { left: number; top: number } {
   const vw = window.innerWidth;
   const vh = window.innerHeight;
+  const clampTop = (t: number) => Math.max(8, Math.min(vh - HEIGHT - 8, t));
+  if (vw - anchor.right - 12 >= WIDTH) return { left: anchor.right + 8, top: clampTop(anchor.top - 8) };
   const left = Math.max(8, Math.min(vw - WIDTH - 8, anchor.right - WIDTH));
   const below = anchor.bottom + 6;
   const top = below + HEIGHT <= vh - 8 ? below : Math.max(8, anchor.top - HEIGHT - 6);
@@ -41,14 +50,14 @@ export default function EmojiPicker({ anchor, onPick, onClose, label = 'Add reac
   const [recent] = useState(() => readRecent(storage()));
   const [active, setActive] = useState(0);
   const [current, setCurrent] = useState('recent');
-  const [pos, setPos] = useState(() => place(anchor.getBoundingClientRect()));
+  const [pos, setPos] = useState(() => place(rectOf(anchor)));
   const body = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const panel = useRef<HTMLDivElement>(null);
 
   useEffect(() => { let live = true; void loadEmoji().then((c) => { if (live) setCategories(c); }); return () => { live = false; }; }, []);
   useLayoutEffect(() => {
-    const again = () => setPos(place(anchor.getBoundingClientRect()));
+    const again = () => setPos(place(rectOf(anchor)));
     window.addEventListener('resize', again);
     window.addEventListener('scroll', again, true);
     return () => { window.removeEventListener('resize', again); window.removeEventListener('scroll', again, true); };

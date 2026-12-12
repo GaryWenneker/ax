@@ -610,6 +610,17 @@ With an [answer model](/guides/semantic-search/#answers) on, the answer on top i
 
 ![AX Admin History: the answer model's streamed answer with its reaction on the question](/screenshots/ax-admin-detail-history-model-answer.png)
 
+**A chat with ax.** The answer is the start of a chat, like a chat with Claude: your question on the right in an accent bubble, ax's answers on the left with the ax mark, each with its time; the newest at the bottom. The thread follows a growing answer unless you scrolled up, and then **Jump to latest** brings you back. Under the thread is the composer: **Enter** sends, **Shift+Enter** starts a new line, and while ax writes a **Stop** button ends the answer. A follow-up keeps its context: the last six turns go to the answer model together with the same numbered evidence as the first answer, so "and the second one?" works, and every answer, also a follow-up, a regenerated one and one sent again, passes the same check against that evidence before it is shown. The chat is kept per page for the browser tab, so it survives a reload; **New chat** starts over. A new question in the search box starts a new chat. Without an answer model the page answers the first question itself, and follow-ups ask you to turn a model on.
+
+- **Reactions.** Every message can get emoji reactions. The picker has a search field, a **Recent** row (kept in this browser), the emoji by category with a category bar at the bottom, and the name of the emoji under the pointer; the arrow keys move through it, **Enter** picks, **Escape** closes. Reactions show as chips with a count under the message; click one to add or take away yours. The model's own reaction on your question is one of these chips.
+- **The hover bar.** Point at a message, or tab to it, for a small bar at its top right: **Add reaction**, **Reply** (puts the message in the composer as a quote), **Copy** (the text, with a *Copied* toast) and **More**: **Copy as Markdown**, **Edit & resend** for your own messages (what came after it goes), **Regenerate** for an answer, and **Delete from this chat**.
+
+![AX Admin History: a chat with ax of two turns, a reaction, the reaction picker and the hover bar](/screenshots/ax-admin-detail-history-chat-thread.png)
+
+**Ask ax from anywhere.** With an answer model on, the **Jump to** palette in the header (⌘K) also takes a whole question: **Ask ax: …** comes first when the text reads as a question or matches no page, and last otherwise. Choosing it opens History with that question as the first message of a new chat. Without an answer model the palette only jumps.
+
+![AX Admin Jump to: a question with the Ask ax entry on top](/screenshots/ax-admin-detail-palette-ask.png)
+
 A question, answered from all history and the memories:
 
 ![AX Admin History: a question in plain words, with the memories that answer it](/screenshots/ax-admin-detail-history-question.png)
