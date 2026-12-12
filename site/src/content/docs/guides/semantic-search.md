@@ -7,8 +7,8 @@ ax can use two kinds of small local model. Both run inside ax, on the CPU; no te
 
 | Kind | What it can do | What it cannot do | Used by |
 |---|---|---|---|
-| Embedding model | **Search by meaning**: a Dutch question finds an English memory | Write text | `ax recall`, `ax_recall`, `ax neural search`, the History search |
-| Answer model | **Writes answers**: a short Markdown answer from what ax found, with a reaction emoji | Search on its own; it only words what ax found | `ax answer`, `ax_answer`, the History answer in AX Admin, preflight search terms |
+| Embedding model | **Search by meaning**: a Dutch question finds an English memory, a question in plain words finds the function that does it | Write text | `ax recall`, `ax_recall`, `ax neural search`, the History search, Code → Search, `ax_search` with `semantic: true`, `ax query --meaning` |
+| Answer model | **Writes answers**: a short Markdown answer from what ax found, with a reaction emoji | Search on its own; it only words what ax found | `ax answer`, `ax_answer`, the History answer in AX Admin, search terms and the answer on Code → Search, preflight search terms |
 
 :::note[The answer model never replaces your agent]
 An answer model never replaces the agent in your IDE (Copilot, Claude, Cursor and others). It is an internal helper of ax, to find and present ax's own information faster and better. Your agent still does the work.
@@ -25,6 +25,31 @@ The model runs inside ax. There is no extra program, library or service, and no 
 Semantic search is in the headless ax for macOS, Linux and Windows on x64. The Windows on Arm build does not have it yet: there `ax model` says that search stays lexical.
 
 A recall within a period, a session or a kind uses meaning too: `ax recall "database vergrendeling" --since "vorige week"` finds the lock memory of last week and leaves out older ones. The History page in AX Admin searches its period the same way.
+
+## Code search by meaning
+
+With a search model on, **Code → Search** in AX Admin also finds code by what it does. Type a question in plain words, in English or Dutch ("where is a payment written to the ledger", "waar wordt het wachtwoord gecontroleerd") and the functions, types and doc pages whose name, signature or doc comment mean that come up, next to the symbols whose name matches. A result found by meaning has a **by meaning** mark; the preview shows how close it is.
+
+![AX Admin Code Search: a question in plain words, results marked by meaning, the models used and the written answer with links to the symbols](/screenshots/ax-admin-detail-search-meaning.png)
+
+The row under the search box says what the search used: **by name** always, **by meaning** with the name of the search model, and **terms and answer** with the answer model when one is on. While ax is still embedding the symbols of the project it says how many are in ("1,200 of 3,400 symbols indexed, indexing…") and the results fill in as it goes.
+
+With an answer model on as well, a question in plain words gets two more things:
+
+- **Search terms.** The answer model turns the question into a few search terms for code names, in English and Dutch (`password, verify_password, wachtwoord`). ax looks those up by name too; their results are marked **via terms**, and a term can be clicked to search for it on its own.
+- **A short answer.** Over the top results the answer model writes a few bullets on which symbols do it and how they fit together, citing them as [1], [2]. It streams in while it writes; the symbols it cites are listed under it and open with one click.
+
+With no model on, Code → Search is exactly the name search it always was.
+
+Agents and scripts get the same: `ax_search` with `"semantic": true` adds a `meaning` block (the model, how many symbols are indexed, and the hits by meaning) and lines marked `[meaning 0.84]` to the text; without a model the block says `available: false` and the name results are unchanged. On the command line:
+
+```bash
+ax query "where is a payment written to the ledger" --meaning
+```
+
+`ax_answer` has the two code actions: `{"action":"terms","question":"…"}` (poll returns `terms`) and `{"action":"code","question":"…","symbols":[{kind,name,file,signature}]}` (poll returns the answer).
+
+Symbols are embedded lazily and never while you type: the first search by meaning starts a background task in the ax server that embeds the functions, methods, types, modules, routes, components, tests, tables and doc pages of the project, a few at a time, and every search ranks the vectors that are there already. A symbol is embedded as its kind, its name in words (`parseConfigFile` reads as "parse config file"), its qualified name, its signature and its doc comment. The vectors are kept in the project database (`.ax`, table `neural_embedding`, kind `code`), so they survive a restart; a symbol whose text changed is embedded again, and vectors of removed symbols are dropped. `ax query --meaning` embeds up to 400 symbols per run before it searches.
 
 ## Turn it on
 
@@ -57,7 +82,7 @@ The embedding models are int8 ONNX models with 384 dimensions; they cannot write
 
 ## Where the model comes from
 
-ax downloads the files from the `models-1` release of the ax repository on GitHub. When GitHub cannot be reached it falls back to the same files on Hugging Face, pinned to a fixed revision. Each file is checked against the SHA-256 that is built into ax before it is used, so a changed or broken file is refused. Downloads use the proxy settings of the environment and the system, the same as other ax downloads.
+ax downloads every file (the model, its tokenizer and its licence, for search and answer models alike) from the `models-1` release of the ax repository on GitHub: `https://github.com/GaryWenneker/ax/releases/download/models-1/`. Only when GitHub cannot be reached does it fall back, silently, to the same files on Hugging Face, pinned to a fixed revision. A network that blocks Hugging Face is therefore no problem: `ax model check` and **Settings → Local models** then say "GitHub reachable · the source" and show Hugging Face muted as "fallback, not needed"; Hugging Face is not even asked. Each file is checked against the SHA-256 that is built into ax before it is used, so a changed or broken file is refused. Downloads use the proxy settings of the environment and the system, the same as other ax downloads.
 
 A managed Windows laptop works: ax needs no admin rights, installs nothing outside `~/.ax/models`, and only needs to reach github.com (and the GitHub download host it redirects to). Run `ax model check` to see whether that works from your network.
 

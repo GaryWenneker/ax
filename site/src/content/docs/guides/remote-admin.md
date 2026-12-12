@@ -257,7 +257,7 @@ The sidebar follows the Command Center (`ax web`): first what you manage (policy
 | | Vendors | same | What ax can do with each vendor runtime found on the server |
 | | Budgets | same | Limits on runs and money per scope and period, with what is used and what is left |
 | | Audit trail | same | Who changed, started or stopped what |
-| Code | Search | `ax_search` | Symbol search with kinds and files; a result opens the symbol |
+| Code | Search | `ax_search` | Symbol search with kinds and files; a result opens the symbol. With a search model on, also by meaning; with an answer model, search terms and a short answer |
 | | Symbol | `ax_node`, `ax_callers`, `ax_callees`, `ax_impact` | Source, callers, callees and impact of one symbol |
 | | Explore | `ax_explore` | Ask how something works |
 | | Architecture | `ax_graph`, `ax_insights`, `ax_report` | Map: the code graph as a live force layout (hover, select, filter, density, as-of, domain overlay, export); Insights: subsystems, the most connected symbols and surprising links; Report: the architecture report |
@@ -351,6 +351,10 @@ Audit trail:
 Search:
 
 ![ax-admin Search with ranked results and the selected symbol](/screenshots/ax-admin-page-code-search.png)
+
+Search finds symbols by name as you type. When a search model is on (**Settings → Local models**), it also finds code by meaning: a question in plain words, in English or Dutch, brings up the functions and types that do it, marked **by meaning**. With an answer model on too, the question also gets search terms (marked **via terms**) and a short written answer over the top results, with links to the symbols it cites. The row under the search box names the models the search used and how many symbols are indexed so far. With no model on, Search is the plain name search. See [Local models](/guides/semantic-search/#code-search-by-meaning).
+
+![ax-admin Search by meaning: results marked by meaning, the models used and the written answer](/screenshots/ax-admin-detail-search-meaning.png)
 
 The answer is a chat with ax, the same as on History: ask a follow-up in the box under it and the model answers with the earlier turns and the same top results, every answer checked against those symbols. A follow-up that is not about code (what you did, rules, calls, status, specs) is looked up by [Ask ax](/guides/memory/#ask-ax-anything-about-your-project) with ax's own tools instead. Each message takes emoji reactions, and hovering it shows a bar to react, reply with a quote, copy, or (under **More**) copy as Markdown, edit and resend your question, regenerate an answer or delete it from the chat. **New chat** starts again; a new search starts a new chat. See [What did I do when?](/guides/memory/#what-did-i-do-when).
 
