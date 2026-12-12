@@ -444,7 +444,7 @@ export function SchedulesPage() {
     <Frame title="Schedules" about="When agents and workflows run. A schedule is its own record and starts one agent or one workflow; an agent can have several. New and duplicated schedules are paused.">
       <PageCard title="Schedules" body actions={<button type="button" className="btn btn-sm" onClick={() => setCreating(true)}><Codicon name="add" /> New schedule</button>}>
         <Listing query={query} what="the schedules" degraded={degraded} rows={scheduleRows}
-          empty={<EmptyState icon="calendar" title="No schedules yet" action={<button type="button" className="btn btn-sm" onClick={() => setCreating(true)}><Codicon name="add" /> New schedule</button>}>A schedule starts an agent or a workflow at set times, on an event, at startup or by hand.</EmptyState>}>
+          empty={<EmptyState icon="calendar" title="No schedules yet" action={<button type="button" className="btn btn-sm" onClick={() => setCreating(true)}><Codicon name="add" /> Create the first schedule</button>}>A schedule starts an agent or a workflow at set times, on an event, at startup or by hand.</EmptyState>}>
           {(data) => (
             <DataTable label="Schedules" what="schedules" rows={truthful(scheduleRows(data))} columns={SCHEDULE_COLUMNS} initialSort="id" rowName={(row) => row.id}
               detail={(row) => <ScheduleDetail row={row} />}
@@ -587,7 +587,7 @@ export function EventsPage() {
         <EventSources />
         <Listing query={query} what="the events" rows={eventRows}
           empty={filtered
-            ? <EmptyState variant="nomatch" title="Nothing matches" compact action={<button type="button" className="btn btn-secondary btn-sm" onClick={() => { setDraft(NO_FILTERS); setApplied(NO_FILTERS); }}>Clear filters</button>}>No events match these filters.</EmptyState>
+            ? <EmptyState variant="nomatch" title="Nothing matches" compact action={<button type="button" className="btn btn-secondary btn-sm" onClick={() => { setDraft(NO_FILTERS); setApplied(NO_FILTERS); }}>Show all events</button>}>No events match these filters.</EmptyState>
             : <EmptyState icon="pulse" title="No events yet">ax records run, spec, plan, memory and Git commit events; record a custom one with <code>ax event emit custom.&lt;name&gt;</code>.</EmptyState>}>
           {(data) => (
             <DataTable label="Events" what="events" rows={eventRows(data)} columns={EVENT_COLUMNS} initialSort="at" initialDescending limit={EVENT_LIMIT}

@@ -523,7 +523,7 @@ export function RunsPage() {
         <RunsFilters value={server} onApply={setServer} />
         <Listing query={query} what="the runs" degraded={degraded} rows={runRows} keepLastRead
           empty={filtered
-            ? <EmptyState variant="nomatch" title="Nothing matches" compact action={<button type="button" className="btn btn-secondary btn-sm" onClick={() => { setServer(NO_RUNS_FILTER); if (filter.label) nav.setItem(null); }}>Clear filters</button>}>No runs match these filters.</EmptyState>
+            ? <EmptyState variant="nomatch" title="Nothing matches" compact action={<button type="button" className="btn btn-secondary btn-sm" onClick={() => { setServer(NO_RUNS_FILTER); if (filter.label) nav.setItem(null); }}>Show all runs</button>}>No runs match these filters.</EmptyState>
             : <EmptyState icon="play" title="No runs yet" action={<a className="btn btn-sm" href="#/shared/agents">Run an agent</a>}>A run is recorded here when an agent runs by hand, on a schedule or in a workflow.</EmptyState>}>
           {(data) => (
             <>
@@ -675,7 +675,7 @@ export function WorkflowsPage() {
     <Frame title="Workflows" about="Several agents in a graph that ax checks before it stores it. Design it on a canvas, or edit its JSON or YAML source.">
       <PageCard title="Workflows" body actions={<button type="button" className="btn btn-sm" disabled={saving} onClick={openNew}><Codicon name="add" /> New workflow</button>}>
         <Listing query={flows} what="the workflows" degraded={degraded} rows={workflowRows}
-          empty={<EmptyState icon="type-hierarchy-sub" title="No workflows yet" action={<button type="button" className="btn btn-sm" disabled={saving} onClick={openNew}><Codicon name="add" /> New workflow</button>}>A workflow runs several agents in a graph that ax checks before it stores it.</EmptyState>}>
+          empty={<EmptyState icon="type-hierarchy-sub" title="No workflows yet" action={<button type="button" className="btn btn-sm" disabled={saving} onClick={openNew}><Codicon name="add" /> Create the first workflow</button>}>A workflow runs several agents in a graph that ax checks before it stores it.</EmptyState>}>
           {(data) => (
             <DataTable label="Workflows" what="workflows" rows={workflowRows(data)} columns={WORKFLOW_COLUMNS} initialSort="id" rowName={(row) => row.id}
               actions={(row) => (
