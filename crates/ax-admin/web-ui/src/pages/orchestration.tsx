@@ -27,7 +27,7 @@ import { SAVE_WAIT, StartDialog, WorkflowEditor } from './orchestrationEditors';
 import { WorkflowRunView } from './workflowRunView';
 import { shownWorkflow, type Problem } from '../workflowDesign';
 import { VirtualItems } from '../ui/VirtualList';
-import { useRangeSource } from '../ui/VirtualList';
+import { useHeldPin, useRangeSource } from '../ui/VirtualList';
 import { UI_LOCALE } from '../locale.ts';
 import '../styles/pages/orchestration.css';
 
@@ -480,13 +480,20 @@ export function useRunsSource(base: Record<string, unknown>) {
   const first = runsPageOf(query.result && !query.result.isError ? query.result.structuredContent : null);
   const newest = first.rows.reduce((top, row) => Math.max(top, Number(row.created ?? 0)), 0);
   const userTo = typeof base.to === 'number' ? base.to : null;
-  const pinTo = newest > 0 ? (userTo === null ? newest + 1 : Math.min(userTo, newest + 1)) : userTo;
-  const key = `${JSON.stringify(base)}|${pinTo ?? ''}`;
-  const seed = useMemo(() => (first.total !== null ? { key, rows: first.rows, total: first.total } : null),
+  const headTo = newest > 0 ? (userTo === null ? newest + 1 : Math.min(userTo, newest + 1)) : userTo;
+  const list = JSON.stringify(base);
+  // Runs that start later wait above the list until its top is in view, so the rows and the
+  // scrollbar never move while it is scrolled.
+  const atTop = useRef<() => boolean>(() => true);
+  const held = useHeldPin(list, query.result ? headTo : null, () => atTop.current(), query.result);
+  const pinTo = held.pin ?? headTo;
+  const key = `${list}|${pinTo ?? ''}`;
+  const seed = useMemo(() => (first.total !== null && pinTo === headTo ? { key, rows: first.rows, total: first.total } : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [query.result, key]);
+    [query.result, key, headTo]);
   const source = useRangeSource<Row>({
     key,
+    resetKey: list,
     pageSize: RUN_LIMIT,
     seed,
     enabled: first.total !== null,
@@ -497,6 +504,7 @@ export function useRunsSource(base: Record<string, unknown>) {
       return { rows: page.rows, total: page.total ?? offset + page.rows.length };
     },
   });
+  atTop.current = source.atTop;
   return { query, source };
 }
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { isJump, RangeCache, scrollFor, windowOf, type Layout } from '../virtualModel';
+import { indexAt, isJump, offsetOf, RangeCache, scrollFor, windowOf, type Layout } from '../virtualModel';
 
 /**
  * Virtual lists (.agents/rules/ax-admin-infinite-scroll.mdc). Gary, 2026-12-12:
@@ -25,6 +25,8 @@ export interface RangeSeed<T> {
 
 export interface RangeSource<T> {
   key: string;
+  /** What names the list for its scroll position: the key without a pin (another pin keeps the place). */
+  resetKey?: string;
   /** Rows in the whole list; null until the server said. */
   total: number | null;
   /** The row at `index`, or undefined while its page is not here. */
@@ -44,6 +46,26 @@ export interface RangeSource<T> {
   version: number;
   /** Reads made and rows they brought, since the list (its key) started. */
   stats: { fetches: number; rows: number };
+  /** The rows in view start at the top of the list (within the overscan). */
+  atTop: () => boolean;
+}
+
+/**
+ * The pin of a list whose newest rows arrive while it is open (the Call log, Runs): the list is read
+ * as it stood at `pin`, so new rows never move the rows in view or the scrollbar. The pin follows
+ * `newest` by itself only while the top of the list is in view (`atTop`); otherwise `fresh` says
+ * newer rows wait, and `follow()` takes them in.
+ */
+export function useHeldPin(list: string, newest: number | null, atTop: () => boolean, tick: unknown) {
+  const [held, setHeld] = useState<{ list: string; pin: number | null }>({ list, pin: newest });
+  const pin = held.list === list && held.pin !== null ? held.pin : newest;
+  useEffect(() => {
+    if (held.list !== list || held.pin === null) { if (held.list !== list || newest !== null) setHeld({ list, pin: newest }); return; }
+    if (newest !== null && newest !== held.pin && atTop()) setHeld({ list, pin: newest });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [list, newest, tick]);
+  const follow = useCallback(() => setHeld({ list, pin: newest }), [list, newest]);
+  return { pin, fresh: newest !== null && pin !== null && newest !== pin, follow };
 }
 
 /** How long a jump (a drag of the scrollbar, a fling) waits for the scroll to settle before it reads. */
@@ -54,8 +76,9 @@ export const JUMP_SETTLE_MS = 120;
  * the total), cached by page. `key` names the list (its filters and sort):
  * another key starts over at the top. `load` reads `limit` rows from `offset`.
  */
-export function useRangeSource<T>({ key, pageSize, load, seed = null, enabled = true }: {
+export function useRangeSource<T>({ key, resetKey, pageSize, load, seed = null, enabled = true }: {
   key: string;
+  resetKey?: string;
   pageSize: number;
   load: (offset: number, limit: number) => Promise<RangePage<T>>;
   seed?: RangeSeed<T> | null;
@@ -166,6 +189,7 @@ export function useRangeSource<T>({ key, pageSize, load, seed = null, enabled = 
 
   return useMemo(() => ({
     key,
+    ...(resetKey !== undefined ? { resetKey } : {}),
     total: total ?? seedTotal,
     row: (index: number) => cache.current.row(index),
     loaded: () => cache.current.loaded(),
@@ -176,8 +200,9 @@ export function useRangeSource<T>({ key, pageSize, load, seed = null, enabled = 
     reload,
     version,
     stats: stats.current,
+    atTop: () => (wanted.current?.start ?? 0) === 0,
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [key, total, seedTotal, request, loadingCount, error, retry, reload, version]);
+  }), [key, resetKey, total, seedTotal, request, loadingCount, error, retry, reload, version]);
 }
 
 /**
@@ -198,6 +223,7 @@ export function useArraySource<T>(key: string, items: readonly T[] | null | unde
     reload: () => {},
     version: 0,
     stats: { fetches: 0, rows: 0 },
+    atTop: () => true,
   }), [key, list]);
 }
 
@@ -216,20 +242,33 @@ export interface VirtualWindow {
   scrollerRef: (el: HTMLElement | null) => void;
   /** The scroll container, once it is on screen. */
   scroller: HTMLElement | null;
+  /** The height of one row: what the spacers and placeholder rows are made of. */
+  rowPx: number;
 }
+
+/** How long the scroll has to rest before measured heights may change the height of the list. */
+export const MEASURE_REST_MS = 250;
 
 /**
  * Which rows of `count` to render in the scroll container (`scrollerRef`): those in
  * view plus `overscan`, with the spacer heights that keep its scrollbar the
- * height of every row. `estimate` is a row's height; with `measure`, rendered
- * rows (elements with `data-vindex`) are measured, so rows that open or wrap
- * keep their place. `onRange` hears which rows are rendered.
+ * height of every row. `onRange` hears which rows are rendered.
+ *
+ * The height of the list never changes while it is scrolled or its scrollbar is dragged, so the
+ * thumb stays under the cursor and a drag to the end reaches the end:
+ * - `measure: 'rows'` (lists of rows alike): the first drawn row sets the height of every row, once
+ *   per list (`resetKey`); spacers and placeholder rows are made of it (`rowPx`).
+ * - `measure: true` (rows of different heights, such as the weeks of History): drawn rows are
+ *   measured, and the measurements are taken in only once the scroll has rested and no button is
+ *   held, keeping the first row in view where it was.
+ * - `measure: false`: every row is `estimate` high.
+ * Nothing here moves the scroll position while the list is scrolled.
  */
 export function useVirtualWindow({ count, estimate, overscan = 6, measure = false, onRange, resetKey = '' }: {
   count: number;
   estimate: number;
   overscan?: number;
-  measure?: boolean;
+  measure?: boolean | 'rows';
   onRange?: (start: number, end: number) => void;
   /** Another value scrolls back to the top and forgets the measured heights (another filter or sort). */
   resetKey?: string;
@@ -240,15 +279,23 @@ export function useVirtualWindow({ count, estimate, overscan = 6, measure = fals
   const scrollerRef = useCallback((el: HTMLElement | null) => setElement(el), []);
   const [scroll, setScroll] = useState({ top: 0, height: 600 });
   const sizes = useRef(new Map<number, number>());
+  const pending = useRef(new Map<number, number>());
   const [measured, setMeasured] = useState(0);
+  const [locked, setLocked] = useState<{ key: string; px: number } | null>(null);
+  const rowPx = measure === 'rows' && locked !== null && locked.key === resetKey ? locked.px : estimate;
   const top = useRef<HTMLElement | null>(null);
   const topRef = useCallback((el: HTMLElement | null) => { top.current = el; }, []);
   const base = useRef(0);
   const last = useRef(resetKey);
+  /** When the list was last scrolled, and whether a button is held on it (a scrollbar drag). */
+  const motion = useRef({ at: 0, held: false });
+  const [rested, setRested] = useState(0);
+  const stickEnd = useRef(false);
 
   if (last.current !== resetKey) {
     last.current = resetKey;
     sizes.current = new Map();
+    pending.current = new Map();
   }
   useLayoutEffect(() => {
     const el = scroller.current;
@@ -261,49 +308,132 @@ export function useVirtualWindow({ count, estimate, overscan = 6, measure = fals
     const el = element;
     if (!el) return undefined;
     let frame = 0;
+    let rest = 0;
     const read = () => {
       frame = 0;
       // Where the list starts inside the scroller: the scroller can hold more than the list.
       base.current = top.current ? top.current.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop : 0;
       setScroll({ top: Math.max(0, el.scrollTop - base.current), height: el.clientHeight || 600 });
     };
-    const onScroll = () => { if (!frame) frame = window.requestAnimationFrame(read); };
+    // A thumb taken to the end of its track: the browser can stop less than one px of thumb travel
+    // short of the end (next to a horizontal scrollbar); the end is where it was taken.
+    const toEnd = () => {
+      const max = el.scrollHeight - el.clientHeight;
+      const perPx = el.scrollHeight / Math.max(1, el.clientHeight);
+      if (max - el.scrollTop > 0.5 && max - el.scrollTop < perPx * 1.5) el.scrollTop = max;
+    };
+    const settle = () => {
+      if (rest) window.clearTimeout(rest);
+      rest = window.setTimeout(() => {
+        rest = 0;
+        if (Date.now() - motion.current.at < MEASURE_REST_MS) { settle(); return; }
+        toEnd();
+        if (motion.current.held) { settle(); return; }
+        setRested((n) => n + 1);
+      }, MEASURE_REST_MS);
+    };
+    const onScroll = () => {
+      motion.current.at = Date.now();
+      if (!frame) frame = window.requestAnimationFrame(read);
+      settle();
+    };
+    const down = (e: Event) => { if (e.target instanceof Node && el.contains(e.target)) motion.current.held = true; };
+    const up = () => {
+      if (!motion.current.held) return;
+      motion.current.held = false;
+      motion.current.at = Date.now();
+      toEnd();
+      settle();
+    };
     read();
     el.addEventListener('scroll', onScroll, { passive: true });
-    const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(onScroll);
+    window.addEventListener('pointerdown', down, true);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+    const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => { if (!frame) frame = window.requestAnimationFrame(read); });
     resize?.observe(el);
     return () => {
       el.removeEventListener('scroll', onScroll);
+      window.removeEventListener('pointerdown', down, true);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
       resize?.disconnect();
       if (frame) window.cancelAnimationFrame(frame);
+      if (rest) window.clearTimeout(rest);
     };
   }, [element]);
 
-  const layout: Layout = useMemo(() => ({ count, estimate, sizes: measure ? new Map(sizes.current) : undefined }),
+  const layout: Layout = useMemo(() => ({ count, estimate: rowPx, sizes: measure === true ? new Map(sizes.current) : undefined }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [count, estimate, measure, measured]);
+    [count, rowPx, measure, measured]);
   const win = windowOf(layout, scroll.top, scroll.height, overscan);
+  // Rows alike: the rows drawn may differ from `rowPx` (an open call, a wrapped title); the spacer
+  // below takes up the difference, so the list stays `count × rowPx` high whatever is drawn.
+  const [drawn, setDrawn] = useState<{ start: number; end: number; px: number } | null>(null);
+  const after = measure && drawn !== null && drawn.start === win.start && drawn.end === win.end
+    ? Math.max(0, offsetOf(layout, count) - win.before - drawn.px)
+    : win.after;
 
-  // Rendered rows are measured after they are drawn; a changed height moves the rows below it.
   useLayoutEffect(() => {
-    if (!measure) return;
     const el = scroller.current;
-    if (!el) return;
+    if (!el || !measure) return;
     const heights = new Map<number, number>();
     el.querySelectorAll<HTMLElement>('[data-vindex]').forEach((node) => {
       const at = Number(node.dataset.vindex);
-      if (Number.isFinite(at)) heights.set(at, (heights.get(at) ?? 0) + node.offsetHeight);
+      // Fractional heights: rounded ones would add up to a list a few px off its real height.
+      if (Number.isFinite(at)) heights.set(at, (heights.get(at) ?? 0) + node.getBoundingClientRect().height);
     });
-    let changed = false;
-    for (const [at, h] of heights) {
-      const known = sizes.current.get(at) ?? estimate;
-      if (Math.abs(known - h) > 0.5) {
-        changed = true;
-        if (Math.abs(h - estimate) > 0.5) sizes.current.set(at, h); else sizes.current.delete(at);
+    if (measure === 'rows') {
+      // The usual height of the drawn rows (not placeholders) is the height of every row, set once per list.
+      if (locked === null || locked.key !== resetKey) {
+        const real = new Set<number>();
+        el.querySelectorAll<HTMLElement>('[data-vindex]:not([aria-busy="true"])').forEach((node) => real.add(Number(node.dataset.vindex)));
+        const sorted = [...heights].filter(([at]) => real.has(at)).map(([, h]) => h).sort((a, b) => a - b);
+        const usual = sorted[Math.floor(sorted.length / 2)] ?? 0;
+        if (usual > 4) setLocked({ key: resetKey, px: usual });
+        return;
       }
     }
-    if (changed) setMeasured((n) => n + 1);
+    let px = 0;
+    for (const [at, h] of heights) if (at >= win.start && at < win.end) px += h;
+    if (drawn === null || drawn.start !== win.start || drawn.end !== win.end || Math.abs(drawn.px - px) > 0.01) setDrawn({ start: win.start, end: win.end, px });
+    if (measure === 'rows') return;
+    // A row that differs (an open call, a week of History) is measured now and taken in when the
+    // scroll rests; it keeps that height when it leaves the view.
+    let changed = false;
+    for (const [at, h] of heights) {
+      const known = sizes.current.get(at) ?? rowPx;
+      if (Math.abs(known - h) > 0.5) { pending.current.set(at, h); changed = true; } else pending.current.delete(at);
+    }
+    // At rest (no scroll for a moment, no button held) the change is taken in at once.
+    if (changed && !motion.current.held && Date.now() - motion.current.at >= MEASURE_REST_MS) setRested((n) => n + 1);
   });
+
+  // The scroll rested: measured heights change the list, and the first row in view keeps its place.
+  useLayoutEffect(() => {
+    if (measure !== true || pending.current.size === 0) return;
+    const el = scroller.current;
+    if (!el || motion.current.held) return;
+    const current = Math.max(0, el.scrollTop - base.current);
+    // At the end of the list it stays at the end; elsewhere the first row in view keeps its place.
+    stickEnd.current = el.scrollHeight - el.clientHeight - el.scrollTop < 1;
+    const anchor = indexAt(layout, current);
+    const before = offsetOf(layout, anchor);
+    const next = new Map(sizes.current);
+    for (const [at, h] of pending.current) { if (Math.abs(h - rowPx) > 0.5) next.set(at, h); else next.delete(at); }
+    pending.current = new Map();
+    sizes.current = next;
+    const after = offsetOf({ count, estimate: rowPx, sizes: next }, anchor);
+    if (!stickEnd.current && anchor > 0 && Math.abs(after - before) > 0.5) el.scrollTop += after - before;
+    setMeasured((n) => n + 1);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rested]);
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!el || !stickEnd.current) return;
+    stickEnd.current = false;
+    el.scrollTop = el.scrollHeight;
+  }, [measured]);
 
   const hear = useRef(onRange);
   hear.current = onRange;
@@ -321,7 +451,7 @@ export function useVirtualWindow({ count, estimate, overscan = 6, measure = fals
     if (Math.abs(next - el.scrollTop) > 0.5) el.scrollTop = Math.max(0, next);
   }, [layout]);
 
-  return { start: win.start, end: win.end, before: win.before, after: win.after, scrollToIndex, topRef, scrollerRef, scroller: element };
+  return { start: win.start, end: win.end, before: win.before, after, scrollToIndex, topRef, scrollerRef, scroller: element, rowPx };
 }
 
 /** The element that scrolls `el`: its nearest ancestor with its own scrollbar, else the page. */
@@ -375,7 +505,9 @@ export function useVirtualItems<T>(items: readonly T[] | null | undefined, estim
   const list = items ?? [];
   const whole = list.length <= DRAWN_WHOLE;
   const [element, setElement] = useState<HTMLElement | null>(null);
-  const [rowPx, setRowPx] = useState(estimate);
+  // The average height of a drawn row, learnt once per list: the list's height never changes while it scrolls.
+  const [learnt, setLearnt] = useState<{ count: number; px: number } | null>(null);
+  const rowPx = learnt !== null && learnt.count === list.length ? learnt.px : estimate;
   const win = useVirtualWindow({ count: whole ? 0 : list.length, estimate: rowPx, overscan: 10 });
   const { topRef, scrollerRef } = win;
   useLayoutEffect(() => {
@@ -386,12 +518,10 @@ export function useVirtualItems<T>(items: readonly T[] | null | undefined, estim
   }, [element, whole, topRef, scrollerRef]);
   const first = whole ? 0 : win.start;
   const shown = whole ? list : list.slice(win.start, win.end);
-  // The average height of the rows drawn: the window maths uses it for the rows that are not.
   useLayoutEffect(() => {
-    if (whole || !element || shown.length < 4) return;
-    const drawn = element.offsetHeight - win.before - win.after;
-    const avg = drawn / shown.length;
-    if (avg > 4 && Math.abs(avg - rowPx) > rowPx * 0.1) setRowPx(avg);
+    if (whole || !element || shown.length < 4 || (learnt !== null && learnt.count === list.length)) return;
+    const avg = (element.offsetHeight - win.before - win.after) / shown.length;
+    if (avg > 4) setLearnt({ count: list.length, px: avg });
   });
   const box = {
     ref: setElement,

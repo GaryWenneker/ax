@@ -84,7 +84,7 @@ export default function DataTable<T extends TableRow>({
   const local = useArraySource(viewKey, view.rows);
   const src: RangeSource<T> = source ?? local;
   const count = src.total ?? 0;
-  const win = useVirtualWindow({ count, estimate: ROW_PX, measure: true, onRange: src.request, resetKey: remote ? src.key : viewKey });
+  const win = useVirtualWindow({ count, estimate: ROW_PX, measure: 'rows', onRange: src.request, resetKey: remote ? src.resetKey ?? src.key : viewKey });
   // A short list needs no search or filters: they come once there is something to narrow.
   // A filter shows when its column has two values or more to choose between. A server list is
   // narrowed by the server's own filters.
@@ -173,7 +173,7 @@ export default function DataTable<T extends TableRow>({
                 const row = src.row(index);
                 if (!row) {
                   return (
-                    <tr key={`p${index}`} data-vindex={index} aria-rowindex={index + 2} aria-busy="true" className="data-table-placeholder">
+                    <tr key={`p${index}`} data-vindex={index} aria-rowindex={index + 2} aria-busy="true" className="data-table-placeholder" style={{ height: win.rowPx }}>
                       <td colSpan={columnCount}><PlaceholderBar width={placeholderWidth(index)} /></td>
                     </tr>
                   );

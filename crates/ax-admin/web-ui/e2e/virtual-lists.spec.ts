@@ -7,13 +7,16 @@ import { openAxDb } from './axDb';
 
 // Virtual lists (.agents/rules/ax-admin-infinite-scroll.mdc, Gary 2026-12-12): the scrollbar spans the
 // whole list at once, only the rows in view are in the page, and only the window in view is fetched.
-// Seeds 12,000 calls in the call log and 10,000 memories in the Vault, then drags each list to its end.
+// Seeds 37,500 calls in the call log, 10,000 memories in the Vault and 2,000 sessions, then drags each
+// list to its end, also with the mouse on the scrollbar itself.
 //
 //   AX_E2E_ADMIN_PORT=7201 AX_E2E_PLAYWRIGHT_ARGS="e2e/virtual-lists.spec.ts" tools/ax-admin-e2e.sh AX AX_ADMIN
 //
 // AX_E2E_VLIST_REPORT=<file> writes the measurements (fetches, rows in the page, timings) as JSON.
 // AX_E2E_SCREENSHOTS=<dir> saves a screenshot of each list for the docs.
 test.describe.configure({ mode: 'serial' });
+// Headless Chromium hides scrollbars by default; these tests drag them, so they are drawn.
+test.use({ launchOptions: { ignoreDefaultArgs: ['--hide-scrollbars'] } });
 
 const env = (name: string): string => process.env[name] ?? '';
 const ALPHA = env('AX_E2E_ALPHA_URL');
@@ -23,7 +26,8 @@ const AX = env('AX_E2E_AX_BIN');
 const USAGE_DB = env('AX_USAGE_DB');
 const REPORT = env('AX_E2E_VLIST_REPORT');
 const SHOTS = env('AX_E2E_SCREENSHOTS');
-const CALLS = 12_000;
+const CALLS = 37_500;
+const SESSIONS = 2_000;
 const MEMORIES = 10_000;
 const NAME = 'Alpha lists';
 const report: Record<string, unknown> = {};
@@ -32,7 +36,7 @@ const frame = (page: Page) => page.locator('.page-frame:not([hidden])');
 
 test.beforeAll(() => {
   test.setTimeout(300_000);
-  // The call log: 12,000 calls of the project, newest last, one failed in every 50.
+  // The call log: 37,500 calls of the project, newest last, one failed in every 50.
   const project = realpathSync(ALPHA_DIR);
   const usage = new DatabaseSync(USAGE_DB, { timeout: 15_000 });
   const now = Date.now();
@@ -230,8 +234,8 @@ test('sessions: one virtual list, filtered by the server', async ({ page }) => {
 
 test('history: all time is one list of weeks from the first chat or commit, read a week at a time', async ({ page }) => {
   test.setTimeout(120_000);
-  // The first commit of the project, ten weeks ago: History starts there, not in the year 2000.
-  const started = new Date(Date.now() - 70 * 86_400_000).toISOString();
+  // The first commit of the project, three years ago: History starts there, not in the year 2000.
+  const started = new Date(Date.now() - 3 * 365 * 86_400_000).toISOString();
   const git = (...args: string[]) => execFileSync('git', args, { cwd: ALPHA_DIR, stdio: 'pipe', env: { ...process.env, GIT_AUTHOR_DATE: started, GIT_COMMITTER_DATE: started } });
   try { git('rev-parse', '--git-dir'); } catch { git('init', '-q'); }
   git('-c', 'user.name=e2e', '-c', 'user.email=e2e@example.invalid', 'commit', '--allow-empty', '-qm', 'Virtual lists: the first commit');
@@ -254,8 +258,8 @@ test('history: all time is one list of weeks from the first chat or commit, read
   expect(firstAnswer, 'when the history starts').toContain('firstMs');
   if (await weeks.isVisible()) {
     const total = Number(await weeks.getAttribute('data-total'));
-    // From the first commit (or an older first chat) to today: at least the ten weeks since it.
-    expect(total).toBeGreaterThanOrEqual(10);
+    // From the first commit (or an older first chat) to today: the 156 weeks since it.
+    expect(total).toBeGreaterThanOrEqual(156);
     expect(total).toBeLessThan(1000);
     // Only the weeks in view are drawn and read.
     const drawn = await weeks.locator('li.hx-week').count();
@@ -265,4 +269,135 @@ test('history: all time is one list of weeks from the first chat or commit, read
     report.history = { weeks: total, drawn, weekReads: windows.length };
     if (SHOTS) await page.screenshot({ path: `${SHOTS}/ax-admin-page-memory-history.png` });
   }
+});
+
+/**
+ * Drags the scrollbar of `scroller` with the mouse, from its top to past its bottom, in `steps` moves.
+ * At every step the thumb must stay under the cursor: the scroll position follows the distance moved
+ * at one fixed ratio (within a few px of thumb travel), the height of the list never changes while the
+ * thumb is held, and the drag ends at the very end of the list.
+ */
+async function dragScrollbar(page: Page, scroller: Locator, { steps = 24, measured = false } = {}) {
+  await scroller.evaluate((el) => { el.scrollTop = 0; });
+  await page.waitForTimeout(400);
+  const box = await scroller.boundingBox();
+  if (!box) throw new Error('the list has no box');
+  const geo = await scroller.evaluate((el) => {
+    const r = el === document.scrollingElement ? { left: 0, top: 0 } : el.getBoundingClientRect();
+    return { left: r.left + el.clientLeft, top: r.top + el.clientTop, cw: el.clientWidth, ch: el.clientHeight, bar: el.offsetWidth - el.clientWidth - el.clientLeft * 2, sh: el.scrollHeight };
+  });
+  expect(geo.bar, 'the list has a scrollbar to drag').toBeGreaterThan(3);
+  expect(geo.sh, 'the list is taller than its view').toBeGreaterThan(geo.ch * 4);
+  const x = geo.left + geo.cw + geo.bar / 2;
+  const y0 = geo.top + 4;
+  await page.mouse.move(x, y0);
+  await page.mouse.down();
+  await page.waitForTimeout(50);
+  expect(await scroller.evaluate((el) => el.scrollTop), 'the press landed on the thumb, not the track').toBe(0);
+  const track = geo.ch;
+  const samples: { dy: number; top: number; height: number }[] = [];
+  let prev = 0;
+  let slowest = 0;
+  for (let i = 1; i <= steps + 2; i += 1) {
+    const dy = Math.round((track * i) / steps);
+    await page.mouse.move(x, y0 + dy, { steps: 2 });
+    // Read once the browser took in the move: the position has left the last one (or a second
+    // passed, at the end of the track) and holds for a frame. How long that took is the lag.
+    const [top, height, ms] = await scroller.evaluate((el, last) => new Promise<number[]>((done) => {
+      const from = performance.now();
+      const look = () => requestAnimationFrame(() => {
+        const now = el.scrollTop;
+        if (now === last && performance.now() - from < 1000) { look(); return; }
+        requestAnimationFrame(() => (el.scrollTop === now ? done([now, el.scrollHeight, performance.now() - from]) : look()));
+      });
+      look();
+    }), prev);
+    if (top !== prev) slowest = Math.max(slowest, ms!);
+    prev = top!;
+    samples.push({ dy, top: top!, height: height! });
+  }
+  await page.mouse.up();
+  const max = geo.sh - geo.ch;
+  // The height of the list never changed while the thumb was held.
+  expect(new Set(samples.map((s) => s.height)), 'the list kept its height during the drag').toEqual(new Set([geo.sh]));
+  // One straight line from cursor to scroll position: the thumb tracks the cursor at every step. The
+  // line is fitted through the first and the last step before the end (the browser may start the thumb a
+  // few px after the press); every step in between must lie on it, in px of thumb travel.
+  // Left out: the first step (the browser takes up the grab) and any step where the thumb meets the
+  // end of its track (the position is clamped there).
+  const inside = samples.filter((s) => s.top > 0 && s.top < max - 1);
+  const rates = inside.slice(1).map((s, i) => (s.top - inside[i]!.top) / (s.dy - inside[i]!.dy)).sort((x, y) => x - y);
+  const usual = rates[Math.floor(rates.length / 2)] ?? 0;
+  // The thumb meets the end of its track where a step moves the list much less than the usual step.
+  const meets = inside.findIndex((s, i) => i > 0 && (s.top - inside[i - 1]!.top) / (s.dy - inside[i - 1]!.dy) < usual * 0.9);
+  const moving = inside.slice(1, meets > 0 ? meets - 1 : undefined);
+  expect(moving.length, 'steps between the top and the end').toBeGreaterThan(steps / 2);
+  const a = moving[0]!;
+  const z = moving[moving.length - 1]!;
+  const ratio = (z.top - a.top) / (z.dy - a.dy);
+  expect(ratio).toBeGreaterThan(0);
+  let worst = 0;
+  for (const s of moving) worst = Math.max(worst, Math.abs((s.top - a.top) / ratio - (s.dy - a.dy)));
+  expect(worst, 'px between the cursor and the thumb').toBeLessThan(3);
+  // A drag to the bottom ends at the very end of the list (the browser may place the last few px,
+  // less than one px of thumb travel, a frame after the thumb meets the end of its track).
+  expect(max - samples[samples.length - 1]!.top, 'px short of the end while the thumb is held').toBeLessThan(Math.max(2, ratio));
+  await page.waitForTimeout(500);
+  const after = await scroller.evaluate((el) => [el.scrollTop, el.scrollHeight - el.clientHeight]);
+  // A list of rows alike keeps its height; one of rows that differ (the weeks of History) takes in
+  // the heights it measured once the drag is over, and stays at the end.
+  if (!measured) expect(after[1], 'the list kept its height after the drag').toBe(max);
+  expect(after[0], 'scrollTop at the end of the drag').toBeGreaterThanOrEqual(after[1]! - 1);
+  return { steps: samples.length, slowestStepMs: Math.round(slowest), scrollHeight: geo.sh, pxPerCursorPx: Math.round(ratio * 10) / 10, worstPx: Math.round(worst * 100) / 100, endTop: after[0], endMax: after[1] };
+}
+
+test('dragging the scrollbar: the thumb stays under the cursor and reaches the end, on every big list', async ({ page }) => {
+  test.setTimeout(240_000);
+  // Sessions: 2,000 of the project, registered as ax registers one, so the list has a scrollbar.
+  execFileSync(AX, ['preflight', '--prompt', 'Seed the sessions list'], { cwd: ALPHA_DIR, stdio: 'pipe' });
+  const usage = new DatabaseSync(USAGE_DB, { timeout: 15_000 });
+  const own = usage.prepare('SELECT project_id FROM ax_session ORDER BY updated_at_ms DESC LIMIT 1').get() as { project_id: string } | undefined;
+  if (own) {
+    const now = Date.now();
+    const insert = usage.prepare("INSERT OR IGNORE INTO ax_session (project_id, session_id, status, source, agent, title, origin, created_at_ms, updated_at_ms) VALUES (?, ?, 'completed', 'cli', 'claude', ?, 'registered', ?, ?)");
+    usage.exec('BEGIN');
+    for (let i = 0; i < SESSIONS; i += 1) insert.run(own.project_id, `vl-session-${i}`, `Seeded session ${i}`, now - (i + 10) * 60_000, now - (i + 10) * 60_000);
+    usage.exec('COMMIT');
+  }
+  usage.close();
+  await connect(page);
+  const drags: Record<string, unknown> = {};
+
+  await page.goto('/#/activity/logs');
+  const log = frame(page).locator('.log-scroll.vlist');
+  await expect(log).toBeVisible({ timeout: 30_000 });
+  await expect(log.locator('tbody tr.log-row:not(.log-row--placeholder)').first()).toBeVisible();
+  const total = Number(await log.getAttribute('data-total'));
+  drags.callLog = await dragScrollbar(page, log);
+  await expect(log.locator(`tbody tr.log-row:not(.log-row--placeholder)[aria-rowindex="${total + 1}"]`)).toBeVisible({ timeout: 20_000 });
+
+  await page.goto('/#/memory/vault');
+  const vault = frame(page).getByRole('listbox', { name: 'Memories' });
+  await expect(vault.locator('[role=option]').first()).toBeVisible({ timeout: 30_000 });
+  const memories = Number(await vault.getAttribute('data-total'));
+  drags.vault = await dragScrollbar(page, vault);
+  await expect(vault.locator(`[role=option][aria-posinset="${memories}"]`)).toBeVisible({ timeout: 20_000 });
+
+  await page.goto('/#/memory/sessions');
+  const sessions = frame(page).getByRole('listbox', { name: 'Sessions' });
+  await expect(sessions.locator('[role=option]').first()).toBeVisible({ timeout: 30_000 });
+  const sessionTotal = Number(await sessions.getAttribute('data-total'));
+  expect(sessionTotal).toBeGreaterThanOrEqual(SESSIONS);
+  drags.sessions = await dragScrollbar(page, sessions);
+  await expect(sessions.locator(`[role=option][aria-posinset="${sessionTotal}"]`)).toBeVisible({ timeout: 20_000 });
+
+  // History scrolls with the page: the page's scrollbar is the one dragged.
+  await page.goto('/#/memory/history');
+  const weeks = frame(page).locator('ol.hx-weeks.vlist');
+  await expect(weeks).toBeVisible({ timeout: 30_000 });
+  const content = page.locator('.content');
+  drags.history = await dragScrollbar(page, content, { measured: true });
+  const weekTotal = Number(await weeks.getAttribute('data-total'));
+  await expect(weeks.locator(`li.hx-week[data-vindex="${weekTotal - 1}"]`)).toBeVisible({ timeout: 20_000 });
+  report.drags = drags;
 });
