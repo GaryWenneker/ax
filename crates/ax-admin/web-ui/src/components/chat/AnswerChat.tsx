@@ -40,6 +40,11 @@ export interface AnswerChatProps {
    * used when the model is off or gives no usable answer. Defaults to `fallback` for the first question only.
    */
   fallbackFor?: ((question: string, first: boolean) => { text: string; reaction: string | null } | null) | undefined;
+  /**
+   * ax's own answer to a question, before any model: a follow-up that asks for the
+   * earlier answer in another layout (a table, a list per day) is laid out by the page.
+   */
+  ownAnswer?: ((question: string, first: boolean) => { text: string; reaction: string | null } | null) | undefined;
   /** With `pageFirst`: the model also writes a short summary on top of the page's answer (grounded; dropped when it fails). */
   summarize?: boolean;
   /**
@@ -98,7 +103,8 @@ export function AnswerText({ message, shown }: { message: ChatMessage; shown: st
   const text = useMemo(() => prettyFences(shown), [shown]);
   const live = message.state === 'streaming';
   // A page-written answer types itself out once, when it is new.
-  const [fresh] = useState(() => message.byPage === true && Date.now() - message.at < 3_000);
+  // Markdown with structure (a table, a list, links) shows as Markdown at once.
+  const [fresh] = useState(() => message.byPage === true && Date.now() - message.at < 3_000 && !/^\s*(\||- |\d+\. )|\]\(https?:/m.test(message.text));
   if (fresh) return <Typewriter paragraphs={message.text.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean)} />;
   return (
     <div className="model-answer" aria-busy={live} data-done={!live} data-testid="model-answer">
@@ -130,7 +136,7 @@ export function Folded({ children }: { children: ReactNode }) {
  * first question comes from the page's search box; follow-ups from the composer
  * carry the earlier turns. Kept per page in sessionStorage; New chat clears it.
  */
-export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst = false, fallback = null, fallbackFor, summarize = false, ground, renderAnswer, title = 'Chat with ax', about = '', placeholder = 'Ask a follow-up question…' }: AnswerChatProps) {
+export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst = false, fallback = null, fallbackFor, ownAnswer, summarize = false, ground, renderAnswer, title = 'Chat with ax', about = '', placeholder = 'Ask a follow-up question…' }: AnswerChatProps) {
   const { id: connectionId } = useActiveConnection();
   const toast = useToast();
   const [chat, setChat] = useState<Chat>(() => loadChat(sessionStore(), chatKey));
@@ -155,6 +161,8 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
   pageFirstRef.current = pageFirst;
   const fallbackForRef = useRef(fallbackFor);
   fallbackForRef.current = fallbackFor;
+  const ownAnswerRef = useRef(ownAnswer);
+  ownAnswerRef.current = ownAnswer;
   const summarizeRef = useRef(summarize);
   summarizeRef.current = summarize;
 
@@ -250,6 +258,13 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
       return true;
     };
     const failed = () => { if (!own(true)) commit(update(chatRef.current, replyId, { state: 'failed' })); };
+    const laidOut = ownAnswerRef.current?.(question.text, first) ?? null;
+    if (laidOut) {
+      let next = update(chatRef.current, replyId, { text: laidOut.text, state: 'done', byPage: true, at: Date.now() });
+      next = setAxReaction(next, question.id, laidOut.reaction);
+      commit(next);
+      return;
+    }
     const status = await answerStatus(connectionId);
     const on = status?.available === true;
     setModelOn(on);

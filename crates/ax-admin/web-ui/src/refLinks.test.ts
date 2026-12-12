@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { commitUrl, fileAtCommitUrl, findRefs, refUrl, remoteToWeb } from './refLinks.ts';
+import { commitUrl, fileAtCommitUrl, findRefs, refSegments, refUrl, remoteToWeb } from './refLinks.ts';
 
 const web = (r: string) => {
   const w = remoteToWeb(r);
@@ -64,7 +64,7 @@ test('pull requests, issues and work items are found in text', () => {
   const gh = remoteToWeb('git@github.com:acme/app.git');
   const refs = findRefs('History: answer with links (#564). See PR 12 and https://github.com/acme/app/issues/9, pull request #12 again', gh);
   assert.deepEqual(refs.map((r) => [r.kind, r.number, r.url]), [
-    ['issue', 564, 'https://github.com/acme/app/issues/564'],
+    ['pr', 564, 'https://github.com/acme/app/pull/564'],
     ['pr', 12, 'https://github.com/acme/app/pull/12'],
     ['issue', 9, 'https://github.com/acme/app/issues/9'],
   ]);
@@ -85,4 +85,44 @@ test('pull requests, issues and work items are found in text', () => {
   // Without a remote the number is still found, with no page.
   assert.deepEqual(findRefs('PR 3').map((r) => [r.number, r.url]), [[3, null]]);
   assert.deepEqual(findRefs('colour #fff and C# code, issue#x'), []);
+});
+
+test('a commit links to its page on every forge, from https and ssh remotes', () => {
+  const sha = '0ef6284ba1c2';
+  const cases: [string, string][] = [
+    ['https://github.com/acme/app.git', 'https://github.com/acme/app/commit/0ef6284ba1c2'],
+    ['git@github.com:acme/app.git', 'https://github.com/acme/app/commit/0ef6284ba1c2'],
+    ['ssh://git@github.com/acme/app', 'https://github.com/acme/app/commit/0ef6284ba1c2'],
+    ['https://gitlab.com/group/sub/app.git', 'https://gitlab.com/group/sub/app/-/commit/0ef6284ba1c2'],
+    ['git@gitlab.example.com:group/app.git', 'https://gitlab.example.com/group/app/-/commit/0ef6284ba1c2'],
+    ['ssh://git@gitlab.example.com:2222/group/app.git', 'https://gitlab.example.com/group/app/-/commit/0ef6284ba1c2'],
+    ['https://dev.azure.com/acme/Shop/_git/web', 'https://dev.azure.com/acme/Shop/_git/web/commit/0ef6284ba1c2'],
+    ['git@ssh.dev.azure.com:v3/acme/Shop/web', 'https://dev.azure.com/acme/Shop/_git/web/commit/0ef6284ba1c2'],
+    ['https://acme.visualstudio.com/Shop/_git/web', 'https://acme.visualstudio.com/Shop/_git/web/commit/0ef6284ba1c2'],
+    ['acme@vs-ssh.visualstudio.com:v3/acme/Shop/web', 'https://acme.visualstudio.com/Shop/_git/web/commit/0ef6284ba1c2'],
+    ['git@bitbucket.org:team/app.git', 'https://bitbucket.org/team/app/commits/0ef6284ba1c2'],
+    ['https://user:secret@bitbucket.org/team/app.git', 'https://bitbucket.org/team/app/commits/0ef6284ba1c2'],
+  ];
+  for (const [remote, url] of cases) assert.equal(commitUrl(remoteToWeb(remote), sha), url, remote);
+  assert.equal(commitUrl(remoteToWeb(null), sha), null);
+  assert.equal(commitUrl(remoteToWeb('/Users/me/repo'), sha), null);
+});
+
+test('a commit subject is cut into text and links to its pull request or work item', () => {
+  const gh = remoteToWeb('git@github.com:acme/app.git');
+  assert.deepEqual(refSegments('Ledger in cents (#564)', gh).map((s) => [s.text, s.ref?.url ?? null]), [
+    ['Ledger in cents (', null], ['#564', 'https://github.com/acme/app/pull/564'], [')', null],
+  ]);
+  assert.deepEqual(refSegments('Merge pull request #12 from acme/x', gh).map((s) => s.ref?.url ?? null), [null, 'https://github.com/acme/app/pull/12', null]);
+  const gl = remoteToWeb('git@gitlab.com:group/app.git');
+  assert.equal(refSegments('Merge pull request #12 from x', gl)[1]!.ref?.url, 'https://gitlab.com/group/app/-/merge_requests/12');
+  const ado = remoteToWeb('https://dev.azure.com/acme/Shop/_git/web');
+  assert.deepEqual(refSegments('Merged PR 77: fix AB#123', ado).filter((s) => s.ref).map((s) => s.ref!.url), [
+    'https://dev.azure.com/acme/Shop/_git/web/pullrequest/77', 'https://dev.azure.com/acme/Shop/_workitems/edit/123',
+  ]);
+  const bb = remoteToWeb('git@bitbucket.org:team/app.git');
+  assert.equal(refSegments('Merged in feature (pull request #9)', bb).find((s) => s.ref)?.ref?.url, 'https://bitbucket.org/team/app/pull-requests/9');
+  // No remote: the text stays as it is, the reference without a page.
+  assert.deepEqual(refSegments('Fix (#5)', null).map((s) => s.text).join(''), 'Fix (#5)');
+  assert.deepEqual(refSegments('plain subject', gh), [{ text: 'plain subject', ref: null }]);
 });

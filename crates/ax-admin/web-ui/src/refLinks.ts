@@ -141,19 +141,15 @@ const WI_WORDS = /\b(?:work\s*item|werk\s*item)\s*#?(\d{1,7})\b/gi;
 // "(#42)" or "#42" alone: a GitHub pull request or issue; on Azure DevOps a work item.
 const HASH_REF = /(^|[\s(,[])#(\d{1,7})\b/g;
 
-/**
- * Every pull request, issue and work item named in `text`, each once, in the
- * order they appear. Full URLs are kept as they are; numbers get the page of
- * `repo` when it is known.
- */
-export function findRefs(text: string, repo: RepoWeb | null = null): Ref[] {
-  const found: { at: number; ref: Ref }[] = [];
+/** Where each reference sits in `text`, in order, overlapping ones left out. */
+function locateRefs(text: string, repo: RepoWeb | null): { at: number; end: number; ref: Ref }[] {
+  const found: { at: number; end: number; ref: Ref }[] = [];
   const taken: [number, number][] = [];
   const free = (at: number, end: number) => !taken.some(([a, b]) => at < b && end > a);
   const add = (at: number, end: number, ref: Ref) => {
     if (!free(at, end)) return;
     taken.push([at, end]);
-    found.push({ at, ref });
+    found.push({ at, end, ref });
   };
   for (const m of text.matchAll(GH_URL)) {
     const kind: RefKind = m[3]!.toLowerCase() === 'pull' ? 'pr' : 'issue';
@@ -181,15 +177,49 @@ export function findRefs(text: string, repo: RepoWeb | null = null): Ref[] {
   for (const m of text.matchAll(HASH_REF)) {
     const at = m.index! + m[1]!.length;
     const n = Number(m[2]);
-    const kind: RefKind = repo?.forge === 'azure' ? 'workitem' : 'issue';
+    // "(#564)" closing a GitHub commit subject is the pull request it was merged by.
+    const merged = repo?.forge === 'github' && m[1] === '(' && text[m.index! + m[0].length] === ')';
+    const kind: RefKind = repo?.forge === 'azure' ? 'workitem' : merged ? 'pr' : 'issue';
     // GitHub sends /issues/N on to the pull request when N is one.
     add(at, at + m[0].length - m[1]!.length, { kind, number: n, label: `#${n}`, url: refUrl(repo, kind, n), forge: repo?.forge ?? null });
   }
+  return found.sort((a, b) => a.at - b.at);
+}
+
+/**
+ * Every pull request, issue and work item named in `text`, each once, in the
+ * order they appear. Full URLs are kept as they are; numbers get the page of
+ * `repo` when it is known.
+ */
+export function findRefs(text: string, repo: RepoWeb | null = null): Ref[] {
   const seen = new Set<string>();
-  return found.sort((a, b) => a.at - b.at).map((f) => f.ref).filter((r) => {
+  return locateRefs(text, repo).map((f) => f.ref).filter((r) => {
     const key = `${r.kind === 'issue' ? 'pr' : r.kind}|${r.number}`;
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
   });
 }
+
+/** A piece of text: plain, or a reference with the words that named it. */
+export type RefSegment = { text: string; ref: null } | { text: string; ref: Ref };
+
+/**
+ * `text` cut into plain pieces and references, so a commit subject such as
+ * "Ledger in cents (#42)" or "Merge pull request #12 from acme/x" can show its
+ * references as links where they stand.
+ */
+export function refSegments(text: string, repo: RepoWeb | null = null): RefSegment[] {
+  const out: RefSegment[] = [];
+  let from = 0;
+  for (const { at, end, ref } of locateRefs(text, repo)) {
+    if (at > from) out.push({ text: text.slice(from, at), ref: null });
+    out.push({ text: text.slice(at, end), ref });
+    from = end;
+  }
+  if (from < text.length) out.push({ text: text.slice(from), ref: null });
+  return out;
+}
+
+/** The short form of a commit hash, as git shows it. */
+export const shortSha = (hash: string) => hash.slice(0, 7);

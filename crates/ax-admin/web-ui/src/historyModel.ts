@@ -24,6 +24,8 @@ export interface HistoryCommit {
   hash: string;
   subject: string;
   folder: string | null;
+  /** The git remote of the repository it was read from (no credentials), for its page on the forge. */
+  remote?: string | null;
 }
 
 /** One day of an overview: its chats (with the turns of that day) and commits. */
@@ -111,7 +113,7 @@ export function parseHistory(raw: unknown): HistoryAnswer | null {
   if (!isRecord(raw)) return null;
   if (Array.isArray(raw.chats) && ('sinceMs' in raw || Array.isArray(raw.commits)) && !Array.isArray(raw.entries)) {
     const chats = list(raw.chats).map(chatFrom).filter((c): c is HistoryChat => c !== null);
-    const commits = list(raw.commits).filter(isRecord).map((c) => ({ atMs: num(c.atMs), hash: str(c.hash), subject: str(c.subject), folder: strOrNull(c.folder) }));
+    const commits = list(raw.commits).filter(isRecord).map((c) => ({ atMs: num(c.atMs), hash: str(c.hash), subject: str(c.subject), folder: strOrNull(c.folder), remote: strOrNull(c.remote) ?? strOrNull(raw.remote) }));
     return { kind: 'overview', sinceMs: num(raw.sinceMs), untilMs: num(raw.untilMs), days: groupByDay(chats, commits) };
   }
   if (Array.isArray(raw.entries)) {

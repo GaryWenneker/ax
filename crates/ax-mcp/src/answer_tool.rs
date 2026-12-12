@@ -83,7 +83,7 @@ where
                 Found { history, memories }
             };
             // A follow-up in a chat: its earlier turns, oldest first.
-            let conversation = args.get("conversation").filter(|v| v.is_array());
+            let conversation = earlier_turns(&args);
             let job = answer_model::start_answer(
                 &question,
                 found.history.as_ref(),
@@ -204,7 +204,7 @@ pub fn kind_of(job: &str) -> Option<JobKind> {
 pub fn schema() -> Value {
     json!({
         "name": "ax_answer",
-        "description": "A short Markdown answer from ax's local answer model over what ax found (history, memories); CLI: ax answer. It never replaces you, the agent. action=start {question, history?, memories?, conversation?} returns {job} at once ({available:false} without a model); poll {job} returns {text, reaction, done}; cancel {job}; jobs lists running model jobs; choose {job, choice: wait|skip} answers a preflight model job; status. Code search: terms {question} writes search terms for code names (Dutch and English; poll returns `terms`), code {question, symbols:[{kind,name,file,signature?,doc?}]} a short answer citing them as [1], [2].",
+        "description": "A short Markdown answer from ax's local answer model over what ax found (history, memories); CLI: ax answer. It never replaces you, the agent. action=start {question, history?, memories?, earlierTurns?} returns {job} at once ({available:false} without a model); poll {job} returns {text, reaction, done}; cancel {job}; jobs lists running model jobs; choose {job, choice: wait|skip} answers a preflight model job; status. Code search: terms {question} writes search terms for code names (Dutch and English; poll returns `terms`), code {question, symbols:[{kind,name,file,signature?,doc?}]} a short answer citing them as [1], [2].",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -216,7 +216,7 @@ pub fn schema() -> Value {
                 "question": { "type": "string" },
                 "history": { "type": "object", "description": "An ax_history format=json answer; found by ax when left out." },
                 "memories": { "type": "object", "description": "An ax_recall answer; found by ax when left out." },
-                "conversation": { "type": "array", "items": { "type": "object" }, "description": "start and code: the earlier turns of a chat this question follows up on, oldest first: [{role: user|assistant, text}]; the last 6 are used." },
+                "earlierTurns": { "type": "array", "items": { "type": "object" }, "description": "start and code: the earlier turns of a chat this question follows up on, oldest first: [{role: user|assistant, text}]; the last 6 are used." },
                 "job": { "type": "string" },
                 "symbols": { "type": "array", "items": { "type": "object" }, "description": "code: the symbols found, numbered in this order." },
                 "choice": { "type": "string", "enum": ["wait", "skip"] }
@@ -292,4 +292,12 @@ mod tests {
         assert_eq!(p["done"], true);
         assert_eq!(p["state"], "cancelled");
     }
+}
+
+/// The earlier turns of the chat a follow-up belongs to (`earlierTurns`, `[{role, text}]`).
+/// Not named `conversation`: over remote MCP that key is a chat id and is checked as one.
+pub(crate) fn earlier_turns(args: &Value) -> Option<&Value> {
+    args.get("earlierTurns")
+        .or_else(|| args.get("conversation"))
+        .filter(|v| v.is_array())
 }

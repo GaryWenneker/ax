@@ -40,6 +40,9 @@ pub struct OverviewCommit {
     /// The git folder the commit was read from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+    /// That folder's git remote (credentials dropped), so a commit links to its page on the forge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
 }
 
 /// Commits an overview lists per day (the latest ones).
@@ -316,6 +319,7 @@ pub fn commits_in_period(
         return Vec::new();
     }
     let mut seen = std::collections::BTreeSet::new();
+    let remote = ax_memory::commit_show::repo_remote(root);
     let mut commits: Vec<OverviewCommit> = String::from_utf8_lossy(&output.stdout)
         .lines()
         .filter_map(|line| {
@@ -328,6 +332,7 @@ pub fn commits_in_period(
                 hash: hash.to_string(),
                 subject: subject.to_string(),
                 folder: Some(root.display().to_string()),
+                remote: remote.clone(),
             })
         })
         .collect();
@@ -1211,6 +1216,7 @@ mod filter_tests {
             hash: hash.into(),
             subject: subject.into(),
             folder: Some(folder.into()),
+            remote: None,
         }
     }
 

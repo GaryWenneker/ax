@@ -572,6 +572,24 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
     },
   },
   {
+    // The timeline of yesterday: each commit's hash opens it on GitHub (the seeded remote is
+    // git@github.com:acme/ledger.git), and "(#42)" in a subject opens the pull request.
+    name: 'ax-admin-detail-history-commit-links', route: '/#/memory/history',
+    ready: async (page) => {
+      const frame = page.locator('.page-frame:not([hidden])');
+      await frame.getByRole('radio', { name: 'Yesterday' }).click();
+      const line = frame.locator('.hx-commit').filter({ hasText: 'never floats' }).first();
+      await expect(line).toBeVisible({ timeout: 30_000 });
+      const hash = line.getByTestId('commit-hash');
+      await expect(hash).toHaveAttribute('href', /^https:\/\/github\.com\/acme\/ledger\/commit\/[0-9a-f]{7,}$/);
+      await expect(hash).toHaveAttribute('target', '_blank');
+      await expect(line.getByRole('link', { name: '#42' })).toHaveAttribute('href', 'https://github.com/acme/ledger/pull/42');
+      await line.scrollIntoViewIfNeeded();
+      await line.hover();
+      await page.waitForTimeout(300);
+    },
+  },
+  {
     // A period question in Dutch is answered by ax itself; a model that gives nothing usable
     // (here: an empty answer) never turns it into "could not answer". The follow-up about the
     // same period falls back to ax's own answer with a muted note.
@@ -601,7 +619,7 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
     // latest answer. The answer model is mocked, so the picture needs no model.
     name: 'ax-admin-detail-history-chat-thread', route: '/#/memory/history',
     ready: async (page) => {
-      await mockAnswerModel(page, (args) => (Array.isArray(args.conversation) && args.conversation.length > 0
+      await mockAnswerModel(page, (args) => (Array.isArray(args.earlierTurns) && args.earlierTurns.length > 0
         ? { reaction: '👀', text: '- The cause came first: the ledger summed floats, so its total was off by a cent [1]\n- Rounding each invoice line to whole cents followed and made the totals agree [2]' }
         : { reaction: '🔍', text: '- Found why the ledger total was off by a cent: it summed floats instead of cents [1]\n- Rounded each invoice line to whole cents, so invoice totals and the ledger agree [2]' }));
       const frame = page.locator('.page-frame:not([hidden])');
@@ -657,7 +675,7 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
     // with a follow-up, a reaction and the hover bar. The answer model is mocked.
     name: 'ax-admin-detail-search-chat', route: '/#/code/search',
     ready: async (page) => {
-      await mockAnswerModel(page, (args) => (Array.isArray(args.conversation) && args.conversation.length > 0
+      await mockAnswerModel(page, (args) => (Array.isArray(args.earlierTurns) && args.earlierTurns.length > 0
         ? { reaction: '👍', text: '- It records the payment as a new ledger row; a correction is another row, never an edit [1]' }
         : { reaction: '🔍', text: '- A payment is recorded in the ledger by the first result [1]\n- The amounts it writes are whole cents [1][2]' }));
       const frame = page.locator('.page-frame:not([hidden])');

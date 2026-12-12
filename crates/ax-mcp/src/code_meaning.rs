@@ -119,7 +119,7 @@ pub fn answer_action(action: &str, args: &Value) -> Result<Value, String> {
                 .cloned()
                 .unwrap_or_default();
             // A follow-up in a chat: its earlier turns, oldest first.
-            let conversation = args.get("conversation").filter(|v| v.is_array());
+            let conversation = crate::answer_tool::earlier_turns(&args);
             code::start_answer(question, &symbols, conversation)?
         }
     };

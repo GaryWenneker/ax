@@ -83,10 +83,19 @@ function infoFrom(value: unknown): RemoteInfo {
 
 let csrf = '';
 
-async function request(method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, body?: unknown, keepalive = false): Promise<Fields> {
-  let response: Response;
+/** A 403 because the page's request token is no longer the one ax-admin holds (it restarted). */
+export function isStaleToken(status: number, data: unknown): boolean {
+  if (status !== 403) return false;
+  const error = fields(data);
+  return /request token/i.test(text(error.error)) || text(error.code) === 'csrf';
+}
+
+/** Fired once when ax-admin restarted under an open page and a fresh token did not help. */
+export const ADMIN_RESTARTED = 'ax-admin:restarted';
+
+async function send(method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, body: unknown, keepalive: boolean): Promise<Response> {
   try {
-    response = await fetch(`/api${path}`, {
+    return await fetch(`/api${path}`, {
       method,
       headers: {
         ...(body === undefined ? {} : { 'content-type': 'application/json' }),
@@ -99,7 +108,25 @@ async function request(method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, 
   } catch {
     throw new ApiError(0, 'admin_unreachable', 'ax-admin is not running. Start it again and reload this page.');
   }
-  const data: unknown = await response.json().catch(() => null);
+}
+
+async function request(method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, body?: unknown, keepalive = false): Promise<Fields> {
+  let response = await send(method, path, body, keepalive);
+  let data: unknown = await response.json().catch(() => null);
+  // ax-admin restarted under this page: its token is stale. Fetch a fresh one once and try again.
+  if (method !== 'GET' && isStaleToken(response.status, data)) {
+    const fresh = await send('GET', '/connections', undefined, false).catch(() => null);
+    const list = fresh && fresh.ok ? fields(await fresh.json().catch(() => null)) : null;
+    if (list && typeof list.csrf === 'string') {
+      csrf = list.csrf;
+      response = await send(method, path, body, keepalive);
+      data = await response.json().catch(() => null);
+    }
+    if (isStaleToken(response.status, data)) {
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event(ADMIN_RESTARTED));
+      throw new ApiError(403, 'admin_restarted', 'AX Admin restarted. Reload the page to go on.');
+    }
+  }
   if (!response.ok) {
     const error = fields(data);
     throw new ApiError(

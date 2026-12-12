@@ -15,7 +15,7 @@ import type { SessionLinks } from '../useSessionLinks';
 import Blade from '../ui/Blade';
 import Icon from '../ui/Icon';
 import Thinking from '../ui/Thinking';
-import { CommitBlade, HashChip, OutLink, RefChips } from './CommitView';
+import { CommitBlade, HashChip, OutLink, RefChips, RefText } from './CommitView';
 import Markdown from './Markdown';
 import type { ModelReply } from './ModelAnswer';
 import SessionLink from './SessionLink';
@@ -101,19 +101,19 @@ function SourceCard({ e, repo, links, onOpen, flash }: { e: Evidence; repo: Repo
           <Icon name={KIND_ICON[e.kind]} />
           <span className="ga-kind">{e.memoryKind && e.kind === 'memory' ? e.memoryKind : KIND_LABEL[e.kind]}</span>
           {e.atMs > 0 && <time className="hint" dateTime={new Date(e.atMs).toISOString()}>{date(e.atMs)}</time>}
-          {e.kind === 'commit' && <HashChip hash={e.id} onOpen={() => onOpen({ kind: 'commit', hash: e.id })} />}
+          {e.kind === 'commit' && <HashChip hash={e.id} repo={repo} onOpen={() => onOpen({ kind: 'commit', hash: e.id })} />}
           {e.session && <SessionLink id={e.session} max={40} onOpen={() => onOpen({ kind: 'chat', session: e.session!, at: e.atMs, snippet: e.title })} action="Show the chat" />}
           <RefChips refs={e.refs} />
         </p>
         <p className="ga-source-title">
           {e.kind === 'turn' ? <button type="button" className="ga-link" onClick={() => onOpen({ kind: 'turn', id: e.id })}>{e.title}</button>
             : e.kind === 'memory' && links.canVault ? <button type="button" className="ga-link" onClick={() => links.toMemory(e.id)}>{e.title}</button>
-              : e.title}
+              : e.kind === 'commit' ? <RefText text={e.title} repo={repo} /> : e.title}
         </p>
         {e.outcome && e.kind !== 'chat' && <p className="ga-source-text hint">{e.outcome}</p>}
         {(e.files.length > 0 || e.commits.length > 0) && (
           <p className="ga-source-links">
-            {e.commits.filter((c) => c !== e.id).slice(0, 4).map((c) => <HashChip key={c} hash={c} onOpen={() => onOpen({ kind: 'commit', hash: c })} />)}
+            {e.commits.filter((c) => c !== e.id).slice(0, 4).map((c) => <HashChip key={c} hash={c} repo={repo} onOpen={() => onOpen({ kind: 'commit', hash: c })} />)}
             {e.files.slice(0, 5).map((f) => <button key={f} type="button" className="ga-file mono" title={`Open ${f} on the Files page`} onClick={() => nav.go('code-files', f)}><Icon name="file" />{f.split('/').pop()}</button>)}
             {e.files.length > 5 && <span className="hint">+{e.files.length - 5} more</span>}
           </p>
@@ -343,7 +343,7 @@ export function FilesChangedAnswer({ since, until, periodName, lang, filters, li
                   <span className={`cm-status cm-status--${f.status ?? 'x'}`} title={statusName(f.status)} aria-label={statusName(f.status)}>{f.status ?? '•'}</span>
                   <button type="button" className="ga-link cm-name mono" title={`Open ${f.path} on the Files page`} onClick={() => nav.go('code-files', f.path)}>{r.name}</button>
                   {f.binary ? <span className="cm-binary">binary</span> : <span className="cm-nums"><span className="cm-add">+{f.added}</span> <span className="cm-del">−{f.removed}</span></span>}
-                  {f.commits.slice(0, 3).map((c) => <HashChip key={c.hash} hash={c.hash} onOpen={() => setOpen({ kind: 'commit', hash: c.hash })} />)}
+                  {f.commits.slice(0, 3).map((c) => <HashChip key={c.hash} hash={c.hash} repo={repo} onOpen={() => setOpen({ kind: 'commit', hash: c.hash })} />)}
                   {f.commits.length > 3 && <span className="hint">+{f.commits.length - 3}</span>}
                 </span>
                 {web && <OutLink href={web} className="cm-file-out" title={`Open ${f.path} on ${new URL(web).host}`}><Icon name="link-external" /></OutLink>}

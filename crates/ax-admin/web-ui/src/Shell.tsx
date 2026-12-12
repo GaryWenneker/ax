@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
-import { ApiError, callTool, discoverLocal, restartLocal, updateStatus, type Connection, type LocalServer, type RemoteInfo } from './api';
+import { ADMIN_RESTARTED, ApiError, callTool, discoverLocal, restartLocal, updateStatus, type Connection, type LocalServer, type RemoteInfo } from './api';
 import UpdateBanner from './components/UpdateBanner';
 import { footerBadge, type UpdateStatus } from './updateModel';
 import { useAccent } from './accent';
@@ -398,6 +398,7 @@ export default function Shell(props: Props) {
 
               <main ref={main} className="content" id="main-content" tabIndex={-1}>
                 <UpdateBanner status={update} serverVersion={serverVersion} onStatus={setUpdate} focus={updateFocus} />
+                <RestartedBar />
                 {outdated && (
                   <div className="update-bar" role="status">
                     <Icon name="sync" />
@@ -587,4 +588,22 @@ function Palette({ store, pages, go, mode, setMode, onClose, onSettings }: {
     go('memory-history', text);
   }, [go]);
   return <CommandPalette commands={commands} onClose={onClose} onAsk={modelOn ? onAsk : null} />;
+}
+
+/** ax-admin restarted under this page and a fresh request token did not help: say so, with a reload. */
+function RestartedBar() {
+  const [restarted, setRestarted] = useState(false);
+  useEffect(() => {
+    const on = () => setRestarted(true);
+    window.addEventListener(ADMIN_RESTARTED, on);
+    return () => window.removeEventListener(ADMIN_RESTARTED, on);
+  }, []);
+  if (!restarted) return null;
+  return (
+    <div className="update-bar" role="alert" data-testid="admin-restarted">
+      <Icon name="refresh" />
+      <span><strong>AX Admin restarted.</strong> Reload the page to go on; what you changed here is kept where it was saved.</span>
+      <button type="button" className="btn btn-sm" onClick={() => window.location.reload()}>Reload</button>
+    </div>
+  );
 }

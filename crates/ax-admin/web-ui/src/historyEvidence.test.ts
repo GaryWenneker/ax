@@ -59,7 +59,7 @@ test('evidence: relevant, deduplicated, numbered, with refs; the answer cites it
   assert.equal(ev.filter((e) => e.id === 'abc1234').length, 1);
   assert.deepEqual(ev.map((e) => e.n), ev.map((_, i) => i + 1));
   const commit = ev.find((e) => e.id === 'abc1234')!;
-  assert.deepEqual(commit.refs.map((r) => r.url), ['https://github.com/acme/ax/issues/564']);
+  assert.deepEqual(commit.refs.map((r) => r.url), ['https://github.com/acme/ax/pull/564']);
 
   const items = answerItems(ev);
   const turnItem = items.find((i) => i.text.startsWith('Stored every agent turn'))!;
@@ -120,5 +120,5 @@ test('model lines without a citation are dropped; numbers in prose are not trust
   ] }];
   const ev = overviewEvidence(days, 'git@github.com:a/b.git');
   assert.deepEqual(ev.map((e) => [e.n, e.kind, e.title]), [[1, 'chat', 'Fix the vault'], [2, 'commit', 'Vault: keep engrams (#7)']]);
-  assert.equal(ev[1]!.refs[0]!.url, 'https://github.com/a/b/issues/7');
+  assert.equal(ev[1]!.refs[0]!.url, 'https://github.com/a/b/pull/7');
 });

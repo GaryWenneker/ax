@@ -1,8 +1,8 @@
 import { useMemo, useState } from 'react';
 import { commitTreeRows, diffStat, type CommitTreeRow, parseCommitDetail, statBlocks, statusName, type CommitFile, type CommitView } from '../commitModel';
 import { UI_LOCALE } from '../locale';
-import { commitUrl, fileAtCommitUrl, findRefs, remoteToWeb, type Ref, type RepoWeb } from '../refLinks';
-import { useQuery } from '../store/hooks';
+import { commitUrl, fileAtCommitUrl, findRefs, refSegments, remoteToWeb, shortSha, type Ref, type RepoWeb } from '../refLinks';
+import { useQuery, useToast } from '../store/hooks';
 import Blade from '../ui/Blade';
 import Icon from '../ui/Icon';
 import Thinking from '../ui/Thinking';
@@ -17,8 +17,8 @@ const count = (n: number) => n.toLocaleString(UI_LOCALE);
 const FIRST_DIFF = 60_000;
 
 /** A link that leaves AX Admin: a new tab, no opener. */
-export function OutLink({ href, className, title, children }: { href: string; className?: string; title?: string; children: React.ReactNode }) {
-  return <a href={href} target="_blank" rel="noopener noreferrer" className={className} title={title}>{children}</a>;
+export function OutLink({ href, className, title, children, ...rest }: { href: string; className?: string; title?: string; children: React.ReactNode; 'aria-label'?: string; 'data-testid'?: string }) {
+  return <a href={href} target="_blank" rel="noopener noreferrer" className={className} title={title} {...rest}>{children}</a>;
 }
 
 /** Pull requests, issues and work items as small chips that open on their forge. */
@@ -38,14 +38,53 @@ export function RefChips({ refs }: { refs: readonly Ref[] }) {
   );
 }
 
-/** A short commit hash: a button that opens it (in a blade), or a link to the forge. */
+/**
+ * A short commit hash, everywhere AX Admin shows a commit. With the repository's
+ * remote known it links to the commit on its forge (GitHub, GitLab, Azure DevOps,
+ * Bitbucket, …) in a new tab; with `onOpen` the hash opens the commit in AX Admin
+ * and a small arrow beside it goes to the forge. Without a remote: the hash and a
+ * button that copies it.
+ */
 export function HashChip({ hash, onOpen, repo }: { hash: string; onOpen?: (() => void) | null; repo?: RepoWeb | null }) {
-  const short = hash.slice(0, 7);
-  if (onOpen) return <button type="button" className="cm-hash" title={`Open commit ${hash}`} aria-label={`Open commit ${short}`} onClick={(ev) => { ev.stopPropagation(); onOpen(); }}><Icon name="git-commit" />{short}</button>;
+  const short = shortSha(hash);
   const url = commitUrl(repo ?? null, hash);
+  const host = url ? new URL(url).host : '';
+  const out = url
+    ? <OutLink href={url} className="cm-hash-out" title={`Commit ${hash} on ${host}`} aria-label={`Open commit ${short} on ${host}`}><Icon name="link-external" /></OutLink>
+    : null;
+  if (onOpen) {
+    return (
+      <span className="cm-hash-pair" data-testid="commit-hash">
+        <button type="button" className="cm-hash" title={`Open commit ${hash}`} aria-label={`Open commit ${short}`} onClick={(ev) => { ev.stopPropagation(); onOpen(); }}><Icon name="git-commit" />{short}</button>
+        {out ?? <CopyHash hash={hash} />}
+      </span>
+    );
+  }
   return url
-    ? <OutLink href={url} className="cm-hash" title={`Commit ${hash} on ${new URL(url).host}`}><Icon name="git-commit" />{short}</OutLink>
-    : <span className="cm-hash" title={hash}><Icon name="git-commit" />{short}</span>;
+    ? <OutLink href={url} className="cm-hash" title={`Commit ${hash} on ${host}`} data-testid="commit-hash"><Icon name="git-commit" />{short}<Icon name="link-external" className="cm-ref-out" /></OutLink>
+    : <span className="cm-hash-pair" data-testid="commit-hash"><span className="cm-hash" title={`${hash} (the repository's web address is not known)`}><Icon name="git-commit" />{short}</span><CopyHash hash={hash} /></span>;
+}
+
+function CopyHash({ hash }: { hash: string }) {
+  const toast = useToast();
+  return (
+    <button type="button" className="cm-hash-out" title="Copy the full hash" aria-label={`Copy commit hash ${shortSha(hash)}`}
+      onClick={(ev) => { ev.stopPropagation(); void navigator.clipboard?.writeText(hash).then(() => toast('ok', 'Hash copied'), () => toast('err', 'The hash could not be copied')); }}>
+      <Icon name="copy" />
+    </button>
+  );
+}
+
+/** Text such as a commit subject, with its pull requests, issues and work items as links where they stand. */
+export function RefText({ text, repo }: { text: string; repo: RepoWeb | null }) {
+  const parts = useMemo(() => refSegments(text, repo), [text, repo]);
+  return (
+    <>
+      {parts.map((p, i) => (p.ref?.url
+        ? <OutLink key={i} href={p.ref.url} className="cm-inline-ref" title={`${p.ref.kind === 'pr' ? 'Pull request' : p.ref.kind === 'workitem' ? 'Work item' : 'Issue'} ${p.ref.number}: open on ${new URL(p.ref.url).host}`}>{p.text}</OutLink>
+        : <span key={i}>{p.text}</span>))}
+    </>
+  );
 }
 
 function StatBar({ added, removed }: { added: number; removed: number }) {

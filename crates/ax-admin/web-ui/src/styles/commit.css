@@ -8,6 +8,12 @@
 .cm-hash { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg-input); color: var(--accent-text); font-family: var(--font-mono); font-size: 11.5px; text-decoration: none; cursor: pointer; }
 .cm-hash:hover, .cm-hash:focus-visible { border-color: var(--accent-text); }
 span.cm-hash { cursor: default; color: var(--text-dim); }
+.cm-hash-pair { display: inline-flex; align-items: center; gap: 1px; }
+.cm-hash-out { display: inline-grid; place-items: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--text-dim); cursor: pointer; text-decoration: none; }
+.cm-hash-out .codicon { font-size: 11px !important; }
+.cm-hash-out:hover, .cm-hash-out:focus-visible { color: var(--accent-text); background: var(--bg-hover); }
+.cm-inline-ref { color: var(--accent-text); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--accent-text) 40%, transparent); text-underline-offset: 2px; }
+.cm-inline-ref:hover { text-decoration-color: currentColor; }
 .cm-refs { display: inline-flex; flex-wrap: wrap; gap: 4px; }
 .cm-ref { display: inline-flex; align-items: center; gap: 3px; padding: 1px 7px; border: 1px solid var(--border); border-radius: 999px; font-size: 11.5px; color: var(--accent-text); text-decoration: none; }
 .cm-ref:hover, .cm-ref:focus-visible { border-color: var(--accent-text); }

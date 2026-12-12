@@ -23,8 +23,9 @@ import { isFileQuestion } from '../historyFiles';
 import { isAskAxQuestion } from '../askAx';
 import AskAxAnswer from '../components/AskAxAnswer';
 import { isTimeQuestion, periodWords, questionBounds } from '../historyTime';
-import { findRefs } from '../refLinks';
-import { HashChip, RefChips } from '../components/CommitView';
+import { findRefs, remoteToWeb } from '../refLinks';
+import { layoutAnswer, layoutAsk } from '../followUp';
+import { HashChip, RefChips, RefText } from '../components/CommitView';
 import { GroundedAnswer, SourceBlade, FilesChangedAnswer, TimeSpentAnswer, useEvidence, type Open } from '../components/GroundedAnswer';
 import '../styles/answer.css';
 import { fallbackReaction, startArgs } from '../answerModel';
@@ -44,7 +45,6 @@ const PERIOD_LABEL: Readonly<Record<Period, string>> = {
 const weekday = (day: string) => new Date(`${day}T12:00:00`).toLocaleDateString(UI_LOCALE, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 const time = (ms: number) => new Date(ms).toLocaleTimeString(UI_LOCALE, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString(UI_LOCALE)} ${n === 1 ? one : many}`;
-const shortHash = (hash: string) => hash.slice(0, 8);
 
 interface Filters { agent: string; folder: string; commit: string; session: string }
 const NO_FILTERS: Filters = { agent: '', folder: '', commit: '', session: '' };
@@ -236,12 +236,18 @@ function TimelineRow({ item, day, links }: { item: TimelineItem; day: HistoryDay
   return <BurstItem item={item} />;
 }
 
+/** A model answer that says it found nothing. */
+const NOTHING_FOUND = /^(ik vond niets|ik heb niets gevonden|niets gevonden|i found nothing|nothing found|i could not find)/i;
+const dayLabel = (day: string) => new Date(`${day}T12:00:00`).toLocaleDateString(UI_LOCALE, { weekday: 'short', day: 'numeric', month: 'short' });
+
 function CommitLine({ commit, withTime = false }: { commit: HistoryCommit; withTime?: boolean }) {
+  // The hash and any "(#564)" in the subject link to the commit's forge when its remote is known.
+  const repo = useMemo(() => remoteToWeb(commit.remote ?? null), [commit.remote]);
   return (
     <div className="hx-commit">
       {withTime && <time className="hx-commit-time">{time(commit.atMs)}</time>}
-      <code className="hx-hash" title={commit.hash}>{shortHash(commit.hash)}</code>
-      <span className="hx-commit-subject" title={commit.subject}>{commit.subject}</span>
+      <HashChip hash={commit.hash} repo={repo} />
+      <span className="hx-commit-subject" title={commit.subject}><RefText text={commit.subject} repo={repo} /></span>
       {commit.folder && <span className="hx-repo" title={commit.folder}><Icon name="repo" />{folderName(commit.folder)}</span>}
     </div>
   );
@@ -431,7 +437,8 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
   // it with the period's own overview (chats, requests, commits), not with a search for its words.
   const periodOnly = named !== null && topicOf(text).words.length === 0;
   const historyArgs = useMemo(() => ({ query: periodOnly ? '' : text, limit: 50, ...AS_JSON, ...bounds, ...filters }), [text, periodOnly, JSON.stringify(bounds), filters]); // eslint-disable-line react-hooks/exhaustive-deps
-  const recallArgs = useMemo(() => ({ query: text, limit: 20, ...bounds }), [text, JSON.stringify(bounds)]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A period alone needs no memory search: on a large vault it is slow and holds up the answer.
+  const recallArgs = useMemo(() => (periodOnly ? null : { query: text, limit: 20, ...bounds }), [text, periodOnly, JSON.stringify(bounds)]); // eslint-disable-line react-hooks/exhaustive-deps
   const history = useQuery('ax_history', historyArgs, { maxAgeMs: 30_000 });
   const recall = useQuery('ax_recall', recallArgs, { maxAgeMs: 30_000 });
   const answer = readHistory(history.result);
@@ -457,7 +464,8 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
   // follow-up gets the same evidence. Time spent and changed files are worked out by the page, never by the model.
   const modelHistory = answer?.kind === 'search' ? evidenceForModel(grounded.topic, grounded.evidence) : history.result?.structuredContent;
   const modelMemories = answer?.kind === 'search' ? null : (recall.result && !recall.result.isError ? recall.result.structuredContent : null);
-  const requestFor = (question: string, conversation: ContextTurn[]) => ({ ...startArgs(question, modelHistory, modelMemories), conversation });
+  // `earlierTurns`, not `conversation`: over remote MCP that key is a chat id.
+  const requestFor = (question: string, earlierTurns: ContextTurn[]) => ({ ...startArgs(question, modelHistory, modelMemories), earlierTurns });
   const pageReaction = askQuestion ? '🧭' : fileQuestion ? '📁' : timeQuestion ? '⏱️' : answer?.kind === 'search' ? (grounded.evidence.filter((e) => e.kind === 'commit').length >= 5 ? '🎉' : grounded.evidence.length > 0 ? '🔍' : '🤔') : fallbackReaction(answer, memories);
   const pageReply = askQuestion
     ? <AskAxAnswer question={text} />
@@ -476,17 +484,31 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
   // Nothing left after the check is no answer at all (''), so ax's own answer stands in for it.
   const ground = evidence !== null ? (t: string) => {
     const checked = checkAnswer(t, evidence, answer?.kind === 'search' ? grounded.topic.words.join(' ') : text, lang);
-    return checked.empty ? '' : checked.text;
+    // "Ik vond niets over …" while ax found the period's work is no answer either.
+    return checked.empty || (periodQuestion && NOTHING_FOUND.test(checked.text.trim())) ? '' : checked.text;
   } : undefined;
   // A follow-up that asks about the same period again gets ax's own answer when the model fails.
   const pageAnswer = { text: pageText, reaction: pageReaction };
+  // When the model gives nothing usable, a follow-up gets ax's own answer for the chat's period
+  // and topic, unless it names another period; "could not answer" only when there is no data.
   const fallbackFor = (question: string, first: boolean) => {
     if (first) return pageAnswer;
     const again = questionBounds(question, Date.now());
-    return again && named && again.label === named.label && (periodQuestion || timeQuestion) ? pageAnswer : null;
+    if (again && (!named || again.label !== named.label)) return null;
+    return answer || timeQuestion ? pageAnswer : null;
+  };
+  // "zet het in een tabel", "only the commits, per day": ax lays out what it found itself.
+  const ownAnswer = (question: string, first: boolean) => {
+    if (first) return null;
+    // The same period asked again ("wat is er gisteren gedaan?"): ax's own answer for it.
+    const again = questionBounds(question, Date.now());
+    if (again && named && again.label === named.label && topicOf(question).words.length === 0 && (periodQuestion || timeQuestion)) return pageAnswer;
+    const ask = layoutAsk(question);
+    const text = ask ? layoutAnswer(answer, ask, languageOf(question), time, dayLabel) : null;
+    return text ? { text, reaction: '📋' } : null;
   };
   const renderAnswer = (m: ChatMessage, first: boolean) => {
-    if (m.byPage) return <div data-testid="history-reply">{first ? pageReply : <Folded>{pageReply}</Folded>}</div>;
+    if (m.byPage) return first ? <div data-testid="history-reply">{pageReply}</div> : m.text === pageText ? <div data-testid="history-reply"><Folded>{pageReply}</Folded></div> : null;
     if (answer?.kind !== 'search') return null;
     const reply = { phase: m.state === 'streaming' ? 'streaming' as const : 'done' as const, text: m.text, reaction: null, tokensPerSec: m.tokensPerSec ?? 0 };
     const view = <GroundedAnswer topic={grounded.topic} evidence={grounded.evidence} lang={lang} model={reply} repo={grounded.repo} links={links} />;
@@ -497,7 +519,7 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
       {named && named.period !== period && <p className="ga-period-note hint" data-testid="history-period-note"><Icon name="calendar" /> Using {named.label} from your question{period !== 'all' || named.period === 'all' ? `, not ${PERIOD_LABEL[period]}` : ''}.</p>}
       {waiting
         ? <PageCard className="history-reply hx-reply" title="Answer"><div className="card-body"><Thinking /></div></PageCard>
-        : <AnswerChat chatKey="history" seed={text} ready={!history.error && (answer !== null || timeQuestion)} requestFor={requestFor} pageFirst={timeQuestion || periodQuestion} summarize={periodQuestion} fallback={pageAnswer} fallbackFor={fallbackFor} ground={ground} renderAnswer={renderAnswer} title="Answer" />}
+        : <AnswerChat chatKey="history" seed={text} ready={!history.error && (answer !== null || timeQuestion)} requestFor={requestFor} pageFirst={timeQuestion || periodQuestion} summarize={periodQuestion} fallback={pageAnswer} fallbackFor={fallbackFor} ownAnswer={ownAnswer} ground={ground} renderAnswer={renderAnswer} title="Answer" />}
       {waiting ? null
         : history.error || !answer ? <Empty icon="warning" title="The history could not be read">{history.error ? history.error.split('\n')[0] : 'The answer was not in the expected form.'} <button type="button" className="btn btn-subtle btn-sm" onClick={() => void history.refetch()}>Try again</button></Empty>
         : answer.kind === 'overview' ? (
@@ -512,7 +534,7 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
                 {growEntries.grown.map((e) => (
                   <Hit key={`${e.kind}|${e.id}`} icon={e.kind === 'commit' ? 'git-commit' : 'comment'} tone={e.kind === 'commit' ? 'commit' : 'chat'} when={`${dayOf(e.atMs)} ${time(e.atMs)}`} title={new Date(e.atMs).toLocaleString(UI_LOCALE)}>
                     <p className="hx-hit-title history-request">
-                      {e.kind === 'commit' && <HashChip hash={e.id} onOpen={() => setOpen({ kind: 'commit', hash: e.id })} />}
+                      {e.kind === 'commit' && <HashChip hash={e.id} repo={grounded.repo} onOpen={() => setOpen({ kind: 'commit', hash: e.id })} />}
                       {e.kind === 'commit' ? e.title : <button type="button" className="ga-link" onClick={() => setOpen({ kind: 'turn', id: e.id })}>{e.title}</button>}
                       <RefChips refs={findRefs(`${e.title} ${e.outcome ?? ''}`, grounded.repo)} />
                     </p>
@@ -520,7 +542,7 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
                     {(e.files.length > 0 || (e.kind !== 'commit' && e.commits.length > 0)) && (
                       <ul className="hx-chips">
                         {/* fixed-list: the commits and first six files of one turn */}
-                        {e.kind !== 'commit' && e.commits.slice(0, 4).map((c) => <li key={c}><HashChip hash={c} onOpen={() => setOpen({ kind: 'commit', hash: c })} /></li>)}
+                        {e.kind !== 'commit' && e.commits.slice(0, 4).map((c) => <li key={c}><HashChip hash={c} repo={grounded.repo} onOpen={() => setOpen({ kind: 'commit', hash: c })} /></li>)}
                         {e.files.slice(0, 6).map((f) => <li key={f}><button type="button" className="hx-file mono ga-file" title={`Open ${f} on the Files page`} onClick={() => nav.go('code-files', f)}><Icon name="file" />{f}</button></li>)}
                         {e.files.length > 6 && <li><span className="hx-count">+{e.files.length - 6} more</span></li>}
                       </ul>

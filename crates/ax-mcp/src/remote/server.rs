@@ -4117,3 +4117,40 @@ mod client_scope_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod answer_args_tests {
+    use super::*;
+
+    fn project() -> Project {
+        Project {
+            id: "alpha".into(),
+            root: std::env::temp_dir(),
+            subjects: vec!["owner".into()],
+            write_subjects: Vec::new(),
+            admin_subjects: Vec::new(),
+        }
+    }
+
+    /// What AX Admin's History chat sends: the period's chats (Claude session uuids,
+    /// claude.ai and Codex ids in their `session` fields) and the earlier turns of the chat.
+    #[test]
+    fn an_answer_with_real_history_and_earlier_turns_passes_the_chat_id_check() {
+        let args = json!({
+            "action": "start",
+            "question": "wat deed je gisteren",
+            "history": {"chats": [
+                {"agent": "claude", "project": "/Users/gary/io", "session": "cc84e74d-f633-4ce1-9b1a-1f2e3d4c5b6a", "turns": [{"request": "fix it", "atMs": 1}]},
+                {"agent": "claude", "project": "/Users/gary/io", "session": "cmsg_01HXYZabc"},
+                {"agent": "codex", "project": "/Users/gary/io", "session": "rollout-2026-12-11T10-00-00-0193"}
+            ], "commits": [{"hash": "abc1234", "subject": "Fix (#42)"}], "remote": "git@github.com:acme/app.git"},
+            "earlierTurns": [{"role": "user", "text": "wat deed je gisteren"}, {"role": "assistant", "text": "- Ledger [1]"}]
+        });
+        let kept = validated_call_args(&Some(json!(1)), &project(), args).unwrap_or_else(|_| panic!("rejected"));
+        assert_eq!(kept["earlierTurns"].as_array().map(Vec::len), Some(2));
+        assert_eq!(kept["history"]["chats"][1]["session"], "cmsg_01HXYZabc");
+        // `conversation` is a chat id over remote MCP: an array there is still refused.
+        let old = json!({"action": "start", "question": "q", "conversation": [{"role": "user", "text": "q"}]});
+        assert!(validated_call_args(&Some(json!(1)), &project(), old).is_err());
+    }
+}
