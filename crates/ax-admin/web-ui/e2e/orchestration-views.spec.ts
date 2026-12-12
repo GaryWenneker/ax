@@ -2849,28 +2849,28 @@ test('a-11-B: Budgets adds, changes and removes a weekly agent limit; a refused 
     await editor.getByRole('textbox', { name: 'Cost (USD)' }).fill('5');
     await expect(editor.getByRole('alert')).toContainText('An agent limit names the agent.');
     await expect(blade.getByRole('button', { name: 'Add limit' })).toBeDisabled();
-    await editor.getByRole('textbox', { name: 'Target' }).fill('e2e-budget-agent');
+    await editor.getByRole('textbox', { name: 'Target' }).fill('e2e-reviewer');
     await editor.getByRole('combobox', { name: 'Period' }).selectOption('week');
     await editor.getByRole('textbox', { name: 'Per-run default (USD)' }).fill('1');
     await noSidewaysScroll(page, 'budgets 11-B editor');
     await axeClean(page, 'budgets 11-B editor');
     await blade.getByRole('button', { name: 'Add limit' }).click();
     const add = page.getByRole('dialog', { name: /^Add the limit/ });
-    await expect(add).toContainText('Add the limit agent e2e-budget-agent, per ISO week (UTC)?');
+    await expect(add).toContainText('Add the limit agent e2e-reviewer, per ISO week (UTC)?');
     await add.getByRole('button', { name: 'Add limit' }).click();
     const limits = card.getByRole('table', { name: 'Limits' });
-    const row = limits.getByRole('row').filter({ hasText: 'agent e2e-budget-agent' });
+    const row = limits.getByRole('row').filter({ hasText: 'agent e2e-reviewer' });
     await expect(row).toContainText('$5.00');
     await expect(row).toContainText('$1.00');
     await expect(row).toContainText('ax.json');
     // Its use is listed with its kind.
     await expect(blade).toHaveCount(0);
     const use = page.getByRole('group', { name: 'Limit use' });
-    await expect(use.locator('.stat-tile').filter({ hasText: 'agent e2e-budget-agent: cost per ISO week (UTC)' })).toContainText('hard');
+    await expect(use.locator('.stat-tile').filter({ hasText: 'agent e2e-reviewer: cost per ISO week (UTC)' })).toContainText('hard');
     // The CLI reads the same limit.
-    expect(ax('run', 'budget', '--json')).toContain('e2e-budget-agent');
+    expect(ax('run', 'budget', '--json')).toContain('e2e-reviewer');
     // Change: the scope, target and period stay; the amount changes.
-    await row.getByRole('button', { name: /^Change agent e2e-budget-agent/ }).click();
+    await row.getByRole('button', { name: /^Change agent e2e-reviewer/ }).click();
     await expect(editor.getByRole('combobox', { name: 'Scope' })).toBeDisabled();
     await editor.getByRole('textbox', { name: 'Cost (USD)' }).fill('7.5');
     await blade.getByRole('button', { name: 'Save limit' }).click();
@@ -2878,21 +2878,21 @@ test('a-11-B: Budgets adds, changes and removes a weekly agent limit; a refused 
     await expect(row).toContainText('$7.50');
     await page.screenshot({ path: path.join(SHOTS, 'budgets-scoped-1280.jpg'), fullPage: true, type: 'jpeg', quality: 70 });
     // A refusal is in the server's words: the limit is removed elsewhere while the dialog is open.
-    await row.getByRole('button', { name: /^Remove agent e2e-budget-agent/ }).click();
+    await row.getByRole('button', { name: /^Remove agent e2e-reviewer/ }).click();
     const remove = page.getByRole('dialog');
-    await expect(remove).toContainText('Remove the limit agent e2e-budget-agent, per ISO week (UTC)?');
-    ax('run', 'budget', '--scope', 'agent', '--target', 'e2e-budget-agent', '--period', 'week', '--remove');
+    await expect(remove).toContainText('Remove the limit agent e2e-reviewer, per ISO week (UTC)?');
+    ax('run', 'budget', '--scope', 'agent', '--target', 'e2e-reviewer', '--period', 'week', '--remove');
     await remove.getByRole('button', { name: 'Remove limit' }).click();
-    await expect(page.getByRole('alert').filter({ hasText: 'no agent limit per week is set for e2e-budget-agent' })).toBeVisible();
-    await expect(limits.getByRole('row').filter({ hasText: 'agent e2e-budget-agent' })).toHaveCount(0);
+    await expect(page.getByRole('alert').filter({ hasText: 'no agent limit per week is set for e2e-reviewer' })).toBeVisible();
+    await expect(limits.getByRole('row').filter({ hasText: 'agent e2e-reviewer' })).toHaveCount(0);
     // Add it again and remove it from the page.
-    ax('run', 'budget', '--scope', 'agent', '--target', 'e2e-budget-agent', '--period', 'week', '--max-runs', '3');
+    ax('run', 'budget', '--scope', 'agent', '--target', 'e2e-reviewer', '--period', 'week', '--max-runs', '3');
     await page.reload();
-    const again = card.getByRole('table', { name: 'Limits' }).getByRole('row').filter({ hasText: 'agent e2e-budget-agent' });
-    await again.getByRole('button', { name: /^Remove agent e2e-budget-agent/ }).click();
+    const again = card.getByRole('table', { name: 'Limits' }).getByRole('row').filter({ hasText: 'agent e2e-reviewer' });
+    await again.getByRole('button', { name: /^Remove agent e2e-reviewer/ }).click();
     await page.getByRole('dialog').getByRole('button', { name: 'Remove limit' }).click();
-    await expect(card.getByRole('table', { name: 'Limits' }).getByRole('row').filter({ hasText: 'agent e2e-budget-agent' })).toHaveCount(0);
-    expect(ax('run', 'budget', '--json')).not.toContain('e2e-budget-agent');
+    await expect(card.getByRole('table', { name: 'Limits' }).getByRole('row').filter({ hasText: 'agent e2e-reviewer' })).toHaveCount(0);
+    expect(ax('run', 'budget', '--json')).not.toContain('e2e-reviewer');
     // A failed read is an error with the server's text, never an empty page.
     await page.route(TOOL, async (route) => {
       if (actionOf(route) === 'limits') await route.fulfill({ json: { text: 'the budget settings could not be read', isError: true, structuredContent: null } });
