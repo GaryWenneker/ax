@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import type { CliBackend } from './answerBackendModel.ts';
 import { choiceLabel, choosable, commandLanguage, needsSetup, parseBackends, parseTest, platformLine, stateLine } from './answerBackendModel.ts';
 
 const raw = {
@@ -22,16 +23,16 @@ test('backends parse and drop what they do not know', () => {
   const b = parseBackends(raw)!;
   assert.equal(b.chosen, 'claude');
   assert.deepEqual(b.backends.map((x) => x.id), ['claude', 'copilot', 'codex', 'cursor']);
-  assert.equal(b.backends[0].install.commands[0].os.join(), 'macos,linux');
-  assert.equal(b.backends[0].install.other[0].command, 'irm https://claude.ai/install.ps1 | iex');
-  assert.equal(b.backends[2].install.login, '');
+  assert.equal(b.backends[0]!.install.commands[0]!.os.join(), 'macos,linux');
+  assert.equal(b.backends[0]!.install.other[0]!.command, 'irm https://claude.ai/install.ps1 | iex');
+  assert.equal(b.backends[2]!.install.login, '');
   assert.equal(parseBackends({ chosen: 'gemini', backends: [] })!.chosen, 'local');
   assert.equal(parseBackends({}), null);
   assert.equal(parseBackends('x'), null);
 });
 
 test('state, choice and setup follow the detection', () => {
-  const [claude, copilot, codex, cursor] = parseBackends(raw)!.backends;
+  const [claude, copilot, codex, cursor] = parseBackends(raw)!.backends as [CliBackend, CliBackend, CliBackend, CliBackend];
   assert.equal(stateLine(claude), 'Installed 2.1.278 · signed in (claude.ai)');
   assert.equal(stateLine(copilot), 'Not installed on this machine');
   assert.equal(stateLine(codex), 'Installed 0.9.0 · not signed in');

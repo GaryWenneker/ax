@@ -1549,7 +1549,7 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
       }
       await box.evaluate((el) => { el.scrollTop = 0; el.scrollLeft = 0; el.scrollIntoView({ block: 'end' }); });
       // The scrollbar is drawn (not an overlay bar that only shows while scrolling) and the copy button is there.
-      expect(await box.evaluate((el) => el.offsetWidth - el.clientWidth)).toBeGreaterThan(0);
+      expect(await box.evaluate((el) => (el as HTMLElement).offsetWidth - el.clientWidth)).toBeGreaterThan(0);
       await box.hover();
       await expect(raw.getByRole('button', { name: 'Copy' })).toBeVisible();
       await page.waitForTimeout(300);

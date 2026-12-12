@@ -465,7 +465,11 @@ async fn the_preview_returns_the_context_the_run_sealed() {
     );
     assert!(!rules.contains(&"leak-guard".to_string()), "{context}");
     for rule in &rules {
-        let row = listed.iter().find(|row| &row.id == rule).unwrap();
+        // The emoji rule comes from the chat style setting, not from the index.
+        let Some(row) = listed.iter().find(|row| &row.id == rule) else {
+            assert_eq!(rule, ax_policy::emoji::RULE_ID, "{rule} is not indexed");
+            continue;
+        };
         assert!(
             rule == "no-secrets" || row.always_apply,
             "{rule} was matched by the task text"

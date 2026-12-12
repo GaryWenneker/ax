@@ -294,7 +294,7 @@ async function dragScrollbar(page: Page, scroller: Locator, { steps = 24, measur
   if (!box) throw new Error('the list has no box');
   const geo = await scroller.evaluate((el) => {
     const r = el === document.scrollingElement ? { left: 0, top: 0 } : el.getBoundingClientRect();
-    return { left: r.left + el.clientLeft, top: r.top + el.clientTop, cw: el.clientWidth, ch: el.clientHeight, bar: el.offsetWidth - el.clientWidth - el.clientLeft * 2, sh: el.scrollHeight };
+    return { left: r.left + el.clientLeft, top: r.top + el.clientTop, cw: el.clientWidth, ch: el.clientHeight, bar: (el as HTMLElement).offsetWidth - el.clientWidth - el.clientLeft * 2, sh: el.scrollHeight };
   });
   expect(geo.bar, 'the list has a scrollbar to drag').toBeGreaterThan(3);
   expect(geo.sh, 'the list is taller than its view').toBeGreaterThan(geo.ch * 4);
