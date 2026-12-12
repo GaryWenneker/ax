@@ -52,10 +52,6 @@ mod transcript_import;
 mod turn_lifecycle;
 mod working_context;
 
-pub use project_store::{
-    all_history_pools, backups_dir, history_db_path, known_project_roots, open_history_pool,
-    open_project_pool, project_ax_dir, HISTORY_DB_FILENAME,
-};
 pub use activity::{
     event_to_json, list_activity, project_cli_sessions, record_activity, record_cli_command,
     session_cli_turns, ActivityEvent, ActivityRecord, ActivitySource, ActivityStatus, CliSession,
@@ -155,6 +151,10 @@ pub use pricing_sync::{
     list_latest_prices, merge_builtin_catalog_rows, price_history, pricing_status,
     spawn_ensure_daily_pricing_sync, sync_pricing, CodingAgentRow, PricingCatalogRow,
     PricingHistoryPoint, PricingStatus, PricingSyncReport, SourceSyncStatus,
+};
+pub use project_store::{
+    all_history_pools, backups_dir, history_db_path, known_project_roots, open_history_pool,
+    open_project_pool, project_ax_dir, HISTORY_DB_FILENAME,
 };
 pub use retention::{
     parse_retention_settings, prune_verbose_logs, read_retention_settings, RetentionLimit,

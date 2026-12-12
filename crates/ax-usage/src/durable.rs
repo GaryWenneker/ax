@@ -70,10 +70,15 @@ pub async fn search_conversations(
     root: &std::path::Path,
     search: &ConversationSearch,
 ) -> Result<Vec<Value>, String> {
-    let pool = crate::store::open_pool().await.map_err(|e| e.to_string())?;
-    let project = crate::context_cache::project_scope(root);
-    let project = (!search.all_projects).then_some(project.as_str());
-    let hits = search_conversations_in(&pool, project, search).await?;
+    let hits = if search.all_projects {
+        search_every_store(search).await?
+    } else {
+        let pool = crate::project_store::open_project_pool(root)
+            .await
+            .map_err(|e| e.to_string())?;
+        let project = crate::context_cache::project_scope(root);
+        search_conversations_in(&pool, Some(project.as_str()), search).await?
+    };
     // A chat a search found counts as used, so its weight grows.
     let mut sessions: Vec<String> = hits
         .iter()
@@ -88,6 +93,22 @@ pub async fn search_conversations(
         crate::history_use::UseVia::Search,
     )
     .await;
+    Ok(hits)
+}
+
+/// A search over every project: the home store and each project's own store.
+/// Word-for-word hits first, then newest first, as in one store.
+async fn search_every_store(search: &ConversationSearch) -> Result<Vec<Value>, String> {
+    let mut hits = Vec::new();
+    for (_, pool) in crate::project_store::all_history_pools().await {
+        hits.extend(search_conversations_in(&pool, None, search).await?);
+    }
+    hits.sort_by(|a, b| {
+        let exact = |v: &Value| v["wordForWord"].as_bool().unwrap_or(false);
+        let at = |v: &Value| v["atMs"].as_i64().unwrap_or(0);
+        exact(b).cmp(&exact(a)).then_with(|| at(b).cmp(&at(a)))
+    });
+    hits.truncate(if search.limit == 0 { 20 } else { search.limit });
     Ok(hits)
 }
 
@@ -263,7 +284,7 @@ pub async fn add_turns_from_conversations(
             continue;
         };
         let parts = match hit.get("entry").and_then(Value::as_i64) {
-            Some(entry) => entry_and_parts_before(entry).await,
+            Some(entry) => entry_and_parts_before(root, entry).await,
             None => Vec::new(),
         };
         let Some(id) = turn_of_request(pool, session, at_ms, &parts).await else {
@@ -295,8 +316,8 @@ pub async fn add_turns_from_conversations(
 
 /// The entries of the same kind and second as `entry`, from it back: a long
 /// request is stored in parts with one time, and its first part starts it.
-async fn entry_and_parts_before(entry: i64) -> Vec<String> {
-    let Ok(pool) = crate::store::open_pool().await else {
+async fn entry_and_parts_before(root: &std::path::Path, entry: i64) -> Vec<String> {
+    let Ok(pool) = crate::project_store::open_project_pool(root).await else {
         return Vec::new();
     };
     sqlx::query_scalar(
@@ -404,7 +425,9 @@ pub async fn durable_project_apply(
     session: &str,
     request: &Value,
 ) -> Result<String, String> {
-    let pool = crate::store::open_pool().await.map_err(|e| e.to_string())?;
+    let pool = crate::project_store::open_project_pool(root)
+        .await
+        .map_err(|e| e.to_string())?;
     project_apply_with(&pool, root, session, request).await
 }
 
@@ -492,7 +515,9 @@ pub async fn note_project_tool_if_open(
     tool: &str,
     summary: &str,
 ) -> Result<(), String> {
-    let pool = crate::store::open_pool().await.map_err(|e| e.to_string())?;
+    let pool = crate::project_store::open_project_pool(root)
+        .await
+        .map_err(|e| e.to_string())?;
     let conversation: Option<String> = sqlx::query_scalar(
         "SELECT conversation FROM ax_durable_scope WHERE project = ? AND session = ?",
     )

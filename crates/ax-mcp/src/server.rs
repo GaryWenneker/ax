@@ -652,7 +652,7 @@ async fn call_tool_and_wrap_as(
         {
             let (wrapped, text, sent, avoided) = reuse_hit_reply(&hit);
             // A failed hit counter only under-reports savings; the reply is already decided.
-            let _ = ax_usage::reuse_record_hit(&hit.key, avoided).await;
+            let _ = ax_usage::reuse_record_hit(root, &hit.key, avoided).await;
             if verbose {
                 push_outbound(name, &wrapped, false, started.elapsed().as_millis() as i64);
             }

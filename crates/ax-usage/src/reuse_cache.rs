@@ -446,6 +446,13 @@ fn args_summary(args: &Value) -> String {
 }
 
 async fn conversation_turn(pool: &SqlitePool, conversation: &str) -> Result<i64, String> {
+    // The session event index stays in the home store; the reuse cache lives
+    // with the project. Tests that use one database for both pass it here.
+    let home = open_pool().await.ok();
+    let pool = match &home {
+        Some(home) if table_has_rows(home, conversation).await => home,
+        _ => pool,
+    };
     let (turn,): (i64,) = sqlx::query_as(
         "SELECT COUNT(*) FROM mcp_session_index WHERE session_id = ? AND tool = 'ax_preflight'",
     )
@@ -454,6 +461,14 @@ async fn conversation_turn(pool: &SqlitePool, conversation: &str) -> Result<i64,
     .await
     .map_err(|e| e.to_string())?;
     Ok(turn)
+}
+
+async fn table_has_rows(pool: &SqlitePool, conversation: &str) -> bool {
+    sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM mcp_session_index WHERE session_id = ?")
+        .bind(conversation)
+        .fetch_one(pool)
+        .await
+        .is_ok_and(|n| n > 0)
 }
 
 /// One successful tool reply as the cache sees it.
@@ -695,7 +710,7 @@ pub async fn reuse_lookup(
     tool: &str,
     args: &Value,
 ) -> Option<ReuseCandidate> {
-    let pool = open_pool().await.ok()?;
+    let pool = crate::project_store::open_project_pool(root).await.ok()?;
     lookup(&pool, root, conversation, tool, args).await
 }
 
@@ -707,7 +722,9 @@ pub async fn reuse_store(
     body: &str,
     index: &IndexView,
 ) -> Result<Option<String>, String> {
-    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let pool = crate::project_store::open_project_pool(root)
+        .await
+        .map_err(|e| e.to_string())?;
     store_reply(
         &pool,
         root,
@@ -719,8 +736,10 @@ pub async fn reuse_store(
     .await
 }
 
-pub async fn reuse_record_hit(key: &str, tokens_avoided: i64) -> Result<(), String> {
-    let pool = open_pool().await.map_err(|e| e.to_string())?;
+pub async fn reuse_record_hit(root: &Path, key: &str, tokens_avoided: i64) -> Result<(), String> {
+    let pool = crate::project_store::open_project_pool(root)
+        .await
+        .map_err(|e| e.to_string())?;
     record_hit(&pool, key, tokens_avoided).await
 }
 
@@ -729,7 +748,7 @@ pub async fn reuse_session_entries(
     conversation: &str,
     index: &IndexView,
 ) -> Vec<ContextEntry> {
-    let Ok(pool) = open_pool().await else {
+    let Ok(pool) = crate::project_store::open_project_pool(root).await else {
         return Vec::new();
     };
     session_entries(&pool, root, conversation, index)

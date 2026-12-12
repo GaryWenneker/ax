@@ -31,6 +31,31 @@ const TABLES: &[&str] = &[
     "ax_session",
     "ax_session_turn",
 ];
+/// Tables kept in the project's own history store (`.ax/history.db`); the rest
+/// stay in the home store.
+fn in_project_store(table: &str) -> bool {
+    matches!(
+        table,
+        "mcp_context_cache"
+            | "mcp_reuse_cache"
+            | "mcp_working_context"
+            | "ax_durable_scope"
+            | "ax_durable_conversation"
+            | "ax_durable_entry"
+            | "ax_durable_document"
+            | "ax_durable_task"
+            | "ax_durable_hook"
+            | "ax_session"
+            | "ax_session_turn"
+    )
+}
+fn source_schema(table: &str) -> &'static str {
+    if in_project_store(table) {
+        "native"
+    } else {
+        "home"
+    }
+}
 /// Tables that peers running an older ax do not have yet. A history file without them
 /// is still accepted; it simply carries no rows for them.
 fn optional(table: &str) -> bool {
@@ -127,13 +152,14 @@ fn filter(table: &str) -> String {
         "ax_durable_conversation"=>format!("id IN ({owned})"),
         "ax_durable_entry"|"ax_durable_document"|"ax_durable_task"|"ax_durable_hook"=>format!("conversation_id IN ({owned})"),
         "mcp_session_index"=>format!("session_id IN ({sessions}) OR cache_id IN (SELECT id FROM native.mcp_context_cache WHERE project=?1 AND id NOT GLOB 'cc_replica_*')"),
-        "agent_session_log"=>"(agent,session_id) IN (SELECT agent,session_id FROM native.agent_usage_event WHERE project=?1)".into(),
+        "agent_session_log"=>"(agent,session_id) IN (SELECT agent,session_id FROM home.agent_usage_event WHERE project=?1)".into(),
         // The session registry: this project's own sessions, not replicas of a peer's.
         "ax_session"|"ax_session_turn"=>"project_id=?1 AND session_id NOT GLOB 'replica_*'".into(),
         _=>"0".into(),
     };
     if numeric(table) {
-        format!("({core}) AND NOT EXISTS (SELECT 1 FROM native.ax_replica_history_ids l WHERE l.table_name='{table}' AND l.local_id=native.\"{table}\".id)")
+        let src = source_schema(table);
+        format!("({core}) AND NOT EXISTS (SELECT 1 FROM {src}.ax_replica_history_ids l WHERE l.table_name='{table}' AND l.local_id={src}.\"{table}\".id)")
     } else {
         core
     }
@@ -166,15 +192,27 @@ fn portable(table: &str, column: &str) -> String {
     format!("\"{column}\"")
 }
 pub async fn export(root: &Path) -> Result<Export, String> {
-    let native = crate::store::open_pool().await.map_err(err)?;
-    export_with(root, &native, &crate::store::usage_db_path()).await
+    let native = crate::project_store::open_project_pool(root)
+        .await
+        .map_err(err)?;
+    let home = crate::store::open_pool().await.map_err(err)?;
+    let home_path = crate::store::usage_db_path();
+    let native_path = crate::project_store::history_db_path(root).unwrap_or(home_path.clone());
+    export_with(root, &native, &native_path, Some((&home, &home_path))).await
 }
+/// `native` holds the project's history; `home` (when it is another file) the
+/// machine-wide tables. Without `home` both are read from `native`.
 async fn export_with(
     root: &Path,
     native: &SqlitePool,
     native_path: &Path,
+    home: Option<(&SqlitePool, &Path)>,
 ) -> Result<Export, String> {
     ledger(native).await?;
+    if let Some((pool, _)) = home {
+        ledger(pool).await?;
+    }
+    let home_path = home.map_or(native_path, |(_, path)| path);
     let directory = tempfile::tempdir_in(root.join(".ax/server/datasets")).map_err(err)?;
     let path = directory.path().join("history.db");
     let output = crate::store::open_pool_at(&path).await.map_err(err)?;
@@ -189,10 +227,16 @@ async fn export_with(
         .execute(&mut *conn)
         .await
         .map_err(err)?;
+    sqlx::query("ATTACH DATABASE ? AS home")
+        .bind(home_path.to_string_lossy().as_ref())
+        .execute(&mut *conn)
+        .await
+        .map_err(err)?;
     let mut tx = conn.begin().await.map_err(err)?;
     for table in TABLES {
+        let src = source_schema(table);
         let remote: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT name FROM native.pragma_table_info('{table}')"
+            "SELECT name FROM {src}.pragma_table_info('{table}')"
         )))
         .fetch_all(&mut *tx)
         .await
@@ -214,10 +258,14 @@ async fn export_with(
             .map(|c| portable(table, c))
             .collect::<Vec<_>>()
             .join(",");
-        sqlx::query(sqlx::AssertSqlSafe(format!("INSERT INTO main.\"{table}\" ({into}) SELECT {select} FROM native.\"{table}\" WHERE {} ORDER BY rowid",filter(table)))).bind(&project).execute(&mut *tx).await.map_err(err)?;
+        sqlx::query(sqlx::AssertSqlSafe(format!("INSERT INTO main.\"{table}\" ({into}) SELECT {select} FROM {src}.\"{table}\" WHERE {} ORDER BY rowid",filter(table)))).bind(&project).execute(&mut *tx).await.map_err(err)?;
     }
     tx.commit().await.map_err(err)?;
     sqlx::query("DETACH DATABASE native")
+        .execute(&mut *conn)
+        .await
+        .map_err(err)?;
+    sqlx::query("DETACH DATABASE home")
         .execute(&mut *conn)
         .await
         .map_err(err)?;
@@ -343,8 +391,15 @@ fn string_kind(table: &str, column: &str) -> Option<&'static str> {
     }
 }
 pub async fn project(root: &Path, origin: &str, path: &Path, rows: u64) -> Result<(), String> {
-    let pool = crate::store::open_pool().await.map_err(err)?;
-    project_with(root, origin, path, rows, &pool).await
+    let home = crate::store::open_pool().await.map_err(err)?;
+    if crate::project_store::history_db_path(root).is_none() {
+        return project_with(root, origin, path, rows, &home).await;
+    }
+    let native = crate::project_store::open_project_pool(root)
+        .await
+        .map_err(err)?;
+    project_tables(root, origin, path, rows, &native, in_project_store).await?;
+    project_tables(root, origin, path, rows, &home, |t| !in_project_store(t)).await
 }
 async fn project_with(
     root: &Path,
@@ -352,6 +407,18 @@ async fn project_with(
     path: &Path,
     rows: u64,
     pool: &SqlitePool,
+) -> Result<(), String> {
+    project_tables(root, origin, path, rows, pool, |_| true).await
+}
+/// Imports the tables `only` accepts into `pool`. Received ids and strings map
+/// the same way on every call, so a history split over two stores stays linked.
+async fn project_tables(
+    root: &Path,
+    origin: &str,
+    path: &Path,
+    rows: u64,
+    pool: &SqlitePool,
+    only: fn(&str) -> bool,
 ) -> Result<(), String> {
     if !ax_db::replication::valid_id(origin) {
         return Err("Invalid history origin".into());
@@ -374,7 +441,7 @@ async fn project_with(
         .execute(&mut *tx)
         .await
         .map_err(err)?;
-    for table in TABLES {
+    for table in TABLES.iter().filter(|table| only(table)) {
         if optional(table) && !has_table(&mut *tx, "received_history", table).await? {
             continue;
         }
@@ -436,7 +503,7 @@ async fn project_with(
     }
     let project = crate::context_cache::project_scope(root);
     let quote = |v: &str| v.replace('\'', "''");
-    for table in TABLES.iter().filter(|table| !catalog(table)) {
+    for table in TABLES.iter().filter(|table| !catalog(table) && only(table)) {
         let remote: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT name FROM received_history.pragma_table_info('{table}')"
         )))
@@ -616,7 +683,9 @@ mod tests {
                 .await
                 .unwrap();
         }
-        let exported = export_with(source.path(), &native, &path).await.unwrap();
+        let exported = export_with(source.path(), &native, &path, None)
+            .await
+            .unwrap();
         let output = crate::store::open_pool_at(&exported.path).await.unwrap();
         let scopes: Vec<String> =
             sqlx::query_scalar("SELECT scope FROM mcp_working_context ORDER BY scope")
@@ -646,7 +715,9 @@ mod tests {
             .execute(&native)
             .await
             .unwrap();
-        let exported = export_with(source.path(), &native, &path).await.unwrap();
+        let exported = export_with(source.path(), &native, &path, None)
+            .await
+            .unwrap();
         assert_eq!(exported.rows, 0);
     }
 
@@ -716,7 +787,9 @@ mod tests {
         sqlx::query("INSERT INTO ax_durable_document VALUES ('conversation','spec','Our project specification',1)").execute(&native).await.unwrap();
         sqlx::query("INSERT INTO ax_durable_task VALUES ('task','conversation','implementation','running','test','checkpoint',NULL,1)").execute(&native).await.unwrap();
         sqlx::query("INSERT INTO mcp_session_index(session_id,tool,summary,original_tokens,cache_id,created_at) VALUES ('session','ax_node','Cached source',3,'cc_native',1)").execute(&native).await.unwrap();
-        let exported = export_with(source.path(), &native, &path).await.unwrap();
+        let exported = export_with(source.path(), &native, &path, None)
+            .await
+            .unwrap();
         assert_eq!(exported.rows, 10);
         verify_with(&exported.path, exported.rows, &received)
             .await
@@ -790,7 +863,7 @@ mod tests {
             .execute(&received)
             .await
             .unwrap();
-        let echo = export_with(target.path(), &received, &destination)
+        let echo = export_with(target.path(), &received, &destination, None)
             .await
             .unwrap();
         assert_eq!(echo.rows, 0);
@@ -847,7 +920,9 @@ mod tests {
             .await
             .unwrap();
         }
-        let exported = export_with(source.path(), &native, &path).await.unwrap();
+        let exported = export_with(source.path(), &native, &path, None)
+            .await
+            .unwrap();
         assert_eq!(exported.rows, 3);
         verify_with(&exported.path, exported.rows, &received)
             .await
@@ -876,7 +951,7 @@ mod tests {
             .unwrap();
         assert_eq!(turns.iter().map(|t| t.seq).collect::<Vec<_>>(), [1, 2]);
         // Received sessions are never sent on to another peer.
-        let echo = export_with(target.path(), &received, &destination)
+        let echo = export_with(target.path(), &received, &destination, None)
             .await
             .unwrap();
         assert_eq!(echo.rows, 0);

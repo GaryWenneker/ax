@@ -132,8 +132,29 @@ pub async fn chats_in_period(
     until_ms: i64,
     limit: usize,
 ) -> Result<Vec<OverviewChat>, String> {
-    let pool = crate::store::open_pool().await.map_err(|e| e.to_string())?;
-    chats_in_period_with(&pool, project, since_ms, until_ms, limit).await
+    let mut chats = Vec::new();
+    for pool in history_pools(project).await? {
+        chats.extend(chats_in_period_with(&pool, project, since_ms, until_ms, limit).await?);
+    }
+    chats.sort_by_key(|c: &OverviewChat| c.turns.first().map_or(0, |t| t.at_ms));
+    Ok(chats)
+}
+
+/// The stores to read for `project`: its own (or the home store when it is
+/// not an ax project), or for `None` every store this machine knows.
+async fn history_pools(project: Option<&str>) -> Result<Vec<SqlitePool>, String> {
+    match project {
+        Some(project) => Ok(vec![crate::project_store::open_project_pool(Path::new(
+            project,
+        ))
+        .await
+        .map_err(|e| e.to_string())?]),
+        None => Ok(crate::project_store::all_history_pools()
+            .await
+            .into_iter()
+            .map(|(_, pool)| pool)
+            .collect()),
+    }
 }
 
 pub(crate) async fn chats_in_period_with(
@@ -796,8 +817,19 @@ pub async fn chat_hits(
     until_ms: Option<i64>,
     limit: usize,
 ) -> Result<Vec<ChatHit>, String> {
-    let pool = crate::store::open_pool().await.map_err(|e| e.to_string())?;
-    chat_hits_with(&pool, project, query, since_ms, until_ms, limit).await
+    let mut hits = Vec::new();
+    for pool in history_pools(project).await? {
+        hits.extend(chat_hits_with(&pool, project, query, since_ms, until_ms, limit).await?);
+    }
+    hits.sort_by(|a: &ChatHit, b: &ChatHit| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.kind.cmp(&b.kind).reverse())
+            .then(b.at_ms.cmp(&a.at_ms))
+    });
+    hits.truncate(limit.max(1));
+    Ok(hits)
 }
 
 pub(crate) async fn chat_hits_with(
@@ -958,14 +990,15 @@ mod request_tests {
 /// The agent of each chat in `chats`, from the session registry.
 async fn session_agents(chats: &[ChatHit]) -> std::collections::HashMap<(String, String), String> {
     let mut out = std::collections::HashMap::new();
-    let Ok(pool) = crate::store::open_pool().await else {
-        return out;
-    };
     for chat in chats {
         let key = (chat.project.clone(), chat.session.clone());
         if out.contains_key(&key) {
             continue;
         }
+        let Ok(pool) = crate::project_store::open_project_pool(Path::new(&chat.project)).await
+        else {
+            continue;
+        };
         let agent: Option<Option<String>> = sqlx::query_scalar(
             "SELECT agent FROM ax_session WHERE project_id = ? AND session_id = ?",
         )

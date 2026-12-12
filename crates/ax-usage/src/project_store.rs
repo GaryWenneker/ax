@@ -358,8 +358,15 @@ async fn copy_rows(project: &SqlitePool, home_path: &Path, variants: &str) -> Re
 
 /// Step two, after the copy committed: remove from the home store the rows the
 /// project store now holds (a row written to home since the copy stays there).
-async fn remove_copied(home: &SqlitePool, project_path: &Path, variants: &str) -> Result<(), AxError> {
-    let mut conn = home.acquire().await.map_err(|e| db_err("history cleanup", e))?;
+async fn remove_copied(
+    home: &SqlitePool,
+    project_path: &Path,
+    variants: &str,
+) -> Result<(), AxError> {
+    let mut conn = home
+        .acquire()
+        .await
+        .map_err(|e| db_err("history cleanup", e))?;
     // Safe: a file path with quotes doubled.
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "ATTACH DATABASE '{}' AS proj",
@@ -392,7 +399,9 @@ async fn remove_copied(home: &SqlitePool, project_path: &Path, variants: &str) -
         tx.commit().await.map_err(|e| db_err("history cleanup", e))
     }
     .await;
-    let _ = sqlx::query("DETACH DATABASE proj").execute(&mut *conn).await;
+    let _ = sqlx::query("DETACH DATABASE proj")
+        .execute(&mut *conn)
+        .await;
     result
 }
 
@@ -493,10 +502,20 @@ mod tests {
             let scope = crate::context_cache::project_scope(p);
             sqlx::query("INSERT INTO ax_session (project_id, session_id, created_at_ms, updated_at_ms) VALUES (?, ?, 1, 1)")
                 .bind(&scope).bind(format!("axs_{tag}")).execute(home).await.unwrap();
-            sqlx::query("INSERT INTO ax_durable_scope (project, session, conversation) VALUES (?, ?, ?)")
-                .bind(&scope).bind(format!("axs_{tag}")).bind(format!("conv_{tag}")).execute(home).await.unwrap();
+            sqlx::query(
+                "INSERT INTO ax_durable_scope (project, session, conversation) VALUES (?, ?, ?)",
+            )
+            .bind(&scope)
+            .bind(format!("axs_{tag}"))
+            .bind(format!("conv_{tag}"))
+            .execute(home)
+            .await
+            .unwrap();
             sqlx::query("INSERT INTO ax_durable_conversation (id, created_at) VALUES (?, 1)")
-                .bind(format!("conv_{tag}")).execute(home).await.unwrap();
+                .bind(format!("conv_{tag}"))
+                .execute(home)
+                .await
+                .unwrap();
             sqlx::query("INSERT INTO ax_durable_entry (conversation_id, kind, body, created_at) VALUES (?, 'user', ?, 1)")
                 .bind(format!("conv_{tag}")).bind(format!("hello from {tag}")).execute(home).await.unwrap();
             sqlx::query("INSERT INTO mcp_working_context (scope, content_hash, updated_at) VALUES (?, 'h', 1)")
@@ -533,29 +552,64 @@ mod tests {
         let path = root.join(".ax").join(HISTORY_DB_FILENAME);
         assert!(path.is_file());
         assert_eq!(count(&pool, "SELECT COUNT(*) FROM ax_session").await, 1);
-        assert_eq!(count(&pool, "SELECT COUNT(*) FROM ax_durable_entry").await, 1);
-        assert_eq!(count(&pool, "SELECT COUNT(*) FROM mcp_working_context").await, 1);
-        assert_eq!(count(&pool, "SELECT COUNT(*) FROM ax_activity_event").await, 1);
+        assert_eq!(
+            count(&pool, "SELECT COUNT(*) FROM ax_durable_entry").await,
+            1
+        );
+        assert_eq!(
+            count(&pool, "SELECT COUNT(*) FROM mcp_working_context").await,
+            1
+        );
+        assert_eq!(
+            count(&pool, "SELECT COUNT(*) FROM ax_activity_event").await,
+            1
+        );
         // The chat search index holds the copied entry.
         assert_eq!(
-            count(&pool, "SELECT COUNT(*) FROM ax_durable_entry_fts WHERE ax_durable_entry_fts MATCH 'mine'").await,
+            count(
+                &pool,
+                "SELECT COUNT(*) FROM ax_durable_entry_fts WHERE ax_durable_entry_fts MATCH 'mine'"
+            )
+            .await,
             1
         );
         // Home kept the other project and the unattributed row only.
         assert_eq!(count(&home, "SELECT COUNT(*) FROM ax_session").await, 1);
-        assert_eq!(count(&home, "SELECT COUNT(*) FROM ax_durable_entry").await, 1);
-        assert_eq!(count(&home, "SELECT COUNT(*) FROM ax_durable_entry WHERE body LIKE '%theirs%'").await, 1);
-        assert_eq!(count(&home, "SELECT COUNT(*) FROM mcp_working_context").await, 1);
-        assert_eq!(count(&home, "SELECT COUNT(*) FROM mcp_context_cache").await, 1);
-        let cleaned: Option<i64> = sqlx::query_scalar("SELECT cleaned_at_ms FROM ax_history_migration")
-            .fetch_one(&pool).await.unwrap();
+        assert_eq!(
+            count(&home, "SELECT COUNT(*) FROM ax_durable_entry").await,
+            1
+        );
+        assert_eq!(
+            count(
+                &home,
+                "SELECT COUNT(*) FROM ax_durable_entry WHERE body LIKE '%theirs%'"
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            count(&home, "SELECT COUNT(*) FROM mcp_working_context").await,
+            1
+        );
+        assert_eq!(
+            count(&home, "SELECT COUNT(*) FROM mcp_context_cache").await,
+            1
+        );
+        let cleaned: Option<i64> =
+            sqlx::query_scalar("SELECT cleaned_at_ms FROM ax_history_migration")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         assert!(cleaned.is_some());
 
         // A second run (a new process) copies nothing twice.
         forget_process_state(&path).await;
         let again = open_project_pool(&root).await.unwrap();
         assert_eq!(count(&again, "SELECT COUNT(*) FROM ax_session").await, 1);
-        assert_eq!(count(&again, "SELECT COUNT(*) FROM ax_durable_entry").await, 1);
+        assert_eq!(
+            count(&again, "SELECT COUNT(*) FROM ax_durable_entry").await,
+            1
+        );
         assert_eq!(count(&home, "SELECT COUNT(*) FROM ax_session").await, 1);
 
         // The project is listed for features that span projects.
@@ -578,17 +632,31 @@ mod tests {
         assert_eq!(count(&pool, "SELECT COUNT(*) FROM ax_session").await, 1);
         assert_eq!(count(&home, "SELECT COUNT(*) FROM ax_session").await, 2);
         assert_eq!(
-            count(&pool, "SELECT COUNT(*) FROM ax_history_migration WHERE cleaned_at_ms IS NULL").await,
+            count(
+                &pool,
+                "SELECT COUNT(*) FROM ax_history_migration WHERE cleaned_at_ms IS NULL"
+            )
+            .await,
             1
         );
 
         let pool = open_project_pool(&root).await.unwrap();
         assert_eq!(count(&pool, "SELECT COUNT(*) FROM ax_session").await, 1);
-        assert_eq!(count(&pool, "SELECT COUNT(*) FROM ax_durable_entry").await, 1);
-        assert_eq!(count(&home, "SELECT COUNT(*) FROM ax_session").await, 1);
-        assert_eq!(count(&home, "SELECT COUNT(*) FROM ax_durable_entry").await, 1);
         assert_eq!(
-            count(&pool, "SELECT COUNT(*) FROM ax_history_migration WHERE cleaned_at_ms IS NOT NULL").await,
+            count(&pool, "SELECT COUNT(*) FROM ax_durable_entry").await,
+            1
+        );
+        assert_eq!(count(&home, "SELECT COUNT(*) FROM ax_session").await, 1);
+        assert_eq!(
+            count(&home, "SELECT COUNT(*) FROM ax_durable_entry").await,
+            1
+        );
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT COUNT(*) FROM ax_history_migration WHERE cleaned_at_ms IS NOT NULL"
+            )
+            .await,
             1
         );
     }
@@ -612,6 +680,69 @@ mod tests {
         std::env::set_var("AX_USAGE_DB", home_root.join(".ax").join("usage.db"));
         assert!(history_db_path(home_root).is_none());
         std::env::set_var("AX_USAGE_DB", env.db());
+    }
+
+    #[tokio::test]
+    async fn chats_of_a_project_and_a_plain_folder_are_both_found_across_projects() {
+        let _env = UsageDbEnv::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let root = project(dir.path(), "mine");
+        let plain = dir.path().join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        let append =
+            |body: &str| serde_json::json!({"action": "append", "kind": "user", "body": body});
+        crate::durable::durable_project_apply(&root, "axs_a", &append("walnut in the project"))
+            .await
+            .unwrap();
+        crate::durable::durable_project_apply(&plain, "axs_b", &append("walnut in a plain folder"))
+            .await
+            .unwrap();
+        // The project's chat is in its own store, the folder's at home.
+        let pool = open_project_pool(&root).await.unwrap();
+        assert_eq!(
+            count(&pool, "SELECT COUNT(*) FROM ax_durable_entry").await,
+            1
+        );
+        let home = open_pool().await.unwrap();
+        assert_eq!(
+            count(&home, "SELECT COUNT(*) FROM ax_durable_entry").await,
+            1
+        );
+        assert!(!plain.join(".ax").exists());
+
+        let one = crate::durable::ConversationSearch {
+            query: "walnut".into(),
+            limit: 10,
+            ..Default::default()
+        };
+        let mine = crate::durable::search_conversations(&root, &one)
+            .await
+            .unwrap();
+        assert_eq!(mine.len(), 1);
+        let every = crate::durable::ConversationSearch {
+            all_projects: true,
+            ..one
+        };
+        let all = crate::durable::search_conversations(&root, &every)
+            .await
+            .unwrap();
+        assert_eq!(all.len(), 2, "{all:?}");
+
+        // Session registry and the work overview read the project's store too.
+        crate::session_registry::register_session(
+            &root,
+            crate::session_registry::RegisterSession {
+                session_id: "axs_a".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let listed = crate::session_registry::list_sessions(&root, &Default::default())
+            .await
+            .unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(count(&home, "SELECT COUNT(*) FROM ax_session").await, 0);
     }
 
     #[test]

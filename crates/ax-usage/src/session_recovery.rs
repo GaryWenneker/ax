@@ -24,7 +24,9 @@ use crate::session_registry::{
     checked_session_id, get_session_with, now_ms, record_turn_end_with, record_turn_start_with,
     register_session_with, session_turns_with, RegisterSession, TurnStart, INTERRUPTED_AFTER_MS,
 };
-use crate::store::{open_pool, usage_db_path};
+#[cfg(test)]
+use crate::store::open_pool;
+use crate::store::usage_db_path;
 use crate::turn_lifecycle::{TurnSnapshot, TurnState};
 
 /// Version of the repair procedure, stored with each run.
@@ -311,7 +313,13 @@ async fn legacy_evidence(
         let agent: Option<String> = row.try_get("agent").map_err(|e| e.to_string())?;
         add(&id, "activity", first, agent);
     }
-    for active in crate::context_cache::project_session_activity_with(usage, root, SCAN_MAX).await?
+    // The session event index stays in the home store.
+    let home = match crate::project_store::history_db_path(root) {
+        Some(_) => Some(crate::store::open_pool().await.map_err(|e| e.to_string())?),
+        None => None,
+    };
+    let index = home.as_ref().unwrap_or(usage);
+    for active in crate::context_cache::project_session_activity_with(index, root, SCAN_MAX).await?
     {
         add(&active.session_id, "mcp-index", active.last_at_ms, None);
     }
@@ -374,7 +382,9 @@ pub async fn session_doctor(
     root: &Path,
     project_db: Option<&SqlitePool>,
 ) -> Result<RecoveryReport, String> {
-    let usage = open_pool().await.map_err(|e| e.to_string())?;
+    let usage = crate::project_store::open_project_pool(root)
+        .await
+        .map_err(|e| e.to_string())?;
     doctor_with(&usage, root, project_db).await
 }
 
@@ -589,7 +599,11 @@ fn recovered_source(found_in: &[String]) -> &'static str {
     }
 }
 
-fn backup_dir() -> PathBuf {
+/// `<project>/.ax/backups` for a project, the home store's `backups` folder otherwise.
+fn backup_dir(root: &Path) -> PathBuf {
+    if crate::project_store::project_ax_dir(root).is_some() {
+        return crate::project_store::backups_dir(root);
+    }
     usage_db_path()
         .parent()
         .map(Path::to_path_buf)
@@ -606,10 +620,11 @@ fn short_hash(text: &str) -> String {
 /// Copy this project's registry rows to a new database file before repair writes.
 async fn backup_registry(
     usage: &SqlitePool,
+    root: &Path,
     project: &str,
     run_id: &str,
 ) -> Result<PathBuf, String> {
-    let dir = backup_dir();
+    let dir = backup_dir(root);
     std::fs::create_dir_all(&dir).map_err(|e| format!("backup folder {}: {e}", dir.display()))?;
     let path = dir.join(format!("sessions-{}-{run_id}.db", short_hash(project)));
     if path.exists() {
@@ -651,7 +666,9 @@ pub async fn session_repair(
     project_db: Option<&SqlitePool>,
     dry_run: bool,
 ) -> Result<RecoveryReport, String> {
-    let usage = open_pool().await.map_err(|e| e.to_string())?;
+    let usage = crate::project_store::open_project_pool(root)
+        .await
+        .map_err(|e| e.to_string())?;
     repair_with(&usage, root, project_db, dry_run).await
 }
 
@@ -672,7 +689,7 @@ pub(crate) async fn repair_with(
     let started = now_ms();
     let run_id = format!("{started}-{}", short_hash(&format!("{project}{started}")));
     report.backup_path = Some(
-        backup_registry(usage, &project, &run_id)
+        backup_registry(usage, root, &project, &run_id)
             .await?
             .display()
             .to_string(),
