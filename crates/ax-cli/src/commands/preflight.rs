@@ -133,6 +133,9 @@ fn read_stdin() -> Result<String, String> {
 /// directions as MCP without faking the `[ax-mcp]` brand.
 pub async fn invoke_shared_tool(root: &Path, name: &str, args: Value) -> Result<Value, String> {
     let args = with_cli_session(name, args);
+    // Main's `flush_cli_call` stores the prompt (stdin for `ax turn begin`) and
+    // the follow-up link with the command's call-log row.
+    ax_usage::stash_cli_call_links(name, &args);
     let trace = ax_usage::ToolTrace::begin(Some(root), name, &args);
     let called = {
         // Cleared before the caller prints the result.

@@ -622,6 +622,8 @@ async fn call_tool_and_wrap_as(
     let internal =
         ax_usage::is_internal_tool(name) || engine.policy_sessions().client_name() == "ax-admin";
     let request_preview = ax_usage::request_preview_of(&args);
+    // The user prompt the call carries and the earlier call a follow-up continues.
+    let links = ax_usage::call_links::links_from_args(name, &args);
     let started = std::time::Instant::now();
     let (args, conversation, graph_conversation) = prepare_call_args(engine, name, args);
     let session_write = name == "ax_session"
@@ -675,6 +677,9 @@ async fn call_tool_and_wrap_as(
                     internal,
                     request_preview: request_preview.clone(),
                     session_id: Some(conversation.clone()),
+                    prompt: links.prompt.clone(),
+                    follow_up: links.follow_up.clone(),
+                    noise_ratio: None,
                 });
             }
             return Ok(wrapped);
@@ -881,6 +886,9 @@ async fn call_tool_and_wrap_as(
                     internal,
                     request_preview: request_preview.clone(),
                     session_id: Some(conversation.clone()),
+                    prompt: links.prompt.clone(),
+                    follow_up: links.follow_up.clone(),
+                    noise_ratio: ax_usage::call_links::noise_ratio_of(value),
                 });
             }
             Ok(wrapped)
@@ -914,6 +922,9 @@ async fn call_tool_and_wrap_as(
                     internal,
                     request_preview: request_preview.clone(),
                     session_id: Some(conversation.clone()),
+                    prompt: links.prompt.clone(),
+                    follow_up: links.follow_up.clone(),
+                    noise_ratio: None,
                 });
             }
             Ok(wrap_call_tool_result(err_val, true))

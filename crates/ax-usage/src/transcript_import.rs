@@ -395,6 +395,9 @@ mod tests {
             internal: false,
             request_preview: None,
             session_id: None,
+            prompt: None,
+            follow_up: None,
+            noise_ratio: None,
         }
     }
 

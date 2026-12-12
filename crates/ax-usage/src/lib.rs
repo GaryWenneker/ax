@@ -6,6 +6,7 @@ mod background;
 mod budget;
 pub mod budget_limits;
 mod cache_status;
+pub mod call_links;
 pub mod cli_session;
 pub mod context_authority;
 mod context_cache;
@@ -164,12 +165,12 @@ pub use reuse_cache::{
 pub use savings::{
     cli_mcp_tool, current_assumptions, estimate_savings, flush_cli_call, format_mcp_call_log,
     import_agent_logs, is_internal_tool, is_savings_eligible_tool, mcp_call_entry,
-    mcp_call_log_limit, parse_cursor_hook_model, parse_cursor_hook_session_id,
+    mcp_call_log_limit, mcp_call_noise, parse_cursor_hook_model, parse_cursor_hook_session_id,
     query_call_token_detail, query_savings_summary, recent_mcp_calls, record_mcp_call,
-    record_session_model_tag, request_preview_of, spawn_record_mcp_call, stash_cli_output,
-    stash_cli_result, CallTokenDetail, ImportResult, McpCallLogEntry, McpCallRecord,
-    SavingsAssumptions, SavingsEstimate, SavingsQuery, SavingsSummary, TranscriptSource,
-    MCP_CALL_LOG_DEFAULT_LIMIT, MCP_CALL_LOG_MAX_LIMIT, PREVIEW_MAX_BYTES,
+    record_session_model_tag, request_preview_of, spawn_record_mcp_call, stash_cli_call_links,
+    stash_cli_output, stash_cli_result, CallTokenDetail, ImportResult, McpCallLogEntry,
+    McpCallNoise, McpCallRecord, SavingsAssumptions, SavingsEstimate, SavingsQuery, SavingsSummary,
+    TranscriptSource, MCP_CALL_LOG_DEFAULT_LIMIT, MCP_CALL_LOG_MAX_LIMIT, PREVIEW_MAX_BYTES,
 };
 pub use session_recovery::{
     session_doctor, session_repair, RecoveryAction, RecoveryFinding, RecoveryReport, REPAIR_VERSION,

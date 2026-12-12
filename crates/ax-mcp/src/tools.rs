@@ -735,9 +735,16 @@ async fn logs_tool(ax: &Ax, params: Value) -> Result<Value, String> {
         let entry = ax_usage::mcp_call_entry(&project, id)
             .await?
             .ok_or_else(|| format!("call {id} is not in this project's call log"))?;
-        return Ok(json!({ "text": format!("Call {id}: {}", entry.tool), "call": entry }));
+        return Ok(json!({
+            "text": format!("Call {id}: {}", entry.tool),
+            "call": entry,
+            "previewMaxBytes": ax_usage::PREVIEW_MAX_BYTES,
+        }));
     }
     let entries = ax_usage::recent_mcp_calls(&project, Some(limit), before, tool, session).await?;
+    // Average noise of the preflight calls this filter covers; an unreadable
+    // figure leaves the page as it is.
+    let noise = ax_usage::mcp_call_noise(&project, tool, session).await.ok();
     let text = ax_usage::format_mcp_call_log(&entries);
     // A full page may have older rows behind it; a short page is the end.
     let next_before = (entries.len() as i64 == limit)
@@ -748,6 +755,8 @@ async fn logs_tool(ax: &Ax, params: Value) -> Result<Value, String> {
         "entries": entries,
         "limit": limit,
         "nextBefore": next_before,
+        "noise": noise,
+        "previewMaxBytes": ax_usage::PREVIEW_MAX_BYTES,
     }))
 }
 

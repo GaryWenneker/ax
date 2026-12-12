@@ -4,6 +4,8 @@ import { callTool } from '../api';
 import ContextBreakdown from '../components/ContextBreakdown';
 import JsonTree from '../components/JsonTree';
 import CallText from '../components/CallText';
+import Badge from '../components/Badge';
+import { followUpsLabel, keptNote, noiseLabel, noiseTone, percentOf, promptLine, shownPrompt } from '../callLinkModel';
 import SessionLink from '../components/SessionLink';
 import { arrivedIds, compact, duration, logPageFrom, logStats, savedBy, type LogEntry } from '../logModel';
 import { ago, contextBreakdown, sessionContextFrom } from '../memoryModel';
@@ -114,6 +116,11 @@ export function LogsPage({ pages }: { pages: readonly PageId[] }) {
     setOpen(null);
     nav.setItem(next);
   };
+  /** Open another call of the list (a follow-up's origin, an origin's follow-up) and bring it into view. */
+  const goTo = (id: number) => {
+    setOpen(id);
+    window.requestAnimationFrame(() => document.getElementById(`call-${id}`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
+  };
   const arrivedWith = useRef(session);
   useEffect(() => {
     if (arrivedWith.current === session) return;
@@ -136,6 +143,11 @@ export function LogsPage({ pages }: { pages: readonly PageId[] }) {
         <span className="stat"><span className="stat-value num">{duration(stats.p95Ms)}</span><span className="stat-label">95% within</span></span>
         <span className="stat"><span className="stat-value num">{compact(stats.tokens)}</span><span className="stat-label">tokens sent</span></span>
         <span className="stat stat--ok" title="Compared with reading the files themselves"><span className="stat-value num">{compact(stats.saved)}</span><span className="stat-label">tokens saved</span></span>
+        {page?.noise && page.noise.average !== null && page.noise.calls > 0 && (
+          <span className="stat" data-testid="call-log-noise" title={`Average share of a preflight reply with no relation to the prompt, over ${page.noise.calls.toLocaleString(UI_LOCALE)} measured preflight ${page.noise.calls === 1 ? 'call' : 'calls'} in this filter`}>
+            <span className="stat-value num">{percentOf(page.noise.average)}%</span><span className="stat-label">preflight noise</span>
+          </span>
+        )}
         {query.refreshing && <span className="stat-refresh"><span className="spinner" /> refreshing</span>}
       </div>
 
@@ -243,9 +255,13 @@ export function LogsPage({ pages }: { pages: readonly PageId[] }) {
                   {entries.map((e, index) => {
                     const isOpen = open === e.id;
                     const saved = savedBy(e);
+                    const prompt = shownPrompt(e);
+                    const follows = followUpsLabel(e.followUps);
+                    const noise = noiseLabel(e.noiseRatio);
                     return (
                       <Fragment key={e.id}>
                         <tr
+                          id={`call-${e.id}`}
                           className={`log-row${isOpen ? ' is-open' : ''}${e.ok ? '' : ' is-failed'}${arrived.has(e.id) ? ' is-arrived' : ''}`}
                           style={{ animationDelay: `${Math.min(index, 16) * 10}ms` }}
                           onClick={() => setOpen(isOpen ? null : e.id)}
@@ -257,6 +273,30 @@ export function LogsPage({ pages }: { pages: readonly PageId[] }) {
                             {!e.ok && <span className="log-flag log-flag--err">failed</span>}
                             {e.replicaOrigin && <span className="log-flag" title={`Copied from ${e.replicaOrigin}`}>replica</span>}
                             {e.internal && <span className="log-flag" title="Made by an ax part itself; counts in no total">internal</span>}
+                            {noise && e.noiseRatio !== null && <span className="log-noise" title="Share of this preflight reply with no relation to the prompt"><Badge icon="pulse" label={noise} tone={noiseTone(e.noiseRatio)} /></span>}
+                            {prompt && !prompt.fromOrigin && (
+                              <span className="log-prompt" data-testid="call-log-prompt" title={prompt.text}>
+                                <Icon name="comment" className="log-prompt-icon" title="Carries the user prompt" />
+                                <span className="log-prompt-text">{promptLine(prompt.text)}</span>
+                              </span>
+                            )}
+                            {(e.originCallId !== null || follows) && (
+                              <span className="log-links">
+                                {e.originCallId !== null && (
+                                  <button type="button" className="log-link" data-testid="call-log-origin" title={prompt?.fromOrigin ? `Prompt: ${prompt.text}` : `Open call #${e.originCallId}`} onClick={(ev) => { ev.stopPropagation(); goTo(e.originCallId as number); }}>
+                                    <Icon name="reply" /> follow-up of #{e.originCallId}
+                                  </button>
+                                )}
+                                {follows && (
+                                  <span className="log-link-group" data-testid="call-log-follow-ups">
+                                    {e.followUps.length === 1 ? 'follow-up:' : 'follow-ups:'}
+                                    {e.followUps.map((id) => (
+                                      <button key={id} type="button" className="log-link" title={`Open call #${id}`} onClick={(ev) => { ev.stopPropagation(); goTo(id); }}>#{id}</button>
+                                    ))}
+                                  </span>
+                                )}
+                              </span>
+                            )}
                           </td>
                           {showSession && (
                             <td className="log-c-session">
@@ -291,7 +331,7 @@ export function LogsPage({ pages }: { pages: readonly PageId[] }) {
                         {isOpen && (
                           <tr className="log-detail-row">
                             <td colSpan={columns}>
-                              <CallDetail entry={e} showRaw={showRaw} onTool={() => apply(e.tool)} links={links} scoped={e.sessionId === session} onSession={() => scope(e.sessionId)} />
+                              <CallDetail entry={e} showRaw={showRaw} onTool={() => apply(e.tool)} links={links} scoped={e.sessionId === session} onSession={() => scope(e.sessionId)} onCall={goTo} />
                             </td>
                           </tr>
                         )}
@@ -309,7 +349,7 @@ export function LogsPage({ pages }: { pages: readonly PageId[] }) {
   );
 }
 
-function CallDetail({ entry, showRaw, onTool, links, scoped, onSession }: {
+function CallDetail({ entry, showRaw, onTool, links, scoped, onSession, onCall }: {
   entry: LogEntry;
   showRaw: boolean;
   onTool: () => void;
@@ -317,6 +357,8 @@ function CallDetail({ entry, showRaw, onTool, links, scoped, onSession }: {
   /** The list already shows only this call's session. */
   scoped: boolean;
   onSession: () => void;
+  /** Open another call of the list. */
+  onCall: (id: number) => void;
 }) {
   const session = entry.sessionId;
   return (
@@ -330,9 +372,12 @@ function CallDetail({ entry, showRaw, onTool, links, scoped, onSession }: {
         <dt>Transport</dt><dd>{entry.transport || 'mcp'}</dd>
         {entry.replicaOrigin && <><dt>From</dt><dd className="mono">{entry.replicaOrigin}</dd></>}
         {session && <><dt>Session</dt><dd><SessionLink id={session} onOpen={links.canSession ? () => links.toSession(session) : null} /></dd></>}
+        {entry.originCallId !== null && <><dt>Follow-up of</dt><dd><button type="button" className="log-link" onClick={() => onCall(entry.originCallId as number)}>#{entry.originCallId}</button></dd></>}
+        {entry.followUps.length > 0 && <><dt>{entry.followUps.length === 1 ? 'Follow-up' : 'Follow-ups'}</dt><dd className="log-link-group">{entry.followUps.map((id) => <button key={id} type="button" className="log-link" onClick={() => onCall(id)}>#{id}</button>)}</dd></>}
+        {entry.noiseRatio !== null && <><dt>Noise</dt><dd>{percentOf(entry.noiseRatio)}% of this preflight reply had no relation to the prompt</dd></>}
       </dl>
       {entry.internal && <p className="hint">An ax part made this call itself, so it counts in no token, cost or savings total.</p>}
-      <CallExchange id={entry.id} />
+      <CallExchange entry={entry} />
       {!entry.internal && <Savings entry={entry} />}
       {session && <CallContext entry={entry} session={session} />}
       <div className="log-detail-actions">
@@ -351,16 +396,31 @@ function CallDetail({ entry, showRaw, onTool, links, scoped, onSession }: {
  * to and including it, by part, with the part and tool of this call marked.
  */
 /** What the caller sent and what ax answered, secrets masked: fetched for the one open call. */
-function CallExchange({ id }: { id: number }) {
+function CallExchange({ entry }: { entry: LogEntry }) {
+  const id = entry.id;
   const args = useMemo(() => ({ callId: id }), [id]);
   const query = useQuery('ax_logs', args, { maxAgeMs: 60_000 });
   const call = useMemo(() => (query.result?.isError ? null : logPageFrom({ entries: [fields(query.result?.structuredContent).call] })?.entries[0] ?? null), [query.result]);
   if (query.loading) return <Skeleton lines={2} />;
-  if (!call || (!call.requestPreview && !call.responsePreview)) return null;
+  const shown = call ?? entry;
+  const prompt = shownPrompt(shown);
+  if (!prompt && (!call || (!call.requestPreview && !call.responsePreview))) return null;
+  const kept = call?.responsePreview ? keptNote(call.responseKeptChars ?? call.responsePreview.length, entry.responseChars, UI_LOCALE) : null;
   return (
     <>
-      {call.requestPreview && <section className="log-exchange"><h4>Sent to ax</h4><CallText className="log-exchange-code" text={call.requestPreview} label="What the caller sent" /></section>}
-      {call.responsePreview && <section className="log-exchange"><h4>ax answered</h4><CallText className="log-exchange-code" text={call.responsePreview} label="What ax answered" /></section>}
+      {prompt && (
+        <section className="log-exchange" data-testid="call-log-detail-prompt">
+          <h4><Icon name="comment" /> Prompt{prompt.fromOrigin && shown.originCallId !== null ? <span className="hint"> · from call #{shown.originCallId}, which this call follows up</span> : null}</h4>
+          <CallText className="log-exchange-code" text={prompt.text} label="The user prompt" />
+        </section>
+      )}
+      {call?.requestPreview && <section className="log-exchange"><h4>Sent to ax</h4><CallText className="log-exchange-code" text={call.requestPreview} label="What the caller sent" /></section>}
+      {call?.responsePreview && (
+        <section className="log-exchange">
+          <h4>ax answered{kept ? <span className="hint"> · {kept}</span> : <span className="hint"> · {entry.responseChars.toLocaleString(UI_LOCALE)} chars the agent got</span>}</h4>
+          <CallText className="log-exchange-code" text={call.responsePreview} label="What ax answered" />
+        </section>
+      )}
     </>
   );
 }

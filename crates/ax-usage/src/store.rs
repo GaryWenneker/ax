@@ -285,6 +285,13 @@ const MIGRATION_ADD_COLUMNS: &[&str] = &[
     "ALTER TABLE mcp_call_log ADD COLUMN internal INTEGER NOT NULL DEFAULT 0",
     // What the caller sent with the call (arguments or command line), redacted and cut.
     "ALTER TABLE mcp_call_log ADD COLUMN request_preview TEXT",
+    // The user prompt a call carries (preflight `prompt`, answer `question`, turn begin).
+    "ALTER TABLE mcp_call_log ADD COLUMN prompt TEXT",
+    // The earlier call a follow-up continues (a model-job preflight, an expand).
+    "ALTER TABLE mcp_call_log ADD COLUMN origin_call_id INTEGER",
+    "CREATE INDEX IF NOT EXISTS idx_mcp_call_log_origin ON mcp_call_log(origin_call_id)",
+    // Share (0..1) of a preflight reply with no relation to the prompt.
+    "ALTER TABLE mcp_call_log ADD COLUMN noise_ratio REAL",
     "ALTER TABLE ax_session_turn ADD COLUMN source_dir TEXT",
 ];
 
@@ -671,6 +678,50 @@ mod tests {
                 .await
                 .unwrap();
         row.is_some()
+    }
+
+    #[tokio::test]
+    async fn an_older_call_log_gains_the_prompt_origin_and_noise_columns() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("usage.db");
+        {
+            let options = SqliteConnectOptions::new()
+                .filename(&path)
+                .create_if_missing(true);
+            let old = SqlitePool::connect_with(options).await.unwrap();
+            sqlx::query(
+                "CREATE TABLE mcp_call_log (id INTEGER PRIMARY KEY AUTOINCREMENT, tool TEXT NOT NULL,
+                 project TEXT, response_chars INTEGER NOT NULL, response_tokens_est INTEGER NOT NULL,
+                 ok INTEGER NOT NULL, created_at INTEGER NOT NULL)",
+            )
+            .execute(&old)
+            .await
+            .unwrap();
+            sqlx::query("INSERT INTO mcp_call_log(tool,response_chars,response_tokens_est,ok,created_at) VALUES ('ax_preflight',1,1,1,1)")
+                .execute(&old)
+                .await
+                .unwrap();
+            old.close().await;
+        }
+        let pool = open_pool_at(&path).await.unwrap();
+        let columns: Vec<(String,)> =
+            sqlx::query_as("SELECT name FROM pragma_table_info('mcp_call_log')")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        let names: Vec<&str> = columns.iter().map(|c| c.0.as_str()).collect();
+        for column in ["prompt", "origin_call_id", "noise_ratio", "request_preview"] {
+            assert!(names.contains(&column), "{column} missing in {names:?}");
+        }
+        assert!(index_exists(&pool, "idx_mcp_call_log_origin").await);
+        // The old row stays, with the new columns empty.
+        let row: (Option<String>, Option<i64>, Option<f64>) =
+            sqlx::query_as("SELECT prompt, origin_call_id, noise_ratio FROM mcp_call_log")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(row, (None, None, None));
+        pool.close().await;
     }
 
     #[tokio::test]
