@@ -9,7 +9,7 @@
 .orch-filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 12px; margin: 0; }
 .orch-filter-field { display: grid; gap: 4px; min-width: 0; flex: 1 1 140px; max-width: 220px; font-size: var(--fs-xs); color: var(--text-dim); }
 .orch-filter-field--wide { flex-basis: 220px; max-width: 320px; }
-.orch-filter-field > .settings-input { min-height: 32px; max-width: none; font-size: var(--fs-sm); }
+.orch-filter-field > .settings-input { min-height: var(--control-h); max-width: none; font-size: var(--fs-sm); }
 .orch-filter-buttons { display: inline-flex; gap: 6px; margin-left: auto; }
 .orch-filters .orch-degraded { flex-basis: 100%; margin: 0; }
 
@@ -23,7 +23,7 @@
 .orch-timeline-what .hint { margin-left: 6px; }
 .orch-section-title { margin: 16px 0 6px; font-family: var(--font-mono); font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-dim); font-weight: 500; }
 
-.orch-limit-form { display: grid; gap: 18px; }
+.orch-limit-form { display: grid; gap: 18px; padding: 16px 24px 24px; overflow-y: auto; }
 .orch-limits-clear { padding: 0 var(--card-pad-x) var(--card-pad-y); }
 .orch-host-tiles { margin-bottom: 4px; }
 

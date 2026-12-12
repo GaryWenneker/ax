@@ -121,7 +121,7 @@ export default function DataTable<T extends TableRow>({
               {filterValues(rows, column.key).map((value) => <option key={value} value={value}>{value.replace(/_/g, ' ')}</option>)}
             </select>
           ))}
-          {narrowed && <button type="button" className="btn btn-subtle btn-sm" onClick={resetFilters}>Clear</button>}
+          {narrowed && <button type="button" className="btn btn-subtle" onClick={resetFilters}>Clear</button>}
           {toolbar && <span className="data-table-toolbar">{toolbar}</span>}
         </div>
       )}
@@ -182,7 +182,7 @@ export default function DataTable<T extends TableRow>({
       <ScrollEnd what={what} more={hidden > 0 || Boolean(more?.more)} loading={hidden === 0 && Boolean(more?.loading)} error={hidden === 0 ? more?.error ?? null : null} onMore={showMore} />
       {detail && opened && (
         <Dialog title={rowName(opened)} variant="drawer" onClose={() => setOpen(null)}>
-          {detail(opened)}
+          <div className="drawer-view">{detail(opened)}</div>
         </Dialog>
       )}
     </div>

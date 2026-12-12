@@ -10,10 +10,10 @@
 .hx-search { padding: var(--card-pad-y) var(--card-pad-x); }
 .history-filters { display: flex; flex-direction: column; gap: 12px; }
 .history-ask { display: flex; gap: 8px; align-items: center; }
-.history-ask .search-field { flex: 1; height: 44px; padding: 0 14px; background: var(--bg-input); border-color: var(--border-hi); }
+.history-ask .search-field { flex: 1; height: var(--control-h-lg); padding: 0 14px; background: var(--bg-input); border-color: var(--border-hi); }
 .history-ask .search-field > .codicon { font-size: 16px; color: var(--accent-text); }
 .history-ask .search-input { font-size: 15px; }
-.hx-go { min-height: 44px; padding: 0 20px; }
+.hx-go { padding: 0 18px; }
 .hx-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px 16px; flex-wrap: wrap; }
 .history-periods { display: flex; flex-wrap: wrap; gap: 4px; padding: 3px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg-input); }
 .history-periods .segmented-item {

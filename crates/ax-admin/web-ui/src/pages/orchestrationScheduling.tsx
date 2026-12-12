@@ -580,8 +580,8 @@ export function EventsPage() {
           <FilterField label="Correlation" hint="A full id or its first 8 characters."><input className="settings-input mono" value={draft.correlation} onChange={change('correlation')} placeholder="id or first 8" /></FilterField>
           <FilterField label="From run" hint="A full run id or its first 8 characters."><input className="settings-input mono" value={draft.fromRun} onChange={change('fromRun')} placeholder="run id or first 8" /></FilterField>
           <span className="orch-filter-buttons">
-            {filtered && <button type="button" className="btn btn-subtle btn-sm" onClick={() => { setDraft(NO_FILTERS); setApplied(NO_FILTERS); }}>Clear filters</button>}
-            <button type="submit" className="btn btn-secondary btn-sm"><Codicon name="filter" /> Apply filters</button>
+            {filtered && <button type="button" className="btn btn-subtle" onClick={() => { setDraft(NO_FILTERS); setApplied(NO_FILTERS); }}>Clear filters</button>}
+            <button type="submit" className="btn btn-secondary"><Codicon name="filter" /> Apply filters</button>
           </span>
         </form>
         <EventSources />

@@ -455,8 +455,8 @@ function RunsFilters({ value, onApply }: { value: RunsFilter; onApply: (filter: 
       {field('to', 'To (UTC date)', 'date')}
       {field('query', 'Search id, agent or reason', 'search', true)}
       <span className="orch-filter-buttons">
-        <button type="button" className="btn btn-subtle btn-sm" onClick={() => onApply(NO_RUNS_FILTER)}>Clear filters</button>
-        <button type="submit" className="btn btn-secondary btn-sm" disabled={problem !== null}><Codicon name="filter" /> Apply filters</button>
+        <button type="button" className="btn btn-subtle" onClick={() => onApply(NO_RUNS_FILTER)}>Clear filters</button>
+        <button type="submit" className="btn btn-secondary" disabled={problem !== null}><Codicon name="filter" /> Apply filters</button>
       </span>
       {problem && <p className="orch-degraded" role="alert">{problem}</p>}
     </form>
@@ -550,7 +550,7 @@ export function RunsPage() {
       {/* Only while this page shows: a dialog is portaled over the whole app. */}
       {filter.run && nav.active && (
         <Dialog title={`Run ${short(filter.run)}`} variant="drawer" onClose={() => nav.setItem(null)}>
-          <RunDetail id={filter.run} />
+          <div className="drawer-view"><RunDetail id={filter.run} /></div>
         </Dialog>
       )}
       {cancelling && (
@@ -709,7 +709,7 @@ export function WorkflowsPage() {
       {item.run && nav.active && (
         <Dialog title={`Workflow run ${short(item.run)}`} variant="drawer" onClose={() => nav.setItem(null)}>
           {/* Review 10-R9 A2: keyed by the run, so a question opened on one run never stays open on another. */}
-          <WorkflowRunView key={item.run} id={item.run} />
+          <div className="drawer-view"><WorkflowRunView key={item.run} id={item.run} /></div>
         </Dialog>
       )}
       <PageCard title="Workflow runs" body description="Open a run to see it on its graph: each node with its live state, read again while the run goes on. Cancel, Approve, Reject and Retry are on the run.">
@@ -720,7 +720,7 @@ export function WorkflowsPage() {
               rowName={(row) => `${String(row.workflow)} run ${short(row.id)}`}
               detail={(row) => <WorkflowRunView key={row.id} id={row.id} />}
               actions={(row) => row.state === 'running' ? (
-                <Act label="Cancel" of={`${String(row.workflow)} run ${short(row.id)}`} run={() => act({ action: 'workflowCancel', id: row.id })}
+                <Act label="Cancel" danger of={`${String(row.workflow)} run ${short(row.id)}`} run={() => act({ action: 'workflowCancel', id: row.id })}
                   confirm={{ title: `Cancel this run of ${String(row.workflow)}?`, message: 'Its running nodes are stopped and no further node starts.', confirmLabel: 'Cancel the run' }} />
               ) : null} />
           )}
