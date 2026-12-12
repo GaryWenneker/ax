@@ -191,8 +191,8 @@ test('only a slow answer gets 👀, and it goes when the answer arrives; the per
 });
 
 test('the chat period is the last answer that named one, before a given reply too', () => {
-  let c = ask(emptyChat('wat deed je gisteren'), 'wat deed je gisteren', 1);
-  c = settleReply(c.chat, c.replyId, { text: 'a', state: 'done' });
+  const first = ask(emptyChat('wat deed je gisteren'), 'wat deed je gisteren', 1);
+  let c = settleReply(first.chat, first.replyId, { text: 'a', state: 'done' });
   assert.equal(chatPeriod(c), null);
   let r = ask(c, 'toon dat van vandaag in een tabel', 2);
   const today = { label: 'Today', since: '2026-12-12', until: '2026-12-12' };

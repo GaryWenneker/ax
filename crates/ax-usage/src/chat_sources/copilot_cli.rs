@@ -169,27 +169,30 @@ const SESSIONS_SQL: &str = "SELECT s.id, s.cwd, s.summary, s.updated_at,
 const TURNS_SQL: &str = "SELECT turn_index, user_message, assistant_response, timestamp
  FROM turns WHERE session_id = ? ORDER BY turn_index";
 
+/// `(id, cwd, summary, updated_at, turn_count)` of one session row.
+type SessionRow = (String, Option<String>, Option<String>, Option<String>, i64);
+/// `(turn_index, user_message, assistant_response, timestamp)` of one turn row.
+type TurnRow = (i64, Option<String>, Option<String>, Option<String>);
+
 async fn scan_store(db: &Path, since_ms: Option<i64>) -> Result<Vec<SessionRef>, String> {
     safety::check_sql(SESSIONS_SQL)?;
     safety::check_sql(TURNS_SQL)?;
     let opened = safety::open_sqlite(db, true).await?;
-    let rows: Vec<(String, Option<String>, Option<String>, Option<String>, i64)> =
-        sqlx::query_as(SESSIONS_SQL)
-            .fetch_all(&opened.pool)
-            .await
-            .map_err(|e| format!("{}: {e}", db.display()))?;
+    let rows: Vec<SessionRow> = sqlx::query_as(SESSIONS_SQL)
+        .fetch_all(&opened.pool)
+        .await
+        .map_err(|e| format!("{}: {e}", db.display()))?;
     let mut out = Vec::new();
     for (id, cwd, summary, updated, count) in rows {
         let updated_ms = updated.as_deref().and_then(rfc3339_ms).unwrap_or(0);
         if since_ms.is_some_and(|since| updated_ms < since) || count == 0 {
             continue;
         }
-        let turns: Vec<(i64, Option<String>, Option<String>, Option<String>)> =
-            sqlx::query_as(TURNS_SQL)
-                .bind(&id)
-                .fetch_all(&opened.pool)
-                .await
-                .map_err(|e| e.to_string())?;
+        let turns: Vec<TurnRow> = sqlx::query_as(TURNS_SQL)
+            .bind(&id)
+            .fetch_all(&opened.pool)
+            .await
+            .map_err(|e| e.to_string())?;
         let mut last_ms = updated_ms;
         let turns: Vec<ChatTurn> = turns
             .into_iter()

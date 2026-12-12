@@ -18,12 +18,44 @@ Open source, MIT, native Rust. No cloud index and no API keys. The source stays 
 | **Memory** | Working notes, named long-term memories, and a permanent archive bound to the code graph. [Memory](#memory) |
 | **Policy engine** | IDE-agnostic rules and skills in `.agents/`, matched and injected each turn; agent definitions in `.agents/agents/`, written to `.claude/agents/` for Claude Code (`ax policy agents`, MCP `ax_agents`) |
 | **Optional skills and rules** | Bundled skills and rules are opt-in: a new project starts clean. Pick a profile (clean, recommended, full) or items one by one in `ax init`, `ax configure`, `ax skills` / `ax rules`, ax-admin or MCP `ax_seeding`; switching off never deletes your own changes ([guide](https://getax.wenneker.io/guides/skills-and-rules/)) |
-| **Command Center** | Policy, memory, graph, quality gates, token savings, MCP Logging and Quality, draft PRs |
+| **AX Admin** | The visual interface: policy, specs, agents and orchestration, code search and architecture, memory, history, call log, usage and settings, for any Ax through its remote MCP endpoint. [AX Admin](#ax-admin) |
 | **CLI-only mode** | Same preflight/session/durable/turn engines without MCP, plugins, hooks, or daemons (`ax install --mode cli-only`) |
 
 Agents query structure through MCP (`ax_explore`, `ax_preflight`, and the rest) or the matching CLI commands. The documentation describes the current source. Published binaries follow the [latest release](https://github.com/GaryWenneker/ax/releases/latest). [Build it yourself](https://getax.wenneker.io/guides/headless-ax/#build-it-yourself) when you need source that is newer than that release.
 
 Full introduction: [getax.wenneker.io](https://getax.wenneker.io/getting-started/introduction/).
+
+## AX Admin
+
+AX Admin is the visual interface of ax. Start it with `ax admin` from headless ax, or install the separate `ax-admin` program. It connects to any Ax, also on another machine, through its remote MCP endpoint, and every page of it has its own page in the [documentation](https://getax.wenneker.io/guides/remote-admin/), with pictures of each part.
+
+![AX Admin Overview: one card per pillar with live numbers](site/public/screenshots/ax-admin-page-overview.png)
+
+| Group | Pages |
+|---|---|
+| Overview | [Overview](https://getax.wenneker.io/admin/overview/): the health of every pillar, and a question to the memory straight from it |
+| Policy | [Rules](https://getax.wenneker.io/admin/shared-rules/), [Skills](https://getax.wenneker.io/admin/shared-skills/), [Agents](https://getax.wenneker.io/admin/shared-agents/), [Specs & plans](https://getax.wenneker.io/admin/policy-specs/), [Capture](https://getax.wenneker.io/admin/shared-capture/) |
+| Orchestration | [Overview](https://getax.wenneker.io/admin/agent-overview/), [Schedules](https://getax.wenneker.io/admin/agent-schedules/), [Workflows](https://getax.wenneker.io/admin/agent-workflows/), [Runs](https://getax.wenneker.io/admin/agent-runs/), [Events](https://getax.wenneker.io/admin/agent-events/), [Workers](https://getax.wenneker.io/admin/agent-workers/), [Vendors](https://getax.wenneker.io/admin/agent-vendors/), [Budgets](https://getax.wenneker.io/admin/agent-budgets/), [Audit trail](https://getax.wenneker.io/admin/agent-audit/) (with the optional agent orchestration module on) |
+| Code | [Search](https://getax.wenneker.io/admin/code-search/), [Symbol](https://getax.wenneker.io/admin/code-symbol/), [Explore](https://getax.wenneker.io/admin/code-explore/), [Architecture](https://getax.wenneker.io/admin/code-architecture/), [Files](https://getax.wenneker.io/admin/code-files/) |
+| Reference | [Vault](https://getax.wenneker.io/admin/memory-vault/), [History](https://getax.wenneker.io/admin/memory-history/), [Project memory](https://getax.wenneker.io/admin/memory-notes/), [Project intelligence](https://getax.wenneker.io/admin/memory-intel/), [Artifacts](https://getax.wenneker.io/admin/memory-artifacts/), [Sessions](https://getax.wenneker.io/admin/memory-sessions/) |
+| Activity | [Call log](https://getax.wenneker.io/admin/activity-logs/), [Preflight quality](https://getax.wenneker.io/admin/activity-preflight/), [Stats](https://getax.wenneker.io/admin/activity-stats/), [Usage](https://getax.wenneker.io/admin/activity-usage/) |
+| System | [Index & sync](https://getax.wenneker.io/admin/system-operations/), [Offline & recovery](https://getax.wenneker.io/admin/system-offline/), [Settings](https://getax.wenneker.io/admin/system-settings/), [Environments](https://getax.wenneker.io/admin/system-environments/), [Tools](https://getax.wenneker.io/admin/tools/) |
+
+**History** answers "what did I do when?": a question in your own words, a period, and the chats, commits and memories that match, with a written answer above them.
+
+![AX Admin History: a question answered from the chats, commits and memories of that period](site/public/screenshots/ax-admin-detail-history-answer.png)
+
+**Call log** shows every MCP call with what was sent and what ax answered, secrets masked, and the tokens it saved.
+
+![AX Admin Call log: one call open with the request and the answer](site/public/screenshots/ax-admin-detail-call-exchange.png)
+
+**Usage** puts Claude's plan limits next to what ax counted, with the savings per tool and the budget.
+
+![AX Admin Usage: plan limits, savings and cost](site/public/screenshots/ax-admin-page-activity-usage.png)
+
+**Environments** lists every ax on this computer: start, stop, restart, and switch AX Admin to it.
+
+![AX Admin Environments: every ax on this computer](site/public/screenshots/ax-admin-page-system-environments.png)
 
 ## Quick start
 
@@ -63,6 +95,20 @@ After `ax install`, run `ax init` in each directory where you want to use ax. `a
 
 Next: [Quickstart](https://getax.wenneker.io/getting-started/quickstart/) · [Installation](https://getax.wenneker.io/getting-started/installation/) · [Your first graph](https://getax.wenneker.io/getting-started/your-first-graph/).
 
+### In the terminal
+
+`ax explore` answers a question about the code with the symbols that matter and the path between them; agents get the same through MCP `ax_explore`.
+
+![ax explore in a terminal](site/public/screenshots/cli-explore.png)
+
+`ax history` says what was done in a period, from the chats, commits and memories of the project.
+
+![ax history for a period in a terminal](site/public/screenshots/cli-history-period.png)
+
+`ax status` shows the index and whether it is up to date.
+
+![ax status in a terminal](site/public/screenshots/cli-status.png)
+
 ## Documentation
 
 The site is the product guide. This README follows that map.
@@ -95,21 +141,21 @@ The site is the product guide. This README follows that map.
 - [Framework routes](https://getax.wenneker.io/guides/framework-routes/)
 - [Affected tests in CI](https://getax.wenneker.io/guides/affected-tests/)
 - [Dependency lifecycle security](https://getax.wenneker.io/guides/dependency-lifecycle/)
-- [Command Center](https://getax.wenneker.io/guides/command-center/)
-- [Command Center walkthrough](https://getax.wenneker.io/guides/command-center-walkthrough/)
-- [Desktop client](https://getax.wenneker.io/guides/desktop-client/)
-- [Share Command Center](https://getax.wenneker.io/guides/share/)
+- [Command Center](https://getax.wenneker.io/guides/command-center/) (full ax, not released)
+- [Command Center walkthrough](https://getax.wenneker.io/guides/command-center-walkthrough/) (full ax, not released)
+- [Desktop client](https://getax.wenneker.io/guides/desktop-client/) (full ax, not released)
+- [Share Command Center](https://getax.wenneker.io/guides/share/) (full ax, not released)
 - [MCP Logging and Quality](https://getax.wenneker.io/guides/mcp-quality/)
 - [Memory vault](https://getax.wenneker.io/guides/memory/)
-- [Obsidian vault](https://getax.wenneker.io/guides/obsidian-vault/)
+- [Obsidian vault](https://getax.wenneker.io/guides/obsidian-vault/) (full ax, not released)
 - [Token savings](https://getax.wenneker.io/guides/token-savings/)
 - [Smart Output](https://getax.wenneker.io/guides/smart-output/)
 - [Standalone server and replicas](https://getax.wenneker.io/guides/standalone-ax/) — `ax server`: a Primary and its Replicas, also in headless ax
 - [Headless ax](https://getax.wenneker.io/guides/headless-ax/) — a smaller CLI + MCP binary for Linux, macOS, Windows, WSL2, sandboxes and containers (`slim/`)
 - [Deployment Center](https://getax.wenneker.io/deploy/) — every way to run ax (Docker, Podman, Kubernetes, Helm, VMs, NAS, Azure, AWS, Google Cloud and more) with its compatibility status, templates in [`deploy/`](deploy/README.md) and a configurator
 - [Remote MCP and OAuth](https://getax.wenneker.io/guides/remote-mcp/)
-- [Remote admin (ax-admin)](https://getax.wenneker.io/guides/remote-admin/) — a standalone interface that manages any Ax, also headless ax, through its remote MCP address; with agent orchestration on, its Orchestration group shows an overview of what can run, the runs (with their output as it comes), schedules that say why they do not fire, workflows, events, budgets and the audit trail; edits never overwrite a newer version without asking, and it works at phone and tablet widths, and Policy > Agents shows each agent's definition, runs, schedules and versions on one page
-- [Expose Command Center with Cloudflare](https://getax.wenneker.io/guides/cloudflare/)
+- [AX Admin](https://getax.wenneker.io/guides/remote-admin/), with [a page per screen](#ax-admin) — a standalone interface that manages any Ax, also headless ax, through its remote MCP address; with agent orchestration on, its Orchestration group shows an overview of what can run, the runs (with their output as it comes), schedules that say why they do not fire, workflows, events, budgets and the audit trail; edits never overwrite a newer version without asking, and it works at phone and tablet widths, and Policy > Agents shows each agent's definition, runs, schedules and versions on one page
+- [Expose Command Center with Cloudflare](https://getax.wenneker.io/guides/cloudflare/) (full ax, not released)
 - [Agent budget](https://getax.wenneker.io/guides/budget/)
 - [Pi integration](https://getax.wenneker.io/guides/pi/)
 
@@ -199,7 +245,7 @@ The [docs](https://getax.wenneker.io/) follow the same product. These are the pa
 - **Context.** A tree-sitter graph of symbols, calls, imports, and routes, queried through MCP instead of searching the tree. [How it works](https://getax.wenneker.io/core-concepts/how-it-works/), [architecture insights](https://getax.wenneker.io/guides/architecture-insights/), and [affected tests](https://getax.wenneker.io/guides/affected-tests/).
 - **Rules.** IDE-agnostic rules and skills in `.agents/`, injected each turn. Share them over git or OneDrive. [Policy engine](https://getax.wenneker.io/guides/policy-engine/), [remote policy share](https://getax.wenneker.io/guides/policy-sharing/).
 - **Memory.** Named cues, a capped preflight, and a permanent archive of turns, git captures, folder docs, graph diffs, and logs. [Memory](https://getax.wenneker.io/guides/memory/). The same notes open in Obsidian over WebDAV, with no note files on disk. [Obsidian vault](https://getax.wenneker.io/guides/obsidian-vault/).
-- **Command Center.** Local UI for policy, memory, the graph, MCP Logging and Quality, and savings. Optional sign-in, passkeys, and member roles. A native desktop client embeds the same UI. [Command Center](https://getax.wenneker.io/guides/command-center/), [walkthrough](https://getax.wenneker.io/guides/command-center-walkthrough/), [desktop](https://getax.wenneker.io/guides/desktop-client/).
+- **AX Admin.** The visual interface for policy, specs, agents, code, memory, history, the call log, usage and settings, for a local or a remote Ax. Every page is documented with pictures. [AX Admin](https://getax.wenneker.io/guides/remote-admin/).
 - **Reach.** Authenticated remote MCP for another IDE or ChatGPT, a primary and replicas across machines, a LAN share, or a Cloudflare tunnel onto the local server. [Remote MCP](https://getax.wenneker.io/guides/remote-mcp/), [replicas](https://getax.wenneker.io/guides/standalone-ax/), [Cloudflare](https://getax.wenneker.io/guides/cloudflare/).
 - **Cost.** Compact replies, a project token budget for optional context, and a local monthly agent budget that quotes usage without blocking the provider. The Savings page counts MCP graph calls and the CLI commands that share those tools (`ax explore`, `ax query`, `ax node`, and the other twins). [Smart Output](https://getax.wenneker.io/guides/smart-output/), [token savings](https://getax.wenneker.io/guides/token-savings/), [agent budget](https://getax.wenneker.io/guides/budget/).
 
@@ -209,7 +255,7 @@ Each indexed project gets a `.ax/` directory: `ax.db` (graph, FTS5, policy), `ax
 
 Specifications are rows in that same project database, and `ax spec <id>` prints the stored body.
 
-In the Command Center, **Specs & Plans** opens as a workspace with three panes:
+In AX Admin, **Specs & plans** lists every specification with its plans as rows under it ([page](https://getax.wenneker.io/admin/policy-specs/)). The Command Center of the full ax, which is no longer released, opens it as a workspace with three panes:
 
 - **Explorer:** specifications, with their plans nested under them.
 - **Document:** the open document's approved text and editor.
@@ -242,7 +288,7 @@ Selecting a specification shows its plans. Documents with no stored parent wait 
 
 A separate hierarchy mode stays off until `ax spec-flag on`, and `ax spec-flag off` restores the current list and capture. The commands are in the [CLI reference](https://getax.wenneker.io/reference/cli/#specifications-and-plans).
 
-Command Center (`ax web`) is the local UI for that project: rules and skills, memory, the graph, Logging, quality gates, and Settings. Optional sign-in, passkeys, and member roles are configured under Settings when you want a published web origin. Remote MCP adds authenticated HTTPS access. Replication shares an enrolled project’s graph, memory, and policy between a primary and replicas. A Cloudflare tunnel can publish the local Command Center without opening the ax port on the public internet. Those flows are documented on the pages linked above.
+Command Center (`ax web`, part of the full ax, which is no longer released; AX Admin replaces it) is the local UI for that project: rules and skills, memory, the graph, Logging, quality gates, and Settings. Optional sign-in, passkeys, and member roles are configured under Settings when you want a published web origin. Remote MCP adds authenticated HTTPS access. Replication shares an enrolled project’s graph, memory, and policy between a primary and replicas. A Cloudflare tunnel can publish the local Command Center without opening the ax port on the public internet. Those flows are documented on the pages linked above.
 
 Sharing a docs URL previews that page. The site build screenshots it and stamps the CLI source version from `Cargo.toml` on the card.
 

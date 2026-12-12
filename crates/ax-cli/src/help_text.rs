@@ -465,16 +465,6 @@ Examples:
   ax mcp audit --session <uuid>
   ax mcp audit --session path/to/transcript.jsonl --json";
 
-#[cfg(test)]
-mod tests {
-    use super::ROOT_AFTER;
-
-    #[test]
-    fn root_help_links_the_live_docs_site() {
-        assert!(ROOT_AFTER.ends_with("Docs: https://getax.wenneker.io/"));
-    }
-}
-
 pub const STATUSLINE_LONG: &str = "Claude Code's status line command. Claude Code pipes a JSON object on stdin \
 after each response; when the plan has limits it holds rate_limits.<window>.used_percentage and resets_at. \
 `ax statusline` stores them in ~/.ax/usage.db (when a value changes, at least hourly) and prints \
@@ -484,3 +474,13 @@ model · context · week (and 5h when sent). A status line you already had runs 
 `ax statusline uninstall` (your own command comes back), `--no-statusline` or AX_NO_STATUSLINE=1.
 
 History: `ax costs limits --range 30d`, or ax_cost with action=limits.";
+
+#[cfg(test)]
+mod tests {
+    use super::ROOT_AFTER;
+
+    #[test]
+    fn root_help_links_the_live_docs_site() {
+        assert!(ROOT_AFTER.ends_with("Docs: https://getax.wenneker.io/"));
+    }
+}

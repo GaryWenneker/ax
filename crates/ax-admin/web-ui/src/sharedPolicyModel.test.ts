@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import type { SharedItem } from './sharedPolicyModel.ts';
 import { adoptArgs, byRoute, canAdopt, catalogFrom, conflictFor, conflictsOf, dateText, isNew, itemsOf, mappedLines, itemsText, ownerLabel, routeCounts, routeLabel, syncedText, takeVisit } from './sharedPolicyModel.ts';
 
 const raw = {
@@ -32,7 +33,7 @@ test('colleagues come first, and the owner chip says who', () => {
 });
 
 test('new since the last visit only after a first visit', () => {
-  const [ada] = itemsOf(catalogFrom(raw), 'agent');
+  const [ada] = itemsOf(catalogFrom(raw), 'agent') as SharedItem[] as [SharedItem];
   assert.equal(isNew(ada, null), false);
   assert.equal(isNew(ada, 40), true);
   assert.equal(isNew(ada, 60), false);
@@ -41,7 +42,7 @@ test('new since the last visit only after a first visit', () => {
 test('conflicts per kind and per item', () => {
   const c = catalogFrom(raw);
   assert.equal(conflictsOf(c, 'agent').length, 1);
-  const [ada, mine] = itemsOf(c, 'agent');
+  const [ada, mine] = itemsOf(c, 'agent') as SharedItem[] as [SharedItem, SharedItem];
   assert.equal(conflictFor(conflictsOf(c, 'agent'), ada)?.reason, 'same-id');
   assert.equal(conflictFor(conflictsOf(c, 'agent'), mine), null);
 });
@@ -57,7 +58,7 @@ test('takeVisit returns the previous visit and stores this one', () => {
 test('dates are English and mapped lines skip empty values', () => {
   assert.match(dateText('2026-12-10T10:00:00+01:00'), /Dec 10, 2026/);
   assert.equal(dateText(null), '');
-  const [ada] = itemsOf(catalogFrom(raw), 'agent');
+  const [ada] = itemsOf(catalogFrom(raw), 'agent') as SharedItem[] as [SharedItem];
   assert.deepEqual(mappedLines(ada), ['tools: read']);
 });
 
@@ -91,7 +92,7 @@ test('items carry their route, source and sync time; unknown routes read as the 
 
 test('a conflict is found for the item on each side, and marks the one in effect', () => {
   const c = catalogFrom(routed)!;
-  const [repo, global] = c.items;
+  const [repo, global] = c.items as SharedItem[] as [SharedItem, SharedItem];
   const conflict = conflictFor(c.conflicts, global);
   assert.ok(conflict);
   assert.equal(conflictFor(c.conflicts, repo), conflict);
@@ -100,7 +101,7 @@ test('a conflict is found for the item on each side, and marks the one in effect
 
 test('global and server items can be adopted; repository and in-use ones not', () => {
   const c = catalogFrom(routed)!;
-  const [repo, global, server, same] = c.items;
+  const [repo, global, server, same] = c.items as SharedItem[] as [SharedItem, SharedItem, SharedItem, SharedItem];
   assert.equal(canAdopt(repo), false);
   assert.equal(canAdopt(global), true);
   assert.equal(canAdopt(server), true);
@@ -121,7 +122,7 @@ test('sync times read as a person says them', () => {
 
 test('an item from a location or server without git history names no owner', () => {
   const c = catalogFrom(routed)!;
-  assert.equal(ownerLabel(c.items[2]), '');
+  assert.equal(ownerLabel(c.items[2]!), '');
   assert.equal(itemsText(1), '1 item');
   assert.equal(itemsText(3), '3 items');
 });
