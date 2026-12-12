@@ -44,6 +44,8 @@ cleanup() {
 trap cleanup EXIT
 
 export HOME="$WORK/home"
+# Claude Code's override of ~/.claude would lead `ax statusline install` back to the real one.
+unset CLAUDE_CONFIG_DIR
 export AX_USAGE_DB="$WORK/home/usage.db"
 export AX_TELEMETRY=0
 export GIT_CONFIG_NOSYSTEM=1

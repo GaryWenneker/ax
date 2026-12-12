@@ -46,6 +46,8 @@ cleanup() {
 trap cleanup EXIT
 
 export HOME="$WORK/home"
+# Claude Code's override of ~/.claude would lead `ax statusline install` back to the real one.
+unset CLAUDE_CONFIG_DIR
 # The wiki publish step commits with git; the sandbox home has no git identity.
 export GIT_AUTHOR_NAME="Ax e2e" GIT_AUTHOR_EMAIL="ax-e2e@example.invalid" GIT_COMMITTER_NAME="Ax e2e" GIT_COMMITTER_EMAIL="ax-e2e@example.invalid"
 export AX_USAGE_DB="$WORK/home/usage.db"
