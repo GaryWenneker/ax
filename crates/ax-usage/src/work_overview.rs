@@ -40,6 +40,9 @@ pub struct OverviewCommit {
     /// The git folder the commit was read from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+    /// That folder's git remote (credentials dropped), so a commit links to its page on the forge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
 }
 
 /// Commits an overview lists per day (the latest ones).
@@ -100,7 +103,7 @@ pub fn request_text(text: &str) -> String {
 }
 
 fn first_line(text: &str) -> String {
-    let spoken = crate::session_registry::spoken_text(&request_text(text));
+    let spoken = crate::envelope::unwrap(text).text;
     let line = spoken
         .lines()
         .map(str::trim)
@@ -132,8 +135,46 @@ pub async fn chats_in_period(
     until_ms: i64,
     limit: usize,
 ) -> Result<Vec<OverviewChat>, String> {
-    let pool = crate::store::open_pool().await.map_err(|e| e.to_string())?;
-    chats_in_period_with(&pool, project, since_ms, until_ms, limit).await
+    let mut chats = Vec::new();
+    for pool in history_pools(project).await? {
+        chats.extend(chats_in_period_with(&pool, project, since_ms, until_ms, limit).await?);
+    }
+    chats.sort_by_key(|c: &OverviewChat| c.turns.first().map_or(0, |t| t.at_ms));
+    Ok(chats)
+}
+
+/// The stores to read for `project`: its own (or the home store when it is
+/// not an ax project), or for `None` every store this machine knows.
+async fn history_pools(project: Option<&str>) -> Result<Vec<SqlitePool>, String> {
+    match project {
+        Some(project) => Ok(vec![crate::project_store::open_project_pool(Path::new(
+            project,
+        ))
+        .await
+        .map_err(|e| e.to_string())?]),
+        None => Ok(crate::project_store::all_history_pools()
+            .await
+            .into_iter()
+            .map(|(_, pool)| pool)
+            .collect()),
+    }
+}
+
+/// The folders recorded chats ran in between `since_ms` and `until_ms` (project and
+/// source folders), the places History lists commits from.
+pub async fn chat_folders(since_ms: i64, until_ms: i64) -> Vec<String> {
+    let chats = chats_in_period(None, since_ms, until_ms, 5_000)
+        .await
+        .unwrap_or_default();
+    let mut out: Vec<String> = Vec::new();
+    for chat in chats {
+        for dir in [Some(chat.project), chat.source_dir].into_iter().flatten() {
+            if !out.contains(&dir) {
+                out.push(dir);
+            }
+        }
+    }
+    out
 }
 
 pub(crate) async fn chats_in_period_with(
@@ -273,6 +314,16 @@ fn commit_key(subject: &str) -> String {
     }
 }
 
+/// The key two copies of one commit share (a merged PR repeats its branch commit).
+pub(crate) fn commit_subject_key(subject: &str) -> String {
+    commit_key(subject)
+}
+
+/// `ms` in local time, formatted.
+pub fn local_time(ms: i64, format: &str) -> String {
+    local(ms, format)
+}
+
 /// Commits in `root` between the two moments, oldest first. Empty outside git.
 pub fn commits_in_period(
     root: &std::path::Path,
@@ -299,6 +350,7 @@ pub fn commits_in_period(
         return Vec::new();
     }
     let mut seen = std::collections::BTreeSet::new();
+    let remote = ax_memory::commit_show::repo_remote(root);
     let mut commits: Vec<OverviewCommit> = String::from_utf8_lossy(&output.stdout)
         .lines()
         .filter_map(|line| {
@@ -311,11 +363,52 @@ pub fn commits_in_period(
                 hash: hash.to_string(),
                 subject: subject.to_string(),
                 folder: Some(root.display().to_string()),
+                remote: remote.clone(),
             })
         })
         .collect();
     commits.sort_by_key(|c| c.at_ms);
     commits
+}
+
+/// When the history starts: the first recorded turn in any project, or the first commit
+/// of `root`, whichever is older. None when there is neither. History sizes its one
+/// scrollbar over "all time" from it, instead of from a fixed year.
+pub async fn first_activity_ms(root: &std::path::Path) -> Option<i64> {
+    let turn: Option<i64> = match crate::store::open_pool().await {
+        Ok(pool) => sqlx::query_scalar("SELECT MIN(started_at_ms) FROM ax_session_turn")
+            .fetch_one(&pool)
+            .await
+            .ok()
+            .flatten(),
+        Err(_) => None,
+    };
+    let root = root.to_path_buf();
+    let commit = tokio::task::spawn_blocking(move || first_commit_ms(&root))
+        .await
+        .ok()
+        .flatten();
+    match (turn, commit) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// The commit time of the oldest root commit in `root`, or None outside git.
+fn first_commit_ms(root: &std::path::Path) -> Option<i64> {
+    let output = std::process::Command::new("git")
+        .current_dir(root)
+        .args(["log", "--all", "--max-parents=0", "--format=%ct"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|l| l.trim().parse::<i64>().ok())
+        .min()
+        .map(|secs| secs * 1000)
 }
 
 fn local(ms: i64, format: &str) -> String {
@@ -585,7 +678,7 @@ pub fn plan_history(
     let query = query.map(str::trim).unwrap_or("");
     if query.is_empty() {
         if since_ms.is_none() && until_ms.is_none() {
-            return Err("give a file, symbol, topic or period (or --since / --until)".into());
+            return Err("give a query (file, symbol or topic) or a period: since / period (\"today\", \"last week\") or --since / --until".into());
         }
         return Ok(HistoryPlan::Overview {
             since_ms: since_ms.unwrap_or(0),
@@ -595,7 +688,7 @@ pub fn plan_history(
     if let Some(((start, end), rest)) = ax_memory::period_in_question(query, now_ms) {
         let since_ms = since_ms.unwrap_or(start);
         let until_ms = until_ms.unwrap_or(end);
-        if ax_memory::is_period_only(&rest) {
+        if ax_memory::is_period_only(&rest) || asks_for_the_period(&rest) {
             return Ok(HistoryPlan::Overview { since_ms, until_ms });
         }
         return Ok(HistoryPlan::Search {
@@ -604,11 +697,318 @@ pub fn plan_history(
             until_ms: Some(until_ms),
         });
     }
+    // "welke bestanden zijn als laatste aangepast?": the recent days' own overview.
+    if since_ms.is_none()
+        && until_ms.is_none()
+        && asks_for_recent(query)
+        && asks_for_the_period(query)
+    {
+        return Ok(HistoryPlan::Overview {
+            since_ms: now_ms - RECENT_DAYS * 24 * 60 * 60 * 1000,
+            until_ms: now_ms,
+        });
+    }
     Ok(HistoryPlan::Search {
         query: query.to_string(),
         since_ms,
         until_ms,
     })
+}
+
+/// Days "recently" and "als laatste" look back.
+const RECENT_DAYS: i64 = 7;
+
+/// Words that ask about a period's work as a whole: what happened, which files
+/// changed, activities grouped in a table. A question of only these (and
+/// question words) names no topic.
+const PERIOD_ASK_STEMS: &[&str] = &[
+    "bestand",
+    "file",
+    "wijzig",
+    "gewijzigd",
+    "aangepast",
+    "aanpas",
+    "chang",
+    "gebeur",
+    "happen",
+    "activiteit",
+    "activit",
+    "gegroepeerd",
+    "group",
+    "functionaliteit",
+    "functional",
+    "qua",
+    "tabel",
+    "table",
+    "lijst",
+    "list",
+    "overzicht",
+    "overview",
+    "gedaan",
+    "done",
+    "laatst",
+    "recent",
+    "latest",
+    "last",
+    "commit",
+    "chat",
+    "oplever",
+    "opgelever",
+    "gelever",
+    "deliver",
+    "shipp",
+    "merg",
+    "gemerg",
+    "feature",
+    "verschillend",
+    "history",
+    "geschiedenis",
+];
+
+/// Words that ask what was delivered (merged, shipped) rather than everything done.
+const DELIVERY_STEMS: &[&str] = &[
+    "oplever",
+    "opgelever",
+    "gelever",
+    "deliver",
+    "shipp",
+    "merg",
+    "gemerg",
+    "afgerond",
+    "finished",
+    "klaar",
+];
+
+/// Whether a question asks what was delivered in a period ("oplevering", "shipped").
+pub fn asks_for_delivery(question: &str) -> bool {
+    crate::topic_search::clean_topic(question)
+        .words
+        .iter()
+        .any(|w| DELIVERY_STEMS.iter().any(|d| w.starts_with(d)))
+}
+
+/// One delivered feature: the merges that brought it in and its commits.
+#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeliveredFeature {
+    pub feature: String,
+    /// (short hash, subject) of each merge.
+    pub merges: Vec<(String, String)>,
+    /// (short hash, subject) of each commit, merges left out.
+    pub commits: Vec<(String, String)>,
+    pub last_ms: i64,
+}
+
+/// The feature a merge subject names: `Merge feature/x: …`, `Merge branch 'x'`,
+/// `Merge pull request #1 from owner/x`.
+fn merged_feature(subject: &str) -> Option<String> {
+    let rest = subject.strip_prefix("Merge ")?;
+    let rest = rest
+        .strip_prefix("branch '")
+        .or_else(|| rest.strip_prefix("remote-tracking branch '"))
+        .unwrap_or(rest);
+    let rest = match rest.strip_prefix("pull request #") {
+        Some(pr) => pr
+            .split_once(" from ")?
+            .1
+            .split_once('/')
+            .map_or(pr, |(_, b)| b),
+        None => rest,
+    };
+    let name: String = rest
+        .chars()
+        .take_while(|c| !matches!(c, ':' | '\'' | ' ' | '('))
+        .collect();
+    let name = name
+        .trim_start_matches("origin/")
+        .trim_start_matches("feature/")
+        .trim_start_matches("feat/")
+        .trim_start_matches("fix/")
+        .to_string();
+    (!name.is_empty() && name != "the").then_some(name)
+}
+
+/// The feature a plain commit belongs to by its own subject: `History chat: …` is "History chat".
+fn subject_feature(subject: &str) -> Option<String> {
+    let (head, _) = subject.split_once(": ")?;
+    (head.split_whitespace().count() <= 4 && head.len() <= 40).then(|| head.trim().to_string())
+}
+
+/// What was delivered in the period on every branch of `root`, grouped by feature:
+/// each merge's commits under the feature it names, other commits under the
+/// feature their subject names, the rest under "Other changes". Newest first.
+pub fn delivered_by_feature(root: &Path, since_ms: i64, until_ms: i64) -> Vec<DeliveredFeature> {
+    let git = |args: &[String]| -> String {
+        std::process::Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+            .unwrap_or_default()
+    };
+    let log = git(&[
+        "log".into(),
+        "--all".into(),
+        format!("--since=@{}", since_ms.div_euclid(1000)),
+        format!("--until=@{}", until_ms.div_euclid(1000)),
+        "--format=%h%x1f%p%x1f%ct%x1f%s".into(),
+    ]);
+    struct Row {
+        hash: String,
+        parents: Vec<String>,
+        at: i64,
+        subject: String,
+    }
+    let rows: Vec<Row> = log
+        .lines()
+        .filter_map(|l| {
+            let mut p = l.splitn(4, '\x1f');
+            Some(Row {
+                hash: p.next()?.to_string(),
+                parents: p.next()?.split_whitespace().map(str::to_string).collect(),
+                at: p.next()?.parse::<i64>().ok()? * 1000,
+                subject: p.next()?.to_string(),
+            })
+        })
+        .collect();
+    let mut features: Vec<DeliveredFeature> = Vec::new();
+    let mut owner: std::collections::HashMap<String, String> = Default::default();
+    let add = |features: &mut Vec<DeliveredFeature>, name: &str, at: i64| -> usize {
+        match features
+            .iter()
+            .position(|f| f.feature.eq_ignore_ascii_case(name))
+        {
+            Some(i) => {
+                features[i].last_ms = features[i].last_ms.max(at);
+                i
+            }
+            None => {
+                features.push(DeliveredFeature {
+                    feature: name.to_string(),
+                    merges: Vec::new(),
+                    commits: Vec::new(),
+                    last_ms: at,
+                });
+                features.len() - 1
+            }
+        }
+    };
+    for row in rows.iter().filter(|r| r.parents.len() > 1) {
+        let Some(name) = merged_feature(&row.subject) else {
+            continue;
+        };
+        let i = add(&mut features, &name, row.at);
+        features[i]
+            .merges
+            .push((row.hash.clone(), row.subject.clone()));
+        let range = format!("{}..{}", row.parents[0], row.parents[1]);
+        for hash in git(&[
+            "rev-list".into(),
+            "--abbrev-commit".into(),
+            "--no-merges".into(),
+            range,
+        ])
+        .lines()
+        {
+            owner
+                .entry(hash.trim().to_string())
+                .or_insert_with(|| name.clone());
+        }
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for row in rows.iter().filter(|r| r.parents.len() <= 1) {
+        if !seen.insert(commit_key(&row.subject)) {
+            continue;
+        }
+        let name = owner
+            .iter()
+            .find(|(h, _)| h.starts_with(&row.hash) || row.hash.starts_with(h.as_str()))
+            .map(|(_, n)| n.clone())
+            .or_else(|| subject_feature(&row.subject))
+            .unwrap_or_else(|| "Other changes".to_string());
+        let i = add(&mut features, &name, row.at);
+        features[i]
+            .commits
+            .push((row.hash.clone(), row.subject.clone()));
+    }
+    features.sort_by_key(|f| std::cmp::Reverse(f.last_ms));
+    features
+}
+
+/// Delivered features as text, one line each.
+pub fn format_delivered(features: &[DeliveredFeature], since_ms: i64, until_ms: i64) -> String {
+    let span = if local(since_ms, "%Y-%m-%d") == local(until_ms, "%Y-%m-%d") {
+        local(since_ms, "%Y-%m-%d")
+    } else {
+        format!(
+            "{} – {}",
+            local(since_ms, "%Y-%m-%d"),
+            local(until_ms, "%Y-%m-%d")
+        )
+    };
+    if features.is_empty() {
+        return format!("Nothing was merged or committed in {span}.");
+    }
+    let mut out = format!("Delivered in {span}, by feature:\n");
+    for f in features {
+        let mut what: Vec<String> = f
+            .merges
+            .iter()
+            .map(|(_, s)| {
+                s.split_once(": ")
+                    .map_or(s.as_str(), |(_, d)| d)
+                    .to_string()
+            })
+            .collect();
+        if what.is_empty() {
+            what = f.commits.iter().take(3).map(|(_, s)| s.clone()).collect();
+        }
+        let hashes: Vec<&str> = f
+            .merges
+            .iter()
+            .chain(f.commits.iter())
+            .take(4)
+            .map(|(h, _)| h.as_str())
+            .collect();
+        out.push_str(&format!(
+            "- {}: {} ({} merge(s), {} commit(s): {})\n",
+            f.feature,
+            what.join("; "),
+            f.merges.len(),
+            f.commits.len(),
+            hashes.join(", ")
+        ));
+    }
+    out
+}
+
+/// Whether `text` asks about the work of a period, not about a topic in it.
+fn asks_for_the_period(text: &str) -> bool {
+    crate::topic_search::clean_topic(text)
+        .concepts
+        .iter()
+        .all(|c| {
+            PERIOD_ASK_STEMS
+                .iter()
+                .any(|w| c.term.starts_with(w) || w.starts_with(c.term.as_str()))
+        })
+}
+
+fn asks_for_recent(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    [
+        "als laatste",
+        "laatst",
+        "recent",
+        "latest",
+        "last changed",
+        "last modified",
+        "most recent",
+    ]
+    .iter()
+    .any(|w| lower.contains(w))
 }
 
 /// The overview of a period, ready to print: chats in `project` (or every
@@ -796,8 +1196,19 @@ pub async fn chat_hits(
     until_ms: Option<i64>,
     limit: usize,
 ) -> Result<Vec<ChatHit>, String> {
-    let pool = crate::store::open_pool().await.map_err(|e| e.to_string())?;
-    chat_hits_with(&pool, project, query, since_ms, until_ms, limit).await
+    let mut hits = Vec::new();
+    for pool in history_pools(project).await? {
+        hits.extend(chat_hits_with(&pool, project, query, since_ms, until_ms, limit).await?);
+    }
+    hits.sort_by(|a: &ChatHit, b: &ChatHit| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.kind.cmp(&b.kind).reverse())
+            .then(b.at_ms.cmp(&a.at_ms))
+    });
+    hits.truncate(limit.max(1));
+    Ok(hits)
 }
 
 pub(crate) async fn chat_hits_with(
@@ -958,14 +1369,15 @@ mod request_tests {
 /// The agent of each chat in `chats`, from the session registry.
 async fn session_agents(chats: &[ChatHit]) -> std::collections::HashMap<(String, String), String> {
     let mut out = std::collections::HashMap::new();
-    let Ok(pool) = crate::store::open_pool().await else {
-        return out;
-    };
     for chat in chats {
         let key = (chat.project.clone(), chat.session.clone());
         if out.contains_key(&key) {
             continue;
         }
+        let Ok(pool) = crate::project_store::open_project_pool(Path::new(&chat.project)).await
+        else {
+            continue;
+        };
         let agent: Option<Option<String>> = sqlx::query_scalar(
             "SELECT agent FROM ax_session WHERE project_id = ? AND session_id = ?",
         )
@@ -1111,16 +1523,63 @@ pub async fn answer_history(
                 value["chats"] = serde_json::to_value(&chats).unwrap_or_default();
                 value["commits"] = serde_json::to_value(&commits).unwrap_or_default();
             }
-            Ok(HistoryAnswer {
-                text: format_overview(&chats, &commits, since_ms, until_ms, true),
-                value,
-            })
+            value["remote"] = serde_json::json!(ax_memory::commit_show::repo_remote(root));
+            let mut text = format_overview(&chats, &commits, since_ms, until_ms, true);
+            // "Staat er iets over oplevering vandaag?": what was delivered, by feature, first.
+            if ask.query.as_deref().is_some_and(asks_for_delivery) {
+                let place = root.to_path_buf();
+                let delivered = tokio::task::spawn_blocking(move || {
+                    delivered_by_feature(&place, since_ms, until_ms)
+                })
+                .await
+                .unwrap_or_default();
+                text = format!(
+                    "{}\n{text}",
+                    format_delivered(&delivered, since_ms, until_ms)
+                );
+                value["delivered"] = serde_json::to_value(&delivered).unwrap_or_default();
+            }
+            Ok(HistoryAnswer { text, value })
         }
         HistoryPlan::Search {
             query,
             since_ms,
             until_ms,
         } => {
+            // A topic in words ("informatie over het animeren van de icons in de
+            // sidebar") is searched by its content over every source; a path, a
+            // symbol, an id or a filtered ask keeps the lookup by words below.
+            let topic = crate::topic_search::clean_topic(&query);
+            // Praise and refinement words ("heel erg leuk, maar ik bedoel…") are no
+            // topic: say so, never search them word by word.
+            if !ask.has_filters()
+                && !is_lookup(&query)
+                && (topic.is_empty() || crate::system_ask::is_contentless(&query))
+            {
+                let text = format!(
+                    "\"{}\" names no subject to search for. Nothing was searched. Ask about a subject, a period or a file, or ask the earlier question again with what you meant.",
+                    query.trim()
+                );
+                let value = serde_json::json!({
+                    "entries": [],
+                    "count": 0,
+                    "chats": [],
+                    "findings": [],
+                    "searched": [],
+                    "nothingRelevant": true,
+                    "noTopic": true,
+                });
+                return Ok(HistoryAnswer { text, value });
+            }
+            if !ask.has_filters() && !is_lookup(&query) {
+                let usage = crate::store::open_pool().await.ok();
+                let sources = crate::topic_search::Sources {
+                    memory: Some(memory_pool),
+                    chats: usage.as_ref(),
+                    root,
+                };
+                return Ok(answer_topic(&sources, &topic, since_ms, until_ms).await);
+            }
             let limit = ask.limit.unwrap_or(20).clamp(1, 50);
             let history_query = ax_memory::HistoryQuery {
                 query: query.clone(),
@@ -1176,9 +1635,158 @@ pub async fn answer_history(
                     "entries": entries,
                     "count": entries.len(),
                     "chats": chats,
+                    "remote": ax_memory::commit_show::repo_remote(root),
                 }),
             })
         }
+    }
+}
+
+/// The lookup by loose words that topic questions used before the topic search
+/// (turns and HEAD commits holding the words, chats holding half of them), as
+/// ordered (id, title) pairs. Kept for the retrieval evaluation's baseline.
+pub async fn word_search(
+    memory_pool: &SqlitePool,
+    usage_pool: &SqlitePool,
+    root: &Path,
+    query: &str,
+    since_ms: Option<i64>,
+    until_ms: Option<i64>,
+) -> Vec<(String, String)> {
+    let history_query = ax_memory::HistoryQuery {
+        query: query.to_string(),
+        since_ms,
+        until_ms,
+        limit: 20,
+        archive: false,
+    };
+    let mut out: Vec<(String, String)> = ax_memory::history(memory_pool, root, &history_query)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|e| (e.id, e.title))
+        .collect();
+    let chats = chat_hits_with(usage_pool, None, query, since_ms, until_ms, 10)
+        .await
+        .unwrap_or_default();
+    out.extend(chats.into_iter().map(|c| (c.session, c.snippet)));
+    out
+}
+
+/// A query that names a file, symbol, commit or turn rather than a topic.
+fn is_lookup(query: &str) -> bool {
+    let q = query.trim();
+    q.contains('/')
+        || q.contains('\\')
+        || q.contains("::")
+        || q.starts_with("turn-")
+        || (q.split_whitespace().count() == 1
+            && (q.contains('.') || q.contains('_') || q.chars().any(|c| c.is_ascii_digit())))
+}
+
+fn period_words(since_ms: Option<i64>, until_ms: Option<i64>) -> Option<String> {
+    match (since_ms, until_ms) {
+        (None, None) => None,
+        (Some(s), None) => Some(format!("since {}", local(s, "%Y-%m-%d"))),
+        (None, Some(u)) => Some(format!("until {}", local(u, "%Y-%m-%d"))),
+        (Some(s), Some(u)) => Some(format!(
+            "{} – {}",
+            local(s, "%Y-%m-%d"),
+            local(u, "%Y-%m-%d")
+        )),
+    }
+}
+
+/// A topic question answered from every source: the ask, the spec or rule, the
+/// commits, then chats, Vault, project memory and docs. A period the caller gave
+/// that holds nothing about the topic is widened to all time, and the answer says so.
+pub async fn answer_topic(
+    sources: &crate::topic_search::Sources<'_>,
+    topic: &crate::topic_search::Topic,
+    since_ms: Option<i64>,
+    until_ms: Option<i64>,
+) -> HistoryAnswer {
+    use crate::topic_search::{search_topic, FindingKind};
+    let mut found = search_topic(sources, topic, since_ms, until_ms).await;
+    let mut period = period_words(since_ms, until_ms);
+    // A spec or doc holds at any time; the period found nothing that happened in it.
+    let happened = found
+        .findings
+        .iter()
+        .any(|f| !crate::topic_search::timeless(f.kind));
+    if !happened && period.is_some() {
+        let mut wide = search_topic(sources, topic, None, None).await;
+        if wide.findings.len() > found.findings.len() {
+            wide.widened = true;
+            found = wide;
+        } else if found.findings.is_empty() {
+            // Nothing at any time: say so for all time.
+            period = None;
+        }
+    }
+    let text = crate::topic_search::format_findings(topic, &found, period.as_deref());
+    let mut entries: Vec<ax_memory::HistoryEntry> = Vec::new();
+    let mut chats: Vec<ChatHit> = Vec::new();
+    for f in &found.findings {
+        match f.kind {
+            FindingKind::Commit => entries.push(ax_memory::HistoryEntry {
+                at_ms: f.at_ms,
+                kind: "commit".into(),
+                id: f.id.clone(),
+                title: f.title.clone(),
+                outcome: None,
+                files: Vec::new(),
+                commits: Vec::new(),
+                commits_after: Vec::new(),
+                request_id: None,
+            }),
+            FindingKind::Ask | FindingKind::Turn if f.project.is_none() => {
+                entries.push(ax_memory::HistoryEntry {
+                    at_ms: f.at_ms,
+                    kind: "turn".into(),
+                    id: f.id.clone(),
+                    title: f.title.clone(),
+                    outcome: (f.kind == FindingKind::Turn).then(|| f.snippet.clone()),
+                    files: Vec::new(),
+                    commits: Vec::new(),
+                    commits_after: Vec::new(),
+                    request_id: None,
+                })
+            }
+            FindingKind::Ask | FindingKind::Chat => chats.push(ChatHit {
+                at_ms: f.at_ms,
+                project: f.project.clone().unwrap_or_default(),
+                session: f.id.clone(),
+                kind: if f.kind == FindingKind::Ask {
+                    "user".into()
+                } else {
+                    "assistant".into()
+                },
+                snippet: if f.kind == FindingKind::Ask {
+                    f.title.clone()
+                } else {
+                    f.snippet.clone()
+                },
+                score: f.score,
+            }),
+            _ => {}
+        }
+    }
+    record_found_chats(sources.root, &chats).await;
+    HistoryAnswer {
+        text,
+        value: serde_json::json!({
+            "entries": entries,
+            "count": entries.len(),
+            "chats": chats,
+            "topic": topic,
+            "findings": found.findings,
+            "searched": found.searched,
+            "widened": found.widened,
+            "retrieval": found.retrieval,
+            "nothingRelevant": found.findings.is_empty(),
+            "remote": ax_memory::commit_show::repo_remote(sources.root),
+        }),
     }
 }
 
@@ -1192,6 +1800,7 @@ mod filter_tests {
             hash: hash.into(),
             subject: subject.into(),
             folder: Some(folder.into()),
+            remote: None,
         }
     }
 

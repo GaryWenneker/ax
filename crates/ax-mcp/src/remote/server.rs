@@ -63,6 +63,8 @@ const CONTEXT_TOOLS: &[&str] = &[
     "ax_status",
     "ax_recall",
     "ax_history",
+    // The answer model's jobs: a read grant is enough (docs/guides/semantic-search).
+    "ax_answer",
     "ax_expand",
     "ax_stash",
     "ax_cache_status",
@@ -665,6 +667,18 @@ fn project_memory_writes(args: &Value) -> bool {
         .is_some_and(|action| crate::tools::PROJECT_MEMORY_WRITE_ACTIONS.contains(&action))
 }
 
+/// Whether this `ax_artifact` or `ax_intel` call changes something.
+fn intel_writes(name: &str, args: &Value) -> bool {
+    let action = args.get("action").and_then(Value::as_str);
+    match name {
+        "ax_artifact" => {
+            action.is_some_and(|a| crate::intel_tool::ARTIFACT_WRITE_ACTIONS.contains(&a))
+        }
+        "ax_intel" => action.is_some_and(|a| crate::intel_tool::INTEL_WRITE_ACTIONS.contains(&a)),
+        _ => false,
+    }
+}
+
 fn memory_manage_writes(args: &Value) -> bool {
     args.get("action")
         .and_then(Value::as_str)
@@ -721,6 +735,9 @@ pub fn tool_permitted(name: &str, args: &Value, write: bool) -> bool {
     }
     if name == "ax_project_memory" {
         return write || !project_memory_writes(args);
+    }
+    if name == "ax_artifact" || name == "ax_intel" {
+        return write || !intel_writes(name, args);
     }
     CONTEXT_TOOLS.contains(&name) || (write && WRITE_TOOLS.contains(&name))
 }
@@ -1805,6 +1822,7 @@ const READ_TOOLS: &[&str] = &[
     "ax_report",
     "ax_recall",
     "ax_history",
+    "ax_answer",
     "ax_expand",
     "ax_cache_status",
     "ax_files",
@@ -1833,6 +1851,7 @@ fn admin_read(name: &str, args: &Value) -> bool {
         }
         "ax_memory_manage" => !memory_manage_writes(args),
         "ax_project_memory" => !project_memory_writes(args),
+        "ax_artifact" | "ax_intel" => !intel_writes(name, args),
         "ax_neural_model" => !crate::model_tool::writes(args),
         _ => READ_TOOLS.contains(&name),
     }
@@ -1920,7 +1939,12 @@ fn policy_scope_grant(
 
 /// Whether this admin call changes the project (see `ADMIN_MUTATING_TOOLS`).
 fn admin_call_mutates(name: &str, args: &Value) -> bool {
-    if name == "ax_policy_index" && args.get("action").and_then(Value::as_str) == Some("history") {
+    if name == "ax_policy_index"
+        && matches!(
+            args.get("action").and_then(Value::as_str),
+            Some("history" | "shared" | "export" | "sources")
+        )
+    {
         return false;
     }
     if name == "ax_policy_manage" && args.get("action").and_then(Value::as_str) == Some("get") {
@@ -1988,12 +2012,16 @@ fn client_tool_permitted(
         // Decided by `server_stop_allowed`: the admin grant.
         "ax_login" => return true,
         "ax_preflight" => "preflight:read",
-        "ax_recall" | "ax_history" => "memory:read",
+        // Choosing or probing this machine's answer CLI is the model grant.
+        "ax_answer" if crate::answer_backends::writes(args) => "admin:nodes",
+        "ax_recall" | "ax_history" | "ax_answer" => "memory:read",
         "ax_remember" => "memory:write",
         "ax_offline" => "memory:write",
         "ax_memory_manage" if memory_manage_writes(args) => "memory:write",
         "ax_project_memory" if project_memory_writes(args) => "memory:write",
         "ax_project_memory" => "memory:read",
+        "ax_artifact" | "ax_intel" if intel_writes(name, args) => "memory:write",
+        "ax_artifact" | "ax_intel" => "memory:read",
         "ax_memory_manage" => "memory:read",
         "ax_neural_model" if crate::model_tool::writes(args) => "admin:nodes",
         "ax_policy_capture" if args.get("action").and_then(Value::as_str) == Some("save") => {
@@ -2589,12 +2617,24 @@ async fn post_request(
             }
             if name == "ax_policy_index"
                 && args.get("action").is_some_and(|action| {
-                    !matches!(action.as_str(), Some("index" | "history" | "restore"))
+                    !matches!(
+                        action.as_str(),
+                        Some(
+                            "index"
+                                | "history"
+                                | "restore"
+                                | "shared"
+                                | "export"
+                                | "adopt"
+                                | "sources"
+                                | "source-sync"
+                        )
+                    )
                 })
             {
                 return error(
                     StatusCode::FORBIDDEN,
-                    "Only action=index, history and restore are available remotely",
+                    "Only action=index, history, restore, shared, export, adopt, sources and source-sync are available remotely",
                 );
             }
             if admin_call_mutates(&name, &args) {
@@ -2611,6 +2651,8 @@ async fn post_request(
                 || name == "ax_policy_capture"
                 || name == "ax_memory_manage"
                 || name == "ax_project_memory"
+                || name == "ax_artifact"
+                || name == "ax_intel"
             {
                 let auth = format!("Bearer resource_metadata=\"{}\", scope=\"{} {}\", error=\"insufficient_scope\"",
                     state.config.metadata_url(), CONTEXT_SCOPE, WRITE_SCOPE);
@@ -3196,8 +3238,11 @@ fn rewrite_tool_list(
         for name in [
             "ax_memory_manage",
             "ax_project_memory",
+            "ax_artifact",
+            "ax_intel",
             "ax_agents",
             "ax_graph",
+            "ax_answer",
         ] {
             if tool_permitted(name, &Value::Null, write)
                 && client_tool_permitted(client, name, &Value::Null)
@@ -3319,8 +3364,17 @@ fn rewrite_tool_list(
                 if name == "ax_policy_index" {
                     // Discovery shows the actions that are allowed remotely.
                     if let Some(action) = props.get_mut("action") {
-                        action["enum"] = json!(["index", "history", "restore"]);
-                        action["description"] = json!("index re-imports the project's policy files. history lists what was removed from and restored to this project. restore writes one removed bundled rule or skill of this project back; pass id.");
+                        action["enum"] = json!([
+                            "index",
+                            "history",
+                            "restore",
+                            "shared",
+                            "export",
+                            "adopt",
+                            "sources",
+                            "source-sync"
+                        ]);
+                        action["description"] = json!("index re-imports the project's policy files. history lists what was removed from and restored to this project. restore writes one removed bundled rule or skill of this project back; pass id. shared lists the agents, skills and rules colleagues share through the repository, the shared global locations of this server's user and the server items passed in external, with source, author and conflicts. export gives this project's rules, skills and agents as file text, for colleagues who pull them. adopt copies one shared item into this project's team policy and never replaces a different file without overwrite. sources lists the shared global locations; source-sync pulls them.");
                     }
                 }
                 if !write && (policy_capture || memory_manage) {
@@ -3497,6 +3551,7 @@ pub async fn serve_on(
     port: u16,
     socket: Option<PathBuf>,
 ) -> Result<(), String> {
+    ax_neural::semantic::answer_model::warm();
     serve_with_launch(config, host, port, socket, None).await
 }
 
@@ -4110,5 +4165,43 @@ mod client_scope_tests {
             assert!(!tool_permitted("ax_budget", &write, true), "{write}");
             assert!(!tool_permitted("ax_budget", &write, false), "{write}");
         }
+    }
+}
+
+#[cfg(test)]
+mod answer_args_tests {
+    use super::*;
+
+    fn project() -> Project {
+        Project {
+            id: "alpha".into(),
+            root: std::env::temp_dir(),
+            subjects: vec!["owner".into()],
+            write_subjects: Vec::new(),
+            admin_subjects: Vec::new(),
+        }
+    }
+
+    /// What AX Admin's History chat sends: the period's chats (Claude session uuids,
+    /// claude.ai and Codex ids in their `session` fields) and the earlier turns of the chat.
+    #[test]
+    fn an_answer_with_real_history_and_earlier_turns_passes_the_chat_id_check() {
+        let args = json!({
+            "action": "start",
+            "question": "wat deed je gisteren",
+            "history": {"chats": [
+                {"agent": "claude", "project": "/Users/gary/io", "session": "cc84e74d-f633-4ce1-9b1a-1f2e3d4c5b6a", "turns": [{"request": "fix it", "atMs": 1}]},
+                {"agent": "claude", "project": "/Users/gary/io", "session": "cmsg_01HXYZabc"},
+                {"agent": "codex", "project": "/Users/gary/io", "session": "rollout-2026-12-11T10-00-00-0193"}
+            ], "commits": [{"hash": "abc1234", "subject": "Fix (#42)"}], "remote": "git@github.com:acme/app.git"},
+            "earlierTurns": [{"role": "user", "text": "wat deed je gisteren"}, {"role": "assistant", "text": "- Ledger [1]"}]
+        });
+        let kept = validated_call_args(&Some(json!(1)), &project(), args)
+            .unwrap_or_else(|_| panic!("rejected"));
+        assert_eq!(kept["earlierTurns"].as_array().map(Vec::len), Some(2));
+        assert_eq!(kept["history"]["chats"][1]["session"], "cmsg_01HXYZabc");
+        // `conversation` is a chat id over remote MCP: an array there is still refused.
+        let old = json!({"action": "start", "question": "q", "conversation": [{"role": "user", "text": "q"}]});
+        assert!(validated_call_args(&Some(json!(1)), &project(), old).is_err());
     }
 }

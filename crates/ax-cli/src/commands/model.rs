@@ -1,4 +1,5 @@
-//! `ax model` — the local embedding model for semantic search. The same code path as the
+//! `ax model` — the local models: embedding models for semantic search and answer models
+//! that write short answers (`ax answer`). The same code path as the
 //! MCP tool `ax_neural_model` and the Semantic search card in AX Admin (ax_neural::semantic).
 
 use ax_neural::semantic::{self, download};
@@ -31,8 +32,12 @@ pub enum ModelCommands {
         /// Model id.
         id: String,
     },
-    /// Turn semantic search off. The model files stay.
-    Off,
+    /// Turn semantic search off (or answers, with --answers). The model files stay.
+    Off {
+        /// Turn answers from the answer model off instead of semantic search.
+        #[arg(long)]
+        answers: bool,
+    },
     /// Delete an installed model (turns semantic search off when it was in use).
     Remove {
         /// Model id.
@@ -40,6 +45,22 @@ pub enum ModelCommands {
     },
     /// What semantic search does now.
     Status,
+    /// The answer model in preflight: off, mcp (the MCP server, default) or all (also the
+    /// CLI), and how long preflight waits for it before it asks you.
+    Preflight {
+        /// off, mcp or all. Without it, the current setting is shown.
+        mode: Option<String>,
+        /// Milliseconds preflight waits before it asks you (default 250, at most 7000).
+        #[arg(long)]
+        budget: Option<u64>,
+    },
+}
+
+fn mode_or_budget_given(
+    new: &semantic::answer_model::preflight::Settings,
+    old: &semantic::answer_model::preflight::Settings,
+) -> bool {
+    new != old
 }
 
 fn mb(bytes: u64) -> String {
@@ -57,13 +78,27 @@ pub async fn run(action: Option<ModelCommands>, json: bool) -> Result<(), String
             if json {
                 return print_json(&value);
             }
-            println!("Embedding models for semantic search");
-            println!();
+            let mut last_kind = String::new();
             for m in value["models"].as_array().into_iter().flatten() {
+                let kind = m["kind"].as_str().unwrap_or("embedding").to_string();
+                if kind != last_kind {
+                    if !last_kind.is_empty() {
+                        println!();
+                    }
+                    println!(
+                        "{}",
+                        if kind == "generative" {
+                            "Writes answers (answer models for ax answer, AX Admin and preflight)"
+                        } else {
+                            "Search by meaning (embedding models; they cannot write text)"
+                        }
+                    );
+                    last_kind = kind;
+                }
                 let state = if m["active"] == true {
-                    "on"
+                    "ACTIVE"
                 } else if m["installed"] == true {
-                    "installed"
+                    "installed (activate: ax model use <id>)"
                 } else {
                     "not installed"
                 };
@@ -74,11 +109,11 @@ pub async fn run(action: Option<ModelCommands>, json: bool) -> Result<(), String
                 };
                 println!("  {}{star}", m["id"].as_str().unwrap_or(""));
                 println!(
-                    "    {} · {} · {} · {} tokens · {state}",
+                    "    {} · {} · {} · {} · {state}",
                     m["name"].as_str().unwrap_or(""),
                     mb(m["sizeBytes"].as_u64().unwrap_or(0)),
+                    m["speed"].as_str().unwrap_or(""),
                     m["license"].as_str().unwrap_or(""),
-                    m["maxTokens"]
                 );
                 println!("    {}", m["languages"].as_str().unwrap_or(""));
             }
@@ -86,13 +121,26 @@ pub async fn run(action: Option<ModelCommands>, json: bool) -> Result<(), String
             if let Some(dir) = value["modelsDir"].as_str() {
                 println!("Folder: {dir}");
             }
+            println!(
+                "Source: GitHub release models-1 ({}); Hugging Face only as a fallback",
+                semantic::GITHUB_RELEASE_BASE
+            );
             if value["embedderBuilt"] != true {
                 println!("Note: this ax is built without the semantic feature.");
             }
+            if value["answerBuilt"] != true {
+                println!("Note: this ax is built without the answer feature.");
+            }
             println!(
-                "Turn on: ax model pull {} --use",
+                "Turn on: ax model pull {} --use   (search by meaning)",
                 semantic::recommended().id
             );
+            println!(
+                "         ax model pull {} --use   (answers)",
+                semantic::recommended_of(semantic::ModelKind::Generative).id
+            );
+            println!();
+            println!("{}", semantic::AGENT_NOTE);
             Ok(())
         }
         ModelCommands::Check { id } => {
@@ -101,19 +149,8 @@ pub async fn run(action: Option<ModelCommands>, json: bool) -> Result<(), String
                 return print_json(&value);
             }
             println!("Reachability for {}", value["model"].as_str().unwrap_or(""));
-            for s in value["sources"].as_array().into_iter().flatten() {
-                let name = match s["source"].as_str() {
-                    Some("github") => "GitHub      ",
-                    _ => "Hugging Face",
-                };
-                if s["reachable"] == true {
-                    println!("  {name}  reachable ({} ms)", s["millis"]);
-                } else {
-                    println!(
-                        "  {name}  blocked: {}",
-                        s["error"].as_str().unwrap_or("unknown error")
-                    );
-                }
+            for line in reachability_lines(&value) {
+                println!("  {line}");
             }
             if value["reachable"] != true {
                 println!();
@@ -178,7 +215,9 @@ pub async fn run(action: Option<ModelCommands>, json: bool) -> Result<(), String
                 manifest.source,
                 manifest.sha256.len()
             );
-            if use_it {
+            if use_it && spec.kind == semantic::ModelKind::Generative {
+                println!("Answers come from {}.", spec.name);
+            } else if use_it {
                 println!("Semantic search is on with {}.", spec.name);
             } else {
                 println!("Turn it on with: ax model use {}", spec.id);
@@ -190,6 +229,11 @@ pub async fn run(action: Option<ModelCommands>, json: bool) -> Result<(), String
             if json {
                 return print_json(&semantic::status_json());
             }
+            if spec.kind == semantic::ModelKind::Generative {
+                println!("Answers come from {}.", spec.name);
+                println!("{}", semantic::AGENT_NOTE);
+                return Ok(());
+            }
             println!("Semantic search is on with {}.", spec.name);
             if !semantic::embedder_built() {
                 println!(
@@ -199,7 +243,17 @@ pub async fn run(action: Option<ModelCommands>, json: bool) -> Result<(), String
             println!("Memories get their vectors on the next search (a few dozen per search).");
             Ok(())
         }
-        ModelCommands::Off => {
+        ModelCommands::Off { answers: true } => {
+            let was_on = semantic::answer_model::turn_off()?;
+            if json {
+                return print_json(
+                    &json!({ "turnedOff": was_on, "status": semantic::status_json() }),
+                );
+            }
+            println!("Answers from the model are off. The model files stay.");
+            Ok(())
+        }
+        ModelCommands::Off { answers: false } => {
             let was_on = semantic::turn_off()?;
             if json {
                 return print_json(
@@ -225,6 +279,38 @@ pub async fn run(action: Option<ModelCommands>, json: bool) -> Result<(), String
             }
             Ok(())
         }
+        ModelCommands::Preflight { mode, budget } => {
+            use semantic::answer_model::preflight::{self as step, Mode};
+            let mut settings = step::settings();
+            if let Some(mode) = mode {
+                settings.mode = match mode.as_str() {
+                    "off" => Mode::Off,
+                    "mcp" => Mode::Mcp,
+                    "all" => Mode::All,
+                    other => return Err(format!("mode must be off, mcp or all, not '{other}'")),
+                };
+            }
+            if let Some(ms) = budget {
+                settings.budget_ms = ms;
+            }
+            if mode_or_budget_given(&settings, &step::settings()) {
+                step::set_settings(&settings)?;
+            }
+            let settings = step::settings();
+            if json {
+                return print_json(&serde_json::to_value(&settings).map_err(|e| e.to_string())?);
+            }
+            println!(
+                "Answer model in preflight: {} (waits {} ms before it asks)",
+                match settings.mode {
+                    Mode::Off => "off",
+                    Mode::Mcp => "in the MCP server",
+                    Mode::All => "in the MCP server and the CLI",
+                },
+                settings.budget_ms
+            );
+            Ok(())
+        }
         ModelCommands::Status => {
             let value = semantic::status_json();
             if json {
@@ -236,6 +322,18 @@ pub async fn run(action: Option<ModelCommands>, json: bool) -> Result<(), String
                     value["modelName"].as_str().unwrap_or("")
                 ),
                 _ => println!("Semantic search: off"),
+            }
+            match value["answer"]["state"].as_str() {
+                Some("on") => println!(
+                    "Answers: on ({}{})",
+                    value["answer"]["modelName"].as_str().unwrap_or(""),
+                    if value["answer"]["loaded"] == true {
+                        ", loaded"
+                    } else {
+                        ""
+                    }
+                ),
+                _ => println!("Answers: off"),
             }
             let installed: Vec<&str> = value["installed"]
                 .as_array()
@@ -268,4 +366,63 @@ fn print_json(value: &Value) -> Result<(), String> {
         serde_json::to_string_pretty(value).unwrap_or_else(|_| json!({}).to_string())
     );
     Ok(())
+}
+
+/// One line per source of `ax model check`: GitHub is the source; Hugging Face is a
+/// fallback that is only asked (and only a problem) when GitHub does not answer.
+pub(crate) fn reachability_lines(value: &serde_json::Value) -> Vec<String> {
+    let mut out = Vec::new();
+    for s in value["sources"].as_array().into_iter().flatten() {
+        let github = s["source"].as_str() == Some("github");
+        let name = if github {
+            "GitHub      "
+        } else {
+            "Hugging Face"
+        };
+        let error = s["error"].as_str().unwrap_or("unknown error");
+        out.push(if s["needed"] == false {
+            format!("{name}  fallback, not needed")
+        } else if s["reachable"] == true && github {
+            format!("{name}  reachable ({} ms), the source", s["millis"])
+        } else if s["reachable"] == true {
+            format!("{name}  reachable ({} ms), used as fallback", s["millis"])
+        } else if github {
+            format!("{name}  blocked: {error}")
+        } else {
+            format!("{name}  fallback also blocked: {error}")
+        });
+    }
+    out
+}
+
+#[cfg(test)]
+mod reachability_tests {
+    use super::reachability_lines;
+    use serde_json::json;
+
+    #[test]
+    fn a_blocked_hugging_face_is_no_problem_when_github_answers() {
+        let ok = json!({"sources": [
+            {"source": "github", "reachable": true, "needed": true, "millis": 120},
+            {"source": "huggingface", "reachable": null, "needed": false},
+        ]});
+        assert_eq!(
+            reachability_lines(&ok),
+            [
+                "GitHub        reachable (120 ms), the source",
+                "Hugging Face  fallback, not needed"
+            ]
+        );
+        let down = json!({"sources": [
+            {"source": "github", "reachable": false, "needed": true, "error": "dns error"},
+            {"source": "huggingface", "reachable": false, "needed": true, "error": "blocked"},
+        ]});
+        assert_eq!(
+            reachability_lines(&down),
+            [
+                "GitHub        blocked: dns error",
+                "Hugging Face  fallback also blocked: blocked"
+            ]
+        );
+    }
 }

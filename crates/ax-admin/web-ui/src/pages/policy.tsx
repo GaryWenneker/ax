@@ -27,7 +27,9 @@ import { FormField, FormFooter, FormGrid, FormGroup, OptionRows, TagInput, Toggl
 import Dialog from '../ui/Dialog';
 import Icon from '../ui/Icon';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
-import { Growing } from '../ui/InfiniteScroll';
+import { VirtualItems } from '../ui/VirtualList';
+import TreeListToggle from '../components/TreeListToggle';
+import SharedPolicy from '../components/SharedPolicy';
 
 const LIST_ARGS = {};
 const DESCRIBE = { action: 'describe' };
@@ -126,6 +128,9 @@ export function PolicyPage({ kind, tools }: { kind: PolicyKind; tools: readonly 
   const [storedGroupBy, setGroupBy] = usePersistentState<GroupBy>(`${kind}:groupBy`, 'group');
   const groupByOptions: readonly GroupBy[] = kind === 'rule' ? ['group', 'level', 'scope', 'none'] : ['group', 'scope', 'none'];
   const groupBy = groupByOptions.includes(storedGroupBy) ? storedGroupBy : 'group';
+  // The Tree | List switch: List is "No grouping", Tree brings back the grouping last used.
+  const [lastGroupBy, setLastGroupBy] = usePersistentState<GroupBy>(`${kind}:lastGroupBy`, 'group');
+  const chooseGroupBy = (next: GroupBy) => { if (next !== 'none') setLastGroupBy(next); setGroupBy(next); };
   const sortOptions: readonly SortKey[] = kind === 'rule' ? ['name', 'level', 'priority', 'scope'] : ['name', 'priority', 'scope'];
   const [collapsed, setCollapsed] = usePersistentState<string[]>(`${kind}:collapsed`, []);
   // Items switched here stay listed until the state filter changes, so a row never vanishes under the hand.
@@ -383,6 +388,8 @@ export function PolicyPage({ kind, tools }: { kind: PolicyKind; tools: readonly 
         {list.refreshing && <span className="stat-refresh"><span className="spinner" /> refreshing</span>}
       </div>
 
+      <SharedPolicy kind={kind} tools={tools} />
+
       <div className="master-detail">
         <PageCard className="master">
           <div className="filter-stack">
@@ -416,9 +423,14 @@ export function PolicyPage({ kind, tools }: { kind: PolicyKind; tools: readonly 
               )}
             </div>
             <div className="filter-row policy-arrange">
+              <TreeListToggle
+                mode={groupBy === 'none' ? 'list' : 'tree'}
+                onMode={(m) => chooseGroupBy(m === 'list' ? 'none' : (lastGroupBy !== 'none' && groupByOptions.includes(lastGroupBy) ? lastGroupBy : 'group'))}
+                label={kind === 'rule' ? 'Rules' : 'Skills'}
+              />
               <label className="policy-arrange-field">
                 <span>Group by</span>
-                <select className="settings-input select-compact" value={groupBy} onChange={(e) => setGroupBy(e.target.value as GroupBy)}>
+                <select className="settings-input select-compact" value={groupBy} onChange={(e) => chooseGroupBy(e.target.value as GroupBy)}>
                   {groupByOptions.map((g) => <option key={g} value={g}>{GROUP_BY_LABEL[g]}</option>)}
                 </select>
               </label>
@@ -726,11 +738,11 @@ function MatchTester() {
       {asked && (
         <div className="match-result">
           {match.loading ? <Skeleton lines={2} /> : matched.length === 0 ? <p className="hint">No rules match this request.</p> : (
-            <Growing items={matched} what="rules">{(grown) => (<ul className="chip-list">
-              {grown.map((rule) => (
+            <VirtualItems items={matched} what="rules">{(shown) => (<ul className="chip-list">
+              {shown.map((rule) => (
                 <li key={rule.id}><button type="button" className="chip chip--button match-chip" onClick={() => nav.setItem(rule.id)} title={rule.level ? rule.level.toLowerCase() : undefined}><span className={`match-dot match-dot--${rule.level ? LEVEL_TONE[rule.level] : 'none'}`} aria-label={rule.level ? rule.level.toLowerCase() : 'no level'} /> {rule.id}</button></li>
               ))}
-            </ul>)}</Growing>
+            </ul>)}</VirtualItems>
           )}
         </div>
       )}

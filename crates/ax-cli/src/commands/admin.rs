@@ -303,12 +303,28 @@ pub async fn run(options: Options) -> Result<(), String> {
             Ok(())
         }
         Some(Command::Connections) => ax_admin::cli::run(options, PROGRAM, Ui::None).await,
+        Some(Command::Prepare) => {
+            // The update runs this on the new ax before it restarts AX Admin.
+            let dir = interface_dir(&UiSource::from_environment()?).await?;
+            let ui = tokio::task::spawn_blocking(move || Ui::from_dir(&dir).map(|_| dir))
+                .await
+                .map_err(|e| e.to_string())??;
+            println!(
+                "{PROGRAM}: the interface of ax {} is ready in {}",
+                ax_admin::cli::VERSION,
+                ui.display()
+            );
+            Ok(())
+        }
         None => {
             let dir = interface_dir(&UiSource::from_environment()?).await?;
             let ui = tokio::task::spawn_blocking(move || Ui::from_dir(&dir))
                 .await
                 .map_err(|e| e.to_string())??;
-            ax_admin::cli::run(options, PROGRAM, ui).await
+            let host = ax_admin::update::Host::Ax {
+                full: cfg!(feature = "self-update"),
+            };
+            ax_admin::cli::run_with(options, PROGRAM, ui, host).await
         }
     }
 }

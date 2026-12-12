@@ -12,6 +12,12 @@
 //!    used within the idle window (`AX_CLI_SESSION_IDLE_MINUTES`, default 240);
 //! 5. a new session id.
 //!
+//! `ax preflight` adds one step after this: when the chat came from the hook's
+//! open turn (3) and the preflight's prompt is not that turn's prompt, the
+//! caller is another agent in the chat (a subagent started by the agent the
+//! user talks to). It gets a new chat linked to the parent
+//! ([`fork_for_other_caller`]), never the parent's chat.
+//!
 //! The chosen id is registered in the session registry (source `cli`), stored
 //! as the project's current CLI session, and kept for the rest of the process,
 //! so the call log, the verbose log, activity and session events of this
@@ -312,6 +318,86 @@ async fn resolve_with(root: &Path, explicit: Option<&str>, mint: bool) -> Option
     Some(binding)
 }
 
+/// The prompt of the turn the IDE hook opened in `session_id`
+/// (`.ax/turns/<hash>.json`, written by `ax turn-hook start`).
+pub fn hook_turn_prompt(root: &Path, session_id: &str) -> Option<String> {
+    let name = &blake3::hash(session_id.as_bytes()).to_hex()[..16];
+    let path = root.join(".ax").join("turns").join(format!("{name}.json"));
+    let raw = std::fs::read(path).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+    value
+        .get("prompt")
+        .and_then(|p| p.as_str())
+        .map(str::to_string)
+}
+
+fn prompt_words(text: &str) -> std::collections::BTreeSet<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= 3)
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// Whether `prompt` is (most of) the prompt the hook recorded for the open
+/// turn: the agent that got the user's message is calling preflight itself.
+pub fn same_caller_prompt(hook_prompt: &str, prompt: &str) -> bool {
+    let theirs = prompt_words(prompt);
+    if theirs.is_empty() {
+        return true;
+    }
+    let hook = prompt_words(hook_prompt);
+    if hook.is_empty() {
+        return true;
+    }
+    let shared = theirs.iter().filter(|w| hook.contains(*w)).count();
+    shared * 10 >= theirs.len() * 6
+}
+
+/// A CLI preflight that joined the chat of the hook's open turn without
+/// naming it (`--session` / `AX_SESSION`), with a prompt that is not that
+/// turn's prompt, comes from another agent working in the chat: a subagent.
+/// It gets a chat of its own, linked to the parent (`parent_session_id`), so
+/// it never inherits what the parent received. The project's current CLI
+/// session stays the parent's. Pass the printed `--session` to stay in the
+/// new chat.
+pub async fn fork_for_other_caller(
+    root: &Path,
+    binding: &CliBinding,
+    explicit: Option<&str>,
+    prompt: &str,
+) -> Option<CliBinding> {
+    if binding.origin != "hook-turn" || usable(explicit).is_some() || prompt.trim().is_empty() {
+        return None;
+    }
+    let hook_prompt = hook_turn_prompt(root, &binding.session_id)?;
+    if same_caller_prompt(&hook_prompt, prompt) {
+        return None;
+    }
+    let session_id = mint_cli_session_id();
+    let register = crate::session_registry::RegisterSession {
+        session_id: session_id.clone(),
+        source: "cli".into(),
+        agent: detect_cli_agent(),
+        parent_session_id: Some(binding.session_id.clone()),
+        ..Default::default()
+    };
+    if let Err(error) = crate::session_registry::register_session(root, register).await {
+        crate::log_cli(
+            Some(root),
+            format!("session registry: subagent chat {session_id} not registered ({error})"),
+        );
+    }
+    let forked = CliBinding {
+        session_id,
+        turn_id: None,
+        origin: "subagent",
+        created: true,
+        previous_open_turn: None,
+    };
+    set_process(forked.clone());
+    Some(forked)
+}
+
 /// Make `session_id` the project's current CLI session (after `ax session
 /// start`, for example) and this process's binding.
 pub fn bind(root: &Path, session_id: &str, origin: &'static str) {
@@ -410,6 +496,72 @@ pub(crate) fn reset_process_for_tests() {
 mod tests {
     use super::*;
     use crate::store::UsageDbEnv;
+
+    #[test]
+    fn the_hook_turn_prompt_decides_who_is_calling() {
+        let user = "admin polish: budgets page and all AX Admin pages professional layout";
+        assert!(same_caller_prompt(
+            user,
+            "admin polish: budgets page and all AX Admin pages professional layout"
+        ));
+        assert!(same_caller_prompt(user, "polish the budgets page layout"));
+        assert!(!same_caller_prompt(
+            user,
+            "find where the budget banner is rendered in preflight"
+        ));
+        assert!(same_caller_prompt("", "anything"));
+    }
+
+    #[tokio::test]
+    async fn a_subagent_preflight_in_the_hook_turn_gets_its_own_chat() {
+        let (_env, dir) = setup().await;
+        let root = dir.path();
+        let parent = "parent-chat-1";
+        std::fs::create_dir_all(root.join(".ax/turns")).unwrap();
+        std::fs::write(
+            root.join(".ax/turns/current.json"),
+            serde_json::json!({ "session_id": parent, "turn_id": "3" }).to_string(),
+        )
+        .unwrap();
+        let name = &blake3::hash(parent.as_bytes()).to_hex()[..16];
+        std::fs::write(
+            root.join(format!(".ax/turns/{name}.json")),
+            serde_json::json!({ "turn": "3", "prompt": "fix the admin budgets page layout" })
+                .to_string(),
+        )
+        .unwrap();
+        let binding = resolve(root, None).await;
+        assert_eq!(binding.origin, "hook-turn");
+        assert_eq!(binding.session_id, parent);
+        // The parent's own prompt: same chat.
+        assert!(
+            fork_for_other_caller(root, &binding, None, "fix the admin budgets page layout")
+                .await
+                .is_none()
+        );
+        // An explicit --session is never forked.
+        assert!(
+            fork_for_other_caller(root, &binding, Some(parent), "search the call log code")
+                .await
+                .is_none()
+        );
+        // A subagent's own prompt: a new chat, linked to the parent.
+        let forked = fork_for_other_caller(root, &binding, None, "search the call log code")
+            .await
+            .expect("forked");
+        assert_ne!(forked.session_id, parent);
+        assert_eq!(forked.origin, "subagent");
+        let row = crate::session_registry::get_session(root, &forked.session_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.parent_session_id.as_deref(), Some(parent));
+        // The project's current CLI session is still the parent's.
+        assert_ne!(
+            read_current(root).map(|c| c.session_id).as_deref(),
+            Some(forked.session_id.as_str())
+        );
+    }
 
     /// A project folder with `.ax/`, a fresh usage database and no inherited binding.
     async fn setup() -> (UsageDbEnv, tempfile::TempDir) {

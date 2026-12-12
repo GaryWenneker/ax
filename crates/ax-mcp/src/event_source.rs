@@ -58,6 +58,8 @@ const READ_ONLY_TOOLS: &[&str] = &[
     "ax_graph",
     "ax_guard",
     "ax_history",
+    // Starts and reads answer jobs in memory; writes nothing to the project.
+    "ax_answer",
     "ax_impact",
     "ax_insights",
     "ax_logs",
@@ -95,6 +97,10 @@ pub fn read_only_call(name: &str, args: &Value) -> bool {
         "ax_durable" => matches!(action, Some("read" | "search" | "doc_get")),
         "ax_memory_manage" => matches!(action, Some("list" | "get" | "cleanup")),
         "ax_project_memory" => matches!(action, None | Some("list" | "get" | "preflight")),
+        "ax_artifact" => {
+            !action.is_some_and(|a| crate::intel_tool::ARTIFACT_WRITE_ACTIONS.contains(&a))
+        }
+        "ax_intel" => !action.is_some_and(|a| crate::intel_tool::INTEL_WRITE_ACTIONS.contains(&a)),
         "ax_specs" => matches!(action, None | Some("list" | "get" | "plan")),
         "ax_budget" => matches!(action, None | Some("check")),
         "ax_offline" => matches!(
@@ -117,7 +123,7 @@ pub fn read_only_call(name: &str, args: &Value) -> bool {
                 || (action == Some("import")
                     && args.get("dryRun").and_then(Value::as_bool) == Some(true))
         }
-        "ax_policy_index" => action == Some("history"),
+        "ax_policy_index" => matches!(action, Some("history" | "shared" | "export" | "sources")),
         "ax_policy_capture" => matches!(action, None | Some("propose")),
         "ax_lsp" => matches!(action, None | Some("status")),
         _ => false,

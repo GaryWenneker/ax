@@ -52,6 +52,10 @@
   /* Space */
   --radius: 10px;
   --radius-sm: 6px;
+  /* One height scale for every control: buttons, inputs, selects and search fields. */
+  --control-h-sm: 28px;
+  --control-h: 32px;
+  --control-h-lg: 36px;
   --card-pad-x: 18px;
   --card-pad-y: 14px;
   --content-pad-x: clamp(16px, 3vw, 40px);
@@ -175,7 +179,7 @@ a { color: var(--accent-text); }
 .btn {
   --btn-bg: var(--accent); --btn-fg: var(--accent-ink); --btn-border: var(--accent);
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-  min-height: 32px; padding: 0 14px;
+  min-height: var(--control-h); padding: 0 14px;
   border: 1px solid var(--btn-border); border-radius: var(--radius-sm);
   background: var(--btn-bg); color: var(--btn-fg);
   font-weight: 600; font-size: var(--fs-sm); cursor: pointer; white-space: nowrap;
@@ -192,7 +196,11 @@ a { color: var(--accent-text); }
 .btn-subtle--remove, .btn-danger-subtle { --btn-bg: transparent; --btn-fg: var(--danger); --btn-border: transparent; font-weight: 500; }
 .btn-danger-subtle { --btn-border: color-mix(in srgb, var(--danger) 55%, transparent); }
 .btn-danger-subtle:hover:not(:disabled), .btn-subtle--remove:hover:not(:disabled) { --btn-bg: color-mix(in srgb, var(--danger) 10%, transparent); box-shadow: none; }
-.btn-sm { min-height: 26px; padding: 0 10px; font-size: var(--fs-xs); }
+.btn-sm { min-height: var(--control-h-sm); padding: 0 10px; font-size: var(--fs-xs); }
+.btn-lg { min-height: var(--control-h-lg); padding: 0 18px; }
+/* A row of controls is one height: a button beside a field takes the field's height, whatever its variant. */
+:is(.history-ask, .toolbar-row, .orch-filter-buttons, .admin-actions, .form-actions, .form-footer-actions, .filter-row) { align-items: center; }
+:has(> .search-field) > .btn, :has(> .search-field) > .btn-sm { min-height: var(--control-h-lg); padding: 0 14px; font-size: var(--fs-sm); }
 .icon-btn {
   display: inline-grid; place-items: center; width: 30px; height: 30px;
   border: 1px solid transparent; border-radius: var(--radius-sm);
@@ -203,7 +211,7 @@ a { color: var(--accent-text); }
 
 /* ---------- Inputs ---------- */
 .settings-input {
-  width: 100%; max-width: 520px; min-height: 34px; padding: 6px 10px;
+  width: 100%; max-width: 520px; min-height: var(--control-h); padding: 5px 10px;
   border: 1px solid var(--border-hi); border-radius: var(--radius-sm);
   background: var(--bg-input); color: var(--text-hi);
   transition: border-color var(--t-fast), box-shadow var(--t-med);
@@ -213,6 +221,7 @@ a { color: var(--accent-text); }
 .settings-input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
 .settings-input--grow { flex: 1; max-width: none; }
 .settings-input--mono { font-family: var(--font-mono); font-size: var(--fs-sm); }
+input.settings-input, select.settings-input { height: var(--control-h); }
 textarea.settings-input { min-height: 96px; resize: vertical; line-height: 1.5; }
 select.settings-input { appearance: none; padding-right: 28px;
   background-image: linear-gradient(45deg, transparent 50%, var(--text-dim) 50%), linear-gradient(135deg, var(--text-dim) 50%, transparent 50%);
@@ -383,7 +392,10 @@ input[type='checkbox'], input[type='radio'] { accent-color: var(--accent); }
 @keyframes vt-in { from { opacity: 0; transform: translateY(8px); } }
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; scroll-behavior: auto !important; }
+  /* No transitions at all: a 1ms duration turned the default transition-property (all) on for
+     every element, so an SVG transform (the workflow canvas) was drawn at its old place until
+     the next frame. Animations keep 1ms so their end events still fire. */
+  *, *::before, *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 0s !important; transition-delay: 0s !important; scroll-behavior: auto !important; }
   ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }
 }
 
@@ -422,8 +434,8 @@ input[type='checkbox'], input[type='radio'] { accent-color: var(--accent); }
 :root { --focus-lap-time: 900ms cubic-bezier(0.45, 0, 0.25, 1); }
 @property --focus-lap { syntax: '<angle>'; inherits: false; initial-value: 0deg; }
 @property --focus-lap-fill { syntax: '<percentage>'; inherits: false; initial-value: 0%; }
-:is(input:not([type='checkbox'], [type='radio'], [type='range'], [type='file'], [type='color'], [type='button'], [type='submit'], [type='reset'], [type='hidden'], [type='image']), textarea):focus:not(:is(.search-field, .stg-filter, .pillar-ask, .code-search, .code-open, .ex-ask-form, .palette) *),
-:is(.search-field, .stg-filter, .pillar-ask, .code-search, .code-open, .ex-ask-form, .palette):focus-within {
+:is(input:not([type='checkbox'], [type='radio'], [type='range'], [type='file'], [type='color'], [type='button'], [type='submit'], [type='reset'], [type='hidden'], [type='image']), textarea):focus:not(:is(.search-field, .stg-filter, .pillar-ask, .code-search, .code-open, .ex-ask-form, .palette, .chat-compose-row, .emoji-search, .tag-input, .unit-input) *),
+:is(.search-field, .stg-filter, .pillar-ask, .code-search, .code-open, .ex-ask-form, .palette, .chat-compose-row, .emoji-search, .tag-input, .unit-input):focus-within {
   animation: focus-lap var(--focus-lap-time) 1;
 }
 @keyframes focus-lap {
@@ -453,7 +465,7 @@ input[type='checkbox'], input[type='radio'] { accent-color: var(--accent); }
 .palette:focus-within { animation: dialog-in var(--t-med) var(--ease-out), focus-lap var(--focus-lap-time) 1; }
 /* Reduced motion: no lap at all, not a 1 ms one. */
 @media (prefers-reduced-motion: reduce) {
-  :is(input, textarea):focus, :is(.search-field, .stg-filter, .pillar-ask, .code-search, .code-open, .ex-ask-form, .palette):focus-within { animation: none !important; }
+  :is(input, textarea):focus, :is(.search-field, .stg-filter, .pillar-ask, .code-search, .code-open, .ex-ask-form, .palette, .chat-compose-row, .emoji-search, .tag-input, .unit-input):focus-within { animation: none !important; }
 }
 
 /* ---------- Accent picker (Settings > This browser, gear dialog) ---------- */

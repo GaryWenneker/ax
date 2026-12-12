@@ -1,0 +1,2415 @@
+{
+  "intents": [
+    "activity",
+    "files",
+    "time",
+    "commit",
+    "session",
+    "memory",
+    "notes",
+    "code",
+    "rules",
+    "calls",
+    "status",
+    "specs"
+  ],
+  "tools": [
+    {
+      "answers": "which tests a change affects",
+      "cli": "ax affected",
+      "description": "Affected test files",
+      "inputSchema": {
+        "properties": {
+          "files": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "intents": [
+        "code"
+      ],
+      "kind": "fact",
+      "name": "ax_affected",
+      "readActions": []
+    },
+    {
+      "answers": "the agent definitions of the project",
+      "cli": "ax agent",
+      "description": "Agent definitions of this project (policy, next to rules and skills)",
+      "inputSchema": {
+        "properties": {
+          "name": {
+            "description": "Agent to load; omit to list all agents",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "intents": [
+        "rules"
+      ],
+      "kind": "fact",
+      "name": "ax_agents",
+      "readActions": []
+    },
+    {
+      "kind": "internal",
+      "name": "ax_answer"
+    },
+    {
+      "answers": "the public API of a module or folder",
+      "cli": "ax api",
+      "description": "Public API surface for a module or path prefix (exported symbols)",
+      "inputSchema": {
+        "properties": {
+          "limit": {
+            "description": "Max symbols (default 200, maximum 500)",
+            "type": "number"
+          },
+          "module": {
+            "description": "Module name or path prefix, e.g. ax-mcp or crates/ax-mcp",
+            "type": "string"
+          }
+        },
+        "required": [
+          "module"
+        ],
+        "type": "object"
+      },
+      "intents": [
+        "code"
+      ],
+      "kind": "fact",
+      "name": "ax_api",
+      "readActions": []
+    },
+    {
+      "answers": "versioned documents of the project: plans, reports, overviews and their versions",
+      "cli": "ax artifact",
+      "description": "Versioned documents in .ax/artifacts/<slug>/ (outside git)",
+      "inputSchema": {
+        "properties": {
+          "action": {
+            "enum": [
+              "list",
+              "search",
+              "get",
+              "create",
+              "update",
+              "diff",
+              "restore",
+              "delete"
+            ],
+            "type": "string"
+          },
+          "body": {
+            "description": "create/update: the whole text (Markdown)",
+            "type": "string"
+          },
+          "from": {
+            "description": "diff: older version (default to-1)",
+            "type": "number"
+          },
+          "kind": {
+            "enum": [
+              "plan",
+              "report",
+              "overview",
+              "spec",
+              "review",
+              "notes",
+              "document"
+            ],
+            "type": "string"
+          },
+          "limit": {
+            "type": "number"
+          },
+          "note": {
+            "description": "update: what changed, in a few words",
+            "type": "string"
+          },
+          "offset": {
+            "type": "number"
+          },
+          "query": {
+            "description": "search: words of title, topic or text",
+            "type": "string"
+          },
+          "slug": {
+            "description": "The artifact's name, as list shows it",
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "to": {
+            "description": "diff: newer version (default newest)",
+            "type": "number"
+          },
+          "topic": {
+            "description": "Project note topic, e.g. release-flow",
+            "type": "string"
+          },
+          "version": {
+            "description": "get/restore: the version",
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "intents": [
+        "notes",
+        "specs"
+      ],
+      "kind": "fact",
+      "name": "ax_artifact",
+      "readActions": [
+        "list",
+        "search",
+        "get",
+        "diff"
+      ]
+    },
+    {
+      "answers": "the budget decision and month-to-date spend",
+      "cli": "ax budget",
+      "description": "Local budget decision (allow, warn, or deny) with the stored settings and month-to-date spend",
+      "inputSchema": {
+        "properties": {
+          "action": {
+            "description": "check (default) reads the decision; set changes the project's budget; reset restarts budget counting from now",
+            "enum": [
+              "check",
+              "set",
+              "reset"
+            ],
+            "type": "string"
+          },
+          "billing": {
+            "description": "set: how model calls are paid. subscription: list prices are an API-equivalent value, not spend, and are not compared with the budget",
+            "enum": [
+              "api",
+              "subscription"
+            ],
+            "type": "string"
+          },
+          "currency": {
+            "description": "set: budget currency",
+            "enum": [
+              "USD",
+              "EUR"
+            ],
+            "type": "string"
+          },
+          "enabled": {
+            "description": "set: false switches the budget check off; saving switches it on otherwise",
+            "type": "boolean"
+          },
+          "monthly": {
+            "description": "set: monthly budget, a positive amount in the budget currency",
+            "type": "number"
+          },
+          "undo": {
+            "description": "reset: true removes the reset, so the whole month counts again",
+            "type": "boolean"
+          },
+          "usdPerEur": {
+            "description": "set: USD per 1 EUR; needed before a EUR budget is compared with spend",
+            "type": "number"
+          },
+          "workingDays": {
+            "description": "set: working days per month (1 to 23)",
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "intents": [
+        "calls"
+      ],
+      "kind": "fact",
+      "name": "ax_budget",
+      "readActions": [
+        "check"
+      ]
+    },
+    {
+      "answers": "the context and file-token caches",
+      "cli": "ax cache",
+      "description": "Context-cache and file-token-cache counts",
+      "inputSchema": {
+        "properties": {
+          "session": {
+            "description": "Session id. Omit to use the active Cursor session.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "intents": [
+        "status"
+      ],
+      "kind": "fact",
+      "name": "ax_cache_status",
+      "readActions": []
+    },
+    {
+      "answers": "what a symbol calls",
+      "cli": "ax callees",
+      "description": "Find callees",
+      "inputSchema": {
+        "properties": {
+          "depth": {
+            "description": "Hops to follow (default 3, maximum 6)",
+            "type": "number"
+          },
+          "symbol": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "symbol"
+        ],
+        "type": "object"
+      },
+      "intents": [
+        "code"
+      ],
+      "kind": "fact",
+      "name": "ax_callees",
+      "readActions": []
+    },
+    {
+      "answers": "who calls a symbol",
+      "cli": "ax callers",
+      "description": "Find callers",
+      "inputSchema": {
+        "properties": {
+          "depth": {
+            "description": "Hops to follow (default 3, maximum 6)",
+            "type": "number"
+          },
+          "symbol": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "symbol"
+        ],
+        "type": "object"
+      },
+      "intents": [
+        "code"
+      ],
+      "kind": "fact",
+      "name": "ax_callers",
+      "readActions": []
+    },
+    {
+      "answers": "the context ax would build for a task",
+      "cli": "ax context",
+      "description": "Build task context",
+      "inputSchema": {
+        "properties": {
+          "task": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "task"
+        ],
+        "type": "object"
+      },
+      "intents": [
+        "code"
+      ],
+      "kind": "fact",
+      "name": "ax_context",
+      "readActions": []
+    },
+    {
+      "answers": "estimated model cost and Claude's plan limits",
+      "cli": "ax costs",
+      "description": "Estimated model cost",
+      "inputSchema": {
+        "properties": {
+          "action": {
+            "description": "usage (default) or limits",
+            "enum": [
+              "usage",
+              "limits"
+            ],
+            "type": "string"
+          },
+          "import": {
+            "type": "boolean"
+          },
+          "range": {
+            "description": "limits: 24h, 7d, 30d (default), 90d or all",
+            "type": "string"
+          },
+          "sessionId": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "intents": [
+        "calls"
+      ],
+      "kind": "fact",
+      "name": "ax_cost",
+      "readActions": [
+        "usage",
+        "limits"
+      ]
+    },
+    {
+      "answers": "call-graph cycles",
+      "cli": "ax cycles",
+      "description": "List call-graph cycles (non-trivial SCCs on Calls/References edges)",
+      "inputSchema": {
+        "properties": {
+          "limit": {
+            "description": "Max cycles to return (default 50, maximum 500)",
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "intents": [
+        "code"
+      ],
+      "kind": "fact",
+      "name": "ax_cycles",
+      "readActions": []
+    },
+    {
+      "answers": "what a finished turn delivered",
+      "cli": "ax delivery",
+      "description": "What a finished turn delivered, as it was stored: manifest (the session's base commit, the commit and tree at the end of the turn, every request and output so far, the patch and the changed files, each with its sha256), artifact (the original bytes of one of them, by role and index) and replay (rebuild the delivered tree in a new directory and verify its tree id; the session and the working tree stay as they are)",
+      "inputSchema": {
+        "properties": {
+          "action": {
+            "description": "Default manifest",
+            "enum": [
+              "manifest",
+              "artifact",
+              "replay"
+            ],
+            "type": "string"
+          },
+          "baseCommit": {
+            "description": "replay: refuse when the delivery started from another commit",
+            "type": "string"
+          },
+          "destination": {
+            "description": "replay: absolute path of a new or empty directory",
+            "type": "string"
+          },
+          "encoding": {
+            "description": "artifact: how the reply text holds the bytes. Default text, refused for bytes that are not UTF-8",
+            "enum": [
+              "text",
+              "base64"
+            ],
+            "type": "string"
+          },
+          "finalCommit": {
+            "description": "replay: refuse when the delivery ended with another commit",
+            "type": "string"
+          },
+          "fromSession": {
+            "description": "The session of the turn (sessionId also works locally; remote MCP keeps that name for the caller's own chat)",
+            "type": "string"
+          },
+          "index": {
+            "description": "artifact: position within the role, from 0. Default 0",
+            "type": "number"
+          },
+          "role": {
+            "description": "artifact: which kind",
+            "enum": [
+              "user_request",
+              "assistant_output",
+              "patch",
+              "changes",
+              "file"
+            ],
+            "type": "string"
+          },
+          "sessionId": {
+            "description": "Same as fromSession, local only",
+            "type": "string"
+          },
+          "sha256": {
+            "description": "artifact: refuse when the artifact has another sha256",
+            "type": "string"
+          },
+          "turnId": {
+            "description": "The turn; its manifest covers the session up to it",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sessionId",
+          "turnId"
+        ],
+        "type": "object"
+      },
+      "intents": [
+        "session",
+        "specs"
+      ],
+      "kind": "fact",
+      "name": "ax_delivery",
+      "readActions": [
+        "manifest",
+        "artifact"
+      ]
+    },
+    {
+      "kind": "internal",
+      "name": "ax_diagnostics"
+    },
+    {
+      "kind": "internal",
+      "name": "ax_durable"
+    },
+    {
+      "kind": "internal",
+      "name": "ax_expand"
+    },
+    {
+      "answers": "how code works: the symbols a question is about, their source and call spine",
+      "cli": "ax explore",
+      "description": "Semantic search + graph traversal with numbered source and call spine",
+      "inputSchema": {
+        "properties": {
+          "depth": {
+            "type": "number"
+          },
+          "includeCode": {
+            "type": "boolean"
+          },
+          "limit": {
+            "type": "number"
+          },
+          "maxLinesPerSnippet": {
+            "type": "number"
+          },
+          "maxSourceChars": {
+            "type": "number"
+          },
+          "query": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object"
+      },
+      "intents": [
+        "code"
+      ],
+      "kind": "fact",
+      "name": "ax_explore",
+      "readActions": []
+    },
+    {
+      "answers": "the project's files and what the index leaves out",
+      "cli": "ax files",
+      "description": "Project file listing; action=table returns every file as one compact table; action=exclusions lists what the index scan leaves out (built-in folders, ax.json exclude, git ignore files)",
+      "inputSchema": {
+        "properties": {
+          "action": {
+            "description": "list (default): indexed files; table: all files in one structured answer (folders and languages named once, rows refer to them by position), for a page that shows the whole list; exclusions: folders and patterns excluded from the index",
+            "enum": [
+              "list",
+              "table",
+              "exclusions"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "intents": [
+        "code",
+        "files"
+      ],
+      "kind": "fact",
+      "name": "ax_files",
+      "readActions": [
+        "list",
+        "table",
+        "exclusions"
+      ]
+    },
+    {
+      "answers": "the code graph around a symbol or domain",
+      "cli": null,
+      "description": "The force-directed graph behind the Architecture map: the top nodes by degree with their Leiden community and the edges between them",
+      "inputSchema": {
+        "properties": {
+          "action": {
+            "description": "Default slice",
+            "enum": [
+              "slice",
+              "as_of",
+              "recent",
+              "domain",
+              "export",
+              "node"
+            ],
+            "type": "string"
+          },
+          "at": {
+            "description": "as_of: unix time in milliseconds",
+            "type": "number"
+          },
+          "format": {
+            "description": "export: json|dot|graphml|gexf|cypher|mermaid|plantuml",
+            "type": "string"
+          },
+          "id": {
+            "description": "node: the node id",
+            "type": "string"
+          },
+          "limit": {
+            "description": "Nodes, top by degree (default 600, maximum 3000; recent: maximum 200)",
+            "type": "number"
+          },
+          "origin": {
+            "description": "Replicated system id; empty is this system",
+            "type": "string"
+          },
+          "recompute": {
+            "description": "slice: recompute communities first",
+            "type": "boolean"
+          },
+          "since": {
+            "description": "recent: unix time in milliseconds",
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "intents": [
+        "code"
+      ],
+      "kind": "fact",
+      "name": "ax_graph",
+      "readActions": [
+        "slice",
+        "as_of",
+        "recent",
+        "domain",
+        "node"
+      ]
+    },
+    {
+      "kind": "internal",
+      "name": "ax_guard"
+    },
+    {
+      "answers": "what was done when: turns, chats and commits by period, topic, agent, folder or commit",
+      "cli": "ax history",
+      "description": "When did I change X, or what was done in a period? Dated turns, chats and commits, newest first",
+      "inputSchema": {
+        "properties": {
+          "action": {
+            "enum": [
+              "sources",
+              "import",
+              "import_status",
+              "unassigned",
+              "assign",
+              "drop"
+            ],
+            "type": "string"
+          },
+          "agent": {
+            "type": "string"
+          },
+          "allProjects": {
+            "type": "boolean"
+          },
+          "commit": {
+            "description": "Hash or subject text",
+            "type": "string"
+          },
+          "conversations": {
+            "type": "boolean"
+          },
+          "dataBase64": {
+            "type": "string"
+          },
+          "depth": {
+            "enum": [
+              "hot",
+              "archive",
+              "backup"
+            ],
+            "type": "string"
+          },
+          "diffChars": {
+            "description": "With a commit id: diff characters to return (default 60000)",
+            "type": "number"
+          },
+          "dryRun": {
+            "type": "boolean"
+          },
+          "first": {
+            "description": "Only where history starts: first turn or commit",
+            "type": "boolean"
+          },
+          "folder": {
+            "description": "Path text",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "text",
+              "json"
+            ],
+            "type": "string"
+          },
+          "fromSession": {
+            "type": "string"
+          },
+          "id": {
+            "description": "Turn id, or a commit hash: the commit with its message, files and diff",
+            "type": "string"
+          },
+          "ids": {
+            "description": "Commit hashes: each one's changed files and line counts, in one batch; folder picks the repository",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "jobId": {
+            "type": "string"
+          },
+          "kind": {
+            "description": "user, assistant",
+            "type": "string"
+          },
+          "limit": {
+            "type": "number"
+          },
+          "offset": {
+            "description": "import_status: preview rows from here (with limit)",
+            "type": "number"
+          },
+          "path": {
+            "description": "Commit id: only this file's diff; import: the export file",
+            "type": "string"
+          },
+          "period": {
+            "description": "Same as since: today, yesterday, last week, gisteren",
+            "type": "string"
+          },
+          "previous": {
+            "description": "The previous question; a follow-up without its own topic refines it",
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "query": {
+            "description": "File path, symbol name, or topic",
+            "type": "string"
+          },
+          "since": {
+            "description": "YYYY-MM-DD or period (last week, gisteren)",
+            "type": "string"
+          },
+          "until": {
+            "type": "string"
+          },
+          "vendor": {
+            "description": "all, claude, codex, cursor-cli, copilot-cli, cursor-ide, vscode-copilot, gemini (comma list)",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "intents": [
+        "activity",
+        "files",
+        "time",
+        "commit"
+      ],
+      "kind": "fact",
+      "name": "ax_history",
+      "readActions": []
+    },
+    {
+      "answers": "what a change to a symbol affects",
+      "cli": "ax impact",
+      "description": "Impact radius",
+      "inputSchema": {
+        "properties": {
+          "depth": {
+            "description": "Hops to follow (default 3, maximum 6)",
+            "type": "number"
+          },
+          "symbol": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "symbol"
+        ],
+        "type": "object"
+      },
+      "intents": [
+        "code"
+      ],
+      "kind": "fact",
+      "name": "ax_impact",
+      "readActions": []
+    },
+    {
+      "kind": "action",
+      "name": "ax_index"
+    },
+    {
+      "answers": "the architecture: subsystems, most-connected concepts, surprising links",
+      "cli": "ax insights",
+      "description": "Whole-graph insights: Leiden communities (subsystems), god nodes (most-connected concepts) and surprising cross-community connections",
+      "inputSchema": {
+        "properties": {
+          "communityLimit": {
+            "description": "Largest communities to return (default all)",
+            "type": "number"
+          },
+          "godLimit": {
+            "description": "Max god nodes to return (default 20)",
+            "type": "number"
+          },
+          "resolution": {
+            "description": "Cluster granularity; higher = more, smaller communities (default 1.0)",
+            "type": "number"
+          },
+          "surprisingLimit": {
+            "description": "Max surprising connections to return (default 20)",
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "intents": [
+        "code"
+      ],
+      "kind": "fact",
+      "name": "ax_insights",
+      "readActions": []
+    },
+    {
+      "answers": "project intelligence: earlier work on a topic, kept turns, topic notes and proposed memories",
+      "cli": "ax intel",
+      "description": "Project intelligence of this project (.ax/intel, outside git, per person): ax keeps every finished turn with a summary it writes itself (and a better one from the local answer model when one is on) and proposes memories",
+      "inputSchema": {
+        "properties": {
+          "action": {
+            "enum": [
+              "overview",
+              "topic",
+              "turns",
+              "earlier_work",
+              "proposals",
+              "propose",
+              "accept",
+              "dismiss",
+              "edit",
+              "dedupe",
+              "promote"
+            ],
+            "type": "string"
+          },
+          "apply": {
+            "description": "dedupe: merge (default: only list the groups)",
+            "type": "boolean"
+          },
+          "body": {
+            "type": "string"
+          },
+          "id": {
+            "description": "accept/dismiss/edit: the proposal id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "decision",
+              "fix",
+              "lesson",
+              "convention",
+              "preference"
+            ],
+            "type": "string"
+          },
+          "limit": {
+            "type": "number"
+          },
+          "offset": {
+            "type": "number"
+          },
+          "prompt": {
+            "description": "earlier_work: the prompt",
+            "type": "string"
+          },
+          "query": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "accepted",
+              "merged",
+              "dismissed",
+              "all"
+            ],
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "topic": {
+            "type": "string"
+          },
+          "trigger": {
+            "description": "The trigger name the memory gets (ax_recall cue)",
+            "type": "string"
+          },
+          "turn": {
+            "description": "promote: the kept turn whose directive to add",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "intents": [
+        "notes",
+        "activity"
+      ],
+      "kind": "fact",
+      "name": "ax_intel",
+      "readActions": [
+        "overview",
+        "topic",
+        "turns",
+        "earlier_work",
+        "proposals"
+      ]
+    },
+    {
+      "answers": "the MCP call log: tools called, outcomes, durations, sizes",
+      "cli": null,
+      "description": "Read-only MCP call log of this project, newest first: time, tool, transport, outcome, duration, response size and the session (chat) the call belongs to",
+      "inputSchema": {
+        "properties": {
+          "before": {
+            "description": "Continue after an earlier page: pass its nextBefore. With offset: only calls older than this id (the list as it was first read)",
+            "type": "number"
+          },
+          "callId": {
+            "description": "One call by its id, with what the caller sent and what ax answered (secrets masked). A page of the log carries no bodies.",
+            "type": "integer"
+          },
+          "fromSession": {
+            "description": "Only calls of this session: an id from ax_sessions or a row's sessionId",
+            "type": "string"
+          },
+          "limit": {
+            "description": "Rows per page (default 100, maximum 500)",
+            "type": "number"
+          },
+          "offset": {
+            "description": "A window of the list: skip this many calls (newest first). The answer then carries total, the number of calls that match",
+            "type": "number"
+          },
+          "outcome": {
+            "description": "With offset: only failed calls, or only calls that saved tokens",
+            "enum": [
+              "all",
+              "failed",
+              "saving"
+            ],
+            "type": "string"
+          },
+          "quality": {
+            "description": "Preflight quality instead of a page: per ax_preflight call the share of injected items the turn used, unused and duplicate characters, fetches it missed, tokens and ms",
+            "properties": {
+              "before": {
+                "description": "Only calls older than this id",
+                "type": "number"
+              },
+              "byAgent": {
+                "description": "With trend: one series per agent or client",
+                "type": "boolean"
+              },
+              "callId": {
+                "description": "One preflight call with each item used or unused and the missing fetches",
+                "type": "integer"
+              },
+              "limit": {
+                "type": "number"
+              },
+              "offset": {
+                "type": "number"
+              },
+              "since": {
+                "description": "Calls at or after this time (Unix ms; default 30 days)",
+                "type": "number"
+              },
+              "trend": {
+                "description": "Averages per day or week instead of rows",
+                "enum": [
+                  "day",
+                  "week"
+                ],
+                "type": "string"
+              },
+              "violations": {
+                "description": "Rule violations per agent and turn instead",
+                "enum": [
+                  "emoji"
+                ],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "summary": {
+            "description": "Totals instead of a page: tokens saved, sent and without ax, per tool, busiest tools and a timeline, over every call of the period. Internal calls are left out.",
+            "properties": {
+              "buckets": {
+                "description": "Time slices of the timeline (default 24)",
+                "type": "number"
+              },
+              "latest": {
+                "description": "The latest this many calls",
+                "type": "number"
+              },
+              "since": {
+                "description": "Every call at or after this time (Unix milliseconds)",
+                "type": "number"
+              }
+            },
+            "type": "object"
+          },
+          "tool": {
+            "description": "Only calls of this tool, for example ax_explore",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "intents": [
+        "calls"
+      ],
+      "kind": "fact",
+      "name": "ax_logs",
+      "readActions": []
+    },
+    {
+      "answers": "the language servers ax found",
+      "cli": "ax lsp",
+      "description": "Language server bridge: action=status lists discovered LSP servers; action=enrich resolves Exact edges via language servers (same as ax lsp enrich)",
+      "inputSchema": {
+        "properties": {
+          "action": {
+            "description": "Default status",
+            "enum": [
+              "status",
+              "enrich"
+            ],
+            "type": "string"
+          },
+          "limit": {
+            "description": "Max unresolved refs to enrich (enrich only, default 200)",
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "intents": [
+        "status"
+      ],
+      "kind": "fact",
+      "name": "ax_lsp",
+      "readActions": [
+        "status"
+      ]
+    },
+    {
+      "answers": "the memories in the vault, one by one",
+      "cli": "ax memory",
+      "description": "Browse and maintain this project's memories",
+      "inputSchema": {
+        "properties": {
+          "action": {
+            "enum": [
+              "list",
+              "get",
+              "cleanup",
+              "update",
+              "set_enabled",
+              "forget"
+            ],
+            "type": "string"
+          },
+          "body": {
+            "description": "update: new body",
+            "type": "string"
+          },
+          "enabled": {
+            "description": "list: only on (true) or off (false) memories; set_enabled: the new state",
+            "type": "boolean"
+          },
+          "fromSession": {
+            "description": "list: only memories stored in this session",
+            "type": "string"
+          },
+          "id": {
+            "description": "Memory id (get, update, set_enabled, forget)",
+            "type": "string"
+          },
+          "idleDays": {
+            "description": "cleanup: suggest memories not consulted for at least this many days (default 180)",
+            "type": "number"
+          },
+          "kind": {
+            "description": "list: only this kind; update: the new kind",
+            "type": "string"
+          },
+          "limit": {
+            "description": "list: rows per page (default 50, maximum 100); cleanup: suggestions (default 50, maximum 500)",
+            "type": "number"
+          },
+          "offset": {
+            "description": "list: rows to skip",
+            "type": "number"
+          },
+          "scope": {
+            "description": "list: kept = memories kept on purpose; automatic = records ax writes by itself (turn, doc, graph_diff, activity, file_change); all (default) = both",
+            "enum": [
+              "kept",
+              "automatic",
+              "all"
+            ],
+            "type": "string"
+          },
+          "tags": {
+            "description": "update: new tags (replace the old ones)",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "text": {
+            "description": "list: case-insensitive text in the title, body or tags",
+            "type": "string"
+          },
+          "title": {
+            "description": "update: new title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "type": "object"
+      },
+      "intents": [
+        "memory"
+      ],
+      "kind": "fact",
+      "name": "ax_memory_manage",
+      "readActions": [
+        "list",
+        "get"
+      ]
+    },
+    {
+      "kind": "internal",
+      "name": "ax_neural_agent_eval"
+    },
+    {
+      "kind": "internal",
+      "name": "ax_neural_benchmark"
+    },
+    {
+      "kind": "internal",
+      "name": "ax_neural_benchmark_abc"
+    },
+    {
+      "kind": "internal",
+      "name": "ax_neural_embed_bakeoff"
+    },
+    {
+      "kind": "action",
+      "name": "ax_neural_evaluate"
+    },
+    {
+      "answers": "the ranking weights and model status",
+      "cli": "ax neural explain",
+      "description": "Locked fusion weights, the zero semantic blend, and GNN status",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "intents": [
+        "status"
+      ],
+      "kind": "fact",
+      "name": "ax_neural_explain",
+      "readActions": []
+    },
+    {
+      "kind": "action",
+      "name": "ax_neural_feedback"
+    },
+    {
+      "kind": "action",
+      "name": "ax_neural_graph"
+    },
+    {
+      "kind": "action",
+      "name": "ax_neural_learn"
+    },
+    {
+      "answers": "the local models: installed, active, progress",
+      "cli": "ax model",
+      "description": "The local models: embedding models for semantic search and answer models that write short answers (ax_answer); on the command line `ax model`",
+      "inputSchema": {
+        "properties": {
+          "action": {
+            "default": "status",
+            "enum": [
+              "list",
+              "check",
+              "pull",
+              "progress",
+              "from_folder",
+              "use",
+              "off",
+              "remove",
+              "status",
+              "preflight"
+            ],
+            "type": "string"
+          },
+          "budgetMs": {
+            "description": "preflight: ms preflight waits before it asks (default 250).",
+            "type": "integer"
+          },
+          "id": {
+            "description": "Model id; defaults to the recommended model (multilingual-e5-small).",
+            "type": "string"
+          },
+          "kind": {
+            "description": "off: which kind to turn off.",
+            "enum": [
+              "embedding",
+              "generative"
+            ],
+            "type": "string"
+          },
+          "mode": {
+            "description": "preflight: where the answer model helps preflight.",
+            "enum": [
+              "off",
+              "mcp",
+              "all"
+            ],
+            "type": "string"
+          },
+          "path": {
+            "description": "from_folder: the folder that holds the model files.",
+            "type": "string"
+          },
+          "use": {
+            "description": "pull / from_folder: turn the model on when it is in place.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "intents": [
+        "status"
+      ],
+      "kind": "fact",
+      "name": "ax_neural_model",
+      "readActions": [
+        "list",
+        "check",
+        "progress",
+        "status"
+      ]
+    },
+    {
+      "answers": "the registered neural models",
+      "cli": "ax neural models",
+      "description": "Registered Neural models",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "intents": [
+        "status"
+      ],
+      "kind": "fact",
+      "name": "ax_neural_model_list",
+      "readActions": []
+    },
+    {
+      "answers": "the promoted checksum of a model",
+      "cli": "ax neural model-status",
+      "description": "Promoted checksum for a model id",
+      "inputSchema": {
+        "properties": {
+          "modelId": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "intents": [
+        "status"
+      ],
+      "kind": "fact",
+      "name": "ax_neural_model_status",
+      "readActions": []
+    },
+    {
+      "answers": "which skills, rules and files a task is predicted to need",
+      "cli": null,
+      "description": "Skills, rules, memories, and files predicted for a task from this project's feedback",
+      "inputSchema": {
+        "properties": {
+          "task": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "intents": [
+        "rules"
+      ],
+      "kind": "fact",
+      "name": "ax_neural_predict",
+      "readActions": []
+    },
+    {
+      "kind": "action",
+      "name": "ax_neural_promote"
+    },
+    {
+      "kind": "internal",
+      "name": "ax_neural_rank"
+    },
+    {
+      "kind": "action",
+      "name": "ax_neural_register"
+    },
+    {
+      "kind": "action",
+      "name": "ax_neural_rollback"
+    },
+    {
+      "answers": "memories and code found by meaning",
+      "cli": null,
+      "description": "Semantic search",
+      "inputSchema": {
+        "properties": {
+          "query": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "intents": [
+        "code",
+        "memory"
+      ],
+      "kind": "fact",
+      "name": "ax_neural_search",
+      "readActions": []
+    },
+    {
+      "kind": "internal",
+      "name": "ax_neural_share"
+    },
+    {
+      "answers": "the neural layer and its measured effect",
+      "cli": "ax neural status",
+      "description": "Required Neural layer: ranks every preflight; ax.json cannot turn it off",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "intents": [
+        "status"
+      ],
+      "kind": "fact",
+      "name": "ax_neural_status",
+      "readActions": []
+    },
+    {
+      "answers": "one symbol: its full source, callers and callees",
+      "cli": "ax node",
+      "description": "A symbol's full numbered source (up to 400 lines) plus direct callers and callees",
+      "inputSchema": {
+        "properties": {
+          "limit": {
+            "description": "Max matches (default 3, maximum 50)",
+            "type": "number"
+          },
+          "maxLinesPerSnippet": {
+            "description": "Source lines per match (default 400, maximum 2000)",
+            "type": "number"
+          },
+          "maxSourceChars": {
+            "description": "Source chars per match (default 24000, maximum 200000)",
+            "type": "number"
+          },
+          "mode": {
+            "description": "signature: path, lines, and declaration only",
+            "enum": [
+              "signature"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "description": "Symbol name or qualified name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "intents": [
+        "code"
+      ],
+      "kind": "fact",
+      "name": "ax_node",
+      "readActions": []
+    },
+    {
+      "answers": "the offline event spool",
+      "cli": "ax offline",
+      "description": "Offline event spool (.ax/offline)",
+      "inputSchema": {
+        "properties": {
+          "action": {
+            "description": "Default status",
+            "enum": [
+              "status",
+              "list",
+              "inspect",
+              "validate",
+              "conflicts",
+              "doctor",
+              "clients",
+              "settings",
+              "sync",
+              "import",
+              "retry",
+              "resolve",
+              "prune",
+              "configure"
+            ],
+            "type": "string"
+          },
+          "client": {
+            "description": "import: the client's own counts (client_id, label, pending, processing, conflicts, rejected, oldest_pending_age_seconds)",
+            "type": "object"
+          },
+          "dryRun": {
+            "description": "prune: only list",
+            "type": "boolean"
+          },
+          "eventId": {
+            "description": "inspect, retry, resolve",
+            "type": "string"
+          },
+          "events": {
+            "description": "import: at most 100",
+            "items": {
+              "properties": {
+                "body": {
+                  "description": "Exact event JSON text",
+                  "type": "string"
+                },
+                "eventId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "eventId",
+                "body"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "filter": {
+            "description": "list: exact values of projectId, agent, sessionId, turnId, specId, planId, stepId, eventType, receiptStatus",
+            "type": "object"
+          },
+          "folder": {
+            "description": "list: default pending",
+            "enum": [
+              "pending",
+              "processing",
+              "conflicts",
+              "rejected",
+              "synced"
+            ],
+            "type": "string"
+          },
+          "limit": {
+            "description": "list, validate, conflicts: default 50, maximum 500",
+            "type": "number"
+          },
+          "note": {
+            "description": "resolve: kept in the audit trail",
+            "type": "string"
+          },
+          "resolution": {
+            "description": "resolve",
+            "enum": [
+              "retry",
+              "dismiss"
+            ],
+            "type": "string"
+          },
+          "values": {
+            "description": "configure: offline keys to set; null removes one",
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "intents": [
+        "status"
+      ],
+      "kind": "fact",
+      "name": "ax_offline",
+      "readActions": [
+        "status",
+        "list",
+        "inspect",
+        "validate",
+        "conflicts",
+        "doctor",
+        "clients"
+      ]
+    },
+    {
+      "answers": "where a cheaper call would have done",
+      "cli": "ax savings",
+      "description": "Where a cheaper call would have done: file reads or searches the graph could answer, plus 30 days of call log (answers over 2000 tokens, tools failing repeatedly)",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "intents": [
+        "calls"
+      ],
+      "kind": "fact",
+      "name": "ax_optimization_advice",
+      "readActions": []
+    },
+    {
+      "answers": "how one symbol reaches another",
+      "cli": "ax path",
+      "description": "Shortest Calls/References path between two symbols",
+      "inputSchema": {
+        "properties": {
+          "from": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "to"
+        ],
+        "type": "object"
+      },
+      "intents": [
+        "code"
+      ],
+      "kind": "fact",
+      "name": "ax_path",
+      "readActions": []
+    },
+    {
+      "kind": "action",
+      "name": "ax_policy_capture"
+    },
+    {
+      "answers": "the policy audit and its history",
+      "cli": null,
+      "description": "Re-index / import policy rules and skills from .ax/policy/ into the project store (same as ax policy index)",
+      "inputSchema": {
+        "properties": {
+          "action": {
+            "description": "audit compares hashes. history lists removal events. restore writes one removed rule or skill back; pass id. shared lists agents, skills and rules shared through the repository (the clients' folders), the shared global locations in ~/.ax and the server items passed in external, with source, author and conflicts. export gives this project's rules, skills and agents as file text, for colleagues who pull them from this server. adopt copies one shared item into the project's team policy (never replaces a different file without overwrite). sources lists the shared global locations; source-add registers a folder or git address (location, name), source-remove forgets one (id), source-sync pulls now (id, or all).",
+            "enum": [
+              "index",
+              "audit",
+              "history",
+              "restore",
+              "shared",
+              "export",
+              "adopt",
+              "sources",
+              "source-add",
+              "source-remove",
+              "source-sync"
+            ],
+            "type": "string"
+          },
+          "external": {
+            "description": "shared: items AX Admin pulled from shared ax servers (kind, id, text, sourceId, sourceName, syncedAt)",
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "force": {
+            "description": "Force re-import from filesystem into database mode",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "Rule id or template path for action=restore; item id for adopt; location id for source-remove and source-sync",
+            "type": "string"
+          },
+          "kind": {
+            "description": "adopt: what the item is",
+            "enum": [
+              "rule",
+              "skill",
+              "agent"
+            ],
+            "type": "string"
+          },
+          "location": {
+            "description": "source-add: a folder or git address (no credentials)",
+            "type": "string"
+          },
+          "name": {
+            "description": "source-add: a name for people",
+            "type": "string"
+          },
+          "overwrite": {
+            "description": "adopt: replace a project file with a different text",
+            "type": "boolean"
+          },
+          "path": {
+            "description": "adopt: the item's path inside that global location",
+            "type": "string"
+          },
+          "source": {
+            "description": "adopt: the global location id the item is in (instead of text)",
+            "type": "string"
+          },
+          "sync": {
+            "description": "shared: pull the git locations now instead of when due",
+            "type": "boolean"
+          },
+          "text": {
+            "description": "adopt: the item's file text (server items)",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "intents": [
+        "rules"
+      ],
+      "kind": "fact",
+      "name": "ax_policy_index",
+      "readActions": [
+        "audit",
+        "history"
+      ]
+    },
+    {
+      "answers": "one rule, skill or agent in full",
+      "cli": null,
+      "description": "Manage this project's own rules, skills and agents: get one (frontmatter + body), save (create or replace), set_enabled, or delete",
+      "inputSchema": {
+        "properties": {
+          "action": {
+            "enum": [
+              "get",
+              "save",
+              "set_enabled",
+              "delete",
+              "import"
+            ],
+            "type": "string"
+          },
+          "basedOn": {
+            "description": "save, kind agent: the version you read (get returns it as version). A save is refused with conflict when another version is stored.",
+            "type": "integer"
+          },
+          "create": {
+            "description": "save, kind agent: a new agent; refused with exists when the id is taken. Not with basedOn.",
+            "type": "boolean"
+          },
+          "enabled": {
+            "description": "New state (set_enabled)",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "Rule id, skill name or agent name (get, set_enabled, delete, import)",
+            "type": "string"
+          },
+          "item": {
+            "description": "save: frontmatter (rule: id, level, ...; skill: name, description, ...; agent: name, description, tools, model, maxTurns, ...) and body. scope must be project or absent.",
+            "properties": {
+              "body": {
+                "type": "string"
+              },
+              "frontmatter": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "frontmatter",
+              "body"
+            ],
+            "type": "object"
+          },
+          "kind": {
+            "enum": [
+              "rule",
+              "skill",
+              "agent"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "description": "import with path: the agent's name in policy, when the name from the file is taken or unwanted",
+            "type": "string"
+          },
+          "path": {
+            "description": "import, kind agent: the path of a found file, as ax_agents found gives it",
+            "type": "string"
+          },
+          "replace": {
+            "description": "import with path: replace the stored agent of this name (a new version of it)",
+            "type": "boolean"
+          },
+          "source": {
+            "description": "import, kind agent: the source of a found file (project, user or a client id), with path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "kind"
+        ],
+        "type": "object"
+      },
+      "intents": [
+        "rules"
+      ],
+      "kind": "fact",
+      "name": "ax_policy_manage",
+      "readActions": [
+        "get"
+      ]
+    },
+    {
+      "kind": "internal",
+      "name": "ax_preflight"
+    },
+    {
+      "answers": "the project memory notes and what a preflight shows of them",
+      "cli": "ax notes",
+      "description": "One Markdown note per topic in .ax/memory/ (outside git, per person) plus an index; preflight shows the index and the notes a prompt is about",
+      "inputSchema": {
+        "properties": {
+          "action": {
+            "enum": [
+              "list",
+              "get",
+              "preflight",
+              "set",
+              "append",
+              "delete"
+            ],
+            "type": "string"
+          },
+          "body": {
+            "description": "set: the whole note; append: the line to add",
+            "type": "string"
+          },
+          "description": {
+            "description": "set/append: one line for the index",
+            "type": "string"
+          },
+          "prompt": {
+            "description": "preflight: the prompt to show the block for",
+            "type": "string"
+          },
+          "topic": {
+            "description": "e.g. release-flow",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "intents": [
+        "notes"
+      ],
+      "kind": "fact",
+      "name": "ax_project_memory",
+      "readActions": [
+        "list",
+        "get",
+        "preflight"
+      ]
+    },
+    {
+      "answers": "decisions, fixes, lessons and memories",
+      "cli": "ax recall",
+      "description": "Fetch a memory by exact cue before explore (cue)",
+      "inputSchema": {
+        "properties": {
+          "countText": {
+            "description": "Not a search: counts memories holding this exact text",
+            "type": "string"
+          },
+          "cue": {
+            "description": "Exact trigger, title, or tag. CLI: --cue",
+            "type": "string"
+          },
+          "depth": {
+            "description": "hot skips the archive. archive is only the archive. backup searches snapshots. CLI: --depth",
+            "enum": [
+              "hot",
+              "archive",
+              "backup"
+            ],
+            "type": "string"
+          },
+          "files": {
+            "description": "Open files that boost a memory naming them",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "fromSession": {
+            "type": "string"
+          },
+          "id": {
+            "description": "Stable memory ID for a complete body and its cues. CLI: --id",
+            "type": "string"
+          },
+          "limit": {
+            "type": "number"
+          },
+          "query": {
+            "type": "string"
+          },
+          "since": {
+            "description": "Date or period",
+            "type": "string"
+          },
+          "until": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "intents": [
+        "memory"
+      ],
+      "kind": "fact",
+      "name": "ax_recall",
+      "readActions": []
+    },
+    {
+      "kind": "action",
+      "name": "ax_remember"
+    },
+    {
+      "answers": "a full architecture report",
+      "cli": "ax report",
+      "description": "Generate a full Markdown architecture report (god nodes, communities, surprising connections, dead code, unresolved refs, suggested questions)",
+      "inputSchema": {
+        "properties": {
+          "resolution": {
+            "description": "Cluster granularity (default 1.0)",
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "intents": [
+        "code"
+      ],
+      "kind": "fact",
+      "name": "ax_report",
+      "readActions": []
+    },
+    {
+      "answers": "the rules that apply to a prompt or files",
+      "cli": "ax rules",
+      "description": "List or match policy rules",
+      "inputSchema": {
+        "properties": {
+          "files": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "prompt": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "intents": [
+        "rules"
+      ],
+      "kind": "fact",
+      "name": "ax_rules",
+      "readActions": []
+    },
+    {
+      "answers": "where a symbol is defined, by name (and by meaning with a model)",
+      "cli": "ax query",
+      "description": "FTS symbol search",
+      "inputSchema": {
+        "properties": {
+          "limit": {
+            "description": "Max results (default 20, maximum 100)",
+            "type": "number"
+          },
+          "query": {
+            "type": "string"
+          },
+          "semantic": {
+            "description": "Also find symbols by meaning (natural-language queries, Dutch or English). Symbols are embedded in the background; the block says how many are indexed.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object"
+      },
+      "intents": [
+        "code"
+      ],
+      "kind": "fact",
+      "name": "ax_search",
+      "readActions": []
+    },
+    {
+      "answers": "which bundled skills and rules the project uses",
+      "cli": null,
+      "description": "Which optional bundled skills and rules this project uses",
+      "inputSchema": {
+        "properties": {
+          "action": {
+            "enum": [
+              "list",
+              "plan",
+              "apply",
+              "export",
+              "import"
+            ],
+            "type": "string"
+          },
+          "cascade": {
+            "description": "Switch off what needs an item that is switched off",
+            "type": "boolean"
+          },
+          "disable": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "disableAll": {
+            "enum": [
+              "rule",
+              "skill",
+              "all"
+            ],
+            "type": "string"
+          },
+          "dryRun": {
+            "description": "import: plan only",
+            "type": "boolean"
+          },
+          "enable": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "enableAll": {
+            "enum": [
+              "rule",
+              "skill",
+              "all"
+            ],
+            "type": "string"
+          },
+          "kind": {
+            "description": "list: only this kind; plan/apply: how bare ids resolve",
+            "enum": [
+              "rule",
+              "skill"
+            ],
+            "type": "string"
+          },
+          "profile": {
+            "enum": [
+              "clean",
+              "recommended",
+              "full",
+              "custom",
+              "existing"
+            ],
+            "type": "string"
+          },
+          "scope": {
+            "description": "project (default) or this machine's ~/.ax",
+            "enum": [
+              "project",
+              "machine"
+            ],
+            "type": "string"
+          },
+          "select": {
+            "description": "Exactly these ids enabled (rule:<id>, skill:<name> or a bare id)",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "selection": {
+            "description": "import: an object written by export",
+            "type": "object"
+          },
+          "withDeps": {
+            "description": "Enable what newly enabled items need",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "intents": [
+        "rules"
+      ],
+      "kind": "fact",
+      "name": "ax_seeding",
+      "readActions": [
+        "list",
+        "plan"
+      ]
+    },
+    {
+      "kind": "internal",
+      "name": "ax_session"
+    },
+    {
+      "answers": "the agents' sessions: status, agent, folder, turns",
+      "cli": "ax sessions",
+      "description": "The agents' sessions in this project, from the session registry: list (newest first: status, source, title, objective, turn count, memories, agent; completed sessions and sessions without an objective included), get one session with its turns, memories, notes and integrity warnings, context (the tokens ax put into one session's context, by part and tool, up to a moment), end or resume a session (notes, turns and memories are kept), doctor (find sessions and turns that are on disk or in older stores but not registered; read only) and repair (register them, with a backup; dryRun to preview; running it twice changes nothing)",
+      "inputSchema": {
+        "properties": {
+          "action": {
+            "description": "Default list",
+            "enum": [
+              "list",
+              "get",
+              "context",
+              "end",
+              "resume",
+              "doctor",
+              "repair"
+            ],
+            "type": "string"
+          },
+          "agent": {
+            "description": "list: only sessions of this agent",
+            "type": "string"
+          },
+          "createdBefore": {
+            "description": "list: only sessions created at or before this time (Unix milliseconds)",
+            "type": "number"
+          },
+          "dryRun": {
+            "description": "repair: report what would change without writing",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "get, context, end, resume: the session id",
+            "type": "string"
+          },
+          "limit": {
+            "description": "list: rows per page (default 50, maximum 100)",
+            "type": "number"
+          },
+          "offset": {
+            "description": "list: rows to skip",
+            "type": "number"
+          },
+          "plan": {
+            "description": "list: only sessions linked to this plan id",
+            "type": "string"
+          },
+          "since": {
+            "description": "list: only sessions active at or after this time (Unix milliseconds)",
+            "type": "number"
+          },
+          "source": {
+            "description": "list: only sessions registered from cli, mcp, api, hook or recovered",
+            "type": "string"
+          },
+          "spec": {
+            "description": "list: only sessions linked to this spec id",
+            "type": "string"
+          },
+          "status": {
+            "description": "list: only sessions in this lifecycle state",
+            "enum": [
+              "active",
+              "completed",
+              "interrupted",
+              "abandoned"
+            ],
+            "type": "string"
+          },
+          "text": {
+            "description": "list: only sessions with every one of these words in their id, objective, title, agent or source",
+            "type": "string"
+          },
+          "turnId": {
+            "description": "resume: the recorded turn to resume at; another turn is refused",
+            "type": "string"
+          },
+          "until": {
+            "description": "context: count only calls up to this time (Unix milliseconds), for example a call's time from ax_logs",
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "intents": [
+        "session"
+      ],
+      "kind": "fact",
+      "name": "ax_sessions",
+      "readActions": [
+        "list",
+        "get",
+        "context"
+      ]
+    },
+    {
+      "answers": "the project settings",
+      "cli": "ax settings",
+      "description": "Read or change the project settings an admin manages: MCP output, context budget, timezone, review comment language, and the ship target branch, test runner, index scope and PR provider, the Command Center dashboard port, policy sync, review and default storage, the name of the rules folder (saving another name moves that folder on the server), and (read-only) the git repositories it found",
+      "inputSchema": {
+        "properties": {
+          "action": {
+            "description": "Default get",
+            "enum": [
+              "get",
+              "set"
+            ],
+            "type": "string"
+          },
+          "values": {
+            "description": "For set: setting key to new value, for example {\"ship.target_branch\": \"main\"}",
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "intents": [
+        "status"
+      ],
+      "kind": "fact",
+      "name": "ax_settings",
+      "readActions": [
+        "get"
+      ]
+    },
+    {
+      "kind": "action",
+      "name": "ax_ship"
+    },
+    {
+      "answers": "the skills of the project, or one skill",
+      "cli": "ax skill",
+      "description": "Load a named skill workflow by name",
+      "inputSchema": {
+        "properties": {
+          "name": {
+            "description": "Skill to load; omit to list all skills",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "intents": [
+        "rules"
+      ],
+      "kind": "fact",
+      "name": "ax_skill",
+      "readActions": []
+    },
+    {
+      "kind": "action",
+      "name": "ax_spec_amend"
+    },
+    {
+      "kind": "action",
+      "name": "ax_spec_approve"
+    },
+    {
+      "answers": "how two plan revisions differ",
+      "cli": "ax spec-compare",
+      "description": "Compare two revisions of one plan",
+      "inputSchema": {
+        "properties": {
+          "left": {
+            "type": "integer"
+          },
+          "planId": {
+            "type": "string"
+          },
+          "right": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "planId",
+          "left",
+          "right"
+        ],
+        "type": "object"
+      },
+      "intents": [
+        "specs"
+      ],
+      "kind": "fact",
+      "name": "ax_spec_compare",
+      "readActions": []
+    },
+    {
+      "kind": "action",
+      "name": "ax_spec_compatibility"
+    },
+    {
+      "kind": "action",
+      "name": "ax_spec_create"
+    },
+    {
+      "kind": "action",
+      "name": "ax_spec_flag"
+    },
+    {
+      "kind": "action",
+      "name": "ax_spec_link"
+    },
+    {
+      "kind": "action",
+      "name": "ax_spec_plan"
+    },
+    {
+      "kind": "action",
+      "name": "ax_spec_policy"
+    },
+    {
+      "answers": "the session, turn and revision a plan was written against",
+      "cli": "ax spec-provenance",
+      "description": "Read the session, turn, and spec revision a plan revision was written against",
+      "inputSchema": {
+        "properties": {
+          "planId": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "planId",
+          "version"
+        ],
+        "type": "object"
+      },
+      "intents": [
+        "specs"
+      ],
+      "kind": "fact",
+      "name": "ax_spec_provenance",
+      "readActions": []
+    },
+    {
+      "answers": "finished plans waiting for a parent spec",
+      "cli": "ax spec-review",
+      "description": "List finished plans waiting for a parent spec",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "intents": [
+        "specs"
+      ],
+      "kind": "fact",
+      "name": "ax_spec_review",
+      "readActions": []
+    },
+    {
+      "kind": "action",
+      "name": "ax_spec_revise"
+    },
+    {
+      "kind": "action",
+      "name": "ax_spec_select"
+    },
+    {
+      "answers": "the specs and their plans as a tree",
+      "cli": "ax spec-tree",
+      "description": "List specifications and their plans for one project",
+      "inputSchema": {
+        "properties": {
+          "projectId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "projectId"
+        ],
+        "type": "object"
+      },
+      "intents": [
+        "specs"
+      ],
+      "kind": "fact",
+      "name": "ax_spec_tree",
+      "readActions": []
+    },
+    {
+      "answers": "the specs and plans and their revisions",
+      "cli": "ax specs",
+      "description": "The specs and plans registered in this project: list them, read one spec's revisions (get) or a plan's revisions (plan), save an edited body as a new draft revision (save, needs basedOn), approve a revision as a person (approve), or register the finished plans in this project's own agent plan folders (import)",
+      "inputSchema": {
+        "properties": {
+          "action": {
+            "description": "Default list",
+            "enum": [
+              "list",
+              "get",
+              "plan",
+              "save",
+              "approve",
+              "import"
+            ],
+            "type": "string"
+          },
+          "basedOn": {
+            "description": "save: the version the edit starts from",
+            "type": "integer"
+          },
+          "body": {
+            "description": "save: the full new Markdown body",
+            "type": "string"
+          },
+          "id": {
+            "description": "get, save, approve: the spec id; plan: the plan id",
+            "type": "string"
+          },
+          "version": {
+            "description": "approve: the revision to approve",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "intents": [
+        "specs"
+      ],
+      "kind": "fact",
+      "name": "ax_specs",
+      "readActions": [
+        "list",
+        "get",
+        "plan"
+      ]
+    },
+    {
+      "kind": "internal",
+      "name": "ax_stash"
+    },
+    {
+      "answers": "the index: size, freshness, pending changes",
+      "cli": "ax status",
+      "description": "Index stats and staleness",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "intents": [
+        "status"
+      ],
+      "kind": "fact",
+      "name": "ax_status",
+      "readActions": []
+    },
+    {
+      "kind": "action",
+      "name": "ax_sync"
+    },
+    {
+      "answers": "model use, tokens and estimated cost this month",
+      "cli": "ax costs",
+      "description": "Estimated model use and cost",
+      "inputSchema": {
+        "properties": {
+          "sessionId": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "intents": [
+        "calls"
+      ],
+      "kind": "fact",
+      "name": "ax_tool_economics",
+      "readActions": []
+    }
+  ]
+}

@@ -14,6 +14,7 @@ from chocolatey_prepare import (
     TEMPLATES,
     PLACEHOLDER,
     build_package,
+    release_notes_text,
     normalize_tag,
     parse_sha256sums,
     required_checksums,
@@ -25,6 +26,7 @@ SUMS = {
     "ax-admin-win32-x64.zip": "c" * 64,
     "ax-admin-win32-arm64.zip": "d" * 64,
 }
+NOTES = "## ax 2026.3.0\n\n### Fixes\n\n- Index lock on Windows\n"
 SAMPLE = "".join(f"{digest}  {name}\n" for name, digest in SUMS.items())
 
 
@@ -49,12 +51,15 @@ class ChocolateyPrepareTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
             for package in PACKAGES.values():
-                dest = build_package(package, "2026.3.0", SUMS, out)
+                dest = build_package(package, "2026.3.0", SUMS, out, NOTES)
                 nuspec = (dest / f"{package.id}.nuspec").read_text(encoding="utf-8")
                 install = (dest / "tools" / "chocolateyInstall.ps1").read_text(encoding="utf-8")
                 verification = (dest / "tools" / "VERIFICATION.txt").read_text(encoding="utf-8")
                 self.assertIn(f"<id>{package.id}</id>", nuspec)
                 self.assertIn("<version>2026.3.0</version>", nuspec)
+                self.assertIn("<releaseNotes><![CDATA[## ax 2026.3.0", nuspec)
+                self.assertIn("- Index lock on Windows", nuspec)
+                self.assertIn("releases/tag/v2026.3.0]]></releaseNotes>", nuspec)
                 x64, arm64 = required_checksums(package, SUMS)
                 for text in (install, verification):
                     self.assertIn(x64, text)
@@ -70,10 +75,18 @@ class ChocolateyPrepareTests(unittest.TestCase):
     def test_templates_stay_unstamped(self) -> None:
         root = Path(__file__).resolve().parents[1] / "packaging" / "chocolatey"
         with tempfile.TemporaryDirectory() as tmp:
-            build_package(PACKAGES["ax-agent"], "2026.3.0", SUMS, Path(tmp))
+            build_package(PACKAGES["ax-agent"], "2026.3.0", SUMS, Path(tmp), NOTES)
         install = (root / "common" / "tools" / "chocolateyInstall.ps1").read_text(encoding="utf-8")
         self.assertIn("__AX_SHA256_X64__", install)
 
+
+    def test_release_notes_are_required_and_safe(self) -> None:
+        with self.assertRaises(ValueError):
+            release_notes_text("  ", "2026.3.0")
+        text = release_notes_text("- ends ]]> here\n- keeps __AX_VERSION__ as text", "2026.3.0")
+        self.assertNotIn("]]>", text)
+        self.assertEqual(PLACEHOLDER.findall(text), [])
+        self.assertTrue(text.endswith("Release page: https://github.com/GaryWenneker/ax/releases/tag/v2026.3.0"))
 
     def test_icon_is_a_file_on_main(self) -> None:
         # The icon URL serves a file from main. Not jsDelivr: for this repository

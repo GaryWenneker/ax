@@ -91,6 +91,17 @@ enum Commands {
             help = "Project root for workspace MCP files (default: current directory)."
         )]
         path: Option<String>,
+        #[arg(
+            long,
+            help = "Do not set Claude Code's status line to `ax statusline` (stays off on upgrade)"
+        )]
+        no_statusline: bool,
+        #[arg(
+            long,
+            value_name = "LOCATION",
+            help = "Register a shared policy folder or team policy git repo (see `ax policy shared add`)"
+        )]
+        shared_policy: Option<String>,
     },
     /// Remove ax from agent configs
     #[command(long_about = help_text::UNINSTALL_LONG)]
@@ -108,6 +119,17 @@ enum Commands {
         all: bool,
         #[command(flatten)]
         seeding: commands::seeding_cmd::InitSeeding,
+        #[arg(
+            long,
+            help = "Do not set Claude Code's status line to `ax statusline` (stays off on upgrade)"
+        )]
+        no_statusline: bool,
+    },
+    /// Claude Code status line: records Claude's plan limits (week, 5h) and prints them
+    #[command(long_about = help_text::STATUSLINE_LONG)]
+    Statusline {
+        #[command(subcommand)]
+        action: Option<commands::statusline::StatuslineAction>,
     },
     /// Choose which optional skills and rules a project (or --machine) uses
     Configure(commands::seeding_cmd::ConfigureArgs),
@@ -173,6 +195,9 @@ enum Commands {
         kind: Option<String>,
         #[arg(long)]
         limit: Option<u32>,
+        /// Also find symbols by meaning with the active search-by-meaning model
+        #[arg(long)]
+        meaning: bool,
         #[arg(long)]
         json: bool,
     },
@@ -224,14 +249,28 @@ enum Commands {
         json: bool,
         #[arg(
             long,
-            help = "Also add the title as a dated line to this project memory note (.agents/memory/<topic>.md). Same as ax_remember topic."
+            help = "Also add the title as a dated line to this project memory note (.ax/memory/<topic>.md). Same as ax_remember topic."
         )]
         topic: Option<String>,
     },
-    /// Project memory: the index and topic notes every preflight reads (.agents/memory)
+    /// Project memory: the index and topic notes every preflight reads (.ax/memory)
     Notes {
         #[command(subcommand)]
         command: Option<NotesCommands>,
+        #[arg(long, global = true)]
+        json: bool,
+    },
+    /// Artifacts: versioned plans, reports and overviews in .ax/artifacts
+    Artifact {
+        #[command(subcommand)]
+        command: Option<ArtifactCommands>,
+        #[arg(long, global = true)]
+        json: bool,
+    },
+    /// Project intelligence: kept turns, earlier work per topic and memory proposals (.ax/intel)
+    Intel {
+        #[command(subcommand)]
+        command: Option<IntelCommands>,
         #[arg(long, global = true)]
         json: bool,
     },
@@ -286,9 +325,24 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// When did I change X: dated agent turns and git commits for a file, symbol, or topic
+    /// When did I change X: dated agent turns and git commits for a file, symbol, or topic.
+    /// `ax history import --vendor all` imports the chats of every agent on this machine;
+    /// `ax history import <export.zip|conversations.json>` imports a claude.ai data export.
     History {
         query: Option<String>,
+        /// With `import`: the claude.ai export (zip or conversations.json)
+        #[arg(value_name = "EXPORT")]
+        export: Option<std::path::PathBuf>,
+        #[arg(
+            long,
+            help = "With import: put every conversation of the export into this project"
+        )]
+        project: Option<std::path::PathBuf>,
+        #[arg(
+            long = "dry-run",
+            help = "With import: show the counts per project, write nothing"
+        )]
+        dry_run: bool,
         #[arg(
             long,
             help = "Only entries from this date (YYYY-MM-DD) or period (\"last week\", \"gisteren\", \"last 3 days\")"
@@ -305,9 +359,21 @@ enum Commands {
         all: bool,
         #[arg(
             long,
-            help = "Import Claude Code chats (~/.claude/projects) into the history first; with --since only those changed since then"
+            help = "Import the chats of every agent on this machine first (same as `ax history import --vendor all`); with --since only those since then"
         )]
         import_chats: bool,
+        #[arg(
+            long,
+            help = "With import: the agent chats of this vendor instead of a claude.ai export: all, claude, codex, cursor-cli, copilot-cli, cursor-ide, vscode-copilot, gemini (or a comma list)"
+        )]
+        vendor: Option<String>,
+        #[arg(
+            long,
+            help = "With import: per vendor, the chats found, new and already indexed; writes nothing"
+        )]
+        sources: bool,
+        #[arg(long, help = "With import --vendor: no output")]
+        quiet: bool,
         #[arg(
             long,
             requires = "conversations",
@@ -463,6 +529,39 @@ enum Commands {
         context_reset: bool,
         #[arg(long)]
         json: bool,
+        /// Follow up an <ax_model_pending> reply: the job id it named.
+        #[arg(long = "model-job", value_name = "JOB")]
+        model_job: Option<String>,
+        /// With --model-job: wait for ax's answer model (up to 7 s per call).
+        #[arg(long, conflicts_with = "skip")]
+        wait: bool,
+        /// With --model-job: go on without the model (the standard preflight now).
+        #[arg(long)]
+        skip: bool,
+        /// How long preflight waits for ax's answer model, 0-7000 ms (default 250).
+        #[arg(long = "model-wait-ms", value_name = "MS")]
+        model_wait_ms: Option<u64>,
+        /// The <ax_ctx id=…> your last preflight in this context window returned:
+        /// bodies you already hold come back as references. Leave it out in a
+        /// subagent or after a compaction.
+        #[arg(long, value_name = "ID")]
+        ctx: Option<String>,
+        /// Blocks of the last preflight you used, comma-separated (rule:<id>, skill:<name>, project_memory, …).
+        #[arg(long, value_name = "BLOCKS")]
+        used: Option<String>,
+        /// Run the preflight regression set in this JSON file against this
+        /// project: expected and forbidden blocks per prompt and a noise ceiling.
+        #[arg(long, value_name = "FIXTURES")]
+        eval: Option<String>,
+    },
+    /// Runs one preflight model step (started by `ax preflight`; not for direct use).
+    #[command(hide = true, name = "model-job")]
+    ModelJob {
+        /// Run this one step and exit.
+        job: Option<String>,
+        /// Stay loaded and run the CLI's preflight steps until 15 minutes without one.
+        #[arg(long)]
+        serve: bool,
     },
     /// Call any ax MCP tool through the MCP server's own pipeline (`ax tool --list`)
     Tool(commands::tool_cmd::ToolCli),
@@ -708,6 +807,8 @@ enum Commands {
         check: bool,
         #[arg(long, value_name = "ARCHIVE", num_args = 0..=1, default_missing_value = "", help = "Install from local dist/ archive (dev); optional path to zip/tar.gz")]
         local: Option<String>,
+        #[arg(long, action = clap::ArgAction::SetTrue, requires = "check", help = "With --check: print the answer as JSON")]
+        json: bool,
     },
     /// Anonymous usage telemetry (on|off|status)
     #[command(long_about = help_text::TELEMETRY_LONG)]
@@ -857,7 +958,16 @@ enum Commands {
         #[command(subcommand)]
         action: Option<OffloadCommands>,
     },
-    /// The local embedding model for semantic search: list, check, pull, use, remove, status.
+    /// A short written answer from ax's local answer model over your history and memories.
+    Answer {
+        /// The question, in Dutch or English.
+        question: Vec<String>,
+        #[arg(long, help = "Project root. Defaults to the current directory")]
+        path: Option<String>,
+        #[arg(long, help = "Print JSON at the end instead of streaming text")]
+        json: bool,
+    },
+    /// The local models: search by meaning (embedding) and answers: list, check, pull, use, remove, status.
     Model {
         #[arg(long, global = true, help = "Print JSON")]
         json: bool,
@@ -979,6 +1089,9 @@ enum Commands {
     /// Claude Stop/SubagentStop hook (hidden; reads hook JSON on stdin, may block via decision JSON)
     #[command(hide = true, name = "stop-hook")]
     StopHook,
+    /// Claude PreCompact/SessionStart hook (hidden): a compacted or cleared context gets policy bodies again
+    #[command(hide = true, name = "context-hook")]
+    ContextHook,
     /// Agent turn start/end hook for per-turn memories (hidden; reads hook JSON on stdin, prints nothing)
     #[command(hide = true, name = "turn-hook")]
     TurnHook {
@@ -1192,6 +1305,17 @@ enum CostsAction {
     Model,
     /// Group known spend by project
     Project,
+    /// Plan limits according to Claude (week, 5h) over time, recorded by `ax statusline`
+    Limits {
+        #[arg(
+            long,
+            value_name = "RANGE",
+            help = "24h | 7d | 30d | 90d | all (default 30d)"
+        )]
+        range: Option<String>,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -2200,7 +2324,32 @@ enum CursorAuthCommands {
 }
 
 #[derive(Subcommand)]
+enum SharedPolicyCommands {
+    /// Register a shared folder or a team policy git repo (cloned under ~/.ax/shared)
+    Add {
+        /// A folder (a synced drive) or a git address, without credentials
+        location: String,
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// List the shared locations with when they were last synced
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Forget a shared location; its files stay on disk
+    Remove { id: String },
+    /// Pull the shared git locations now (one, or all)
+    Sync { id: Option<String> },
+}
+
+#[derive(Subcommand)]
 enum PolicyCommands {
+    /// Shared global locations: a synced folder or a team policy repo for every project
+    Shared {
+        #[command(subcommand)]
+        action: SharedPolicyCommands,
+    },
     /// Index .ax/policy files into SQLite (files mode) or show DB counts (database mode)
     Index {
         path: Option<String>,
@@ -2684,8 +2833,36 @@ fn exit_quietly_on_closed_stdout() {
     }));
 }
 
+/// `ax costs limits`: plan limits according to Claude, and the same week in ax's tokens.
+async fn return_on_limits(range: Option<&str>, json: bool) -> Result<(), String> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let report = ax_usage::plan_limits::limits_report(range.unwrap_or("30d"), now).await?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+        );
+    } else {
+        print!("{}", report["text"].as_str().unwrap_or(""));
+    }
+    Ok(())
+}
+
 fn main() {
     exit_quietly_on_closed_stdout();
+
+    // Claude Code runs `ax statusline` after every response: read stdin, print
+    // one line, nothing else (no logging, session binding or update check).
+    {
+        let mut args = std::env::args().skip(1);
+        if args.next().as_deref() == Some("statusline") && args.next().is_none() {
+            commands::statusline::run_fast();
+            return;
+        }
+    }
 
     // `ax desktop` must run on the OS main thread — winit panics on Windows if
     // EventLoop is created from the ax-main worker (see EventLoopBuilderExtWindows).
@@ -2843,14 +3020,33 @@ async fn async_main() {
             target,
             mode,
             path,
-        }) => commands::install::run(yes, all, target, mode, path),
+            no_statusline,
+            shared_policy,
+        }) => {
+            if no_statusline {
+                commands::statusline::opt_out();
+            }
+            if let Some(location) = shared_policy.as_deref() {
+                if let Err(e) = commands::shared_policy::add(location, None) {
+                    eprintln!("{}", ui::warn_line(format!("Shared policy not registered: {e}")));
+                }
+            }
+            commands::install::run(yes, all, target, mode, path)
+        }
         Some(Commands::Uninstall) => commands::uninstall::run(),
         Some(Commands::Init {
             path,
             workspace,
             all,
             seeding,
-        }) => commands::init::run(path, workspace, all, seeding).await,
+            no_statusline,
+        }) => {
+            if no_statusline {
+                commands::statusline::opt_out();
+            }
+            commands::init::run(path, workspace, all, seeding).await
+        }
+        Some(Commands::Statusline { action }) => commands::statusline::run(action),
         Some(Commands::Configure(args)) => commands::seeding_cmd::run_configure(args).await,
         Some(Commands::Skills { action }) => {
             commands::seeding_cmd::run_items(ax_policy::seeding::ComponentKind::Skill, action).await
@@ -2879,8 +3075,9 @@ async fn async_main() {
             text,
             kind,
             limit,
+            meaning,
             json,
-        }) => commands::query::run(text, kind, limit, json).await,
+        }) => commands::query::run(text, kind, limit, meaning, json).await,
         Some(Commands::Explore { query, json }) => commands::explore::run(query, json).await,
         Some(Commands::Remember {
             text,
@@ -2914,6 +3111,17 @@ async fn async_main() {
         }
         Some(Commands::Notes { command, json }) => {
             commands::memory::run_notes(command.unwrap_or(NotesCommands::List), json)
+        }
+        Some(Commands::Artifact { command, json }) => commands::intel_cmd::run_artifact(
+            command.unwrap_or(ArtifactCommands::List {
+                topic: None,
+                query: None,
+                limit: None,
+            }),
+            json,
+        ),
+        Some(Commands::Intel { command, json }) => {
+            commands::intel_cmd::run_intel(command.unwrap_or(IntelCommands::Overview), json).await
         }
         Some(Commands::Recall {
             query,
@@ -2972,11 +3180,17 @@ async fn async_main() {
         }
         Some(Commands::History {
             query,
+            export,
+            project,
+            dry_run,
             since,
             until,
             conversations,
             all,
             import_chats,
+            vendor,
+            sources,
+            quiet,
             session,
             from_session,
             agent,
@@ -2988,6 +3202,30 @@ async fn async_main() {
             depth,
             json,
         }) => {
+            if query.as_deref() == Some("import") && (vendor.is_some() || sources || export.is_none()) {
+                if export.is_some() {
+                    Err("--vendor imports agent chats; leave out the EXPORT file".to_string())
+                } else {
+                    commands::memory::run_chat_import(
+                        vendor.as_deref(),
+                        dry_run || sources,
+                        since.as_deref(),
+                        project.as_deref(),
+                        json,
+                        quiet,
+                    )
+                    .await
+                }
+            } else if query.as_deref() == Some("import") {
+                match export {
+                    Some(export) => {
+                        commands::memory::run_history_import(export, project, dry_run, json).await
+                    }
+                    None => Err("ax history import needs the claude.ai export: a .zip or conversations.json".to_string()),
+                }
+            } else if export.is_some() || project.is_some() || dry_run || vendor.is_some() || sources || quiet {
+                Err("EXPORT, --project, --dry-run, --vendor, --sources and --quiet go with `ax history import`".to_string())
+            } else {
             let range = commands::memory::HistoryRange {
                 since,
                 until,
@@ -3002,6 +3240,7 @@ async fn async_main() {
                 from_session,
             };
             commands::memory::run_history(query, range, limit, id, depth, json).await
+            }
         }
         Some(Commands::CaptureGit { limit, quiet, json }) => {
             commands::memory::run_capture_git(limit, quiet, json).await
@@ -3230,8 +3469,19 @@ async fn async_main() {
             known_context,
             context_reset,
             json,
+            model_job,
+            wait: _,
+            skip,
+            model_wait_ms,
+            ctx,
+            used,
+            eval,
         }) => {
-            commands::preflight::run(commands::preflight::PreflightArgs {
+            match eval {
+                Some(fixtures) => commands::preflight::run_eval(path, &fixtures, json).await,
+                None => commands::preflight::run(commands::preflight::PreflightArgs {
+                ctx,
+                used,
                 path,
                 prompt,
                 prompt_stdin,
@@ -3241,8 +3491,23 @@ async fn async_main() {
                 known_context,
                 context_reset,
                 json,
+                model_job,
+                skip,
+                model_wait_ms,
             })
-            .await
+            .await,
+            }
+        }
+        Some(Commands::ModelJob { job, serve }) => {
+            use ax_neural::semantic::answer_model::preflight;
+            match (job, serve) {
+                (_, true) => preflight::serve_worker(preflight::WORKER_IDLE),
+                (Some(job), false) => {
+                    preflight::run(&job);
+                    Ok(())
+                }
+                (None, false) => Err("give a job id or --serve".to_string()),
+            }
         }
         Some(Commands::Tool(tool)) => commands::tool_cmd::run(tool.into()).await,
         Some(Commands::Session { action }) => commands::session_cmd::run(action.into()).await,
@@ -3464,6 +3729,14 @@ async fn async_main() {
         Some(Commands::Skill { action }) => commands::skill_catalog::run(action).await,
         Some(Commands::Policy { action }) => match action {
             PolicyCommands::Index { path, force } => commands::policy::run_index(path, force).await,
+            PolicyCommands::Shared { action } => match action {
+                SharedPolicyCommands::Add { location, name } => {
+                    commands::shared_policy::add(&location, name.as_deref())
+                }
+                SharedPolicyCommands::List { json } => commands::shared_policy::list(json),
+                SharedPolicyCommands::Remove { id } => commands::shared_policy::remove(&id),
+                SharedPolicyCommands::Sync { id } => commands::shared_policy::sync(id.as_deref()),
+            },
             PolicyCommands::Import { path } => commands::policy::run_import(path).await,
             PolicyCommands::Pull {
                 url,
@@ -3687,6 +3960,7 @@ async fn async_main() {
         Some(Commands::PromptHook) => commands::prompt_hook::run().await,
         Some(Commands::SessionHook) => commands::session_hook::run().await,
         Some(Commands::StopHook) => commands::stop_hook::run().await,
+        Some(Commands::ContextHook) => commands::context_hook::run().await,
         Some(Commands::TurnHook { phase }) => commands::turn_hook::run(phase).await,
         Some(Commands::ReadGuard { ide }) => commands::read_guard::run(&ide).await,
         Some(Commands::WatchdogChild {
@@ -3706,13 +3980,25 @@ async fn async_main() {
             if !ui::print_banner(&version) {
                 println!("{} {version}", ui::accent("ax"));
             }
+            // The commit and build time: "hoe laat is deze versie gebouwd?".
+            let build = ax_mcp::build_info::details();
+            if !build.is_empty() {
+                println!("{build}");
+            }
             Ok(())
         }
         Some(Commands::Upgrade {
             version,
             check,
             local,
-        }) => commands::upgrade::run(version, check, local).await,
+            json,
+        }) => {
+            if json {
+                crate::version_check::run_check_json().await
+            } else {
+                commands::upgrade::run(version, check, local).await
+            }
+        }
         Some(Commands::Telemetry { action }) => commands::telemetry::run(action).await,
         Some(Commands::Savings {
             action,
@@ -3754,15 +4040,19 @@ async fn async_main() {
             to,
             json,
         }) => {
+            if let Some(CostsAction::Limits { range, json: limits_json }) = &action {
+                return_on_limits(range.as_deref(), *limits_json || json).await
+            } else {
             let name = match action {
                 Some(CostsAction::Today) => "today",
                 Some(CostsAction::Month) => "month",
                 Some(CostsAction::Session) => "session",
                 Some(CostsAction::Model) => "model",
                 Some(CostsAction::Project) => "project",
-                None => "summary",
+                Some(CostsAction::Limits { .. }) | None => "summary",
             };
             commands::costs::run(name, period, from, to, json, None).await
+            }
         }
         Some(Commands::Bootstrap {
             path,
@@ -3841,6 +4131,7 @@ async fn async_main() {
                     monthly,
                     currency,
                     usd_per_eur,
+                    billing: None,
                     working_days,
                     hours_per_day: hours,
                     warning_percent: warning,
@@ -3967,6 +4258,11 @@ async fn async_main() {
             None => commands::offload::run(Some("status".into()), None, None),
         },
         Some(Commands::Model { json, action }) => commands::model::run(action, json).await,
+        Some(Commands::Answer {
+            question,
+            path,
+            json,
+        }) => commands::answer::run(&question.join(" "), path.as_deref(), json).await,
         Some(Commands::Neural { path, action }) => match commands::neural::project_root(path) {
             Err(error) => Err(error),
             Ok(root) => match action {
@@ -4266,6 +4562,9 @@ fn cli_command_name(cmd: &Option<Commands>) -> Option<String> {
         Some(Commands::Install { .. }) => Some("install".into()),
         Some(Commands::Uninstall) => Some("uninstall".into()),
         Some(Commands::Init { .. }) => Some("init".into()),
+        // Claude Code runs the bare command after every response: a hidden helper.
+        Some(Commands::Statusline { action: None }) => None,
+        Some(Commands::Statusline { .. }) => Some("statusline".into()),
         Some(Commands::Configure(_)) => Some("configure".into()),
         Some(Commands::Skills { .. }) => Some("skills".into()),
         Some(Commands::Rules { .. }) => Some("rules".into()),
@@ -4278,6 +4577,8 @@ fn cli_command_name(cmd: &Option<Commands>) -> Option<String> {
         Some(Commands::Explore { .. }) => Some("explore".into()),
         Some(Commands::Remember { .. }) => Some("remember".into()),
         Some(Commands::Notes { .. }) => Some("project-memory".into()),
+        Some(Commands::Artifact { .. }) => Some("artifact".into()),
+        Some(Commands::Intel { .. }) => Some("intel".into()),
         Some(Commands::Recall { .. }) => Some("recall".into()),
         Some(Commands::History { .. }) => Some("history".into()),
         Some(Commands::CaptureGit { .. }) => Some("capture-git".into()),
@@ -4367,6 +4668,8 @@ fn cli_command_name(cmd: &Option<Commands>) -> Option<String> {
         Some(Commands::Mcp { .. }) => Some("mcp".into()),
         Some(Commands::Offload { .. }) => Some("offload".into()),
         Some(Commands::Model { .. }) => Some("model".into()),
+        Some(Commands::Answer { .. }) => Some("answer".into()),
+        Some(Commands::ModelJob { .. }) => None,
         Some(Commands::Neural { .. }) => Some("neural".into()),
         Some(Commands::Web { .. }) => Some("web".into()),
         #[cfg(feature = "admin")]
@@ -4381,6 +4684,7 @@ fn cli_command_name(cmd: &Option<Commands>) -> Option<String> {
         Some(Commands::PromptHook) => None,
         Some(Commands::SessionHook) => None,
         Some(Commands::StopHook) => None,
+        Some(Commands::ContextHook) => None,
         Some(Commands::TurnHook { .. }) => None,
         Some(Commands::ReadGuard { .. }) => None,
         Some(Commands::WatchdogChild { .. }) => None,
@@ -4829,7 +5133,115 @@ mod busy_tests {
     }
 }
 
-/// `ax notes`: the project memory (`.agents/memory/`), as `ax_project_memory`.
+/// `ax artifact`: versioned documents in `.ax/artifacts/`, as `ax_artifact`.
+#[derive(Subcommand, Debug, Clone)]
+pub enum ArtifactCommands {
+    /// Every artifact, newest first
+    List {
+        #[arg(long)]
+        topic: Option<String>,
+        #[arg(long)]
+        query: Option<String>,
+        #[arg(long)]
+        limit: Option<u64>,
+    },
+    /// Artifacts about these words
+    Search { query: String },
+    /// One version (the newest without --version)
+    Show {
+        slug: String,
+        #[arg(long)]
+        version: Option<u32>,
+    },
+    /// A new artifact; the body is read from --body or stdin
+    Create {
+        #[arg(long)]
+        title: String,
+        #[arg(long, help = "plan, report, overview, spec, review, notes or document")]
+        kind: Option<String>,
+        #[arg(long, help = "The project note topic it belongs to")]
+        topic: Option<String>,
+        #[arg(long)]
+        body: Option<String>,
+        #[arg(long)]
+        slug: Option<String>,
+    },
+    /// A new version; the body is read from --body or stdin
+    Update {
+        slug: String,
+        #[arg(long)]
+        body: Option<String>,
+        #[arg(long, help = "What changed, in a few words")]
+        note: Option<String>,
+        #[arg(long)]
+        title: Option<String>,
+    },
+    /// Unified diff of two versions
+    Diff {
+        slug: String,
+        #[arg(long)]
+        from: Option<u32>,
+        #[arg(long)]
+        to: Option<u32>,
+    },
+    /// Write an old version as the newest
+    Restore { slug: String, version: u32 },
+    /// Remove an artifact with every version
+    Delete { slug: String },
+}
+
+/// `ax intel`: project intelligence in `.ax/intel/`, as `ax_intel`.
+#[derive(Subcommand, Debug, Clone)]
+pub enum IntelCommands {
+    /// Every topic with its note, artifacts and pending proposals
+    Overview,
+    /// One topic: note, memories, artifacts, recent turns
+    Topic { topic: String },
+    /// Kept turns, newest first
+    Turns {
+        #[arg(long)]
+        query: Option<String>,
+        #[arg(long)]
+        limit: Option<u64>,
+    },
+    /// The earlier-work block a preflight with this prompt shows
+    Earlier { prompt: String },
+    /// Memories ax proposes
+    Proposals {
+        #[arg(long, help = "pending (default), accepted, merged, dismissed or all")]
+        status: Option<String>,
+    },
+    /// Save a proposal as a memory (or merge it into the one it repeats)
+    Accept { id: String },
+    /// Dismiss a proposal
+    Dismiss { id: String },
+    /// Merge duplicate vault memories (only lists them without --apply)
+    Dedupe {
+        #[arg(long)]
+        apply: bool,
+    },
+    /// Add durable lines to the topic notes, each with its source (ax runs this itself after a turn)
+    Promote {
+        /// The kept turn whose directive to add
+        #[arg(long)]
+        turn: Option<String>,
+        #[arg(long)]
+        path: Option<String>,
+        #[arg(long)]
+        quiet: bool,
+    },
+    /// Write the answer model's summaries of the newest turns (ax starts this itself)
+    Summarize {
+        #[arg(long)]
+        path: Option<String>,
+        #[arg(long)]
+        quiet: bool,
+        #[arg(long)]
+        limit: Option<usize>,
+    },
+}
+
+/// `ax notes`: the project memory (`.ax/memory/`), as `ax_project_memory`.
 #[derive(Subcommand, Debug, Clone)]
 pub enum NotesCommands {
     /// The index: one line per topic note

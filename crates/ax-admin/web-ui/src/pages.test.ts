@@ -14,7 +14,7 @@ const CONTEXT = ['ax_preflight', 'ax_status', 'ax_search', 'ax_node', 'ax_explor
 
 test('a context-only server shows the pillars it has tools for and no environment pages', () => {
   const ids = visiblePages(CONTEXT).map((p) => p.id);
-  assert.deepEqual(ids, ['overview', 'shared-rules', 'shared-skills', 'code-search', 'code-symbol', 'code-explore', 'memory-vault', 'memory-sessions', 'activity-stats', 'tools']);
+  assert.deepEqual(ids, ['overview', 'shared-rules', 'shared-skills', 'code-search', 'code-symbol', 'code-explore', 'memory-vault', 'memory-sessions', 'activity-stats', 'system-environments', 'tools']);
   assert.equal(hasAdminAccess(CONTEXT.map((name) => tool(name))), false);
   const groups = visibleGroups(visiblePages(CONTEXT)).map((g) => g.id);
   assert.deepEqual(groups, ['home', 'policy', 'code', 'reference', 'activity', 'system']);
@@ -36,10 +36,10 @@ test('admin access follows what the server says about its tools, not their names
 });
 
 test('one listed tool is enough for its page, and Tools is always there', () => {
-  assert.deepEqual(visiblePages(['ax_callers']).map((p) => p.id), ['code-symbol', 'tools']);
-  assert.deepEqual(visiblePages(['ax_remember']).map((p) => p.id), ['memory-vault', 'tools']);
-  assert.deepEqual(visiblePages([]).map((p) => p.id), ['tools']);
-  assert.deepEqual(visiblePages(['ax_future_tool']).map((p) => p.id), ['tools']);
+  assert.deepEqual(visiblePages(['ax_callers']).map((p) => p.id), ['code-symbol', 'system-environments', 'tools']);
+  assert.deepEqual(visiblePages(['ax_remember']).map((p) => p.id), ['memory-vault', 'system-environments', 'tools']);
+  assert.deepEqual(visiblePages([]).map((p) => p.id), ['system-environments', 'tools']);
+  assert.deepEqual(visiblePages(['ax_future_tool']).map((p) => p.id), ['system-environments', 'tools']);
 });
 
 test('the sidebar follows the Command Center: policy, agents, code, reference, activity, system', () => {
@@ -53,9 +53,12 @@ test('the sidebar follows the Command Center: policy, agents, code, reference, a
 });
 
 test('every management tool belongs to one page at most', () => {
+  // The call log feeds two read-only views of the same log: every call, and the preflight calls scored.
+  const shared: Record<string, readonly string[]> = { ax_logs: ['activity-logs', 'activity-preflight'] };
   for (const name of MANAGEMENT_TOOLS) {
-    const owners = PAGES.filter((p) => p.tools.includes(name));
-    assert.ok(owners.length <= 1, name);
+    const owners = PAGES.filter((p) => p.tools.includes(name)).map((p) => p.id);
+    if (shared[name]) assert.deepEqual(owners, shared[name], name);
+    else assert.ok(owners.length <= 1, name);
   }
 });
 
@@ -73,7 +76,7 @@ test('addresses select a page and an item, and old addresses still work', () => 
   assert.equal(pageFromHash('#/environment/logs', all), 'activity-logs', 'addresses from before the regroup still work');
   assert.equal(pageFromHash('#/code/index', all), 'activity-stats');
   assert.equal(pageFromHash('#/operations', pages), 'overview');
-  assert.equal(pageFromHash('#/nope', visiblePages([])), 'tools');
+  assert.equal(pageFromHash('#/nope', visiblePages([])), 'system-environments');
   assert.deepEqual(routeFromHash('#/shared/skills/%E0%A4%A', pages), { page: 'shared-skills', item: null }, 'a broken escape is ignored');
 });
 
@@ -85,7 +88,7 @@ test('hashFor and routeFromHash round-trip', () => {
 });
 
 test('modes show more as they go up, and every page is reachable in hardcore', () => {
-  const all = [...CONTEXT, ...MANAGEMENT_TOOLS, 'ax_policy_capture', 'ax_insights', 'ax_durable', 'ax_cache_status', 'ax_orchestration', 'ax_history', 'ax_project_memory'];
+  const all = [...CONTEXT, ...MANAGEMENT_TOOLS, 'ax_policy_capture', 'ax_insights', 'ax_durable', 'ax_cache_status', 'ax_orchestration', 'ax_history', 'ax_project_memory', 'ax_intel', 'ax_artifact'];
   const novice = visiblePages(all, 'novice').map((p) => p.id);
   // Every page, the optional modules' pages included, is reachable with the modules on.
   const pro = visiblePages(all, 'pro', { orchestration: true }).map((p) => p.id);
@@ -93,7 +96,7 @@ test('modes show more as they go up, and every page is reachable in hardcore', (
   assert.ok(novice.length < pro.length && pro.length < hardcore.length);
   for (const id of novice) assert.ok(pro.includes(id), id);
   for (const id of pro) assert.ok(hardcore.includes(id), id);
-  assert.deepEqual(novice, ['overview', 'shared-rules', 'shared-skills', 'policy-specs', 'code-search', 'code-explore', 'memory-vault', 'memory-history', 'memory-notes']);
+  assert.deepEqual(novice, ['overview', 'shared-rules', 'shared-skills', 'policy-specs', 'code-search', 'code-explore', 'memory-vault', 'memory-history', 'memory-notes', 'system-environments']);
   assert.ok(!pro.includes('tools') && hardcore.includes('tools'));
   assert.equal(hardcore.length, PAGES.length);
   assert.equal(modeAllows('pro', 'novice'), true);
@@ -110,21 +113,21 @@ test('a page the mode hides falls back to the first visible page', () => {
 
 test('Settings needs ax_settings and at least Pro mode', () => {
   assert.equal(visiblePages([...CONTEXT, 'ax_logs']).some((p) => p.id === 'system-settings'), false);
-  assert.deepEqual(visiblePages(['ax_settings']).map((p) => p.id), ['system-settings', 'tools']);
-  assert.deepEqual(visiblePages(['ax_settings'], 'pro').map((p) => p.id), ['system-settings']);
-  assert.deepEqual(visiblePages(['ax_settings'], 'novice').map((p) => p.id), []);
+  assert.deepEqual(visiblePages(['ax_settings']).map((p) => p.id), ['system-settings', 'system-environments', 'tools']);
+  assert.deepEqual(visiblePages(['ax_settings'], 'pro').map((p) => p.id), ['system-settings', 'system-environments']);
+  assert.deepEqual(visiblePages(['ax_settings'], 'novice').map((p) => p.id), ['system-environments']);
   assert.equal(hasAdminAccess([tool('ax_settings', true)]), true);
   assert.equal(hashFor('system-settings'), '#/system/settings');
   assert.equal(routeFromHash('#/system/settings', visiblePages(['ax_settings'])).page, 'system-settings');
 });
 
 test('Settings is also offered to a credential that only manages access', () => {
-  assert.deepEqual(visiblePages(['ax_access'], 'pro').map((p) => p.id), ['system-settings']);
+  assert.deepEqual(visiblePages(['ax_access'], 'pro').map((p) => p.id), ['system-settings', 'system-environments']);
   assert.equal(PAGES.find((p) => p.id === 'system-settings')?.tools.includes('ax_access'), true);
   // ...or only the API keys of the server.
-  assert.deepEqual(visiblePages(['ax_api_keys'], 'pro').map((p) => p.id), ['system-settings']);
+  assert.deepEqual(visiblePages(['ax_api_keys'], 'pro').map((p) => p.id), ['system-settings', 'system-environments']);
   // ...or only the global rules and skills, as an appointed manager's token does.
-  assert.deepEqual(visiblePages(['ax_global_policy'], 'pro').map((p) => p.id), ['system-settings']);
+  assert.deepEqual(visiblePages(['ax_global_policy'], 'pro').map((p) => p.id), ['system-settings', 'system-environments']);
 });
 
 test('the navigation has Agents after Skills, in the Policy group', () => {
@@ -209,8 +212,8 @@ test('a page that opens its first row after the user has left it does not take t
 });
 
 test('G.1: Offline & recovery is a System page of the memory pillar, for an admin in Pro mode', () => {
-  assert.deepEqual(visiblePages(['ax_offline'], 'pro').map((p) => p.id), ['system-offline']);
-  assert.deepEqual(visiblePages(['ax_offline'], 'novice').map((p) => p.id), []);
+  assert.deepEqual(visiblePages(['ax_offline'], 'pro').map((p) => p.id), ['system-offline', 'system-environments']);
+  assert.deepEqual(visiblePages(['ax_offline'], 'novice').map((p) => p.id), ['system-environments']);
   assert.equal(visiblePages(CONTEXT, 'hardcore').some((p) => p.id === 'system-offline'), false);
   const page = PAGES.find((p) => p.id === 'system-offline');
   assert.equal(page?.group, 'system');

@@ -10,7 +10,7 @@ import { useToast } from '../store/hooks';
 import Dialog from '../ui/Dialog';
 import Icon from '../ui/Icon';
 import { Problem, SecretDialog, useAccess, type Ask } from './settingsAccess';
-import { Growing } from '../ui/InfiniteScroll';
+import { VirtualItems } from '../ui/VirtualList';
 
 const NO_PRIMARY: PrimaryForm = { address: '', port: '', clusterId: '', projectId: '' };
 const NO_REPLICA: ReplicaForm = { primaryUrl: '', token: '', port: '', clusterId: '', projectId: '' };
@@ -188,11 +188,11 @@ export function ThisNodeCard() {
               <button type="button" className="stg-btn" disabled={searching} onClick={() => void discover()}><Icon name="search" /> {searching ? 'Looking, about 12 seconds…' : 'Find on the server\'s network'}</button>
             </div>
             {candidates !== null && (candidates.length === 0 ? <p className="acc-meta">No Primary answered. Enter its address yourself.</p> : (
-              <Growing items={candidates} what="primaries">{(grown) => (<ul className="acc-found" aria-label="Primaries found">
-                {grown.map((c) => (
+              <VirtualItems items={candidates} what="primaries">{(shown) => (<ul className="acc-found" aria-label="Primaries found">
+                {shown.map((c) => (
                   <li key={`${c.nodeId}-${c.url}`}><button type="button" className="stg-btn" onClick={() => setReplica({ ...replica, primaryUrl: c.url, clusterId: c.clusterId })}><code>{c.url}</code><span className="acc-meta">cluster {c.clusterId}</span></button></li>
                 ))}
-              </ul>)}</Growing>
+              </ul>)}</VirtualItems>
             ))}
             <label>Replication credential of the Primary<input className="stg-input stg-input--mono" type="password" value={replica.token} autoComplete="off" spellCheck={false} onChange={(e) => setReplica({ ...replica, token: e.target.value })} /></label>
             <label>Port on this machine<input className="stg-input stg-input--mono" inputMode="numeric" value={replica.port} placeholder="a free port" onChange={(e) => setReplica({ ...replica, port: e.target.value })} /></label>

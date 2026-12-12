@@ -968,7 +968,7 @@ test('accent: the color is chosen under This browser, colors the dot grid, and s
 
 test('focus lap: a light laps the border of every text box on every page, once per focus', async ({ page }) => {
   // docs/specs/admin-focus-lap/SPEC.md, scenarios F1-F8.
-  const routes = ['/overview', '/shared/rules', '/shared/skills', '/shared/agents', '/policy/specs', '/shared/capture', '/code/search', '/code/symbol', '/code/explore', '/code/architecture', '/code/files', '/memory/vault', '/memory/sessions', '/activity/logs', '/activity/stats', '/activity/usage', '/system/operations', '/system/settings', '/tools'];
+  const routes = ['/overview', '/shared/rules', '/shared/skills', '/shared/agents', '/policy/specs', '/shared/capture', '/code/search', '/code/symbol', '/code/explore', '/code/architecture', '/code/files', '/memory/vault', '/memory/notes', '/history', '/memory/sessions', '/activity/logs', '/activity/stats', '/activity/usage', '/system/operations', '/system/settings', '/tools'];
   // These pages have a text box for certain; the sweep waits for it, so a page that is still loading does not pass empty.
   const withBoxes = ['/overview', '/shared/rules', '/shared/agents', '/shared/capture', '/code/search', '/code/symbol', '/code/explore', '/memory/vault', '/activity/logs', '/system/settings'];
   // F3: every text box on every page.
@@ -2160,6 +2160,37 @@ test('E6, E9: every operation asks first, runs on the environment, and its new c
   await expect(page.getByTestId('active-name')).toHaveText('127.0.0.1 / beta');
   await expect((await search(page, 'added_while_testing')).getByText('added.rs')).toHaveCount(0);
   await expect(await search(page, 'remote_fixture')).toContainText('remote_fixture');
+});
+
+test('index stats: Refresh now syncs, the pill says when the index was checked, and stored source never passes 100%', async ({ page }) => {
+  // On the admin connection, which may sync.
+  await page.goto('/#/overview');
+  await expect(page.getByTestId('active-name')).toBeVisible();
+  if ((await page.getByTestId('active-name').textContent()) !== 'Alpha admin') {
+    await page.getByRole('button', { name: 'Connections', exact: true }).click();
+    await connections(page).getByRole('option', { name: /Alpha admin/ }).click();
+    await connections(page).getByRole('button', { name: 'Switch to this' }).click();
+    await expect(connections(page).getByRole('status')).toHaveText('Switched to Alpha admin.');
+    await connections(page).getByRole('button', { name: 'Done' }).click();
+  }
+  await expect(page.getByTestId('access-level')).toHaveText('admin access');
+  const syncsBefore = await callCount(page, 'ax_sync');
+  await page.goto('/#/activity/stats');
+  const pill = visible(page).locator('.env-fresh');
+  await expect(pill).toBeVisible();
+  await visible(page).getByRole('button', { name: 'Refresh now' }).click();
+  // An admin connection may sync: the button checks the files, then reloads the numbers.
+  await expect(page.getByText(/Index (checked: no files changed|synced: )/)).toBeVisible();
+  await expect(pill).toContainText(/Checked (just now|\d+ (s|sec|min))/);
+  await expect(pill).toContainText('up to date');
+  await expect(visible(page).getByRole('button', { name: 'Refresh now' })).toBeEnabled();
+  const ring = visible(page).getByRole('img', { name: /^Source stored: \d+ percent$/ });
+  if (await ring.count()) {
+    const percentShown = Number((await ring.getAttribute('aria-label'))?.match(/(\d+) percent/)?.[1]);
+    expect(percentShown).toBeLessThanOrEqual(100);
+  }
+  await shot(page, 'index-stats-refresh');
+  expect(await callCount(page, 'ax_sync')).toBe(syncsBefore + 1);
 });
 
 test('A7: removing connections deletes them, another one becomes active, and the last removal returns to the connect screen', async ({ page }) => {

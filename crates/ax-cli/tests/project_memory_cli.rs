@@ -52,7 +52,7 @@ fn notes_are_written_shown_and_reach_the_preflight() {
             "release-flow",
         ],
     );
-    let index = std::fs::read_to_string(root.join(".agents/memory/MEMORY.md")).unwrap();
+    let index = std::fs::read_to_string(root.join(".ax/memory/MEMORY.md")).unwrap();
     assert!(
         index.contains("[release-flow](release-flow.md) — How this project is released"),
         "{index}"

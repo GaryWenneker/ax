@@ -21,7 +21,15 @@ export interface SymbolHit {
   score: number | null;
   /** Signature, highlight or first docstring line, when the server sent one. */
   snippet: string;
+  /** How the hit was found, when not by its name alone (set by `mergeHits`). */
+  found?: HitSource;
 }
+
+/**
+ * `name`: the word search; `meaning`: the active search-by-meaning model; `both`: either way;
+ * `term`: the word search on a term the answer model suggested.
+ */
+export type HitSource = 'name' | 'meaning' | 'both' | 'term';
 
 /** "EnumMember", "enum_member" and "enum member" all read as "enum_member". */
 export function kindFrom(raw: unknown): string {
@@ -268,4 +276,153 @@ export function matchParts(text: string, query: string): TextPart[] {
   }
   if (from < text.length) parts.push({ text: text.slice(from), match: false });
   return parts.length ? parts : [{ text, match: false }];
+}
+
+// ---------- Search by meaning (an active embedding model) ----------
+
+/** The `meaning` block of `ax_search {semantic: true}`. */
+export interface MeaningAnswer {
+  available: boolean;
+  model: string | null;
+  modelName: string | null;
+  indexed: number;
+  total: number;
+  indexing: boolean;
+  hits: SymbolHit[];
+  /** Why it is off, when it is. */
+  reason: string | null;
+}
+
+// "By meaning (Multilingual E5 small (int8), 120 of 400 symbols indexed, indexing):"
+const MEANING_HEAD = /^By meaning \((.+), (\d+) of (\d+) symbols indexed(, indexing)?\):\s*$/;
+const MEANING_LINE = /^- (.+?) — (.+):(\d+)-(\d+) \(([A-Za-z_]+)\) \[meaning (-?[\d.]+)\]\s*$/;
+
+/** The meaning block: the structured one when sent, else read from the text. `null` when the answer has none. */
+export function meaningFrom(structured: unknown, text: string): MeaningAnswer | null {
+  const block = fields(fields(structured).meaning);
+  if (typeof block.available === 'boolean') {
+    const results = Array.isArray(block.results) ? block.results : [];
+    return {
+      available: block.available,
+      model: str(block.model) || null,
+      modelName: str(block.modelName) || null,
+      indexed: num(block.indexed) ?? 0,
+      total: num(block.total) ?? 0,
+      indexing: block.indexing === true,
+      hits: results.map((r) => hitFromNode(fields(r).node, num(fields(r).score))).filter((h): h is SymbolHit => h !== null),
+      reason: str(block.reason) || str(block.error) || null,
+    };
+  }
+  const lines = text.split('\n');
+  const at = lines.findIndex((l) => l.startsWith('By meaning'));
+  if (at < 0) return null;
+  const head = MEANING_HEAD.exec(lines[at]!.trim());
+  if (!head) {
+    const off = /^By meaning: off \((.*)\)\s*$/.exec(lines[at]!.trim());
+    return { available: false, model: null, modelName: null, indexed: 0, total: 0, indexing: false, hits: [], reason: off?.[1] ?? null };
+  }
+  const hits: SymbolHit[] = [];
+  for (const line of lines.slice(at + 1)) {
+    const m = MEANING_LINE.exec(line.trim());
+    if (!m) continue;
+    const [, qualifiedName = '', file = '', start = '0', end = '0', kind = '', score = '0'] = m;
+    hits.push({ id: qualifiedName, name: shortName(qualifiedName), qualifiedName, kind: kindFrom(kind), language: languageFromPath(file), file, startLine: Number(start), endLine: Number(end), score: Number(score), snippet: '' });
+  }
+  return { available: true, model: null, modelName: head[1] ?? null, indexed: Number(head[2]), total: Number(head[3]), indexing: head[4] !== undefined, hits, reason: null };
+}
+
+/** A query in plain words ("where is the password checked") rather than a name. */
+export function looksNatural(query: string): boolean {
+  const q = query.trim();
+  if (/[_:()<>{}[\]=]|\w\.\w/.test(q)) return false;
+  const words = q.split(/\s+/).filter((w) => /\p{L}/u.test(w));
+  return words.length >= 2;
+}
+
+const RRF_K = 60;
+const keyOf = (h: SymbolHit) => `${h.file}|${h.qualifiedName}`;
+
+/**
+ * The word hits and the hits by meaning as one list, each marked with how it was found.
+ * A name query keeps the word hits first; a query in plain words is ordered by
+ * reciprocal-rank fusion, so a symbol found both ways leads. Hits of suggested terms
+ * come last. Without meaning hits or terms the word hits come back as they were.
+ */
+export function mergeHits(words: readonly SymbolHit[], meaning: readonly SymbolHit[], query: string, terms: readonly SymbolHit[] = []): SymbolHit[] {
+  if (meaning.length === 0 && terms.length === 0) return [...words];
+  const byKey = new Map<string, { hit: SymbolHit; word: number | null; meaning: number | null }>();
+  words.forEach((hit, i) => { if (!byKey.has(keyOf(hit))) byKey.set(keyOf(hit), { hit, word: i, meaning: null }); });
+  meaning.forEach((hit, i) => {
+    const seen = byKey.get(keyOf(hit));
+    if (seen) { if (seen.meaning === null) seen.meaning = i; } else byKey.set(keyOf(hit), { hit, word: null, meaning: i });
+  });
+  const natural = looksNatural(query);
+  const rows = [...byKey.values()].map((r, order) => ({
+    ...r,
+    order,
+    fused: (r.word === null ? 0 : 1 / (RRF_K + r.word + 1)) + (r.meaning === null ? 0 : 1 / (RRF_K + r.meaning + 1)),
+  }));
+  if (natural) rows.sort((a, b) => b.fused - a.fused || a.order - b.order);
+  const out = rows.map((r) => ({ ...r.hit, found: (r.word !== null && r.meaning !== null ? 'both' : r.meaning !== null ? 'meaning' : 'name') as HitSource }));
+  const seen = new Set(out.map(keyOf));
+  for (const hit of terms) {
+    if (seen.has(keyOf(hit))) continue;
+    seen.add(keyOf(hit));
+    out.push({ ...hit, found: 'term' });
+  }
+  return out;
+}
+
+/** "Multilingual E5 small (int8)" → "Multilingual E5 small". */
+export function modelShortName(name: string | null): string {
+  return (name ?? '').replace(/\s*\([^)]*\)\s*$/, '').trim() || 'the model';
+}
+
+/** "120 of 400 symbols" while indexing, nothing once all are in. */
+export function coverageLine(m: MeaningAnswer): string {
+  if (!m.available || m.total === 0 || m.indexed >= m.total) return '';
+  const pct = Math.floor((m.indexed * 100) / m.total);
+  return `${m.indexed.toLocaleString('en-GB')} of ${m.total.toLocaleString('en-GB')} symbols indexed (${pct}%)`;
+}
+
+/** What the answer model reads about each hit: numbered in this order. */
+export function answerSymbols(hits: readonly SymbolHit[], max = 6): { kind: string; name: string; file: string; signature: string }[] {
+  return hits.slice(0, max).map((h) => ({ kind: kindLabel(h.kind), name: h.qualifiedName.includes('::') ? shortName(h.qualifiedName) : h.name, file: `${h.file}:${h.startLine}`, signature: h.snippet }));
+}
+
+/** `[1]`, `[2][3]` in an answer, as the numbers they cite (1-based), in order, without duplicates. */
+export function citedNumbers(text: string): number[] {
+  const out: number[] = [];
+  for (const m of text.matchAll(/\[(\d{1,2})\]/g)) {
+    const n = Number(m[1]);
+    if (n > 0 && !out.includes(n)) out.push(n);
+  }
+  return out;
+}
+
+/** The terms of a finished terms job (`poll` sends them as `terms`), at most 8. */
+export function termsFrom(raw: unknown): string[] {
+  const list = fields(raw).terms;
+  if (!Array.isArray(list)) return [];
+  return list.map(str).map((t) => t.trim()).filter((t) => t.length >= 3).slice(0, 8);
+}
+
+/**
+ * The evidence the answer model reads, line for line as ax builds it
+ * (`code::evidence_context` in ax-neural): "[n] kind name (file:line): signature".
+ * The answer is checked against it (rule model-answers-grounded).
+ */
+export function codeEvidence(symbols: readonly { kind: string; name: string; file: string; signature: string }[]): string {
+  if (symbols.length === 0) return '(nothing found)\n';
+  return symbols.map((s, i) => {
+    const detail = s.signature.trim().slice(0, 220);
+    return `[${i + 1}] ${s.kind.trim()} ${s.name.trim()} (${s.file.trim()})${detail ? `: ${detail}` : ''}\n`;
+  }).join('');
+}
+
+/** While the model writes: only its finished lines, so a half-written name is never shown or checked. */
+export function finishedLines(text: string, done: boolean): string {
+  if (done) return text;
+  const at = text.lastIndexOf('\n');
+  return at < 0 ? '' : text.slice(0, at);
 }

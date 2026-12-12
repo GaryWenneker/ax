@@ -1,0 +1,24 @@
+---
+id: admin-focus-lap
+level: CRITICAL
+alwaysApply: false
+globs: ["crates/ax-admin/web-ui/src/**/*.tsx","crates/ax-admin/web-ui/src/**/*.css"]
+triggers: ["input","textarea","text box","text field","search field","composer","chat input","chat","ask box","form field","focus","focus-within","tekstveld","invoerveld","cursor","ax admin","admin ui"]
+tags: ["ui","admin","motion","focus"]
+priority: 85
+enabled: true
+status: approved
+scope: project
+---
+
+# Every text box in AX Admin gets the focus lap
+
+From the approved spec `docs/specs/admin-focus-lap/SPEC.md` (Gary, 2026-11-27): when the cursor enters a text box anywhere in AX Admin, a light runs once around its border and then settles into the normal focus look. Gary noticed on 2026-12-12 that the new chat composer did not have it.
+
+## Required
+
+1. Every `<input>` you type in and every `<textarea>` gets the lap. A bare input with its own border gets it automatically from `styles/design.css`.
+2. A text box inside a bordered wrapper (search field, filter, ask box, chat composer, emoji search, tag input, unit input, palette) laps the **wrapper**. Add the wrapper's class to the wrapper list in the focus-lap block of `styles/design.css`, in all three places: the exclusion in the first selector, the `:focus-within` selector, and the reduced-motion rule.
+3. A wrapper with another fill than `--bg-input` sets `--field-bg` (a color) or `--field-fill` (an image).
+4. Reduced motion: no lap.
+5. A page with a new text box is in the `focus lap` e2e sweep in `e2e/admin.spec.ts`, or the box is checked in that page's own e2e story.

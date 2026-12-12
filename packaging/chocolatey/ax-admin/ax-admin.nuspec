@@ -35,7 +35,7 @@ Add a connection to your ax in the page that opens. `ax-admin --port 0 --no-open
 picks a free port and leaves the browser closed. The headless ax itself is the
 `ax-agent` package.
 ]]></description>
-    <releaseNotes>https://github.com/GaryWenneker/ax/releases/tag/v__AX_VERSION__</releaseNotes>
+    <releaseNotes><![CDATA[__AX_RELEASE_NOTES__]]></releaseNotes>
   </metadata>
   <files>
     <file src="tools\**" target="tools" />

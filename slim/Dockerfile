@@ -18,7 +18,7 @@ WORKDIR /build
 # start and serves them only when their SHA-256 is AX_ADMIN_UI_SHA256 below. The
 # Release workflow passes the hash of the archive it publishes. Without it (a local
 # build) `ax admin` downloads nothing and asks for AX_ADMIN_UI_DIR.
-ARG AX_FEATURES="minimal-grammars mimalloc replication orchestration admin semantic"
+ARG AX_FEATURES="minimal-grammars mimalloc replication orchestration admin semantic answer"
 # Fat LTO needs about 6 GB of RAM for the final link; `--build-arg AX_LTO=thin` fits in 4 GB
 # at the cost of a slightly larger binary.
 ARG AX_LTO=fat

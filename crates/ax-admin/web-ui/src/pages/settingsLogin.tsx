@@ -4,7 +4,8 @@ import { loginSummary, memberAsk, parseLogin, passkeyAsk, seen, sessionAsk, type
 import { useToast } from '../store/hooks';
 import Icon from '../ui/Icon';
 import { Head, Problem, useAccess, type Ask } from './settingsAccess';
-import { Growing } from '../ui/InfiniteScroll';
+import { VirtualItems } from '../ui/VirtualList';
+import { UI_LOCALE } from '../locale.ts';
 
 export const LOGIN_SECTION = 'login-sessions';
 
@@ -37,21 +38,21 @@ export function LoginPanel() {
           {login.sessions.length > 0 && (
             <>
               <h3 className="stg-sub">Sessions</h3>
-              <Growing items={login.sessions} what="sessions">{(grown) => (<table className="stg-table" data-testid="login-sessions">
+              <VirtualItems items={login.sessions} what="sessions">{(shown) => (<table className="stg-table" data-testid="login-sessions">
                 <thead><tr><th scope="col">Member</th><th scope="col">Last used</th><th scope="col">Ends</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
                 <tbody>
-                  {grown.map((session) => (
+                  {shown.map((session) => (
                     <tr key={session.id}>
                       <th scope="row">{session.member}</th>
                       <td>{seen(session.lastSeen, now)}</td>
-                      <td>{session.expires > 0 ? new Date(session.expires * 1000).toLocaleString() : 'unknown'}</td>
+                      <td>{session.expires > 0 ? new Date(session.expires * 1000).toLocaleString(UI_LOCALE) : 'unknown'}</td>
                       <td className="stg-row-actions">
                         <button type="button" className="stg-btn" disabled={busy} onClick={() => confirm(sessionAsk(session), { action: 'revoke_session', id: session.id }, `Ended a session of ${session.member}.`)} aria-label={`End this session of ${session.member}`}><Icon name="sign-out" /> End</button>
                       </td>
                     </tr>
                   ))}
                 </tbody>
-              </table>)}</Growing>
+              </table>)}</VirtualItems>
               <div className="acc-actions">
                 {login.members.map((member) => (
                   <button key={member.id} type="button" className="stg-btn" disabled={busy} onClick={() => confirm(memberAsk(member), { action: 'revoke_member_sessions', member_id: member.id }, `Signed ${member.name} out everywhere.`)}>
@@ -63,10 +64,10 @@ export function LoginPanel() {
           )}
           <h3 className="stg-sub">Passkeys</h3>
           {login.passkeys.length === 0 ? <p className="stg-panel-about">No passkey is registered.</p> : (
-            <Growing items={login.passkeys} what="passkeys">{(grown) => (<table className="stg-table" data-testid="login-passkeys">
+            <VirtualItems items={login.passkeys} what="passkeys">{(shown) => (<table className="stg-table" data-testid="login-passkeys">
               <thead><tr><th scope="col">Passkey</th><th scope="col">Member</th><th scope="col">Added</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
               <tbody>
-                {grown.map((passkey) => (
+                {shown.map((passkey) => (
                   <tr key={passkey.id}>
                     <th scope="row">{passkey.label}</th>
                     <td>{passkey.member}</td>
@@ -77,7 +78,7 @@ export function LoginPanel() {
                   </tr>
                 ))}
               </tbody>
-            </table>)}</Growing>
+            </table>)}</VirtualItems>
           )}
           <p className="stg-panel-about">A passkey is bound to the address of the Command Center, so a new one is added there, not here. The last way an owner can sign in is never removed.</p>
         </>

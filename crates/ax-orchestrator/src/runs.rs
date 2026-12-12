@@ -3494,6 +3494,8 @@ pub struct RunFilter {
     pub text: Option<String>,
     /// Where the previous page ended: its `next_cursor`.
     pub cursor: Option<String>,
+    /// Runs to skip, for a window of the list (virtual lists); 0 when unset.
+    pub offset: Option<i64>,
 }
 
 /// One value of a [`list_runs_query`], bound in order.
@@ -3526,6 +3528,27 @@ fn cursor_of(run: &Run) -> String {
 /// filter that is set, so the indexes of schema step 17 serve it (SPEC-11
 /// U8), with the values to bind in order, the limit last.
 pub(crate) fn list_runs_query(filter: &RunFilter) -> Result<(String, Vec<Bound>)> {
+    let (conditions, binds) = run_conditions(filter)?;
+    let mut sql = String::from(concat!(
+        "SELECT ",
+        crate::schema::run_columns!(),
+        " FROM orch_runs "
+    ));
+    if !conditions.is_empty() {
+        sql.push_str("WHERE ");
+        sql.push_str(&conditions);
+        sql.push(' ');
+    }
+    sql.push_str("ORDER BY created_at DESC, id LIMIT ?");
+    // A whole number written into the SQL: never text from the caller.
+    if let Some(offset) = filter.offset.filter(|n| *n > 0) {
+        sql.push_str(&format!(" OFFSET {offset}"));
+    }
+    Ok((sql, binds))
+}
+
+/// The conditions of a run filter joined with AND, and the values to bind in order.
+fn run_conditions(filter: &RunFilter) -> Result<(String, Vec<Bound>)> {
     let mut conditions: Vec<&str> = Vec::new();
     let mut binds = Vec::new();
     let mut text = |condition: &'static str, value: Option<String>| {
@@ -3569,18 +3592,32 @@ pub(crate) fn list_runs_query(filter: &RunFilter) -> Result<(String, Vec<Bound>)
         conditions.push("created_at <= ? AND (created_at < ? OR id > ?)");
         binds.extend([Bound::Number(at), Bound::Number(at), Bound::Text(id)]);
     }
-    let mut sql = String::from(concat!(
-        "SELECT ",
-        crate::schema::run_columns!(),
-        " FROM orch_runs "
-    ));
+    Ok((conditions.join(" AND "), binds))
+}
+
+/// How many runs match `filter` (its cursor and offset aside): the total a
+/// virtual list of runs scrolls over.
+pub async fn count_runs(pool: &SqlitePool, filter: &RunFilter) -> Result<i64> {
+    ensure_schema(pool).await?;
+    let whole = RunFilter {
+        cursor: None,
+        offset: None,
+        ..filter.clone()
+    };
+    let (conditions, binds) = run_conditions(&whole)?;
+    let mut sql = String::from("SELECT COUNT(*) FROM orch_runs");
     if !conditions.is_empty() {
-        sql.push_str("WHERE ");
-        sql.push_str(&conditions.join(" AND "));
-        sql.push(' ');
+        sql.push_str(" WHERE ");
+        sql.push_str(&conditions);
     }
-    sql.push_str("ORDER BY created_at DESC, id LIMIT ?");
-    Ok((sql, binds))
+    let mut query = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql));
+    for value in binds {
+        query = match value {
+            Bound::Text(text) => query.bind(text),
+            Bound::Number(number) => query.bind(number),
+        };
+    }
+    Ok(query.fetch_one(pool).await?)
 }
 
 /// The SQL of [`list_runs_query`], for the query plans.
@@ -3624,6 +3661,9 @@ pub async fn list_runs_where(
 pub struct RunPage {
     pub runs: Vec<Run>,
     pub next_cursor: Option<String>,
+    /// Every run that matches, when it was asked for (a window with an offset).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total: Option<i64>,
 }
 
 /// Runs that match `filter`, newest first, a page of at most `limit`, from
@@ -3639,7 +3679,15 @@ pub async fn list_runs_page(pool: &SqlitePool, filter: &RunFilter, limit: i64) -
     } else {
         None
     };
-    Ok(RunPage { runs, next_cursor })
+    let total = match filter.offset {
+        Some(_) => Some(count_runs(pool, filter).await?),
+        None => None,
+    };
+    Ok(RunPage {
+        runs,
+        next_cursor,
+        total,
+    })
 }
 
 /// Runs, newest first.

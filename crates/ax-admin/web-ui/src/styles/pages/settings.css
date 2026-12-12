@@ -134,7 +134,7 @@
 .stg-row-problem .codicon { color: var(--stg-danger); }
 
 .stg-input {
-  width: 100%; min-width: 0; height: 32px; padding: 0 10px;
+  width: 100%; min-width: 0; height: var(--control-h); padding: 0 10px;
   border: 1px solid var(--stg-line-hi); border-radius: var(--stg-radius-sm); background: var(--stg-input);
   color: var(--stg-hi); font: inherit;
   transition: border-color var(--t-fast, 140ms) var(--stg-ease);
@@ -183,7 +183,7 @@ textarea.stg-input[readonly], input.stg-input[readonly] { color: var(--stg-text)
 
 .stg-btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px;
-  height: 32px; padding: 0 14px;
+  height: var(--control-h); padding: 0 14px;
   border: 1px solid var(--stg-line-hi); border-radius: var(--stg-radius-sm); background: transparent;
   color: var(--stg-hi); font: inherit; font-weight: 600; cursor: pointer; white-space: nowrap;
 }
@@ -462,3 +462,18 @@ section[aria-label='Knowledge export'] .acc-actions { margin-top: 14px; }
 .stg-form-label { color: var(--stg-dim); }
 .stg-checks { display: flex; flex-wrap: wrap; gap: 6px 18px; }
 @media (max-width: 640px) { .stg-vault-form > .stg-form-note, .stg-vault-form > .stg-checks { grid-column: 1; } }
+
+/* ---------- Chat style: emoji mode and moment emoji ---------- */
+.stg-chat-modes, .stg-chat-moments { border: 0; margin: 0 0 14px; padding: 0; min-width: 0; }
+.stg-chat-moments:disabled { opacity: 0.6; }
+.stg-chat-mode {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; gap: 2px 10px;
+  padding: 10px 12px; margin-bottom: 6px; border: 1px solid var(--stg-line-hi); border-radius: var(--stg-radius-sm); cursor: pointer;
+}
+.stg-chat-mode--on { border-color: var(--stg-accent-text); background: color-mix(in srgb, var(--stg-accent) 10%, transparent); }
+.stg-chat-mode-name { font-weight: 600; color: var(--stg-hi); }
+.stg-chat-mode-about { grid-column: 2; color: var(--stg-dim); }
+.stg-chat-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; max-width: 520px; }
+.stg-chat-moment { display: grid; grid-template-columns: minmax(0, 1fr) 72px; align-items: center; gap: 4px 12px; }
+.stg-chat-moment > .stg-row-problem { grid-column: 1 / -1; }
+.stg-chat-emoji { text-align: center; font-size: 18px; }

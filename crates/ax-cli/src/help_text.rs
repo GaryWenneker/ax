@@ -61,6 +61,8 @@ Creates .ax/ (ax.db, ax.json, ship.toml, lock file), runs a full index on first 
 installs git hooks, installs the Cursor savings hook, imports Claude and Cursor
 savings logs, then offers the interactive agent installer.
 
+--no-hooks leaves the git hooks out; keep the index fresh with `ax sync` or `ax sync --watch`.
+
 If the project is already initialized, runs an incremental sync instead of a full re-index.
 Use `ax index` or `ax index --force` when you need a full rebuild.
 
@@ -143,10 +145,13 @@ Returns matching nodes by name and kind. For natural-language questions use `ax 
 Options:
   --kind <kind>    Filter by node kind (function, class, file, ...)
   --limit <n>      Max results (default from query layer)
+  --meaning        Also find symbols by meaning (needs a search-by-meaning model:
+                   ax model pull multilingual-e5-small --use); Dutch or English
   --json           JSON array output
 
 Examples:
   ax query auth              Search symbols matching \"auth\"
+  ax query \"where is the password checked\" --meaning
   ax query User --kind class --limit 20
   ax query handler --json";
 
@@ -469,3 +474,13 @@ mod tests {
         assert!(ROOT_AFTER.ends_with("Docs: https://getax.wenneker.io/"));
     }
 }
+
+pub const STATUSLINE_LONG: &str = "Claude Code's status line command. Claude Code pipes a JSON object on stdin \
+after each response; when the plan has limits it holds rate_limits.<window>.used_percentage and resets_at. \
+`ax statusline` stores them in ~/.ax/usage.db (when a value changes, at least hourly) and prints \
+model · context · week (and 5h when sent). A status line you already had runs first; its output stays.
+
+`ax install`, `ax init` and `ax upgrade` set it in ~/.claude/settings.json. Turn it off with \
+`ax statusline uninstall` (your own command comes back), `--no-statusline` or AX_NO_STATUSLINE=1.
+
+History: `ax costs limits --range 30d`, or ax_cost with action=limits.";

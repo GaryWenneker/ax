@@ -8,11 +8,18 @@ use serde_json::{json, Value};
 /// Actions that change files or the active model. The rest only read.
 pub const WRITE_ACTIONS: &[&str] = &["pull", "from_folder", "use", "off", "remove"];
 
+/// `preflight` changes the setting only when it names a mode or a budget.
+fn preflight_writes(args: &Value) -> bool {
+    args.get("action").and_then(Value::as_str) == Some("preflight")
+        && (args.get("mode").is_some() || args.get("budgetMs").is_some())
+}
+
 /// Whether this call changes something (a download, an import, the active model).
 pub fn writes(args: &Value) -> bool {
     args.get("action")
         .and_then(Value::as_str)
         .is_some_and(|action| WRITE_ACTIONS.contains(&action))
+        || preflight_writes(args)
 }
 
 fn id_arg(args: &Value) -> String {
@@ -22,6 +29,17 @@ fn id_arg(args: &Value) -> String {
         .filter(|s| !s.trim().is_empty())
         .map(str::to_string)
         .unwrap_or_else(|| semantic::recommended().id.to_string())
+}
+
+/// `off` for answers: `kind: "generative"`, or the id of an answer model.
+fn generative_arg(args: &Value) -> bool {
+    args.get("kind").and_then(Value::as_str) == Some("generative")
+        || args
+            .get("id")
+            .or_else(|| args.get("model"))
+            .and_then(Value::as_str)
+            .and_then(|id| semantic::spec(id).ok())
+            .is_some_and(|s| s.kind == semantic::ModelKind::Generative)
 }
 
 fn with_text(mut value: Value, text: String) -> Value {
@@ -45,23 +63,30 @@ pub async fn handle(args: &Value) -> Result<Value, String> {
                 .flatten()
                 .map(|m| {
                     format!(
-                        "- {}{}: {} MB, {}, {}{}",
+                        "- {} [{}]{}: {} MB, {}, {}, {}{}",
                         m["id"].as_str().unwrap_or(""),
+                        m["capabilityLabel"].as_str().unwrap_or(""),
                         if m["recommended"] == true { " (recommended)" } else { "" },
                         m["sizeBytes"].as_u64().unwrap_or(0) / 1_000_000,
+                        m["speed"].as_str().unwrap_or(""),
                         m["license"].as_str().unwrap_or(""),
                         m["languages"].as_str().unwrap_or(""),
                         if m["active"] == true {
-                            ", on"
+                            ", ACTIVE"
                         } else if m["installed"] == true {
-                            ", installed"
+                            ", installed (action use activates it)"
                         } else {
                             ""
                         }
                     )
                 })
                 .collect();
-            Ok(with_text(value, lines.join("\n")))
+            let text = format!(
+                "{}\nSearch-by-meaning models cannot write text. {}",
+                lines.join("\n"),
+                semantic::AGENT_NOTE
+            );
+            Ok(with_text(value, text))
         }
         "check" => {
             let value = download::check(&id_arg(args)).await?;
@@ -142,9 +167,22 @@ pub async fn handle(args: &Value) -> Result<Value, String> {
         }
         "use" => {
             let spec = semantic::use_model(&id_arg(args))?;
+            let text = match spec.kind {
+                semantic::ModelKind::Generative => {
+                    semantic::answer_model::warm();
+                    format!("Answers come from {}.", spec.name)
+                }
+                semantic::ModelKind::Embedding => {
+                    format!("Semantic search is on with {}.", spec.name)
+                }
+            };
+            Ok(with_text(semantic::status_json(), text))
+        }
+        "off" if generative_arg(args) => {
+            semantic::answer_model::turn_off()?;
             Ok(with_text(
                 semantic::status_json(),
-                format!("Semantic search is on with {}.", spec.name),
+                "Answers from the model are off.".into(),
             ))
         }
         "off" => {
@@ -165,6 +203,27 @@ pub async fn handle(args: &Value) -> Result<Value, String> {
                     format!("{id} was not installed.")
                 },
             ))
+        }
+        "preflight" => {
+            use semantic::answer_model::preflight::{self as step, Mode};
+            let mut settings = step::settings();
+            if let Some(mode) = args.get("mode").and_then(Value::as_str) {
+                settings.mode = match mode {
+                    "off" => Mode::Off,
+                    "mcp" => Mode::Mcp,
+                    "all" => Mode::All,
+                    other => return Err(format!("mode must be off, mcp or all, not '{other}'")),
+                };
+            }
+            if let Some(ms) = args.get("budgetMs").and_then(Value::as_u64) {
+                settings.budget_ms = ms;
+            }
+            if settings != step::settings() {
+                step::set_settings(&settings)?;
+            }
+            let settings = step::settings();
+            let text = format!("Answer model in preflight: {:?}, waits {} ms.", settings.mode, settings.budget_ms);
+            Ok(with_text(serde_json::to_value(&settings).map_err(|e| e.to_string())?, text))
         }
         "status" => {
             let value = semantic::status_json();
@@ -199,18 +258,21 @@ pub async fn fuse_recall(
 pub fn schema() -> Value {
     json!({
         "name": "ax_neural_model",
-        "description": "The local embedding model for semantic search; on the command line `ax model`. action=list (catalogue with size, languages, license, recommended, installed, active), check (can GitHub and the Hugging Face fallback be reached), pull (download in the background, SHA-256 checked; returns at once), progress (bytes, total, phase downloading/verifying/done/failed, error), from_folder (path: copy the files from a local folder, our or upstream names), use (turn semantic search on with an installed model), off, remove, status. With a model on, ax_recall and ax_neural_search also rank memories by meaning, across languages (CLI: ax neural search, ax recall).",
+        "description": "The local models: embedding models for semantic search and answer models that write short answers (ax_answer); on the command line `ax model`. action=list (catalogue with kind, capabilities, size, speed, languages, license, recommended, installed, active), check (can GitHub and the Hugging Face fallback be reached), pull (download in the background, SHA-256 checked; returns at once), progress (bytes, total, phase downloading/verifying/done/failed, error), from_folder (path: copy the files from a local folder, our or upstream names), use (turn semantic search on with an installed model), off (kind=generative: answers off), remove, status, preflight (mode off|mcp|all, budgetMs: the answer model in ax_preflight). With a model on, ax_recall and ax_neural_search also rank memories by meaning, across languages (CLI: ax neural search, ax recall).",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["list", "check", "pull", "progress", "from_folder", "use", "off", "remove", "status"],
+                    "enum": ["list", "check", "pull", "progress", "from_folder", "use", "off", "remove", "status", "preflight"],
                     "default": "status"
                 },
                 "id": { "type": "string", "description": "Model id; defaults to the recommended model (multilingual-e5-small)." },
                 "path": { "type": "string", "description": "from_folder: the folder that holds the model files." },
-                "use": { "type": "boolean", "description": "pull / from_folder: turn semantic search on when the model is in place." }
+                "use": { "type": "boolean", "description": "pull / from_folder: turn the model on when it is in place." },
+                "kind": { "type": "string", "enum": ["embedding", "generative"], "description": "off: which kind to turn off." },
+                "mode": { "type": "string", "enum": ["off", "mcp", "all"], "description": "preflight: where the answer model helps preflight." },
+                "budgetMs": { "type": "integer", "description": "preflight: ms preflight waits before it asks (default 250)." }
             }
         }
     })
@@ -241,6 +303,14 @@ mod tests {
             .unwrap_err();
         assert!(err.contains("unknown model"));
         let list = handle(&json!({ "action": "list" })).await.unwrap();
-        assert_eq!(list["models"].as_array().unwrap().len(), 2);
+        assert_eq!(list["models"].as_array().unwrap().len(), 4);
+        assert!(list["inject"]
+            .as_str()
+            .unwrap()
+            .contains("[Writes answers]"));
+        assert!(list["inject"].as_str().unwrap().contains("never replaces"));
+        assert!(generative_arg(&json!({ "kind": "generative" })));
+        assert!(generative_arg(&json!({ "id": "qwen2.5-0.5b-instruct" })));
+        assert!(!generative_arg(&json!({ "id": "multilingual-e5-small" })));
     }
 }

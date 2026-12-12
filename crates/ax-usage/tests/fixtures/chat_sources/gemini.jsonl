@@ -1,0 +1,10 @@
+{"sessionId":"g-1","projectHash":"abc","startTime":"2026-12-02T09:00:00Z","lastUpdated":"2026-12-02T09:10:00Z","directories":["/work/app"],"kind":"main"}
+{"id":"m1","timestamp":"2026-12-02T09:00:01Z","type":"user","content":[{"text":"List the open TODOs"}]}
+{"id":"m2","timestamp":"2026-12-02T09:00:05Z","type":"gemini","content":[{"text":"THINKING_TEXT","thought":true},{"text":"There are three TODOs."}],"thoughts":[{"subject":"x","description":"REASONING_TEXT"}],"toolCalls":[{"id":"t1","name":"grep","args":{"q":"SECRET_TOOL_INPUT"},"result":[{"text":"TOOL_RESULT_TEXT"}],"status":"success","timestamp":"2026-12-02T09:00:03Z"}],"model":"gemini-x"}
+{"id":"m3","timestamp":"2026-12-02T09:01:00Z","type":"info","content":"STATUS_TEXT"}
+{"id":"m4","timestamp":"2026-12-02T09:02:00Z","type":"user","content":"CHECKPOINT_TEXT rewound away"}
+{"id":"m5","timestamp":"2026-12-02T09:02:05Z","type":"gemini","content":"CHECKPOINT_TEXT answer"}
+{"$rewindTo":"m4"}
+{"id":"m6","timestamp":"2026-12-02T09:03:00Z","type":"user","content":"Fix the first one"}
+{"id":"m7","timestamp":"2026-12-02T09:03:09Z","type":"gemini","content":"Fixed."}
+{"$set":{"summary":"Open TODOs"}}

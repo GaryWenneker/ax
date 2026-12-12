@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  deleteArgs, deleteAsk, draftOf, draftProblem, emptyDraft, grantAsk, listSummary, parseCapability, parseItem, parseList, parseManagers,
-  revokeAsk, saveArgs, saveAsk, type GlobalItem,
+  deleteArgs, deleteAsk, draftChanged, draftOf, draftProblem, emptyDraft, emptyFilterText, filterRows, grantAsk, kindCounts, levelTone, listSummary,
+  parseCapability, parseItem, parseList, parseManagers, revokeAsk, saveArgs, saveAsk, versionLabel, type GlobalItem,
 } from './globalPolicyModel.ts';
 
 const RULE = { kind: 'rule', id: 'no-secrets', frontmatter: { id: 'no-secrets', level: 'CRITICAL', enabled: true }, version: 3, changedMs: 5, copies: 2, problem: null };
@@ -34,8 +34,8 @@ test('D1: what the credential may do is read, and anything unreadable means read
 test('D1: the list is read, rules before skills, by id', () => {
   const rows = parseList({ items: [SKILL, { ...RULE, id: 'zeta' }, RULE] });
   assert.deepEqual(rows?.map((r) => `${r.kind}:${r.id}`), ['rule:no-secrets', 'rule:zeta', 'skill:deploy']);
-  assert.deepEqual(rows?.[0], { kind: 'rule', id: 'no-secrets', summary: 'CRITICAL', enabled: true, version: 3, copies: 2, problem: '' });
-  assert.deepEqual(rows?.[2], { kind: 'skill', id: 'deploy', summary: 'How to deploy.', enabled: false, version: 1, copies: 1, problem: '' });
+  assert.deepEqual(rows?.[0], { kind: 'rule', id: 'no-secrets', summary: 'CRITICAL', level: 'CRITICAL', description: '', alwaysApply: false, enabled: true, version: 3, copies: 2, changedMs: 5, problem: '' });
+  assert.deepEqual(rows?.[2], { kind: 'skill', id: 'deploy', summary: 'How to deploy.', level: '', description: 'How to deploy.', alwaysApply: false, enabled: false, version: 1, copies: 1, changedMs: 0, problem: '' });
   assert.deepEqual(parseList({ items: [] }), []);
   for (const raw of [null, 'x', [], {}, { items: {} }]) assert.equal(parseList(raw), null);
 });
@@ -43,7 +43,7 @@ test('D1: the list is read, rules before skills, by id', () => {
 test('D1: odd rows are skipped or read safely, and a broken row keeps its problem', () => {
   assert.deepEqual(
     parseList({ items: ['x', { kind: 'other', id: 'a' }, { kind: 'rule', id: '' }, { kind: 'rule', id: 'broken', frontmatter: 7, version: -1, copies: 0, problem: 'not a rule' }] }),
-    [{ kind: 'rule', id: 'broken', summary: '', enabled: true, version: 0, copies: 1, problem: 'not a rule' }],
+    [{ kind: 'rule', id: 'broken', summary: '', level: '', description: '', alwaysApply: false, enabled: true, version: 0, copies: 1, changedMs: 0, problem: 'not a rule' }],
   );
 });
 
@@ -83,7 +83,7 @@ test('D2: editing never renames, and a new item expects that nothing exists', ()
 
 test('D2: a draft that cannot be saved says why', () => {
   const rows = parseList({ items: [RULE, SKILL] })!;
-  const rule = { ...emptyDraft('rule'), id: 'new-rule', body: 'Text.' };
+  const rule = { ...emptyDraft('rule'), id: 'new-rule', body: 'Text.', alwaysApply: true };
   assert.equal(draftProblem(rule, rows, null), null);
   assert.match(draftProblem({ ...rule, id: ' ' }, rows, null)!, /Give the rule an id/);
   assert.match(draftProblem({ ...rule, id: 'Bad Name' }, rows, null)!, /lowercase letters/);
@@ -93,6 +93,10 @@ test('D2: a draft that cannot be saved says why', () => {
   assert.equal(draftProblem({ ...emptyDraft('skill'), id: 'no-secrets', description: 'd', body: 'b' }, rows, null), null);
   assert.equal(draftProblem(draftOf(item()), rows, item()), null);
   assert.match(draftProblem({ ...rule, level: 'LOUD' }, rows, null)!, /Choose a level/);
+  // A rule that nothing brings in is refused before it reaches the server.
+  assert.match(draftProblem({ ...rule, alwaysApply: false }, rows, null)!, /trigger or a file pattern/);
+  assert.equal(draftProblem({ ...rule, alwaysApply: false, triggers: 'invoice' }, rows, null), null);
+  assert.equal(draftProblem({ ...rule, alwaysApply: false, globs: '**/*.rs' }, rows, null), null);
   assert.match(draftProblem({ ...rule, body: ' \n' }, rows, null)!, /Write the text of the rule/);
   assert.match(draftProblem({ ...emptyDraft('skill'), id: 'x', body: 'b' }, rows, null)!, /Describe when/);
 });
@@ -149,4 +153,46 @@ test('the summary counts rules and skills', () => {
   assert.equal(listSummary([]), 'No global rule or skill exists yet.');
   assert.equal(listSummary(parseList({ items: [RULE, SKILL] })!), '1 global rule and 1 global skill.');
   assert.equal(listSummary(parseList({ items: [RULE, { ...RULE, id: 'b' }] })!), '2 global rules and 0 global skills.');
+});
+
+test('the list filters by kind and by every word of the search, case ignored', () => {
+  const always = { ...RULE, id: 'always-on', frontmatter: { id: 'always-on', level: 'WARNING', alwaysApply: true, description: 'Plain English only.' } };
+  const rows = parseList({ items: [RULE, SKILL, always] })!;
+  assert.equal(rows.find((row) => row.id === 'always-on')?.alwaysApply, true);
+  assert.equal(rows.find((row) => row.id === 'always-on')?.description, 'Plain English only.');
+  assert.deepEqual(kindCounts(rows), { all: 3, rule: 2, skill: 1 });
+  assert.deepEqual(kindCounts([]), { all: 0, rule: 0, skill: 0 });
+  const ids = (kind: 'all' | 'rule' | 'skill', query: string) => filterRows(rows, kind, query).map((row) => row.id);
+  assert.deepEqual(ids('all', ''), ['always-on', 'no-secrets', 'deploy']);
+  assert.deepEqual(ids('rule', '  '), ['always-on', 'no-secrets']);
+  assert.deepEqual(ids('skill', ''), ['deploy']);
+  assert.deepEqual(ids('all', 'DEPLOY'), ['deploy']);
+  assert.deepEqual(ids('all', 'critical'), ['no-secrets']);
+  assert.deepEqual(ids('all', 'english plain'), ['always-on']);
+  assert.deepEqual(ids('skill', 'secrets'), []);
+  assert.deepEqual(ids('all', 'secrets nowhere'), []);
+});
+
+test('an empty filter result says what was looked for', () => {
+  assert.equal(emptyFilterText('all', ' cents '), 'No global rule or skill matches \u201ccents\u201d.');
+  assert.equal(emptyFilterText('skill', 'x'), 'No global skill matches \u201cx\u201d.');
+  assert.equal(emptyFilterText('rule', ''), 'No global rule exists yet.');
+});
+
+test('levels get a tone and versions a short label', () => {
+  assert.equal(levelTone('CRITICAL'), 'danger');
+  assert.equal(levelTone('warning'), 'warn');
+  assert.equal(levelTone('INFO'), 'info');
+  assert.equal(levelTone(''), undefined);
+  assert.equal(levelTone('LOUD'), undefined);
+  assert.equal(versionLabel(9), 'v9');
+  assert.equal(versionLabel(0), 'new');
+});
+
+test('a draft is changed only when a field differs from what was opened', () => {
+  assert.equal(draftChanged(draftOf(item()), item()), false);
+  assert.equal(draftChanged({ ...draftOf(item()), body: 'Other.' }, item()), true);
+  assert.equal(draftChanged({ ...draftOf(item()), alwaysApply: false }, item()), true);
+  assert.equal(draftChanged(emptyDraft('skill'), null), false);
+  assert.equal(draftChanged({ ...emptyDraft('skill'), id: 'x' }, null), true);
 });

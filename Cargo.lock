@@ -578,7 +578,7 @@ dependencies = [
 
 [[package]]
 name = "ax-admin"
-version = "2026.11.0"
+version = "2026.12.0"
 dependencies = [
  "ax-core",
  "ax-extraction",
@@ -609,7 +609,7 @@ dependencies = [
 
 [[package]]
 name = "ax-agent"
-version = "2026.11.0"
+version = "2026.12.0"
 dependencies = [
  "ax-installer",
  "ax-mcp",
@@ -628,7 +628,7 @@ dependencies = [
 
 [[package]]
 name = "ax-cli"
-version = "2026.11.0"
+version = "2026.12.0"
 dependencies = [
  "ax-admin",
  "ax-agent",
@@ -694,7 +694,7 @@ dependencies = [
 
 [[package]]
 name = "ax-context"
-version = "2026.11.0"
+version = "2026.12.0"
 dependencies = [
  "ax-db",
  "ax-graph",
@@ -710,7 +710,7 @@ dependencies = [
 
 [[package]]
 name = "ax-core"
-version = "2026.11.0"
+version = "2026.12.0"
 dependencies = [
  "ax-context",
  "ax-db",
@@ -735,7 +735,7 @@ dependencies = [
 
 [[package]]
 name = "ax-db"
-version = "2026.11.0"
+version = "2026.12.0"
 dependencies = [
  "anyhow",
  "ax-types",
@@ -775,7 +775,7 @@ dependencies = [
 
 [[package]]
 name = "ax-docs-catalog"
-version = "2026.11.0"
+version = "2026.12.0"
 dependencies = [
  "ax-core",
  "ax-extraction",
@@ -792,7 +792,7 @@ dependencies = [
 
 [[package]]
 name = "ax-extraction"
-version = "2026.11.0"
+version = "2026.12.0"
 dependencies = [
  "anyhow",
  "ax-db",
@@ -846,7 +846,7 @@ dependencies = [
 
 [[package]]
 name = "ax-git"
-version = "2026.11.0"
+version = "2026.12.0"
 dependencies = [
  "ax-db",
  "ax-types",
@@ -860,7 +860,7 @@ dependencies = [
 
 [[package]]
 name = "ax-global-db"
-version = "2026.11.0"
+version = "2026.12.0"
 dependencies = [
  "anyhow",
  "ax-db",
@@ -877,7 +877,7 @@ dependencies = [
 
 [[package]]
 name = "ax-graph"
-version = "2026.11.0"
+version = "2026.12.0"
 dependencies = [
  "ax-db",
  "ax-types",
@@ -893,7 +893,7 @@ dependencies = [
 
 [[package]]
 name = "ax-installer"
-version = "2026.11.0"
+version = "2026.12.0"
 dependencies = [
  "ax-utils",
  "dirs",
@@ -906,7 +906,7 @@ dependencies = [
 
 [[package]]
 name = "ax-lsp"
-version = "2026.11.0"
+version = "2026.12.0"
 dependencies = [
  "ax-db",
  "ax-types",
@@ -922,7 +922,7 @@ dependencies = [
 
 [[package]]
 name = "ax-mcp"
-version = "2026.11.0"
+version = "2026.12.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -931,6 +931,7 @@ dependencies = [
  "ax-db",
  "ax-extraction",
  "ax-global-db",
+ "ax-installer",
  "ax-lsp",
  "ax-memory",
  "ax-neural",
@@ -962,6 +963,7 @@ dependencies = [
  "keyring",
  "oauth2",
  "openssl",
+ "regex",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
@@ -981,7 +983,7 @@ dependencies = [
 
 [[package]]
 name = "ax-memory"
-version = "2026.11.0"
+version = "2026.12.0"
 dependencies = [
  "ax-db",
  "ax-offline",
@@ -1004,12 +1006,15 @@ dependencies = [
 
 [[package]]
 name = "ax-neural"
-version = "2026.11.0"
+version = "2026.12.0"
 dependencies = [
  "ax-db",
  "ax-memory",
  "ax-utils",
  "blake3",
+ "candle-core",
+ "candle-nn",
+ "candle-transformers",
  "futures-util",
  "libc",
  "ort",
@@ -1028,7 +1033,7 @@ dependencies = [
 
 [[package]]
 name = "ax-offline"
-version = "2026.11.0"
+version = "2026.12.0"
 dependencies = [
  "ax-utils",
  "blake3",
@@ -1041,7 +1046,7 @@ dependencies = [
 
 [[package]]
 name = "ax-orchestrator"
-version = "2026.11.0"
+version = "2026.12.0"
 dependencies = [
  "ax-db",
  "ax-installer",
@@ -1068,7 +1073,7 @@ dependencies = [
 
 [[package]]
 name = "ax-pi"
-version = "2026.11.0"
+version = "2026.12.0"
 dependencies = [
  "ax-usage",
  "blake3",
@@ -1083,7 +1088,7 @@ dependencies = [
 
 [[package]]
 name = "ax-plugins"
-version = "2026.11.0"
+version = "2026.12.0"
 dependencies = [
  "ax-types",
  "ax-utils",
@@ -1098,7 +1103,7 @@ dependencies = [
 
 [[package]]
 name = "ax-policy"
-version = "2026.11.0"
+version = "2026.12.0"
 dependencies = [
  "ax-db",
  "ax-memory",
@@ -1122,7 +1127,7 @@ dependencies = [
 
 [[package]]
 name = "ax-quality"
-version = "2026.11.0"
+version = "2026.12.0"
 dependencies = [
  "ax-types",
  "ax-utils",
@@ -1137,7 +1142,7 @@ dependencies = [
 
 [[package]]
 name = "ax-reasoning"
-version = "2026.11.0"
+version = "2026.12.0"
 dependencies = [
  "ax-utils",
  "dirs",
@@ -1151,7 +1156,7 @@ dependencies = [
 
 [[package]]
 name = "ax-remote"
-version = "2026.11.0"
+version = "2026.12.0"
 dependencies = [
  "async-trait",
  "ax-git",
@@ -1172,7 +1177,7 @@ dependencies = [
 
 [[package]]
 name = "ax-remote-client"
-version = "2026.11.0"
+version = "2026.12.0"
 dependencies = [
  "ax-utils",
  "axum",
@@ -1194,7 +1199,7 @@ dependencies = [
 
 [[package]]
 name = "ax-replication-setup"
-version = "2026.11.0"
+version = "2026.12.0"
 dependencies = [
  "ax-db",
  "ax-global-db",
@@ -1219,7 +1224,7 @@ dependencies = [
 
 [[package]]
 name = "ax-resolution"
-version = "2026.11.0"
+version = "2026.12.0"
 dependencies = [
  "async-trait",
  "ax-db",
@@ -1236,7 +1241,7 @@ dependencies = [
 
 [[package]]
 name = "ax-share"
-version = "2026.11.0"
+version = "2026.12.0"
 dependencies = [
  "ax-memory",
  "ax-policy",
@@ -1260,7 +1265,7 @@ dependencies = [
 
 [[package]]
 name = "ax-ship"
-version = "2026.11.0"
+version = "2026.12.0"
 dependencies = [
  "async-stream",
  "ax-core",
@@ -1289,7 +1294,7 @@ dependencies = [
 
 [[package]]
 name = "ax-skill-catalog"
-version = "2026.11.0"
+version = "2026.12.0"
 dependencies = [
  "ax-utils",
  "blake3",
@@ -1307,7 +1312,7 @@ dependencies = [
 
 [[package]]
 name = "ax-smoke-tests"
-version = "2026.11.0"
+version = "2026.12.0"
 dependencies = [
  "ax-core",
  "ax-extraction",
@@ -1317,7 +1322,7 @@ dependencies = [
 
 [[package]]
 name = "ax-sync"
-version = "2026.11.0"
+version = "2026.12.0"
 dependencies = [
  "ax-types",
  "ax-utils",
@@ -1332,7 +1337,7 @@ dependencies = [
 
 [[package]]
 name = "ax-telemetry"
-version = "2026.11.0"
+version = "2026.12.0"
 dependencies = [
  "ax-utils",
  "dirs",
@@ -1346,7 +1351,7 @@ dependencies = [
 
 [[package]]
 name = "ax-tia"
-version = "2026.11.0"
+version = "2026.12.0"
 dependencies = [
  "ax-db",
  "ax-git",
@@ -1363,7 +1368,7 @@ dependencies = [
 
 [[package]]
 name = "ax-types"
-version = "2026.11.0"
+version = "2026.12.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1371,12 +1376,14 @@ dependencies = [
 
 [[package]]
 name = "ax-usage"
-version = "2026.11.0"
+version = "2026.12.0"
 dependencies = [
  "ax-db",
  "ax-memory",
+ "ax-neural",
  "ax-offline",
  "ax-utils",
+ "blake3",
  "chrono",
  "chrono-tz",
  "dirs",
@@ -1392,11 +1399,13 @@ dependencies = [
  "toml 1.2.3+spec-1.1.0",
  "tracing",
  "walkdir",
+ "zip",
+ "zstd 0.14.5",
 ]
 
 [[package]]
 name = "ax-utils"
-version = "2026.11.0"
+version = "2026.12.0"
 dependencies = [
  "anyhow",
  "ax-types",
@@ -1873,6 +1882,89 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bbbad30e4b4c14a39e3cc8aed085a12a327257c316619c93581e017bc52be591"
 dependencies = [
  "serde_core",
+]
+
+[[package]]
+name = "candle-core"
+version = "0.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d11c8be87cfbaef9ebb62fb3f850d1fc8e00cc1d11d393fdbe55a4d5c2cdb325"
+dependencies = [
+ "byteorder",
+ "candle-metal-kernels",
+ "float8",
+ "gemm",
+ "half",
+ "libc",
+ "libm",
+ "memmap2",
+ "num-traits",
+ "num_cpus",
+ "objc2-foundation 0.3.2",
+ "objc2-metal 0.3.2",
+ "parking_lot",
+ "rand 0.9.5",
+ "rand_distr 0.5.1",
+ "rayon",
+ "safetensors 0.8.0",
+ "thiserror 2.0.21",
+ "tokenizers",
+ "yoke",
+ "zerocopy",
+ "zip",
+]
+
+[[package]]
+name = "candle-metal-kernels"
+version = "0.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6e9fdf9f3fb13fb677fec22802f85515e4bdf9a2b8fa153efb5454eced755932"
+dependencies = [
+ "block2 0.6.2",
+ "half",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+ "objc2-metal 0.3.2",
+ "once_cell",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "candle-nn"
+version = "0.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "437fabe77547c2447c7bdf3cc946e19db29a2832440176b419f77c80b0a9a05e"
+dependencies = [
+ "candle-core",
+ "candle-metal-kernels",
+ "half",
+ "libc",
+ "num-traits",
+ "objc2-metal 0.3.2",
+ "rayon",
+ "safetensors 0.8.0",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "candle-transformers"
+version = "0.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b1e1abeac23d7df4f94e8a3852b3dbb661d332e37c3bef479507bac867187b2"
+dependencies = [
+ "byteorder",
+ "candle-core",
+ "candle-nn",
+ "fancy-regex 0.19.2",
+ "num-traits",
+ "rand 0.9.5",
+ "rayon",
+ "serde",
+ "serde_json",
+ "serde_plain",
+ "tracing",
 ]
 
 [[package]]
@@ -3147,6 +3239,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "15401da73a9ed8c80e3b2d4dc05fe10e7b72d7243b9f614e516a44fa99986e88"
 
 [[package]]
+name = "dyn-stack"
+version = "0.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1c4713e43e2886ba72b8271aa66c93d722116acf7a75555cce11dcde84388fe8"
+dependencies = [
+ "bytemuck",
+ "dyn-stack-macros",
+]
+
+[[package]]
+name = "dyn-stack-macros"
+version = "0.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1d926b4d407d372f141f93bb444696142c29d32962ccbd3531117cf3aa0bfa9"
+
+[[package]]
 name = "ecdsa"
 version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3393,6 +3501,18 @@ name = "endi"
 version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
+
+[[package]]
+name = "enum-as-inner"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a1e6a265c649f3f5979b601d26f1d05ada116434c87741c9493cb56218f76cbc"
+dependencies = [
+ "heck",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
 
 [[package]]
 name = "enum-map"
@@ -3701,6 +3821,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "98de4bbd547a563b716d8dfa9aad1cb19bfab00f4fa09a6a4ed21dbcf44ce9c4"
 
 [[package]]
+name = "float8"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c2d1f04709a8ac06e8e8042875a3c466cc4832d3c1a18dbcb9dba3c6e83046bc"
+dependencies = [
+ "half",
+ "num-traits",
+ "rand 0.9.5",
+ "rand_distr 0.5.1",
+]
+
+[[package]]
 name = "flume"
 version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3929,6 +4061,125 @@ dependencies = [
  "serde",
  "serde_derive",
  "serde_json",
+]
+
+[[package]]
+name = "gemm"
+version = "0.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aa0673db364b12263d103b68337a68fbecc541d6f6b61ba72fe438654709eacb"
+dependencies = [
+ "dyn-stack",
+ "gemm-c32",
+ "gemm-c64",
+ "gemm-common",
+ "gemm-f16",
+ "gemm-f32",
+ "gemm-f64",
+ "num-complex",
+ "num-traits",
+ "paste",
+ "raw-cpuid",
+ "seq-macro",
+]
+
+[[package]]
+name = "gemm-c32"
+version = "0.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "086936dbdcb99e37aad81d320f98f670e53c1e55a98bee70573e83f95beb128c"
+dependencies = [
+ "dyn-stack",
+ "gemm-common",
+ "num-complex",
+ "num-traits",
+ "paste",
+ "raw-cpuid",
+ "seq-macro",
+]
+
+[[package]]
+name = "gemm-c64"
+version = "0.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "20c8aeeeec425959bda4d9827664029ba1501a90a0d1e6228e48bef741db3a3f"
+dependencies = [
+ "dyn-stack",
+ "gemm-common",
+ "num-complex",
+ "num-traits",
+ "paste",
+ "raw-cpuid",
+ "seq-macro",
+]
+
+[[package]]
+name = "gemm-common"
+version = "0.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "88027625910cc9b1085aaaa1c4bc46bb3a36aad323452b33c25b5e4e7c8e2a3e"
+dependencies = [
+ "bytemuck",
+ "dyn-stack",
+ "half",
+ "libm",
+ "num-complex",
+ "num-traits",
+ "once_cell",
+ "paste",
+ "pulp",
+ "raw-cpuid",
+ "rayon",
+ "seq-macro",
+ "sysctl",
+]
+
+[[package]]
+name = "gemm-f16"
+version = "0.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e3df7a55202e6cd6739d82ae3399c8e0c7e1402859b30e4cb780e61525d9486e"
+dependencies = [
+ "dyn-stack",
+ "gemm-common",
+ "gemm-f32",
+ "half",
+ "num-complex",
+ "num-traits",
+ "paste",
+ "raw-cpuid",
+ "rayon",
+ "seq-macro",
+]
+
+[[package]]
+name = "gemm-f32"
+version = "0.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "02e0b8c9da1fbec6e3e3ab2ce6bc259ef18eb5f6f0d3e4edf54b75f9fd41a81c"
+dependencies = [
+ "dyn-stack",
+ "gemm-common",
+ "num-complex",
+ "num-traits",
+ "paste",
+ "raw-cpuid",
+ "seq-macro",
+]
+
+[[package]]
+name = "gemm-f64"
+version = "0.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "056131e8f2a521bfab322f804ccd652520c79700d81209e9d9275bbdecaadc6a"
+dependencies = [
+ "dyn-stack",
+ "gemm-common",
+ "num-complex",
+ "num-traits",
+ "paste",
+ "raw-cpuid",
+ "seq-macro",
 ]
 
 [[package]]
@@ -4198,9 +4449,12 @@ version = "2.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ea2d84b969582b4b1864a92dc5d27cd2b77b622a8d79306834f1be5ba20d84b"
 dependencies = [
+ "bytemuck",
  "cfg-if",
  "crunchy",
  "num-traits",
+ "rand 0.9.5",
+ "rand_distr 0.5.1",
  "zerocopy",
 ]
 
@@ -4250,6 +4504,8 @@ dependencies = [
  "allocator-api2",
  "equivalent",
  "foldhash 0.2.0",
+ "serde",
+ "serde_core",
 ]
 
 [[package]]
@@ -5582,6 +5838,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6b0ca1155a9ecc25aa12e8313a119f32edf0255fea2f44839c4ac0a12b2ac157"
 dependencies = [
  "libc",
+ "stable_deref_trait",
 ]
 
 [[package]]
@@ -5976,6 +6233,7 @@ version = "0.4.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "73f88a1307638156682bada9d7604135552957b7818057dcef22705b4d509495"
 dependencies = [
+ "bytemuck",
  "num-traits",
 ]
 
@@ -6273,6 +6531,7 @@ checksum = "e3e0adef53c21f888deb4fa59fc59f7eb17404926ee8a6f59f5df0fd7f9f3272"
 dependencies = [
  "bitflags 2.13.2",
  "block2 0.6.2",
+ "libc",
  "objc2 0.6.5",
  "objc2-core-foundation",
 ]
@@ -6330,7 +6589,9 @@ checksum = "a0125f776a10d00af4152d74616409f0d4a2053a6f57fa5b7d6aa2854ac04794"
 dependencies = [
  "bitflags 2.13.2",
  "block2 0.6.2",
+ "dispatch2",
  "objc2 0.6.5",
+ "objc2-core-foundation",
  "objc2-foundation 0.3.2",
 ]
 
@@ -7401,6 +7662,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "pulp"
+version = "0.22.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "046aa45b989642ec2e4717c8e72d677b13edd831a4d3b6cf37d9a3e54912496a"
+dependencies = [
+ "bytemuck",
+ "cfg-if",
+ "libm",
+ "num-complex",
+ "paste",
+ "pulp-wasm-simd-flag",
+ "raw-cpuid",
+ "reborrow",
+ "version_check",
+]
+
+[[package]]
+name = "pulp-wasm-simd-flag"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1d8f70e07b9c3962945a74e59ca1c511bba65b6419468acc217c457d93f3c740"
+
+[[package]]
 name = "pxfm"
 version = "0.1.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7602,6 +7886,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rand_distr"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a8615d50dcf34fa31f7ab52692afec947c4dd0ab803cc87cb3b0b4570ff7463"
+dependencies = [
+ "num-traits",
+ "rand 0.9.5",
+]
+
+[[package]]
 name = "rand_pcg"
 version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7627,7 +7921,7 @@ checksum = "ca45419789ae5a7899559e9512e58ca889e41f04f1f2445e9f4b290ceccd1d08"
 
 [[package]]
 name = "ratatouille"
-version = "2026.11.0"
+version = "2026.12.0"
 dependencies = [
  "libc",
  "ratatui",
@@ -7735,6 +8029,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "raw-cpuid"
+version = "11.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "498cd0dc59d73224351ee52a95fee0f1a617a2eae0e7d9d720cc622c73a54186"
+dependencies = [
+ "bitflags 2.13.2",
+]
+
+[[package]]
 name = "raw-window-handle"
 version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7802,6 +8105,12 @@ dependencies = [
  "smallvec",
  "yoke",
 ]
+
+[[package]]
+name = "reborrow"
+version = "0.5.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "03251193000f4bd3b042892be858ee50e8b3719f2b08e5833ac4353724632430"
 
 [[package]]
 name = "redox_syscall"
@@ -8278,6 +8587,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "safetensors"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "79b079b829cb27a1c3c374341345ed2e8b2c0c839034522cee576c140bd7f846"
+dependencies = [
+ "hashbrown 0.16.1",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "salsa20"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8463,6 +8785,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cd0b0ec5f1c1ca621c432a25813d8d60c88abe6d3e08a3eb9cf37d97a0fe3d73"
 
 [[package]]
+name = "seq-macro"
+version = "0.3.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1bc711410fbe7399f390ca1c3b60ad0f53f80e95c5eb935e52268a0e2cd49acc"
+
+[[package]]
 name = "serde"
 version = "1.0.229"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8526,6 +8854,15 @@ dependencies = [
  "itoa",
  "serde",
  "serde_core",
+]
+
+[[package]]
+name = "serde_plain"
+version = "1.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ce1fc6db65a611022b23a0dec6975d63fb80a302cb3388835ff02c097258d50"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
@@ -9298,6 +9635,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "sysctl"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "01198a2debb237c62b6826ec7081082d951f46dbb64b0e8c7649a452230d1dfc"
+dependencies = [
+ "bitflags 2.13.2",
+ "byteorder",
+ "enum-as-inner",
+ "libc",
+ "thiserror 1.0.69",
+ "walkdir",
+]
+
+[[package]]
 name = "sysinfo"
 version = "0.40.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10023,7 +10374,7 @@ dependencies = [
  "log",
  "nom 8.0.0",
  "nom-language",
- "safetensors",
+ "safetensors 0.6.2",
  "serde_json",
  "tar",
  "tract-core",
@@ -10057,7 +10408,7 @@ dependencies = [
  "getrandom 0.2.17",
  "log",
  "rand 0.8.8",
- "rand_distr",
+ "rand_distr 0.4.3",
  "rustfft",
  "tract-nnef",
 ]

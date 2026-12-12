@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { CopyCode } from '../components/Code';
 import { highlightLine, languageReady, loadLanguage } from './sourceHighlight';
 
 export interface SourceViewerLine {
@@ -35,6 +36,7 @@ export default function SourceViewer({ lines, language, highlightRange }: Props)
   );
 
   return (
+    <div className="code-block">
     <pre className="detail-code detail-code--source">
       {highlighted.map((line) => (
         <div
@@ -53,5 +55,7 @@ export default function SourceViewer({ lines, language, highlightRange }: Props)
         </div>
       ))}
     </pre>
+    <CopyCode text={lines.map((line) => line.text).join('\n')} />
+    </div>
   );
 }

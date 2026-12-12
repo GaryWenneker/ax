@@ -439,7 +439,20 @@ async fn run_inner(
         }
     }
 
-    if let HookInstall::ManagedElsewhere(dir) =
+    if let Some(location) = seeding.shared_policy.as_deref() {
+        if let Err(e) = crate::commands::shared_policy::add(location, None) {
+            eprintln!(
+                "{}",
+                warn_line(format!("Shared policy not registered: {e}"))
+            );
+        }
+    }
+    if seeding.no_hooks {
+        println!(
+            "{}",
+            info_line("Git hooks skipped (--no-hooks); run `ax sync` or `ax sync --watch` to keep the index fresh.")
+        );
+    } else if let HookInstall::ManagedElsewhere(dir) =
         install_git_sync_hooks(&root).map_err(|e| e.to_string())?
     {
         eprintln!(

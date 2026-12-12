@@ -88,6 +88,15 @@ async fn call(engine: &mut McpEngine, args: Value) -> Value {
 fn text(v: &Value) -> &str {
     v["content"][0]["text"].as_str().unwrap()
 }
+/// The context marker a preflight reply hands out (`ctx`).
+fn ctx_of(v: &Value) -> String {
+    let text = match v.get("content") {
+        Some(_) => text(v),
+        None => v["inject"].as_str().unwrap(),
+    };
+    let start = text.find("<ax_ctx id=\"").expect("ctx marker") + "<ax_ctx id=\"".len();
+    text[start..].split('"').next().unwrap().to_string()
+}
 
 #[tokio::test]
 async fn compaction_resends_required_policy_with_the_same_durable_session() {
@@ -103,15 +112,25 @@ async fn compaction_resends_required_policy_with_the_same_durable_session() {
     )
     .await;
     assert!(text(&first).contains("Keep the isolation invariant."));
-    let second = call(
+    let ctx = ctx_of(&first);
+    // Without the marker (a subagent, a new process) the body comes again.
+    let other = call(
         &mut engine,
         json!({"session":"same", "context_epoch":"one"}),
     )
     .await;
+    assert!(text(&other).contains("Keep the isolation invariant."));
+    let second = call(
+        &mut engine,
+        json!({"session":"same", "context_epoch":"one", "ctx": ctx}),
+    )
+    .await;
     assert!(!text(&second).contains("Keep the isolation invariant."));
+    // A new epoch means the context was compacted: the old marker no longer
+    // withholds anything.
     let reset = call(
         &mut engine,
-        json!({"session":"same", "context_epoch":"two"}),
+        json!({"session":"same", "context_epoch":"two", "ctx": ctx}),
     )
     .await;
     assert!(text(&reset).contains("Keep the isolation invariant."));
@@ -215,10 +234,11 @@ async fn embedded_adapter_uses_the_same_compaction_contract() {
         .as_str()
         .unwrap()
         .contains("Required embedded constraint"));
+    let ctx = ctx_of(&first);
     let next = ax_mcp::call_tool(
         &mut engine,
         "ax_preflight",
-        json!({"session":"embedded", "context_epoch":"one"}),
+        json!({"session":"embedded", "context_epoch":"one", "ctx": ctx}),
     )
     .await
     .unwrap();
@@ -229,7 +249,7 @@ async fn embedded_adapter_uses_the_same_compaction_contract() {
     let reset = ax_mcp::call_tool(
         &mut engine,
         "ax_preflight",
-        json!({"session":"embedded", "context_reset":true}),
+        json!({"session":"embedded", "context_reset":true, "ctx": ctx}),
     )
     .await
     .unwrap();
@@ -438,12 +458,19 @@ async fn policy_provenance_is_delta_delivered_and_rehydrated_after_reset() {
         .unwrap()
         .iter()
         .any(|s| s["id"] == "provenance" && s["scope"] == "project"));
-    let second = call(&mut engine, args.clone()).await;
+    let ctx = ctx_of(&first);
+    let mut again = args.clone();
+    again["ctx"] = json!(ctx);
+    let second = call(&mut engine, again).await;
     assert!(second["structuredContent"]["policySources"]
         .as_array()
         .unwrap()
         .is_empty());
-    let reset = call(&mut engine, json!({"session":"same", "context_reset":true})).await;
+    let reset = call(
+        &mut engine,
+        json!({"session":"same", "context_reset":true, "ctx": ctx}),
+    )
+    .await;
     assert!(reset["structuredContent"]["policySources"]
         .as_array()
         .unwrap()

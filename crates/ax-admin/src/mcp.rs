@@ -174,6 +174,9 @@ impl Default for Limits {
 pub struct RemoteInfo {
     pub server_name: String,
     pub server_version: String,
+    /// The server's build stamp (serverInfo `commit`, `builtAt`), empty from an older server.
+    pub server_commit: String,
+    pub server_built_at: String,
     pub protocol_version: String,
     pub tools: Vec<Value>,
 }
@@ -184,6 +187,8 @@ struct Session {
     version: String,
     server_name: String,
     server_version: String,
+    server_commit: String,
+    server_built_at: String,
 }
 
 pub struct Remote {
@@ -395,6 +400,8 @@ impl Remote {
             version: version.to_owned(),
             server_name: field("name"),
             server_version: field("version"),
+            server_commit: field("commit"),
+            server_built_at: field("builtAt"),
         };
         // The server acknowledges this notification with 202. A server that
         // ignores it still works, so only authentication problems are fatal.
@@ -494,6 +501,8 @@ impl Remote {
         Ok(RemoteInfo {
             server_name: session.server_name.clone(),
             server_version: session.server_version.clone(),
+            server_commit: session.server_commit.clone(),
+            server_built_at: session.server_built_at.clone(),
             protocol_version: session.version.clone(),
             tools,
         })

@@ -199,7 +199,19 @@ pub fn checked_session_id(raw: &str) -> Result<&str, String> {
 
 /// A request as the turn registry keeps it.
 pub(crate) fn summary_line(prompt: &str) -> String {
-    clip_line(&crate::redact::redact_text(prompt), SUMMARY_MAX_CHARS)
+    clean_summary(prompt)
+}
+
+/// A request's readable line: its human text without envelopes, cut at a word;
+/// a message with no words of its own is named by its envelope ("Task update").
+pub fn clean_summary(prompt: &str) -> String {
+    let redacted = crate::redact::redact_text(prompt);
+    crate::envelope::clean_title(&redacted, SUMMARY_MAX_CHARS).unwrap_or_else(|| {
+        crate::envelope::unwrap(&redacted)
+            .kind
+            .map(|k| format!("{} message", k.label()))
+            .unwrap_or_default()
+    })
 }
 
 fn clip_line(text: &str, max: usize) -> String {
@@ -220,10 +232,9 @@ fn clip_line(text: &str, max: usize) -> String {
 
 /// A provisional session title from a prompt: its first non-empty line, redacted and clipped.
 pub fn provisional_title(prompt: &str) -> Option<String> {
-    // A request a project or coordinator wrapped is titled by what the person asked.
-    let spoken = spoken_text(&crate::work_overview::request_text(prompt));
-    let title = clip_line(&crate::redact::redact_text(&spoken), TITLE_MAX_CHARS);
-    (!title.is_empty()).then_some(title)
+    // A request a project or coordinator wrapped is titled by what the person asked;
+    // a message with no words of its own (a notification, a bare link) is no title.
+    crate::envelope::clean_title(&crate::redact::redact_text(prompt), TITLE_MAX_CHARS)
 }
 
 /// Tags whose content is what the person typed: kept, the tags dropped.
@@ -297,7 +308,9 @@ pub async fn register_session(
     root: &Path,
     input: RegisterSession,
 ) -> Result<SessionRecord, String> {
-    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let pool = crate::project_store::open_project_pool(root)
+        .await
+        .map_err(|e| e.to_string())?;
     register_session_with(&pool, &project_scope(root), input).await
 }
 
@@ -356,7 +369,9 @@ pub(crate) async fn register_session_with(
 /// Mark a session completed. Notes, turns and memories stay. Returns the session and
 /// whether this call changed it (ending an ended session changes nothing).
 pub async fn end_session(root: &Path, session_id: &str) -> Result<(SessionRecord, bool), String> {
-    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let pool = crate::project_store::open_project_pool(root)
+        .await
+        .map_err(|e| e.to_string())?;
     end_session_with(&pool, &project_scope(root), session_id).await
 }
 
@@ -427,7 +442,9 @@ pub async fn resume_session(
     root: &Path,
     session_id: &str,
 ) -> Result<(SessionRecord, bool), String> {
-    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let pool = crate::project_store::open_project_pool(root)
+        .await
+        .map_err(|e| e.to_string())?;
     resume_session_with(&pool, &project_scope(root), session_id).await
 }
 
@@ -465,7 +482,9 @@ pub async fn link_session_spec(
     spec_id: Option<&str>,
     plan_id: Option<&str>,
 ) -> Result<(), String> {
-    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let pool = crate::project_store::open_project_pool(root)
+        .await
+        .map_err(|e| e.to_string())?;
     let project = project_scope(root);
     let id = checked_session_id(session_id)?;
     register_session_with(
@@ -515,7 +534,9 @@ pub struct TurnStart {
 /// active again), gives it a title from the first prompt, and adds the turn with the
 /// next sequence number. A retry with the same turn id adds nothing.
 pub async fn record_turn_start(root: &Path, start: TurnStart) -> Result<TurnRecord, String> {
-    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let pool = crate::project_store::open_project_pool(root)
+        .await
+        .map_err(|e| e.to_string())?;
     record_turn_start_with(&pool, &project_scope(root), start).await
 }
 
@@ -562,10 +583,7 @@ pub(crate) async fn record_turn_start_with(
     .bind(project)
     .bind(&session)
     .bind(&turn)
-    .bind(clip_line(
-        &crate::redact::redact_text(&start.prompt),
-        SUMMARY_MAX_CHARS,
-    ))
+    .bind(clean_summary(&start.prompt))
     .bind(non_empty(start.agent_turn_id))
     .bind(non_empty(Some(start.source)).unwrap_or_else(|| "cli".into()))
     .bind(&origin)
@@ -602,7 +620,9 @@ pub async fn record_turn_end(
     memory_id: Option<&str>,
     ended_at_ms: i64,
 ) -> Result<Option<TurnRecord>, String> {
-    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let pool = crate::project_store::open_project_pool(root)
+        .await
+        .map_err(|e| e.to_string())?;
     record_turn_end_with(
         &pool,
         &project_scope(root),
@@ -705,7 +725,9 @@ fn session_from_row(row: &sqlx::sqlite::SqliteRow, now: i64) -> Result<SessionRe
 
 /// One registered session of this project.
 pub async fn get_session(root: &Path, session_id: &str) -> Result<Option<SessionRecord>, String> {
-    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let pool = crate::project_store::open_project_pool(root)
+        .await
+        .map_err(|e| e.to_string())?;
     get_session_with(&pool, &project_scope(root), session_id).await
 }
 
@@ -731,7 +753,9 @@ pub async fn list_sessions(
     root: &Path,
     filter: &SessionFilter,
 ) -> Result<Vec<SessionRecord>, String> {
-    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let pool = crate::project_store::open_project_pool(root)
+        .await
+        .map_err(|e| e.to_string())?;
     list_sessions_with(&pool, &project_scope(root), filter).await
 }
 
@@ -851,7 +875,9 @@ pub async fn session_turn_records(
     root: &Path,
     session_id: &str,
 ) -> Result<Vec<TurnRecord>, String> {
-    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let pool = crate::project_store::open_project_pool(root)
+        .await
+        .map_err(|e| e.to_string())?;
     session_turns_with(&pool, &project_scope(root), session_id).await
 }
 
@@ -886,7 +912,9 @@ pub async fn fill_origins(root: &Path, matches: &mut [serde_json::Value]) {
     if missing.is_empty() {
         return;
     }
-    let Ok(pool) = open_pool().await else { return };
+    let Ok(pool) = crate::project_store::open_project_pool(root).await else {
+        return;
+    };
     let Ok(rows) = sqlx::query(
         "SELECT memory_id, session_id, turn_id FROM ax_session_turn
          WHERE project_id = ?1 AND memory_id IN (SELECT value FROM json_each(?2))
@@ -919,6 +947,48 @@ pub async fn fill_origins(root: &Path, matches: &mut [serde_json::Value]) {
     }
 }
 
+/// The first real ask of each session, from its recorded turns: the first turn whose
+/// stored prompt holds words of its own once envelopes are taken off, and whether
+/// that is the session's very first turn. A session whose turns kept only an
+/// envelope's first line (`<relay …>`) gets none here.
+pub async fn first_asks(
+    root: &Path,
+    session_ids: &[String],
+) -> Result<std::collections::HashMap<String, (bool, String)>, String> {
+    let mut out = std::collections::HashMap::new();
+    if session_ids.is_empty() {
+        return Ok(out);
+    }
+    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let rows = sqlx::query(
+        "SELECT session_id, prompt_summary FROM ax_session_turn
+         WHERE project_id = ?1 AND session_id IN (SELECT value FROM json_each(?2))
+         ORDER BY session_id, seq, started_at_ms, turn_id",
+    )
+    .bind(project_scope(root))
+    .bind(serde_json::to_string(session_ids).unwrap_or_else(|_| "[]".into()))
+    .fetch_all(&pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let mut seen = std::collections::HashSet::new();
+    for row in rows {
+        let (Ok(session), Ok(prompt)) = (
+            row.try_get::<String, _>("session_id"),
+            row.try_get::<String, _>("prompt_summary"),
+        ) else {
+            continue;
+        };
+        let first = seen.insert(session.clone());
+        if out.contains_key(&session) {
+            continue;
+        }
+        if let Some(title) = crate::envelope::clean_title(&prompt, TITLE_MAX_CHARS) {
+            out.insert(session, (first, title));
+        }
+    }
+    Ok(out)
+}
+
 /// JSON shape shared by CLI `--json`, MCP `structuredContent` and ax-admin.
 pub fn session_json(record: &SessionRecord) -> serde_json::Value {
     serde_json::to_value(record).unwrap_or(serde_json::Value::Null)
@@ -926,7 +996,7 @@ pub fn session_json(record: &SessionRecord) -> serde_json::Value {
 
 /// When this project's last turn started (any source), if it has one.
 pub async fn last_turn_started(root: &Path) -> Option<i64> {
-    let pool = open_pool().await.ok()?;
+    let pool = crate::project_store::open_project_pool(root).await.ok()?;
     let project = project_scope(root);
     sqlx::query_scalar::<_, Option<i64>>(
         "SELECT MAX(started_at_ms) FROM ax_session_turn WHERE project_id = ? AND source != 'import'",
@@ -942,7 +1012,9 @@ pub async fn last_turn_started(root: &Path) -> Option<i64> {
 /// log and memories it wrote stay. Returns whether the session existed.
 pub async fn delete_session(root: &Path, session_id: &str) -> Result<bool, String> {
     let id = checked_session_id(session_id)?;
-    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let pool = crate::project_store::open_project_pool(root)
+        .await
+        .map_err(|e| e.to_string())?;
     let project = project_scope(root);
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
     sqlx::query("DELETE FROM ax_session_turn WHERE project_id = ? AND session_id = ?")

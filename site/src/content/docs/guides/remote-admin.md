@@ -178,9 +178,15 @@ A server that was started with `ax mcp remote serve --config <file>` and has sto
 
 How it finds them: while it runs, `ax mcp remote serve` keeps a small file per server in `~/.ax/remote-mcp/runtime/` (`AX_REMOTE_RUNTIME_DIR` overrides the folder). It holds the local address, the project addresses and, for a later start, the paths above. It holds no key, token or project path. A server only counts as running when it answers its `/health` check, so a file left by a server that crashed shows it as stopped. Only `http://` addresses on this computer are offered. A server bound to a specific network address other than loopback, or running in a container, is not listed; enter its address by hand.
 
-Below the form and below the list of saved connections, the connect screen shows a **Quick start** card with the commands for a computer where Ax is already set up: start the Ax server (`ax mcp remote serve`), create an admin key (`ax mcp remote key`) and start `ax-admin` again on the port it runs on now. Each has a copy button, and the program name and its flags are shown in colour.
+Below the form and below the list of saved connections, the connect screen shows **Ax on this computer** (the [Environments](#environments-every-ax-on-this-computer) list) and a **Quick start** card with the commands for a computer where Ax is already set up: start the Ax server (`ax mcp remote serve`), create an admin key (`ax mcp remote key`) and start `ax-admin` again on the port it runs on now. Each has a copy button, and the program name and its flags are shown in colour.
 
-The **information** button next to **On this computer**, and **First time? All set-up steps** in the Quick start card, show the steps to set up, configure and start such a server, each with a copy button: index the project, create the configuration and an API key with `ax mcp remote init`, start the server on a fixed port, and connect with that key. In Windows PowerShell the commands use `"$HOME\.ax\remote-mcp.json"`.
+The commands are written for the computer AX Admin runs on, which AX Admin detects itself: on macOS and Linux for a POSIX shell (`ax`, `~/.ax/…`), on Windows for PowerShell (`ax.exe`, `"$env:USERPROFILE\.ax\remote-mcp.json"`). A command that has to run in the project folder starts with `cd "<folder>"`, quoted for that shell. The card names the folder it is for, the port, and that it is on this computer; it takes a saved environment (a running one first), else a server that announces itself, else a placeholder folder to replace.
+
+![Ax on this computer on the connect screen: a started environment with its pid, version, uptime and health](/screenshots/ax-admin-environments.png)
+
+![The Quick start card: the folder, the port and commands that start with cd into it](/screenshots/ax-admin-environments-quick-start.png)
+
+The **information** button next to **On this computer**, and **First time? All set-up steps** in the Quick start card, show the steps to set up, configure and start such a server, each with a copy button and each starting in the project folder: index the project, create the configuration and an API key with `ax mcp remote init`, start the server on a fixed port, and connect with that key.
 
 ### API key
 
@@ -214,6 +220,74 @@ ax-admin's own reads (its pages polling the environment) are not listed: a read 
 
 The list reloads every 15 seconds. A call that arrives while you look has a highlight sweep its text once from left to right; with reduced motion its tool name shows in the accent color for a moment instead.
 
+#### Prompts, follow-ups and noise
+
+A call that carries the user's prompt (`ax_preflight` with `prompt` or `ax preflight --prompt`, `ax_answer` and `ax answer` with their question, `ax turn begin`) shows a prompt icon and the prompt as a second line under its tool. The line is cut to fit; hover it for the whole prompt.
+
+Some calls continue an earlier one:
+
+- A preflight that left the answer model's step pending answers `<ax_model_pending job="pf_…">`. The call that picks it up (`ax_preflight` with `modelJob`, or `ax preflight --model-job pf_… --wait` / `--skip`) is a follow-up of the call whose answer named that job.
+- An `ax_expand` of an id is a follow-up of the call whose answer carried that id (best effort: the log matches the id in the part of the answer it kept).
+
+A follow-up shows **follow-up of #47440**, a link that opens that call; the earlier call shows **follow-ups: #47441**. A follow-up carries no prompt of its own; its detail shows the prompt of the call it continues.
+
+An open call shows, in this order:
+
+- **Prompt**: the whole user prompt; for a follow-up the prompt of its origin call, marked as such.
+- **Sent to ax**: the arguments or the command line, secrets masked.
+- **ax answered**: the start of the answer. The log keeps the first 4,096 bytes of each answer, so a longer answer reads, for example, "log keeps the first 4,000 of 7,127 chars the agent got": the agent got all 7,127, the log kept the start.
+- The session, as a named session link, and the follow-up links.
+
+The characters and tokens of a call are what the agent got: the whole reply text, any token-budget hint included, counted with the o200k tokenizer.
+
+A preflight reply measures its **noise**: the share of the reply with no relation to the prompt. A preflight row carries it as a small badge (**noise 12%**), the open call as a line, and the Call log header shows the average noise of the preflight calls under the current filter (tool and session).
+
+The prompt, the origin call and the noise are stored with every new call (`prompt`, `origin_call_id` and `noise_ratio` in the call log of the usage database). For calls logged before ax stored them, the prompt and the follow-up link are read from the request the call kept (`preflight --prompt …`, `--model-job pf_…`, the JSON arguments), so older rows show them too; nothing is written back. Older calls have no noise figure.
+
+#### Preflight quality
+
+**Activity › Preflight quality** (next to the Call log, and as a tile on the Overview) scores every `ax_preflight` call by what the agent did with it in the same turn. The turn is the session's later calls up to its next preflight, at most two hours.
+
+![Preflight quality: the trend per agent and every preflight call of the period](/screenshots/ax-admin-preflight-quality.png)
+
+The Overview tile shows the 14-day averages and a relevance sparkline; its link opens the page.
+
+![The Overview tile: relevance, noise and missing over 14 days](/screenshots/ax-admin-detail-preflight-quality-tile.png)
+
+ax splits each preflight reply into items: rules and skills with their bodies, rules named without a body, memories, indexed source snippets, cached answers listed in `<ax_session_context>`, and other blocks. Protocol lines (`<ax_chat>`, `<ax_ctx>`, `<ax_left_out>`, `<ax_budget>`) count in the size but are not scored. A later call **uses** an item when it:
+
+- expands it (`ax_expand` with a cached answer's id);
+- opens it (`ax_rules` or `ax_skill` with its id or name, `ax_recall` with a memory id);
+- touches its file (a graph call, `ax_files`, or `ax_guard` before an edit, naming the path of a snippet or of a cached answer);
+- cites its id in its arguments;
+- or the next preflight lists it in `used` (`ax turn finish --used rule:…,skill:…` does the same).
+
+| Score | Definition | Good |
+|---|---|---|
+| Relevance | used items / scored items | high |
+| Noise | (characters of unused items + characters of duplicates) / characters injected. A duplicate is an item sent twice in one reply, or a body of 200 characters or more that the previous preflight of the session (within four hours) already sent | low |
+| Missing | fetches of the turn that matched no injected item (`ax_recall`, `ax_explore`, `ax_node`, `ax_search`, `ax_context`, `ax_callers`, `ax_callees`, `ax_impact`, `ax_path`, `ax_history`, `ax_rules`, `ax_skill`, `ax_project_memory`, `ax_files`), each target once / (those + used items) | low |
+| Size and latency | tokens and characters the agent got, milliseconds | |
+
+The page shows the averages of the period (7, 30 or 90 days), a trend of one score per day or week, per agent or client or for all, and every preflight call of the period as one virtual list. A row opens the call in a blade: each injected item marked used (and how, by which call) or unused, duplicates flagged, the fetches that were missing with their tokens, the first 4 KB of what preflight sent, and links to the session, its calls and the turn.
+
+![A preflight call: what was injected, used or unused, and what the agent fetched later](/screenshots/ax-admin-detail-preflight-quality-blade.png)
+
+What it can and cannot see:
+
+- Since this version ax stores the list of items with every preflight call (`inject_items` in the call log of the usage database: kind, id and characters per item, a few hundred bytes). Calls logged before that are scored from the first 4 KB of the reply the log kept, and are marked **partial**.
+- Reads and edits an agent makes with its own tools (Read, Edit, Grep) are not in the call log. An item counts as used through them only when the agent also called `ax_guard`, a graph tool, or reported it in `used`. Relevance is therefore a lower bound.
+
+The same figures come from `ax_logs` with `quality`:
+
+```bash
+ax tool ax_logs --args '{"quality": {"trend": "week", "byAgent": true}}'
+ax tool ax_logs --args '{"quality": {"offset": 0, "limit": 50}}'
+ax tool ax_logs --args '{"quality": {"callId": 48211}}'
+```
+
+The page also shows **Rule violations: emoji**: per agent the answers that used an emoji outside the allowed moments, and a list of them (see [Emoji in agent answers](/guides/emoji-moments/)). `ax_logs` with `{"quality": {"violations": "emoji"}}` returns the same.
+
 **Disconnect**, next to Connections, stops using the current environment without removing anything. The connect screen then only lists the saved connections: select one and choose **Connect** (or press Enter). To add, test, edit or remove one, use **Connections** at the top right, the same panel as in the title bar; its **Add connection** also lists the Ax servers found on this computer.
 
 Saved connections stay saved across restarts: names and addresses in `~/.ax-admin/connections.json`, keys in the OS credential store. After a restart, `ax-admin` opens the environment that was active last, also after a Disconnect: Disconnect only lasts until `ax-admin` stops.
@@ -223,6 +297,75 @@ List the saved connections from a terminal (names and addresses only):
 ```bash
 ax admin connections
 ```
+
+## Environments: every ax on this computer
+
+**System > Environments** (also on the connect screen as **Ax on this computer**) lists every `ax mcp remote serve` on this computer, one per folder and port, and lets you control several at the same time. For each it shows:
+
+- **Folder** where ax runs, marked **This computer**, and the **port** it listens on (loopback only).
+- **Status**: Running (its `/health` answers 200), Not healthy (it listens but health is not 200), Stopped, or Port in use (another program holds the port).
+- **PID**, **version** (from `ax version` of the program that runs), **uptime** and the **health** answer or the reason there was none.
+- **Started here** when AX Admin started that very process, and **Managed by launchd / systemd / windows-service / ax-stack** when a service manager keeps it alive.
+
+![Environments: folder, port, status, pid, version, uptime and health, with Restart, Stop and In use](/screenshots/ax-admin-environments-page.png)
+
+**Add environment** opens a blade with the folder (a text box with the folders AX Admin already knows as suggestions), the port with a free port suggested, an optional name and an optional configuration (by default `.ax/remote-mcp.json` in the folder). The list is kept in `~/.ax/admin-environments.json`, in your ax configuration and never in a project or in git. Servers that announce themselves but are not in the list are shown under **Other ax on this computer**, with **Add to list**.
+
+![Add environment: folder, port with a free one suggested, name and configuration](/screenshots/ax-admin-environments-add.png)
+
+What each action does:
+
+- **Start** runs `ax mcp remote serve --config <configuration> --bind 127.0.0.1 --port <port>` in the folder, in the background, with the `ax` beside AX Admin (or on the PATH). Its output goes to `~/.ax-admin/logs/env-<id>.log`, and it keeps running when AX Admin stops. A folder without a configuration is not started; the drawer shows the commands to set it up.
+- **Stop** and **Restart** stop a process AX Admin started itself (same pid and start time as recorded) at once. Any other `ax mcp remote serve` on the port is only stopped after you confirm it in a dialog that names its pid and command line. A program that is not `ax mcp remote serve` is never stopped.
+![Stopping an ax that AX Admin did not start asks first, naming its pid and command line](/screenshots/ax-admin-environments-confirm.png)
+
+- An ax that **launchd, systemd, a Windows service or ax-stack** manages is never stopped or restarted from here, because the manager would start it again. Its drawer shows the commands for that manager instead, such as `ax-stack restart` or `launchctl kickstart -k gui/<uid>/<label>` on a Mac.
+- **Use** switches AX Admin to a saved connection on that port; **Connect…** opens the connection form with the project address filled in, for the API key. **In use** marks the environment AX Admin looks at now.
+
+**Open** shows an environment in a drawer: folder, address, configuration, process, command line, version, health, log file, and every command for it for the shell of this computer, each starting with `cd` into its folder.
+
+![An environment opened: what runs, and its commands for macOS, each starting with cd into the folder](/screenshots/ax-admin-environments-detail.png)
+
+### When ax isn't running
+
+When the ax AX Admin looks at does not answer, every page shows **ax isn't running · Start ax**. AX Admin notices it while you stay on a page: it looks at the environment's `/health` every 10 seconds while the tab is visible (one light request, no MCP call), waits longer, up to a minute, while ax stays away, and removes the banner by itself when ax answers again, also when it was started somewhere else. The banner sits above the usual "is unavailable" message, with the folder and the port. **Start ax** starts that environment the same way **Start** on the Environments page does and connects again once it answers; when it fails, the banner shows why, with the last lines of its log. An ax managed by launchd, systemd, a Windows service or ax-stack is not started from here: the banner names the manager instead. For a port on this computer that is not in the list yet, the banner asks for the folder first and adds it to Environments.
+
+![ax isn't running · Start ax, with the folder and port of the environment](/screenshots/ax-admin-start-ax.png)
+
+### Initialize a project
+
+**Initialize a project…** (on the Environments page and the connect screen, and **Initialize project…** in an environment's drawer) runs `ax init` in a folder on this computer without a terminal. A saved environment whose folder has no ax project yet shows **Not initialized** and **Initialize** instead of **Start**.
+
+![A folder that was never initialized: Not initialized, with Initialize instead of Start](/screenshots/ax-admin-init-not-initialized.png)
+
+The blade asks for:
+
+- **Folder**: the full path, with the folders you initialized before and the ones AX Admin knows as suggestions.
+- **Skills and rules**: the `ax init --profile`: Clean (the default), Recommended or Full.
+- **IDEs and agents to connect**: **Let ax choose** (the IDEs saved for the project, else the ones found on this computer), or tick them yourself; none ticked connects none.
+- **Monorepo** (`--workspace`), and **Serve it for AX Admin on port** with a free port suggested: this also runs `ax mcp remote init`, which writes `.ax/remote-mcp.json` with an admin key. AX Admin keeps that key in memory to connect and never shows it or sends it to the browser.
+- **Git hooks** (on by default): the hooks that run `ax sync` after commit, merge and checkout. Untick it to pass `ax init --no-hooks`; keep the index fresh with `ax sync` or `ax sync --watch` instead.
+- **Claude Code status line** (on by default): when Claude Code is connected, `ax init` sets Claude Code's status line to [`ax statusline`](/reference/cli/#ax-statusline), which records Claude's plan limits for the Usage page; a status line you already have keeps running first. Untick it and the command gets `--no-statusline`, shown in **What runs**.
+
+The blade also says what `ax init` changes outside the folder: the Cursor savings hook for your user account (`~/.cursor/hooks.json` with `ax-session-model.sh`), and the import of the Claude and Cursor savings logs. That hook is shared by every project and stays when the project is removed. See [Agent hooks](/guides/agent-hooks/) for every hook ax adds per agent.
+
+Under the options it shows the exact commands for the shell of this computer, starting with `cd` into the folder. **Initialize** runs them and shows their output while they run.
+
+![Initialize a project: folder, skills and rules, IDEs, monorepo and serving port](/screenshots/ax-admin-init-blade.png)
+
+When it is done, **Start and connect** adds the folder to Environments (or uses the one that is there), starts it and switches AX Admin to it.
+
+![Done: the commands and their output, with Start and connect](/screenshots/ax-admin-init-done.png)
+
+Safety:
+
+- A folder that already has `.ax` is refused unless you tick **Re-run on an existing project**. `ax init` then only syncs: `.ax`, `ax.db` and an existing `.ax/remote-mcp.json` stay as they are. AX Admin never passes `--force`.
+- The folder must be an existing absolute path; the root of the disk and your home folder are refused.
+- Init runs through AX Admin's own loopback API with its request token, like Start and Stop, and only on this computer.
+
+![An existing project: refused until Re-run on an existing project is ticked](/screenshots/ax-admin-init-rerun.png)
+
+Every action is a request to AX Admin's own loopback address with its request token, like every other change; nothing else on the network can start or stop an ax. Tested on macOS; the Linux (`ss`, `/proc`, systemd) and Windows (`netstat`, PowerShell, `tasklist /svc`) paths are written for those systems but not yet run there.
 
 ## Where credentials are kept
 
@@ -257,21 +400,23 @@ The sidebar follows the Command Center (`ax web`): first what you manage (policy
 | | Vendors | same | What ax can do with each vendor runtime found on the server |
 | | Budgets | same | Limits on runs and money per scope and period, with what is used and what is left |
 | | Audit trail | same | Who changed, started or stopped what |
-| Code | Search | `ax_search` | Symbol search with kinds and files; a result opens the symbol |
+| Code | Search | `ax_search` | Symbol search with kinds and files; a result opens the symbol. With a search model on, also by meaning; with an answer model, search terms and a short answer |
 | | Symbol | `ax_node`, `ax_callers`, `ax_callees`, `ax_impact` | Source, callers, callees and impact of one symbol |
 | | Explore | `ax_explore` | Ask how something works |
 | | Architecture | `ax_graph`, `ax_insights`, `ax_report` | Map: the code graph as a live force layout (hover, select, filter, density, as-of, domain overlay, export); Insights: subsystems, the most connected symbols and surprising links; Report: the architecture report |
 | | Files | `ax_files` (admin) | The indexed files as a tree, with language, size, symbols and parse problems per file |
 | Reference | Vault | `ax_memory_manage`, `ax_recall`, `ax_history`, `ax_remember` | The memories kept on purpose, newest first, each with the icon and name of its kind. **Scope** switches to the records ax writes by itself (turns, graph changes, file changes) or to everything; the kind menu lists every kind with its count, next to filters by text and on/off, and a memory opens with its full text; a memory names the session it was stored in, with jumps to that session, to its other memories and to its calls; with write access switch off, edit, forget and add; **Ask by meaning** finds memories that answer a question; an open memory shows "Context per recall": its tokens split into title, text, tags and files |
-| | History | `ax_history`, `ax_recall` | What was done when, per day: period buttons (Today, Yesterday, This week, Last week, Last 30 days, This month, Last month, Dates), a field for a topic, file or symbol, and filters for agent, folder or project, commit and session. Each day shows the chats with their requests and answers, and the commits; older weeks load while scrolling. **Memories from this period** searches the memories of the chosen period. See [What did I do when?](/guides/memory/#what-did-i-do-when) |
-| | Project memory | `ax_project_memory` | The [project memory](/guides/project-memory/) of `.agents/memory/`: the index, open, edit and delete a note, **New note**, and **What an agent gets** to preview the preflight block for a prompt. Changes need write access |
+| | History | `ax_history`, `ax_recall` | What was done when: one search box for a question in your own words, a topic, file, symbol or commit; period buttons (All time, Today, Yesterday, This week, Last week, Last 30 days, This month, Last month, Dates) and filters for agent, folder or project, commit and session. With an empty box a timeline per day, its header sticky with the day's counts: chats with agent, folder and requests, commits with short hash, subject and repository, and three or more commits in a row folded into a burst; an open chat shows its requests and answers, the files it touched, the commits that followed, its memories and its session by name; older weeks are read as they scroll into view. A question gets a written answer above the chats, commits and memories it found. See [What did I do when?](/guides/memory/#what-did-i-do-when) |
+| | Project memory | `ax_project_memory` | The [project memory](/guides/project-memory/) of `.ax/memory/`: the index, open, edit and delete a note, **New note**, and **What an agent gets** to preview the preflight block for a prompt. Changes need write access |
 | | Sessions | `ax_sessions` (admin), else `ax_session`, `ax_durable` | With the admin grant: every agent session of the project with its objective, agent, model, decisions, open questions, files and the memories it left behind. A session opens with "Context from ax": the tokens ax put into the agent's context, as a total, one stacked bar and a row per part (policy, code graph, memory, session notes, cache reads, specs, other) that opens to its tools; turns and list rows carry the same count as a badge. A session also shows its own rows of the call log, with a jump to the Call log and to its memories in the Vault. Without it: this connection's own working context |
-| Activity | Call log | `ax_logs` (admin) | MCP calls handled for this project: time, tool, result, duration, tokens and characters sent, tokens saved and file reads avoided; filter by tool, session or failures, a compact table per tool; a call of a known session opens with "Context at this call": what ax had put into that session's context up to and including the call, split the way a session's "Context from ax" is, with the part and the tool of the call marked and opened; a call opens with what was sent to ax and what ax answered (colour-highlighted: JSON, YAML front matter and XML, also XML tags around plain text such as a wrapped prompt; secrets masked), its savings and jumps to its session and to that session's memories; a call an ax part made itself (ax-admin, `ax_sync`, `ax_offline` and the other upkeep tools) carries the tag **internal** and counts in no total |
+| Activity | Call log | `ax_logs` (admin) | MCP calls handled for this project: time, tool, result, duration, tokens and characters sent, tokens saved and file reads avoided; filter by tool, session or failures, a compact table per tool; a call of a known session opens with "Context at this call": what ax had put into that session's context up to and including the call, split the way a session's "Context from ax" is, with the part and the tool of the call marked and opened; a call opens with what was sent to ax and what ax answered, secrets masked and shown as what it is: JSON pretty-printed and coloured, also a piece of a larger JSON that does not parse on its own (an `ax_expand` page, a clipped preview), XML coloured (a long line of it put on lines, also a piece of a document, and XML tags around plain text such as a wrapped prompt), YAML front matter coloured, and Markdown formatted with headings, lists, coloured code blocks and links that open in a new tab; its savings and jumps to its session and to that session's memories; every session shows by its name (its title or first request) with its short id beside it, never as a bare id; in Hardcore mode **Raw data** shows the whole record as a tree that scrolls both ways inside its frame; a call an ax part made itself (ax-admin, `ax_sync`, `ax_offline` and the other upkeep tools) carries the tag **internal** and counts in no total |
+| | Preflight quality | `ax_logs` (admin) | Per `ax_preflight` call: relevance (share of injected items the agent used in the same turn), noise (unused and duplicate characters), missing context (fetches preflight could have given), tokens and time; a trend per day or week by agent, every call as a virtual list, a call in a blade with each item used or unused. See [Preflight quality](#preflight-quality) |
 | | Stats | `ax_status`, `ax_cache_status` | Index size, languages, symbol and link kinds, freshness, unresolved references and cache counts, on one screen |
-| | Usage | `ax_logs`, `ax_cost`, `ax_tool_economics`, `ax_budget`, `ax_optimization_advice` (admin) | Dashboard (one screen on a tall window, a scrolling page on a laptop): savings figures for a chosen period (last 100 or 500 calls, today, 7 days) with the exact time span; a chart of saved and sent tokens per time slice with axes, a tooltip per bar and the running total; savings per tool (calls, sent, without ax, saved, % saved); the best call, average and median saving; the budget with month-to-date spend (from twice the budget the ring shows the multiple, such as 12x, and the amount over), and in Pro mode an Edit budget form (amount, currency, dollar rate, working days, on or off) that calls `ax_budget` `action: "set"` after a confirmation, plus Reset and Undo reset, which restart or restore budget counting with `action: "reset"` after a confirmation and delete nothing; what this project saved this month in tokens and in money (at the input price of the reference model), with the number of graph calls, and a sentence that says why when it is 0; tokens and cost for this month (model calls, tokens split by input, output, cache read and cache write, and cost per model) with the latest Pi session below it when there is one, the transcript folders that use was read from (agent, path, found or not, transcripts in it) and an **Import now** button; the busiest tools; and savings advice that names the tool called, what to use instead, one sentence of advice and the avoidable tokens |
+| | Usage | `ax_logs`, `ax_cost`, `ax_tool_economics`, `ax_budget`, `ax_optimization_advice` (admin) | Dashboard (one screen on a tall window, a scrolling page on a laptop): on top, **Plan limits (according to Claude)** with each window Claude Code reported to `ax statusline` (percentage, reset time, a 7/30/90-day sparkline with reset markers), **Claude vs ax** (according to Claude next to according to ax) (Claude's week percentage next to ax's tokens in the same week with and without cache reads, and why they differ) and **Top threads** (Claude Code sessions by token share, with their own titles; see [Plan limits](/guides/token-savings/#plan-limits-according-to-claude)); then savings figures for a chosen period (last 100 or 500 calls, today, 7 days) with the exact time span, totalled by ax over every call of the period (`ax_logs` with `summary`), internal calls left out; a **How these figures are calculated** list with the formula behind each figure; a chart of saved and sent tokens per time slice with axes, a tooltip per bar and the running total; savings per tool (calls, sent, without ax, saved, % saved); the best call, average and median saving; the budget with month-to-date cost at API list prices in the budget's currency (from twice the budget the ring shows the multiple, such as 12x, and the amount over; on a subscription it shows the API value and compares nothing), and in Pro mode an Edit budget form (how you pay: subscription or API, amount, currency, dollar rate, working days, on or off) that calls `ax_budget` `action: "set"` after a confirmation, plus Reset and Undo reset, which restart or restore budget counting with `action: "reset"` after a confirmation and delete nothing; what this project saved this month in tokens and in money (at the input price of the reference model), with the number of graph calls, and a sentence that says why when it is 0; tokens and cost for this month (model calls, tokens split by input, output, cache read and cache write, and cost per model) with the latest Pi session below it when there is one, the transcript folders that use was read from (agent, path, found or not, transcripts in it) and an **Import now** button; the busiest tools; and savings advice that names the tool called, what to use instead, one sentence of advice and the avoidable tokens |
 | System | Index & sync | `ax_sync`, `ax_index`, `ax_policy_index`, `ax_files` with `action: "exclusions"` (admin) | Sync, rebuild the index, reload policy, with the outcome of each run. Each one asks first and names the environment. The card Excluded from the index shows the folders that are always skipped, your `exclude` patterns with the file that sets them (`ax.json` or `~/.ax/config.json`), whether git ignore applies and which ignore files it reads, and the dot folders that are indexed anyway |
 | | Offline & recovery | `ax_offline` (admin) | The offline event spool of the project (memory an agent wrote while ax could not be reached). State: pending, processing, conflicts, rejected and synced counts, the oldest pending event, storage against its limit, snapshot age and the project. Imports: the last try and the last success, outcome, duration, trigger, how many failed in a row and the last error, and which triggers are on. Recovery: **Sync now**, **Validate**, **Prune acknowledged** (asks first, names how many) and **Export diagnostics** (a JSON file without payloads or credentials). Events: one tab per folder with filters by type, status, agent, session, turn, spec, plan, step and project; a row opens the event with its reason in plain words, its receipt and its payload (withheld when it holds a credential). Conflicts and rejected events can be retried or dismissed with a note; a delete is applied only on the server machine with the `ax offline resolve … --apply --yes` command the page shows. Decisions lists the audit trail; Doctor names problems. Clients shows the last state each uploading client reported and how old it is: a number nobody reported reads UNKNOWN, never 0. Settings edits the `"offline"` section of the project's `ax.json` and says which keys the user file also sets. Pro mode |
 | | Settings | `ax_settings` (admin), `ax_access` | Project settings on the server: agent output, review language, ship and PR provider. Access: users and roles, clients and tokens, replication nodes, API keys and browser sign-ins. The entry an IDE needs to connect. And the theme, accent color and experience mode of this browser |
+| | Environments | always | Every ax on this computer: folder, port, status, pid, version, uptime and health; add one in a blade, start, stop, restart and switch AX Admin to it. See [Environments](#environments-every-ax-on-this-computer) |
 | | Tools | always | Every tool the server offers, with a form built from its input schema |
 
 The Orchestration group belongs to the optional module [agent orchestration](/guides/agent-orchestration/#ax-admin-and-remote-mcp) and appears, in Pro mode, only while that module is on (Settings > Optional modules). Pages marked admin appear only when the connection has the admin grant. The status line at the bottom shows the version of the connected Ax server, the version of AX Admin itself (`AX Admin 2026.7.0`), the number of tools, and the access level of the active connection: read, write or admin. The two versions differ when the server and AX Admin were not updated together. Old addresses such as `#/environment/logs` and `#/code/index` still open the right page.
@@ -352,6 +497,14 @@ Search:
 
 ![ax-admin Search with ranked results and the selected symbol](/screenshots/ax-admin-page-code-search.png)
 
+Search finds symbols by name as you type. When a search model is on (**Settings → Local models**), it also finds code by meaning: a question in plain words, in English or Dutch, brings up the functions and types that do it, marked **by meaning**. With an answer model on too, the question also gets search terms (marked **via terms**) and a short written answer over the top results, with links to the symbols it cites. The row under the search box names the models the search used and how many symbols are indexed so far. With no model on, Search is the plain name search. See [Local models](/guides/semantic-search/#code-search-by-meaning).
+
+![ax-admin Search by meaning: results marked by meaning, the models used and the written answer](/screenshots/ax-admin-detail-search-meaning.png)
+
+The answer is a chat with ax, the same as on History: ask a follow-up in the box under it and the model answers with the earlier turns and the same top results, every answer checked against those symbols. A follow-up that is not about code (what you did, rules, calls, status, specs) is looked up by [Ask ax](/guides/memory/#ask-ax-anything-about-your-project) with ax's own tools instead. The chat sits in one centred column, each answer in a card; the panel grows with the conversation and the composer stays in view; its chips name what the chat is about (the top results and their first symbols), and it shows the answer model's name. Each message takes emoji reactions (ax adds none itself), and pointing at it shows a bar to react, reply with a quote, copy, or (under **More**) copy as Markdown, edit and resend your question, regenerate an answer or delete it from the chat. **New chat** starts again; a new search starts a new chat. See [What did I do when?](/guides/memory/#what-did-i-do-when).
+
+![ax-admin Search: the answer as a chat with a follow-up, a reaction and the emoji picker open](/screenshots/ax-admin-detail-search-chat.png)
+
 Symbol:
 
 ![ax-admin Symbol: source, callers, callees and impact of one symbol](/screenshots/ax-admin-page-code-symbol.png)
@@ -368,7 +521,9 @@ Files:
 
 ![ax-admin Files: the indexed files as a tree with details per file](/screenshots/ax-admin-page-code-files.png)
 
-A long list never has pages to turn. The Call log, the Vault, Sessions and every table (runs, events, audit trail) show their newest rows first and read the next ones when the end of the list is scrolled into view; **Show more** at the end does the same from the keyboard, and a read that failed stays visible with **Try again**. The Files page reads the whole file list in one call (`ax_files` with `action: "table"`) and draws only the rows on screen, so a project of more than ten thousand files opens at once, also with every folder open.
+A long list never has pages to turn and never grows while you scroll. The Call log, the Vault, Sessions, History and every table (runs, events, audit trail) are one virtual list each: the server says how many rows there are, so the scrollbar spans all of them from the start, and only the rows in view are drawn and read. Drag the scrollbar to the end and only the last rows are read; grey placeholder rows show while they come. A window that failed to read stays visible with **Try again**. The Files page reads the whole file list in one call (`ax_files` with `action: "table"`) and draws only the rows on screen, so a project of more than ten thousand files opens at once, also with every folder open.
+
+![The Call log dragged to its end: 12,005 calls in one scrollbar, and only the last window was read](/screenshots/ax-admin-detail-virtual-call-log.png)
 
 **Reference**
 
@@ -382,11 +537,13 @@ Sessions:
 
 History:
 
-![ax-admin History: per day the chats and commits of a period, with filters](/screenshots/ax-admin-page-memory-history.png)
+![ax-admin History: one search box over all history, with the period buttons](/screenshots/ax-admin-page-memory-history.png)
+
+![ax-admin History: a question in plain words, answered from chats, commits and memories](/screenshots/ax-admin-detail-history-question.png)
 
 Project memory:
 
-![ax-admin Project memory: the notes of .agents/memory with a preview of what an agent gets](/screenshots/ax-admin-page-memory-notes.png)
+![ax-admin Project memory: the notes of .ax/memory with a preview of what an agent gets](/screenshots/ax-admin-page-memory-notes.png)
 
 **Activity**
 
@@ -396,6 +553,20 @@ Call log:
 
 ![An open call: what was sent to ax and what it answered, secrets masked](/screenshots/ax-admin-detail-call-exchange.png)
 
+An `ax_preflight` answer opens as a structured view: the project as a path chip, the policy as one card with its rules and skills as chips coloured by level (critical red, warning amber, info blue; a click opens the rule or skill, a redacted one stays muted), each audit of a skill or rule as a warning card with its findings, the chat with its session by name, and the other sections as cards that fold. A tag ax does not know stays a coloured tag around its own framed block. **Raw** shows the answer exactly as ax sent it. A command line that was sent, such as `preflight --prompt …`, is coloured as a shell command:
+
+![An open ax_preflight call: the command that was sent in colour, and the answer as a structured view with the policy card and its rule chips](/screenshots/ax-admin-detail-call-preflight.png)
+
+In Hardcore mode an open call also has **Raw data**: the whole log entry as a JSON tree. It is a box of its own that scrolls with the wheel, the trackpad and, once clicked or tabbed into, the arrow keys, both ways, with a scrollbar that stays visible. Its copy button copies the entry as JSON, and **Tree | List** shows it as one line per value with its full path (`files[0].path: "src/a.rs"`):
+
+![Raw data of a call in Hardcore mode: a scrolling JSON tree with its scrollbar and copy button](/screenshots/ax-admin-detail-call-raw.png)
+
+Every code, command or data block in AX Admin is coloured by its language: shell (program, flags, strings, placeholders such as `<id>`), JSON, XML, YAML, TOML and Markdown, also a block without a language named, which is recognised by its content. Hover a block, or move the keyboard focus into it, for the copy button in its top-right corner; it copies the exact text and says **Copied**.
+
+A JSON answer that is a slice of a larger one is indented and coloured all the same; the raw data of the call follows below it:
+
+![An open call: a JSON answer pretty-printed and coloured, and the raw data of the call](/screenshots/ax-admin-detail-call-json.png)
+
 Stats:
 
 ![ax-admin Stats: index size, languages, symbol and link kinds](/screenshots/ax-admin-page-activity-stats.png)
@@ -404,7 +575,13 @@ Usage:
 
 ![ax-admin Usage: savings, budget, tokens and cost](/screenshots/ax-admin-page-activity-usage.png)
 
+Every figure of a period is totalled by ax over all calls of that period. **How these figures are calculated** opens the formula behind each one:
+
+![ax-admin Usage: the formula behind each figure](/screenshots/ax-admin-detail-usage-formulas.png)
+
 Tokens and cost come from the transcripts of Claude Code and Cursor on the machine that runs Ax. The page reads them by itself, at most once per 5 minutes; no `ax costs` run is needed. Under the figures the card lists every folder it looked in and what it found there, so an empty card says why: the folder is missing, it holds no transcripts, or the agent in use is one Ax does not read. **Import now** reads the folders at once. Set `CLAUDE_CONFIG_DIR` for the server when Claude Code keeps its files somewhere other than `~/.claude`.
+
+![ax-admin Usage: plan limits according to Claude, the same week in ax's tokens, and the top threads](/screenshots/ax-admin-detail-usage-limits.png)
 
 ![ax-admin Usage: tokens and cost with the transcript folders they were read from, and this month's savings](/screenshots/ax-admin-detail-usage-cost.png)
 
@@ -423,6 +600,10 @@ Offline & recovery:
 Settings:
 
 ![ax-admin Settings: project settings on the server](/screenshots/ax-admin-page-system-settings.png)
+
+Environments:
+
+![ax-admin Environments: every ax on this computer with its status and actions](/screenshots/ax-admin-environments-page.png)
 
 Tools:
 
@@ -514,9 +695,21 @@ Every editor uses the same form layout. A field has its label above it, the cont
 
 ### Long lists
 
-Every list in ax-admin grows while you scroll: it shows its first rows, and when its end comes into view the next rows are added. The end of the list is also a button (**Show more …**), for the keyboard and a screen reader. A list the server sends in pages asks for the next page there; a failed read stays visible with **Try again** and is never shown as the end of the list. Summaries that used to stop at their top 12 or 16 (the most connected symbols, impact files, document types) now continue the same way. Only sets that cannot grow, such as the sections of Settings or the legend beside a chart, are shown whole.
+Every list in ax-admin is a virtual list: you scroll through all of it at once, and only the part on screen is fetched and drawn.
 
-![The end of a long list in ax-admin: the next rows come when it scrolls into view, or with Show more](/screenshots/ax-admin-detail-infinite-scroll.png)
+- **The whole list in one scrollbar.** The server sends the total with the first rows (`ax_logs`, `ax_sessions`, `ax_memory_manage` and `ax_orchestration` runs take `offset` and answer `total`), so the scrollbar has its full height from the start. There are no page numbers, no **Load more** and no list that grows page after page.
+- **Only the window in view is read.** Scrolling reads the page of rows that comes into view, at its offset, and keeps it, so scrolling back reads nothing again. Dragging the scrollbar or pressing <kbd>End</kbd> jumps straight there: the rows in between are skipped, and only the window where the scrollbar stops is read. Placeholder rows hold the place until it arrives.
+- **Only the rows in view are drawn**, plus a few above and below, so a Vault of 435,000 memories scrolls as smoothly as one of ten. Selection, the arrow keys, the context menu, hover cards and row links work as before; the arrow keys walk on into rows that are not read yet.
+- **The scrollbar stays under your cursor.** The height of a list is fixed by its count from the start and never changes while you scroll or drag, so dragging the thumb to the bottom shows the last rows.
+- **New rows do not move what you read.** The Call log and Runs are pinned to the newest row when you opened them. Calls and runs that come later join at the top when the top of the list is in view; while you are further down, the Call log says **Newer calls arrived** and **Show newer calls** takes them in.
+- **An empty Session cell** means ax recorded no session for that call: it was logged before ax kept the session with each call, or its client named none.
+- **Sorting and filters start the list again** at the top, with the new total. On the Call log, **Only failed** and **Only saving** are filtered by the server, over every call.
+- **History** is one list of weeks from the first chat or commit ax knows of (`ax_history` with `first: true`) to today; only the weeks in view are read, each with one `ax_history` call for its dates (never a model answer). A week without chats or commits is one compact **No activity** line, a week that could not be read in 15 seconds says so with **Try again**, and the list ends with **Start of history** and its date.
+- **Reads wait their turn.** A list reads at most three windows at once; a window that leaves the view before its turn is not read. AX Admin gets whole answers from ax, without the context-cache stub an agent gets, so a window is one call.
+
+Lists the page already holds (search results, a file's symbols, usage per tool) are drawn the same way once they have more than 80 rows. Only sets that are small by nature, such as the sections of Settings or the legend beside a chart, are shown whole.
+
+![The Vault halfway down a virtual list: the scrollbar spans every memory, and only the rows in view were read](/screenshots/ax-admin-detail-infinite-scroll.png)
 
 ### Select several rows
 
@@ -546,7 +739,7 @@ How much of all this you see is your choice, under the gear icon (top right), th
 | Mode | | Shows |
 |---|---|---|
 | Novice | *Training wheels on.* | Overview, Rules and Skills (read, switch on and off), Specs & plans (read), Search, Explore and Vault |
-| Pro (default) | *The good stuff, no clutter.* | Adds editing and approving, Capture, Symbol, Architecture, Files, Sessions, Call log, Stats, Usage, Index & sync and Settings |
+| Pro (default) | *The good stuff, no clutter.* | Adds editing and approving, Capture, Symbol, Architecture, Files, Sessions, Call log, Preflight quality, Stats, Usage, Index & sync and Settings |
 | Hardcore | *Every switch, every wire. You asked for it.* | Everything: Tools and the raw data of every answer |
 
 A mode only hides things; what a connection is allowed to do is decided by the server. The mode is remembered in this browser.
@@ -752,6 +945,48 @@ For an external OAuth provider, list the subject under `admin_subjects` of the p
 
 The first admin key is made this way. Once you are connected with it, further keys are made, changed and removed on the **Settings** page under [API keys](#api-keys), without a restart.
 
+## Updating
+
+AX Admin checks once every six hours whether a newer ax release exists. It asks the same places as the installers: `getax.wenneker.io/releases/latest.txt`, then the latest release on GitHub. Proxies come from `HTTPS_PROXY` and `HTTP_PROXY`, as for other ax downloads. Offline, or behind a firewall that blocks both, it shows nothing and tries again after an hour. Pre-releases are never offered. `AX_NO_UPDATE_CHECK=1` turns the check off.
+
+When a release is newer than what runs here, a bar at the top of every page says so, and the footer shows a badge next to the AX Admin version. Click the badge to bring the bar back after **Later**.
+
+![AX Admin: the update bar with the new version, the version you have, the update button and the release notes link](/screenshots/ax-admin-detail-update-banner.png)
+
+**Update ax and AX Admin** first shows which ax processes on this computer will be stopped, and waits for **Stop, update and restart**. It then updates everything on the computer where AX Admin runs, in one go, and shows each step:
+
+1. **Stop**: every process of your user that runs one of the programs being replaced is recorded (program, arguments, folder) and handled by what it is:
+   - servers (`ax mcp remote serve`, `ax server run`, `ax serve --mcp --daemon`, `ax watch`, another `ax admin` or `ax-admin`) are stopped, and started again in step 4 with the same command line;
+   - MCP servers that an editor or agent started (`ax serve --mcp`) are stopped. They cannot be started from here: reload the editor or agent, and its next call starts the new ax;
+   - short calls (hooks, turns, CLI commands) are waited for, up to five seconds;
+   - processes of other users, and ax programs in other folders, are never touched.
+2. **ax**: runs the headless installer (`install-slim.sh`, or `install-slim.ps1` on Windows) into the folder of the ax that runs now, pinned to the new version. Every download is checked against the release's `SHA256SUMS`, as when you install by hand.
+3. **AX Admin**: under `ax admin`, the new ax downloads and checks the interface of its own version (`ax admin prepare`). The separate `ax-admin` program runs its own installer (`install-admin.sh` or `install-admin.ps1`).
+4. **Start again**: the stopped servers start with the command lines they had, in their own folders: remote MCP servers first, then `ax server`, then other AX Admins. The step lists what started and what did not. When `ax-stack` is installed, its status is written to the installer output. When ax itself was already current but the local Ax server of the active connection is older, only that server is restarted (macOS and Linux).
+5. **AX Admin itself** starts again on the same port, in the background. The page waits and reloads by itself. Its output goes to `~/.ax-admin/logs/ax-admin-restart.log`.
+
+When the update fails after the stop, the old programs are still in place and the stopped servers are started again.
+
+On Windows it works without administrator rights: the installers install per user under `%LOCALAPPDATA%` (`ax-slim\bin\ax.exe`, `ax-admin\bin\ax-admin.exe`) and run with PowerShell for this process only. A running program cannot be overwritten there, so it is moved aside (`ax-admin.exe.old-…`) and the new one is put in its place; AX Admin removes the moved file on its next start. Processes are stopped with `taskkill`.
+
+The update is a local action: only this page can start it (loopback address and request token). It never changes a server on another computer. When the connected Ax server is older and runs elsewhere, the bar shows the command to run there, then restart `ax mcp remote serve`:
+
+```bash
+curl -fsSL https://getax.wenneker.io/install-slim.sh | sh
+```
+
+```powershell
+irm https://getax.wenneker.io/install-slim.ps1 | iex
+```
+
+From a terminal, `ax upgrade --check --json` gives the same answer for scripts:
+
+```bash
+ax upgrade --check --json
+```
+
+The button is not offered for a local build (a program in a Cargo `target` folder: build it again) or for the full ax (run `ax upgrade` in a terminal).
+
 ## Limits
 
 - `ax-admin` cannot change server settings, edit rules or skills in an editor, edit specifications, show the graph canvas, or run ship, LSP or a shell command on the server. The remote MCP server offers no tools for those.
@@ -777,3 +1012,9 @@ The first admin key is made this way. Once you are connected with it, further ke
 | The environment is re-indexing this project. | An index operation has the project to itself. Try again when it is done |
 | Enter the key again to use another address. | A saved key is not sent to a different address. Type the key for the new address |
 | … is the active environment now. Reload to continue. | Another window switched environments. The page reloads for the active one |
+| No update bar although a release is out | The check runs every six hours and waits an hour after a failure. Check that `getax.wenneker.io` or `github.com` is reachable (proxy: `HTTPS_PROXY`), and that `AX_NO_UPDATE_CHECK` is not set |
+| The update stopped: install-slim.sh failed … | The installer's own message follows. **Installer output** under the steps shows all of it. Run the installer by hand to see more |
+| This is a local build … Build it again to update it. | The program runs from a Cargo `target` folder. Build it again, or install the released ax |
+| Started again: … not started: … | A stopped server did not start again. Its output is in `~/.ax-admin/logs/restart-<pid>.log`; start it by hand with the command shown |
+| Reload your editor or agent | Its MCP server (`ax serve --mcp`) was stopped for the update. The next call after the reload starts the new ax |
+| AX Admin has not come back yet. | The restart did not answer within 90 seconds. Start `ax admin` (or `ax-admin`) again; `~/.ax-admin/logs/ax-admin-restart.log` says why |

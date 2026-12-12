@@ -751,6 +751,29 @@ pub async fn turn_finish(
         tracing::warn!("turn memory not rewritten: {error}");
     }
 
+    // Project intelligence (`.ax/intel`): the turn with ax's own summary; the
+    // answer model's summary follows in the background.
+    let session_name = crate::session_registry::get_session(root, session_id)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|s| s.title)
+        .unwrap_or_default();
+    ax_memory::intel::on_turn_finished(
+        root,
+        ax_memory::intel::TurnEnd {
+            turn_id: turn_id.to_string(),
+            session_id: session_id.to_string(),
+            session_name,
+            request: snap.prompt.clone(),
+            outcome: outcome.clone(),
+            files: snap.files.clone(),
+            commits: commits.clone(),
+            source: "cli".into(),
+            at_ms: now_ms(),
+        },
+    );
+
     let activity_summary = match &memory_id {
         Some(mid) => format!("{} memory={mid}", clip(&outcome, 160)),
         None => clip(&outcome, 200),

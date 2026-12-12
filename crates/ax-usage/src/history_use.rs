@@ -182,7 +182,7 @@ pub async fn record_use(root: &Path, kind: UseKind, ids: &[String], via: UseVia)
     if ids.is_empty() {
         return;
     }
-    let Ok(pool) = crate::store::open_pool().await else {
+    let Ok(pool) = crate::project_store::open_project_pool(root).await else {
         return;
     };
     let project = crate::project_scope(root);
@@ -246,7 +246,7 @@ pub async fn forget_use_in(
 
 /// [`forget_use_in`] on the shared usage database, best effort.
 pub async fn forget_use(root: &Path, kind: UseKind, id: &str) {
-    if let Ok(pool) = crate::store::open_pool().await {
+    if let Ok(pool) = crate::project_store::open_project_pool(root).await {
         let _ = forget_use_in(&pool, &crate::project_scope(root), kind, id).await;
     }
 }
@@ -261,7 +261,7 @@ pub async fn weigh_memory_matches(
         return HashMap::new();
     }
     let ids: Vec<String> = matches.iter().map(|m| m.memory.id.clone()).collect();
-    let stats = match crate::store::open_pool().await {
+    let stats = match crate::project_store::open_project_pool(root).await {
         Ok(pool) => use_stats_in(&pool, &crate::project_scope(root), UseKind::Memory, &ids)
             .await
             .unwrap_or_default(),
@@ -335,7 +335,9 @@ pub async fn cleanup_suggestions(
     min_idle_days: i64,
     limit: usize,
 ) -> Result<Vec<CleanupSuggestion>, String> {
-    let pool = crate::store::open_pool().await.map_err(|e| e.to_string())?;
+    let pool = crate::project_store::open_project_pool(root)
+        .await
+        .map_err(|e| e.to_string())?;
     cleanup_suggestions_in(
         &pool,
         &crate::project_scope(root),

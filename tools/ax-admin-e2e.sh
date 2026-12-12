@@ -46,6 +46,8 @@ cleanup() {
 trap cleanup EXIT
 
 export HOME="$WORK/home"
+# Claude Code's override of ~/.claude would lead `ax statusline install` back to the real one.
+unset CLAUDE_CONFIG_DIR
 # The wiki publish step commits with git; the sandbox home has no git identity.
 export GIT_AUTHOR_NAME="Ax e2e" GIT_AUTHOR_EMAIL="ax-e2e@example.invalid" GIT_COMMITTER_NAME="Ax e2e" GIT_COMMITTER_EMAIL="ax-e2e@example.invalid"
 export AX_USAGE_DB="$WORK/home/usage.db"
@@ -131,6 +133,10 @@ if [[ "$AX_E2E_SEEDED" == 1 ]]; then
   seed_ax notes set release-flow --description "How this project is released" --body "Run the Release workflow by hand after CI is green."
   seed_ax notes append release-flow "Publish the site after each release"
   seed_ax notes set billing --description "Money rules for invoices" --body "Amounts are integer cents; never floats."
+  seed_ax notes set admin-ui --description "AX Admin conventions: blades for editing, named session links, coloured code" --body "$(printf 'How AX Admin must look and behave:\n\n- **Compact rows**, clear hierarchy, quiet icon actions.\n- Edit, create and view items in a **blade**.\n- Every session id is a link with the session name.\n- Code is coloured through \x60components/Code.tsx\x60:\n\n\x60\x60\x60json\n{ \"blade\": true, \"infiniteScroll\": true }\n\x60\x60\x60\n')"
+  # Memories that History finds by a question in plain words.
+  seed_ax remember --kind decision --title "Invoices round to whole cents" "Invoice totals are rounded to whole cents before they are stored, so the ledger and the invoice agree."
+  seed_ax remember --kind bug_fix --title "Ledger total was off by one cent" "The ledger summed floats; it now sums integer cents."
   cat > "$WORK/seed-writer.yaml" <<'YAML'
 id: e2e-writer
 name: e2e-writer

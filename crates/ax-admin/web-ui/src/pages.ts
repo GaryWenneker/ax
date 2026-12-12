@@ -10,11 +10,11 @@ export type PageId =
   | 'overview'
   | 'shared-rules' | 'shared-skills' | 'shared-agents' | 'policy-specs' | 'shared-capture'
   | 'code-search' | 'code-symbol' | 'code-explore' | 'code-architecture' | 'code-files'
-  | 'memory-vault' | 'memory-history' | 'memory-notes' | 'memory-sessions'
-  | 'activity-logs' | 'activity-stats' | 'activity-usage'
+  | 'memory-vault' | 'memory-history' | 'memory-notes' | 'memory-intel' | 'memory-artifacts' | 'memory-sessions'
+  | 'activity-logs' | 'activity-preflight' | 'activity-stats' | 'activity-usage'
   | 'agent-overview' | 'agent-schedules' | 'agent-workflows' | 'agent-runs' | 'agent-events'
   | 'agent-workers' | 'agent-vendors' | 'agent-budgets' | 'agent-audit'
-  | 'system-operations' | 'system-offline' | 'system-settings' | 'tools';
+  | 'system-operations' | 'system-offline' | 'system-settings' | 'system-environments' | 'tools';
 
 export type SectionId = 'home' | 'memory' | 'code' | 'specs' | 'shared' | 'independence' | 'environment' | 'system';
 
@@ -134,13 +134,17 @@ export const PAGES: readonly PageDef[] = [
   { id: 'memory-vault', mode: 'novice', label: 'Vault', icon: 'database', section: 'memory', group: 'reference', path: '/memory/vault', tools: ['ax_memory_manage', 'ax_recall', 'ax_history', 'ax_remember'], hint: 'Everything the agents remember' },
   { id: 'memory-history', mode: 'novice', label: 'History', icon: 'history', section: 'memory', group: 'reference', path: '/memory/history', tools: ['ax_history'], hint: 'What was done when: per day, topic, agent, folder or commit' },
   { id: 'memory-notes', mode: 'novice', label: 'Project memory', icon: 'notebook', section: 'memory', group: 'reference', path: '/memory/notes', tools: ['ax_project_memory'], hint: 'The index and topic notes every agent reads at the start' },
+  { id: 'memory-intel', mode: 'pro', label: 'Project intelligence', icon: 'lightbulb', section: 'memory', group: 'reference', path: '/memory/intel', tools: ['ax_intel'], hint: 'Per topic: the note, memories, artifacts and turns; proposed memories' },
+  { id: 'memory-artifacts', mode: 'pro', label: 'Artifacts', icon: 'files', section: 'memory', group: 'reference', path: '/memory/artifacts', tools: ['ax_artifact'], hint: 'Versioned plans, reports and overviews' },
   { id: 'memory-sessions', mode: 'pro', label: 'Sessions', icon: 'comment-discussion', section: 'memory', group: 'reference', path: '/memory/sessions', tools: ['ax_sessions', 'ax_session', 'ax_durable'], hint: 'What every agent is working on' },
   { id: 'activity-logs', mode: 'pro', label: 'Call log', icon: 'output', section: 'environment', group: 'activity', path: '/activity/logs', tools: ['ax_logs'], hint: 'What was called and answered, secrets masked' },
+  { id: 'activity-preflight', mode: 'pro', label: 'Preflight quality', icon: 'pulse', section: 'environment', group: 'activity', path: '/activity/preflight-quality', tools: ['ax_logs'], hint: 'How much of each preflight the agent used, the noise, and what was missing' },
   { id: 'activity-stats', mode: 'pro', label: 'Stats', icon: 'pulse', section: 'code', group: 'activity', path: '/activity/stats', tools: ['ax_status', 'ax_cache_status'], hint: 'Index size, languages and caches' },
   { id: 'activity-usage', mode: 'pro', label: 'Usage', icon: 'dashboard', section: 'independence', group: 'activity', path: '/activity/usage', tools: ['ax_cost', 'ax_tool_economics', 'ax_budget', 'ax_optimization_advice'], hint: 'Budget, cost and savings' },
   { id: 'system-operations', mode: 'pro', label: 'Index & sync', icon: 'server-process', section: 'environment', group: 'system', path: '/system/operations', tools: ['ax_sync', 'ax_index', 'ax_policy_index'], hint: 'Re-index and reload policy' },
   { id: 'system-offline', mode: 'pro', label: 'Offline & recovery', icon: 'debug-disconnect', section: 'memory', group: 'system', path: '/system/offline', tools: ['ax_offline'], hint: 'Offline events: state, inspection, recovery, conflicts and clients' },
   { id: 'system-settings', mode: 'pro', label: 'Settings', icon: 'settings-gear', section: 'environment', group: 'system', path: '/system/settings', tools: ['ax_settings', 'ax_access', 'ax_api_keys', 'ax_seeding', 'ax_global_policy'], hint: 'Project settings, optional skills and rules, people, tokens and keys' },
+  { id: 'system-environments', mode: 'novice', label: 'Environments', icon: 'server-environment', section: 'environment', group: 'system', path: '/system/environments', tools: [], hint: 'Every ax on this computer: start, stop, restart, switch' },
   { id: 'tools', mode: 'hardcore', label: 'Tools', icon: 'tools', section: 'system', group: 'system', path: '/tools', tools: [], hint: 'Run any tool' },
 ];
 

@@ -641,21 +641,32 @@ async fn remote_context_reset_rehydrates_policy_and_fork_keeps_principal_ownersh
     let chat = first["result"]["structuredContent"]["session"]["id"]
         .as_str()
         .unwrap_or_else(|| panic!("missing preflight session: {first}"));
+    // Bodies are withheld only for the caller that passes its marker back.
+    let first_text = first["result"]["content"][0]["text"].as_str().unwrap();
+    let start = first_text
+        .find("<ax_ctx id=\"")
+        .unwrap_or_else(|| panic!("missing ctx marker: {first}"))
+        + "<ax_ctx id=\"".len();
+    let ctx = first_text[start..].split('"').next().unwrap().to_string();
     let (_, _, second) = post(
         &app,
         "alpha",
         Some("test-ide-key"),
         Some(&session),
-        call("ax_preflight", json!({"session":chat})),
+        call("ax_preflight", json!({"session":chat,"ctx":ctx})),
     )
     .await;
     assert!(!second.to_string().contains("REMOTE_REQUIRED_CONSTRAINT"));
+    // A reset sends them again, even to the caller with the old marker.
     let (_, _, reset) = post(
         &app,
         "alpha",
         Some("test-ide-key"),
         Some(&session),
-        call("ax_preflight", json!({"session":chat,"context_reset":true})),
+        call(
+            "ax_preflight",
+            json!({"session":chat,"context_reset":true,"ctx":ctx}),
+        ),
     )
     .await;
     assert!(reset.to_string().contains("REMOTE_REQUIRED_CONSTRAINT"));

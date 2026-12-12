@@ -2,6 +2,7 @@
 // without React: how an `ax_orchestration` answer reads, and how rows sort.
 
 import { knownCost } from './orchestrationPagesModel.ts';
+import { UI_LOCALE } from './locale.ts';
 
 export type Cell = string | number | null;
 export type Row = { id: string } & Record<string, Cell>;
@@ -24,12 +25,12 @@ export function sortRows<T extends Row>(rows: readonly T[], column: string, desc
 
 /** A moment as local date and time, or a dash. */
 export function when(ms: Cell): string {
-  return typeof ms === 'number' && ms > 0 ? new Date(ms).toLocaleString() : '-';
+  return typeof ms === 'number' && ms > 0 ? new Date(ms).toLocaleString(UI_LOCALE) : '—';
 }
 
 /** A share between 0 and 1 as a percentage, or a dash when there is no run yet. */
 export function percent(share: Cell): string {
-  return typeof share === 'number' ? `${Math.round(share * 100)}%` : '-';
+  return typeof share === 'number' ? `${Math.round(share * 100)}%` : '—';
 }
 
 /** Money that is known. Unknown cost is said, never shown as zero. */
@@ -263,9 +264,9 @@ export function runRows(raw: unknown): Row[] {
 }
 
 /** One page of `runs` (SPEC-11 U6): its rows and the cursor of the next page, null on the last. */
-export function runsPageOf(raw: unknown): { rows: Row[]; nextCursor: string | null } {
-  if (!isRecord(raw)) return { rows: [], nextCursor: null };
-  return { rows: runRows(raw), nextCursor: text(raw.nextCursor) || null };
+export function runsPageOf(raw: unknown): { rows: Row[]; nextCursor: string | null; total: number | null } {
+  if (!isRecord(raw)) return { rows: [], nextCursor: null, total: null };
+  return { rows: runRows(raw), nextCursor: text(raw.nextCursor) || null, total: num(raw.total) };
 }
 
 export function workflowRows(raw: unknown): Row[] {
@@ -776,7 +777,7 @@ export function zoneOptions(zones: readonly string[], current: string, stored: s
 
 /** A value as short readable text for a detail row. */
 export function show(value: unknown): string {
-  if (value === null || value === undefined || value === '') return '-';
+  if (value === null || value === undefined || value === '') return '—';
   if (Array.isArray(value)) return value.length === 0 ? 'none' : value.map((item) => (typeof item === 'string' ? item : JSON.stringify(item))).join(', ');
   if (typeof value === 'object') return JSON.stringify(value);
   return String(value);
@@ -1088,7 +1089,7 @@ const pad = (n: number) => String(n).padStart(2, '0');
 
 /** The browser's own zone. */
 export function viewerZone(): string {
-  return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  return Intl.DateTimeFormat(UI_LOCALE).resolvedOptions().timeZone || 'UTC';
 }
 
 function dayOf(ms: number, zone: string): { key: string; label: string } {

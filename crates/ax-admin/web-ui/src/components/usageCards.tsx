@@ -4,12 +4,13 @@ import { useActiveConnection } from '../activeConnection';
 import { compact } from '../logModel';
 import { useStore, useToast } from '../store/hooks';
 import {
-  IMPORT_NOW_ARGS, agentName, budgetResetArgs, money, noSavingsReason, sourceFinding,
-  type Advice, type Budget, type ImportStatus, type MonthSavings, type MonthUsage,
+  IMPORT_NOW_ARGS, agentName, budgetMoney, budgetResetArgs, money, noSavingsReason, sourceFinding,
+  type Advice, type Budget, type BudgetSettings, type ImportStatus, type MonthSavings, type MonthUsage,
 } from '../usageModel';
 import Icon from '../ui/Icon';
 import ConfirmDialog from './ConfirmDialog';
-import { Growing } from '../ui/InfiniteScroll';
+import { VirtualItems } from '../ui/VirtualList';
+import { UI_LOCALE } from '../locale.ts';
 
 // The parts of the Usage page that show the budget reset, this month's model use and savings advice.
 
@@ -20,8 +21,8 @@ export function BudgetReset({ budget, undo, onClose }: { budget: Budget; undo: b
   const toast = useToast();
   const [busy, setBusy] = useState(false);
   const month = budget.month;
-  const spent = money(month?.spentUsd ?? 0, 'USD');
-  const before = money(month?.spentBeforeResetUsd ?? 0, 'USD');
+  const spent = budgetMoney(month?.spentUsd ?? 0, budget.settings);
+  const before = budgetMoney(month?.spentBeforeResetUsd ?? 0, budget.settings);
 
   const run = async () => {
     if (busy) return;
@@ -70,16 +71,16 @@ export function MonthUsageBlock({ usage }: { usage: MonthUsage }) {
   return (
     <div className="economics">
       <dl className="usage-facts usage-facts--grid">
-        <div><dt>Model calls</dt><dd className="num">{usage.events.toLocaleString()}</dd></div>
+        <div><dt>Model calls</dt><dd className="num">{usage.events.toLocaleString(UI_LOCALE)}</dd></div>
         <div><dt>Tokens</dt><dd className="num">{compact(usage.totalTokens)}</dd></div>
-        <div><dt>Estimated cost</dt><dd className="num">{money(usage.cost, usage.currency)}</dd></div>
-        {usage.unpricedEvents > 0 && <div><dt>Without a price</dt><dd className="num">{usage.unpricedEvents.toLocaleString()} {usage.unpricedEvents === 1 ? 'call' : 'calls'}</dd></div>}
+        <div><dt>At API list prices</dt><dd className="num">{money(usage.cost, usage.currency)}</dd></div>
+        {usage.unpricedEvents > 0 && <div><dt>Without a price</dt><dd className="num">{usage.unpricedEvents.toLocaleString(UI_LOCALE)} {usage.unpricedEvents === 1 ? 'call' : 'calls'}</dd></div>}
       </dl>
       {usage.totalTokens > 0 && (
         <>
-          <div className="token-split" role="img" aria-label={`Token split: ${SPLIT.map(([key, , label]) => `${label} ${(usage.tokens[key] ?? 0).toLocaleString()}`).join(', ')}`}>
+          <div className="token-split" role="img" aria-label={`Token split: ${SPLIT.map(([key, , label]) => `${label} ${(usage.tokens[key] ?? 0).toLocaleString(UI_LOCALE)}`).join(', ')}`}>
             {SPLIT.map(([key, css, label]) => (
-              <span key={key} className={`token-seg token-seg--${css}`} style={{ flexGrow: Math.max(usage.tokens[key] ?? 0, 0.0001) }} title={`${label}: ${usage.tokens[key] === null ? 'not recorded' : (usage.tokens[key] ?? 0).toLocaleString()}`} />
+              <span key={key} className={`token-seg token-seg--${css}`} style={{ flexGrow: Math.max(usage.tokens[key] ?? 0, 0.0001) }} title={`${label}: ${usage.tokens[key] === null ? 'not recorded' : (usage.tokens[key] ?? 0).toLocaleString(UI_LOCALE)}`} />
             ))}
           </div>
           <p className="hint token-legend">
@@ -90,20 +91,20 @@ export function MonthUsageBlock({ usage }: { usage: MonthUsage }) {
         </>
       )}
       {usage.models.length > 0 && (
-        <Growing items={usage.models} what="models">{(grown) => (<ul className="tool-bars usage-bars" aria-label="Cost per model">
-          {grown.map((m, index) => (
+        <VirtualItems items={usage.models} what="models">{(shown) => (<ul className="tool-bars usage-bars" aria-label="Cost per model">
+          {shown.map((m, index) => (
             <li key={m.model} style={{ animationDelay: `${index * 30}ms` }}>
               <span className="tool-bar">
                 <span className="tool-bar-name mono">{m.model}</span>
                 <span className="tool-bar-track"><span style={{ width: `${maxCost > 0 ? Math.round((m.cost / maxCost) * 100) : 0}%` }} /></span>
                 <span className="tool-bar-num num">{money(m.cost, usage.currency)}</span>
-                <span className="tool-bar-meta">{m.unpricedEvents > 0 ? `${m.unpricedEvents.toLocaleString()} unpriced` : ''}</span>
+                <span className="tool-bar-meta">{m.unpricedEvents > 0 ? `${m.unpricedEvents.toLocaleString(UI_LOCALE)} unpriced` : ''}</span>
               </span>
             </li>
           ))}
-        </ul>)}</Growing>
+        </ul>)}</VirtualItems>
       )}
-      {usage.sessionsMerged > 0 && <p className="hint">Includes {usage.sessionsMerged.toLocaleString()} imported {usage.sessionsMerged === 1 ? 'session' : 'sessions'} without priced calls of their own.</p>}
+      {usage.sessionsMerged > 0 && <p className="hint">Includes {usage.sessionsMerged.toLocaleString(UI_LOCALE)} imported {usage.sessionsMerged === 1 ? 'session' : 'sessions'} without priced calls of their own.</p>}
     </div>
   );
 }
@@ -168,8 +169,8 @@ export function TranscriptSources({ status, when }: { status: ImportStatus; when
       {status.state === 'failed' && <p className="usage-warn" role="alert">The last import failed: {status.error || 'no reason given'}</p>}
       {status.state === 'running' && <p className="hint" role="status">Reading the transcripts. This card reloads when it is done.</p>}
       {status.sources.length > 0 && (
-        <Growing items={status.sources} what="sources">{(grown) => (<ul className="usage-source-list">
-          {grown.map((source) => (
+        <VirtualItems items={status.sources} what="sources">{(shown) => (<ul className="usage-source-list">
+          {shown.map((source) => (
             <li key={`${source.agent}:${source.dir}`}>
               <Icon name={source.exists && source.transcripts > 0 ? 'pass' : 'warning'} className={source.exists && source.transcripts > 0 ? 'ok-text' : ''} />
               <span>
@@ -178,7 +179,7 @@ export function TranscriptSources({ status, when }: { status: ImportStatus; when
               </span>
             </li>
           ))}
-        </ul>)}</Growing>
+        </ul>)}</VirtualItems>
       )}
       <p className="hint">
         {status.at !== null ? `Last read ${when(status.at)}. ` : status.state === 'running' ? '' : 'Not read yet. '}
@@ -204,20 +205,20 @@ export function NoSavingsNote({ savings }: { savings: MonthSavings }) {
 }
 
 /** What the graph saved this project this month, in tokens and in money. */
-export function MonthSavingsFacts({ savings }: { savings: MonthSavings }) {
+export function MonthSavingsFacts({ savings, settings }: { savings: MonthSavings; settings: BudgetSettings | null }) {
   return (
     <dl className="usage-facts">
       <div>
         <dt>This month, this project</dt>
         <dd>
           <strong className="num ok-text">{compact(savings.tokensSaved)}</strong> tokens saved, worth{' '}
-          <strong className="num" title={savings.referenceModel ? `At the input price of ${savings.referenceModel}` : undefined}>{money(savings.costSavedUsd, 'USD')}</strong>
+          <strong className="num" title={savings.referenceModel ? `At the input price of ${savings.referenceModel}` : undefined}>{budgetMoney(savings.costSavedUsd, settings)}</strong>
           {savings.referenceModel ? ` at the input price of ${savings.referenceModel}` : ''}
         </dd>
       </div>
       <div>
         <dt>Asked the graph</dt>
-        <dd><strong className="num">{savings.graphCalls.toLocaleString()}</strong> of {savings.calls.toLocaleString()} calls this month, {savings.cliCalls.toLocaleString()} over the command line</dd>
+        <dd><strong className="num">{savings.graphCalls.toLocaleString(UI_LOCALE)}</strong> of {savings.calls.toLocaleString(UI_LOCALE)} calls this month, {savings.cliCalls.toLocaleString(UI_LOCALE)} over the command line</dd>
       </div>
     </dl>
   );

@@ -91,7 +91,12 @@ const RECORDED_WRITE_LIST: &[&str] = &[
     "ax_affected",
     // SPEC-1B of docs/specs/agent-orchestration: agents are read as skills are.
     "ax_agents",
+    // The answer model's jobs (docs: guides/semantic-search#answers).
+    "ax_answer",
     "ax_api",
+    // Project intelligence: artifacts and intel are read with the context grant,
+    // written with the memory write grant.
+    "ax_artifact",
     "ax_cache_status",
     "ax_callees",
     "ax_callers",
@@ -106,6 +111,7 @@ const RECORDED_WRITE_LIST: &[&str] = &[
     "ax_history",
     "ax_impact",
     "ax_insights",
+    "ax_intel",
     "ax_memory_manage",
     "ax_node",
     "ax_path",
@@ -608,7 +614,8 @@ async fn e7_logs_are_newest_first_paged_bounded_scoped_and_without_bodies() {
         let mut fields: Vec<_> = entry.as_object().unwrap().keys().cloned().collect();
         fields.sort();
         // Numbers only: what was called and how it went, plus the savings
-        // estimate. Never an argument or answer body.
+        // estimate. Never an argument or answer body (`responseKeptChars` is
+        // the length of the stored preview, not the preview).
         assert_eq!(
             fields,
             [
@@ -620,6 +627,7 @@ async fn e7_logs_are_newest_first_paged_bounded_scoped_and_without_bodies() {
                 "id",
                 "ok",
                 "responseChars",
+                "responseKeptChars",
                 "responseTokens",
                 "savingsEligible",
                 "sessionId",
@@ -861,7 +869,7 @@ async fn policy_reload_history_and_project_restore_are_the_policy_actions_availa
         assert_eq!(status, StatusCode::FORBIDDEN, "{action}");
         assert_eq!(
             body["error"],
-            "Only action=index, history and restore are available remotely"
+            "Only action=index, history, restore, shared, export, adopt, sources and source-sync are available remotely"
         );
     }
     let (status, body) = call(
@@ -991,7 +999,16 @@ async fn policy_reload_history_and_project_restore_are_the_policy_actions_availa
         .clone();
     assert_eq!(
         tool["inputSchema"]["properties"]["action"]["enum"],
-        json!(["index", "history", "restore"])
+        json!([
+            "index",
+            "history",
+            "restore",
+            "shared",
+            "export",
+            "adopt",
+            "sources",
+            "source-sync"
+        ])
     );
     assert!(tool["inputSchema"]["properties"].get("id").is_some());
     assert!(tool["inputSchema"]["properties"]
@@ -1976,7 +1993,8 @@ async fn session_notes(root: &std::path::Path, chat: &str, notes: Value, updated
     ax_usage::working_context_apply(root, chat, &notes, "fp-test")
         .await
         .unwrap();
-    let pool = ax_usage::open_pool().await.unwrap();
+    // A project's notes live in its own .ax/history.db.
+    let pool = ax_usage::open_project_pool(root).await.unwrap();
     sqlx::query("UPDATE mcp_working_context SET updated_at = ? WHERE scope = ?")
         .bind(updated_at)
         .bind(format!("{chat}\u{1f}{}", root.display()))
@@ -2193,8 +2211,8 @@ async fn settings_are_read_and_changed_by_an_admin_on_its_own_project_only() {
         json!("main"),
         "{body}"
     );
-    // 18 project rows and 10 rows of the optional orchestration module.
-    assert_eq!(got["schema"].as_array().map(Vec::len), Some(33), "{body}");
+    // Project rows (including the two chat.emoji rows) and the orchestration rows.
+    assert_eq!(got["schema"].as_array().map(Vec::len), Some(35), "{body}");
 
     let (status, body) = call(
         &app,

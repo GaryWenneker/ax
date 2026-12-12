@@ -117,7 +117,10 @@ pub async fn run(phase: TurnPhase) -> Result<(), String> {
                 let _ = ax_usage::write_active_cursor_session(&chat);
             }
             if parse_input(&value).is_none() && !raw.trim().is_empty() {
-                hook_error("turn start: the hook input names no chat (session_id, conversation_id or sessionId)");
+                hook_error(
+                    input_dir(&value).as_deref(),
+                    "turn start: the hook input names no chat (session_id, conversation_id or sessionId)",
+                );
             }
             if let Some(input) = parse_input(&value) {
                 let place = hook_place(&input);
@@ -125,11 +128,14 @@ pub async fn run(phase: TurnPhase) -> Result<(), String> {
                 // A missing snapshot only means this turn writes no memory.
                 let started = tokio::task::spawn_blocking(move || start_turn_at(&at, &hook)).await;
                 if !matches!(started, Ok(Some(()))) {
-                    hook_error(&format!(
-                        "turn start not recorded: chat {} in {}",
-                        input.conversation,
-                        place.store.display()
-                    ));
+                    hook_error(
+                        Some(&place.store),
+                        &format!(
+                            "turn start not recorded: chat {} in {}",
+                            input.conversation,
+                            place.store.display()
+                        ),
+                    );
                 }
                 if matches!(started, Ok(Some(()))) {
                     register_hook_turn_start_from(&place, &input).await;
@@ -173,11 +179,44 @@ pub(crate) async fn end_from_input(value: &serde_json::Value) {
     let answer = input.reply.clone().or_else(|| {
         read_snapshot(&root, &input.conversation).and_then(|snapshot| snapshot.outcome)
     });
+    let turn = read_snapshot(&root, &input.conversation).map(|snapshot| snapshot.turn);
+    if let Some(violation) = answer
+        .as_deref()
+        .and_then(|answer| emoji_violation(&root, &input, turn.as_deref(), answer))
+    {
+        if let Err(error) = ax_usage::rule_violations::record(&violation).await {
+            ax_usage::log_cli(Some(&root), format!("emoji check not stored ({error})"));
+        }
+    }
     let memory = end_turn(&root, &input.conversation, input.reply, now_ms()).await;
     register_hook_turn_end(&root, &input.conversation, memory.as_deref()).await;
     if let Some(answer) = answer {
         append_to_conversation(&root, &input.conversation, "assistant", &answer).await;
     }
+}
+
+/// The answer's emoji outside the moments `chat.emoji` allows, as a row for
+/// usage.db; `None` when it kept the rule. A few microseconds: two small
+/// config reads and one pass over the text.
+pub(crate) fn emoji_violation(
+    root: &Path,
+    input: &HookInput,
+    turn: Option<&str>,
+    answer: &str,
+) -> Option<ax_usage::rule_violations::Violation> {
+    let style = ax_policy::emoji::EmojiStyle::load(root);
+    let scan = ax_policy::emoji::scan(answer, &style);
+    (scan.violations > 0).then(|| ax_usage::rule_violations::Violation {
+        project: root.display().to_string(),
+        rule: ax_policy::emoji::RULE_ID.into(),
+        agent: hook_agent(input).unwrap_or_default(),
+        session_id: input.conversation.clone(),
+        turn_id: turn.unwrap_or_default().to_string(),
+        hits: i64::from(scan.emoji),
+        violations: i64::from(scan.violations),
+        sample: scan.sample,
+        created_at: now_ms(),
+    })
 }
 
 /// The place of the folder the hook names, or of the current folder.
@@ -271,12 +310,7 @@ pub(crate) fn parse_input(v: &serde_json::Value) -> Option<HookInput> {
     let conversation = text("conversation_id")
         .or_else(|| text("session_id"))
         .or_else(|| text("sessionId"))?;
-    let root = v
-        .get("workspace_roots")
-        .and_then(|r| r.get(0))
-        .and_then(|r| r.as_str())
-        .map(PathBuf::from)
-        .or_else(|| text("cwd").map(PathBuf::from));
+    let root = input_dir(v);
     Some(HookInput {
         conversation,
         generation: text("generation_id"),
@@ -290,11 +324,71 @@ pub(crate) fn parse_input(v: &serde_json::Value) -> Option<HookInput> {
 /// The `event` of a GitHub Copilot hook payload, which names no event.
 const COPILOT_EVENT: &str = "copilot";
 
-/// One line in `<ax home>/hook-errors.log` when a hook could not record a
-/// turn. The hook itself stays silent and exits 0.
-pub(crate) fn hook_error(message: &str) {
+/// The folder a hook payload names: the first workspace root, else `cwd`.
+fn input_dir(v: &serde_json::Value) -> Option<PathBuf> {
+    v.get("workspace_roots")
+        .and_then(|r| r.get(0))
+        .and_then(|r| r.as_str())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            v.get("cwd")
+                .and_then(|c| c.as_str())
+                .filter(|s| !s.is_empty())
+        })
+        .map(PathBuf::from)
+}
+
+const HOOK_ERRORS_LOG: &str = "hook-errors.log";
+
+/// `<project>/.ax/hook-errors.log` when `dir` lies in an ax project (one
+/// whose `.ax/` already exists), else `<ax home>/hook-errors.log`. The hook
+/// never creates `.ax/` in a folder that is not an ax project.
+pub(crate) fn hook_error_log_path(dir: Option<&Path>) -> PathBuf {
+    dir.and_then(super::find_project_root)
+        .map(|root| ax_context::directory::get_ax_dir(&root))
+        .filter(|ax| ax.is_dir())
+        .map(|ax| ax.join(HOOK_ERRORS_LOG))
+        .unwrap_or_else(home_hook_error_log_path)
+}
+
+fn home_hook_error_log_path() -> PathBuf {
+    ax_usage::usage_db_path().with_file_name(HOOK_ERRORS_LOG)
+}
+
+/// The hook error logs that exist for `root`: the project's first, then the
+/// home fallback (older ax versions and hooks outside a project write there).
+pub(crate) fn hook_error_logs(root: &Path) -> Vec<PathBuf> {
+    let mut logs = Vec::new();
+    for path in [hook_error_log_path(Some(root)), home_hook_error_log_path()] {
+        if path.is_file() && !logs.contains(&path) {
+            logs.push(path);
+        }
+    }
+    logs
+}
+
+/// The newest line of the first hook error log for `root` that has one
+/// (project first, then home).
+pub(crate) fn last_hook_error(root: &Path) -> Option<String> {
+    hook_error_logs(root).iter().find_map(|path| {
+        std::fs::read_to_string(path)
+            .ok()?
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .map(str::to_string)
+    })
+}
+
+/// One line in the project's `.ax/hook-errors.log` (home fallback, see
+/// [`hook_error_log_path`]) when a hook could not record a turn. The hook
+/// itself stays silent and exits 0.
+pub(crate) fn hook_error(dir: Option<&Path>, message: &str) {
+    write_hook_error(&hook_error_log_path(dir), message);
+}
+
+fn write_hook_error(path: &Path, message: &str) {
     use std::io::Write;
-    let path = ax_usage::usage_db_path().with_file_name("hook-errors.log");
     // Milliseconds since 1970 (UTC), so the line needs no date library.
     let line = format!("{} {}\n", now_ms(), message.replace('\n', " "));
     if let Ok(mut file) = std::fs::OpenOptions::new()
@@ -575,17 +669,21 @@ pub(crate) async fn end_turn(
         return None;
     }
     finish_named_turn(root, conversation, reply.as_deref(), end.as_ref()).await;
+    keep_for_intel(root, conversation, reply.as_deref(), end.as_ref()).await;
     if !per_turn_enabled(root) {
         return None;
     }
     let end = end?;
+    let turn = end.turn.clone();
     let record = match end.record {
         Some(record) => record,
         // A turn that changed no file is still a turn: its request and answer.
         None => chat_record(root, conversation, &end, reply.as_deref())?,
     };
     let ax = ax_core::Ax::open(root).await.ok()?;
-    ax_memory::save_turn(ax.db_pool(), &record, now_ms)
+    // Filed under this chat and its own turn, never under the chat that started
+    // a turn last in the project (turns/current.json).
+    ax_memory::save_turn_of(ax.db_pool(), &record, conversation, &turn, now_ms)
         .await
         .ok()?;
     // A failed prune only delays retention by one turn; the memory itself is saved.
@@ -598,6 +696,63 @@ pub(crate) async fn end_turn(
     )
     .await;
     Some(record.id)
+}
+
+/// Keeps the finished turn for project intelligence (`.ax/intel`): request,
+/// reply, files, commits and ax's own summary. A turn without a request (no
+/// snapshot) is left out.
+async fn keep_for_intel(
+    root: &Path,
+    conversation: &str,
+    reply: Option<&str>,
+    end: Option<&TurnEnd>,
+) {
+    let Some(end) = end else {
+        return;
+    };
+    if end.prompt.trim().is_empty() || end.turn.is_empty() {
+        return;
+    }
+    let session_name = ax_usage::get_session(root, conversation)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|s| s.title)
+        .unwrap_or_default();
+    let input = ax_memory::intel::TurnEnd {
+        turn_id: end.turn.clone(),
+        session_id: conversation.to_string(),
+        session_name,
+        request: ax_usage::spoken_text(&end.prompt),
+        outcome: reply
+            .map(outcome_text)
+            .or_else(|| end.outcome.clone())
+            .unwrap_or_default(),
+        files: end
+            .record
+            .as_ref()
+            .map(|r| r.files.clone())
+            .unwrap_or_default(),
+        commits: end.commits.clone(),
+        source: "hook".into(),
+        at_ms: 0,
+    };
+    let turn = ax_mcp::topic_promote::TurnRef {
+        session: conversation.to_string(),
+        turn: end.turn.clone(),
+        request: ax_usage::spoken_text(&end.prompt),
+    };
+    let at = root.to_path_buf();
+    let _ =
+        tokio::task::spawn_blocking(move || ax_memory::intel::on_turn_finished(&at, input)).await;
+    // Durable lines of this turn into the topic notes, with their source: for
+    // every agent whose hook ends a turn (Claude Code, Copilot, Cursor, Codex).
+    if std::env::var("AX_INTEL_PROMOTE").is_ok_and(|v| v == "0") {
+        return;
+    }
+    let ax = ax_core::Ax::open(root).await.ok();
+    let pool = ax.as_ref().map(|ax| ax.db_pool());
+    let _ = ax_mcp::topic_promote::promote(root, pool, Some(&turn)).await;
 }
 
 /// `ax.json` `memory.chatTurns: false` keeps the older behaviour: only a turn
@@ -687,14 +842,12 @@ pub(crate) async fn append_to_conversation(
 /// The first line the person wrote: wrappers a client adds (`<skill-context>`,
 /// `<system-reminder>`, a slash command line) are not a title.
 fn turn_title(prompt: &str, file_count: usize) -> String {
-    let spoken = ax_usage::spoken_text(prompt);
-    let first_line = spoken
-        .lines()
-        .chain(prompt.lines())
-        .map(str::trim)
-        .find(|l| !l.is_empty());
-    match first_line {
-        Some(line) => clip(line, TITLE_CHARS),
+    // Envelopes (a relay, a wake, a task notification) are titled by the human text inside.
+    if let Some(title) = ax_usage::envelope::clean_title(prompt, TITLE_CHARS) {
+        return title;
+    }
+    match ax_usage::envelope::unwrap(prompt).kind {
+        Some(kind) => format!("{} message", kind.label()),
         None => format!("Agent turn changed {file_count} file(s)"),
     }
 }
@@ -954,6 +1107,42 @@ mod tests {
         std::fs::write(path, text).unwrap();
     }
 
+    #[test]
+    fn hook_errors_go_to_the_project_then_home() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        write(&root, ".ax/ax.db", "");
+        std::fs::create_dir_all(root.join("src/deep")).unwrap();
+        let log = hook_error_log_path(Some(&root.join("src/deep")));
+        assert_eq!(log, root.join(".ax").join(HOOK_ERRORS_LOG));
+        write_hook_error(&log, "turn start not recorded:\nchat x");
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(
+            text.ends_with(" turn start not recorded: chat x\n"),
+            "{text}"
+        );
+        assert_eq!(hook_error_logs(&root).first(), Some(&log));
+        write_hook_error(&log, "second");
+        assert!(last_hook_error(&root).unwrap().ends_with(" second"));
+
+        let plain = tempfile::tempdir().unwrap();
+        assert_eq!(
+            hook_error_log_path(Some(plain.path())),
+            home_hook_error_log_path()
+        );
+        assert_eq!(hook_error_log_path(None), home_hook_error_log_path());
+        assert!(!plain.path().join(".ax").exists());
+    }
+
+    #[test]
+    fn input_dir_prefers_workspace_roots_then_cwd() {
+        let v = serde_json::json!({"workspace_roots": ["/a"], "cwd": "/b"});
+        assert_eq!(input_dir(&v), Some(PathBuf::from("/a")));
+        let v = serde_json::json!({"cwd": "/b"});
+        assert_eq!(input_dir(&v), Some(PathBuf::from("/b")));
+        assert_eq!(input_dir(&serde_json::json!({})), None);
+    }
+
     /// A git repo with `.ax/` and one committed file `src/a.rs`.
     fn repo() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
@@ -1103,6 +1292,70 @@ mod tests {
             .unwrap()
             .expect("the chat is a registered session");
         assert_eq!(session.source, "hook");
+    }
+
+    /// Gary, 2026-12-12: a turn of chat 9ed29552 was filed under e6db2b70,
+    /// the chat that started a turn last in the same project.
+    #[tokio::test]
+    async fn a_turn_is_filed_under_its_own_chat_when_another_chat_started_later() {
+        let usage = tempfile::tempdir().unwrap();
+        let db = usage.path().join("usage.db");
+        let _env = crate::test_env::scoped_env(&[("AX_USAGE_DB", db.as_os_str())]).await;
+        let dir = repo();
+        let root = dir.path();
+        drop(ax_core::Ax::init(root).await.unwrap());
+        let mut first = input("de animatie werkt, maar ik zou het leuker vinden", None);
+        first.conversation = "chat-9ed29552".into();
+        start_turn(root, &first).unwrap();
+        // Another chat in the same project starts a turn before the first ends.
+        let mut other = input("Chocolatey provisioning", Some("gen-7"));
+        other.conversation = "chat-e6db2b70".into();
+        start_turn(root, &other).unwrap();
+
+        write(root, "src/a.rs", "fn a() { opzichtiger() }\n");
+        let memory = end_turn(root, "chat-9ed29552", None, NOW)
+            .await
+            .expect("the turn changed a file");
+        let ax = ax_core::Ax::open(root).await.unwrap();
+        let (session, turn): (String, String) =
+            sqlx::query_as("SELECT session_id, turn_id FROM memories WHERE id = ?")
+                .bind(&memory)
+                .fetch_one(ax.db_pool())
+                .await
+                .unwrap();
+        assert_eq!(session, "chat-9ed29552");
+        assert_eq!(turn, "1");
+    }
+
+    #[test]
+    fn emoji_outside_the_moments_is_a_violation_and_the_check_is_fast() {
+        let dir = tempfile::tempdir().unwrap();
+        let hook = input("fix it", Some("g"));
+        let ok = "Fixed.\n\n```\nlet x = \"\u{1F680}\";\n```\n\u{2705} Done";
+        assert!(emoji_violation(dir.path(), &hook, Some("t1"), ok).is_none());
+        // The hook budget is a few ms: the best of five runs (a busy test machine
+        // stalls single runs) must stay under it, config reads included.
+        let fastest = (0..5)
+            .map(|_| {
+                let started = std::time::Instant::now();
+                let _ = emoji_violation(dir.path(), &hook, Some("t1"), "Great \u{1F680}");
+                started.elapsed()
+            })
+            .min()
+            .unwrap();
+        assert!(fastest < std::time::Duration::from_millis(5), "{fastest:?}");
+        let bad = emoji_violation(
+            dir.path(),
+            &hook,
+            Some("t1"),
+            "Great \u{1F680} news \u{1F389}",
+        )
+        .unwrap();
+        assert_eq!((bad.hits, bad.violations), (2, 2));
+        assert_eq!(bad.agent, "cursor");
+        assert_eq!(bad.turn_id, "t1");
+        std::fs::write(dir.path().join("ax.json"), r#"{"chat":{"emoji":"free"}}"#).unwrap();
+        assert!(emoji_violation(dir.path(), &hook, None, "Great \u{1F680}").is_none());
     }
 
     #[test]

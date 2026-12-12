@@ -26,6 +26,9 @@ fn new_isolated_home() -> tempfile::TempDir {
     for (name, value) in isolation_env(home.path()) {
         std::env::set_var(name, value);
     }
+    // Claude Code's own override of `~/.claude` would lead back to the real one;
+    // child `ax` processes inherit its removal.
+    std::env::remove_var("CLAUDE_CONFIG_DIR");
     home
 }
 

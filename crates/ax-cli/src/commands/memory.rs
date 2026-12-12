@@ -298,6 +298,72 @@ pub(crate) fn chat_place_of(dir: &std::path::Path) -> (std::path::PathBuf, Optio
     ax_context::directory::chat_place(dir)
 }
 
+/// How long `ax history` may spend on the automatic chat import.
+const AUTO_CHAT_IMPORT_BUDGET: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// `ax history import --vendor <v|all>`: the chats of the agents on this machine,
+/// only what is not kept yet. The same fields as MCP `ax_history action=import`
+/// (`--sources` / `--dry-run`: `action=sources`).
+pub async fn run_chat_import(
+    vendor: Option<&str>,
+    dry_run: bool,
+    since: Option<&str>,
+    project: Option<&std::path::Path>,
+    json: bool,
+    quiet: bool,
+) -> Result<(), String> {
+    use ax_usage::chat_sources as cs;
+    let project = project.map(|p| p.display().to_string());
+    let options =
+        ax_mcp::tools::chat_import_options(vendor, dry_run, since, project.as_deref(), now_ms())?;
+    let home = cs::SourceHome::detect().ok_or("no home folder to find agent chats in")?;
+    let report = cs::import_chats(&home, &options, &chat_place_of).await?;
+    if quiet {
+        return Ok(());
+    }
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string(&report).map_err(|e| e.to_string())?
+        );
+    } else {
+        println!("{}", cs::format_report(&report));
+    }
+    Ok(())
+}
+
+/// `ax history import <export>`: a claude.ai data export into the projects it is about.
+pub async fn run_history_import(
+    export: std::path::PathBuf,
+    project: Option<std::path::PathBuf>,
+    dry_run: bool,
+    json: bool,
+) -> Result<(), String> {
+    let project = match project {
+        Some(path) => {
+            let path = path
+                .canonicalize()
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            if ax_usage::history_db_path(&path).is_none() {
+                return Err(format!(
+                    "{} is not an ax project (no .ax folder); run ax init there first",
+                    path.display()
+                ));
+            }
+            Some(path)
+        }
+        None => None,
+    };
+    let report =
+        ax_usage::claude_ai_import::import_export(&export, project.as_deref(), dry_run).await?;
+    if json {
+        println!("{}", serde_json::to_string(&report).unwrap_or_default());
+    } else {
+        println!("{}", ax_usage::claude_ai_import::format_report(&report));
+    }
+    Ok(())
+}
+
 pub async fn run_history(
     query: Option<String>,
     range: HistoryRange,
@@ -309,32 +375,23 @@ pub async fn run_history(
     let root = resolve_project_root(None);
     let now = now_ms();
     if range.import_chats {
-        let dir = ax_usage::chat_import::claude_transcripts_dir()
-            .ok_or("no home folder to find ~/.claude/projects in")?;
-        let since = match range.since.as_deref() {
-            Some(text) => Some(
-                ax_memory::period_since(text, now)
-                    .ok_or("--since takes a date (YYYY-MM-DD) or a period")?,
-            ),
-            None => None,
-        };
-        let report =
-            ax_usage::chat_import::import_claude_transcripts(&dir, since, &chat_place_of).await?;
-        ax_usage::chat_import::mark_imported();
-        if json {
-            println!("{}", serde_json::to_string(&report).unwrap_or_default());
-        } else {
-            println!(
-                "Imported {} request(s) from {} chat(s) in {} transcript file(s); {} were already kept.",
-                report.turns, report.sessions, report.files, report.known
-            );
-        }
+        run_chat_import(
+            Some("all"),
+            false,
+            range.since.as_deref(),
+            None,
+            json,
+            false,
+        )
+        .await?;
         if query.is_none() && id.is_none() {
             return Ok(());
         }
     } else {
-        // Chats the hooks missed (another client, a folder without hooks) are found too.
-        let _ = ax_usage::chat_import::import_new_claude_chats(&chat_place_of).await;
+        // Chats the hooks missed (another agent, a folder without hooks) are found too;
+        // a long first backfill stops after a while and the next run goes on.
+        let deadline = std::time::Instant::now() + AUTO_CHAT_IMPORT_BUDGET;
+        let _ = ax_usage::chat_sources::import_new_chats(&chat_place_of, Some(deadline)).await;
     }
     let plan = if id.is_some() {
         None
@@ -349,6 +406,7 @@ pub async fn run_history(
     if plan.is_some() && !range.conversations {
         // The same answer as MCP ax_history gives, with the same filters.
         let ax = ax_core::Ax::open(&root).await.map_err(|e| e.to_string())?;
+        ax_mcp::tools::register_topic_embedder();
         let ask = ax_usage::work_overview::HistoryAsk {
             query: query.clone(),
             since: range.since.clone(),
@@ -420,7 +478,23 @@ pub async fn run_history(
             .await
             .map_err(|e| e.to_string())?;
         let Some(entry) = entry else {
-            return Err(format!("No turn memory with id {id}."));
+            // A commit hash: the commit in full, as MCP ax_history id=<hash> gives it.
+            if ax_memory::commit_show::is_commit_hash(&id) {
+                let detail = ax_memory::commit_show::commit_detail(
+                    ax.project_root(),
+                    &id,
+                    ax_memory::commit_show::DEFAULT_DIFF_CHARS,
+                );
+                if let Some(detail) = detail {
+                    if json {
+                        println!("{}", serde_json::json!({ "commit": detail }));
+                    } else {
+                        println!("{}", ax_memory::commit_show::format_commit(&detail));
+                    }
+                    return Ok(());
+                }
+            }
+            return Err(format!("No turn memory or commit with id {id}."));
         };
         vec![entry]
     } else {

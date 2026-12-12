@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import SharedPolicy from '../components/SharedPolicy';
 import type { Tool } from '../api';
 import { callTool } from '../api';
 import { useActiveConnection } from '../activeConnection';
@@ -25,7 +26,7 @@ import { StructuredAgentEditor } from './agentEditor';
 import { DuplicateDialog, TemplatesDialog } from './agentTemplates';
 import Code from '../components/Code';
 import { ImportAgentsDialog, type ImportChoice } from './agentImport';
-import { Growing } from '../ui/InfiniteScroll';
+import { VirtualItems } from '../ui/VirtualList';
 
 const LIST_ARGS = {};
 const STATES: readonly AgentStateFilter[] = ['all', 'enabled', 'disabled'];
@@ -237,6 +238,7 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
           <Icon name="info" /> <span>{editBlocked}</span>
         </div>
       )}
+      <SharedPolicy kind="agent" tools={tools} />
       {/* An empty list is normal for agents: a failed refresh keeps the last answer and says so. */}
       {list.error !== null && list.result !== null && !listFailed && (
         <div className="settings-toast settings-toast--warn edit-note" role="note">
@@ -380,8 +382,8 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
               )}
               {globalList.length > 0 && (
                 <PageCard title="Global agents" description="Shared by every project on this machine. They are changed on the machine (ax agent …); from here they can be read and run.">
-                  <Growing items={globalList} what="agents">{(grown) => (<ul className="policy-list" aria-label="Global agents">
-                    {grown.map((agent) => (
+                  <VirtualItems items={globalList} what="agents">{(shown) => (<ul className="policy-list" aria-label="Global agents">
+                    {shown.map((agent) => (
                       <li key={agent.id} className="policy-row">
                         <button type="button" className="policy-row-main btn-reset" onClick={() => nav.setItem(`${GLOBAL}${agent.id}`)}>
                           <span className="policy-row-title mono">{agent.id}</span>
@@ -390,13 +392,13 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
                         <Badge icon={agent.status === 'enabled' ? 'pass' : 'circle-slash'} label={agent.status.replace(/_/g, ' ') || 'unknown'} tone={agent.status === 'enabled' ? 'ok' : undefined} />
                       </li>
                     ))}
-                  </ul>)}</Growing>
+                  </ul>)}</VirtualItems>
                 </PageCard>
               )}
               {problems.length > 0 && (
                 <PageCard title="Files Ax could not use" description="Ax leaves these as they are. An agent indexed from one of them earlier stays as it was until the file is fixed.">
-                  <Growing items={problems} what="files">{(grown) => (<ul className="policy-list" aria-label="Files Ax could not use">
-                    {grown.map((problem) => (
+                  <VirtualItems items={problems} what="files">{(shown) => (<ul className="policy-list" aria-label="Files Ax could not use">
+                    {shown.map((problem) => (
                       <li key={problem.path} className="policy-row">
                         <span className="policy-row-main">
                           <span className="policy-row-title mono">{problem.path}</span>
@@ -405,13 +407,13 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
                         <Badge icon="warning" label="not used" tone="warn" />
                       </li>
                     ))}
-                  </ul>)}</Growing>
+                  </ul>)}</VirtualItems>
                 </PageCard>
               )}
               {unmanaged.length > 0 && (
                 <PageCard title="Found in the IDE folder" description="Files in .claude/agents that Ax does not manage. Import copies one into policy and makes Ax its owner; the file itself is not changed.">
-                  <Growing items={unmanaged} what="files">{(grown) => (<ul className="policy-list" aria-label="Files Ax does not manage">
-                    {grown.map((file) => (
+                  <VirtualItems items={unmanaged} what="files">{(shown) => (<ul className="policy-list" aria-label="Files Ax does not manage">
+                    {shown.map((file) => (
                       <li key={file.name} className="policy-row">
                         <span className="policy-row-main">
                           <span className="policy-row-title mono">{file.name}</span>
@@ -424,7 +426,7 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
                         )}
                       </li>
                     ))}
-                  </ul>)}</Growing>
+                  </ul>)}</VirtualItems>
                 </PageCard>
               )}
             </div>
@@ -551,7 +553,7 @@ function Detail({ agent, canManage, onEdit, onDuplicate, onRemove, onToggle, onC
   const one = useQuery('ax_agents', { name: agent.name }, { maxAgeMs: 60_000 });
   // A failed read is said with the server's words and Try again, never as "No text." (N15).
   const text = (shown: (body: string) => ReactNode) => (
-    <QueryView query={one} what={`the text of ${agent.name}`} empty={<p className="hint">No text.</p>} lines={8} options={AGENT_TEXT}>
+    <QueryView query={one} what={`the text of ${agent.name}`} empty={<p className="hint">{agent.name} has no instructions yet{canManage ? '; Edit adds them' : ''}.</p>} lines={8} options={AGENT_TEXT}>
       {(data) => shown(agentBody(data))}
     </QueryView>
   );
@@ -597,8 +599,8 @@ function Detail({ agent, canManage, onEdit, onDuplicate, onRemove, onToggle, onC
         <AgentRunTabs id={agent.name} tab={tab} tool={orchTool} module={orchOn} global={false} />
         {tab === 'Definition' && (
           <>
-            <div className="orch-facts">
-              <button type="button" className="btn btn-subtle btn-sm" aria-pressed={source} onClick={() => setSource((v) => !v)}>{source ? 'Show text' : 'Show source'}</button>
+            <div className="orch-facts orch-facts--end">
+              <button type="button" className="btn btn-secondary btn-sm" aria-pressed={source} onClick={() => setSource((v) => !v)}>{source ? 'Show text' : 'Show source'}</button>
             </div>
             {!source ? text((body) => <Markdown text={body} />)
               : !canManage ? <><p className="hint">The fields of the source need the admin grant, which this key does not have; this is its text.</p>{text((body) => <Code className="orch-log" aria-label="Source" text={body} language="yaml" />)}</>

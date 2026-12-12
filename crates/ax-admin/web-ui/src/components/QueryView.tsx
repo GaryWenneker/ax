@@ -1,9 +1,10 @@
 import { useContext, useRef, type ReactNode } from 'react';
 import type { Query } from '../store/hooks';
-import { PageEmpty, Skeleton } from '../ui/Layout';
+import { EmptyState, Skeleton } from '../ui/Layout';
 import { ActiveConnectionContext } from '../activeConnection';
 import { useOnce } from '../useOnce';
 import { keptViewOf, nextKept, staleNote, type KeptRead, type StateOptions } from '../viewState';
+import { UI_LOCALE } from '../locale.ts';
 
 /** A failed or refused call: the server's own words and a way to try again. Never an empty state. */
 export function ErrorState({ title, message, onRetry }: { title: string; message: string | null; onRetry?: () => Promise<unknown> }) {
@@ -67,11 +68,11 @@ export function QueryView({ query, what, empty, lines = 6, options = {}, keepLas
     case 'disabled':
       return <OffPanel message={view.message} />;
     case 'empty':
-      return typeof empty === 'string' ? <PageEmpty title={empty} /> : <>{empty}</>;
+      return typeof empty === 'string' ? (empty ? <EmptyState title={empty} compact /> : null) : <>{empty}</>;
     default:
       return (
         <>
-          {stale ? <p className="orch-degraded" role="alert" data-field="stale-read">{staleNote(what, stale.message, new Date(stale.at).toLocaleTimeString())}</p> : null}
+          {stale ? <p className="orch-degraded" role="alert" data-field="stale-read">{staleNote(what, stale.message, new Date(stale.at).toLocaleTimeString(UI_LOCALE))}</p> : null}
           {view.state === 'degraded' ? <p className="orch-degraded" role="status">{view.message}</p> : null}
           {children(data)}
         </>

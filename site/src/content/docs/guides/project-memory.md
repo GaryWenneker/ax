@@ -1,15 +1,15 @@
 ---
 title: Project memory
-description: A short index and one Markdown note per topic in .agents/memory/, shared with the team through git and shown to the agent in every preflight.
+description: A short index and one Markdown note per topic in .ax/memory/, kept outside git for one person and shown to the agent in every preflight.
 ---
 
-Project memory is what every agent in the project should know before it starts: how the project is released, which conventions hold, what was decided. It is plain Markdown in the project, so the team shares it through git.
+Project memory is what every agent in the project should know before it starts: how the project is released, which conventions hold, what was decided. It is plain Markdown in the project's `.ax` folder. That folder is outside git, so the notes are yours, like your history: each person who works in the project has their own.
 
 ![ax notes lists the project memory notes and previews the preflight block for a prompt](/screenshots/cli-notes.png)
 
 ## What it is
 
-Project memory lives in `.agents/memory/` of the project:
+Project memory lives in `.ax/memory/` of the project:
 
 | File | What it holds |
 |---|---|
@@ -28,9 +28,11 @@ Run the Release workflow by hand after CI is green.
 Publish the site after each release
 ```
 
-Commit `.agents/memory/` like any other file. Everyone who pulls gets the same notes, and so do their agents.
+`.ax/memory/` is not committed: `.ax/.gitignore` keeps it out of git. What the whole team must follow belongs in a [rule or skill](/guides/policy-engine/) under `.agents/`, which git does share.
 
-Project memory is not the [memory vault](/guides/memory/). The vault is a database of memories, turns and history on one machine. Project memory is a few short files that the whole team reads and edits.
+ax 2026.11.0 kept the notes in `.agents/memory/`, inside git. A newer ax moves every note from there into `.ax/memory/` the next time it reads the notes, and removes the old folder. A topic that exists in both places keeps the `.ax` note, with the old text added below it. Commit the removal of `.agents/memory/` so it leaves git too.
+
+Project memory is not the [memory vault](/guides/memory/). The vault is a database of memories, turns and history on one machine. Project memory is a few short files that you and your agents read and edit.
 
 ## What an agent gets
 
@@ -93,21 +95,32 @@ ax remember "Release only from main after CI is green" --kind decision --topic r
 
 Over MCP, pass `topic` to `ax_remember`. The decision is kept in the vault as before, and `release-flow.md` gets a line such as `- 2026-12-11: Release only from main after CI is green`.
 
+ax also fills the notes by itself after every turn, for every agent: a directive the user stated, approved specs and rules, and vault decisions with a trigger name, each line ending with its source, such as `(source: session … turn …)` or `(source: spec billing-v2 r3)`. A line without a source or from a draft is never written. See [Project intelligence](/guides/project-intelligence/#how-ax-writes-it).
+
 ## AX Admin
 
 **Persistent Memory → Project memory** (`/memory/notes`) shows the same notes in the browser:
 
-- the index of all notes;
-- open, edit and delete a note;
-- **New note**;
-- **What an agent gets**: type a prompt and see the preflight block it would get.
+- **The numbers** on top: how many notes, their characters, the last update, and a meter of the preflight budget (6,000 characters) that the index alone takes in every preflight. The rest goes to the notes a prompt is about.
+- **Notes**: one row per topic with its description, size and last update, and a filter by topic or description. A note that takes more than half the budget has its size marked.
+- **Ask the memory**: type a question in the same box (it ends in `?`, or starts with a question word such as *how* or *hoe*). The notes listed are then the ones a preflight with that question picks, computed by ax, not a word filter. With an [answer model](/guides/semantic-search/#answers) on, a short answer sits above them, made only from the lines of those notes: every line cites the note lines it came from as numbered chips, a chip or a source opens the note, and a line the check cannot back with those notes (an invented note, a name or number not in them) is left out and counted. Without a model, or when nothing is left, you get the notes alone; when no note is about the question, it says *Nothing found in the notes*.
+- **A note opens in a blade**, its Markdown rendered and its code coloured. **Edit** writes it in the same blade with a coloured Markdown editor; **Delete** asks first (the note is not in git, so it cannot be restored). **New note** opens an empty blade.
+- **MEMORY.md**: the index ax writes from the notes, rendered, in a card that opens on a click.
+- **What an agent gets**: type a prompt and see the exact project memory block its preflight gets, with a copy button and how much of the budget it takes. Under it, **why these notes**: each note is *shown* (the prompt's words that matched), *left out* (it matches but does not fit in the budget; the block names it so the agent can read it) or *index only* (no word of the prompt is in its topic or description). With an [answer model](/guides/semantic-search/#answers) on, ax's model also says this in words, checked against those same picks: a line it cannot back is left out. `ax_project_memory action=preflight` returns the picks as `picks`.
 
-![AX Admin Project memory: the index, an open note and the preview of what an agent gets](/screenshots/ax-admin-page-memory-notes.png)
+![AX Admin Project memory: the numbers and budget meter, the notes, MEMORY.md and the preview](/screenshots/ax-admin-page-memory-notes.png)
+
+![AX Admin Project memory: a note in a blade, its Markdown rendered](/screenshots/ax-admin-detail-project-memory-note.png)
+
+![AX Admin Project memory: a question in the notes box, a grounded answer citing note lines above the notes it picks](/screenshots/ax-admin-detail-project-memory-ask.png)
+
+![AX Admin Project memory: what an agent gets for a prompt, and why each note is in or out](/screenshots/ax-admin-detail-project-memory-preview.png)
 
 Editing needs write access on the connection.
 
 ## See also
 
 - [Memory](/guides/memory/) — the vault, turns and history.
+- [Project intelligence](/guides/project-intelligence/) — earlier work per topic in every preflight, versioned artifacts and proposed memories.
 - [What did I do when?](/guides/memory/#what-did-i-do-when) — history by period, topic, agent, folder and commit.
 - [Semantic search](/guides/semantic-search/) — find memories by meaning.

@@ -1,0 +1,79 @@
+/* Settings → Global policy: the list (compact rows, chips, actions on hover)
+   and the blade the rows open (ui/Blade.tsx). */
+.gp-list { display: flex; flex-direction: column; gap: 10px; margin-top: 16px; }
+.gp-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; }
+.gp-search.stg-filter { margin: 0; flex: 1 1 240px; max-width: 360px; }
+.gp-kinds { display: inline-flex; padding: 2px; gap: 2px; border: 1px solid var(--stg-line-hi); border-radius: var(--stg-radius-sm); background: var(--stg-input); }
+.gp-kind {
+  display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px;
+  border: 0; border-radius: calc(var(--stg-radius-sm) - 2px); background: transparent;
+  color: var(--stg-dim); font: inherit; font-size: var(--fs-sm, 13px); cursor: pointer;
+}
+.gp-kind:hover { color: var(--stg-hi); }
+.gp-kind[aria-pressed='true'] { background: var(--stg-hover); color: var(--stg-hi); box-shadow: inset 0 0 0 1px var(--stg-line-hi); }
+.gp-kind:focus-visible { outline: 2px solid var(--stg-accent-text); outline-offset: 1px; }
+.gp-kind-count { font-family: var(--stg-mono); font-size: 11px; color: var(--stg-dim); font-variant-numeric: tabular-nums; }
+.gp-new { display: flex; gap: 8px; margin-left: auto; }
+.gp-summary { margin: 2px 0 0; color: var(--stg-dim); font-size: var(--fs-sm, 13px); }
+.gp-empty { margin: 0; padding: 28px 0; text-align: center; color: var(--stg-dim); border-top: 1px solid var(--stg-line); border-bottom: 1px solid var(--stg-line); }
+
+.gp-table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.gp-col-level { width: 112px; }
+.gp-col-state { width: 88px; }
+.gp-col-version { width: 72px; }
+.gp-col-updated { width: 108px; }
+.gp-col-actions { width: 76px; }
+.gp-table thead th {
+  padding: 8px 12px; text-align: left; border-bottom: 1px solid var(--stg-line);
+  font-family: var(--stg-mono); font-size: 11px; font-weight: 500; letter-spacing: 0.06em; text-transform: uppercase; color: var(--stg-dim);
+}
+.gp-table td, .gp-table tbody th { padding: 9px 12px; text-align: left; vertical-align: middle; border-bottom: 1px solid var(--stg-line); font-weight: 400; color: var(--stg-text); }
+.gp-row { cursor: pointer; transition: background var(--t-fast, 120ms); }
+.gp-row:hover, .gp-row:focus-within { background: var(--stg-hover); }
+.gp-row.has-problem { cursor: default; }
+.gp-item { min-width: 0; }
+.gp-item-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.gp-item-line .admin-badge { flex-shrink: 0; }
+.gp-name {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: var(--stg-mono); font-size: 13px; font-weight: 600; color: var(--stg-hi); background: none; padding: 0;
+}
+.gp-desc {
+  margin: 3px 0 0; color: var(--stg-dim); font-size: 12.5px; line-height: 1.45;
+  display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.gp-desc--problem { color: var(--stg-danger); display: flex; gap: 6px; align-items: center; }
+.gp-none { color: var(--stg-dim); }
+.gp-state { display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--stg-dim); white-space: nowrap; }
+.gp-state.is-on { color: var(--stg-text); }
+.gp-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--stg-dim); opacity: 0.6; }
+.gp-state.is-on .gp-dot { background: var(--stg-ok); opacity: 1; box-shadow: 0 0 0 3px color-mix(in srgb, var(--stg-ok) 18%, transparent); }
+.gp-version { font-family: var(--stg-mono); font-size: 12.5px; color: var(--stg-text); font-variant-numeric: tabular-nums; }
+.gp-updated { font-size: 12.5px; color: var(--stg-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gp-actions { text-align: right !important; white-space: nowrap; }
+.gp-act { width: 28px; height: 28px; color: var(--stg-dim); opacity: 0; transition: opacity var(--t-fast, 120ms), background var(--t-fast, 120ms), color var(--t-fast, 120ms); }
+.gp-row:hover .gp-act, .gp-row:focus-within .gp-act, .gp-act:focus-visible { opacity: 1; }
+.gp-act:focus-visible { outline: 2px solid var(--stg-accent-text); outline-offset: 1px; }
+.gp-act:disabled { cursor: default; }
+.gp-row:hover .gp-act:disabled { opacity: 0.35; }
+.gp-act--danger:hover:not(:disabled) { color: var(--stg-danger); background: color-mix(in srgb, var(--stg-danger) 12%, transparent); }
+/* Touch screens have no hover: the actions stay in sight. */
+@media (hover: none) { .gp-act { opacity: 1; } }
+@media (max-width: 900px) {
+  .gp-col-updated, .gp-table td.gp-updated, .gp-table thead th:nth-child(5) { display: none; }
+}
+
+/* The blade */
+.gp-form { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 18px; padding: 18px 24px 20px; }
+.gp-settings { display: flex; flex-direction: column; gap: 12px; }
+.gp-settings :is(.form-grid, .form-rows) { max-width: none; }
+.gp-body { flex: 1 0 auto; min-height: 440px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+.gp-pane { display: flex; flex-direction: column; gap: 6px; min-height: 0; }
+.gp-preview { flex: 1; border-style: solid; border-color: var(--border); }
+.gp-note { margin: 0; max-width: 90ch; color: var(--text-dim); }
+.gp-delete { margin-right: 4px; }
+.gp-meta-version { font-family: var(--font-mono); font-size: 12px; color: var(--text); }
+.gp-meta-updated { font-size: 12px; color: var(--text-dim); }
+@media (max-width: 900px) { .gp-body { grid-template-columns: minmax(0, 1fr); } }
+/* The kind chip has one width, so the names line up under each other. */
+.gp-item-line > .admin-badge:first-child { width: 54px; }

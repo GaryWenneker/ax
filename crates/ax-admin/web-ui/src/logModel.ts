@@ -32,11 +32,29 @@ export interface LogEntry {
   requestPreview: string | null;
   /** The start of what ax answered, secrets masked. */
   responsePreview: string | null;
+  /** The user prompt the call carries; null on a call that carries none (a follow-up). */
+  prompt: string | null;
+  /** The earlier call this follow-up continues. */
+  originCallId: number | null;
+  /** The prompt of that earlier call. */
+  originPrompt: string | null;
+  /** Later calls that continue this one, oldest first. */
+  followUps: number[];
+  /** Share (0..1) of a preflight reply with no relation to the prompt; null when not measured. */
+  noiseRatio: number | null;
+  /** Characters of the answer the log kept; `responseChars` is what the agent got. */
+  responseKeptChars: number | null;
 }
 
 export interface LogPage {
   entries: LogEntry[];
   nextBefore: number | null;
+  /** Calls that match the filter, when a window was asked for (`offset`); null from an older environment. */
+  total: number | null;
+  /** Average noise of the preflight calls the filter covers; null when the environment does not measure it. */
+  noise: { average: number | null; calls: number } | null;
+  /** Bytes of a request or answer the log keeps. */
+  previewMaxBytes: number | null;
 }
 
 export function logPageFrom(structured: unknown): LogPage | null {
@@ -67,10 +85,23 @@ export function logPageFrom(structured: unknown): LogPage | null {
         internal: r.internal === true,
         requestPreview: typeof r.requestPreview === 'string' && r.requestPreview ? r.requestPreview : null,
         responsePreview: typeof r.responsePreview === 'string' && r.responsePreview ? r.responsePreview : null,
+        prompt: typeof r.prompt === 'string' && r.prompt.trim() ? r.prompt : null,
+        originCallId: num(r.originCallId),
+        originPrompt: typeof r.originPrompt === 'string' && r.originPrompt.trim() ? r.originPrompt : null,
+        followUps: Array.isArray(r.followUps) ? r.followUps.filter((v): v is number => typeof v === 'number' && Number.isFinite(v)) : [],
+        noiseRatio: num(r.noiseRatio),
+        responseKeptChars: num(r.responseKeptChars),
       };
     })
     .filter((e): e is LogEntry => e !== null);
-  return { entries, nextBefore: num(f.nextBefore) };
+  const noise = fields(f.noise);
+  return {
+    entries,
+    nextBefore: num(f.nextBefore),
+    total: num(f.total),
+    noise: f.noise && typeof f.noise === 'object' ? { average: num(noise.average), calls: num(noise.calls) ?? 0 } : null,
+    previewMaxBytes: num(f.previewMaxBytes),
+  };
 }
 
 export interface ToolStat {
@@ -146,7 +177,8 @@ export function logStats(entries: readonly LogEntry[]): LogStats {
     errors: entries.filter((e) => !e.ok).length,
     avgMs: durations.length ? Math.round(durations.reduce((a, b) => a + b, 0) / durations.length) : null,
     p95Ms: percentile(durations, 95),
-    tokens: entries.reduce((sum, e) => sum + e.responseTokens, 0),
+    // An internal call (ax-admin's own) shows its tokens but is never counted.
+    tokens: entries.reduce((sum, e) => sum + (e.internal ? 0 : e.responseTokens), 0),
     tools,
     saved,
     withoutAx,

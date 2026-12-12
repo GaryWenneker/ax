@@ -1,0 +1,1209 @@
+//! Chat history import from every agent vendor on this machine.
+//!
+//! Each vendor module finds its sessions ([`scan`]) and reads their turns
+//! ([`read`]): one request and the answer to it, nothing else. Vendor agents,
+//! skills, rules, plans, checkpoints, memories, config and usage are never read.
+//! The engine ([`import_chats`]) writes new turns into `ax_session_turn` and the
+//! conversation store, and keeps one ledger row per session
+//! (`ax_chat_import_ledger`), so a second run reads only sessions that changed
+//! and adds only turns that are not there yet.
+
+pub mod claude;
+pub mod codex;
+pub mod copilot_cli;
+pub mod cursor_cli;
+pub mod cursor_ide;
+pub mod gemini;
+mod jobs;
+mod ledger;
+pub mod safety;
+pub mod vscode_copilot;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
+
+use serde_json::Value;
+use sqlx::SqlitePool;
+
+use crate::session_registry::{
+    record_turn_end_with, record_turn_start_with, register_session_with, RegisterSession, TurnStart,
+};
+
+pub use jobs::{job_status, start_import_job, ImportProgress};
+
+/// Most bytes of one conversation entry (the store's own limit).
+const ENTRY_BYTES: usize = 8_000;
+/// A turn with the same request this close in time is the same turn (a live hook
+/// may have kept it under another id).
+const SAME_TURN_MS: i64 = 10 * 60 * 1000;
+/// A session written to this recently may still be answering its last request;
+/// that request waits for the next run.
+const IN_PROGRESS_MS: i64 = 60 * 1000;
+/// An automatic import runs at most this often.
+const AUTO_EVERY_MS: i64 = 5 * 60 * 1000;
+
+/// Where a folder's chats are kept: the project root, and the folder itself
+/// when it is not that root.
+pub type PlaceOf<'a> = &'a (dyn Fn(&Path) -> (PathBuf, Option<String>) + Send + Sync);
+
+/// An agent whose chats ax can import.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Vendor {
+    Claude,
+    Codex,
+    CursorCli,
+    CopilotCli,
+    CursorIde,
+    VscodeCopilot,
+    Gemini,
+}
+
+impl Vendor {
+    pub const ALL: [Vendor; 7] = [
+        Vendor::Claude,
+        Vendor::Codex,
+        Vendor::CursorCli,
+        Vendor::CopilotCli,
+        Vendor::CursorIde,
+        Vendor::VscodeCopilot,
+        Vendor::Gemini,
+    ];
+
+    /// The name in `--vendor`, `source = import:<name>` and the ledger.
+    pub fn name(self) -> &'static str {
+        match self {
+            Vendor::Claude => "claude",
+            Vendor::Codex => "codex",
+            Vendor::CursorCli => "cursor-cli",
+            Vendor::CopilotCli => "copilot-cli",
+            Vendor::CursorIde => "cursor-ide",
+            Vendor::VscodeCopilot => "vscode-copilot",
+            Vendor::Gemini => "gemini",
+        }
+    }
+
+    /// What people call it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Vendor::Claude => "Claude Code",
+            Vendor::Codex => "Codex",
+            Vendor::CursorCli => "Cursor CLI",
+            Vendor::CopilotCli => "Copilot CLI",
+            Vendor::CursorIde => "Cursor IDE",
+            Vendor::VscodeCopilot => "VS Code Copilot Chat",
+            Vendor::Gemini => "Gemini CLI",
+        }
+    }
+
+    /// Whether this build reads the vendor's chats.
+    pub fn supported(self) -> bool {
+        matches!(
+            self,
+            Vendor::Claude
+                | Vendor::Codex
+                | Vendor::CursorCli
+                | Vendor::CopilotCli
+                | Vendor::CursorIde
+                | Vendor::VscodeCopilot
+                | Vendor::Gemini
+        )
+    }
+
+    /// Every vendor this build reads.
+    pub fn supported_all() -> Vec<Vendor> {
+        Vendor::ALL.into_iter().filter(|v| v.supported()).collect()
+    }
+
+    pub fn parse(text: &str) -> Option<Vendor> {
+        let text = text.trim().to_ascii_lowercase().replace('_', "-");
+        Vendor::ALL.into_iter().find(|v| v.name() == text)
+    }
+
+    /// The prefix of the session ids this vendor's chats get. Claude keeps its
+    /// own session id, so imported turns meet the turns its hooks logged.
+    pub fn session_prefix(self) -> &'static str {
+        match self {
+            Vendor::Claude => "",
+            Vendor::Codex => "cx_",
+            Vendor::CursorCli => "cur_",
+            Vendor::CopilotCli => "cpl_",
+            Vendor::CursorIde => "curide_",
+            Vendor::VscodeCopilot => "vsc_",
+            Vendor::Gemini => "gem_",
+        }
+    }
+
+    /// The agent family History filters by (`--agent cursor`, `copilot`, …).
+    pub fn agent(self) -> &'static str {
+        match self {
+            Vendor::Claude => "claude",
+            Vendor::Codex => "codex",
+            Vendor::CursorCli | Vendor::CursorIde => "cursor",
+            Vendor::CopilotCli | Vendor::VscodeCopilot => "copilot",
+            Vendor::Gemini => "gemini",
+        }
+    }
+
+    /// `ax_session_turn.source` of an imported turn.
+    pub fn source(self) -> String {
+        format!("import:{}", self.name())
+    }
+}
+
+/// The vendors `vendor` names: one, or every one for `all` (or nothing given).
+pub fn parse_vendors(vendor: Option<&str>) -> Result<Vec<Vendor>, String> {
+    let text = vendor.map(str::trim).unwrap_or("");
+    if text.is_empty() || text == "all" {
+        return Ok(Vendor::supported_all());
+    }
+    // A comma list names several: `cursor-ide,gemini`.
+    let mut out = Vec::new();
+    for name in text.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+        let vendor = Vendor::parse(name)
+            .filter(|v| v.supported())
+            .ok_or_else(|| {
+                let names: Vec<&str> = Vendor::supported_all().iter().map(|v| v.name()).collect();
+                format!("unknown vendor {name:?}: use all, {}", names.join(", "))
+            })?;
+        if !out.contains(&vendor) {
+            out.push(vendor);
+        }
+    }
+    Ok(out)
+}
+
+/// The folders vendor data is read from.
+#[derive(Debug, Clone)]
+pub struct SourceHome {
+    /// The person's home folder (`~`).
+    pub home: PathBuf,
+    /// `~/.claude/projects`, or `$CLAUDE_CONFIG_DIR/projects`.
+    pub claude_projects: PathBuf,
+    /// Where desktop apps keep their data: `~/Library/Application Support` on
+    /// macOS, `~/.config` elsewhere (`%APPDATA%` on Windows).
+    pub app_data: PathBuf,
+}
+
+impl SourceHome {
+    /// Every vendor folder under `home`.
+    pub fn at(home: &Path) -> SourceHome {
+        let app_data = if cfg!(target_os = "macos") {
+            home.join("Library").join("Application Support")
+        } else if cfg!(windows) {
+            home.join("AppData").join("Roaming")
+        } else {
+            home.join(".config")
+        };
+        SourceHome {
+            home: home.to_path_buf(),
+            claude_projects: home.join(".claude").join("projects"),
+            app_data,
+        }
+    }
+
+    /// The vendor folders of this machine: `AX_CHAT_SOURCES_HOME` when set, else
+    /// the home folder (`AX_HOME_DIR` in tests, so a test never reads the real one).
+    pub fn detect() -> Option<SourceHome> {
+        if let Some(dir) = std::env::var_os("AX_CHAT_SOURCES_HOME").filter(|d| !d.is_empty()) {
+            return Some(SourceHome::at(Path::new(&dir)));
+        }
+        let home = ax_utils::paths::home_dir()?;
+        let mut out = SourceHome::at(&home);
+        // In a sandboxed home (`AX_HOME_DIR`, tests) an outside Claude folder is never read.
+        let sandboxed = std::env::var_os("AX_HOME_DIR").is_some_and(|v| !v.is_empty());
+        if let Ok(dir) = std::env::var("CLAUDE_CONFIG_DIR") {
+            let dir = PathBuf::from(dir);
+            if !dir.as_os_str().is_empty() && (!sandboxed || dir.starts_with(&home)) {
+                out.claude_projects = dir.join("projects");
+            }
+        }
+        Some(out)
+    }
+}
+
+/// One chat session a vendor keeps.
+#[derive(Debug, Clone, Default)]
+pub struct SessionRef {
+    /// The vendor's own id of the session (a file stem, a thread id, …).
+    pub external_id: String,
+    /// The file (or database) it is in.
+    pub path: PathBuf,
+    /// Last change (ms) and size of what it was read from; unchanged values mean
+    /// an unchanged session.
+    pub mtime_ms: i64,
+    pub size: i64,
+    /// The number of turns, when the source knows it without reading them.
+    pub count_hint: Option<i64>,
+    /// The folder the chat ran in.
+    pub cwd: Option<String>,
+    pub updated_ms: Option<i64>,
+    pub title: Option<String>,
+    /// Turns the scan already read (database sources).
+    pub preloaded: Option<Vec<ChatTurn>>,
+}
+
+/// One request and the answer to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatTurn {
+    /// Stable key of the turn within its session.
+    pub turn_key: String,
+    /// The session the turn belongs to when it is not the session's own id
+    /// (Claude Code: a transcript can hold lines of another session).
+    pub session: Option<String>,
+    pub at_ms: i64,
+    pub end_ms: i64,
+    pub prompt: String,
+    pub answer: String,
+}
+
+/// The folders a vendor's chats are read from, for display.
+pub fn source_paths(vendor: Vendor, home: &SourceHome) -> Vec<PathBuf> {
+    match vendor {
+        Vendor::Claude => vec![home.claude_projects.clone()],
+        Vendor::Codex => codex::roots(home),
+        Vendor::CursorCli => vec![cursor_cli::root(home)],
+        Vendor::CopilotCli => copilot_cli::roots(home),
+        Vendor::CursorIde => vec![cursor_ide::db_path(home)],
+        Vendor::VscodeCopilot => vscode_copilot::roots(home),
+        Vendor::Gemini => vec![gemini::root(home)],
+    }
+}
+
+/// Whether this machine has any of the vendor's chat folders.
+pub fn detect(vendor: Vendor, home: &SourceHome) -> bool {
+    source_paths(vendor, home).iter().any(|p| p.exists())
+}
+
+/// The vendor's sessions changed at or after `since_ms`.
+pub async fn scan(
+    vendor: Vendor,
+    home: &SourceHome,
+    since_ms: Option<i64>,
+) -> Result<Vec<SessionRef>, String> {
+    match vendor {
+        Vendor::Claude => Ok(claude::scan(home, since_ms)),
+        Vendor::Codex => Ok(codex::scan(home, since_ms).await),
+        Vendor::CursorCli => Ok(cursor_cli::scan(home, since_ms)),
+        Vendor::CopilotCli => copilot_cli::scan(home, since_ms).await,
+        Vendor::CursorIde => cursor_ide::scan(home, since_ms).await,
+        Vendor::VscodeCopilot => Ok(vscode_copilot::scan(home, since_ms)),
+        Vendor::Gemini => Ok(gemini::scan(home, since_ms)),
+    }
+}
+
+/// What reading a session gives: its turns, oldest first, and the folder and
+/// title when the scan did not know them.
+#[derive(Debug, Clone, Default)]
+pub struct SessionData {
+    pub turns: Vec<ChatTurn>,
+    pub cwd: Option<String>,
+    pub title: Option<String>,
+}
+
+impl From<Vec<ChatTurn>> for SessionData {
+    fn from(turns: Vec<ChatTurn>) -> Self {
+        SessionData {
+            turns,
+            ..SessionData::default()
+        }
+    }
+}
+
+/// Every turn of one session.
+pub async fn read(vendor: Vendor, session: &SessionRef) -> Result<SessionData, String> {
+    if let Some(turns) = &session.preloaded {
+        return Ok(turns.clone().into());
+    }
+    match vendor {
+        Vendor::Claude => claude::read(session),
+        Vendor::Codex => codex::read(session).map(Into::into),
+        Vendor::CursorCli => cursor_cli::read(session).map(Into::into),
+        Vendor::CopilotCli => copilot_cli::read(session).map(Into::into),
+        Vendor::CursorIde => cursor_ide::read(session).await,
+        Vendor::VscodeCopilot => vscode_copilot::read(session),
+        Vendor::Gemini => gemini::read(session),
+    }
+}
+
+/// The turns after `cursor` (a turn key), or every turn when the key is not
+/// among them.
+pub fn read_from(turns: &[ChatTurn], cursor: Option<&str>) -> Vec<ChatTurn> {
+    match cursor.and_then(|key| turns.iter().position(|t| t.turn_key == key)) {
+        Some(at) => turns[at + 1..].to_vec(),
+        None => turns.to_vec(),
+    }
+}
+
+// ---------------------------------------------------------------- helpers
+
+/// Text of a message's content: a string, or the `text` parts of an array.
+pub(crate) fn content_text(content: &Value) -> Option<String> {
+    match content {
+        Value::String(text) => Some(text.clone()),
+        Value::Array(items) => {
+            let parts: Vec<&str> = items
+                .iter()
+                .filter(|item| {
+                    matches!(
+                        item.get("type").and_then(Value::as_str),
+                        Some("text" | "input_text" | "output_text") | None
+                    )
+                })
+                .filter_map(|item| item.get("text").and_then(Value::as_str))
+                .collect();
+            (!parts.is_empty()).then(|| parts.join("\n"))
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn rfc3339_ms(stamp: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(stamp.trim())
+        .ok()
+        .map(|t| t.timestamp_millis())
+}
+
+/// The time in a `<timestamp>Mon, Dec 12, 2026, 10:12 PM (UTC+1)</timestamp>`
+/// block that Cursor and Codex put in front of a request.
+pub(crate) fn wrapper_time_ms(text: &str) -> Option<i64> {
+    let start = text.find("<timestamp>")? + "<timestamp>".len();
+    let end = start + text[start..].find("</timestamp>")?;
+    let stamp = text[start..end].trim();
+    if let Some(ms) = rfc3339_ms(stamp) {
+        return Some(ms);
+    }
+    let (when, zone) = match stamp.rfind('(') {
+        Some(at) => (
+            stamp[..at].trim(),
+            stamp[at + 1..].trim_end_matches(')').trim(),
+        ),
+        None => (stamp, "UTC"),
+    };
+    // "Mon, Dec 12, 2026, 10:12 PM": the weekday goes.
+    let when = when.split_once(", ").map_or(when, |(day, rest)| {
+        if day.len() <= 4 && day.chars().all(char::is_alphabetic) {
+            rest
+        } else {
+            when
+        }
+    });
+    let local = chrono::NaiveDateTime::parse_from_str(when, "%b %d, %Y, %I:%M %p")
+        .or_else(|_| chrono::NaiveDateTime::parse_from_str(when, "%b %d, %Y, %I:%M:%S %p"))
+        .ok()?;
+    let offset = zone_offset_secs(zone)?;
+    let zone = chrono::FixedOffset::east_opt(offset)?;
+    local
+        .and_local_timezone(zone)
+        .single()
+        .map(|t| t.timestamp_millis())
+}
+
+fn zone_offset_secs(zone: &str) -> Option<i32> {
+    let rest = zone
+        .strip_prefix("UTC")
+        .or_else(|| zone.strip_prefix("GMT"))?;
+    if rest.is_empty() {
+        return Some(0);
+    }
+    let (sign, rest) = match rest.as_bytes()[0] {
+        b'+' => (1, &rest[1..]),
+        b'-' => (-1, &rest[1..]),
+        _ => return None,
+    };
+    let (hours, minutes) = match rest.split_once(':') {
+        Some((h, m)) => (h.parse::<i32>().ok()?, m.parse::<i32>().ok()?),
+        None => (rest.parse::<i32>().ok()?, 0),
+    };
+    Some(sign * (hours * 3600 + minutes * 60))
+}
+
+/// What the person wrote: the `<timestamp>` block and client wrappers such as
+/// `<available_subagents>` or `<system-reminder>` go, a `<user_query>` stays.
+pub(crate) fn spoken_prompt(text: &str) -> String {
+    let mut text = text.to_string();
+    while let Some(start) = text.find("<timestamp>") {
+        let end = text[start..]
+            .find("</timestamp>")
+            .map_or(text.len(), |e| start + e + "</timestamp>".len());
+        text.replace_range(start..end, "");
+    }
+    crate::session_registry::spoken_text(&text)
+        .trim()
+        .to_string()
+}
+
+/// A short stable hash of `text`.
+pub(crate) fn short_hash(text: &str) -> String {
+    blake3::hash(text.as_bytes()).to_hex()[..12].to_string()
+}
+
+/// Last change (ms) and size of a file.
+pub(crate) fn file_stamp(path: &Path) -> Option<(i64, i64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    let changed = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis() as i64);
+    Some((changed, meta.len() as i64))
+}
+
+/// When a file was made (ms), or its last change when the system does not say.
+pub(crate) fn file_birth_ms(path: &Path) -> i64 {
+    let meta = std::fs::metadata(path).ok();
+    meta.as_ref()
+        .and_then(|m| m.created().or_else(|_| m.modified()).ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+/// The hash of a run of turns: keys and requests, so a rewritten history is
+/// noticed while an answer that is still growing is not.
+pub(crate) fn turns_hash(turns: &[ChatTurn]) -> String {
+    let mut hasher = blake3::Hasher::new();
+    for turn in turns {
+        hasher.update(turn.turn_key.as_bytes());
+        hasher.update(&[0]);
+        hasher.update(turn.prompt.as_bytes());
+        hasher.update(&[0]);
+    }
+    hasher.finalize().to_hex()[..32].to_string()
+}
+
+fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+// ---------------------------------------------------------------- engine
+
+/// What to import.
+#[derive(Clone, Default)]
+pub struct ImportOptions {
+    pub vendors: Vec<Vendor>,
+    /// Count only; write nothing (no turns, no ledger, no unassigned rows).
+    pub dry_run: bool,
+    /// Only turns from this moment on (and sessions changed since then).
+    pub since_ms: Option<i64>,
+    /// Only chats that belong to this project.
+    pub project: Option<PathBuf>,
+    /// Stop starting new sessions after this moment (the ledger resumes later).
+    pub deadline: Option<Instant>,
+    pub progress: Option<Arc<ImportProgress>>,
+}
+
+/// What an import found and did for one vendor.
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VendorReport {
+    pub vendor: String,
+    pub label: String,
+    pub detected: bool,
+    pub path: String,
+    pub sessions_found: usize,
+    /// Sessions none of whose turns were kept before.
+    pub new_sessions: usize,
+    /// Sessions kept before that got new turns.
+    pub updated_sessions: usize,
+    pub new_turns: usize,
+    /// Turns that were already kept (an earlier import, or the live hooks).
+    pub already_indexed: usize,
+    /// Sessions the ledger shows unchanged; not read again.
+    pub unchanged_sessions: usize,
+    /// Sessions that name no ax project, waiting in the unassigned list.
+    pub unassigned_sessions: usize,
+    /// Sessions of another project than the one asked for.
+    pub other_project_sessions: usize,
+    pub errors: Vec<String>,
+    pub last_import_ms: Option<i64>,
+}
+
+/// What an import found and did.
+/// One chat a run imports (or a dry run would): a row of the preview list.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionPreview {
+    pub vendor: String,
+    pub session_id: String,
+    pub title: String,
+    /// The project folder, or None when the chat waits unassigned.
+    pub project: Option<String>,
+    pub new_turns: usize,
+    pub first_ms: i64,
+    pub last_ms: i64,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatImportReport {
+    pub dry_run: bool,
+    /// False when a deadline stopped the run; the next run continues.
+    pub complete: bool,
+    pub vendors: Vec<VendorReport>,
+    pub sessions_found: usize,
+    pub new_sessions: usize,
+    pub new_turns: usize,
+    pub already_indexed: usize,
+    /// The chats with new turns, for the preview list (read a range at a time
+    /// through `import_status`, never sent whole).
+    #[serde(skip)]
+    pub sessions: Vec<SessionPreview>,
+}
+
+impl ChatImportReport {
+    fn total(&mut self) {
+        self.sessions_found = self.vendors.iter().map(|v| v.sessions_found).sum();
+        self.new_sessions = self.vendors.iter().map(|v| v.new_sessions).sum();
+        self.new_turns = self.vendors.iter().map(|v| v.new_turns).sum();
+        self.already_indexed = self.vendors.iter().map(|v| v.already_indexed).sum();
+    }
+}
+
+/// The report in words, one line per vendor.
+pub fn format_report(report: &ChatImportReport) -> String {
+    let verb = if report.dry_run {
+        "would import"
+    } else {
+        "imported"
+    };
+    let mut lines = Vec::new();
+    for v in &report.vendors {
+        if !v.detected {
+            lines.push(format!("{}: not on this machine", v.label));
+            continue;
+        }
+        let mut line = format!(
+            "{}: {} chat(s) found; {verb} {} new turn(s) ({} new chat(s)); {} already indexed",
+            v.label, v.sessions_found, v.new_turns, v.new_sessions, v.already_indexed
+        );
+        if v.unassigned_sessions > 0 {
+            line.push_str(&format!(
+                "; {} chat(s) name no project (AX Admin > History > Import assigns them)",
+                v.unassigned_sessions
+            ));
+        }
+        if !v.errors.is_empty() {
+            line.push_str(&format!("; {} could not be read", v.errors.len()));
+        }
+        lines.push(line);
+    }
+    if !report.complete {
+        lines
+            .push("Stopped at the time limit; the next run continues where this one ended.".into());
+    }
+    lines.join("\n")
+}
+
+/// Where the import writes: one pool for everything (tests), or the home store
+/// for the ledger and each project's own store for its turns.
+#[derive(Clone, Copy)]
+enum Target<'a> {
+    Fixed(&'a SqlitePool),
+    Stores,
+}
+
+/// Import the chats of `options.vendors` found under `home`.
+pub async fn import_chats(
+    home: &SourceHome,
+    options: &ImportOptions,
+    place_of: PlaceOf<'_>,
+) -> Result<ChatImportReport, String> {
+    import_into(Target::Stores, home, options, place_of).await
+}
+
+/// [`import_chats`] into one pool: the ledger, the unassigned list and every turn.
+pub async fn import_chats_into(
+    pool: &SqlitePool,
+    home: &SourceHome,
+    options: &ImportOptions,
+    place_of: PlaceOf<'_>,
+) -> Result<ChatImportReport, String> {
+    import_into(Target::Fixed(pool), home, options, place_of).await
+}
+
+async fn import_into(
+    target: Target<'_>,
+    home: &SourceHome,
+    options: &ImportOptions,
+    place_of: PlaceOf<'_>,
+) -> Result<ChatImportReport, String> {
+    let ledger_pool = match target {
+        Target::Fixed(pool) => pool.clone(),
+        Target::Stores => crate::store::open_pool().await.map_err(|e| e.to_string())?,
+    };
+    let mut report = ChatImportReport {
+        dry_run: options.dry_run,
+        complete: true,
+        ..ChatImportReport::default()
+    };
+    let only = options
+        .project
+        .as_ref()
+        .map(|p| crate::context_cache::project_scope(p));
+    for vendor in &options.vendors {
+        let vendor = *vendor;
+        let mut out = VendorReport {
+            vendor: vendor.name().into(),
+            label: vendor.label().into(),
+            detected: detect(vendor, home),
+            path: source_paths(vendor, home)
+                .first()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
+            last_import_ms: ledger::last_run(&ledger_pool, vendor.name()).await,
+            ..VendorReport::default()
+        };
+        if let Some(progress) = &options.progress {
+            progress.set_vendor(vendor.name());
+        }
+        if out.detected {
+            match scan(vendor, home, options.since_ms).await {
+                Ok(sessions) => {
+                    out.sessions_found = sessions.len();
+                    if let Some(progress) = &options.progress {
+                        progress.add_total(sessions.len());
+                    }
+                    for session in &sessions {
+                        if options.deadline.is_some_and(|d| Instant::now() >= d) {
+                            report.complete = false;
+                            break;
+                        }
+                        let before = out.new_turns;
+                        match import_session(
+                            target,
+                            home,
+                            &ledger_pool,
+                            vendor,
+                            session,
+                            options,
+                            only.as_deref(),
+                            place_of,
+                            &mut out,
+                        )
+                        .await
+                        {
+                            Ok(Some(row)) => report.sessions.push(row),
+                            Ok(None) => {}
+                            Err(e) => out.errors.push(format!("{}: {e}", session.path.display())),
+                        }
+                        if let Some(progress) = &options.progress {
+                            progress.session_done(out.new_turns - before);
+                        }
+                    }
+                }
+                Err(e) => out.errors.push(e),
+            }
+            if !options.dry_run && report.complete {
+                ledger::mark_run(&ledger_pool, vendor.name(), now_ms()).await;
+            }
+        }
+        report.vendors.push(out);
+        if !report.complete {
+            break;
+        }
+    }
+    report.total();
+    Ok(report)
+}
+
+enum Placement {
+    Project(PathBuf, Option<String>),
+    Unassigned,
+}
+
+fn placement(vendor: Vendor, cwd: Option<&str>, home: &Path, place_of: PlaceOf<'_>) -> Placement {
+    let folder = cwd.map(PathBuf::from);
+    // The home folder holds `~/.ax` but is never a project.
+    let is_home = |root: &Path| {
+        let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        canon(root) == canon(home)
+    };
+    if vendor == Vendor::Claude {
+        // As the Claude Code hooks do: a folder that is no project keeps its own history.
+        let folder = folder.unwrap_or_default();
+        let (root, source) = place_of(&folder);
+        if is_home(&root) && !folder.as_os_str().is_empty() {
+            return Placement::Project(folder.canonicalize().unwrap_or(folder), None);
+        }
+        return Placement::Project(root, source);
+    }
+    match folder {
+        Some(folder) if folder.is_absolute() => {
+            let (root, source) = place_of(&folder);
+            if !is_home(&root) && crate::project_store::history_db_path(&root).is_some() {
+                Placement::Project(root, source)
+            } else {
+                Placement::Unassigned
+            }
+        }
+        _ => Placement::Unassigned,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn import_session(
+    target: Target<'_>,
+    home: &SourceHome,
+    ledger_pool: &SqlitePool,
+    vendor: Vendor,
+    session: &SessionRef,
+    options: &ImportOptions,
+    only: Option<&str>,
+    place_of: PlaceOf<'_>,
+    out: &mut VendorReport,
+) -> Result<Option<SessionPreview>, String> {
+    let row = ledger::get(ledger_pool, vendor.name(), &session.external_id).await;
+    if let Some(row) = &row {
+        let unchanged = row.file_mtime == Some(session.mtime_ms)
+            && row.file_size == Some(session.size)
+            && session.count_hint.is_none_or(|n| n == row.turn_count);
+        if unchanged && options.since_ms.is_none() {
+            out.unchanged_sessions += 1;
+            out.already_indexed += row.turn_count.max(0) as usize;
+            return Ok(None);
+        }
+    }
+    let data = read(vendor, session).await?;
+    let mut turns = data.turns;
+    let cwd = session.cwd.clone().or(data.cwd);
+    let title = session.title.clone().or(data.title);
+    turns.retain(|t| !t.prompt.trim().is_empty());
+    let mut turns = same_turns_once(turns);
+    if let Some(since) = options.since_ms {
+        turns.retain(|t| t.at_ms >= since);
+    }
+    // A session written a moment ago may still be answering: its last request
+    // waits for the next run, and the ledger keeps no stamp so that run reads it.
+    let recent = now_ms() - session.mtime_ms < IN_PROGRESS_MS;
+    let held_back = recent && turns.last().is_some_and(|t| t.answer.trim().is_empty());
+    if held_back {
+        turns.pop();
+    }
+    if turns.is_empty() {
+        return Ok(None);
+    }
+    // Resume after the last turn the ledger has, when the turns up to it are unchanged.
+    let start = row
+        .as_ref()
+        .and_then(|row| {
+            let key = row.last_turn_key.as_deref()?;
+            let at = turns.iter().position(|t| t.turn_key == key)?;
+            (row.content_hash.as_deref() == Some(turns_hash(&turns[..=at]).as_str()))
+                .then_some(at + 1)
+        })
+        .unwrap_or(0);
+    let fresh_turns = &turns[start..];
+
+    let placement = placement(vendor, cwd.as_deref(), &home.home, place_of);
+    let project_id = match &placement {
+        Placement::Project(root, _) => Some(crate::context_cache::project_scope(root)),
+        Placement::Unassigned => None,
+    };
+    if let Some(only) = only {
+        if project_id.as_deref() != Some(only) {
+            out.other_project_sessions += 1;
+            return Ok(None);
+        }
+    }
+    let default_session = format!("{}{}", vendor.session_prefix(), session.external_id);
+    let (new, known) = match &placement {
+        Placement::Project(root, source_dir) => {
+            out.already_indexed += start;
+            let opened;
+            let pool = match target {
+                Target::Fixed(pool) => Some(pool),
+                Target::Stores => {
+                    if options.dry_run
+                        && crate::project_store::active_store_path(root)
+                            .is_some_and(|p| !p.is_file())
+                    {
+                        // A dry run creates no store: every turn is new there.
+                        None
+                    } else {
+                        opened = crate::project_store::open_project_pool(root)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        Some(&opened)
+                    }
+                }
+            };
+            match pool {
+                Some(pool) => {
+                    write_turns(
+                        pool,
+                        root,
+                        source_dir.clone(),
+                        vendor,
+                        &default_session,
+                        title.as_deref(),
+                        fresh_turns,
+                        options.dry_run,
+                    )
+                    .await?
+                }
+                None => (fresh_turns.len(), 0),
+            }
+        }
+        Placement::Unassigned => {
+            out.unassigned_sessions += 1;
+            let home = match target {
+                Target::Fixed(pool) => pool.clone(),
+                Target::Stores => crate::store::open_pool().await.map_err(|e| e.to_string())?,
+            };
+            park(
+                &home,
+                vendor,
+                &default_session,
+                title.as_deref(),
+                cwd.as_deref(),
+                &turns,
+                options.dry_run,
+            )
+            .await?
+        }
+    };
+    out.already_indexed += known;
+    out.new_turns += new;
+    let preview = (new > 0).then(|| SessionPreview {
+        vendor: vendor.name().to_string(),
+        session_id: default_session.clone(),
+        title: title
+            .clone()
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| crate::session_registry::summary_line(&turns[0].prompt)),
+        project: match &placement {
+            Placement::Project(root, _) => Some(root.display().to_string()),
+            Placement::Unassigned => None,
+        },
+        new_turns: new,
+        first_ms: turns.first().map_or(0, |t| t.at_ms),
+        last_ms: turns.last().map_or(0, |t| t.end_ms.max(t.at_ms)),
+    });
+    if new > 0 {
+        if start == 0 && known == 0 {
+            out.new_sessions += 1;
+        } else {
+            out.updated_sessions += 1;
+        }
+    }
+    if !options.dry_run {
+        let last = turns.last().expect("turns is not empty");
+        ledger::put(
+            ledger_pool,
+            &ledger::Row {
+                source: vendor.name().into(),
+                external_session_id: session.external_id.clone(),
+                source_path: session.path.display().to_string(),
+                project_id,
+                last_turn_key: Some(last.turn_key.clone()),
+                last_turn_at_ms: Some(last.at_ms),
+                turn_count: turns.len() as i64,
+                content_hash: Some(turns_hash(&turns)),
+                file_mtime: (!held_back).then_some(session.mtime_ms),
+                file_size: (!held_back).then_some(session.size),
+                imported_at_ms: now_ms(),
+            },
+        )
+        .await?;
+    }
+    Ok(preview)
+}
+
+/// A transcript can log one request more than once (Cursor writes it again
+/// when a run continues): a request with the same words as an earlier one of the
+/// same session, close in time, is that earlier turn. Its answer joins it.
+pub(crate) fn same_turns_once(turns: Vec<ChatTurn>) -> Vec<ChatTurn> {
+    let mut out: Vec<ChatTurn> = Vec::with_capacity(turns.len());
+    let mut summaries: Vec<String> = Vec::with_capacity(turns.len());
+    for turn in turns {
+        let summary = crate::session_registry::summary_line(&turn.prompt);
+        let earlier = out.iter().zip(&summaries).rposition(|(t, s)| {
+            *s == summary
+                && t.session == turn.session
+                && (t.at_ms - turn.at_ms).abs() < SAME_TURN_MS
+        });
+        match earlier {
+            Some(at) => {
+                let kept = &mut out[at];
+                if !turn.answer.trim().is_empty() && !kept.answer.contains(turn.answer.trim()) {
+                    if !kept.answer.is_empty() {
+                        kept.answer.push_str("\n\n");
+                    }
+                    kept.answer.push_str(turn.answer.trim());
+                }
+                kept.end_ms = kept.end_ms.max(turn.end_ms);
+            }
+            None => {
+                summaries.push(summary);
+                out.push(turn);
+            }
+        }
+    }
+    out
+}
+
+fn turn_id(vendor: Vendor, key: &str) -> String {
+    if vendor == Vendor::Claude {
+        key.to_string()
+    } else {
+        format!("{}{key}", vendor.session_prefix())
+    }
+}
+
+async fn turn_is_known(
+    pool: &SqlitePool,
+    project: &str,
+    session: &str,
+    turn_id: &str,
+    turn: &ChatTurn,
+) -> bool {
+    let summary = crate::session_registry::summary_line(&turn.prompt);
+    sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM ax_session_turn
+         WHERE project_id = ?1 AND session_id = ?2
+           AND (turn_id = ?3 OR (prompt_summary = ?4 AND ABS(started_at_ms - ?5) < ?6))",
+    )
+    .bind(project)
+    .bind(session)
+    .bind(turn_id)
+    .bind(summary)
+    .bind(turn.at_ms)
+    .bind(SAME_TURN_MS)
+    .fetch_one(pool)
+    .await
+    .unwrap_or(0)
+        > 0
+}
+
+pub(crate) async fn append_text(
+    pool: &SqlitePool,
+    conversation: &str,
+    kind: &str,
+    text: &str,
+    at_ms: i64,
+) -> Result<(), String> {
+    let text = crate::redact::redact_text(text);
+    let mut rest = text.as_str();
+    while !rest.is_empty() {
+        let mut cut = rest.len().min(ENTRY_BYTES);
+        while !rest.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        let (part, tail) = rest.split_at(cut);
+        rest = tail;
+        if !part.trim().is_empty() {
+            crate::durable::append_entry_at(pool, conversation, kind, part, at_ms).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Write the turns that are not kept yet into `pool` as the project at `root`.
+/// Returns (new, already kept). With `dry_run`, only counts.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn write_turns(
+    pool: &SqlitePool,
+    root: &Path,
+    source_dir: Option<String>,
+    vendor: Vendor,
+    default_session: &str,
+    title: Option<&str>,
+    turns: &[ChatTurn],
+    dry_run: bool,
+) -> Result<(usize, usize), String> {
+    let project = crate::context_cache::project_scope(root);
+    let (mut new, mut known) = (0, 0);
+    let mut registered: Vec<String> = Vec::new();
+    for turn in turns {
+        let session = turn.session.as_deref().unwrap_or(default_session);
+        let id = turn_id(vendor, &turn.turn_key);
+        if turn_is_known(pool, &project, session, &id, turn).await {
+            known += 1;
+            continue;
+        }
+        new += 1;
+        if dry_run {
+            continue;
+        }
+        if !registered.iter().any(|s| s == session) {
+            registered.push(session.to_string());
+            if let Some(title) = title.map(str::trim).filter(|t| !t.is_empty()) {
+                register_session_with(
+                    pool,
+                    &project,
+                    RegisterSession {
+                        session_id: session.to_string(),
+                        source: vendor.source(),
+                        agent: Some(vendor.agent().into()),
+                        title: Some(title.to_string()),
+                        at_ms: Some(turn.at_ms),
+                        origin: Some("recovered".into()),
+                        ..RegisterSession::default()
+                    },
+                )
+                .await?;
+            }
+        }
+        record_turn_start_with(
+            pool,
+            &project,
+            TurnStart {
+                session_id: session.to_string(),
+                turn_id: id.clone(),
+                prompt: turn.prompt.clone(),
+                agent: Some(vendor.agent().into()),
+                agent_turn_id: None,
+                source: vendor.source(),
+                started_at_ms: turn.at_ms,
+                origin: Some("recovered".into()),
+                source_dir: source_dir.clone(),
+            },
+        )
+        .await?;
+        record_turn_end_with(pool, &project, session, &id, "finished", None, turn.end_ms).await?;
+        let conversation = crate::durable::project_conversation(pool, root, session).await?;
+        append_text(pool, &conversation, "user", &turn.prompt, turn.at_ms).await?;
+        if !turn.answer.trim().is_empty() {
+            append_text(pool, &conversation, "assistant", &turn.answer, turn.end_ms).await?;
+        }
+    }
+    Ok((new, known))
+}
+
+/// Keep a chat that names no project in the unassigned list (the list the
+/// claude.ai import uses), until someone assigns it. Returns (new, known) turns.
+async fn park(
+    home: &SqlitePool,
+    vendor: Vendor,
+    session_id: &str,
+    title: Option<&str>,
+    cwd: Option<&str>,
+    turns: &[ChatTurn],
+    dry_run: bool,
+) -> Result<(usize, usize), String> {
+    let stored: Option<i64> =
+        sqlx::query_scalar("SELECT turns FROM ax_import_unassigned WHERE conversation_uuid = ?")
+            .bind(session_id)
+            .fetch_optional(home)
+            .await
+            .map_err(|e| e.to_string())?;
+    let known = (stored.unwrap_or(0).max(0) as usize).min(turns.len());
+    let new = turns.len() - known;
+    if dry_run || new == 0 {
+        return Ok((new, known));
+    }
+    let created = turns.first().map_or(0, |t| t.at_ms);
+    let title = title
+        .map(str::to_string)
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or_else(|| crate::session_registry::summary_line(&turns[0].prompt));
+    let body = serde_json::json!({
+        "uuid": session_id,
+        "name": title,
+        "created_ms": created,
+        "vendor": vendor.name(),
+        "cwd": cwd,
+        "turns": turns.iter().map(|t| serde_json::json!({
+            "id": turn_id(vendor, &t.turn_key),
+            "session": t.session,
+            "at_ms": t.at_ms,
+            "end_ms": t.end_ms,
+            "prompt": crate::redact::redact_text(&t.prompt),
+            "answer": crate::redact::redact_text(&t.answer),
+        })).collect::<Vec<_>>(),
+    });
+    sqlx::query(
+        "INSERT INTO ax_import_unassigned (conversation_uuid, source, title, created_at_ms, turns, body_json, imported_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(conversation_uuid) DO UPDATE SET title = excluded.title, turns = excluded.turns, body_json = excluded.body_json",
+    )
+    .bind(session_id)
+    .bind(vendor.source())
+    .bind(&title)
+    .bind(created)
+    .bind(turns.len() as i64)
+    .bind(body.to_string())
+    .bind(now_ms())
+    .execute(home)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok((new, known))
+}
+
+/// Write a parked chat (an `import:<vendor>` row of the unassigned list) into
+/// the project at `root`. Returns the turns written.
+pub(crate) async fn write_parked(
+    pool: &SqlitePool,
+    root: &Path,
+    body: &Value,
+) -> Result<usize, String> {
+    let vendor = body
+        .get("vendor")
+        .and_then(Value::as_str)
+        .and_then(Vendor::parse)
+        .ok_or("the stored chat names no vendor")?;
+    let session = body
+        .get("uuid")
+        .and_then(Value::as_str)
+        .ok_or("the stored chat has no id")?;
+    let title = body.get("name").and_then(Value::as_str);
+    let prefix = vendor.session_prefix();
+    let turns: Vec<ChatTurn> = body
+        .get("turns")
+        .and_then(Value::as_array)
+        .map(|turns| {
+            turns
+                .iter()
+                .filter_map(|t| {
+                    let id = t.get("id")?.as_str()?;
+                    Some(ChatTurn {
+                        turn_key: id.strip_prefix(prefix).unwrap_or(id).to_string(),
+                        session: t.get("session").and_then(Value::as_str).map(str::to_string),
+                        at_ms: t.get("at_ms")?.as_i64()?,
+                        end_ms: t.get("end_ms")?.as_i64()?,
+                        prompt: t.get("prompt")?.as_str()?.to_string(),
+                        answer: t.get("answer")?.as_str().unwrap_or("").to_string(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let source_dir = body.get("cwd").and_then(Value::as_str).map(str::to_string);
+    let (new, _) = write_turns(
+        pool, root, source_dir, vendor, session, title, &turns, false,
+    )
+    .await?;
+    Ok(new)
+}
+
+// ---------------------------------------------------------------- automatic runs
+
+/// Import every vendor's new chats, at most every five minutes over all ax
+/// processes. History reads call it, so chats no hook saw are found too.
+/// `None` when it did not run. A first run is a full backfill; `deadline` makes
+/// a long one stop early, and the ledger continues it the next time.
+pub async fn import_new_chats(
+    place_of: PlaceOf<'_>,
+    deadline: Option<Instant>,
+) -> Option<ChatImportReport> {
+    let home = SourceHome::detect()?;
+    let pool = crate::store::open_pool().await.ok()?;
+    let now = now_ms();
+    if !ledger::claim_auto_run(&pool, now, AUTO_EVERY_MS).await {
+        return None;
+    }
+    let options = ImportOptions {
+        vendors: Vendor::supported_all(),
+        deadline,
+        ..ImportOptions::default()
+    };
+    let report = import_chats(&home, &options, place_of).await.ok()?;
+    if !report.complete {
+        // Let the next read go on with the backfill instead of waiting five minutes.
+        ledger::release_auto_run(&pool).await;
+    }
+    Some(report)
+}
+
+#[cfg(test)]
+mod tests;

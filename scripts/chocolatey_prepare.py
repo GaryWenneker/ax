@@ -9,9 +9,13 @@ to --out, its placeholders are filled in, and `choco pack` runs there.
 
 Runs anywhere Python 3 runs; no Chocolatey needed.
 
+Every package carries the version's changelog in <releaseNotes>, so the
+Chocolatey moderator sees what changed. scripts/release_notes.py writes it
+from the commits since the previous tag; --notes-file passes one in.
+
 Usage:
   python3 scripts/chocolatey_prepare.py --tag v2026.3.0 --out dist/chocolatey \
-      [--sums-file dist/SHA256SUMS] [--package ax-agent]
+      [--sums-file dist/SHA256SUMS] [--notes-file RELEASE_NOTES.md] [--package ax-agent]
 """
 
 from __future__ import annotations
@@ -96,8 +100,22 @@ def stamp_text(text: str, values: dict[str, str], where: str) -> str:
     return text
 
 
+def release_notes_text(notes: str | None, version: str, repo: str = DEFAULT_REPO) -> str:
+    """The changelog as it can sit inside the nuspec's CDATA section."""
+    text = (notes or "").strip()
+    if not text:
+        raise ValueError(f"no release notes for {version}: the package needs a changelog")
+    # A CDATA section ends at "]]>"; a placeholder-shaped word would fail the stamp check.
+    text = text.replace("]]>", "]] >")
+    text = PLACEHOLDER.sub(lambda m: m.group(0).replace("_", "\\_"), text)
+    link = f"https://github.com/{repo}/releases/tag/v{version}"
+    if link not in text:
+        text += f"\n\nRelease page: {link}"
+    return text
+
+
 def build_package(
-    package: Package, version: str, sums: dict[str, str], out_dir: Path
+    package: Package, version: str, sums: dict[str, str], out_dir: Path, notes: str
 ) -> Path:
     """Copy one package template to out_dir/<id>, stamped. Returns that folder."""
     sha_x64, sha_arm64 = required_checksums(package, sums)
@@ -108,6 +126,7 @@ def build_package(
         "__AX_VERSION__": version,
         "__AX_SHA256_X64__": sha_x64,
         "__AX_SHA256_ARM64__": sha_arm64,
+        "__AX_RELEASE_NOTES__": release_notes_text(notes, version),
     }
     dest = out_dir / package.id
     if dest.exists():
@@ -131,6 +150,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repo", default=DEFAULT_REPO)
     parser.add_argument("--sums-file", type=Path, help="Local SHA256SUMS instead of downloading")
     parser.add_argument(
+        "--notes-file",
+        type=Path,
+        help="Changelog for this version (default: scripts/release_notes.py from git history)",
+    )
+    parser.add_argument(
         "--package",
         action="append",
         choices=sorted(PACKAGES),
@@ -141,9 +165,15 @@ def main(argv: list[str] | None = None) -> int:
     tag, version = normalize_tag(args.tag)
     raw = args.sums_file.read_text(encoding="utf-8") if args.sums_file else fetch_sums(tag, args.repo)
     sums = parse_sha256sums(raw)
+    if args.notes_file:
+        notes = args.notes_file.read_text(encoding="utf-8")
+    else:
+        from release_notes import notes_for
+
+        notes = notes_for(tag, repo=args.repo)
     args.out.mkdir(parents=True, exist_ok=True)
     for package_id in args.package or sorted(PACKAGES):
-        dest = build_package(PACKAGES[package_id], version, sums, args.out)
+        dest = build_package(PACKAGES[package_id], version, sums, args.out, notes)
         print(f"{package_id} {version} -> {dest}")
     return 0
 

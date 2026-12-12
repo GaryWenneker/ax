@@ -8,10 +8,10 @@ import { useModeAllows, useNavigation, usePersistentState, useQuery } from '../s
 import Icon from '../ui/Icon';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
 import '../styles/pages/insight.css';
-import { useLanguageReady } from '../components/Code';
+import { CopyCode, useLanguageReady } from '../components/Code';
 import { highlightLine } from '../graph/sourceHighlight';
 import { languageFromPath } from '../searchModel';
-import { Growing } from '../ui/InfiniteScroll';
+import { VirtualItems } from '../ui/VirtualList';
 
 const SOURCE_PREVIEW = 14;
 const CHAIN_SHOWN = 4;
@@ -125,8 +125,8 @@ export function ExplorePage() {
         <aside className="ex-side">
           {answer && answer.entries.length > 1 && (
             <PageCard title="In this answer">
-              <Growing items={answer.entries} what="entries">{(grown) => (<ol className="ex-outline">
-                {grown.map((e) => (
+              <VirtualItems items={answer.entries} what="entries">{(shown) => (<ol className="ex-outline">
+                {shown.map((e) => (
                   <li key={`${e.rank}-${e.name}`}>
                     <button type="button" className="ex-outline-item" onClick={() => document.getElementById(entryAnchor(e))?.scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'start' })}>
                       <Icon name={kindIcon(e.kind)} />
@@ -134,7 +134,7 @@ export function ExplorePage() {
                     </button>
                   </li>
                 ))}
-              </ol>)}</Growing>
+              </ol>)}</VirtualItems>
             </PageCard>
           )}
           <PageCard
@@ -142,8 +142,8 @@ export function ExplorePage() {
             actions={history.length > 0 ? <button type="button" className="btn btn-subtle btn-sm" onClick={() => setHistory([])}>Clear</button> : undefined}
           >
             {history.length === 0 ? <PageEmpty title="Nothing asked yet" /> : (
-              <Growing items={history} what="questions">{(grown) => (<ul className="ex-history" aria-label="Earlier questions">
-                {grown.map((h, i) => (
+              <VirtualItems items={history} what="questions">{(shown) => (<ul className="ex-history" aria-label="Earlier questions">
+                {shown.map((h, i) => (
                   <li key={h} className="ex-history-row" style={{ animationDelay: `${Math.min(i, 10) * 25}ms` }}>
                     <button type="button" className="ex-history-item" aria-current={h === current ? 'true' : undefined} onClick={() => ask(h)}>
                       <Icon name="history" />
@@ -154,7 +154,7 @@ export function ExplorePage() {
                     </button>
                   </li>
                 ))}
-              </ul>)}</Growing>
+              </ul>)}</VirtualItems>
             )}
           </PageCard>
         </aside>
@@ -328,12 +328,15 @@ function SourceView({ entry, onOpen }: { entry: ExploreEntry; onOpen: (name: str
   return (
     <div className="ex-source-wrap">
       {entry.sourceNote && <p className="hint ex-source-note"><Icon name="info" /> {entry.sourceNote}</p>}
+      <div className="code-block">
       <div className="ex-source" role="region" aria-label={`Source of ${entry.name}`} tabIndex={0} style={{ ['--ln-width' as string]: `${width + 1}ch` }}>
         <pre className="hl"><code>
           {lines.map((l, i) => (
             <span key={i} className="ex-line"><span className="ex-ln" aria-hidden={l.n === null}>{l.n ?? ''}</span><span className="ex-code" dangerouslySetInnerHTML={{ __html: highlightLine(l.text, ready ? language : '') }} />{'\n'}</span>
           ))}
         </code></pre>
+      </div>
+      <CopyCode text={lines.map((l) => l.text).join('\n')} />
       </div>
       <div className="ex-source-foot">
         {hidden > 0 && <button type="button" className="btn btn-subtle btn-sm" onClick={() => setOpen(true)}><Icon name="unfold" /> Show {hidden} more {hidden === 1 ? 'line' : 'lines'}</button>}

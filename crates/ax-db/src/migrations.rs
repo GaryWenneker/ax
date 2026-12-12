@@ -4,7 +4,7 @@ use sqlx::{Connection, SqlitePool};
 
 use ax_utils::errors::{AxError, DatabaseError};
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 56;
+pub const CURRENT_SCHEMA_VERSION: i32 = 57;
 
 struct Migration {
     version: i32,
@@ -751,6 +751,14 @@ const MIGRATIONS: &[Migration] = &[
         version: 56,
         description: "Offline events: canonical ids for provisional offline ids",
         sql: include_str!("offline_id_map.sql"),
+    },
+    Migration {
+        version: 57,
+        description: "Memory cues: an index on memory_id",
+        // The key is (cue, memory_id), so replacing one memory's cues
+        // (`DELETE ... WHERE memory_id = ?`, once per graph episode) scanned
+        // every cue: 41 ms each at 1M cues, minutes for a large sync.
+        sql: "CREATE INDEX IF NOT EXISTS idx_memory_cues_memory ON memory_cues(memory_id);",
     },
 ];
 

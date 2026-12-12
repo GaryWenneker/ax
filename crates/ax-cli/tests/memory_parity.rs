@@ -535,3 +535,152 @@ async fn depth_backup_and_feedback_keys_are_shared() {
         .unwrap());
     db.close().await;
 }
+
+/// `ax history import --vendor` and MCP `ax_history action=sources|import` give the
+/// same fields and counts, and a second import adds nothing.
+#[tokio::test]
+async fn chat_import_counts_match_on_cli_and_mcp() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let init = ax_command()
+        .current_dir(&root)
+        .args(["init"])
+        .output()
+        .expect("spawn ax init");
+    assert!(
+        init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    // Other tests' history reads run the automatic import of the same home;
+    // hold its throttle so only this test imports the chat below.
+    let usage = ax_usage::open_pool().await.unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    sqlx::query(
+        "INSERT OR REPLACE INTO ax_chat_import_run (vendor, last_run_ms) VALUES ('*auto', ?)",
+    )
+    .bind(now + 3_600_000)
+    .execute(&usage)
+    .await
+    .unwrap();
+    let session = format!("parity-{}", std::process::id());
+    let rollout = isolated_home().join(format!(
+        ".codex/sessions/2026/12/01/rollout-2026-12-01T10-00-00-{session}.jsonl"
+    ));
+    std::fs::create_dir_all(rollout.parent().unwrap()).unwrap();
+    let lines = [
+        serde_json::json!({"timestamp":"2026-12-01T10:00:00Z","type":"session_meta","payload":{"id": session,"cwd": root,"source":"cli"}}),
+        serde_json::json!({"timestamp":"2026-12-01T10:00:01Z","type":"event_msg","payload":{"type":"task_started","turn_id":"t1"}}),
+        serde_json::json!({"timestamp":"2026-12-01T10:00:02Z","type":"event_msg","payload":{"type":"user_message","message":"Parity request one"}}),
+        serde_json::json!({"timestamp":"2026-12-01T10:00:09Z","type":"event_msg","payload":{"type":"agent_message","message":"Answer one"}}),
+        serde_json::json!({"timestamp":"2026-12-01T10:30:01Z","type":"event_msg","payload":{"type":"task_started","turn_id":"t2"}}),
+        serde_json::json!({"timestamp":"2026-12-01T10:30:02Z","type":"event_msg","payload":{"type":"user_message","message":"Parity request two"}}),
+        serde_json::json!({"timestamp":"2026-12-01T10:30:09Z","type":"event_msg","payload":{"type":"agent_message","message":"Answer two"}}),
+    ];
+    let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    std::fs::write(&rollout, text).unwrap();
+    let project = root.display().to_string();
+
+    let codex = |value: &Value| -> Value {
+        value["vendors"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no vendors in {value}"))
+            .iter()
+            .find(|v| v["vendor"] == "codex")
+            .cloned()
+            .unwrap()
+    };
+    let counts = |v: &Value| {
+        (
+            v["detected"].clone(),
+            v["sessionsFound"].clone(),
+            v["newSessions"].clone(),
+            v["newTurns"].clone(),
+            v["alreadyIndexed"].clone(),
+        )
+    };
+    let cli = run_ax(
+        &root,
+        &[
+            "history",
+            "import",
+            "--vendor",
+            "codex",
+            "--sources",
+            "--project",
+            &project,
+            "--json",
+        ],
+    );
+    let tool = mcp(
+        &root,
+        "ax_history",
+        serde_json::json!({ "action": "sources", "vendor": "codex", "project": project }),
+    )
+    .await;
+    assert_eq!(counts(&codex(&cli)), counts(&codex(&tool)), "{cli}\n{tool}");
+    assert_eq!(codex(&cli)["newTurns"], 2, "{cli}");
+    assert_eq!(codex(&cli)["alreadyIndexed"], 0, "{cli}");
+    // Every field of the CLI answer is in the MCP answer, under the same name.
+    for key in cli.as_object().unwrap().keys() {
+        assert!(tool.get(key).is_some(), "MCP lacks {key}: {tool}");
+    }
+
+    // A dry run is a job: its preview rows are read a range at a time.
+    let dry = mcp(
+        &root,
+        "ax_history",
+        serde_json::json!({ "action": "import", "vendor": "codex", "dryRun": true, "project": project }),
+    )
+    .await;
+    assert_eq!(dry["status"], "done", "{dry}");
+    assert_eq!(codex(&dry)["newTurns"], 2, "{dry}");
+    let page = mcp(
+        &root,
+        "ax_history",
+        serde_json::json!({ "action": "import_status", "jobId": dry["jobId"], "offset": 0, "limit": 10 }),
+    )
+    .await;
+    assert_eq!(page["preview"]["total"], 1, "{page}");
+    let row = &page["preview"]["rows"][0];
+    assert_eq!(row["vendor"], "codex", "{page}");
+    assert_eq!(row["newTurns"], 2, "{page}");
+    assert!(
+        row["sessionId"].as_str().unwrap().starts_with("cx_"),
+        "{page}"
+    );
+
+    let done = run_ax(
+        &root,
+        &[
+            "history",
+            "import",
+            "--vendor",
+            "codex",
+            "--project",
+            &project,
+            "--json",
+        ],
+    );
+    assert_eq!(codex(&done)["newTurns"], 2, "{done}");
+    let again = mcp(
+        &root,
+        "ax_history",
+        serde_json::json!({ "action": "import", "vendor": "codex", "project": project }),
+    )
+    .await;
+    assert_eq!(codex(&again)["newTurns"], 0, "{again}");
+    assert_eq!(codex(&again)["alreadyIndexed"], 2, "{again}");
+    assert_eq!(again["status"], "done", "{again}");
+    let missing = ax_mcp::call_tool(
+        &mut ax_mcp::McpEngine::with_project_root(root.clone()),
+        "ax_history",
+        serde_json::json!({ "action": "import_status", "jobId": "cij_none" }),
+    )
+    .await;
+    assert!(missing.is_err(), "{missing:?}");
+    std::fs::remove_file(&rollout).unwrap();
+}

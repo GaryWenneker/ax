@@ -15,7 +15,7 @@ import { ErrorState } from '../components/QueryView';
 import Dialog from '../ui/Dialog';
 import { Skeleton } from '../ui/Layout';
 import Code from '../components/Code';
-import { Growing } from '../ui/InfiniteScroll';
+import { VirtualItems } from '../ui/VirtualList';
 
 /** Calls one `ax_orchestration` change; a refusal is thrown with the server's words. */
 function useOrchestration() {
@@ -91,9 +91,9 @@ export function TemplatesDialog({ taken, defaultRuntime, onClose, onInstalled }:
                 {/* Escape with text clears the search, as a picker search does; it does not close the dialog (review 08-5). */}
                 <input id="template-search" className="settings-input" type="search" data-escape-clears placeholder="Search name, description and tags" value={search} onChange={(e) => setSearch(e.target.value)}
                   onKeyDown={(e) => { if (e.key === 'Escape' && search !== '') { e.preventDefault(); setSearch(''); } }} />
-                <Growing items={shown} what="templates">{(grown) => (<ul aria-label="Templates">
+                <VirtualItems items={shown} what="templates">{(shown) => (<ul aria-label="Templates">
                   {shown.length === 0 && <li className="hint">Nothing matches.</li>}
-                  {grown.map((item) => (
+                  {shown.map((item) => (
                     <li key={item.id}>
                       <button type="button" className="agent-template" aria-pressed={item.id === chosen} onClick={() => choose(item.id)}>
                         <strong>{item.name}</strong>
@@ -102,7 +102,7 @@ export function TemplatesDialog({ taken, defaultRuntime, onClose, onInstalled }:
                       </button>
                     </li>
                   ))}
-                </ul>)}</Growing>
+                </ul>)}</VirtualItems>
               </div>
               <section className="agent-template-preview" aria-label="Template preview">
                 {!template ? <p className="hint">Choose a template to read its definition.</p> : (

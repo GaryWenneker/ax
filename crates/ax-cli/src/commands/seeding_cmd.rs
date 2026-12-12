@@ -37,6 +37,12 @@ pub struct InitSeeding {
     /// Never prompt; a new project without other options starts clean
     #[arg(long)]
     pub non_interactive: bool,
+    /// Do not add the git hooks that run `ax sync` after commit, merge and checkout
+    #[arg(long)]
+    pub no_hooks: bool,
+    /// Register a shared policy folder or team policy git repo (see `ax policy shared add`)
+    #[arg(long, value_name = "LOCATION")]
+    pub shared_policy: Option<String>,
 }
 
 impl InitSeeding {

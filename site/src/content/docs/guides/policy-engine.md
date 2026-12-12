@@ -262,6 +262,74 @@ Use `--json` on either step for agent-driven interviews.
  8. Agent responds to user
 ```
 
+## Relevance gate and bodies once per context
+
+A preflight sends what concerns the prompt and the open files, and little else. Each block (rule body, skill, memory, project note, earlier turn, audit, spec, budget notice, nudge) is scored against the prompt and files: words of its name, tags, triggers and title count most, a shared topic (UI, policy, release, docs, Rust, history, testing, git) next, words in its text least. A block below the threshold is not sent; the reply names it in one line with how to fetch it:
+
+```text
+<ax_left_out>Left out as unrelated to this prompt: rule nextjs-app-router (ax_rules name=nextjs-app-router); open audits of domain, startup (ax skill brief <name>).</ax_left_out>
+```
+
+- **Rules and skills.** A rule or skill the prompt is about is sent with its body even when no trigger matched (at most 8 are added). At most 12 CRITICAL and 4 other rule bodies go out, the closest first. A CRITICAL or always-apply rule the prompt is not about still applies but is sent as one line in `<ax_policy_refs>` (`- id (CRITICAL): title`; body with `ax_rules name=<id>`, CLI `ax rules show <id>`).
+- **Earlier on this topic.** `<ax_earlier>` lists the approved specs (`docs/specs/<id>/SPEC.md`) this work touches: the ones a sent rule names, and the closest by title, scenarios and goal. Each line has the approval date, its Vault decision, a short summary and the path; that decision is then not listed again under the memories. See [Approved specs are decisions](#approved-specs-are-decisions).
+- **Audits** only for the skills and rules matched for this prompt, once per session (later a one-line note), never in a `--model-job` follow-up. Example paths in a skill (`acme`, `example`, `path/to`, `…:line`) are not reported as missing files.
+- **Spec section** only when the session is bound to the spec or the prompt is about it. **Budget notice** at most once per session, in one compact line, unless the prompt is about cost.
+- **Noise.** The reply carries `noise` (`ratio`, `noiseChars`, `totalChars`, `leftOut`): the share of the reply that had no relation to the prompt. The call log shows it per preflight.
+- **Feedback.** Pass `used` (CLI `--used rule:wcag-contrast,skill:startup`, or `ax turn finish --used …` at the end of a turn) with the blocks of the last preflight you used. ax keeps per project, in `.ax/preflight-feedback.json`, how often a block was shown and used, halving every two weeks, and moves a block's score by up to ±30 %. Without a `used` report nothing is recorded.
+- **Turned off** per project with `"preflight": { "relevanceGate": false }` in `ax.json`, or `AX_PREFLIGHT_GATE=0`. An agent run (`ax_run`) and an empty prompt are never gated.
+
+### Bodies once per context window
+
+A rule or skill body is sent once per agent context window, then as a one-line reference. Every preflight ends with a marker:
+
+```text
+<ax_ctx id="c_c9e1c43c728c" held="38">Pass ctx="c_c9e1c43c728c" (CLI --ctx c_c9e1c43c728c) on your next preflight in this context window …</ax_ctx>
+```
+
+Only a caller that passes that id back as `ctx` (CLI `--ctx`) gets references for bodies it already holds. No marker, or one ax does not know, means full bodies. So a subagent, a second client in the same session, and an agent after a compaction get the bodies again. The Claude Code hooks `PreCompact` and `SessionStart` (source `compact`, `clear`, `resume`) run `ax context-hook`, which marks every context of the project as reset in `.ax/ctx-resets.json`; the next preflight with an old marker gets full bodies. Earlier, bodies were withheld per session: a subagent that joined its parent's session got only "Unchanged since earlier in this session" and never saw the rules.
+
+**How a CLI preflight picks its chat.** In order: `--session`, `AX_SESSION`, the hook turn in `.ax/turns/current.json` (written by the prompt hook of the IDE chat in that folder), then `.ax/cli-session.json` when used in the last 240 minutes, else a new chat. A subagent's `ax preflight` therefore used to join the parent's chat through the hook turn. Now, when the prompt does not match the hook turn's prompt and no `--session` was given, the CLI starts its own chat (registered with the parent as `parent_session_id`, origin `subagent`). Pass `--session` to join a chat on purpose.
+
+### Approved specs are decisions
+
+An approved spec is also a Vault memory of kind `decision` (source `spec:<id>`): approval date, approver and their words from the spec's status line, the goal, the files it names, and triggers from its title. `ax_recall`, `ax_history` and preflight find it by topic. `ax_specs action=approve` writes it; a changed spec updates the same memory. For existing specs:
+
+```bash
+ax tool ax_specs --args '{"action":"decisions"}'               # dry run: what would be created or updated
+ax tool ax_specs --args '{"action":"decisions","apply":true}'  # write
+```
+
+The seeded `startup` and `subagents` skills tell agents to ask ax for the past on a topic (`ax_specs`, `ax_recall`, `ax_history`) before feature or UI work, to follow approved specs and decisions, and to ask the user when something is unclear. A rule that names the topic is the safety net.
+
+### Before and after (call #47440)
+
+Prompt: `admin polish: budgets page and all AX Admin pages professional layout`, on a copy of this repository's index.
+
+| | Before | After |
+|---|---|---|
+| Subagent in the parent's session | names only: "Unchanged since earlier in this session (bodies not resent): slim-ax-only, … wcag-contrast, outline-badges …" (4.8k chars) | its own chat and full bodies |
+| Rule bodies | 18 CRITICAL bodies, most unrelated (UTF-8, Dutch PR comments, MCP call shape, …) | 11 CRITICAL + 4 related bodies: wcag-contrast, outline-badges, modal-forms, admin-focus-lap, ax-admin-infinite-scroll, first-row-open, english-only, …; 10 unrelated as one-line refs |
+| Audits | domain, java-review, startup on every call | none (not related); java-review's `acme` example no longer flagged |
+| Approved spec | none | `<ax_earlier>`: admin-focus-lap, approved 2026-11-27, with its Vault decision |
+| Size | 40.7k chars | 30.4k chars, noise 5 % |
+
+Ten turns in one context window (UI, Rust, docs prompts), characters of preflight text:
+
+| Scheme | Chars | ≈ tokens |
+|---|---|---|
+| Full bodies every turn (old, fresh session per call) | 397,523 | 99k |
+| Old per-session dedupe (wrong for subagents) | 99,208 | 25k |
+| Relevance gate, no `ctx` (every call full bodies) | 281,070 | 70k |
+| Relevance gate + `ctx` | 101,751 | 25k |
+
+### Regression set
+
+`crates/ax-mcp/tests/fixtures/preflight-eval.json` holds real prompts (calls #47434, #47440, #47444, a Rust MCP change, a docs change, a Dutch history question, a release) with the blocks each must and must not get (`rule:<id>`, `skill:<name>`, `spec:<id>`, `decision:<id>`, `audit:<name>`, `budget`, `*` wildcards) and a noise ceiling. The test runs it against the repository's own rules, skills and specs; run it against any project with:
+
+```bash
+ax preflight --eval crates/ax-mcp/tests/fixtures/preflight-eval.json
+```
+
 ---
 
 ## Delivery by agent type
@@ -795,11 +863,12 @@ Do not duplicate team rules in `.cursor/rules/` — delivery is MCP-only.
 
 ## Preserve customized rules and skills
 
-Install, `ax init`, and `ax policy sync --fix` create a bundled rule or skill only when this project has never had it. A file you deleted stays deleted. The removal is kept in `.ax/policy-history.jsonl` (and `policy_history` in the project database) and, for machine-wide policy, in `~/.ax/global_policy/history.jsonl`. Hand-edited files that are still on disk are left alone. `ax policy history` lists those events. `ax policy restore-item <id>` or `ax policy sync --fix --force` writes one item back and records `restored`. A template added in a later ax version, which the history has never seen, is still created once. The graph, memories, and other rows in `.ax/ax.db` are not replaced by an upgrade.
+Install, `ax init`, and `ax policy sync --fix` create a bundled rule or skill only when this project has never had it. A file you deleted stays deleted. The removal is kept in `.ax/policy-history.jsonl` (and `policy_history` in the project database), also when `policy.agentsDir` names another folder: the history is per person and never goes into the shared agents folder and, for machine-wide policy, in `~/.ax/global_policy/history.jsonl`. Hand-edited files that are still on disk are left alone. `ax policy history` lists those events. `ax policy restore-item <id>` or `ax policy sync --fix --force` writes one item back and records `restored`. A template added in a later ax version, which the history has never seen, is still created once. The graph, memories, and other rows in `.ax/ax.db` are not replaced by an upgrade.
 
 ## Related
 
 - [Configuration](/getting-started/configuration/#policy-rules-and-skills) — where policy files live
 - [CLI](/reference/cli/) — full command list including `ax policy`
+- [Agent hooks](/guides/agent-hooks/) — the prompt hook, read guard, stop hook and context hook per agent
 - [MCP Server](/reference/mcp-server/) — policy tools alongside code tools
 - Maintainer architecture notes: [POLICY_ENGINE.md](https://github.com/GaryWenneker/ax/blob/main/docs/POLICY_ENGINE.md) on GitHub
