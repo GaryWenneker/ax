@@ -199,7 +199,10 @@ fn sources(project_root: &Path) -> Vec<(String, Source)> {
         (".claude/skills".into(), Source::Skills("claude")),
         (".github/agents".into(), Source::Agents("copilot")),
         (".github/instructions".into(), Source::CopilotInstructions),
-        (".github/copilot-instructions.md".into(), Source::CopilotFile),
+        (
+            ".github/copilot-instructions.md".into(),
+            Source::CopilotFile,
+        ),
         (".cursor/rules".into(), Source::CursorRules),
         (".cursor/agents".into(), Source::Agents("cursor")),
         (".cursor/skills".into(), Source::Skills("cursor")),
@@ -279,7 +282,8 @@ const AX_BOOTSTRAP_RULES: &[&str] = &[
 /// The text without the block ax keeps up to date in shared files
 /// (`<!-- AX_START -->` … `<!-- AX_END -->`).
 fn without_ax_block(raw: &str) -> String {
-    let (Some(start), Some(end)) = (raw.find("<!-- AX_START -->"), raw.find("<!-- AX_END -->")) else {
+    let (Some(start), Some(end)) = (raw.find("<!-- AX_START -->"), raw.find("<!-- AX_END -->"))
+    else {
         return raw.to_string();
     };
     if end < start {
@@ -834,9 +838,10 @@ pub fn conflicts(items: &[SharedItem], local: &LocalPolicy) -> Vec<SharedConflic
 /// Agent files in `.claude/agents` that ax wrote from its own agents: ax's
 /// copy, not something a colleague shared.
 async fn drop_ax_exports(pool: &SqlitePool, project_root: &Path, items: &mut Vec<SharedItem>) {
-    let Ok(rows) = sqlx::query("SELECT name, export_hash FROM policy_agents WHERE export_hash IS NOT NULL")
-        .fetch_all(pool)
-        .await
+    let Ok(rows) =
+        sqlx::query("SELECT name, export_hash FROM policy_agents WHERE export_hash IS NOT NULL")
+            .fetch_all(pool)
+            .await
     else {
         return;
     };
@@ -845,7 +850,8 @@ async fn drop_ax_exports(pool: &SqlitePool, project_root: &Path, items: &mut Vec
         .filter_map(|row| {
             let name: String = row.try_get(0).ok()?;
             let hash: Option<String> = row.try_get(1).ok()?;
-            (crate::agent_export::export_state(project_root, &name, hash.as_deref()).state == "written")
+            (crate::agent_export::export_state(project_root, &name, hash.as_deref()).state
+                == "written")
                 .then(|| format!("{}/{name}.md", crate::agent_export::IDE_AGENTS_DIR))
         })
         .collect();
@@ -964,7 +970,12 @@ mod tests {
             .arg(root)
             .args(["-c", &format!("user.name={}", author.0)])
             .args(["-c", &format!("user.email={}", author.1)])
-            .args(["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"])
+            .args([
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+            ])
             .args(args)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -984,9 +995,12 @@ mod tests {
 
     #[test]
     fn the_ax_block_is_not_team_policy() {
-        let text = "Team intro.\n<!-- AX_START -->\n## ax\nCall preflight.\n<!-- AX_END -->\nMore.\n";
+        let text =
+            "Team intro.\n<!-- AX_START -->\n## ax\nCall preflight.\n<!-- AX_END -->\nMore.\n";
         assert_eq!(without_ax_block(text), "Team intro.\n\nMore.\n");
-        assert!(without_ax_block("<!-- AX_START -->x<!-- AX_END -->\n").trim().is_empty());
+        assert!(without_ax_block("<!-- AX_START -->x<!-- AX_END -->\n")
+            .trim()
+            .is_empty());
     }
 
     #[test]
@@ -1054,7 +1068,11 @@ mod tests {
         let colleague = ("Ada Colleague", "ada@example.com");
         run(root, &["init", "-q", "-b", "main"], me);
         run(root, &["config", "user.email", me.1], me);
-        write(root, ".cursor/rules/style.mdc", "---\ndescription: Mine\n---\nUse tabs.\n");
+        write(
+            root,
+            ".cursor/rules/style.mdc",
+            "---\ndescription: Mine\n---\nUse tabs.\n",
+        );
         run(root, &["add", "-A"], me);
         run(root, &["commit", "-q", "-m", "mine"], me);
 
@@ -1080,8 +1098,16 @@ mod tests {
             "---\napplyTo: '**/*.ts'\n---\nUse spaces.\n",
         );
         run(root, &["add", "-A"], colleague);
-        run(root, &["commit", "-q", "-m", "share team policy"], colleague);
-        write(root, ".claude/agents/scratch.md", "---\nname: scratch\ndescription: Mine\n---\nx\n");
+        run(
+            root,
+            &["commit", "-q", "-m", "share team policy"],
+            colleague,
+        );
+        write(
+            root,
+            ".claude/agents/scratch.md",
+            "---\nname: scratch\ndescription: Mine\n---\nx\n",
+        );
         write(root, ".ax/policy-private/rules/secret.md", "secret");
 
         let items = scan(root);

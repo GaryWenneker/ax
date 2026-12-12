@@ -734,16 +734,23 @@ fn project_for_skills(skills_root: &Path) -> PathBuf {
         }
     }
     // The nearest ax project above the folder (never the home folder, whose
-    // `.ax/` is the machine's).
+    // `.ax/` is the machine's). A project has its index or its `ax.json`: a
+    // bare `.ax/` holding only a history file (one left in a shared temp
+    // folder, say) is no project, and its history must not decide which
+    // bundled skills are written here.
     if let Some(project) = skills_root
         .ancestors()
         .skip(1)
         .filter(|a| Some(*a) != home.as_deref())
-        .find(|a| a.join(".ax").is_dir())
+        .find(|a| is_ax_project(a))
     {
         return project.to_path_buf();
     }
     agents.unwrap_or(skills_root).to_path_buf()
+}
+
+fn is_ax_project(dir: &Path) -> bool {
+    dir.join(".ax").join("ax.db").is_file() || dir.join("ax.json").is_file()
 }
 
 /// An empty directory, or a history file from an earlier run, is an existing install.
@@ -1443,6 +1450,27 @@ mod tests {
         assert!(history.is_file());
         assert!(!project.join("team-policy/skills/.history.jsonl").exists());
         assert!(!project.join("team-policy/.history.jsonl").exists());
+    }
+
+    #[test]
+    fn a_stray_history_above_the_folder_is_not_a_project() {
+        // A `.ax/` with only a history file that says every bundle was removed,
+        // as one left behind in a shared temp folder: not a project.
+        let dir = tempdir().unwrap();
+        let stray = dir.path().join(".ax/policy-history.jsonl");
+        std::fs::create_dir_all(stray.parent().unwrap()).unwrap();
+        let lines: String = GLOBAL_SKILL_BUNDLES
+            .iter()
+            .map(|b| format!("{{\"kind\":\"skill\",\"item_id\":\"{}\",\"action\":\"removed\",\"catalog_version\":1,\"at\":1}}\n", b.name))
+            .collect();
+        std::fs::write(&stray, lines).unwrap();
+        let skills = dir.path().join("work/skills");
+        let result = seed_skill_bundles(&skills, "test/skills", false).unwrap();
+        assert_eq!(result.created.len(), GLOBAL_SKILL_BUNDLES.len());
+        assert_eq!(
+            history_for_skills(&skills),
+            dir.path().join("work/.ax/policy-history.jsonl")
+        );
     }
 
     #[test]
