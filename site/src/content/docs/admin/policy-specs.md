@@ -5,7 +5,7 @@ description: "Read, change and approve the agreements: every spec with its state
 
 Policy > Specs & plans lists every registered spec with its state: approved, waiting for approval, or never approved. It needs `ax_specs` with the admin grant. A spec's plans are rows under it.
 
-![Specs & plans in the light theme](/screenshots/ax-admin-page-policy-specs-light.png)
+![ax spec --help: specs and plans from a terminal](/screenshots/cli-help-spec.png)
 
 ## The list
 

@@ -5,7 +5,7 @@ description: "What every agent is working on: objective, decisions, open questio
 
 Reference > Sessions (Pro mode) lists every agent session of the project. With the admin grant (`ax_sessions`) it shows every session; without it, this connection's own working context.
 
-![Sessions in the light theme](/screenshots/ax-admin-page-memory-sessions-light.png)
+![ax sessions --help](/screenshots/cli-help-sessions.png)
 
 ## The list and a session
 

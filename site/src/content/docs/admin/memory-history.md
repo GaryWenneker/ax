@@ -5,7 +5,7 @@ description: "What was done when: one search box for a question, a topic, file, 
 
 Reference > History answers "what did I do when?". It needs `ax_history` and `ax_recall`. See [What did I do when?](/guides/memory/#what-did-i-do-when).
 
-![History in the light theme](/screenshots/ax-admin-page-memory-history-light.png)
+![ax history today in a terminal](/screenshots/cli-history-period.png)
 
 ## The timeline
 

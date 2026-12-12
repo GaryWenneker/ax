@@ -5,8 +5,6 @@ description: The visual interface of Ax. Start it with ax admin from headless ax
 
 ax-admin is the interface of Ax. `ax` itself is headless: the CLI and the MCP server. ax-admin is what you open to look at an Ax and to look after it: status, search, symbols, insights, rules, skills, memory, sessions, usage and the MCP call log.
 
-![The Overview of AX Admin, in the light theme](/screenshots/ax-admin-page-overview-light.png)
-
 You get it with `ax admin`. Headless ax downloads the interface the first time and serves it on your own computer. There is nothing else to install.
 
 ![ax admin version: the version of ax admin and the interface it serves](/screenshots/cli-admin-version.png)
@@ -42,8 +40,6 @@ ax admin
 ```
 
 That is all. The first start downloads the pages of the interface, about 0.8 MB, and later starts need no network. See [`ax admin` in headless ax](#ax-admin-in-headless-ax) for the options, the download and a computer without internet.
-
-![AX Admin after the first start, at phone width](/screenshots/ax-admin-page-overview-phone.png)
 
 ### Separate ax-admin program (optional)
 
@@ -83,7 +79,7 @@ While it runs, `ax admin` keeps the computer awake: it does not sleep and the sc
 
 `ax admin` is the ax-admin server inside the `ax` program:
 
-![System > Environments at phone width](/screenshots/ax-admin-page-system-environments-phone.png)
+![ax doctor: checks the ax that serves the interface](/screenshots/cli-doctor.png)
 
 ```bash
 ax admin
@@ -171,7 +167,7 @@ An `ax` you built yourself has no fixed hash and downloads nothing: build the in
 
 `ax-admin` watches Ax; it does not add to what it watches. Opening it, signing in, leaving a page open, and refreshing a dashboard write nothing to the call log on the **Logging** page, the session index, transcripts or telemetry of the environment. The Usage page does have the server read the agent transcripts into its usage database, which is how model use gets there; that is the agents' use, not a record of the visit. Each request carries the header `x-ax-event-source: observer`, and the server leaves that client's read-only calls out of its activity storage.
 
-![The Call log: an agent's calls, without AX Admin's own reads](/screenshots/ax-admin-page-activity-logs.png)
+![ax session resume: the turns and calls of one session, without AX Admin's visits](/screenshots/cli-session-resume.png)
 
 An operation you start from `ax-admin` (sync, rebuild, reload policy, saving a memory, rule, setting or budget) is Ax activity: it appears once, as that tool call, exactly as it would for an agent. Security audit rows (access, API keys, sign-ins) are written as before.
 
@@ -189,13 +185,13 @@ ax admin --verbose
 
 `AX_ADMIN_LOG` takes a full filter and wins over `--verbose`:
 
-![The Call log in the light theme](/screenshots/ax-admin-page-activity-logs-light.png)
-
 ```bash
 AX_ADMIN_LOG=ax_admin=trace ax admin
 ```
 
 Calls ax-admin made before this behaviour existed stay in the call log. Ax stored no client name with them, so they cannot be told apart from an agent's calls and are not removed.
+
+![A turn in History with its calls](/screenshots/ax-admin-detail-history-turn.png)
 
 ## First start: connect to an environment
 
@@ -213,8 +209,6 @@ With no saved connection, `ax-admin` shows only the connect screen. Nothing else
 ### An Ax server on this computer
 
 When you add an environment, `ax-admin` looks for remote MCP servers on this computer and lists their projects under **On this computer**. With exactly one such project not yet saved, its address is already filled in. **Use** puts a project's address in the form; you still enter its API key.
-
-![Every ax on this computer, in the light theme](/screenshots/ax-admin-page-system-environments-light.png)
 
 A server that was started with `ax mcp remote serve --config <file>` and has stopped is listed as stopped, with **Start**. That starts it again in the background with the same `ax` program, configuration file, bind address and port it last used, so a saved address keeps working. Its output goes to `~/.ax-admin/logs/remote-<id>.log`, and it keeps running when `ax-admin` stops; stop it as you would any process. If the program or configuration file has moved, or the port is taken, Start says so and nothing else happens.
 
@@ -278,28 +272,26 @@ ax-admin's own reads (its pages polling the environment) are not listed: a read 
 
 The list reloads every 15 seconds. A call that arrives while you look has a highlight sweep its text once from left to right; with reduced motion its tool name shows in the accent color for a moment instead.
 
-![The Call log at phone width](/screenshots/ax-admin-page-activity-logs-phone.png)
-
 #### Prompts, follow-ups and noise
 
 A call that carries the user's prompt (`ax_preflight` with `prompt` or `ax preflight --prompt`, `ax_answer` and `ax answer` with their question, `ax turn begin`) shows a prompt icon and the prompt as a second line under its tool. The line is cut to fit; hover it for the whole prompt.
 
-![A call with its prompt, what was sent and what ax answered](/screenshots/ax-admin-detail-call-exchange.png)
+![The calls of one tool, from ax_logs](/screenshots/cli-logs-tool.png)
 
 Some calls continue an earlier one:
 
-![An ax_preflight answer as a structured view](/screenshots/ax-admin-detail-call-preflight.png)
+![Ask ax which calls belong together](/screenshots/ax-admin-detail-ask-ax-calls.png)
 
 - A preflight that left the answer model's step pending answers `<ax_model_pending job="pf_…">`. The call that picks it up (`ax_preflight` with `modelJob`, or `ax preflight --model-job pf_… --wait` / `--skip`) is a follow-up of the call whose answer named that job.
 - An `ax_expand` of an id is a follow-up of the call whose answer carried that id (best effort: the log matches the id in the part of the answer it kept).
 
 A follow-up shows **follow-up of #47440**, a link that opens that call; the earlier call shows **follow-ups: #47441**. A follow-up carries no prompt of its own; its detail shows the prompt of the call it continues.
 
-![A JSON answer, indented and coloured](/screenshots/ax-admin-detail-call-json.png)
+![A turn recorded by the agent hooks](/screenshots/cli-chat-turn.png)
 
 An open call shows, in this order:
 
-![Raw data: the whole log entry as a JSON tree](/screenshots/ax-admin-detail-call-raw.png)
+![ax delivery manifest: what a turn delivered](/screenshots/cli-delivery.png)
 
 - **Prompt**: the whole user prompt; for a follow-up the prompt of its origin call, marked as such.
 - **Sent to ax**: the arguments or the command line, secrets masked.
@@ -308,7 +300,7 @@ An open call shows, in this order:
 
 The characters and tokens of a call are what the agent got: the whole reply text, any token-budget hint included, counted with the o200k tokenizer.
 
-![The Call log as one virtual list](/screenshots/ax-admin-detail-virtual-call-log.png)
+![A turn in the Vault, linked from its calls](/screenshots/ax-admin-detail-vault-turn.png)
 
 A preflight reply measures its **noise**: the share of the reply with no relation to the prompt. A preflight row carries it as a small badge (**noise 12%**), the open call as a line, and the Call log header shows the average noise of the preflight calls under the current filter (tool and session).
 
@@ -351,8 +343,6 @@ The page shows the averages of the period (7, 30 or 90 days), a trend of one sco
 
 What it can and cannot see:
 
-![Preflight quality in the light theme](/screenshots/ax-admin-page-activity-preflight-light.png)
-
 - Since this version ax stores the list of items with every preflight call (`inject_items` in the call log of the usage database: kind, id and characters per item, a few hundred bytes). Calls logged before that are scored from the first 4 KB of the reply the log kept, and are marked **partial**.
 - Reads and edits an agent makes with its own tools (Read, Edit, Grep) are not in the call log. An item counts as used through them only when the agent also called `ax_guard`, a graph tool, or reported it in `used`. Relevance is therefore a lower bound.
 
@@ -372,15 +362,11 @@ The page also shows **Rule violations: emoji**: per agent the answers that used 
 
 **Disconnect**, next to Connections, stops using the current environment without removing anything. The connect screen then only lists the saved connections: select one and choose **Connect** (or press Enter). To add, test, edit or remove one, use **Connections** at the top right, the same panel as in the title bar; its **Add connection** also lists the Ax servers found on this computer.
 
-![Preflight quality at phone width](/screenshots/ax-admin-page-activity-preflight-phone.png)
-
 Saved connections stay saved across restarts: names and addresses in `~/.ax-admin/connections.json`, keys in the OS credential store. After a restart, `ax-admin` opens the environment that was active last, also after a Disconnect: Disconnect only lasts until `ax-admin` stops.
 
-![The connect screen with the saved connections](/screenshots/ax-admin-connect.png)
+![ax admin connections: the saved names and addresses](/screenshots/cli-admin-connections.png)
 
 List the saved connections from a terminal (names and addresses only):
-
-![ax admin connections in a terminal](/screenshots/cli-admin.png)
 
 ```bash
 ax admin connections
@@ -463,6 +449,8 @@ Safety:
 
 Every action is a request to AX Admin's own loopback address with its request token, like every other change; nothing else on the network can start or stop an ax. Tested on macOS; the Linux (`ss`, `/proc`, systemd) and Windows (`netstat`, PowerShell, `tasklist /svc`) paths are written for those systems but not yet run there.
 
+![ax init in a new project: what Initialize runs](/screenshots/cli-init.png)
+
 ## Where credentials are kept
 
 | What | Where |
@@ -472,8 +460,6 @@ Every action is a request to AX Admin's own loopback address with its request to
 | Browser sign-in tokens | The same credential store, shared with `ax mcp remote login` |
 
 Several ax-admin processes may share one folder (for example two `--port` values): each change is made to `connections.json` as it is on disk at that moment, under a lock, so one process never drops a connection another one saved.
-
-![The Connections panel: every saved environment, from connections.json](/screenshots/ax-admin-connections.png)
 
 A key is never written to a file, a log or the browser, and the interface never shows a saved key. There is no plaintext fallback: when the credential store is unavailable, saving a connection fails with a message.
 
@@ -531,11 +517,11 @@ The Orchestration group belongs to the optional module [agent orchestration](/gu
 
 Every page also has its own page in this documentation, with what it shows, what you can do there and at least three pictures: start with the [Overview page](/admin/overview/) and follow the AX Admin group in the sidebar.
 
-![Tools in the light theme, one of the pages with their own docs page](/screenshots/ax-admin-page-tools-light.png)
+![Ask ax from a page about the code](/screenshots/ax-admin-detail-ask-ax-code.png)
 
 The pictures show ax-admin in Hardcore mode, connected with the admin grant to a small sample project with agent orchestration on. They are made by the browser story `crates/ax-admin/web-ui/e2e/docs-screenshots.spec.ts`, which takes one picture per page.
 
-![Stats of the small sample project the pictures use](/screenshots/ax-admin-page-activity-stats-light.png)
+![ax policy index on the sample project the pictures use](/screenshots/cli-policy-index.png)
 
 **Overview**
 
@@ -543,37 +529,39 @@ Overview:
 
 ![ax-admin One card per pillar with live numbers](/screenshots/ax-admin-page-overview.png)
 
+![Jump to with an answer model: a question opens as a chat](/screenshots/ax-admin-detail-palette-ask.png)
+
 **Policy**
 
 Rules:
 
 ![ax-admin The Rules page with a rule open: level, scope, triggers and text](/screenshots/ax-admin-page-shared-rules.png)
 
-![ax-admin The Rules page with a rule open: level, scope, triggers and text at phone width](/screenshots/ax-admin-page-shared-rules-phone.png)
+![ax policy rules: the same rules from a terminal](/screenshots/cli-policy-rules.png)
 
 Skills:
 
 ![ax-admin The Skills page with the startup skill open](/screenshots/ax-admin-page-shared-skills.png)
 
-![ax-admin The Skills page with the startup skill open at phone width](/screenshots/ax-admin-page-shared-skills-phone.png)
+![New skill](/screenshots/ax-admin-page-shared-skills-new.png)
 
 Agents:
 
 ![ax-admin The Agents page with an agent definition open](/screenshots/ax-admin-page-shared-agents.png)
 
-![ax-admin The Agents page with an agent definition open at phone width](/screenshots/ax-admin-page-shared-agents-phone.png)
+![ax agent --help: agents from a terminal](/screenshots/cli-help-agent.png)
 
 Specs & plans:
 
 ![ax-admin Specs & plans: a spec with its plans as rows under it](/screenshots/ax-admin-page-policy-specs.png)
 
-![ax-admin Specs & plans: a spec with its plans as rows under it at phone width](/screenshots/ax-admin-page-policy-specs-phone.png)
+![ax spec --help: specs from a terminal](/screenshots/cli-help-spec.png)
 
 Capture:
 
 ![ax-admin Capture: a sentence that becomes a rule](/screenshots/ax-admin-page-shared-capture.png)
 
-![ax-admin Capture: a sentence that becomes a rule at phone width](/screenshots/ax-admin-page-shared-capture-phone.png)
+![A proposed rule in Capture](/screenshots/ax-admin-page-shared-capture-proposal.png)
 
 **Orchestration**
 
@@ -581,55 +569,55 @@ Overview:
 
 ![ax-admin Orchestration overview: whether runs can execute, health and run figures](/screenshots/ax-admin-page-agent-overview.png)
 
-![ax-admin Orchestration overview: whether runs can execute, health and run figures at phone width](/screenshots/ax-admin-page-agent-overview-phone.png)
+![ax run --help: runs from a terminal](/screenshots/cli-help-run.png)
 
 Schedules:
 
 ![ax-admin Schedules, each described in words, with the upcoming fire times](/screenshots/ax-admin-page-agent-schedules.png)
 
-![ax-admin Schedules, each described in words, with the upcoming fire times at phone width](/screenshots/ax-admin-page-agent-schedules-phone.png)
+![A schedule opened](/screenshots/ax-admin-page-agent-schedules-open.png)
 
 Workflows:
 
 ![ax-admin Workflows with the designer canvas](/screenshots/ax-admin-page-agent-workflows.png)
 
-![ax-admin Workflows with the designer canvas at phone width](/screenshots/ax-admin-page-agent-workflows-phone.png)
+![A workflow opened](/screenshots/ax-admin-page-agent-workflows-open.png)
 
 Runs:
 
 ![ax-admin Runs with state, trigger, vendor and cost](/screenshots/ax-admin-page-agent-runs.png)
 
-![ax-admin Runs with state, trigger, vendor and cost at phone width](/screenshots/ax-admin-page-agent-runs-phone.png)
+![A run opened](/screenshots/ax-admin-page-agent-runs-open.png)
 
 Events:
 
 ![ax-admin Events that can start schedules](/screenshots/ax-admin-page-agent-events.png)
 
-![ax-admin Events that can start schedules at phone width](/screenshots/ax-admin-page-agent-events-phone.png)
+![An event opened](/screenshots/ax-admin-page-agent-events-open.png)
 
 Workers:
 
 ![ax-admin Workers: what can execute runs](/screenshots/ax-admin-page-agent-workers.png)
 
-![ax-admin Workers: what can execute runs at phone width](/screenshots/ax-admin-page-agent-workers-phone.png)
+![ax worker --help](/screenshots/cli-help-worker.png)
 
 Vendors:
 
 ![ax-admin Vendors: what ax can do with each vendor runtime](/screenshots/ax-admin-page-agent-vendors.png)
 
-![ax-admin Vendors: what ax can do with each vendor runtime at phone width](/screenshots/ax-admin-page-agent-vendors-phone.png)
+![A vendor runtime opened](/screenshots/ax-admin-page-agent-vendors-open.png)
 
 Budgets:
 
 ![ax-admin Budgets: use, cost per agent and limits](/screenshots/ax-admin-page-agent-budgets.png)
 
-![ax-admin Budgets: use, cost per agent and limits at phone width](/screenshots/ax-admin-page-agent-budgets-phone.png)
+![Add a limit](/screenshots/ax-admin-page-agent-budgets-new.png)
 
 Audit trail:
 
 ![ax-admin Audit trail: who changed, started or stopped what](/screenshots/ax-admin-page-agent-audit.png)
 
-![ax-admin Audit trail: who changed, started or stopped what at phone width](/screenshots/ax-admin-page-agent-audit-phone.png)
+![The audit trail filtered by one worker](/screenshots/ax-admin-page-agent-audit-filtered.png)
 
 **Code**
 
@@ -637,7 +625,7 @@ Search:
 
 ![ax-admin Search with ranked results and the selected symbol](/screenshots/ax-admin-page-code-search.png)
 
-![ax-admin Search with ranked results and the selected symbol at phone width](/screenshots/ax-admin-page-code-search-phone.png)
+![A search result opened](/screenshots/ax-admin-page-code-search-open.png)
 
 Search finds symbols by name as you type. When a search model is on (**Settings → Local models**), it also finds code by meaning: a question in plain words, in English or Dutch, brings up the functions and types that do it, marked **by meaning**. With an answer model on too, the question also gets search terms (marked **via terms**) and a short written answer over the top results, with links to the symbols it cites. The row under the search box names the models the search used and how many symbols are indexed so far. With no model on, Search is the plain name search. See [Local models](/guides/semantic-search/#code-search-by-meaning).
 
@@ -651,29 +639,29 @@ Symbol:
 
 ![ax-admin Symbol: source, callers, callees and impact of one symbol](/screenshots/ax-admin-page-code-symbol.png)
 
-![ax-admin Symbol: source, callers, callees and impact of one symbol at phone width](/screenshots/ax-admin-page-code-symbol-phone.png)
+![The callers of a symbol](/screenshots/ax-admin-page-code-symbol-tab-callers.png)
 
 Explore:
 
 ![ax-admin Explore: a question answered with source and the path that calls it](/screenshots/ax-admin-page-code-explore.png)
 
-![ax-admin Explore: a question answered with source and the path that calls it at phone width](/screenshots/ax-admin-page-code-explore-phone.png)
+![Another question in Explore](/screenshots/ax-admin-page-code-explore-another.png)
 
 Architecture:
 
 ![ax-admin Architecture map with communities](/screenshots/ax-admin-page-code-architecture.png)
 
-![ax-admin Architecture map with communities at phone width](/screenshots/ax-admin-page-code-architecture-phone.png)
+![Architecture: the domain view](/screenshots/ax-admin-page-code-architecture-tab-domain.png)
 
 Files:
 
 ![ax-admin Files: the indexed files as a tree with details per file](/screenshots/ax-admin-page-code-files.png)
 
-![ax-admin Files: the indexed files as a tree with details per file at phone width](/screenshots/ax-admin-page-code-files-phone.png)
+![A file opened, with its symbols](/screenshots/ax-admin-page-code-files-file.png)
 
 A long list never has pages to turn and never grows while you scroll. The Call log, the Vault, Sessions, History and every table (runs, events, audit trail) are one virtual list each: the server says how many rows there are, so the scrollbar spans all of them from the start, and only the rows in view are drawn and read. Drag the scrollbar to the end and only the last rows are read; grey placeholder rows show while they come. A window that failed to read stays visible with **Try again**. The Files page reads the whole file list in one call (`ax_files` with `action: "table"`) and draws only the rows on screen, so a project of more than ten thousand files opens at once, also with every folder open.
 
-![The Call log dragged to its end: 12,005 calls in one scrollbar, and only the last window was read](/screenshots/ax-admin-detail-virtual-call-log.png)
+![The Call log as one virtual list](/screenshots/ax-admin-detail-virtual-call-log.png)
 
 **Reference**
 
@@ -681,19 +669,19 @@ Vault:
 
 ![ax-admin Vault: kept memories with an open memory and its context per recall](/screenshots/ax-admin-page-memory-vault.png)
 
-![ax-admin Vault: kept memories with an open memory and its context per recall at phone width](/screenshots/ax-admin-page-memory-vault-phone.png)
+![ax remember and ax recall in a terminal](/screenshots/cli-memory.png)
 
 Sessions:
 
 ![ax-admin Sessions: what an agent did, with the context ax put in](/screenshots/ax-admin-page-memory-sessions.png)
 
-![ax-admin Sessions: what an agent did, with the context ax put in at phone width](/screenshots/ax-admin-page-memory-sessions-phone.png)
+![Cleaning up sessions](/screenshots/ax-admin-detail-sessions-clean.png)
 
 History:
 
 ![ax-admin History: one search box over all history, with the period buttons](/screenshots/ax-admin-page-memory-history.png)
 
-![ax-admin History: one search box over all history, with the period buttons at phone width](/screenshots/ax-admin-page-memory-history-phone.png)
+![A written answer above what History found](/screenshots/ax-admin-detail-history-answer.png)
 
 ![ax-admin History: a question in plain words, answered from chats, commits and memories](/screenshots/ax-admin-detail-history-question.png)
 
@@ -701,23 +689,27 @@ Project memory:
 
 ![ax-admin Project memory: the notes of .ax/memory with a preview of what an agent gets](/screenshots/ax-admin-page-memory-notes.png)
 
-![ax-admin Project memory: the notes of .ax/memory with a preview of what an agent gets at phone width](/screenshots/ax-admin-page-memory-notes-phone.png)
+![A project memory note opened](/screenshots/ax-admin-detail-project-memory-note.png)
+
+![Project intelligence: per topic the note, memories, artifacts and turns](/screenshots/ax-admin-page-memory-intel.png)
+
+![Artifacts: versioned plans and reports](/screenshots/ax-admin-page-memory-artifacts.png)
 
 **Activity**
 
 Call log:
 
-![ax-admin Call log with an open call](/screenshots/ax-admin-page-activity-logs.png)
+![The Call log](/screenshots/ax-admin-page-activity-logs.png)
 
-![An open call: what was sent to ax and what it answered, secrets masked](/screenshots/ax-admin-detail-call-exchange.png)
+![A call opened: what was sent to ax and what ax answered](/screenshots/ax-admin-detail-call-exchange.png)
 
 An `ax_preflight` answer opens as a structured view: the project as a path chip, the policy as one card with its rules and skills as chips coloured by level (critical red, warning amber, info blue; a click opens the rule or skill, a redacted one stays muted), each audit of a skill or rule as a warning card with its findings, the chat with its session by name, and the other sections as cards that fold. A tag ax does not know stays a coloured tag around its own framed block. **Raw** shows the answer exactly as ax sent it. A command line that was sent, such as `preflight --prompt …`, is coloured as a shell command:
 
-![An open ax_preflight call: the command that was sent in colour, and the answer as a structured view with the policy card and its rule chips](/screenshots/ax-admin-detail-call-preflight.png)
+![An ax_preflight answer as a structured view](/screenshots/ax-admin-detail-call-preflight.png)
 
 In Hardcore mode an open call also has **Raw data**: the whole log entry as a JSON tree. It is a box of its own that scrolls with the wheel, the trackpad and, once clicked or tabbed into, the arrow keys, both ways, with a scrollbar that stays visible. Its copy button copies the entry as JSON, and **Tree | List** shows it as one line per value with its full path (`files[0].path: "src/a.rs"`):
 
-![Raw data of a call in Hardcore mode: a scrolling JSON tree with its scrollbar and copy button](/screenshots/ax-admin-detail-call-raw.png)
+![Raw data: the whole log entry as a JSON tree](/screenshots/ax-admin-detail-call-raw.png)
 
 Every code, command or data block in AX Admin is coloured by its language: shell (program, flags, strings, placeholders such as `<id>`), JSON, XML, YAML, TOML and Markdown, also a block without a language named, which is recognised by its content. Hover a block, or move the keyboard focus into it, for the copy button in its top-right corner; it copies the exact text and says **Copied**.
 
@@ -725,19 +717,19 @@ Every code, command or data block in AX Admin is coloured by its language: shell
 
 A JSON answer that is a slice of a larger one is indented and coloured all the same; the raw data of the call follows below it:
 
-![An open call: a JSON answer pretty-printed and coloured, and the raw data of the call](/screenshots/ax-admin-detail-call-json.png)
+![A JSON answer that is a slice of a larger one, indented and coloured](/screenshots/ax-admin-detail-call-json.png)
 
 Stats:
 
 ![ax-admin Stats: index size, languages, symbol and link kinds](/screenshots/ax-admin-page-activity-stats.png)
 
-![ax-admin Stats: index size, languages, symbol and link kinds at phone width](/screenshots/ax-admin-page-activity-stats-phone.png)
+![ax insights in a terminal](/screenshots/cli-insights.png)
 
 Usage:
 
 ![ax-admin Usage: savings, budget, tokens and cost](/screenshots/ax-admin-page-activity-usage.png)
 
-![ax-admin Usage: savings, budget, tokens and cost at phone width](/screenshots/ax-admin-page-activity-usage-phone.png)
+![Plan limits according to Claude](/screenshots/ax-admin-hooks-plan-limits.png)
 
 Every figure of a period is totalled by ax over all calls of that period. **How these figures are calculated** opens the formula behind each one:
 
@@ -751,7 +743,7 @@ Tokens and cost come from the transcripts of Claude Code and Cursor on the machi
 
 Savings are counted for graph answers that replace reading files (`ax_explore`, `ax_node`, `ax_search`, `ax_context` and their command-line twins). A project whose agent only calls `ax_preflight` shows 0 saved, and the **Savings detail** card says so with the calls it did see.
 
-![Usage in the light theme](/screenshots/ax-admin-page-activity-usage-light.png)
+![ax explore --help: a graph answer that replaces reading files](/screenshots/cli-help-explore.png)
 
 **System**
 
@@ -759,29 +751,27 @@ Index & sync:
 
 ![ax-admin Index & sync: sync, rebuild index and reload policy](/screenshots/ax-admin-page-system-operations.png)
 
-![ax-admin Index & sync: sync, rebuild index and reload policy at phone width](/screenshots/ax-admin-page-system-operations-phone.png)
+![ax sync --help](/screenshots/cli-help-sync.png)
 
 Offline & recovery:
 
 ![ax-admin Offline & recovery: the offline event spool](/screenshots/ax-admin-page-system-offline.png)
 
-![ax-admin Offline & recovery: the offline event spool at phone width](/screenshots/ax-admin-page-system-offline-phone.png)
+![Offline & recovery: conflicts](/screenshots/ax-admin-page-system-offline-tab-conflicts.png)
 
 Settings:
 
 ![ax-admin Settings: project settings on the server](/screenshots/ax-admin-page-system-settings.png)
 
-![ax-admin Settings: project settings on the server at phone width](/screenshots/ax-admin-page-system-settings-phone.png)
+![Settings > Local models](/screenshots/ax-admin-detail-local-models.png)
 
 Environments:
-
-![ax-admin Environments: every ax on this computer with its status and actions](/screenshots/ax-admin-environments-page.png)
 
 Tools:
 
 ![ax-admin Tools: every tool the server offers, with a form](/screenshots/ax-admin-page-tools.png)
 
-![ax-admin Tools: every tool the server offers, with a form at phone width](/screenshots/ax-admin-page-tools-phone.png)
+![A tool with the form built from its schema](/screenshots/ax-admin-page-tools-form.png)
 
 Details that a list alone does not show: an agent's Run tab, an open spec, an open schedule and an open run.
 
@@ -802,7 +792,7 @@ The Vault, Sessions and the Call log point at each other through the session. A 
 
 A page with a list and a detail (Rules, Skills, Specs & plans, Vault, Sessions, Call log, Files) opens its first row when you arrive and no row is open, so the detail is never empty while the list has rows. The first row is the top one under your filters and sorting; the Call log opens the newest call, Files the first file in the tree, Specs & plans the first spec.
 
-![The Vault with its first memory open](/screenshots/ax-admin-page-memory-vault-light.png)
+![A memory open in the Vault, linked to its commit](/screenshots/ax-admin-detail-vault-commit.png)
 
 - An address that names a row, such as a bookmark or a link from another page, opens that row.
 - It happens once each time you arrive. Close the detail and it stays closed until you leave the page and come back. A filter, a refresh or new rows do not open a row and do not move the open one.
@@ -813,7 +803,7 @@ A page with a list and a detail (Rules, Skills, Specs & plans, Vault, Sessions, 
 
 Rules and Skills are a list with a detail pane. Filter by text, level, on/off and scope; the selected item is part of the address (`#/shared/skills/startup`), so it can be bookmarked. With the admin grant (`ax_policy_manage`) each item has an on/off switch, and **Edit**, **Delete** and **New rule** / **New skill** change the project's policy directly: level, triggers, file patterns, tags, priority, "always applied" and the Markdown text. Agents get the change on their next turn. Items of the project scope can always be changed from here.
 
-![Skills: a list with a detail pane](/screenshots/ax-admin-page-shared-skills-light.png)
+![Rules with their detail pane](/screenshots/ax-admin-shared-policy-rules.png)
 
 Company, workspace and private items can be changed from the same page when the connection may change [global policy](/guides/global-policy/): a connection with the admin grant, which counts as an owner, on a server with a current Ax. The detail then shows which scope the item is in and how far a change reaches, the editor shows the scope as a fixed field, and saving, switching off or deleting such an item asks first, because the change applies to more than this project. A new item can be given one of those scopes in the editor. An item is never moved between scopes, and an item that comes from a configured policy root stays read-only. Without that right the detail says why the item cannot be changed here. Each change outside the project scope is written to the audit log as `policy_scope.rule_saved`, `policy_scope.skill_disabled` and so on, with who made it and never the text.
 
@@ -834,8 +824,6 @@ A text can name a related rule or skill as `[[name]]` (or `[[skills/name]]`, `[[
 ### Agents
 
 Agents is a page in the Policy group, after Skills. An agent definition is policy like a rule or a skill: a file in `.agents/agents/` with a name, a description, a model, tools and instructions. The page is a list with a detail pane, filtered by text and on/off, and the open agent is part of the address (`#/shared/agents/spec-validator`).
-
-![Agents in the light theme](/screenshots/ax-admin-page-shared-agents-light.png)
 
 With the admin grant (`ax_policy_manage`) each agent has an on/off switch, and **New agent**, **Edit** and **Delete** change the project's policy directly. Delete and switching off ask first; switching off waits for the answer and says when it is refused. A right click on an agent, or <kbd>Shift</kbd>+<kbd>F10</kbd> on its row, opens the same kind of [menu](#right-click-a-row) as on Rules and Skills: open, edit, enable or disable, duplicate (with orchestration on), the copy entries and delete. Agents exist in the project scope only, so there is no other scope to change here. An agent that is on is also written to `.claude/agents/<name>.md`, where Claude Code reads it; switching it off or deleting it removes that file again. Ax only touches a file there that it wrote itself and that was not changed since. When another file has that name, the row shows an **IDE file conflict** badge, the detail names the path, and the file is left alone.
 
@@ -907,7 +895,7 @@ Lists the page already holds (search results, a file's symbols, usage per tool) 
 
 Rules, Skills and the Vault can change several rows at once. With the grant that allows changes (`ax_policy_manage` for rules and skills, `ax_remember` for the Vault) every row has a tick box.
 
-![Rules, each row with a tick box](/screenshots/ax-admin-page-shared-rules-light.png)
+![Rules in one list, each row with its source](/screenshots/ax-admin-shared-routes-rules.png)
 
 | To | Do |
 |---|---|
@@ -960,17 +948,13 @@ The accent is lime by default. Under the gear icon or **Settings → This browse
 
 The choice is remembered in this browser, for every environment you open in it. Another browser or another machine starts on lime.
 
-![Explore with the same accent in the light theme](/screenshots/ax-admin-page-code-explore-light.png)
-
 When you place the cursor in a text box, a light in the accent color goes once around its border; after that the box shows its normal focus look. With reduced motion switched on in your system, there is no light.
 
-![A text box in Capture](/screenshots/ax-admin-page-shared-capture-light.png)
+![A question typed in Search](/screenshots/ax-admin-detail-search-question.png)
 
 ### Navigation icons
 
 A navigation item plays its icon once when you click it: the gear turns, the rocket lifts off, a chart rises. With reduced motion switched on in your system, the icon stays still.
-
-![The sidebar with its icons](/screenshots/ax-admin-page-code-architecture-light.png)
 
 ### Working like an application
 
@@ -984,7 +968,7 @@ A navigation item plays its icon once when you click it: the gear turns, the roc
 
 Every page belongs to the environment it was opened for. If another window switches `ax-admin` to a different environment, a page that still shows the old one refuses to run anything and reloads.
 
-![Files, a page that stays with the environment it was opened for](/screenshots/ax-admin-page-code-files-light.png)
+![Settings > Answer model, kept per environment](/screenshots/ax-admin-detail-answer-model.png)
 
 ## Settings
 
@@ -1175,13 +1159,13 @@ What installs or mounts something on the machine itself is done there with the `
 
 On the server, one command creates a key with the admin grant, adds its hash to the remote MCP configuration and prints the token to paste into `ax-admin`:
 
-![ax mcp remote key --help](/screenshots/cli-help-mcp-remote-key.png)
-
 ```bash
 ax mcp remote key --config /absolute/path/remote-mcp.json
 ```
 
 The token is shown once. Restart `ax mcp remote serve` to load the key. `--id` names the key (default `admin`) and `--project` limits it to one project. To change an existing key by hand instead:
+
+![ax policy managers: who may change policy](/screenshots/cli-policy-managers.png)
 
 Management tools are off unless the server's remote MCP configuration grants them. Add `"admin": true` to an API key; it also needs `"write": true`:
 
@@ -1215,7 +1199,7 @@ When a release is newer than what runs here, a bar at the top of every page says
 
 **Update ax and AX Admin** first shows which ax processes on this computer will be stopped, and waits for **Stop, update and restart**. It then updates everything on the computer where AX Admin runs, in one go, and shows each step:
 
-![Stopping an ax asks first and names it](/screenshots/ax-admin-environments-confirm.png)
+![ax version: the version that runs after the update](/screenshots/cli-version.png)
 
 1. **Stop**: every process of your user that runs one of the programs being replaced is recorded (program, arguments, folder) and handled by what it is:
    - servers (`ax mcp remote serve`, `ax server run`, `ax serve --mcp --daemon`, `ax watch`, another `ax admin` or `ax-admin`) are stopped, and started again in step 4 with the same command line;
@@ -1235,7 +1219,7 @@ On Windows it works without administrator rights: the installers install per use
 
 The update is a local action: only this page can start it (loopback address and request token). It never changes a server on another computer. When the connected Ax server is older and runs elsewhere, the bar shows the command to run there, then restart `ax mcp remote serve`:
 
-![The update bar, shown only on this computer](/screenshots/ax-admin-detail-update-banner.png)
+![ax install --help](/screenshots/cli-help-install.png)
 
 ```bash
 curl -fsSL https://getax.wenneker.io/install-slim.sh | sh

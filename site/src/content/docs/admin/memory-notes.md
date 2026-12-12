@@ -5,7 +5,7 @@ description: "The index and topic notes every agent reads at the start."
 
 Reference > Project memory shows the [project memory](/guides/project-memory/) of `.ax/memory/`: the index and the topic notes. It needs `ax_project_memory`; changes need write access.
 
-![Project memory in the light theme](/screenshots/ax-admin-page-memory-notes-light.png)
+![ax notes in a terminal](/screenshots/cli-notes.png)
 
 ## Notes
 

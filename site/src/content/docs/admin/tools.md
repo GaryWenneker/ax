@@ -5,7 +5,7 @@ description: "Every tool the server offers, with a form built from its input sch
 
 System > Tools (Hardcore mode) lists every tool the environment offers this connection, including tools no page shows. It is always shown.
 
-![Tools in the light theme](/screenshots/ax-admin-page-tools-light.png)
+![ax tool --list: every tool from a terminal](/screenshots/cli-tool-list.png)
 
 ## The list
 

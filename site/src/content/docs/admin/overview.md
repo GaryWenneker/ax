@@ -5,7 +5,7 @@ description: "The first page of AX Admin: one card per pillar with live numbers,
 
 The Overview is the page AX Admin opens on. It shows the health of every pillar of the connected Ax in one screen, each card with live numbers and a link to the page that goes deeper. It needs `ax_status` on the server.
 
-![Overview in the light theme](/screenshots/ax-admin-page-overview-light.png)
+![ax status: the same figures from a terminal](/screenshots/cli-status.png)
 
 ## What the cards show
 

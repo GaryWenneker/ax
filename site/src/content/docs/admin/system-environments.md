@@ -5,7 +5,7 @@ description: "Every ax on this computer: start, stop, restart, switch."
 
 System > Environments lists every ax on this computer, with folder, port, status, pid, version, uptime and health. It is always shown. See [Environments](/guides/remote-admin/#environments-every-ax-on-this-computer).
 
-![Environments in the light theme](/screenshots/ax-admin-page-system-environments-light.png)
+![ax mcp remote status](/screenshots/cli-remote-status.png)
 
 ## The list
 

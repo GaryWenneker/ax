@@ -82,8 +82,6 @@ Action rows have a clear gap from their explanatory text. Single-choice dropdown
 
 ![Dark appearance and accent selection](/screenshots/cc-settings-appearance-dark.png)
 
-![Azure Portal Dark — Rules](/screenshots/cc-policy-rules-dark.png)
-
 ![Azure Portal Dark — code graph](/screenshots/cc-graph-dark.png)
 
 The screenshots use synthetic public example data, not a real team's activity or measured savings.
@@ -313,8 +311,6 @@ The same checks are available from the CLI: `ax skill audit`, `ax skill brief`, 
 ![Review — staged policy imports waiting for Accept or Reject](/screenshots/cc-policy-review-dark.png)
 
 ![Prices — provider groups, jump legend, and input/output rate colors](/screenshots/cc-prices-dark.png)
-
-![MCP Logging — event, time and context columns with readable direction metadata](/screenshots/cc-logging-columns.png)
 
 ![MCP Quality — correlation, enrichment, tool mix, findings, and Copy fixpack](/screenshots/cc-mcp-quality-dark.png)
 

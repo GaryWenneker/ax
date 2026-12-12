@@ -5,7 +5,7 @@ description: "The code graph as a live map, insights and the architecture report
 
 Code > Architecture has three views: Map, the code graph as a live force layout; Insights, the subsystems, the most connected symbols and surprising links; and Report, the architecture report. It needs `ax_graph`, `ax_insights` and `ax_report`. See [Architecture insights](/guides/architecture-insights/).
 
-![Architecture in the light theme](/screenshots/ax-admin-page-code-architecture-light.png)
+![ax insights in a terminal](/screenshots/cli-insights.png)
 
 ## Map
 

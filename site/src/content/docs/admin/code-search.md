@@ -5,7 +5,7 @@ description: "Find symbols by name, and by meaning with a search model on."
 
 Code > Search finds symbols in the index, with their kind and file. It needs `ax_search`. With a search model on it also searches by meaning; with an answer model it suggests search terms and writes a short answer. See [Semantic search](/guides/semantic-search/).
 
-![Search in the light theme](/screenshots/ax-admin-page-code-search-light.png)
+![ax query: symbols by name from a terminal](/screenshots/cli-query.png)
 
 ## Search by name
 

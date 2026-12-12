@@ -1960,18 +1960,6 @@ for (const def of PAGES) {
   });
 }
 
-// Every page once more in the light theme, for the docs page of that page.
-for (const def of PAGES) {
-  test(`light-theme ${def.id}`, async ({ page }) => {
-    test.setTimeout(120_000);
-    await connect(page);
-    page.setDefaultTimeout(10_000);
-    await page.evaluate(() => localStorage.setItem('ax-admin:theme', 'light'));
-    await page.reload();
-    await openPage(page, def);
-    await shot(page, `ax-admin-page-${def.id}-light`);
-  });
-}
 
 // Pictures for the AX Admin guide (guides/remote-admin.md): every Settings section, the
 // connection form, the command palette, the mode menu. Run with -g guide-shot.
