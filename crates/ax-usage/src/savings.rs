@@ -4034,12 +4034,11 @@ mod tests {
             .await
             .expect("insert");
         }
-        let stored: i64 = sqlx::query_scalar(
-            "SELECT response_tokens_est FROM mcp_call_log WHERE internal = 1",
-        )
-        .fetch_one(&pool)
-        .await
-        .expect("internal row");
+        let stored: i64 =
+            sqlx::query_scalar("SELECT response_tokens_est FROM mcp_call_log WHERE internal = 1")
+                .fetch_one(&pool)
+                .await
+                .expect("internal row");
         assert_eq!(stored, 77, "the row says what was sent");
         let summary = query_savings_summary(&SavingsQuery {
             period: UsagePeriod::Week,
@@ -4048,7 +4047,10 @@ mod tests {
         })
         .await
         .expect("summary");
-        assert_eq!(summary.response_tokens_est, 5, "internal tokens are not counted");
+        assert_eq!(
+            summary.response_tokens_est, 5,
+            "internal tokens are not counted"
+        );
     }
 
     #[tokio::test]
