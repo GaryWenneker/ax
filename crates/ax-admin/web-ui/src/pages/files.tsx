@@ -4,8 +4,8 @@ import ToolResultView from '../components/ToolResult';
 import { compact } from '../logModel';
 import { ago } from '../memoryModel';
 import {
-  FILES_TABLE_ARGS, ancestors, buildTree, fileIcon, fileSymbolsFrom, filesFrom, filterFiles, languageCounts, languageSlot, rowWindow, visibleRows,
-  type IndexedFile, type TreeRow,
+  FILES_TABLE_ARGS, ancestors, buildTree, fileIcon, fileSymbolsFrom, filesFrom, filterFiles, languageCounts, languageSlot, listRows, rowWindow, visibleRows,
+  type FileListSort, type IndexedFile, type TreeRow,
 } from '../filesModel';
 import { bytes } from '../statsModel';
 import { useModeAllows, useNavigation, usePersistentState, useQuery } from '../store/hooks';
@@ -16,6 +16,7 @@ import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout
 import '../styles/pages/environment.css';
 import { Growing } from '../ui/InfiniteScroll';
 import { UI_LOCALE } from '../locale.ts';
+import TreeListToggle, { useTreeView } from '../components/TreeListToggle';
 
 /** The height of one tree row until the first one is measured (its CSS min-height). */
 const ROW_HEIGHT = 30;
@@ -58,7 +59,10 @@ export function FilesPage() {
   const tree = useMemo(() => buildTree(matches), [matches]);
   const filtering = filter.trim() !== '' || language !== '';
   const allOpen = filtering && matches.length <= AUTO_OPEN_LIMIT;
-  const rows = useMemo(() => visibleRows(tree, open, allOpen), [tree, open, allOpen]);
+  const [mode, setMode] = useTreeView('files');
+  const [sort, setSort] = usePersistentState<FileListSort>('tree-sort:files', 'path');
+  const listing = mode === 'list';
+  const rows = useMemo(() => (listing ? listRows(tree, sort) : visibleRows(tree, open, allOpen)), [listing, tree, sort, open, allOpen]);
   const languages = useMemo(() => languageCounts(files ?? []), [files]);
   const totals = useMemo(() => ({
     size: (files ?? []).reduce((sum, f) => sum + (f.size ?? 0), 0),
@@ -190,11 +194,11 @@ export function FilesPage() {
         <PageCard
           className="master"
           title="Indexed files"
-          description={filtering ? `${matches.length.toLocaleString(UI_LOCALE)} of ${(files?.length ?? 0).toLocaleString(UI_LOCALE)} files match.` : 'Folders first; the number is the files inside.'}
+          description={filtering ? `${matches.length.toLocaleString(UI_LOCALE)} of ${(files?.length ?? 0).toLocaleString(UI_LOCALE)} files match.` : listing ? 'Every file on one line with its full path.' : 'Folders first; the number is the files inside.'}
           footer={
             <div className="admin-actions">
-              <button type="button" className="btn btn-secondary btn-sm" disabled={allOpen || !files} onClick={expandAll}>Expand all</button>
-              <button type="button" className="btn btn-secondary btn-sm" disabled={allOpen || openList.length === 0} onClick={() => setOpenList([])}>Collapse all</button>
+              <button type="button" className="btn btn-secondary btn-sm" disabled={listing || allOpen || !files} onClick={expandAll}>Expand all</button>
+              <button type="button" className="btn btn-secondary btn-sm" disabled={listing || allOpen || openList.length === 0} onClick={() => setOpenList([])}>Collapse all</button>
             </div>
           }
         >
@@ -208,6 +212,14 @@ export function FilesPage() {
                 <option value="">All languages</option>
                 {languages.map((l) => <option key={l.language} value={l.language}>{`${l.language} (${l.files})`}</option>)}
               </select>
+              <TreeListToggle
+                mode={mode}
+                onMode={setMode}
+                label="Files"
+                sorts={[{ key: 'path', label: 'By path' }, { key: 'symbols', label: 'By symbols' }, { key: 'size', label: 'By size' }, { key: 'problems', label: 'By problems' }]}
+                sort={sort}
+                onSort={setSort}
+              />
             </div>
           </div>
           <div className="log-body" aria-busy={query.loading || query.refreshing}>
@@ -225,7 +237,7 @@ export function FilesPage() {
               <ul
                 ref={listRef}
                 className={`policy-list env-tree${query.refreshing ? ' env-tree--stale' : ''}${windowed ? ' env-tree--windowed' : ''}`}
-                role="tree"
+                role={listing ? 'listbox' : 'tree'}
                 aria-label="Files"
                 data-testid="tool-result"
                 data-outcome={query.result?.isError ? 'error' : 'ok'}
@@ -239,8 +251,8 @@ export function FilesPage() {
                     <li
                       key={node.path}
                       data-path={node.path}
-                      role="treeitem"
-                      aria-level={row.depth + 1}
+                      role={listing ? 'option' : 'treeitem'}
+                      aria-level={listing ? undefined : row.depth + 1}
                       aria-expanded={isDir ? row.open : undefined}
                       aria-selected={!isDir && node.path === selected}
                       tabIndex={node.path === tabStop ? 0 : -1}
@@ -260,9 +272,13 @@ export function FilesPage() {
                         </>
                       ) : (
                         <>
-                          <span className="env-tree-chevron-space" aria-hidden="true" />
+                          {!listing && <span className="env-tree-chevron-space" aria-hidden="true" />}
                           <span className={`env-tree-file ${slotClass(node.file?.language ?? '')}`}><Icon name={node.file ? fileIcon(node.file) : 'file'} /></span>
-                          <span className="env-tree-name">{node.name}</span>
+                          {listing ? (
+                            <span className="env-tree-name env-tree-path" title={node.path}>
+                              {node.path.includes('/') && <span className="env-tree-dir">{node.path.slice(0, node.path.lastIndexOf('/') + 1)}</span>}{node.name}
+                            </span>
+                          ) : <span className="env-tree-name">{node.name}</span>}
                           {node.issueCount > 0 && <Icon name="warning" className="env-tree-warn" title={`${node.issueCount} problems`} />}
                           {node.file && <LanguageDot language={node.file.language} />}
                           <span className="env-tree-meta num">{node.nodeCount > 0 ? `${node.nodeCount} sym` : bytes(node.size || null)}</span>

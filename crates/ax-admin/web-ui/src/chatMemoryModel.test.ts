@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildChangedTree, CHANGED_CAP, folderListing, listingMatches, OTHERS_CAP, splitChatMemories, treeRows, type TreeView } from './chatMemoryModel.ts';
+import { buildChangedTree, CHANGED_CAP, changedListRows, folderListing, lineSum, listingMatches, OTHERS_CAP, splitChatMemories, treeRows, type TreeView } from './chatMemoryModel.ts';
 
 const change = (id: string, path: string) => ({ id, kind: 'file_change', title: `changed ${path}`, files: [path] });
 
@@ -64,4 +64,30 @@ test('a folder with many changed files shows the first ones and Show more', () =
   const rows = treeRows(buildChangedTree(many), { ...VIEW, canList: false });
   assert.equal(rows.filter((r) => r.kind === 'file').length, CHANGED_CAP);
   assert.deepEqual(rows.at(-1)?.kind === 'more' ? rows.at(-1) : null, { kind: 'more', key: 'm:a:c', depth: 1, folder: 'a', what: 'changed', hidden: 5 });
+});
+
+test('folders sum the line counts of their files; uncounted files give none', () => {
+  const tree = buildChangedTree([
+    { path: 'src/a.ts', memoryId: 'm', status: 'M', added: 3, removed: 1 },
+    { path: 'src/deep/b.ts', memoryId: 'm', status: 'A', added: 10, removed: 0 },
+    { path: 'docs/c.md', memoryId: 'm' },
+  ]);
+  const src = tree.folders.find((f) => f.path === 'src')!;
+  assert.deepEqual(src.lines, { added: 13, removed: 1 });
+  assert.equal(tree.folders.find((f) => f.path === 'docs')!.lines, null);
+  assert.deepEqual(lineSum([{ path: 'x', memoryId: 'm' }]), null);
+});
+
+test('the list view: full paths, sorted by path or by changes, others greyed after', () => {
+  const files = [
+    { path: 'src/z.ts', memoryId: 'm', added: 1, removed: 0 },
+    { path: 'src/a.ts', memoryId: 'm', added: 40, removed: 2 },
+  ];
+  const listing = folderListing(['src/a.ts', 'src/z.ts', 'src/m.ts']);
+  assert.deepEqual(changedListRows(files, listing, false, 'path').map((r) => r.path), ['src/a.ts', 'src/z.ts']);
+  const withOthers = changedListRows(files, listing, true, 'path');
+  assert.deepEqual(withOthers.map((r) => `${r.kind}:${r.path}`), ['file:src/a.ts', 'other:src/m.ts', 'file:src/z.ts']);
+  const byChanges = changedListRows(files, listing, true, 'changes');
+  assert.deepEqual(byChanges.map((r) => `${r.kind}:${r.path}`), ['file:src/a.ts', 'file:src/z.ts', 'other:src/m.ts']);
+  assert.deepEqual(changedListRows(files, null, true, 'path').map((r) => r.kind), ['file', 'file'], 'no listing, no others');
 });

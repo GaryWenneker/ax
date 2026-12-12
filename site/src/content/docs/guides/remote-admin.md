@@ -402,6 +402,10 @@ An `ax_preflight` answer opens as a structured view: the project as a path chip,
 
 ![An open ax_preflight call: the command that was sent in colour, and the answer as a structured view with the policy card and its rule chips](/screenshots/ax-admin-detail-call-preflight.png)
 
+In Hardcore mode an open call also has **Raw data**: the whole log entry as a JSON tree. It is a box of its own that scrolls with the wheel, the trackpad and, once clicked or tabbed into, the arrow keys, both ways, with a scrollbar that stays visible. Its copy button copies the entry as JSON, and **Tree | List** shows it as one line per value with its full path (`files[0].path: "src/a.rs"`):
+
+![Raw data of a call in Hardcore mode: a scrolling JSON tree with its scrollbar and copy button](/screenshots/ax-admin-detail-call-raw.png)
+
 Every code, command or data block in AX Admin is coloured by its language: shell (program, flags, strings, placeholders such as `<id>`), JSON, XML, YAML, TOML and Markdown, also a block without a language named, which is recognised by its content. Hover a block, or move the keyboard focus into it, for the copy button in its top-right corner; it copies the exact text and says **Copied**.
 
 A JSON answer that is a slice of a larger one is indented and coloured all the same; the raw data of the call follows below it:

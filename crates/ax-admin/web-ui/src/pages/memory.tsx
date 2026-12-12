@@ -42,6 +42,8 @@ const SCOPES: readonly MemoryScope[] = ['kept', 'automatic', 'all'];
 const SCOPE_LABEL: Record<MemoryScope, string> = { kept: 'Kept', automatic: 'Automatic', all: 'Everything' };
 const kindIcon = (kind: string) => kindInfo(kind).icon;
 const NO_MEMORIES: readonly Memory[] = [];
+/** A memory's files, in the Vault's words: no chat, and a file opens on the Files page. */
+const VAULT_FILE_LABELS = { heading: 'Files', open: 'Open in Files', changed: '', notIncluded: 'Not named by this memory' } as const;
 
 /** A question asked on the Overview, handed over once. */
 function takeQuestion(): string {
@@ -522,7 +524,7 @@ function MemoryDetail({ id, canEdit, canToggle, showRaw, links, scoped, onSessio
         </div>
         <dl className="detail-meta">
           {memory.tags.length > 0 && <><dt>Tags</dt><dd>{memory.tags.map((t) => <span key={t} className="chip">{t}</span>)}</dd></>}
-          {memory.files.length > 0 && !commit && <><dt>Files</dt><dd className="memory-files"><ChangedFileTree stateKey={`memory:${memory.id}`} files={memory.files.map((path) => ({ path, memoryId: memory.id }))} onOpen={(f) => nav.go('code-files', f.path)} /></dd></>}
+          {memory.files.length > 0 && !commit && <><dt>Files</dt><dd className="memory-files"><ChangedFileTree stateKey={`memory:${memory.id}`} view="vault-memory" labels={VAULT_FILE_LABELS} files={memory.files.map((path) => ({ path, memoryId: memory.id }))} onOpen={(f) => nav.go('code-files', f.path)} /></dd></>}
           {memory.updatedAt && <><dt>Updated</dt><dd className="hint">{new Date(memory.updatedAt).toLocaleString(UI_LOCALE)}</dd></>}
           {memory.sessionId && (
             <>

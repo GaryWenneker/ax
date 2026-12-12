@@ -571,6 +571,10 @@ Open a chat to see:
 
 ![AX Admin History: an open chat with its requests, answers and the commits that followed](/screenshots/ax-admin-detail-history-chat.png)
 
+**Tree | List** above the files switches the folder tree to a flat list: one line per file with its full path, sorted **By path** or **By changes**, the changed files bright and, with **Show the other files of these folders**, the rest greyed out as *not included*. The choice is remembered in this browser, per place: History, the Vault, the Files page, a commit's files, Specs, Rules and Skills (where List is *No grouping*) and every Raw data view each keep their own.
+
+![AX Admin History: the files of a chat in the List view, with full paths and the files not included greyed out](/screenshots/ax-admin-detail-history-chat-list.png)
+
 On top comes the answer, in the language of the question, built from what was found:
 
 - **The topic.** The question's own words are kept and the frame is left out ("kan je mij in een lijstje opsommen wat je met betrekking tot geheugenopslag gedaan hebt" is about *geheugenopslag*). Related words in both languages are added, also for parts of a Dutch compound: *geheugenopslag* searches *memory*, *storage*, *vault*, *remember* and *engram* too. Each word is a search of its own over turns, commits and chats, and the memories are searched with all of them.

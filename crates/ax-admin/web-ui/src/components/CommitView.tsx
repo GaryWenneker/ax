@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { commitTreeRows, diffStat, parseCommitDetail, statBlocks, statusName, type CommitFile, type CommitView } from '../commitModel';
+import { commitTreeRows, diffStat, type CommitTreeRow, parseCommitDetail, statBlocks, statusName, type CommitFile, type CommitView } from '../commitModel';
 import { UI_LOCALE } from '../locale';
 import { commitUrl, fileAtCommitUrl, findRefs, remoteToWeb, type Ref, type RepoWeb } from '../refLinks';
 import { useQuery } from '../store/hooks';
@@ -8,6 +8,9 @@ import Icon from '../ui/Icon';
 import Thinking from '../ui/Thinking';
 import Code from './Code';
 import Markdown from './Markdown';
+import { sortRows } from '../treeViewModel';
+import { usePersistentState } from '../store/hooks';
+import TreeListToggle, { useTreeView } from './TreeListToggle';
 import '../styles/commit.css';
 
 const count = (n: number) => n.toLocaleString(UI_LOCALE);
@@ -57,14 +60,22 @@ function StatBar({ added, removed }: { added: number; removed: number }) {
 
 function FileTree({ files, more, selected, onSelect, repo, hash }: { files: readonly CommitFile[]; more: number; selected: string | null; onSelect: (path: string) => void; repo: RepoWeb | null; hash: string }) {
   const [closed, setClosed] = useState<ReadonlySet<string>>(new Set());
-  const rows = useMemo(() => commitTreeRows(files, closed), [files, closed]);
+  const [mode, setMode] = useTreeView('commit-files');
+  const [sort, setSort] = usePersistentState<'path' | 'changes'>('tree-sort:commit-files', 'path');
+  const listing = mode === 'list';
+  const rows = useMemo<CommitTreeRow[]>(() => (listing
+    ? sortRows(files, sort, (f) => f.added + f.removed).map((file) => ({ kind: 'file', key: file.path, depth: 0, name: file.path, file }))
+    : commitTreeRows(files, closed)), [listing, files, sort, closed]);
   const flip = (path: string) => setClosed((c) => { const n = new Set(c); if (n.has(path)) n.delete(path); else n.add(path); return n; });
   return (
-    <div className="cm-tree" role="tree" aria-label="Changed files">
+    <div className={`cm-tree${listing ? ' cm-tree--list' : ''}`}>
+      <div className="cm-tree-view">
+        <TreeListToggle mode={mode} onMode={setMode} label="Changed files" sorts={[{ key: 'path', label: 'By path' }, { key: 'changes', label: 'By changes' }]} sort={sort} onSort={setSort} />
+      </div>
       {/* fixed-list: the files of one commit */}
-      <ul className="cm-rows">
+      <ul className="cm-rows" role={listing ? 'list' : 'tree'} aria-label="Changed files">
         {rows.map((r) => {
-          const pad = { paddingLeft: `${r.depth * 16 + (r.kind === 'folder' ? 6 : 24)}px` };
+          const pad = { paddingLeft: `${r.depth * 16 + (r.kind === 'folder' ? 6 : listing ? 8 : 24)}px` };
           if (r.kind === 'folder') {
             return (
               <li key={r.key} role="none">
@@ -80,10 +91,12 @@ function FileTree({ files, more, selected, onSelect, repo, hash }: { files: read
           const f = r.file;
           const web = fileAtCommitUrl(repo, hash, f.path);
           return (
-            <li key={r.key} role="none" className={`cm-file-li${selected === f.path ? ' is-selected' : ''}`}>
-              <button type="button" role="treeitem" aria-selected={selected === f.path} className="cm-row cm-file" style={pad} title={`${f.oldPath ? `${f.oldPath} → ` : ''}${f.path}\nShow the diff of this file`} onClick={() => onSelect(f.path)}>
+            <li key={r.key} role={listing ? undefined : 'none'} className={`cm-file-li${selected === f.path ? ' is-selected' : ''}`}>
+              <button type="button" role={listing ? undefined : 'treeitem'} aria-selected={listing ? undefined : selected === f.path} aria-pressed={listing ? selected === f.path : undefined} className="cm-row cm-file" style={pad} title={`${f.oldPath ? `${f.oldPath} → ` : ''}${f.path}\nShow the diff of this file`} onClick={() => onSelect(f.path)}>
                 <span className={`cm-status cm-status--${f.status ?? 'x'}`} title={statusName(f.status)} aria-label={statusName(f.status)}>{f.status ?? '•'}</span>
-                <span className="cm-name mono">{r.name}</span>
+                {listing && f.path.includes('/')
+                  ? <span className="cm-name mono"><span className="cm-dir">{f.path.slice(0, f.path.lastIndexOf('/') + 1)}</span>{f.path.slice(f.path.lastIndexOf('/') + 1)}</span>
+                  : <span className="cm-name mono">{r.name}</span>}
                 {f.binary ? <span className="cm-binary">binary</span> : <span className="cm-nums"><span className="cm-add">+{count(f.added)}</span> <span className="cm-del">−{count(f.removed)}</span></span>}
               </button>
               {web && <OutLink href={web} className="cm-file-out" title={`Open ${f.path} at ${hash.slice(0, 7)} on ${new URL(web).host}`}><Icon name="link-external" /></OutLink>}

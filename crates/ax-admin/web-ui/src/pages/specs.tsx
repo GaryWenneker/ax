@@ -20,6 +20,7 @@ import { useFirstRow } from '../useFirstRow';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
 import { Growing } from '../ui/InfiniteScroll';
 import { UI_LOCALE } from '../locale.ts';
+import TreeListToggle, { useTreeView } from '../components/TreeListToggle';
 
 const LIST_ARGS = { action: 'list' };
 
@@ -60,9 +61,12 @@ export function SpecsPage({ tools }: { tools: readonly Tool[] }) {
   const openPlanId = openPlan?.id ?? null;
   const openItem = openSpec ? nav.item : null;
   const [collapsed, setCollapsed] = usePersistentState<string[]>('specs:collapsed', []);
+  // List shows every spec and plan on its own line, a plan with its spec's name in front; Tree nests the plans.
+  const [mode, setMode] = useTreeView('specs');
+  const listing = mode === 'list';
   const rows = useMemo(
-    () => specRows(specs, { needle: text, state, collapsed, openPlanSpecId: openPlanId ? openSpecId : null }),
-    [specs, text, state, collapsed, openSpecId, openPlanId],
+    () => specRows(specs, { needle: text, state, collapsed: listing ? [] : collapsed, openPlanSpecId: openPlanId ? openSpecId : null }),
+    [specs, text, state, listing, collapsed, openSpecId, openPlanId],
   );
   // Arriving with nothing open shows the first spec on screen (a spec, not one of its plans).
   const firstSpecs = useMemo(() => rows.filter((row) => row.kind === 'spec').map((row) => row.spec.id), [rows]);
@@ -151,6 +155,7 @@ export function SpecsPage({ tools }: { tools: readonly Tool[] }) {
             </div>
             <div className="filter-row">
               <Segmented label="State" value={state} options={['all', 'changed', 'approved', 'draft'] as const} onChange={setState} render={(v) => (v === 'all' ? 'All' : v === 'changed' ? 'Waiting' : v === 'approved' ? 'Approved' : 'Never approved')} />
+              <TreeListToggle mode={mode} onMode={setMode} label="Specs and plans" />
             </div>
           </div>
           {list.loading ? <Skeleton lines={6} /> : list.result?.isError ? (
@@ -174,7 +179,7 @@ export function SpecsPage({ tools }: { tools: readonly Tool[] }) {
                       role="option"
                       aria-selected={item === openItem}
                       tabIndex={item === openItem ? 0 : -1}
-                      className="policy-row spec-plan-row"
+                      className={`policy-row spec-plan-row${listing ? ' spec-plan-row--flat' : ''}`}
                       style={delay}
                       onClick={() => nav.setItem(item)}
                       onKeyDown={(e) => { if (opens(e)) { e.preventDefault(); nav.setItem(item); } }}
@@ -182,7 +187,7 @@ export function SpecsPage({ tools }: { tools: readonly Tool[] }) {
                       <Icon name="checklist" className="spec-plan-icon" />
                       <span className="policy-row-main">
                         <span className="policy-row-title">{plan.title}</span>
-                        <span className="policy-row-sub mono">{plan.id} · v{plan.latestVersion}</span>
+                        <span className="policy-row-sub mono">{listing ? `${spec.title} › ` : ''}{plan.id} · v{plan.latestVersion}</span>
                       </span>
                       <span className="policy-row-badges">
                         <Badge icon={status.icon} label={status.label} tone={status.tone} />
@@ -208,7 +213,7 @@ export function SpecsPage({ tools }: { tools: readonly Tool[] }) {
                       else if (canToggle && e.key === 'ArrowLeft' && row.expanded) { e.preventDefault(); setExpanded(spec, false); }
                     }}
                   >
-                    {plans > 0 ? (
+                    {plans > 0 && !listing ? (
                       <button
                         type="button"
                         className="spec-toggle"

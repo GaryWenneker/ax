@@ -225,6 +225,7 @@
 .env-tree-file { flex-shrink: 0; display: inline-flex; color: color-mix(in srgb, var(--env-c, var(--text-dim)) 80%, var(--text)); }
 .env-tree-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 12.5px; color: var(--text-hi); }
 .env-tree-row--dir .env-tree-name { font-weight: 600; }
+.env-tree-dir { color: var(--text-dim); }
 .env-tree-warn { flex-shrink: 0; color: var(--warn); }
 .env-tree-count {
   flex-shrink: 0; min-width: 28px; padding: 0 4px; border-radius: 0; border: 1px solid var(--border);

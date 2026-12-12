@@ -49,3 +49,7 @@ span.cm-hash { cursor: default; color: var(--text-dim); }
 
 /* In a blade the commit keeps the blade header's inset. */
 .blade .dialog-body > .cm, .blade .dialog-body > .hint, .blade .dialog-body > .ga-blade { padding: 16px 24px 24px; }
+
+/* Tree | List switch above the files; the list shows each file's full path. */
+.cm-tree-view { display: flex; justify-content: flex-end; margin-bottom: 4px; }
+.cm-dir { color: var(--text-dim); }

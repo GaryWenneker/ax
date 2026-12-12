@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ancestors, buildTree, fileIcon, fileSymbolsFrom, filesFrom, filterFiles, languageCounts, languageSlot, rowWindow, visibleRows } from './filesModel.ts';
+import { ancestors, buildTree, fileIcon, fileSymbolsFrom, filesFrom, filterFiles, languageCounts, languageSlot, listRows, rowWindow, visibleRows } from './filesModel.ts';
 
 const FILES = {
   files: [
@@ -112,4 +112,17 @@ test('a long list shows only the rows on screen', () => {
   const last = rowWindow(10_000, 30, 10_000 * 30, 300, 5);
   assert.deepEqual([last.start, last.end, last.after], [9_995, 10_000, 0]);
   assert.deepEqual(rowWindow(10_000, 0, 0, 300), { start: 0, end: 10_000, before: 0, after: 0 });
+});
+
+test('the list view: every file once at depth 0, sorted by path or by a number', () => {
+  const root = buildTree(filesFrom(FILES) ?? []);
+  const byPath = listRows(root);
+  assert.equal(byPath.length, root.fileCount);
+  assert.ok(byPath.every((r) => r.depth === 0 && r.node.kind === 'file'));
+  const paths = byPath.map((r) => r.node.path);
+  assert.deepEqual(paths, [...paths].sort((a, b) => a.localeCompare(b, 'en', { numeric: true, sensitivity: 'base' })));
+  const bySymbols = listRows(root, 'symbols').map((r) => r.node.nodeCount);
+  assert.deepEqual(bySymbols, [...bySymbols].sort((a, b) => b - a));
+  const byProblems = listRows(root, 'problems');
+  assert.ok(byProblems[0]!.node.issueCount >= 1);
 });

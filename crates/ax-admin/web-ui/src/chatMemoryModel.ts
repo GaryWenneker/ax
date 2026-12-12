@@ -13,7 +13,28 @@ export interface ChatMemoryInput {
   files: readonly string[];
 }
 
-export interface ChangedFile { path: string; memoryId: string }
+export interface ChangedFile {
+  path: string;
+  memoryId: string;
+  /** Git's status letter (A, M, D, R…) when the source says it. */
+  status?: string | null;
+  /** Lines added and removed, when the source counts them. */
+  added?: number | null;
+  removed?: number | null;
+}
+
+/** The line counts of some files, or null when none of them is counted. */
+export function lineSum(files: readonly ChangedFile[]): { added: number; removed: number } | null {
+  let counted = false;
+  let added = 0;
+  let removed = 0;
+  for (const f of files) {
+    if (typeof f.added === 'number' || typeof f.removed === 'number') counted = true;
+    added += f.added ?? 0;
+    removed += f.removed ?? 0;
+  }
+  return counted ? { added, removed } : null;
+}
 export interface OtherMemory { id: string; kind: string; title: string; /** A session the memory's markup names, if any. */ session: string | null }
 
 const normalise = (p: string) => p.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+/g, '/').replace(/\/$/, '');
@@ -47,6 +68,8 @@ export interface TreeFolder {
   files: ChangedFile[];
   /** Changed files in this folder and below. */
   changed: number;
+  /** Their lines added and removed, null when no file is counted. */
+  lines?: { added: number; removed: number } | null;
 }
 
 /** The changed files as a folder tree; a folder that only holds one folder is merged into it. */
@@ -71,9 +94,12 @@ export function buildChangedTree(files: readonly ChangedFile[]): TreeFolder {
       const only = f.folders[0]!;
       f = { ...only, label: `${f.label}/${only.label}` };
     }
+    const folders = f.folders.map(tidy);
+    const all = (x: TreeFolder): ChangedFile[] => [...x.files, ...x.folders.flatMap(all)];
     return {
       ...f,
-      folders: f.folders.map(tidy).sort((a, b) => a.label.localeCompare(b.label)),
+      lines: lineSum([...f.files, ...folders.flatMap(all)]),
+      folders: folders.sort((a, b) => a.label.localeCompare(b.label)),
       files: [...f.files].sort((a, b) => a.path.localeCompare(b.path)),
     };
   };
@@ -165,4 +191,35 @@ export function treeRows(root: TreeFolder, view: TreeView): TreeRow[] {
   };
   walk(root, 0);
   return rows;
+}
+
+export type ChangedListRow =
+  | { kind: 'file'; key: string; path: string; file: ChangedFile }
+  | { kind: 'other'; key: string; path: string };
+
+/**
+ * The tree as a flat list: every changed file with its full path and, with
+ * `withOthers` and a listing, the other files of those folders greyed out.
+ * Sorted by path (all mixed) or by changes: the most changed lines first, the
+ * files not included last, ties by path.
+ */
+export function changedListRows(files: readonly ChangedFile[], listing: ReadonlyMap<string, readonly string[]> | null, withOthers: boolean, sort: 'path' | 'changes'): ChangedListRow[] {
+  const rows: ChangedListRow[] = files.map((file) => ({ kind: 'file', key: `f:${file.path}`, path: file.path, file }));
+  if (withOthers && listing) {
+    const dirs = new Map<string, ChangedFile[]>();
+    for (const f of files) {
+      const cut = f.path.lastIndexOf('/');
+      const dir = cut < 0 ? '' : f.path.slice(0, cut);
+      dirs.set(dir, [...(dirs.get(dir) ?? []), f]);
+    }
+    for (const [dir, inDir] of dirs) {
+      for (const name of otherFiles({ path: dir, files: inDir }, listing)) {
+        const path = dir ? `${dir}/${name}` : name;
+        rows.push({ kind: 'other', key: `x:${path}`, path });
+      }
+    }
+  }
+  const byPath = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
+  const weight = (r: ChangedListRow) => (r.kind === 'file' ? 1 + (r.file.added ?? 0) + (r.file.removed ?? 0) : 0);
+  return rows.sort((a, b) => (sort === 'changes' ? weight(b) - weight(a) : 0) || byPath.compare(a.path, b.path));
 }

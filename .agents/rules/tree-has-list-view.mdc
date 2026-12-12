@@ -1,0 +1,29 @@
+---
+id: tree-has-list-view
+level: CRITICAL
+alwaysApply: false
+globs: ["crates/ax-admin/web-ui/src/**/*.tsx","crates/ax-admin/web-ui/src/**/*.css"]
+triggers: ["tree","tree view","file tree","folder tree","treeitem","role=\"tree\"","nested list","list view","ax admin","admin ui"]
+tags: ["ui","admin","captured"]
+priority: 85
+enabled: true
+status: approved
+scope: project
+---
+
+# Every tree view in AX Admin also has a list view
+
+Captured from the owner on 2026-12-12: "overal waar een tree view is, wil ik ook een list view kunnen zien."
+
+## Required
+
+1. Every tree in AX Admin (files, folders, commits, JSON, specs and plans, grouped rules and skills, and any new one) carries the shared **Tree | List** switch, `components/TreeListToggle.tsx`. Never a second, home-made switch.
+2. The List view shows one flat row per item with its full path (folder muted, name bright), keeps what the tree shows (highlight, greyed "not included" rows, status letters, line counts, counts) and can be sorted where it makes sense (by path, and by changes, size or another number).
+3. The choice is remembered per view in this browser with `useTreeView('<view>')` (stored by `usePersistentState` under `tree-view:<view>`); a sort choice under `tree-sort:<view>`.
+4. List helpers stay pure and tested: `treeViewModel.ts` (`sortRows`, `flattenJson`) or the view's own model, with a test in the `npm test` list.
+5. A long list grows ("Show more", a window of rows) or has a `fixed-list:` comment that says why it does not.
+
+## Not allowed
+
+- A tree with no List view, or a List view that loses what the tree showed.
+- A tree whose Tree | List choice is shared with an unrelated view or forgotten on reload.

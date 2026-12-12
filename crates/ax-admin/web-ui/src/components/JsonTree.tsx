@@ -1,5 +1,7 @@
 import { useMemo, useState } from 'react';
 import { CopyCode } from './Code';
+import TreeListToggle, { useTreeView } from './TreeListToggle';
+import { flattenJson } from '../treeViewModel';
 
 /** How many entries of one object or array are shown at a time. */
 const PAGE = 200;
@@ -60,12 +62,36 @@ function asJson(value: unknown): string {
  * nodes. The tree is its own scroll box (focusable, so the arrow keys scroll
  * it) and has the copy button of every code block, which copies the data as JSON.
  */
-export default function JsonTree({ value, label = 'Data' }: { value: unknown; label?: string }) {
+export default function JsonTree({ value, label = 'Data', view = 'json' }: { value: unknown; label?: string; /** Names the place for the remembered Tree | List choice. */ view?: string }) {
   const text = useMemo(() => asJson(value), [value]);
+  const [mode, setMode] = useTreeView(view);
   return (
-    <div className="code-block json-tree-block">
-      <div className="admin-json-tree" role="region" aria-label={label} tabIndex={0} data-testid="json-tree"><Node name={null} value={value} startOpen /></div>
-      <CopyCode text={text} />
+    <div className="json-tree-wrap">
+      <div className="json-tree-view"><TreeListToggle mode={mode} onMode={setMode} label={label} /></div>
+      <div className="code-block json-tree-block">
+        <div className="admin-json-tree" role="region" aria-label={label} tabIndex={0} data-testid="json-tree">
+          {mode === 'tree' ? <Node name={null} value={value} startOpen /> : <JsonList value={value} />}
+        </div>
+        <CopyCode text={text} />
+      </div>
+    </div>
+  );
+}
+
+/** The List view: one line per value with its full path, such as `files[0].path: "a.rs"`. */
+function JsonList({ value }: { value: unknown }) {
+  const [shown, setShown] = useState(PAGE);
+  const { rows, more } = useMemo(() => flattenJson(value, shown), [value, shown]);
+  return (
+    <div className="admin-json-list">
+      {/* fixed-list: PAGE rows at a time with "Show more" */}
+      {rows.map((r) => (
+        <div key={r.path} className="admin-json-row">
+          <span className="admin-json-key">{r.path}: </span>
+          {typeof r.value === 'object' && r.value !== null ? <span className="admin-json-value">{Array.isArray(r.value) ? '[]' : '{}'}</span> : <Leaf value={r.value} />}
+        </div>
+      ))}
+      {more > 0 && <button type="button" className="btn btn-subtle" onClick={() => setShown(shown + PAGE)}>Show {Math.min(PAGE, more)} more of {more}</button>}
     </div>
   );
 }

@@ -376,6 +376,39 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
     },
   },
   {
+    // History, the same chat's files in the List view: one line per file with its full path, the
+    // changed files bright, the other files of those folders greyed out as not included.
+    name: 'ax-admin-detail-history-chat-list', route: '/#/memory/history',
+    ready: async (page) => {
+      const frame = page.locator('.page-frame:not([hidden])');
+      await frame.getByRole('radio', { name: 'All time' }).click();
+      seedChatMemories();
+      const chat = frame.locator('.hx-chat').filter({ hasText: 'Make the call log details readable' }).first();
+      await expect(chat).toBeVisible({ timeout: 30_000 });
+      if (!(await chat.evaluate((el) => (el as HTMLDetailsElement).open))) await chat.locator('summary').click();
+      const tree = chat.getByRole('group', { name: 'Files changed in this chat' });
+      await expect(tree).toBeVisible({ timeout: 30_000 });
+      await tree.getByRole('radio', { name: 'List' }).click();
+      await expect(tree.locator('.ft-list')).toBeVisible();
+      await expect(tree.locator('.ft-path').first()).toBeVisible();
+      await tree.getByRole('button', { name: /Show the other files of these folders/ }).click();
+      await expect(tree.locator('.ft-file--other').first()).toBeVisible({ timeout: 10_000 }).catch(() => undefined);
+      // The choice is remembered: after a reload the chat's files are still a list.
+      await page.reload();
+      await settled(page);
+      await frame.getByRole('radio', { name: 'All time' }).click().catch(() => undefined);
+      await expect(chat).toBeVisible({ timeout: 30_000 });
+      if (!(await chat.evaluate((el) => (el as HTMLDetailsElement).open))) await chat.locator('summary').click();
+      await expect(tree.getByRole('radio', { name: 'List' })).toHaveAttribute('aria-checked', 'true', { timeout: 30_000 });
+      const others = tree.getByRole('button', { name: /Show the other files of these folders/ });
+      if (await others.count()) await others.click();
+      await expect(tree.locator('.ft-file--other').first()).toBeVisible({ timeout: 10_000 }).catch(() => undefined);
+      await page.setViewportSize({ width: 1440, height: 1100 });
+      await page.waitForTimeout(600);
+      await tree.evaluate((el) => { el.scrollIntoView({ block: 'center' }); });
+    },
+  },
+  {
     // History: an answer in plain words as a list of what was done, each line citing its
     // sources; the sources link to their chat, commit, pull request, issue and files.
     name: 'ax-admin-detail-history-answer', route: '/#/memory/history',
