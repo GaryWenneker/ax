@@ -11,6 +11,8 @@ import { QueryCard } from '../components/cards';
 import ConfirmDialog from '../components/ConfirmDialog';
 import JsonTree from '../components/JsonTree';
 import Markdown from '../components/Markdown';
+import { MemoryCommit } from '../components/CommitView';
+import { isCommitMemory, parseCommitMemory } from '../commitModel';
 import ContextBreakdown from '../components/ContextBreakdown';
 import {
   ago, contextBreakdown, DEFAULT_FILTER, emptyTitle, filterFrom, formatCount, kindAfterScopeChange, kindCountsFrom, kindInfo,
@@ -501,6 +503,7 @@ function MemoryDetail({ id, canEdit, canToggle, showRaw, links, scoped, onSessio
       </PageCard>
     );
   }
+  const commit = memory.body && isCommitMemory(memory.body) ? parseCommitMemory(memory.title, memory.body, memory.updatedAt ?? null) : null;
   return (
     <PageCard className="detail-card">
       <div className="detail-head">
@@ -517,7 +520,7 @@ function MemoryDetail({ id, canEdit, canToggle, showRaw, links, scoped, onSessio
         </div>
         <dl className="detail-meta">
           {memory.tags.length > 0 && <><dt>Tags</dt><dd>{memory.tags.map((t) => <span key={t} className="chip">{t}</span>)}</dd></>}
-          {memory.files.length > 0 && <><dt>Files</dt><dd>{memory.files.map((f) => <span key={f} className="chip mono">{f}</span>)}</dd></>}
+          {memory.files.length > 0 && !commit && <><dt>Files</dt><dd>{memory.files.map((f) => <span key={f} className="chip mono">{f}</span>)}</dd></>}
           {memory.updatedAt && <><dt>Updated</dt><dd className="hint">{new Date(memory.updatedAt).toLocaleString(UI_LOCALE)}</dd></>}
           {memory.sessionId && (
             <>
@@ -536,7 +539,7 @@ function MemoryDetail({ id, canEdit, canToggle, showRaw, links, scoped, onSessio
           {canEdit && <button type="button" className="btn btn-subtle--remove btn-sm" onClick={() => onForget(memory)}><Icon name="trash" /> Forget</button>}
         </div>
       </div>
-      <div className="detail-body">{memory.body ? <Markdown text={memory.body} /> : <p className="hint">No text.</p>}</div>
+      <div className="detail-body">{commit ? <MemoryCommit stored={commit} /> : memory.body ? <Markdown text={memory.body} /> : <p className="hint">No text.</p>}</div>
       {tokens && (
         <div className="memory-tokens">
           <ContextBreakdown

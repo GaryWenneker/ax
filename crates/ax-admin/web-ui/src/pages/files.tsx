@@ -41,6 +41,16 @@ export function FilesPage() {
   const [openList, setOpenList] = usePersistentState<string[]>('files:open', []);
   const [selected, setSelected] = usePersistentState<string>('files:selected', '');
   const [focused, setFocused] = useState('');
+  // Another page can open a file here (History, a commit): the address names its path.
+  const pageNav = useNavigation();
+  useEffect(() => {
+    const path = pageNav.item;
+    if (!path) return;
+    setSelected(path);
+    const parts = path.split('/').slice(0, -1);
+    const dirs = parts.map((_, i) => parts.slice(0, i + 1).join('/'));
+    setOpenList((open) => [...new Set([...open, ...dirs])]);
+  }, [pageNav.item]); // eslint-disable-line react-hooks/exhaustive-deps
   const listRef = useRef<HTMLUListElement>(null);
 
   const open = useMemo(() => new Set(openList), [openList]);

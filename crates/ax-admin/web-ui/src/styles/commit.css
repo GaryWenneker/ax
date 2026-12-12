@@ -1,0 +1,48 @@
+/* A commit like a git UI: header, message, trailers, diffstat, file tree, diff. */
+.cm { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.cm-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text-dim); }
+.cm-who, .cm-when { display: inline-flex; align-items: center; gap: 4px; }
+.cm-subject { margin: 0; font-size: 16px; line-height: 1.35; color: var(--text); }
+.cm-body { font-size: 13px; color: var(--text); }
+.cm-body > :first-child { margin-top: 0; }
+.cm-hash { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg-input); color: var(--accent-text); font-family: var(--font-mono); font-size: 11.5px; text-decoration: none; cursor: pointer; }
+.cm-hash:hover, .cm-hash:focus-visible { border-color: var(--accent-text); }
+span.cm-hash { cursor: default; color: var(--text-dim); }
+.cm-refs { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.cm-ref { display: inline-flex; align-items: center; gap: 3px; padding: 1px 7px; border: 1px solid var(--border); border-radius: 999px; font-size: 11.5px; color: var(--accent-text); text-decoration: none; }
+.cm-ref:hover, .cm-ref:focus-visible { border-color: var(--accent-text); }
+.cm-ref--plain { color: var(--text-dim); }
+.cm-ref-out { font-size: 10px !important; opacity: .7; }
+.cm-trailers { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; }
+.cm-person { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border: 1px solid var(--border); border-radius: 999px; font-size: 11.5px; color: var(--text); }
+.cm-trailer-key { color: var(--text-dim); font-size: 10.5px; }
+.cm-files-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 0 6px; font-size: 12.5px; }
+.cm-stat { display: inline-flex; align-items: center; gap: 6px; font-family: var(--font-mono); font-size: 12px; }
+.cm-add { color: var(--ok); }
+.cm-del { color: var(--danger); }
+.cm-blocks { display: inline-flex; gap: 2px; }
+.cm-block { display: inline-block; width: 8px; height: 8px; border-radius: 1px; background: var(--border); }
+.cm-block--add { background: var(--ok); }
+.cm-block--del { background: var(--danger); }
+.cm-rows { list-style: none; margin: 0; padding: 4px 0; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-input); max-height: 360px; overflow: auto; }
+.cm-rows > li { display: flex; align-items: center; min-width: 0; }
+.cm-row { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; height: 24px; padding-right: 10px; border: 0; background: none; color: var(--text); font: inherit; font-size: 12px; text-align: left; cursor: pointer; }
+.cm-row:hover, .cm-row:focus-visible { background: color-mix(in srgb, var(--accent-text) 8%, transparent); }
+.cm-file-li.is-selected { background: color-mix(in srgb, var(--accent-text) 14%, transparent); }
+.cm-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cm-folder .cm-name { color: var(--text-dim); }
+.cm-nums { font-family: var(--font-mono); font-size: 11px; white-space: nowrap; }
+.cm-binary { font-size: 10.5px; padding: 0 6px; border: 1px solid var(--border); border-radius: 999px; color: var(--text-dim); }
+.cm-status { display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 3px; font-family: var(--font-mono); font-size: 10.5px; font-weight: 700; color: var(--text-dim); border: 1px solid currentColor; }
+.cm-status--A { color: var(--ok); }
+.cm-status--D { color: var(--danger); }
+.cm-status--M { color: var(--warn); }
+.cm-status--R, .cm-status--C, .cm-status--T { color: var(--accent-text); }
+.cm-file-out { display: inline-grid; place-items: center; width: 24px; height: 24px; color: var(--text-dim); }
+.cm-file-out:hover, .cm-file-out:focus-visible { color: var(--accent-text); }
+.cm-more { cursor: default; padding-left: 24px; }
+.cm-diff { display: flex; flex-direction: column; gap: 6px; }
+.cm-diff pre { max-height: 520px; overflow: auto; font-size: 12px; }
+.cm-diff .hljs-addition { color: var(--ok); background: color-mix(in srgb, var(--ok) 10%, transparent); display: inline-block; width: 100%; }
+.cm-diff .hljs-deletion { color: var(--danger); background: color-mix(in srgb, var(--danger) 10%, transparent); display: inline-block; width: 100%; }
+.cm-diff .hljs-meta { color: var(--accent-text); }

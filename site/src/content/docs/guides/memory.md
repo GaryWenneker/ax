@@ -476,6 +476,8 @@ A turn that recorded no commit of its own shows **Commits after the turn** (`com
 - A **symbol name** resolves to the file it is defined in, then works like a path.
 - **Anything else** is a topic: turns that `ax_recall` finds and that share a word with it.
 - `since` (`--since`, `YYYY-MM-DD`) drops older entries and `until` (`--until`) newer ones. `id` (`--id`) shows one turn with its full outcome.
+- `id` with a **commit hash** (`ax history --id 5cfaca1`) shows that commit in full: author, date, message, every changed file with its status (A added, M modified, D deleted, R renamed) and line counts, and the diff. The diff stops at 60,000 characters; `diffChars` asks for more and `path` for one file's diff. The commit is read with `git show` from the project's repository, or from a folder a recorded chat ran in (`folder`); no other path is read.
+- A JSON answer carries the repository's `remote` (the `origin` URL, without a user name or password), so a page can link a commit or pull request to the forge it lives on.
 - `conversations` (`--conversations`) searches what was asked and answered in every session of the project, word for word, and names the session of each hit. Use it when you remember the words of a chat but not which chat it was.
 
 When a prompt asks "wanneer heb ik…", "when did I…", "what did I change…" or "wat heb ik vorige week gedaan", preflight adds an `<ax_history_hint>` telling the agent to call `ax_history`.
@@ -569,11 +571,36 @@ Open a chat to see:
 
 ![AX Admin History: an open chat with its requests, answers and the commits that followed](/screenshots/ax-admin-detail-history-chat.png)
 
-On top comes a short written answer in the language of the question, built from what was found (the chats, commits and memories below it); it appears word by word. While the answer is on its way, the page shows the CLI's spinner with its changing words:
+On top comes the answer, in the language of the question, built from what was found:
+
+- **The topic.** The question's own words are kept and the frame is left out ("kan je mij in een lijstje opsommen wat je met betrekking tot geheugenopslag gedaan hebt" is about *geheugenopslag*). Related words in both languages are added, also for parts of a Dutch compound: *geheugenopslag* searches *memory*, *storage*, *vault*, *remember* and *engram* too. Each word is a search of its own over turns, commits and chats, and the memories are searched with all of them.
+- **The evidence.** Only what holds a topic word is kept; near-identical turns, chats and commits fold into one, so the same work is not listed three times.
+- **The answer.** A list of what was **done**: one line per piece of work, said as its outcome (a turn's outcome, a commit's subject), never a chat snippet cut off inside a word. A turn and the commits it made are one line. Each line ends in small numbered chips, its **citations**.
+- **The sources** under it are numbered cards: a chip scrolls to its card. A card links to where the item lives: a **chat** by its session's name (it opens in a blade with the chat's requests and answers), a **commit** by its short hash (it opens in a blade, below), an **agent turn** (its request and answer in a blade), a **memory** (the Vault), **files** (the Files page), and the **pull requests**, **issues** and **work items** the text names, which open on the forge in a new tab.
+
+A **period in the question** ("gisteren", "vorige week", "in het verleden") wins over the period button, and the answer says so: *Using Yesterday from your question*.
+
+**How much time?** A question such as "hoeveel tijd is er gisteren besteed?" is worked out from the request times, never guessed: per chat, the time between requests less than 15 minutes apart counts, a request on its own counts 2 minutes, and time when chats ran side by side counts once. The answer shows the total, how it was worked out, the time per agent, and each chat with its time, requests and span, linked to the chat. The answer model does not write this answer.
+
+The **Chats** and **Memories** lists under the answer keep to the period, put the closest matches first, give a relayed or wrapped message its readable title (or leave it out when it has none), and list unconfirmed *Candidate* memories after the confirmed ones. Their sessions are shown by name and open the chat in a blade; their commits open the commit.
+
+![AX Admin History: an answer as a list of what was done, each line citing its numbered sources](/screenshots/ax-admin-detail-history-answer.png)
+
+**A commit** opens like a git UI: its short hash links to the commit on the forge, with the author and date, the message as Markdown, `Co-Authored-By` and other trailers as people, the pull requests, issues and work items it names, and a diffstat bar with the lines added and removed. The changed files form a folder tree with their status letter, `+added` in green and `−removed` in red, or *binary*. A file opens its coloured diff, and its link opens the file as it was in that commit on the forge. A long diff shows **Show more**.
+
+![AX Admin History: a commit in a blade with its files as a tree and a coloured diff](/screenshots/ax-admin-detail-history-commit.png)
+
+The **Vault** shows a commit memory the same way, also one kept by an older build: its message, the files and their line counts are read from the memory, and the status letters, the author and the diffs from the repository when the commit is there.
+
+![AX Admin Vault: a commit memory shown like a git UI](/screenshots/ax-admin-detail-vault-commit.png)
+
+**Links to the forge** are built from the repository's remote, over https or ssh: GitHub and GitHub Enterprise, GitLab (also self-hosted, with nested groups), Bitbucket Cloud and Bitbucket Server, Gitea and Forgejo (and Codeberg), Azure DevOps (`dev.azure.com`, `*.visualstudio.com` and the ssh `v3` form), and any other https host as a plain repository page. References found in commit messages, turns and branch names: `#42`, `(#42)`, `PR 564`, `pull request #12`, `Merged PR 1234`, `!8` and `MR 8` (GitLab), `AB#1234` and `work item 1234` (Azure Boards), and full pull request, issue and work item URLs. On Azure DevOps a bare `#55` is a work item.
+
+While the answer is on its way, the page shows the CLI's spinner with its changing words. While the answer is on its way, the page shows the CLI's spinner with its changing words:
 
 ![AX Admin History: the spinner and its words while a question is answered](/screenshots/ax-admin-detail-history-thinking.png)
 
-With an [answer model](/guides/semantic-search/#answers) on, the answer on top is written by that model instead: it streams in as Markdown, with code, JSON and XML in coloured blocks (JSON and XML pretty-printed), and the model's reaction emoji pops up on your question like a chat reaction. Without an answer model the page writes the summary itself and adds a simple reaction: 🔍 when it found something, 🤔 when it found nothing, 🎉 for many commits. Animations stop when the system asks for reduced motion. The answer model never replaces your agent; it only words what ax found.
+With an [answer model](/guides/semantic-search/#answers) on, the answer on top is written by that model instead, from the same numbered evidence: one bullet per piece of work in the past tense, facts about the same work merged, facts off the topic left out, and each bullet ending in the numbers of its sources, which show as the same citation chips. It streams in as Markdown, with code, JSON and XML in coloured blocks (JSON and XML pretty-printed), and the model's reaction emoji pops up on your question like a chat reaction. Without an answer model the page writes the summary itself and adds a simple reaction: 🔍 when it found something, 🤔 when it found nothing, 🎉 for many commits. Animations stop when the system asks for reduced motion. The answer model never replaces your agent; it only words what ax found.
 
 ![AX Admin History: the answer model's streamed answer with its reaction on the question](/screenshots/ax-admin-detail-history-model-answer.png)
 

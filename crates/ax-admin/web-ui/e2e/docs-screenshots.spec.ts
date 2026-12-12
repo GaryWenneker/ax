@@ -101,6 +101,7 @@ function seedHistory() {
       execFileSync('git', ['commit', '--allow-empty', '-qm', subject], { cwd: ALPHA_DIR, stdio: 'pipe', env: { ...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } });
     } catch { /* shown without it */ }
   }
+  seedLinkedCommits(yesterday(16, 20), yesterday(16, 50));
   let db: DatabaseSync | null = null;
   try {
     db = new DatabaseSync(usage, { timeout: 15_000 });
@@ -149,6 +150,32 @@ function seedHistory() {
   } catch { /* History shows what is there */ } finally {
     db?.close();
   }
+}
+
+/**
+ * Two real changes with a pull request, an issue and a co-author named, on a GitHub remote,
+ * so a History answer links out and a commit opens with its diff; `ax capture-git` keeps them
+ * as commit memories for the Vault picture.
+ */
+function seedLinkedCommits(first: number, second: number) {
+  const git = (args: string[], at?: number) => execFileSync('git', args, {
+    cwd: ALPHA_DIR, stdio: 'pipe',
+    env: at ? { ...process.env, GIT_AUTHOR_DATE: new Date(at).toISOString(), GIT_COMMITTER_DATE: new Date(at).toISOString() } : process.env,
+  });
+  try {
+    try { git(['remote', 'add', 'origin', 'git@github.com:acme/ledger.git']); } catch { /* already there */ }
+    const ledger = path.join(ALPHA_DIR, 'src', 'ledger.rs');
+    const text = fs.readFileSync(ledger, 'utf8');
+    fs.writeFileSync(ledger, `${text.replace('pub fn total(entries: &[Entry]) -> Cents {', '/// The ledger total in whole cents: integer sums never drift by a cent.\npub fn total(entries: &[Entry]) -> Cents {')}\n/// A correction reverses a row with a new one; the old row stays.\npub fn reverse(entry: &Entry) -> Entry {\n    Entry { invoice: entry.invoice, amount: Cents(-entry.amount.0) }\n}\n`);
+    fs.writeFileSync(path.join(ALPHA_DIR, 'src', 'ledger_test.rs'), 'use crate::ledger::*;\n\n#[test]\nfn three_lines_add_up_to_the_cent() {\n    let rows = [10, 20, 30].map(|c| Entry { invoice: 1, amount: crate::money::Cents(c) });\n    assert_eq!(total(&rows).0, 60);\n}\n');
+    git(['add', 'src/ledger.rs', 'src/ledger_test.rs']);
+    git(['commit', '-q', '-m', 'Ledger: total in integer cents, never floats (#42)', '-m', 'The ledger total was off by one cent on some invoices. Closes #41.', '-m', 'Co-Authored-By: Claude <noreply@anthropic.com>'], first);
+    const money = path.join(ALPHA_DIR, 'src', 'money.rs');
+    fs.writeFileSync(money, `${fs.readFileSync(money, 'utf8')}\n/// Whole cents from a line amount, rounded half to even.\npub fn round_line(cents_times_100: i64) -> i64 { (cents_times_100 + 50).div_euclid(100) }\n`);
+    git(['add', 'src/money.rs']);
+    git(['commit', '-q', '-m', 'Invoices: round each line to whole cents before the ledger stores it', '-m', 'Merge pull request #43 from acme/round-lines'], second);
+    ax('capture-git', '--quiet');
+  } catch { /* History shows what is there */ }
 }
 
 test.beforeEach(async ({ page }) => {
@@ -349,6 +376,59 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
     },
   },
   {
+    // History: an answer in plain words as a list of what was done, each line citing its
+    // sources; the sources link to their chat, commit, pull request, issue and files.
+    name: 'ax-admin-detail-history-answer', route: '/#/memory/history',
+    ready: async (page) => {
+      const frame = page.locator('.page-frame:not([hidden])');
+      await frame.getByRole('radio', { name: 'All time' }).click();
+      await frame.getByRole('searchbox', { name: 'Search all history' }).fill('kan je opsommen wat we allemaal aan de ledger gedaan hebben?');
+      await frame.getByRole('button', { name: 'Search', exact: true }).click();
+      await expect(frame.getByTestId('grounded-answer')).toBeVisible({ timeout: 30_000 });
+      await expect(frame.getByTestId('answer-items')).toBeVisible();
+      await expect(frame.getByTestId('answer-source').first()).toBeVisible();
+      await page.setViewportSize({ width: 1440, height: 1200 });
+      await page.waitForTimeout(800);
+    },
+  },
+  {
+    // History: a commit from an answer in a blade, like a git UI: hash linked to GitHub, the
+    // pull request and issue it names, its co-author, a diffstat and the files as a tree;
+    // a file shows its coloured diff.
+    name: 'ax-admin-detail-history-commit', route: '/#/memory/history',
+    ready: async (page) => {
+      const frame = page.locator('.page-frame:not([hidden])');
+      await frame.getByRole('radio', { name: 'All time' }).click();
+      await frame.getByRole('searchbox', { name: 'Search all history' }).fill('kan je opsommen wat we allemaal aan de ledger gedaan hebben?');
+      await frame.getByRole('button', { name: 'Search', exact: true }).click();
+      const source = frame.getByTestId('answer-source').filter({ hasText: 'integer cents' }).first();
+      await expect(source).toBeVisible({ timeout: 30_000 });
+      await source.locator('button.cm-hash').first().click();
+      const blade = page.getByTestId('commit-blade');
+      await expect(blade.getByTestId('commit-view')).toBeVisible({ timeout: 20_000 });
+      await blade.getByRole('treeitem', { name: /ledger\.rs/ }).first().click();
+      await expect(blade.getByTestId('commit-diff')).toBeVisible({ timeout: 20_000 });
+      await page.waitForTimeout(800);
+    },
+  },
+  {
+    // Vault: a commit memory shown like a git UI, also for memories kept by older builds.
+    name: 'ax-admin-detail-vault-commit', route: '/#/memory/vault',
+    ready: async (page) => {
+      const { openAxDb } = await import('./axDb');
+      const db = openAxDb(ALPHA_DIR);
+      const row = db.prepare("SELECT id FROM memories WHERE title LIKE 'Ledger: total in integer cents%' ORDER BY created_at DESC LIMIT 1").get() as { id: string } | undefined;
+      db.close();
+      if (!row) throw new Error('no commit memory: ax capture-git did not keep the seeded commit');
+      await page.evaluate((id) => { window.location.hash = `#/memory/vault/${encodeURIComponent(id)}`; }, row.id);
+      const view = page.locator('.page-frame:not([hidden])').getByTestId('commit-view');
+      await expect(view).toBeVisible({ timeout: 20_000 });
+      await expect(view.getByTestId('commit-diff')).toBeVisible({ timeout: 20_000 });
+      await page.setViewportSize({ width: 1440, height: 1100 });
+      await page.waitForTimeout(800);
+    },
+  },
+  {
     // Settings → Local models, scrolled to the answer models: what each model can do, and the note that it never replaces the agent.
     name: 'ax-admin-detail-local-models', route: '/#/system/settings',
     ready: async (page) => {
@@ -401,6 +481,26 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
       await frame.getByRole('searchbox', { name: 'Symbol search' }).fill('wat is er eergisteren gedaan?');
       await frame.getByRole('button', { name: 'Run', exact: true }).click();
       await expect(frame.getByTestId('search-in-history').or(frame.locator('.code-history-hint'))).toBeVisible({ timeout: 30_000 });
+    },
+  },
+  {
+    // Code → Search with the local models on: a question in plain words finds symbols by meaning
+    // (marked "by meaning"), the answer model adds search terms and a short answer with links to
+    // the symbols, and the row under the search box names the models used. Needs a search model
+    // (and, for the answer, an answer model) in the e2e sandbox's AX_MODELS_DIR.
+    name: 'ax-admin-detail-search-meaning', route: '/#/code/search', needs: 'AX_MODELS_DIR',
+    ready: async (page) => {
+      const frame = page.locator('.page-frame:not([hidden])');
+      await frame.getByRole('searchbox', { name: 'Symbol search' }).fill('where is a payment written to the ledger');
+      await frame.getByRole('button', { name: 'Run', exact: true }).click();
+      await expect(frame.getByTestId('search-model-meaning')).toBeVisible({ timeout: 30_000 });
+      // The first search starts embedding the symbols; the page asks again until they are in.
+      await expect(frame.getByTestId('by-meaning').first()).toBeVisible({ timeout: 120_000 });
+      const answer = frame.getByTestId('search-answer');
+      if (await frame.getByTestId('search-model-answer').count()) {
+        await expect(answer.locator('[data-done=true]')).toBeVisible({ timeout: 180_000 });
+      }
+      await page.waitForTimeout(600);
     },
   },
   {
