@@ -26,7 +26,7 @@ import { failureOf } from '../viewState';
 import { Act, Listing, short, State, time, UnplannedNote, UpcomingItem, useAction, useHostDegraded, useTruthfulSchedules, useUpcoming } from './orchestration';
 import { Facts, FireTime, ScheduleDialog } from './orchestrationEditors';
 import Code from '../components/Code';
-import { Growing } from '../ui/InfiniteScroll';
+import { VirtualItems } from '../ui/VirtualList';
 
 const TOOL = 'ax_orchestration';
 
@@ -310,9 +310,9 @@ function WorkflowScheduleHistory({ id, workflow }: { id: string; workflow: strin
             return <p className="orch-degraded" role="alert">This server does not list the workflow runs a schedule started. Update ax on it, or find them under Workflow runs on the Workflows page.</p>;
           }
           return (
-            <Growing items={started} what="runs">{(grown) => (<ol className="orch-times">
-              {grown.map((run) => <li key={run.id}>{when(run.created)} <WorkflowRunLink id={run.id} workflow={workflow} /> <State value={run.state} /></li>)}
-            </ol>)}</Growing>
+            <VirtualItems items={started} what="runs">{(shown) => (<ol className="orch-times">
+              {shown.map((run) => <li key={run.id}>{when(run.created)} <WorkflowRunLink id={run.id} workflow={workflow} /> <State value={run.state} /></li>)}
+            </ol>)}</VirtualItems>
           );
         }}
       </QueryView>
@@ -330,9 +330,9 @@ function ScheduleHistory({ id }: { id: string }) {
       <QueryView query={query} what="the history" lines={3} options={{ isEmpty: (data) => runRows(data).length === 0 }}
         empty={<p className="hint">This schedule has started no run yet.</p>}>
         {(data) => (
-          <Growing items={runRows(data)} what="runs">{(grown) => (<ol className="orch-times">
-            {grown.map((run) => <li key={run.id}>{when(run.created ?? null)} <RunLink id={run.id} /> <State value={run.state} />{run.error ? <span className="hint"> {String(run.error)}</span> : null}</li>)}
-          </ol>)}</Growing>
+          <VirtualItems items={runRows(data)} what="runs">{(shown) => (<ol className="orch-times">
+            {shown.map((run) => <li key={run.id}>{when(run.created ?? null)} <RunLink id={run.id} /> <State value={run.state} />{run.error ? <span className="hint"> {String(run.error)}</span> : null}</li>)}
+          </ol>)}</VirtualItems>
         )}
       </QueryView>
     </section>
@@ -518,14 +518,14 @@ export function EventDetail({ id }: { id: string }) {
                 <p className="orch-degraded" role="alert">The schedules could not be read, so a schedule that starts a workflow is not named with it: {schedulesFailed.replace(/[.\s]+$/, '')}.</p>
               )}
               {rows.length === 0 ? <p className="hint">No schedule listens for {event.type}.</p> : (
-                <Growing items={rows} what="schedules">{(grown) => (<ul className="orch-flows">
-                  {grown.map((row) => (
+                <VirtualItems items={rows} what="schedules">{(shown) => (<ul className="orch-flows">
+                  {shown.map((row) => (
                     <li key={row.schedule} data-schedule={row.schedule}>
                       <span className="mono">{row.schedule}</span>{row.workflow ? <span className="hint"> (workflow <WorkflowLink id={row.workflow} />)</span> : row.agent ? <span className="hint"> ({row.agent})</span> : null}{' '}
                       <State value={row.outcome} /> <span>{row.reason}</span>{row.runId ? <> <ListeningRun row={row} /></> : null}
                     </li>
                   ))}
-                </ul>)}</Growing>
+                </ul>)}</VirtualItems>
               )}
             </section>
             <h3>Payload</h3>

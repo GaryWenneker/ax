@@ -223,3 +223,42 @@ test('sessions: one virtual list, filtered by the server', async ({ page }) => {
     report.sessions = { total };
   }
 });
+
+test('history: all time is one list of weeks from the first chat or commit, read a week at a time', async ({ page }) => {
+  test.setTimeout(120_000);
+  // The first commit of the project, ten weeks ago: History starts there, not in the year 2000.
+  const started = new Date(Date.now() - 70 * 86_400_000).toISOString();
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: ALPHA_DIR, stdio: 'pipe', env: { ...process.env, GIT_AUTHOR_DATE: started, GIT_COMMITTER_DATE: started } });
+  try { git('rev-parse', '--git-dir'); } catch { git('init', '-q'); }
+  git('-c', 'user.name=e2e', '-c', 'user.email=e2e@example.invalid', 'commit', '--allow-empty', '-qm', 'Virtual lists: the first commit');
+  await connect(page);
+  const reads: string[] = [];
+  let firstAnswer = '';
+  page.on('request', (request) => {
+    if (/\/remote\/tools\/ax_history\b/.test(request.url())) reads.push(request.postData() ?? '');
+  });
+  page.on('response', (response) => {
+    if (/\/remote\/tools\/ax_history\b/.test(response.url()) && (response.request().postData() ?? '').includes('"first":true')) {
+      void response.text().then((t) => { firstAnswer = t.slice(0, 400); }).catch(() => undefined);
+    }
+  });
+  await page.goto('/#/memory/history');
+  const weeks = frame(page).locator('ol.hx-weeks.vlist');
+  const empty = frame(page).getByText('Nothing in this period');
+  await expect(weeks.or(empty)).toBeVisible({ timeout: 30_000 });
+  expect(reads.some((r) => r.includes('"first":true'))).toBe(true);
+  expect(firstAnswer, 'when the history starts').toContain('firstMs');
+  if (await weeks.isVisible()) {
+    const total = Number(await weeks.getAttribute('data-total'));
+    // From the first commit (or an older first chat) to today: at least the ten weeks since it.
+    expect(total).toBeGreaterThanOrEqual(10);
+    expect(total).toBeLessThan(1000);
+    // Only the weeks in view are drawn and read.
+    const drawn = await weeks.locator('li.hx-week').count();
+    expect(drawn).toBeLessThanOrEqual(Math.min(total, 8));
+    const windows = reads.filter((r) => r.includes('"since"'));
+    expect(windows.length).toBeLessThanOrEqual(Math.min(total, 8));
+    report.history = { weeks: total, drawn, weekReads: windows.length };
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/ax-admin-page-memory-history.png` });
+  }
+});

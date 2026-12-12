@@ -546,6 +546,10 @@
             "description": "With a commit id: diff characters to return (default 60000)",
             "type": "number"
           },
+          "first": {
+            "description": "Only when the history starts (firstMs): the first recorded turn or the first commit",
+            "type": "boolean"
+          },
           "folder": {
             "description": "Path text",
             "type": "string"
@@ -563,6 +567,13 @@
           "id": {
             "description": "Turn id, or a commit hash: the commit with its message, files and diff",
             "type": "string"
+          },
+          "ids": {
+            "description": "Commit hashes: the changed files (status, lines added and removed) of each, read in one batch; with folder, from that repository",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "kind": {
             "description": "user, assistant",
@@ -672,7 +683,7 @@
       "inputSchema": {
         "properties": {
           "before": {
-            "description": "Continue after an earlier page: pass its nextBefore",
+            "description": "Continue after an earlier page: pass its nextBefore. With offset: only calls older than this id (the list as it was first read)",
             "type": "number"
           },
           "callId": {
@@ -686,6 +697,19 @@
           "limit": {
             "description": "Rows per page (default 100, maximum 500)",
             "type": "number"
+          },
+          "offset": {
+            "description": "A window of the list: skip this many calls (newest first). The answer then carries total, the number of calls that match",
+            "type": "number"
+          },
+          "outcome": {
+            "description": "With offset: only failed calls, or only calls that saved tokens",
+            "enum": [
+              "all",
+              "failed",
+              "saving"
+            ],
+            "type": "string"
           },
           "summary": {
             "description": "Totals instead of a page: tokens saved, sent and without ax, per tool, busiest tools and a timeline, over every call of the period. Internal calls are left out.",
@@ -1753,6 +1777,10 @@
               "interrupted",
               "abandoned"
             ],
+            "type": "string"
+          },
+          "text": {
+            "description": "list: only sessions with every one of these words in their id, objective, title, agent or source",
             "type": "string"
           },
           "turnId": {

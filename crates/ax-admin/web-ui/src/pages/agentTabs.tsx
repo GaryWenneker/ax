@@ -1,13 +1,10 @@
 import Codicon from '../ui/Icon';
 import { useState } from 'react';
-import { useActiveConnection } from '../activeConnection';
-import { callTool } from '../api';
 import DataTable, { type DataColumn } from '../components/DataTable';
 import { OffPanel, QueryView } from '../components/QueryView';
 import { runTabsState, type AgentPageTab } from '../agentPageModel';
-import { cost, runRows, runsPageOf, scheduleRows, when, type Row } from '../orchestrationModel';
+import { cost, runRows, scheduleRows, when, type Row } from '../orchestrationModel';
 import { useQuery } from '../store/hooks';
-import { useMorePages } from '../ui/InfiniteScroll';
 import { PageEmpty } from '../ui/Layout';
 import { RunDetail, short, State, time, useRunsSource, useTruthfulSchedules, windowed } from './orchestration';
 import { NextRunCell, ScheduleActions, ScheduleDetail, ScheduleStatus } from './orchestrationScheduling';

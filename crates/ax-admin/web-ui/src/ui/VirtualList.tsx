@@ -263,7 +263,8 @@ export function useVirtualWindow({ count, estimate, overscan = 6, measure = fals
     let frame = 0;
     const read = () => {
       frame = 0;
-      base.current = top.current ? top.current.offsetTop : 0;
+      // Where the list starts inside the scroller: the scroller can hold more than the list.
+      base.current = top.current ? top.current.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop : 0;
       setScroll({ top: Math.max(0, el.scrollTop - base.current), height: el.clientHeight || 600 });
     };
     const onScroll = () => { if (!frame) frame = window.requestAnimationFrame(read); };
@@ -323,6 +324,15 @@ export function useVirtualWindow({ count, estimate, overscan = 6, measure = fals
   return { start: win.start, end: win.end, before: win.before, after: win.after, scrollToIndex, topRef, scrollerRef, scroller: element };
 }
 
+/** The element that scrolls `el`: its nearest ancestor with its own scrollbar, else the page. */
+export function scrollParentOf(el: HTMLElement | null): HTMLElement | null {
+  for (let at = el?.parentElement ?? null; at; at = at.parentElement) {
+    const { overflowY } = getComputedStyle(at);
+    if (overflowY === 'auto' || overflowY === 'scroll') return at;
+  }
+  return document.scrollingElement as HTMLElement | null;
+}
+
 /** The data attributes that tell tests and the docs what a virtual list holds. */
 export function virtualAttrs(source: Pick<RangeSource<unknown>, 'total' | 'stats'>, win: Pick<VirtualWindow, 'start' | 'end'>) {
   return {
@@ -350,4 +360,58 @@ export function RangeError({ source, what }: { source: Pick<RangeSource<unknown>
       <button type="button" className="btn btn-secondary btn-sm" onClick={source.retry}>Try again</button>
     </div>
   );
+}
+
+/** A list the page holds with at most this many rows is drawn whole; a longer one is drawn a window at a time. */
+export const DRAWN_WHOLE = 80;
+
+/**
+ * A list the page already holds in memory, drawn a window at a time inside whatever scrolls
+ * around it (its card, or the page). `box` goes on the element around the rows: its padding
+ * stands in for the rows above and below the window, so the scrollbar spans the whole list at
+ * once. Row heights are learnt from the rows drawn (their average), so any markup works.
+ */
+export function useVirtualItems<T>(items: readonly T[] | null | undefined, estimate = 40) {
+  const list = items ?? [];
+  const whole = list.length <= DRAWN_WHOLE;
+  const [element, setElement] = useState<HTMLElement | null>(null);
+  const [rowPx, setRowPx] = useState(estimate);
+  const win = useVirtualWindow({ count: whole ? 0 : list.length, estimate: rowPx, overscan: 10 });
+  const { topRef, scrollerRef } = win;
+  useLayoutEffect(() => {
+    topRef(element);
+    scrollerRef(whole ? null : scrollParentOf(element));
+  }, [element, whole, topRef, scrollerRef]);
+  const first = whole ? 0 : win.start;
+  const shown = whole ? list : list.slice(win.start, win.end);
+  // The average height of the rows drawn: the window maths uses it for the rows that are not.
+  useLayoutEffect(() => {
+    if (whole || !element || shown.length < 4) return;
+    const drawn = element.offsetHeight - win.before - win.after;
+    const avg = drawn / shown.length;
+    if (avg > 4 && Math.abs(avg - rowPx) > rowPx * 0.1) setRowPx(avg);
+  });
+  const box = {
+    ref: setElement,
+    'data-virtual': 'true',
+    'data-total': list.length,
+    ...(whole ? {} : { 'data-window': `${win.start}-${win.end}`, style: { paddingTop: win.before, paddingBottom: win.after } }),
+  } as const;
+  return { shown: shown as T[], first, total: list.length, box };
+}
+
+/**
+ * `useVirtualItems` where a hook cannot go, such as a list inside a row of another list:
+ * `children` draws the rows in the window; `first` is the index of the first of them.
+ */
+export function VirtualItems<T>({ items, estimate, children }: {
+  items: readonly T[] | null | undefined;
+  /** What the rows are called, plural, for a reader of the code: "calls". */
+  what?: string;
+  /** The height of a row before one is drawn. */
+  estimate?: number;
+  children: (shown: T[], first: number) => ReactNode;
+}) {
+  const v = useVirtualItems(items, estimate);
+  return <div className="vitems" {...v.box}>{children(v.shown, v.first)}</div>;
 }

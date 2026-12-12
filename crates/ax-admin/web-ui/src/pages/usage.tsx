@@ -21,7 +21,7 @@ import Dialog from '../ui/Dialog';
 import Icon from '../ui/Icon';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
 import '../styles/pages/environment.css';
-import { Growing } from '../ui/InfiniteScroll';
+import { VirtualItems } from '../ui/VirtualList';
 import { UI_LOCALE } from '../locale.ts';
 
 const NO_ARGS = {};
@@ -67,8 +67,8 @@ function Meter({ percent }: { percent: number }) {
 function Bars({ rows, unit }: { rows: { label: string; value: number; hint?: string }[]; unit: string }) {
   const max = Math.max(1, ...rows.map((r) => r.value));
   return (
-    <Growing items={rows} what="rows">{(grown) => (<ul className="tool-bars usage-bars">
-      {grown.map((row, index) => (
+    <VirtualItems items={rows} what="rows">{(shown) => (<ul className="tool-bars usage-bars">
+      {shown.map((row, index) => (
         <li key={row.label} style={{ animationDelay: `${index * 30}ms` }}>
           <span className="tool-bar">
             <span className="tool-bar-name mono">{row.label}</span>
@@ -78,7 +78,7 @@ function Bars({ rows, unit }: { rows: { label: string; value: number; hint?: str
           </span>
         </li>
       ))}
-    </ul>)}</Growing>
+    </ul>)}</VirtualItems>
   );
 }
 
@@ -211,12 +211,12 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
               {logsQ.loading ? <Skeleton lines={5} /> : !s || s.perTool.length === 0 ? (
                 <PageEmpty title="No savings measured in this period"><span className="hint">Savings are counted for graph answers that replace reading files, such as explore, node and search.</span></PageEmpty>
               ) : (
-                <Growing items={s.perTool} what="tools">{(grown) => (<table className="usage-table">
+                <VirtualItems items={s.perTool} what="tools">{(shown) => (<table className="usage-table">
                   <thead>
                     <tr><th scope="col">Tool</th><th scope="col">Calls</th><th scope="col">Sent</th><th scope="col">Without ax</th><th scope="col">Saved</th><th scope="col">% saved</th></tr>
                   </thead>
                   <tbody>
-                    {grown.map((t) => (
+                    {shown.map((t) => (
                       <tr key={t.tool}>
                         <th scope="row" className="mono">{t.tool}</th>
                         <td className="num">{t.calls.toLocaleString(UI_LOCALE)}</td>
@@ -237,7 +237,7 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
                       <td className="num">{pct(s.saved, s.withoutAx)}%</td>
                     </tr>
                   </tfoot>
-                </table>)}</Growing>
+                </table>)}</VirtualItems>
               )}
             </div>
           </PageCard>

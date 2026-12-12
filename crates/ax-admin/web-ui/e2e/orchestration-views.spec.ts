@@ -2934,16 +2934,15 @@ test('11-D: a run outside the newest hundred is found by state and date; its det
     await page.goto('/#/agents/runs');
     const table = page.getByRole('table', { name: 'Runs' });
     await expect(table).toBeVisible();
-    // The newest hundred came; older ones are read with the cursor, not filtered in the browser.
-    // Scrolling to the end of the table shows the loaded runs, then asks the server for the older ones.
-    await expect(table.getByRole('row')).toHaveCount(26);
-    // Once every run is loaded the end marker is gone: it is scrolled to only while it is there,
-    // or the wait for it outlasts the check (the older page itself comes in milliseconds).
-    const end = page.getByRole('main').getByTestId('scroll-end');
-    await expect(async () => {
-      if (await end.count()) await end.scrollIntoViewIfNeeded({ timeout: 1_000 });
-      expect(await table.getByRole('row').count()).toBeGreaterThan(101);
-    }).toPass({ timeout: 10_000 });
+    // One virtual list: the server counts every run at once, and only the rows in view are drawn.
+    // The end of the list is read when it is scrolled to, at its offset, not filtered in the browser.
+    const scroller = page.getByRole('main').locator('.orch-scroll.vlist').first();
+    await expect.poll(async () => Number(await scroller.getAttribute('data-total'))).toBeGreaterThan(110);
+    expect(await table.getByRole('row').count()).toBeLessThan(60);
+    await scroller.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+    const last = Number(await scroller.getAttribute('data-total')) + 1;
+    await expect(table.locator(`tr[aria-rowindex="${last}"]:not(.data-table-placeholder)`)).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByRole('main').getByTestId('scroll-end')).toHaveCount(0);
     const filters = page.getByRole('form', { name: 'Run filters' });
     // A From after the To is said and cannot be applied.
     await filters.getByLabel('From (UTC date)').fill('2026-02-02');

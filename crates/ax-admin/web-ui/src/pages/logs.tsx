@@ -15,7 +15,7 @@ import { useSessionLinks, type SessionLinks } from '../useSessionLinks';
 import { useModeAllows, useNavigation, usePersistentState, useQuery, useStore } from '../store/hooks';
 import { Segmented } from '../ui/Controls';
 import CountUp from '../ui/CountUp';
-import { Growing } from '../ui/InfiniteScroll';
+import { VirtualItems } from '../ui/VirtualList';
 import { PlaceholderBar, placeholderWidth, RangeError, useRangeSource, useVirtualWindow, virtualAttrs } from '../ui/VirtualList';
 import { rangeOf } from '../virtualModel';
 import Icon from '../ui/Icon';
@@ -205,7 +205,7 @@ export function LogsPage({ pages }: { pages: readonly PageId[] }) {
         {byToolOpen && (
           <div className="log-bytool" id="log-bytool">
             {stats.tools.length === 0 ? <p className="hint">Nothing yet.</p> : (
-              <Growing items={stats.tools} what="tools">{(grown) => (<table className="log-tools">
+              <VirtualItems items={stats.tools} what="tools">{(shown) => (<table className="log-tools">
                 <thead>
                   <tr>
                     <th scope="col">Tool</th>
@@ -217,7 +217,7 @@ export function LogsPage({ pages }: { pages: readonly PageId[] }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {grown.map((t) => (
+                  {shown.map((t) => (
                     <tr key={t.tool} className={tool === t.tool ? 'is-on' : ''}>
                       <td>
                         <button type="button" className="log-tools-name mono" onClick={() => apply(tool === t.tool ? '' : t.tool)} aria-pressed={tool === t.tool} title={tool === t.tool ? 'Show all tools' : `Show only ${t.tool}`}>
@@ -233,7 +233,7 @@ export function LogsPage({ pages }: { pages: readonly PageId[] }) {
                     </tr>
                   ))}
                 </tbody>
-              </table>)}</Growing>
+              </table>)}</VirtualItems>
             )}
           </div>
         )}

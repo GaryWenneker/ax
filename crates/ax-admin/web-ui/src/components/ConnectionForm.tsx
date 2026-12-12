@@ -6,7 +6,7 @@ import LocalSetupDialog from './LocalSetupDialog';
 import { EMPTY_INPUT, inputProblem, suggestedName, type ConnectionInput, type InputField } from '../connectionInput';
 import CredentialFields from './CredentialFields';
 import SignInWait from './SignInWait';
-import { Growing } from '../ui/InfiniteScroll';
+import { VirtualItems } from '../ui/VirtualList';
 
 interface Props {
   /** A saved connection to edit; absent for a new one. */
@@ -215,8 +215,8 @@ export default function ConnectionForm({ editing, submitLabel, onSaved, onChange
             </button>
           </div>
           {local.length > 0 && (
-            <Growing items={local} what="servers">{(grown) => (<ul className="admin-local-servers">
-              {grown.map((server) => (
+            <VirtualItems items={local} what="servers">{(shown) => (<ul className="admin-local-servers">
+              {shown.map((server) => (
                 <li key={server.url}>
                   {server.running ? (
                     <button
@@ -247,7 +247,7 @@ export default function ConnectionForm({ editing, submitLabel, onSaved, onChange
                   </span>
                 </li>
               ))}
-            </ul>)}</Growing>
+            </ul>)}</VirtualItems>
           )}
           <span className="admin-field-hint">
             {local.length > 0

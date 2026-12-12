@@ -3792,6 +3792,15 @@ async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
         }
         return Ok(json!({ "text": format!("No turn memory or commit with id {id}.") }));
     }
+    // `first`: when the history starts, so a client can size one scrollbar over all of it.
+    if params.get("first").and_then(Value::as_bool) == Some(true) {
+        let first = ax_usage::work_overview::first_activity_ms(ax.project_root()).await;
+        let text = match first {
+            Some(ms) => format!("The history starts at {ms} (ms since 1970)."),
+            None => "There is no history yet.".to_string(),
+        };
+        return Ok(json!({ "text": text, "firstMs": first }));
+    }
     let text_param = |key: &str| {
         params
             .get(key)

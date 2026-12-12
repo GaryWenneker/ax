@@ -11,7 +11,7 @@ import CountUp from '../ui/CountUp';
 import Icon from '../ui/Icon';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
 import '../styles/pages/environment.css';
-import { Growing, useGrowing } from '../ui/InfiniteScroll';
+import { useVirtualItems, VirtualItems } from '../ui/VirtualList';
 import { UI_LOCALE } from '../locale.ts';
 
 const NO_ARGS = {};
@@ -86,13 +86,13 @@ export function Donut({ rows, total, label, slotOf }: { rows: readonly Row[]; to
 
 /** Horizontal bars that grow in, one per row. */
 export function KindBars({ rows, unit, limit = 12 }: { rows: readonly Row[]; unit: string; limit?: number }) {
-  const grow = useGrowing(rows, 'kinds', limit);
-  const max = Math.max(1, ...grow.grown.map((row) => row.value));
+  const grow = useVirtualItems(rows);
+  const max = Math.max(1, ...rows.map((row) => row.value));
   const total = rows.reduce((sum, row) => sum + row.value, 0);
   return (
     <>
-      <ul className="env-bars">
-        {grow.grown.map((row, index) => (
+      <ul className="env-bars" {...grow.box}>
+        {grow.shown.map((row, index) => (
           <li key={row.label} className="env-bar-row" style={{ animationDelay: `${(index % limit) * 35}ms` }}>
             <span className="env-bar-label mono">{row.label}</span>
             <span className="env-bar-track" aria-hidden="true">
@@ -103,7 +103,6 @@ export function KindBars({ rows, unit, limit = 12 }: { rows: readonly Row[]; uni
           </li>
         ))}
       </ul>
-      {grow.end}
     </>
   );
 }
@@ -264,9 +263,9 @@ export function StatsPage({ tools }: { tools: readonly Tool[] }) {
                 {stats.docs.length > 0 && (
                   <div className="env-docs">
                     <span className="env-subtitle">Documents by type</span>
-                    <Growing items={stats.docs} what="types" step={12}>{(grown) => (<ul className="chip-list">
-                      {grown.map((row) => <li key={row.label}><span className="chip mono">.{row.label} <span className="num env-chip-count">{row.value}</span></span></li>)}
-                    </ul>)}</Growing>
+                    <VirtualItems items={stats.docs} what="types">{(shown) => (<ul className="chip-list">
+                      {shown.map((row) => <li key={row.label}><span className="chip mono">.{row.label} <span className="num env-chip-count">{row.value}</span></span></li>)}
+                    </ul>)}</VirtualItems>
                   </div>
                 )}
               </div>
@@ -350,15 +349,15 @@ export function StatsPage({ tools }: { tools: readonly Tool[] }) {
 
             {stats.pending.length > 0 && (
               <PageCard className="env-span-2" title="Waiting to be indexed" description="Files the watcher saw change and has not indexed yet.">
-                <Growing items={stats.pending} what="files">{(grown) => (<ul className="env-pending">
-                  {grown.map((p) => (
+                <VirtualItems items={stats.pending} what="files">{(shown) => (<ul className="env-pending">
+                  {shown.map((p) => (
                     <li key={p.path}>
                       <span className={`env-pending-dot${p.indexing ? ' env-pending-dot--on' : ''}`} aria-hidden="true" />
                       <span className="mono env-pending-path">{p.path}</span>
                       <span className="hint">{p.indexing ? 'indexing' : p.lastSeenMs ? `changed ${ago(p.lastSeenMs, now)}` : 'waiting'}</span>
                     </li>
                   ))}
-                </ul>)}</Growing>
+                </ul>)}</VirtualItems>
               </PageCard>
             )}
           </div>

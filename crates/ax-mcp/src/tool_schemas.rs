@@ -686,6 +686,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                     "period": { "type": "string", "description": "Same as since: today, yesterday, last week, gisteren" },
                     "until": { "type": "string" },
                     "conversations": { "type": "boolean" },
+                    "first": { "type": "boolean", "description": "Only when the history starts (firstMs): the first recorded turn or the first commit" },
                     "kind": { "type": "string", "description": "user, assistant" },
                     "limit": { "type": "number" },
                     "id": { "type": "string", "description": "Turn id, or a commit hash: the commit with its message, files and diff" },

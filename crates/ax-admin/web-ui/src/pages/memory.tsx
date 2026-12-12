@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import type { Tool } from '../api';
 import { callTool } from '../api';
-import { ScrollEnd, useMorePages, Growing } from '../ui/InfiniteScroll';
+import { VirtualItems } from '../ui/VirtualList';
 import { PlaceholderBar, placeholderWidth, RangeError, useRangeSource, useVirtualWindow, virtualAttrs } from '../ui/VirtualList';
 import { rangeOf } from '../virtualModel';
 import { useActiveConnection } from '../activeConnection';
@@ -788,9 +788,9 @@ function Section({ title, icon, items, mono }: { title: string; icon: string; it
   return (
     <section className="session-section">
       <h3 className="session-section-title"><Icon name={icon} /> {title} <span className="hint">{items.length}</span></h3>
-      <Growing items={items} what="items">{(grown) => (<ul className={`session-items${mono ? ' mono' : ''}`}>
-        {grown.map((item, i) => <li key={`${i}:${item}`}>{item}</li>)}
-      </ul>)}</Growing>
+      <VirtualItems items={items} what="items">{(shown) => (<ul className={`session-items${mono ? ' mono' : ''}`}>
+        {shown.map((item, i) => <li key={`${i}:${item}`}>{item}</li>)}
+      </ul>)}</VirtualItems>
     </section>
   );
 }
@@ -873,18 +873,18 @@ function TurnsSection({ turns, onMemory }: { turns: SessionTurn[]; onMemory: (id
                       <dt>Calls</dt><dd className="num">{turn.calls}</dd>
                     </dl>
                     {turn.tools.length > 0 && (
-                      <Growing items={turn.tools} what="tools">{(grown) => (<ul className="calm-list turn-tools">
-                        {grown.map((t) => (
+                      <VirtualItems items={turn.tools} what="tools">{(shown) => (<ul className="calm-list turn-tools">
+                        {shown.map((t) => (
                           <li key={t.tool}><span className="mono">{t.tool}</span><span className="num hint">{t.count}</span></li>
                         ))}
-                      </ul>)}</Growing>
+                      </ul>)}</VirtualItems>
                     )}
                     {turn.memories.length > 0 && (
-                      <Growing items={turn.memories} what="memories">{(grown) => (<ul className="chip-list">
-                        {grown.map((m) => (
+                      <VirtualItems items={turn.memories} what="memories">{(shown) => (<ul className="chip-list">
+                        {shown.map((m) => (
                           <li key={m.id}><button type="button" className="chip chip--button" onClick={() => onMemory(m.id)}><Icon name={kindIcon(m.kind)} /> {m.title}</button></li>
                         ))}
-                      </ul>)}</Growing>
+                      </ul>)}</VirtualItems>
                     )}
                   </div>
                 )}
@@ -988,9 +988,9 @@ function SessionDetailCard({ id, links, canLogs, onClose }: { id: string; links:
               <Icon name="database" /> Memories left behind <span className="hint">{memories.length}</span>
               {links.canVault && <button type="button" className="btn btn-subtle btn-sm session-section-link" onClick={() => links.toVault(id)}>Show in the Vault <Icon name="arrow-right" /></button>}
             </h3>
-            <Growing items={memories} what="memories">{(grown) => (<ul className="chip-list">
-              {grown.map((m) => <li key={m.id}><button type="button" className="chip chip--button" onClick={() => links.toMemory(m.id)}><Icon name={kindIcon(m.kind)} /> {m.title}</button></li>)}
-            </ul>)}</Growing>
+            <VirtualItems items={memories} what="memories">{(shown) => (<ul className="chip-list">
+              {shown.map((m) => <li key={m.id}><button type="button" className="chip chip--button" onClick={() => links.toMemory(m.id)}><Icon name={kindIcon(m.kind)} /> {m.title}</button></li>)}
+            </ul>)}</VirtualItems>
           </section>
         )}
         {logged.length > 0 ? (
@@ -999,7 +999,7 @@ function SessionDetailCard({ id, links, canLogs, onClose }: { id: string; links:
               <Icon name="output" /> Call log <span className="hint">{logged.length === SESSION_CALLS && logPage?.nextBefore != null ? `latest ${logged.length}` : logged.length}</span>
               {links.canLog && <button type="button" className="btn btn-subtle btn-sm session-section-link" onClick={() => links.toLog(id)}>Open in the Call log <Icon name="arrow-right" /></button>}
             </h3>
-            <Growing items={logged} what="calls">{(grown) => (<table className="session-calls">
+            <VirtualItems items={logged} what="calls">{(shown) => (<table className="session-calls">
               <thead>
                 <tr>
                   <th scope="col"><span className="sr-only">Result</span></th>
@@ -1011,7 +1011,7 @@ function SessionDetailCard({ id, links, canLogs, onClose }: { id: string; links:
                 </tr>
               </thead>
               <tbody>
-                {grown.map((c) => {
+                {shown.map((c) => {
                   const saved = savedBy(c);
                   return (
                     <tr key={c.id} className={c.ok ? '' : 'is-failed'}>
@@ -1025,19 +1025,19 @@ function SessionDetailCard({ id, links, canLogs, onClose }: { id: string; links:
                   );
                 })}
               </tbody>
-            </table>)}</Growing>
+            </table>)}</VirtualItems>
           </section>
         ) : calls.length > 0 && (
           <section className="session-section">
             <h3 className="session-section-title"><Icon name="pulse" /> Recent calls <span className="hint">{calls.length}</span></h3>
-            <Growing items={calls} what="calls">{(grown) => (<ul className="calm-list log-list">
-              {grown.map((c, i) => (
+            <VirtualItems items={calls} what="calls">{(shown) => (<ul className="calm-list log-list">
+              {shown.map((c, i) => (
                 <li key={`${i}:${c.tool}`} className="log-row">
                   <span className="log-dot" data-ok={c.ok} aria-hidden="true" />
                   <span className="log-main"><span className="log-tool mono">{c.tool}</span><span className="log-sub">{[ago(c.at), c.durationMs === null ? '' : `${c.durationMs} ms`].filter(Boolean).join(' · ')}</span></span>
                 </li>
               ))}
-            </ul>)}</Growing>
+            </ul>)}</VirtualItems>
           </section>
         )}
       </div>

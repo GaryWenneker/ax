@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useActiveConnection } from '../activeConnection';
 import { callTool } from '../api';
 import Badge from '../components/Badge';
@@ -7,14 +7,16 @@ import SessionLink from '../components/SessionLink';
 import { splitChatMemories } from '../chatMemoryModel';
 import { cleanMarkupTitle } from '../taggedTextModel';
 import {
-  burstRepos, commitsAfterChat, turnHeadline, dayOf, EMPTY_WINDOWS_TO_STOP, namesPeriod, filterArgs, folderName, looksClipped, parseHistory, parseRecall, periodArgs, periodEnd, periodStart, PERIODS, relativeDay, timelineOf, windowOf,
+  burstRepos, commitsAfterChat, turnHeadline, dayOf, namesPeriod, filterArgs, folderName, looksClipped, parseHistory, parseRecall, periodArgs, periodEnd, periodStart, PERIODS, relativeDay, timelineOf, windowAt, windowCount, windowOf,
   type HistoryAnswer, type HistoryChat, type HistoryCommit, type HistoryDay, type HistoryTurn, type Period, type TimelineItem,
 } from '../historyModel';
 import { ago, sessionDetailFrom } from '../memoryModel';
 import type { PageId } from '../pages';
 import { useNavigation, usePersistentState, useQuery } from '../store/hooks';
-import { Growing, ScrollEnd, useGrowing, useMorePages } from '../ui/InfiniteScroll';
+import { VirtualItems } from '../ui/VirtualList';
 import Icon from '../ui/Icon';
+import { PlaceholderBar, RangeError, scrollParentOf, useRangeSource, useVirtualItems, useVirtualWindow, virtualAttrs } from '../ui/VirtualList';
+import { rangeOf } from '../virtualModel';
 import Thinking from '../ui/Thinking';
 import Typewriter from '../ui/Typewriter';
 import { composeAnswer, languageOf } from '../historyAnswer';
@@ -219,35 +221,75 @@ function Empty({ icon, title, children }: { icon: string; title: string; childre
 }
 
 /** Every chat and commit of the period, newest day first; older weeks load while scrolling. */
+/** The estimated height of a week before it is drawn; a drawn week is measured. */
+const WEEK_PX = 240;
+
+/**
+ * The days of a period as one virtual list of week windows, newest first: the scrollbar spans the
+ * whole period at once, only the weeks in view are drawn, and only those are read (one ax_history
+ * call per week). "All time" starts at the first turn or commit ax knows of.
+ */
 function PeriodDays({ period, start, end, filters, links }: { period: Period; start: string; end: string; filters: Record<string, string>; links: SessionLinks }) {
   const connection = useActiveConnection();
-  const first = windowOf(start, end);
-  const args = useMemo(() => ({ since: first.since, until: first.until, limit: 2000, ...AS_JSON, ...filters }), [first.since, first.until, filters]);
-  const query = useQuery('ax_history', args, { maxAgeMs: 30_000 });
+  const firstRead = useQuery('ax_history', period === 'all' ? { first: true } : null, { maxAgeMs: 300_000 });
+  const firstContent = firstRead.result && !firstRead.result.isError ? firstRead.result.structuredContent as Record<string, unknown> | null : null;
+  const firstMs = firstContent && typeof firstContent.firstMs === 'number' ? firstContent.firstMs : null;
+  // An environment from before `first` answers without firstMs: two years back, then.
+  const from = period !== 'all' ? start
+    : firstMs !== null ? (dayOf(firstMs) > start ? dayOf(firstMs) : start)
+    : firstRead.result || firstRead.error ? dayOf(Date.parse(`${end}T12:00:00`) - 730 * 86_400_000)
+    : null;
+  const head = windowOf(from ?? start, end);
+  const args = useMemo(() => ({ since: head.since, until: head.until, limit: 2000, ...AS_JSON, ...filters }), [head.since, head.until, filters]);
+  const query = useQuery('ax_history', from === null ? null : args, { maxAgeMs: 30_000 });
   const answer = readHistory(query.result);
-  const key = `${period}|${start}|${end}|${JSON.stringify(filters)}`;
-  const older = useMorePages<HistoryDay, string>(key, first.next, async (cursor) => {
-    // "All time" skips empty weeks, and stops after a long stretch of them.
-    let at: string | null = cursor;
-    for (let empty = 0; at && empty < EMPTY_WINDOWS_TO_STOP; empty++) {
-      const w = windowOf(start, at);
+  const count = windowCount(from ?? start, end);
+  const key = `${period}|${from}|${end}|${JSON.stringify(filters)}`;
+  const seed = useMemo(() => (answer?.kind === 'overview' ? { key, rows: [answer.days], total: count } : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [query.result, key, count]);
+  const source = useRangeSource<HistoryDay[]>({
+    key,
+    pageSize: 1,
+    seed,
+    enabled: from !== null && answer?.kind === 'overview',
+    load: async (offset) => {
+      const w = windowAt(from ?? start, end, offset);
       const result = await callTool(connection.id, 'ax_history', { since: w.since, until: w.until, limit: 2000, ...AS_JSON, ...filters });
       const page = readHistory(result);
       if (!page || page.kind !== 'overview') throw new Error(result.isError ? result.text.split('\n')[0] || 'The environment refused the call' : 'This part of the history could not be read.');
-      if (page.days.length > 0 || period !== 'all') return { rows: page.days, next: w.next };
-      at = w.next;
-    }
-    return { rows: [], next: null };
+      return { rows: [page.days], total: count };
+    },
   });
-  const days = answer?.kind === 'overview' ? [...answer.days, ...older.rows] : older.rows;
-  const grow = useGrowing(days, 'days', 7);
-  if (query.loading) return <TimelineSkeleton />;
+  const win = useVirtualWindow({ count: source.total ?? 0, estimate: WEEK_PX, overscan: 1, measure: true, resetKey: key });
+  const list = useCallback((el: HTMLOListElement | null) => { win.topRef(el); win.scrollerRef(scrollParentOf(el)); }, [win.topRef, win.scrollerRef]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (from === null || query.loading) return <TimelineSkeleton />;
   if (query.error || (query.result && !answer)) return <Empty icon="warning" title="The history could not be read">{query.error ? query.error.split('\n')[0] : 'The answer was not in the expected form.'} <button type="button" className="btn btn-subtle btn-sm" onClick={() => void query.refetch()}>Try again</button></Empty>;
+  const quiet = count === 1 && answer?.kind === 'overview' && answer.days.length === 0;
+  const weeks = rangeOf(win.start, win.end);
   return (
     <div className="hx-timeline history-days" data-testid="history-days">
-      {days.length === 0 && !older.more && <Empty icon="history" title="Nothing in this period">No chat or commit matches. Only chats that ax recorded or imported are kept; pick a longer period or clear the filters.</Empty>}
-      {grow.grown.map((d) => <DaySection key={d.day} day={d} links={links} />)}
-      {grow.more ? grow.end : <ScrollEnd what="days" more={older.more} loading={older.loading} error={older.error} onMore={older.loadMore} />}
+      {quiet && <Empty icon="history" title="Nothing in this period">No chat or commit matches. Only chats that ax recorded or imported are kept; pick a longer period or clear the filters.</Empty>}
+      {!quiet && (
+        <ol ref={list} className="hx-weeks vlist" aria-label="Weeks, newest first" {...virtualAttrs(source, win)}>
+          <li className="vlist-spacer" aria-hidden="true" style={{ height: win.before }} />
+          {weeks.map((i) => {
+            const days = source.row(i);
+            const w = windowAt(from, end, i);
+            return (
+              <li key={i} className="hx-week" data-vindex={i} aria-label={`${weekday(w.since)} – ${weekday(w.until)}`}>
+                {days === undefined
+                  ? <div className="hx-week-loading" aria-busy="true"><PlaceholderBar width={40} /><PlaceholderBar width={70} /><PlaceholderBar width={55} /></div>
+                  : days.length === 0
+                    ? <p className="hx-week-quiet hint">Nothing from {weekday(w.since)} to {weekday(w.until)}.</p>
+                    : days.map((d) => <DaySection key={d.day} day={d} links={links} />)}
+              </li>
+            );
+          })}
+          <li className="vlist-spacer" aria-hidden="true" style={{ height: win.after }} />
+        </ol>
+      )}
+      <RangeError source={source} what="this part of the history" />
     </div>
   );
 }
@@ -266,11 +308,10 @@ function DaySection({ day, links }: { day: HistoryDay; links: SessionLinks }) {
           {day.commits.length > 0 && <span className="hx-stat hx-stat--commit"><Icon name="git-commit" />{plural(day.commits.length, 'commit')}</span>}
         </div>
       </header>
-      <Growing items={items} what="items" step={30}>{(grown) => (
-        <ol className="hx-rail">
-          {grown.map((item) => <TimelineRow key={itemKey(item)} item={item} day={day} links={links} />)}
-        </ol>
-      )}</Growing>
+      <ol className="hx-rail">
+        {/* fixed-list: one day's items; the week around them is the row of the virtual list */}
+        {items.map((item) => <TimelineRow key={itemKey(item)} item={item} day={day} links={links} />)}
+      </ol>
     </section>
   );
 }
@@ -324,11 +365,11 @@ function BurstItem({ item }: { item: Extract<TimelineItem, { kind: 'burst' }> })
           {repos.slice(0, 3).map((r) => <span key={r} className="hx-repo"><Icon name="repo" />{r}</span>)}
           <span className="hx-burst-preview">{item.commits[0]!.subject}</span>
         </summary>
-        <Growing items={item.commits} what="commits" step={25}>{(grown) => (
+        <VirtualItems items={item.commits} what="commits">{(shown) => (
           <ul className="hx-commits">
-            {grown.map((c) => <li key={`${c.hash}|${c.folder ?? ''}`}><CommitLine commit={c} withTime /></li>)}
+            {shown.map((c) => <li key={`${c.hash}|${c.folder ?? ''}`}><CommitLine commit={c} withTime /></li>)}
           </ul>
-        )}</Growing>
+        )}</VirtualItems>
       </details>
     </li>
   );
@@ -401,28 +442,28 @@ function ChatDetail({ chat, day, links, title }: { chat: HistoryChat; day: Histo
     <div className="hx-chat-body">
       <div className="hx-chat-section">
         <h3 className="hx-section-title">Requests</h3>
-        <Growing items={turns} what="requests" step={6}>{(grown) => (
+        <VirtualItems items={turns} what="requests">{(shown) => (
           <ol className="hx-turns history-turns">
-            {grown.map((t) => <TurnRow key={t.turn || t.atMs} turn={t} onFull={open} />)}
+            {shown.map((t) => <TurnRow key={t.turn || t.atMs} turn={t} onFull={open} />)}
           </ol>
-        )}</Growing>
+        )}</VirtualItems>
       </div>
       {(files.length > 0 || query.loading) && (
         <div className="hx-chat-section">
           <h3 className="hx-section-title">Files touched</h3>
           {query.loading ? <span className="skeleton" style={{ width: 240, height: 12 }} /> : (
-            <Growing items={files} what="files" step={12}>{(grown) => (
-              <ul className="hx-chips">{grown.map((f) => <li key={f}><span className="hx-file mono" title={f}><Icon name="file" />{f}</span></li>)}</ul>
-            )}</Growing>
+            <VirtualItems items={files} what="files">{(shown) => (
+              <ul className="hx-chips">{shown.map((f) => <li key={f}><span className="hx-file mono" title={f}><Icon name="file" />{f}</span></li>)}</ul>
+            )}</VirtualItems>
           )}
         </div>
       )}
       {followed.length > 0 && (
         <div className="hx-chat-section">
           <h3 className="hx-section-title">Commits that followed</h3>
-          <Growing items={followed} what="commits" step={8}>{(grown) => (
-            <ul className="hx-commits">{grown.map((c) => <li key={`${c.hash}|${c.folder ?? ''}`}><CommitLine commit={c} withTime /></li>)}</ul>
-          )}</Growing>
+          <VirtualItems items={followed} what="commits">{(shown) => (
+            <ul className="hx-commits">{shown.map((c) => <li key={`${c.hash}|${c.folder ?? ''}`}><CommitLine commit={c} withTime /></li>)}</ul>
+          )}</VirtualItems>
         </div>
       )}
       {split.files.length > 0 && (
@@ -434,8 +475,8 @@ function ChatDetail({ chat, day, links, title }: { chat: HistoryChat; day: Histo
       {split.others.length > 0 && (
         <div className="hx-chat-section">
           <h3 className="hx-section-title">Memories from this chat</h3>
-          <Growing items={split.others} what="memories" step={8}>{(grown) => (
-            <ul className="hx-memories">{grown.map((m) => (
+          <VirtualItems items={split.others} what="memories">{(shown) => (
+            <ul className="hx-memories">{shown.map((m) => (
               <li key={m.id}>
                 {openMemory
                   ? <button type="button" className="hx-memory hx-link-row" onClick={() => openMemory(m.id)}><Icon name={m.kind === 'turn' ? 'comment' : 'lightbulb'} /> <span className="hx-memory-title">{m.title}</span></button>
@@ -443,7 +484,7 @@ function ChatDetail({ chat, day, links, title }: { chat: HistoryChat; day: Histo
                 {m.session && <SessionLink id={m.session} max={40} className="hx-memory-session" />}
               </li>
             ))}</ul>
-          )}</Growing>
+          )}</VirtualItems>
         </div>
       )}
       <footer className="hx-chat-foot">
@@ -504,10 +545,10 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
   const entries = answer?.kind === 'search' ? grounded.entries : [];
   const chats = useMemo(() => (answer?.kind === 'search' ? rankChats(grounded.chats, grounded.topic, sinceMs, untilMs) : []), [answer, grounded.chats, grounded.topic, sinceMs, untilMs]);
   const days = answer?.kind === 'overview' ? answer.days : [];
-  const growDays = useGrowing(days, 'days', 7);
-  const growEntries = useGrowing(entries, 'turns and commits');
-  const growChats = useGrowing(chats, 'chats');
-  const growMemories = useGrowing(memories, 'memories');
+  const growDays = useVirtualItems(days, 320);
+  const growEntries = useVirtualItems(entries, 96);
+  const growChats = useVirtualItems(chats, 80);
+  const growMemories = useVirtualItems(memories, 80);
   const [open, setOpen] = useState<Open>(null);
   const nav = useNavigation();
   const connection = useActiveConnection();
@@ -733,15 +774,14 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
       {waiting ? null
         : history.error || !answer ? <Empty icon="warning" title="The history could not be read">{history.error ? history.error.split('\n')[0] : 'The answer was not in the expected form.'} <button type="button" className="btn btn-subtle btn-sm" onClick={() => void history.refetch()}>Try again</button></Empty>
         : answer.kind === 'overview' ? (
-          <>
-            {growDays.grown.map((d) => <DaySection key={d.day} day={d} links={links} />)}
-            {growDays.end}
-          </>
+          <div {...growDays.box}>
+            {growDays.shown.map((d) => <DaySection key={d.day} day={d} links={links} />)}
+          </div>
         ) : (
           <>
             {entries.length > 0 && <PageCard className="hx-results" title="Turns and commits" description="Agent turns that worked on it and the commits that changed it, newest first.">
-              <ol className="hx-rail hx-rail--card" data-testid="history-entries">
-                {growEntries.grown.map((e) => (
+              <ol className="hx-rail hx-rail--card" data-testid="history-entries" {...growEntries.box}>
+                {growEntries.shown.map((e) => (
                   <Hit key={`${e.kind}|${e.id}`} icon={e.kind === 'commit' ? 'git-commit' : 'comment'} tone={e.kind === 'commit' ? 'commit' : 'chat'} when={`${dayOf(e.atMs)} ${time(e.atMs)}`} title={new Date(e.atMs).toLocaleString(UI_LOCALE)}>
                     <p className="hx-hit-title history-request">
                       {e.kind === 'commit' && <HashChip hash={e.id} repo={grounded.repo} onOpen={() => setOpen({ kind: 'commit', hash: e.id })} />}
@@ -760,12 +800,11 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
                   </Hit>
                 ))}
               </ol>
-              {growEntries.end}
             </PageCard>}
             {chats.length > 0 && <PageCard className="hx-results" title="Chats" description="Requests and answers in any folder that hold these words, the closest first.">
-              <ol className="hx-rail hx-rail--card" data-testid="history-chats">
-                {growChats.grown.map((c, i) => (
-                  <Hit key={`${c.session}|${c.atMs}|${i}`} icon="comment-discussion" tone="chat" when={ago(c.atMs)} title={new Date(c.atMs).toLocaleString(UI_LOCALE)}>
+              <ol className="hx-rail hx-rail--card" data-testid="history-chats" {...growChats.box}>
+                {growChats.shown.map((c, i) => (
+                  <Hit key={`${c.session}|${c.atMs}|${growChats.first + i}`} icon="comment-discussion" tone="chat" when={ago(c.atMs)} title={new Date(c.atMs).toLocaleString(UI_LOCALE)}>
                     <p className="hx-hit-title history-request">{c.snippet}</p>
                     <p className="hx-hit-meta">
                       <span className="hx-count">{c.kind}</span>
@@ -776,14 +815,13 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
                   </Hit>
                 ))}
               </ol>
-              {growChats.end}
             </PageCard>}
           </>
         )}
       {!waiting && !timeQuestion && (memories.length > 0 || recall.error) && <PageCard className="hx-results" title="Memories" description="Decisions, fixes, lessons and agent turns that match, by their words and, with semantic search on, by meaning; unconfirmed candidates last.">
         {recall.error ? <PageEmpty title="The memories could not be searched">{recall.error.split('\n')[0]}</PageEmpty> : (
-          <ol className="hx-rail hx-rail--card" data-testid="history-memories">
-            {growMemories.grown.map((m) => (
+          <ol className="hx-rail hx-rail--card" data-testid="history-memories" {...growMemories.box}>
+            {growMemories.shown.map((m) => (
               <Hit key={m.id} icon={m.kind === 'turn' ? 'comment' : 'lightbulb'} tone="memory" when={m.createdAt ? ago(m.createdAt) : ''} title={m.createdAt ? new Date(m.createdAt).toLocaleString(UI_LOCALE) : ''}>
                 <p className="hx-hit-title history-request">
                   {m.kind === 'turn' ? <button type="button" className="ga-link" onClick={() => setOpen({ kind: 'turn', id: m.id })}>{m.title}</button>
@@ -795,7 +833,6 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
             ))}
           </ol>
         )}
-        {growMemories.end}
       </PageCard>}
       <SourceBlade open={open} links={links} onClose={() => setOpen(null)} />
     </div>

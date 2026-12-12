@@ -340,6 +340,46 @@ pub fn commits_in_period(
     commits
 }
 
+/// When the history starts: the first recorded turn in any project, or the first commit
+/// of `root`, whichever is older. None when there is neither. History sizes its one
+/// scrollbar over "all time" from it, instead of from a fixed year.
+pub async fn first_activity_ms(root: &std::path::Path) -> Option<i64> {
+    let turn: Option<i64> = match crate::store::open_pool().await {
+        Ok(pool) => sqlx::query_scalar("SELECT MIN(started_at_ms) FROM ax_session_turn")
+            .fetch_one(&pool)
+            .await
+            .ok()
+            .flatten(),
+        Err(_) => None,
+    };
+    let root = root.to_path_buf();
+    let commit = tokio::task::spawn_blocking(move || first_commit_ms(&root))
+        .await
+        .ok()
+        .flatten();
+    match (turn, commit) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// The commit time of the oldest root commit in `root`, or None outside git.
+fn first_commit_ms(root: &std::path::Path) -> Option<i64> {
+    let output = std::process::Command::new("git")
+        .current_dir(root)
+        .args(["log", "--all", "--max-parents=0", "--format=%ct"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|l| l.trim().parse::<i64>().ok())
+        .min()
+        .map(|secs| secs * 1000)
+}
+
 fn local(ms: i64, format: &str) -> String {
     use chrono::TimeZone;
     chrono::Local

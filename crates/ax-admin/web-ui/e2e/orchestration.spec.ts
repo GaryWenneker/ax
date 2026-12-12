@@ -247,32 +247,29 @@ test('07-07: the runs table sorts, searches, filters, pages and opens a run in a
   await page.goto('/#/agents/runs');
   const table = page.getByRole('table', { name: 'Runs' });
   await expect(table).toBeVisible();
-  // 25 per page, newest first.
-  await expect(page.getByText('1–25 of 30 runs')).toBeVisible();
-  await expect(table.getByRole('row')).toHaveCount(26);
+  // One virtual list, newest first: every run counted at once, only the rows in view drawn.
+  await expect(page.getByText('30 runs', { exact: true })).toBeVisible();
+  await expect(page.getByRole('main').locator('.orch-scroll.vlist')).toHaveAttribute('data-total', '30');
   await expect(table.getByRole('columnheader', { name: /Started/ })).toHaveAttribute('aria-sort', 'descending');
-  // The rest comes when the end of the table is scrolled into view; there are no pages to turn.
+  // There are no pages to turn and nothing to load more of.
   await expect(page.getByRole('button', { name: 'Next' })).toHaveCount(0);
-  await page.getByTestId('scroll-end').scrollIntoViewIfNeeded();
-  await expect(page.getByText('1–30 of 30 runs')).toBeVisible();
-  await expect(table.getByRole('row')).toHaveCount(31);
   await expect(page.getByTestId('scroll-end')).toHaveCount(0);
   // Filter on the server: only alpha-agent (i % 3 === 0: 10 runs); new filters start at page 1.
   const filters = page.getByRole('form', { name: 'Run filters' });
   await filters.getByLabel('Agent', { exact: true }).fill('alpha-agent');
   await filters.getByRole('button', { name: 'Apply filters' }).click();
-  await expect(page.getByText('1–10 of 10 runs')).toBeVisible();
+  await expect(page.getByText('10 runs', { exact: true })).toBeVisible();
   expect(asked.at(-1)).toMatchObject({ action: 'runs', id: 'alpha-agent' });
   // Search the id, agent and reason, also on the server.
   await filters.getByLabel('Search id, agent or reason').fill('e2e reason 15');
   await filters.getByRole('button', { name: 'Apply filters' }).click();
-  await expect(page.getByText('1–1 of 1 runs')).toBeVisible();
+  await expect(page.getByText('1 runs', { exact: true })).toBeVisible();
   expect(asked.at(-1)).toMatchObject({ id: 'alpha-agent', query: 'e2e reason 15' });
   await filters.getByLabel('Search id, agent or reason').fill('nothing like this');
   await filters.getByRole('button', { name: 'Apply filters' }).click();
   await expect(page.getByRole('main').getByText('No runs match these filters.')).toBeVisible();
   await filters.getByRole('button', { name: 'Clear filters' }).click();
-  await expect(page.getByText('1–25 of 30 runs')).toBeVisible();
+  await expect(page.getByText('30 runs', { exact: true })).toBeVisible();
   // Sort by seconds ascending: the first row is run 00.
   await table.getByRole('button', { name: /^Seconds/ }).click();
   await expect(table.getByRole('columnheader', { name: /Seconds/ })).toHaveAttribute('aria-sort', 'ascending');

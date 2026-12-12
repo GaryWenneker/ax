@@ -11,7 +11,7 @@ import { rulesFrom, skillsFrom } from '../policyModel';
 import { useToast } from '../store/hooks';
 import Icon from '../ui/Icon';
 import { Head, Problem, useAccess, type Ask } from './settingsAccess';
-import { Growing } from '../ui/InfiniteScroll';
+import { VirtualItems } from '../ui/VirtualList';
 
 export const PACK_SECTION = 'policy-pack';
 
@@ -180,10 +180,10 @@ export function PackPanel() {
       {upload && (
         <div data-testid="pack-preview">
           <p className="stg-panel-about"><strong>{upload.preview.name || upload.file}</strong>: {upload.preview.items.length} items.</p>
-          <Growing items={upload.preview.items} what="items">{(grown) => (<table className="stg-table">
+          <VirtualItems items={upload.preview.items} what="items">{(shown) => (<table className="stg-table">
             <thead><tr><th scope="col">Item</th><th scope="col">Compared with the project</th><th scope="col">Do</th></tr></thead>
             <tbody>
-              {grown.map((item) => (
+              {shown.map((item) => (
                 <tr key={keyOf(item)}>
                   <th scope="row"><span className="stg-cap-detail">{item.kind}</span> <code>{item.id}</code></th>
                   <td>{item.compare}{item.summary && <span className="stg-cap-detail"> · {item.summary}</span>}</td>
@@ -196,7 +196,7 @@ export function PackPanel() {
                 </tr>
               ))}
             </tbody>
-          </table>)}</Growing>
+          </table>)}</VirtualItems>
           <div className="acc-actions"><button type="button" className="stg-btn stg-btn--primary" disabled={busy} onClick={restore}><Icon name="history" /> Restore the chosen items</button></div>
         </div>
       )}

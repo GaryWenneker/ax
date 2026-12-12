@@ -27,7 +27,7 @@ import { FormField, FormFooter, FormGrid, FormGroup, OptionRows, TagInput, Toggl
 import Dialog from '../ui/Dialog';
 import Icon from '../ui/Icon';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
-import { Growing } from '../ui/InfiniteScroll';
+import { VirtualItems } from '../ui/VirtualList';
 import TreeListToggle from '../components/TreeListToggle';
 
 const LIST_ARGS = {};
@@ -735,11 +735,11 @@ function MatchTester() {
       {asked && (
         <div className="match-result">
           {match.loading ? <Skeleton lines={2} /> : matched.length === 0 ? <p className="hint">No rules match this request.</p> : (
-            <Growing items={matched} what="rules">{(grown) => (<ul className="chip-list">
-              {grown.map((rule) => (
+            <VirtualItems items={matched} what="rules">{(shown) => (<ul className="chip-list">
+              {shown.map((rule) => (
                 <li key={rule.id}><button type="button" className="chip chip--button match-chip" onClick={() => nav.setItem(rule.id)} title={rule.level ? rule.level.toLowerCase() : undefined}><span className={`match-dot match-dot--${rule.level ? LEVEL_TONE[rule.level] : 'none'}`} aria-label={rule.level ? rule.level.toLowerCase() : 'no level'} /> {rule.id}</button></li>
               ))}
-            </ul>)}</Growing>
+            </ul>)}</VirtualItems>
           )}
         </div>
       )}

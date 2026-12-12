@@ -1272,3 +1272,12 @@ details[open] > summary > .pf-chevron { transform: rotate(90deg); }
 .log-row--placeholder td { height: 28px; }
 .policy-row--placeholder { min-height: 52px; display: flex; flex-direction: column; justify-content: center; gap: 6px; cursor: default; }
 .policy-row--placeholder .vlist-placeholder { margin: 0; }
+
+/* History: the period as one virtual list of weeks. */
+.hx-weeks { list-style: none; margin: 0; padding: 0; }
+.hx-week { list-style: none; }
+.hx-week-quiet { margin: 0; padding: 6px 0 6px 4px; font-size: 12px; }
+.hx-week-loading { display: flex; flex-direction: column; gap: 10px; padding: 16px 4px; min-height: 200px; }
+.data-table .vlist { max-height: min(70vh, 760px); overflow-y: auto; }
+/* A list drawn a window at a time: rows come and go while scrolling, without their entry animation. */
+.vitems[data-window] * { animation: none !important; }

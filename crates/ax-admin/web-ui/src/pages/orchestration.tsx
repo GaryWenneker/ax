@@ -26,7 +26,7 @@ import { failureOf, staleNote, stateOf } from '../viewState';
 import { SAVE_WAIT, StartDialog, WorkflowEditor } from './orchestrationEditors';
 import { WorkflowRunView } from './workflowRunView';
 import { shownWorkflow, type Problem } from '../workflowDesign';
-import { Growing } from '../ui/InfiniteScroll';
+import { VirtualItems } from '../ui/VirtualList';
 import { useRangeSource } from '../ui/VirtualList';
 import { UI_LOCALE } from '../locale.ts';
 import '../styles/pages/orchestration.css';
@@ -172,7 +172,7 @@ export function UnplannedNote({ unplanned }: { unplanned: readonly Unplanned[] }
   return (
     <div className="orch-degraded" role="status" data-field="unplanned">
       <p>{unplanned.length === 1 ? 'One enabled schedule has no times listed here:' : `${unplanned.length} enabled schedules have no times listed here:`}</p>
-      <Growing items={unplanned} what="schedules">{(grown) => (<ul>{grown.map((u) => <li key={u.scheduleId}>{unplannedText(u)}</li>)}</ul>)}</Growing>
+      <VirtualItems items={unplanned} what="schedules">{(shown) => (<ul>{shown.map((u) => <li key={u.scheduleId}>{unplannedText(u)}</li>)}</ul>)}</VirtualItems>
     </div>
   );
 }
@@ -411,14 +411,14 @@ export function RunDetail({ id }: { id: string }) {
             ))}
           </dl>
           <h3 className="orch-section-title">Timeline</h3>
-          <Growing items={view.events} what="events">{(grown) => (<ol className="orch-timeline" aria-label="State changes">
-            {grown.map((event) => (
+          <VirtualItems items={view.events} what="events">{(shown) => (<ol className="orch-timeline" aria-label="State changes">
+            {shown.map((event) => (
               <li key={String(event.seq)}>
                 <span className="orch-timeline-time">{when(typeof event.at === 'number' ? event.at : null)}</span>
                 <span className="orch-timeline-what">{String(event.to).replace(/_/g, ' ')}{event.message ? <span className="hint">{String(event.message)}</span> : null}</span>
               </li>
             ))}
-          </ol>)}</Growing>
+          </ol>)}</VirtualItems>
           <h3 className="orch-section-title">Output</h3>
           <Code className="orch-log" aria-label="Output" text={view.lines.length === 0 ? 'No output.' : view.lines.map((line) => line.text).join('\n')} />
         </>

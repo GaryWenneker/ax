@@ -25,7 +25,7 @@ import { StructuredAgentEditor } from './agentEditor';
 import { DuplicateDialog, TemplatesDialog } from './agentTemplates';
 import Code from '../components/Code';
 import { ImportAgentsDialog, type ImportChoice } from './agentImport';
-import { Growing } from '../ui/InfiniteScroll';
+import { VirtualItems } from '../ui/VirtualList';
 
 const LIST_ARGS = {};
 const STATES: readonly AgentStateFilter[] = ['all', 'enabled', 'disabled'];
@@ -380,8 +380,8 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
               )}
               {globalList.length > 0 && (
                 <PageCard title="Global agents" description="Shared by every project on this machine. They are changed on the machine (ax agent …); from here they can be read and run.">
-                  <Growing items={globalList} what="agents">{(grown) => (<ul className="policy-list" aria-label="Global agents">
-                    {grown.map((agent) => (
+                  <VirtualItems items={globalList} what="agents">{(shown) => (<ul className="policy-list" aria-label="Global agents">
+                    {shown.map((agent) => (
                       <li key={agent.id} className="policy-row">
                         <button type="button" className="policy-row-main btn-reset" onClick={() => nav.setItem(`${GLOBAL}${agent.id}`)}>
                           <span className="policy-row-title mono">{agent.id}</span>
@@ -390,13 +390,13 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
                         <Badge icon={agent.status === 'enabled' ? 'pass' : 'circle-slash'} label={agent.status.replace(/_/g, ' ') || 'unknown'} tone={agent.status === 'enabled' ? 'ok' : undefined} />
                       </li>
                     ))}
-                  </ul>)}</Growing>
+                  </ul>)}</VirtualItems>
                 </PageCard>
               )}
               {problems.length > 0 && (
                 <PageCard title="Files Ax could not use" description="Ax leaves these as they are. An agent indexed from one of them earlier stays as it was until the file is fixed.">
-                  <Growing items={problems} what="files">{(grown) => (<ul className="policy-list" aria-label="Files Ax could not use">
-                    {grown.map((problem) => (
+                  <VirtualItems items={problems} what="files">{(shown) => (<ul className="policy-list" aria-label="Files Ax could not use">
+                    {shown.map((problem) => (
                       <li key={problem.path} className="policy-row">
                         <span className="policy-row-main">
                           <span className="policy-row-title mono">{problem.path}</span>
@@ -405,13 +405,13 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
                         <Badge icon="warning" label="not used" tone="warn" />
                       </li>
                     ))}
-                  </ul>)}</Growing>
+                  </ul>)}</VirtualItems>
                 </PageCard>
               )}
               {unmanaged.length > 0 && (
                 <PageCard title="Found in the IDE folder" description="Files in .claude/agents that Ax does not manage. Import copies one into policy and makes Ax its owner; the file itself is not changed.">
-                  <Growing items={unmanaged} what="files">{(grown) => (<ul className="policy-list" aria-label="Files Ax does not manage">
-                    {grown.map((file) => (
+                  <VirtualItems items={unmanaged} what="files">{(shown) => (<ul className="policy-list" aria-label="Files Ax does not manage">
+                    {shown.map((file) => (
                       <li key={file.name} className="policy-row">
                         <span className="policy-row-main">
                           <span className="policy-row-title mono">{file.name}</span>
@@ -424,7 +424,7 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
                         )}
                       </li>
                     ))}
-                  </ul>)}</Growing>
+                  </ul>)}</VirtualItems>
                 </PageCard>
               )}
             </div>

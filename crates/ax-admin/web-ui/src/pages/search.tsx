@@ -19,7 +19,7 @@ import Icon from '../ui/Icon';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
 import '../styles/pages/code.css';
 import Code from '../components/Code';
-import { Growing } from '../ui/InfiniteScroll';
+import { VirtualItems } from '../ui/VirtualList';
 
 const DEBOUNCE_MS = 320;
 const NO_HITS: SymbolHit[] = [];
@@ -382,8 +382,8 @@ function FacetGroup({ label, facets, chosen, icon, render, onToggle }: {
   return (
     <div className="code-facet" role="group" aria-label={label}>
       <span className="code-facet-label">{label}</span>
-      <Growing items={facets} what="values">{(grown) => (<ul className="code-facet-list">
-        {grown.map((f, i) => {
+      <VirtualItems items={facets} what="values">{(shown) => (<ul className="code-facet-list">
+        {shown.map((f, i) => {
           const on = chosen.includes(f.value);
           return (
             <li key={f.value} style={{ animationDelay: `${i * 30}ms` }}>
@@ -396,7 +396,7 @@ function FacetGroup({ label, facets, chosen, icon, render, onToggle }: {
             </li>
           );
         })}
-      </ul>)}</Growing>
+      </ul>)}</VirtualItems>
     </div>
   );
 }

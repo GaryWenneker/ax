@@ -3872,6 +3872,50 @@ mod tests {
         assert!(scans <= 1, "{scans} catalog reads for {} days", got.len());
     }
 
+    #[tokio::test]
+    async fn call_log_windows_count_every_call_and_read_any_offset() {
+        let _env = UsageDbEnv::new().await;
+        let pool = open_pool().await.expect("pool");
+        // 250 calls: every tenth failed, every fifth saved tokens.
+        for n in 0..250_i64 {
+            sqlx::query("INSERT INTO mcp_call_log(tool,project,response_chars,response_tokens_est,ok,created_at,tokens_saved_est) VALUES (?, '/p', 1, 10, ?, ?, ?)")
+                .bind(if n % 2 == 0 { "ax_explore" } else { "ax_search" })
+                .bind(if n % 10 == 0 { 0 } else { 1 })
+                .bind(1_000 + n)
+                .bind(if n % 5 == 0 { Some(100_i64) } else { Some(0) })
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        assert_eq!(mcp_call_count("/p", None, None, None, None).await.unwrap(), 250);
+        assert_eq!(mcp_call_count("/p", None, Some("ax_explore"), None, None).await.unwrap(), 125);
+        assert_eq!(mcp_call_count("/p", None, None, None, Some("failed")).await.unwrap(), 25);
+        assert_eq!(mcp_call_count("/p", None, None, None, Some("saving")).await.unwrap(), 50);
+        assert_eq!(mcp_call_count("/other", None, None, None, None).await.unwrap(), 0);
+
+        let head = mcp_call_window("/p", Some(100), 0, None, None, None, None).await.unwrap();
+        assert_eq!(head.len(), 100);
+        // The last window: the 50 oldest calls, newest first, with nothing read in between.
+        let pin = head[0].id + 1;
+        let last = mcp_call_window("/p", Some(100), 200, Some(pin), None, None, None).await.unwrap();
+        assert_eq!(last.len(), 50);
+        assert!(last.windows(2).all(|w| w[0].id > w[1].id));
+        assert_eq!(last.first().unwrap().id, head.last().unwrap().id - 101);
+        assert_eq!(last.last().unwrap().id, head.last().unwrap().id - 150);
+        // A call that comes later does not move the pinned window.
+        sqlx::query("INSERT INTO mcp_call_log(tool,project,response_chars,response_tokens_est,ok,created_at) VALUES ('ax_node','/p',1,1,1,9999)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let again = mcp_call_window("/p", Some(100), 200, Some(pin), None, None, None).await.unwrap();
+        assert_eq!(again.iter().map(|c| c.id).collect::<Vec<_>>(), last.iter().map(|c| c.id).collect::<Vec<_>>());
+        assert_eq!(mcp_call_count("/p", Some(pin), None, None, None).await.unwrap(), 250);
+        // Filters hold in the window too.
+        let failed = mcp_call_window("/p", Some(100), 20, None, None, None, Some("failed")).await.unwrap();
+        assert_eq!(failed.len(), 5);
+        assert!(failed.iter().all(|c| !c.ok));
+    }
+
     async fn session_counts(session_id: &str) -> (Option<String>, i64, i64, i64) {
         let pool = open_pool().await.expect("pool");
         sqlx::query_as::<_, (Option<String>, i64, i64, i64)>(
