@@ -3285,11 +3285,48 @@ async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
         let entry = ax_memory::history_entry(ax.db_pool(), id)
             .await
             .map_err(|e| e.to_string())?;
-        let text = match entry {
-            Some(entry) => ax_memory::format_history(&[entry], usize::MAX),
-            None => format!("No turn memory with id {id}."),
-        };
-        return Ok(json!({ "text": text }));
+        if let Some(entry) = entry {
+            return Ok(json!({ "text": ax_memory::format_history(&[entry], usize::MAX) }));
+        }
+        // A commit hash: the commit in full (message, files, diff) from the project's
+        // repository, or from a folder History listed it in.
+        if ax_memory::commit_show::is_commit_hash(id) {
+            let diff_chars = params
+                .get("diffChars")
+                .and_then(Value::as_u64)
+                .map_or(ax_memory::commit_show::DEFAULT_DIFF_CHARS, |n| n as usize);
+            let root = ax.project_root().to_path_buf();
+            let folder = params
+                .get("folder")
+                .and_then(Value::as_str)
+                .filter(|f| !f.trim().is_empty())
+                .map(std::path::PathBuf::from);
+            let mut places = vec![root.clone()];
+            if let Some(folder) = folder {
+                if folder != root && known_history_folder(&folder).await {
+                    places.insert(0, folder);
+                }
+            }
+            let id = id.to_string();
+            let path = params
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let found = tokio::task::spawn_blocking(move || {
+                places.iter().find_map(|p| {
+                    ax_memory::commit_show::commit_detail_for(p, &id, diff_chars, path.as_deref())
+                })
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+            if let Some(detail) = found {
+                return Ok(json!({
+                    "text": ax_memory::commit_show::format_commit(&detail),
+                    "commit": detail,
+                }));
+            }
+        }
+        return Ok(json!({ "text": format!("No turn memory or commit with id {id}.") }));
     }
     let text_param = |key: &str| {
         params
@@ -3382,6 +3419,22 @@ async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             "hits": hits,
         }))
     }
+}
+
+/// A folder History may read a commit from: one a recorded chat ran in during the
+/// last year. Any other path is refused, so a caller cannot read arbitrary repositories.
+async fn known_history_folder(folder: &Path) -> bool {
+    if !folder.is_absolute() || !folder.is_dir() {
+        return false;
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64);
+    let year = 366 * 86_400_000;
+    ax_usage::work_overview::chat_folders(now - year, now)
+        .await
+        .iter()
+        .any(|known| Path::new(known) == folder)
 }
 
 /// Preflight `files` as project-relative `/` paths, the form turn memories store.

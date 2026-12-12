@@ -136,6 +136,23 @@ pub async fn chats_in_period(
     chats_in_period_with(&pool, project, since_ms, until_ms, limit).await
 }
 
+/// The folders recorded chats ran in between `since_ms` and `until_ms` (project and
+/// source folders), the places History lists commits from.
+pub async fn chat_folders(since_ms: i64, until_ms: i64) -> Vec<String> {
+    let chats = chats_in_period(None, since_ms, until_ms, 5_000)
+        .await
+        .unwrap_or_default();
+    let mut out: Vec<String> = Vec::new();
+    for chat in chats {
+        for dir in [Some(chat.project), chat.source_dir].into_iter().flatten() {
+            if !out.contains(&dir) {
+                out.push(dir);
+            }
+        }
+    }
+    out
+}
+
 pub(crate) async fn chats_in_period_with(
     pool: &SqlitePool,
     project: Option<&str>,
@@ -1111,6 +1128,7 @@ pub async fn answer_history(
                 value["chats"] = serde_json::to_value(&chats).unwrap_or_default();
                 value["commits"] = serde_json::to_value(&commits).unwrap_or_default();
             }
+            value["remote"] = serde_json::json!(ax_memory::commit_show::repo_remote(root));
             Ok(HistoryAnswer {
                 text: format_overview(&chats, &commits, since_ms, until_ms, true),
                 value,
@@ -1176,6 +1194,7 @@ pub async fn answer_history(
                     "entries": entries,
                     "count": entries.len(),
                     "chats": chats,
+                    "remote": ax_memory::commit_show::repo_remote(root),
                 }),
             })
         }

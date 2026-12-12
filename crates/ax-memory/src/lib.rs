@@ -12,6 +12,7 @@ pub mod bench;
 pub mod bm25f;
 pub mod brain;
 pub mod capture;
+pub mod commit_show;
 pub mod embed;
 pub mod episodes;
 pub mod extract;

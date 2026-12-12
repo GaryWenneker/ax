@@ -185,9 +185,16 @@ What ax knows:
 
 The facts are in the FOUND block. Use only those facts; do not repeat the question. If they do not answer the question, say so in one sentence.
 
+When the facts are numbered ([1], [2], ...):
+- Write a bullet list, one bullet per piece of work that was done, said as its outcome in the past tense (for example: Stored agent turns in the vault), not as a quote of a chat.
+- Merge facts about the same work into one bullet; never write two bullets that say the same.
+- Leave out facts that are not about the topic of the question.
+- End each bullet with the numbers of its facts, like [1] or [2][5]. Cite only numbers from FOUND.
+- Never copy a fact that ends in … ; say what it did in your own words.
+
 Answer format:
 - First line: exactly one emoji as your reaction to the question (for example 👍 🎉 🤔 🔍 ✅), nothing else on that line.
-- Then a short Markdown answer: a few bullets or short paragraphs, a heading only when it helps. Keep it under 150 words.
+- Then a short Markdown answer: a few bullets or short paragraphs, a heading only when it helps. Keep it under 180 words.
 - Put code, JSON or XML in fenced blocks with a language tag (```json, ```xml, ```rust).
 - Answer in the language of the question (Dutch or English).";
 
@@ -368,14 +375,63 @@ fn memory_lines(memories: &Value) -> Vec<String> {
         .collect()
 }
 
+/// Numbered facts AX Admin already gathered, deduplicated and ranked
+/// (`history.evidence`: `[{n, kind, date, title, outcome}]`). The model cites them as `[n]`.
+fn evidence_lines(history: &Value) -> Option<Vec<String>> {
+    let list = history.get("evidence")?.as_array()?;
+    let mut out = Vec::new();
+    if let Some(topic) = history.get("topic").and_then(Value::as_str) {
+        if !topic.trim().is_empty() {
+            out.push(format!("Topic: {}", topic.trim()));
+        }
+    }
+    for item in list {
+        let n = item.get("n").and_then(Value::as_u64).unwrap_or(0);
+        if n == 0 {
+            continue;
+        }
+        let outcome = text(item, "outcome");
+        let title = text(item, "title");
+        out.push(format!(
+            "[{n}] {} {}: {}{}",
+            text(item, "date"),
+            text(item, "kind"),
+            clip(&title, 140),
+            if outcome.is_empty() || outcome == title {
+                String::new()
+            } else {
+                format!(" -> {}", clip(&outcome, 200))
+            }
+        ));
+    }
+    Some(out)
+}
+
 /// The FOUND block: memories first (they are short and dense), then history, capped at
 /// `cap` characters on whole lines. Returns the block and whether lines were left out.
+/// Numbered evidence from AX Admin (`history.evidence`) replaces both.
 pub fn build_context(
     history: Option<&Value>,
     memories: Option<&Value>,
     cap: usize,
 ) -> (String, bool) {
     let mut lines = Vec::new();
+    if let Some(evidence) = history.and_then(evidence_lines) {
+        let mut out = String::new();
+        let mut cut = false;
+        for line in evidence {
+            if out.len() + line.len() + 1 > cap {
+                cut = true;
+                break;
+            }
+            out.push_str(&line);
+            out.push('\n');
+        }
+        if out.is_empty() {
+            out.push_str("(nothing found)\n");
+        }
+        return (out, cut);
+    }
     let mem = memories.map(memory_lines).unwrap_or_default();
     if !mem.is_empty() {
         lines.push("Memories:".to_string());
@@ -928,6 +984,26 @@ mod tests {
         assert!(ctx.contains("turn \"fix login\": done"));
         assert!(ctx.contains("chat: we talked about login"));
         assert!(ctx.contains("2025-12-06"), "{ctx}");
+    }
+
+    #[test]
+    fn numbered_evidence_replaces_raw_history() {
+        let history = json!({"topic": "memory storage", "evidence": [
+            {"n": 1, "kind": "turn", "date": "2026-12-11", "title": "Store turns in the vault", "outcome": "Turns are stored as memories"},
+            {"n": 2, "kind": "commit", "date": "2026-12-10", "title": "Vault: keep engrams (#42)", "outcome": ""},
+            {"n": 0, "kind": "turn", "title": "skipped"}
+        ], "days": [{"day": "2026-12-11", "chats": [{"title": "raw"}]}]});
+        let (ctx, cut) = build_context(Some(&history), None, 10_000);
+        assert!(!cut);
+        assert!(ctx.starts_with("Topic: memory storage\n"), "{ctx}");
+        assert!(ctx.contains(
+            "[1] 2026-12-11 turn: Store turns in the vault -> Turns are stored as memories"
+        ));
+        assert!(ctx.contains("[2] 2026-12-10 commit: Vault: keep engrams (#42)\n"));
+        assert!(!ctx.contains("skipped") && !ctx.contains("raw"), "{ctx}");
+        for needle in ["[2][5]", "past tense", "Merge facts", "not about the topic"] {
+            assert!(SYSTEM_PROMPT.contains(needle), "{needle}");
+        }
     }
 
     #[test]
