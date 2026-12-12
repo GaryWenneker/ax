@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { askPlacement } from '../components/chat/chatModel';
 import Icon from './Icon';
 
 export interface Command {
@@ -32,11 +33,19 @@ export function rank(commands: readonly Command[], query: string): Command[] {
 }
 
 /** Cmd/Ctrl+K: jump to any page, rule, skill or setting. */
-export default function CommandPalette({ commands, onClose }: { commands: readonly Command[]; onClose: () => void }) {
+export default function CommandPalette({ commands, onClose, onAsk = null }: { commands: readonly Command[]; onClose: () => void; onAsk?: ((text: string) => void) | null }) {
   const [query, setQuery] = useState('');
   const [at, setAt] = useState(0);
   const list = useRef<HTMLUListElement>(null);
-  const shown = useMemo(() => rank(commands, query), [commands, query]);
+  // With an answer model on, any text can also be asked: "Ask ax" opens it as a new History chat.
+  const shown = useMemo(() => {
+    const ranked = rank(commands, query);
+    const place = onAsk ? askPlacement(query, ranked.map((c) => c.title)) : null;
+    if (!place || !onAsk) return ranked;
+    const text = query.trim();
+    const askCommand: Command = { id: 'ask-ax', title: `Ask ax: ${text}`, group: 'Ask', hint: 'A new chat on History', icon: 'sparkle', run: () => onAsk(text) };
+    return place === 'top' ? [askCommand, ...ranked] : [...ranked, askCommand];
+  }, [commands, query, onAsk]);
   // What opened it, read on the first render, before the search field takes the focus (as Dialog does).
   const [before] = useState(() => document.activeElement as HTMLElement | null);
   // Closing it (Escape, a click outside, or a command) would leave the focus on <body> (WCAG 2.4.3):
@@ -71,7 +80,7 @@ export default function CommandPalette({ commands, onClose }: { commands: readon
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Jump to a page, rule, skill or setting…"
+            placeholder={onAsk ? 'Jump to a page, rule, skill or setting, or ask ax…' : 'Jump to a page, rule, skill or setting…'}
             aria-label="Search commands"
             aria-controls="palette-list"
             aria-activedescendant={shown[at] ? `palette-${shown[at]?.id}` : undefined}
@@ -93,14 +102,15 @@ export default function CommandPalette({ commands, onClose }: { commands: readon
               data-index={index}
               role="option"
               aria-selected={index === at}
-              className="palette-item"
+              className={`palette-item${command.id === 'ask-ax' ? ' palette-item--ask' : ''}`}
+              data-testid={command.id === 'ask-ax' ? 'palette-ask' : undefined}
               onMouseEnter={() => setAt(index)}
               onMouseDown={(e) => { e.preventDefault(); choose(command); }}
             >
               <Icon name={command.icon} />
               <span className="palette-title">{command.title}</span>
               {command.hint && <span className="palette-hint">{command.hint}</span>}
-              <span className="palette-group mono">{command.group}</span>
+              {command.id === 'ask-ax' ? <kbd className="palette-enter" aria-label="Enter">↵</kbd> : <span className="palette-group mono">{command.group}</span>}
             </li>
           ))}
         </ul>

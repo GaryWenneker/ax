@@ -372,6 +372,10 @@ kbd {
 .palette-hint { flex: 1; min-width: 0; color: var(--text-dim); font-size: var(--fs-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .palette-group { margin-left: auto; color: var(--text-dim); font-size: 10.5px; letter-spacing: 0.1em; text-transform: uppercase; white-space: nowrap; }
 .palette-empty { padding: 18px; color: var(--text-dim); text-align: center; }
+.palette-item--ask .palette-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.palette-item--ask .codicon { color: var(--accent-text); }
+.palette-item--ask .palette-hint { flex: 0 1 auto; }
+.palette-enter { margin-left: auto; font-family: var(--font-mono); font-size: 11px; padding: 0 6px; border: 1px solid var(--border-hi); border-radius: 4px; color: var(--text); }
 
 /* ---------- Modes ---------- */
 .mode-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; padding: 4px 20px 8px; }

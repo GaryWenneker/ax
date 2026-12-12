@@ -5,7 +5,8 @@ import UpdateBanner from './components/UpdateBanner';
 import { footerBadge, type UpdateStatus } from './updateModel';
 import { useAccent } from './accent';
 import { ACCENTS } from './accentModel';
-import { ActiveConnectionContext, type ActiveConnection } from './activeConnection';
+import { ActiveConnectionContext, useActiveConnection, type ActiveConnection } from './activeConnection';
+import { answerStatus } from './components/ModelAnswer';
 import GridBackdrop from './components/GridBackdrop';
 import SettingsDialog from './components/SettingsDialog';
 import { holdNavigation } from './leaveGuard';
@@ -572,5 +573,18 @@ function Palette({ store, pages, go, mode, setMode, onClose, onSettings }: {
     if (pages.some((p) => p.id === 'shared-rules')) void store.fetch('ax_rules', {}).catch(() => {});
     if (pages.some((p) => p.id === 'shared-skills')) void store.fetch('ax_skill', {}).catch(() => {});
   }, [store, pages]);
-  return <CommandPalette commands={commands} onClose={onClose} />;
+  // With an answer model on, the palette also asks ax: the text opens a new chat on History.
+  const { id: connectionId } = useActiveConnection();
+  const [modelOn, setModelOn] = useState(false);
+  useEffect(() => {
+    let live = true;
+    if (pages.some((p) => p.id === 'memory-history')) void answerStatus(connectionId).then((st) => { if (live) setModelOn(st?.available === true); });
+    return () => { live = false; };
+  }, [connectionId, pages]);
+  const onAsk = useCallback((text: string) => {
+    // A new chat: what History kept from an earlier one goes.
+    try { window.sessionStorage.removeItem('ax-admin.chat.history'); } catch { /* blocked storage: History starts a chat anyway */ }
+    go('memory-history', text);
+  }, [go]);
+  return <CommandPalette commands={commands} onClose={onClose} onAsk={modelOn ? onAsk : null} />;
 }
