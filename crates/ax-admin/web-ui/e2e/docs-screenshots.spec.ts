@@ -591,8 +591,8 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
   },
   {
     // A period question in Dutch is answered by ax itself; a model that gives nothing usable
-    // (here: an empty answer) never turns it into "could not answer". The follow-up about the
-    // same period falls back to ax's own answer with a muted note.
+    // (here: an empty answer) never turns it into "could not answer". A follow-up the model
+    // fails on falls back to ax's own answer for the chat's period, with a muted note.
     name: 'ax-admin-detail-history-period-fallback', route: '/#/memory/history',
     ready: async (page) => {
       await mockAnswerModel(page, () => ({ reaction: '', text: '' }));
@@ -603,7 +603,7 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
       const first = chat.getByTestId('chat-msg-assistant').first();
       await expect(first.getByTestId('history-reply')).toBeVisible({ timeout: 30_000 });
       await expect(first.getByTestId('chat-summary-none')).toBeVisible({ timeout: 30_000 });
-      await chat.getByTestId('chat-composer').fill('wat is er gisteren gedaan?');
+      await chat.getByTestId('chat-composer').fill('en wat was daarvan het belangrijkste?');
       await chat.getByTestId('chat-composer').press('Enter');
       await expect(chat.getByTestId('chat-msg-assistant')).toHaveCount(2);
       await expect(chat.getByTestId('chat-msg-assistant').nth(1).getByTestId('chat-fellback')).toBeVisible({ timeout: 30_000 });

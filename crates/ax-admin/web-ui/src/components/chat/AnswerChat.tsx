@@ -44,7 +44,7 @@ export interface AnswerChatProps {
    * ax's own answer to a question, before any model: a follow-up that asks for the
    * earlier answer in another layout (a table, a list per day) is laid out by the page.
    */
-  ownAnswer?: ((question: string, first: boolean) => { text: string; reaction: string | null } | null) | undefined;
+  ownAnswer?: ((question: string, first: boolean) => { text: string; reaction: string | null; view?: string } | null) | undefined;
   /** With `pageFirst`: the model also writes a short summary on top of the page's answer (grounded; dropped when it fails). */
   summarize?: boolean;
   /**
@@ -260,7 +260,7 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
     const failed = () => { if (!own(true)) commit(update(chatRef.current, replyId, { state: 'failed' })); };
     const laidOut = ownAnswerRef.current?.(question.text, first) ?? null;
     if (laidOut) {
-      let next = update(chatRef.current, replyId, { text: laidOut.text, state: 'done', byPage: true, at: Date.now() });
+      let next = update(chatRef.current, replyId, { text: laidOut.text, state: 'done', byPage: true, at: Date.now(), ...(laidOut.view ? { view: laidOut.view } : {}) });
       next = setAxReaction(next, question.id, laidOut.reaction);
       commit(next);
       return;

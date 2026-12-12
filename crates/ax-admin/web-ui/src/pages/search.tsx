@@ -6,6 +6,8 @@ import {
 } from '../searchModel';
 import { useMeaningSearch, useSearchModels, useTermHits, type SearchModels } from '../searchAssist';
 import AnswerChat, { AnswerText } from '../components/chat/AnswerChat';
+import AskAxAnswer from '../components/AskAxAnswer';
+import { classify } from '../askAx';
 import type { ContextTurn } from '../components/chat/chatModel';
 import { checkAnswer } from '../groundedAnswer';
 import { languageOf } from '../historyAnswer';
@@ -95,6 +97,11 @@ export function SearchPage() {
   const sources = useMemo(() => hits.slice(0, 6), [hits]);
   const symbols = useMemo(() => answerSymbols(sources), [sources]);
   const requestFor = (question: string, conversation: ContextTurn[]) => ({ action: 'code', question, symbols, earlierTurns: conversation });
+  // A question that is not about code (history, rules, calls, status, specs, notes) goes to Ask ax's router.
+  const ownAnswer = (question: string, first: boolean) => {
+    const intents = first ? [] : classify(question);
+    return intents.length > 0 && !intents.includes('code') ? { text: question, reaction: '🧭', view: 'ask' } : null;
+  };
   const ground = (text: string, done: boolean) => {
     const evidence = codeEvidence(symbols);
     const lang = languageOf(term);
@@ -220,8 +227,9 @@ export function SearchPage() {
           about="over the top results"
           placeholder="Ask a follow-up about this code…"
           requestFor={requestFor}
+          ownAnswer={ownAnswer}
           ground={ground}
-          renderAnswer={(m, _first, shown) => (
+          renderAnswer={(m, _first, shown) => m.view === 'ask' ? <AskAxAnswer question={m.text} /> : (
             <div data-testid="search-answer">
               <AnswerText message={m} shown={shown} />
               {shown && m.state !== 'streaming' && <AnswerSources text={shown} sources={sources} onOpen={open} />}

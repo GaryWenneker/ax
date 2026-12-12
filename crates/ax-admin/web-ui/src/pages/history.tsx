@@ -505,9 +505,13 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
     if (again && named && again.label === named.label && topicOf(question).words.length === 0 && (periodQuestion || timeQuestion)) return pageAnswer;
     const ask = layoutAsk(question);
     const text = ask ? layoutAnswer(answer, ask, languageOf(question), time, dayLabel) : null;
-    return text ? { text, reaction: '📋' } : null;
+    if (text) return { text, reaction: '📋' };
+    // A follow-up about code, rules, calls, status, specs or notes goes to Ask ax's router.
+    if (!ask && isAskAxQuestion(question)) return { text: question, reaction: '🧭', view: 'ask' };
+    return null;
   };
   const renderAnswer = (m: ChatMessage, first: boolean) => {
+    if (m.view === 'ask') return <div data-testid="history-reply"><AskAxAnswer question={m.text} /></div>;
     if (m.byPage) return first ? <div data-testid="history-reply">{pageReply}</div> : m.text === pageText ? <div data-testid="history-reply"><Folded>{pageReply}</Folded></div> : null;
     if (answer?.kind !== 'search') return null;
     const reply = { phase: m.state === 'streaming' ? 'streaming' as const : 'done' as const, text: m.text, reaction: null, tokensPerSec: m.tokensPerSec ?? 0 };

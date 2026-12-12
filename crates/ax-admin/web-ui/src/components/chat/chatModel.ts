@@ -35,6 +35,8 @@ export interface ChatMessage {
   fellBack?: boolean;
   /** Assistant, by the page: the model's short summary on top, as far as it passed the grounding check. */
   summary?: string;
+  /** Assistant, by the page: a view of its own instead of the text, e.g. "ask" (Ask ax's routed answer). */
+  view?: string;
   /** Assistant, by the page: where the model's summary is. */
   summaryState?: 'pending' | 'streaming' | 'done' | 'failed';
   /** Assistant: tokens per second when it was written. */
@@ -218,6 +220,7 @@ function readMessage(v: unknown): ChatMessage | null {
   if (typeof v.replyTo === 'string') m.replyTo = v.replyTo;
   if (v.byPage === true) m.byPage = true;
   if (v.fellBack === true) m.fellBack = true;
+  if (typeof v.view === 'string') m.view = v.view;
   if (typeof v.summary === 'string') m.summary = v.summary;
   if (v.summaryState === 'done' || v.summaryState === 'failed') m.summaryState = v.summaryState;
   else if (v.summaryState === 'pending' || v.summaryState === 'streaming') m.summaryState = typeof v.summary === 'string' && v.summary ? 'done' : 'failed';

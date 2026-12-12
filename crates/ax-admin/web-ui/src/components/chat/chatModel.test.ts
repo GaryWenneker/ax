@@ -154,6 +154,7 @@ test('a page answer that stood in for the model, and its summary, survive a relo
   const back = loadChat(store, 'history');
   const answer = back.messages[1]!;
   assert.equal(answer.fellBack, true);
+  assert.equal(loadChat(store, 'history').messages[1]!.view, undefined);
   assert.equal(answer.byPage, true);
   // A summary cut off by the reload is kept as far as it got.
   assert.equal(answer.summaryState, 'done');
@@ -162,4 +163,11 @@ test('a page answer that stood in for the model, and its summary, survive a relo
   r = ask(emptyChat('x'), 'x');
   saveChat(store, 'h2', update(r.chat, r.replyId, { state: 'done', byPage: true, summaryState: 'pending' }));
   assert.equal(loadChat(store, 'h2').messages[1]!.summaryState, 'failed');
+});
+
+test("a routed answer keeps its view across a reload", () => {
+  const store = memStore();
+  const r = ask(emptyChat('q'), 'q');
+  saveChat(store, 'search', update(r.chat, r.replyId, { text: 'wie roept record_payment aan?', state: 'done', byPage: true, view: 'ask' }));
+  assert.equal(loadChat(store, 'search').messages[1]!.view, 'ask');
 });
