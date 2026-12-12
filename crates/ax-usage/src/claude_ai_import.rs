@@ -577,7 +577,7 @@ pub async fn import_conversations(
             }
             Placement::Project(root) => {
                 let pool = if dry_run
-                    && crate::project_store::history_db_path(&root).is_some_and(|p| !p.is_file())
+                    && crate::project_store::active_store_path(&root).is_some_and(|p| !p.is_file())
                 {
                     // A dry run creates no store: every turn is new there.
                     None

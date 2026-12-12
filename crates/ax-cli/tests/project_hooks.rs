@@ -111,30 +111,10 @@ async fn prompt_and_stop_hooks_never_store_unscoped_transcript_bodies() {
             .await
             .unwrap();
     assert_eq!(unscoped, 0);
-    // Project-owned rows live in the project's own store, `.ax/history.db`
-    // (see ax_usage::project_store), not in the home usage database.
-    let home_scoped: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM mcp_context_cache WHERE project IS NOT NULL")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(
-        home_scoped, 0,
-        "project tool results stay out of the home store"
-    );
-    let project_db = root.path().join(".ax").join("history.db");
-    let project_pool = sqlx::sqlite::SqlitePoolOptions::new()
-        .connect_with(
-            sqlx::sqlite::SqliteConnectOptions::new()
-                .filename(&project_db)
-                .read_only(true),
-        )
-        .await
-        .unwrap();
     let scoped: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM mcp_context_cache WHERE project = ?")
             .bind(ax_usage::project_scope(root.path()))
-            .fetch_one(&project_pool)
+            .fetch_one(&pool)
             .await
             .unwrap();
     assert!(

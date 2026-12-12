@@ -160,8 +160,9 @@ pub use pricing_sync::{
     PricingHistoryPoint, PricingStatus, PricingSyncReport, SourceSyncStatus,
 };
 pub use project_store::{
-    all_history_pools, backups_dir, history_db_path, known_project_roots, open_history_pool,
-    open_project_pool, project_ax_dir, HISTORY_DB_FILENAME,
+    active_store_path, all_history_pools, backups_dir, history_db_path, known_project_roots,
+    open_history_pool, open_project_pool, project_ax_dir, project_store_enabled,
+    HISTORY_DB_FILENAME,
 };
 pub use retention::{
     parse_retention_settings, prune_verbose_logs, read_retention_settings, RetentionLimit,

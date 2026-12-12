@@ -314,7 +314,7 @@ async fn legacy_evidence(
         add(&id, "activity", first, agent);
     }
     // The session event index stays in the home store.
-    let home = match crate::project_store::history_db_path(root) {
+    let home = match crate::project_store::active_store_path(root) {
         Some(_) => Some(crate::store::open_pool().await.map_err(|e| e.to_string())?),
         None => None,
     };
@@ -601,7 +601,7 @@ fn recovered_source(found_in: &[String]) -> &'static str {
 
 /// `<project>/.ax/backups` for a project, the home store's `backups` folder otherwise.
 fn backup_dir(root: &Path) -> PathBuf {
-    if crate::project_store::project_ax_dir(root).is_some() {
+    if crate::project_store::active_store_path(root).is_some() {
         return crate::project_store::backups_dir(root);
     }
     usage_db_path()

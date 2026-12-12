@@ -197,7 +197,7 @@ pub async fn export(root: &Path) -> Result<Export, String> {
         .map_err(err)?;
     let home = crate::store::open_pool().await.map_err(err)?;
     let home_path = crate::store::usage_db_path();
-    let native_path = crate::project_store::history_db_path(root).unwrap_or(home_path.clone());
+    let native_path = crate::project_store::active_store_path(root).unwrap_or(home_path.clone());
     export_with(root, &native, &native_path, Some((&home, &home_path))).await
 }
 /// `native` holds the project's history; `home` (when it is another file) the
@@ -392,7 +392,7 @@ fn string_kind(table: &str, column: &str) -> Option<&'static str> {
 }
 pub async fn project(root: &Path, origin: &str, path: &Path, rows: u64) -> Result<(), String> {
     let home = crate::store::open_pool().await.map_err(err)?;
-    if crate::project_store::history_db_path(root).is_none() {
+    if crate::project_store::active_store_path(root).is_none() {
         return project_with(root, origin, path, rows, &home).await;
     }
     let native = crate::project_store::open_project_pool(root)

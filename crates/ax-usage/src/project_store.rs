@@ -72,10 +72,20 @@ pub fn history_db_path(root: &Path) -> Option<PathBuf> {
     project_ax_dir(root).map(|ax| ax.join(HISTORY_DB_FILENAME))
 }
 
+/// `<root>/.ax/history.db` when that store is in use for `root`: an ax project
+/// with the per-project store on ([`project_store_enabled`]). `None` when the
+/// project's history is in the home store.
+pub fn active_store_path(root: &Path) -> Option<PathBuf> {
+    if !project_store_enabled() {
+        return None;
+    }
+    history_db_path(root)
+}
+
 /// Where backups of this project's history go: `<root>/.ax/backups`, or
 /// `~/.ax/backups` for a folder that is not a project.
 pub fn backups_dir(root: &Path) -> PathBuf {
-    match project_ax_dir(root) {
+    match active_store_path(root).and_then(|_| project_ax_dir(root)) {
         Some(ax) => ax.join("backups"),
         None => usage_db_path()
             .parent()
@@ -115,10 +125,59 @@ fn migrated() -> &'static tokio::sync::Mutex<HashSet<PathBuf>> {
     DONE.get_or_init(Default::default)
 }
 
-/// The history pool for `root`: the project's own `.ax/history.db` when `root`
-/// is an ax project, else the home store. One pool per file per process; the
-/// first open in a process moves the project's rows out of the home store.
+/// Whether a project's history is kept in its own `.ax/history.db`.
+///
+/// Off by default: the home store (`~/.ax/usage.db`) holds every project's
+/// sessions, turns and chats, and moving them is a migration that waits for
+/// the owner's go-ahead. Until then every read and write uses the home store,
+/// so nothing stored before disappears from Sessions, History, the Overview or
+/// the usage figures. `AX_PROJECT_HISTORY_STORE=1` turns the per-project store
+/// on (its own tests run with it on).
+pub fn project_store_enabled() -> bool {
+    if cfg!(test) {
+        return !matches!(
+            std::env::var("AX_PROJECT_HISTORY_STORE").as_deref(),
+            Ok("0")
+        );
+    }
+    std::env::var("AX_PROJECT_HISTORY_STORE").is_ok_and(|v| v == "1")
+}
+
+fn folded() -> &'static tokio::sync::Mutex<HashSet<PathBuf>> {
+    static DONE: std::sync::OnceLock<tokio::sync::Mutex<HashSet<PathBuf>>> =
+        std::sync::OnceLock::new();
+    DONE.get_or_init(Default::default)
+}
+
+/// The history pool for `root`: the home store, unless the per-project store
+/// is on ([`project_store_enabled`]); then the project's own `.ax/history.db`
+/// when `root` is an ax project. One pool per file per process.
+///
+/// With the home store, rows an earlier build already wrote into the project's
+/// `.ax/history.db` are copied into the home store once per process (never
+/// twice, nothing removed on either side), so they stay readable.
 pub async fn open_project_pool(root: &Path) -> Result<SqlitePool, AxError> {
+    if !project_store_enabled() {
+        let home = open_pool().await?;
+        if let Some(path) = history_db_path(root).filter(|p| p.is_file()) {
+            let mut done = folded().lock().await;
+            if !done.contains(&path) {
+                match fold_into_home(&home, root, &path).await {
+                    Ok(rows) => {
+                        if rows > 0 {
+                            tracing::info!(
+                                "ax: {rows} history row(s) of {} kept readable in the home store",
+                                path.display()
+                            );
+                        }
+                        done.insert(path);
+                    }
+                    Err(e) => tracing::warn!("ax: reading {}: {e}", path.display()),
+                }
+            }
+        }
+        return Ok(home);
+    }
     let Some(path) = history_db_path(root) else {
         return open_pool().await;
     };
@@ -286,6 +345,68 @@ async fn migrate_from_home(project: &SqlitePool, root: &Path, path: &Path) -> Re
     }
     register_project_store(root, path).await;
     Ok(())
+}
+
+/// Copies the rows a project's own store holds into the home store
+/// (`INSERT OR IGNORE`: a row the home store has is left as it is). Neither
+/// file loses a row. Returns the number of rows added.
+async fn fold_into_home(
+    home: &SqlitePool,
+    root: &Path,
+    project_path: &Path,
+) -> Result<u64, AxError> {
+    let variants = serde_json::to_string(&path_variants(root)).unwrap_or_else(|_| "[]".into());
+    let mut conn = home
+        .acquire()
+        .await
+        .map_err(|e| db_err("history read", e))?;
+    // Safe: a file path with quotes doubled.
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "ATTACH DATABASE '{}' AS proj",
+        sql_path(project_path)
+    )))
+    .execute(&mut *conn)
+    .await
+    .map_err(|e| db_err("history attach", e))?;
+    let result = async {
+        let mut tx = conn.begin().await.map_err(|e| db_err("history read", e))?;
+        let mut rows: u64 = 0;
+        for moved in MOVED {
+            let proj_cols = columns(&mut tx, "proj", moved.table).await?;
+            if proj_cols.is_empty() {
+                continue;
+            }
+            let main_cols = columns(&mut tx, "main", moved.table).await?;
+            let cols: Vec<&String> = main_cols.iter().filter(|c| proj_cols.contains(c)).collect();
+            if cols.is_empty() {
+                continue;
+            }
+            let list = cols
+                .iter()
+                .map(|c| format!("\"{c}\""))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let filter = moved.filter.replace("{s}", "proj");
+            // Safe: names come from the schema, values are bound.
+            let sql = format!(
+                "INSERT OR IGNORE INTO main.{t} ({list}) SELECT {list} FROM proj.{t} WHERE {filter}",
+                t = moved.table
+            );
+            rows += sqlx::query(sqlx::AssertSqlSafe(sql))
+                .bind(&variants)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| db_err(&format!("history read {}", moved.table), e))?
+                .rows_affected();
+        }
+        tx.commit().await.map_err(|e| db_err("history read", e))?;
+        Ok(rows)
+    }
+    .await;
+    let _ = sqlx::query("DETACH DATABASE proj")
+        .execute(&mut *conn)
+        .await;
+    result
 }
 
 /// Step one: copy the project's rows into its store, with the marker, in one
@@ -474,6 +595,16 @@ pub async fn all_history_pools() -> Vec<(Option<PathBuf>, SqlitePool)> {
     let mut out = Vec::new();
     if let Ok(home) = open_pool().await {
         out.push((None, home));
+    }
+    if !project_store_enabled() {
+        // Every project's history is in the home store; fold what an earlier
+        // build wrote into a project's own store into it first.
+        for root in known_project_roots().await {
+            if history_db_path(&root).is_some_and(|p| p.is_file()) {
+                let _ = open_project_pool(&root).await;
+            }
+        }
+        return out;
     }
     for root in known_project_roots().await {
         if !history_db_path(&root).is_some_and(|p| p.is_file()) {
