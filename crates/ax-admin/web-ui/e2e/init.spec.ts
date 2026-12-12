@@ -41,6 +41,14 @@ test('a new folder is initialized from the connect screen, started and connected
   await expect(commands).toContainText('AX_INIT_IDES=none');
   await expect(commands).toContainText(`--port ${PORT}`);
   await expect(commands).not.toContainText('--force');
+  // The Claude Code status line is on by default; unticked, ax init gets --no-statusline.
+  const statusline = blade.getByRole('checkbox', { name: /Claude Code status line/ });
+  await expect(statusline).toBeChecked();
+  await expect(commands).not.toContainText('--no-statusline');
+  await statusline.uncheck();
+  await expect(commands).toContainText('ax init . --non-interactive --profile clean --no-statusline');
+  await statusline.check();
+  await expect(commands).not.toContainText('--no-statusline');
   await shot(page, 'ax-admin-init-blade');
   await blade.getByTestId('init-run').click();
   const output = blade.getByTestId('init-output');

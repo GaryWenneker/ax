@@ -366,7 +366,7 @@ Opus 4.7 · ctx 20% · week 78% (resets Wed 15:00)
 **On the Usage page** three cards use it (`ax_cost` with `action: "limits"`):
 
 - **Plan limits (according to Claude)**: each window with its percentage, when it resets and a sparkline over 7, 30 or 90 days, with a dashed line at every reset.
-- **According to Claude vs according to ax**: Claude's week percentage next to the tokens ax saw in the same week, with and without cache reads, and why they differ: Claude reports a share of a limit, not tokens; cache reads are most of ax's total; cloud and remote sessions use the limit but leave no transcript on this machine (the card counts the sessions that reported to the status line without one); and list prices are not what a subscription costs.
+- **Claude vs ax** (according to Claude next to according to ax): Claude's week percentage next to the tokens ax saw in the same week, with and without cache reads, and why they differ: Claude reports a share of a limit, not tokens; cache reads are most of ax's total; cloud and remote sessions use the limit but leave no transcript on this machine (the card counts the sessions that reported to the status line without one); and list prices are not what a subscription costs.
 - **Top threads**: Claude Code sessions by share of the tokens in that week (subagents count toward their session), titled with Claude Code's own title from the transcript, else the session's first request without its envelope. The tokens ax cannot see are not computed: Claude gives a percentage, not a token total.
 
 ![ax-admin Usage: plan limits according to Claude, the same week in ax's tokens, and the top threads](/screenshots/ax-admin-detail-usage-limits.png)

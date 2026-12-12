@@ -1,11 +1,10 @@
 import { compact } from '../logModel';
 import { UI_LOCALE } from '../locale.ts';
 import {
-  LIMIT_RANGES, cacheReadShare, limitRangeLabel, limitTone, pctLabel, sparkline, threadTitle,
+  LIMIT_RANGES, cacheReadShare, limitRangeLabel, limitRangeWords, limitTone, pctLabel, sparkline, threadTitle,
   type Compare, type LimitRange, type LimitWindow, type PlanLimits, type Threads,
 } from '../planLimitsModel';
 import Code from './Code';
-import SessionLink from './SessionLink';
 import { Segmented } from '../ui/Controls';
 import Icon from '../ui/Icon';
 import { PageCard, PageEmpty, Skeleton } from '../ui/Layout';
@@ -34,12 +33,12 @@ function ago(ms: number): string {
 function Sparkline({ window: w, range }: { window: LimitWindow; range: LimitRange }) {
   const to = Date.now();
   const from = to - RANGE_MS[range];
-  const W = 220;
-  const H = 36;
+  const W = 400;
+  const H = 48;
   const s = sparkline(w.history, w.resets, from, to, W, H);
   return (
     <svg className="limit-spark" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" role="img"
-      aria-label={`${w.label} over ${limitRangeLabel(range)}: ${w.history.length} readings, ${w.resets.length} ${w.resets.length === 1 ? 'reset' : 'resets'}`}>
+      aria-label={`${w.label} over ${limitRangeWords(range)}: ${w.history.length} readings, ${w.resets.length} ${w.resets.length === 1 ? 'reset' : 'resets'}`}>
       <line className="limit-spark-grid" x1="0" x2={W} y1={H * 0.1} y2={H * 0.1} />
       {s.markers.map((x) => <line key={x} className="limit-spark-reset" x1={x} x2={x} y1="0" y2={H}><title>Reset</title></line>)}
       {s.path && <path className="limit-spark-line" d={s.path} />}
@@ -72,7 +71,7 @@ export function PlanLimitsCard({ limits, loading, unsupported, range, onRange, c
   return (
     <PageCard
       title="Plan limits (according to Claude)"
-      description="As Claude Code reports them to ax statusline: the share of each limit used and when it resets."
+      description="Share of each limit used, as Claude Code reports it to ax statusline."
       className={className}
       actions={<Segmented label="Limits history" value={range} options={LIMIT_RANGES} render={limitRangeLabel} onChange={onRange} />}
     >
@@ -84,6 +83,7 @@ export function PlanLimitsCard({ limits, loading, unsupported, range, onRange, c
         ) : (
           <>
             <ul className="limit-list" aria-label="Plan limits">
+              {/* fixed-list: the plan's limit windows, at most a handful (5h, week, per-model week) */}
               {limits.windows.map((w) => {
                 const tone = limitTone(w.usedPercentage);
                 return (
@@ -101,7 +101,7 @@ export function PlanLimitsCard({ limits, loading, unsupported, range, onRange, c
               })}
             </ul>
             <p className="hint">
-              {limits.snapshots.toLocaleString(UI_LOCALE)} {limits.snapshots === 1 ? 'reading' : 'readings'} in {limitRangeLabel(range).toLowerCase()}. Dashed lines are resets. Claude Code only sends the windows your plan has
+              {limits.snapshots.toLocaleString(UI_LOCALE)} {limits.snapshots === 1 ? 'reading' : 'readings'} in {limitRangeWords(range)}. Dashed lines are resets. Claude Code only sends the windows your plan has
               {limits.windows.some((w) => w.window === 'five_hour') ? '' : '; it sent no 5-hour window'}.
             </p>
           </>
@@ -117,7 +117,7 @@ export function ClaudeVsAxCard({ compare, loading, className }: { compare: Compa
   const share = ax ? cacheReadShare(ax) : 0;
   return (
     <PageCard
-      title="According to Claude vs according to ax"
+      title="Claude vs ax"
       description={compare?.basis === 'claude-week'
         ? `Claude's current week, ${new Date(compare.from).toLocaleString(UI_LOCALE, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} until now.`
         : 'The last 7 days: no week reading from Claude yet.'}
@@ -169,7 +169,7 @@ export function TopThreadsCard({ threads, compare, loading, className }: { threa
   return (
     <PageCard
       title="Top threads"
-      description={threads ? `Claude Code sessions by share of ${compact(threads.total)} tokens ax saw in the same window (subagents count toward their session).` : 'Claude Code sessions by token share.'}
+      description={threads ? `Claude Code sessions by share of ${compact(threads.total)} tokens in the same week; subagents count toward their session.` : 'Claude Code sessions by token share.'}
       className={className}
     >
       <div className="card-body usage-scroll">
@@ -179,7 +179,10 @@ export function TopThreadsCard({ threads, compare, loading, className }: { threa
               <ul className="thread-list" aria-label="Top threads">
                 {shown.map((t) => (
                   <li key={t.sessionId} className="thread-row">
-                    <SessionLink id={t.sessionId} hint={threadTitle(t)} max={56} />
+                    <span className="thread-name" title={`${threadTitle(t)}\nSession ${t.sessionId}${t.project ? `\n${t.project}` : ''}`}>
+                      <span className="thread-title">{threadTitle(t)}</span>
+                      <span className="thread-id mono">{t.sessionId.slice(0, 8)}</span>
+                    </span>
                     <span className="thread-bar" aria-hidden="true"><span style={{ width: `${Math.round(t.share * 100)}%` }} /></span>
                     <span className="thread-tokens num">{compact(t.tokens)}</span>
                     <span className="thread-share num">{t.share > 0 && t.share < 0.01 ? '<1%' : `${Math.round(t.share * 100)}%`}</span>

@@ -227,7 +227,7 @@ export default function InitBlade({ host, folder: initialFolder = '', port: init
               </label>
               <label className="init-check">
                 <input type="checkbox" checked={statusline} onChange={(e) => setStatusline(e.target.checked)} />
-                <span>Claude Code status line <span className="hint">(ax statusline records Claude's plan limits for the Usage page; a status line you have keeps running first)</span></span>
+                <span>Claude Code status line <span className="hint">(when Claude Code is connected, ax statusline records Claude's plan limits for the Usage page; a status line you have keeps running first)</span></span>
               </label>
             </div>
 

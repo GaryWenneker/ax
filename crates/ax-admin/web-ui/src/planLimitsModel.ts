@@ -13,7 +13,10 @@ const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 
 export const LIMIT_RANGES = ['7d', '30d', '90d'] as const;
 export type LimitRange = (typeof LIMIT_RANGES)[number];
-export const limitRangeLabel = (r: LimitRange): string => ({ '7d': '7 days', '30d': '30 days', '90d': '90 days' })[r];
+/** Short labels: the page's savings period already has a "7 days" choice. */
+export const limitRangeLabel = (r: LimitRange): string => r;
+const RANGE_WORDS: Record<LimitRange, string> = { '7d': '7 days', '30d': '30 days', '90d': '90 days' };
+export const limitRangeWords = (r: LimitRange): string => RANGE_WORDS[r];
 export const limitsArgs = (range: LimitRange): Record<string, unknown> => ({ action: 'limits', range });
 
 export interface LimitPoint { at: number; usedPercentage: number }
@@ -173,7 +176,7 @@ export function sparkline(points: readonly LimitPoint[], resets: readonly number
   return { path, markers: resets.filter((r) => r >= from && r <= to).map(x) };
 }
 
-/** The title shown for a thread: its own, else "Session" and the short id. */
+/** The title shown for a thread: its own, else "Untitled session" (the short id is shown beside it). */
 export function threadTitle(t: Thread): string {
-  return t.title ?? `Session ${t.sessionId.slice(0, 8)}`;
+  return t.title ?? 'Untitled session';
 }

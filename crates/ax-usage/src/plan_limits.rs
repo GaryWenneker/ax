@@ -354,7 +354,8 @@ pub async fn limits_report_with(
     let latest: Vec<Row> = sqlx::query_as(
         "SELECT l.captured_at_ms, l.window, l.used_percentage, l.resets_at_ms, l.session_id, l.model_name, l.claude_version
          FROM claude_plan_limit l
-         JOIN (SELECT window, MAX(id) AS id FROM claude_plan_limit GROUP BY window) m ON m.id = l.id",
+         WHERE l.id = (SELECT id FROM claude_plan_limit x WHERE x.window = l.window
+                       ORDER BY captured_at_ms DESC, id DESC LIMIT 1)",
     )
     .fetch_all(pool)
     .await
@@ -849,10 +850,15 @@ mod tests {
             .bind("<wake reason=\"mention\">\n  <project id=\"c\" type=\"project\">\n    <message trigger=\"true\" from=\"human\">Fix the build</message>\n  </project>\n</wake>")
             .execute(&pool).await.unwrap();
 
+        // A reading stored late (out of order) is history, not the latest.
+        let mut late = input.clone();
+        late.windows[0].used_percentage = 40.0;
+        record_with(&pool, &late, now - 2 * day).await.unwrap();
+
         let report = limits_report_with(&pool, "30d", now).await.unwrap();
         assert_eq!(report["current"][0]["usedPercentage"], 78.0);
         assert_eq!(report["current"][0]["resetsAt"], week_end);
-        assert_eq!(report["history"]["seven_day"].as_array().unwrap().len(), 3);
+        assert_eq!(report["history"]["seven_day"].as_array().unwrap().len(), 4);
         assert_eq!(report["resets"]["seven_day"], json!([now - 4 * day]));
         let compare = &report["compare"];
         assert_eq!(compare["basis"], "claude-week");

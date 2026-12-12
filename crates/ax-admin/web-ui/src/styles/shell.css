@@ -948,7 +948,7 @@ fieldset.drawer-editor { border: 0; margin: 0; min-width: 0; }
 }
 .page--fill.usage-dash > .usage-board--nolog { grid-template-rows: minmax(0, 1fr); grid-template-areas: "budget cost advice advice"; }
 .page--fill.usage-dash > .usage-board--limits {
-  grid-template-rows: minmax(0, 1.1fr) minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1.4fr) minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1fr);
   grid-template-areas: "limits limits compare threads" "chart chart budget cost" "tools tools detail cost" "tools tools busy advice";
 }
 .page--fill.usage-dash > .usage-board--nolog.usage-board--limits { grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); grid-template-areas: "limits limits compare threads" "budget cost advice advice"; }
@@ -956,7 +956,7 @@ fieldset.drawer-editor { border: 0; margin: 0; min-width: 0; }
 .usage-a-compare { grid-area: compare; }
 .usage-a-threads { grid-area: threads; }
 .limit-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
-.limit-row { display: grid; grid-template-columns: minmax(80px, auto) 64px minmax(80px, 1fr) minmax(120px, 1.2fr); grid-template-areas: "name pct bar spark" "reset reset when spark"; align-items: center; column-gap: 12px; row-gap: 2px; }
+.limit-row { display: grid; grid-template-columns: minmax(64px, auto) minmax(80px, 1fr) auto; grid-template-areas: "name bar pct" "reset reset when" "spark spark spark"; align-items: center; column-gap: 12px; row-gap: 4px; }
 .limit-name { grid-area: name; font-weight: 600; }
 .limit-pct { grid-area: pct; font-size: 1.35rem; font-weight: 600; text-align: right; }
 .limit-bar { grid-area: bar; height: 8px; border-radius: 4px; background: var(--surface-2, rgba(127,127,127,.15)); overflow: hidden; }
@@ -965,8 +965,8 @@ fieldset.drawer-editor { border: 0; margin: 0; min-width: 0; }
 .limit-row--danger .limit-bar > span { background: var(--danger, #f85149); }
 .limit-row--danger .limit-pct { color: var(--danger, #f85149); }
 .limit-reset { grid-area: reset; }
-.limit-when { grid-area: when; }
-.limit-spark { grid-area: spark; width: 100%; height: 36px; }
+.limit-when { grid-area: when; text-align: right; }
+.limit-spark { grid-area: spark; width: 100%; height: 48px; margin-top: 2px; border-bottom: 1px solid var(--border); }
 .limit-spark-line { fill: none; stroke: var(--accent); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
 .limit-spark-grid { stroke: var(--border); stroke-dasharray: 2 3; vector-effect: non-scaling-stroke; }
 .limit-spark-reset { stroke: var(--text-muted, #888); stroke-dasharray: 3 3; vector-effect: non-scaling-stroke; }
@@ -976,8 +976,13 @@ fieldset.drawer-editor { border: 0; margin: 0; min-width: 0; }
 .compare-why { margin-top: 10px; }
 .compare-why-list { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-size: .9rem; }
 .thread-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
-.thread-row { display: grid; grid-template-columns: minmax(0, 1fr) 60px 52px 40px; align-items: center; gap: 8px; }
-.thread-row .session-link { min-width: 0; overflow: hidden; }
+.thread-row { display: grid; grid-template-columns: minmax(0, 1fr) 56px 40px; grid-template-areas: "name name name" "bar tokens share"; align-items: center; gap: 8px; }
+.thread-name { grid-area: name; min-width: 0; display: flex; gap: 6px; align-items: baseline; }
+.thread-row .thread-bar { grid-area: bar; }
+.thread-tokens { grid-area: tokens; }
+.thread-share { grid-area: share; }
+.thread-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thread-id { flex: none; font-size: .75rem; color: var(--text-muted); }
 .thread-bar { height: 6px; border-radius: 3px; background: var(--surface-2, rgba(127,127,127,.15)); overflow: hidden; }
 .thread-bar > span { display: block; height: 100%; background: var(--accent); }
 .thread-tokens, .thread-share { text-align: right; }

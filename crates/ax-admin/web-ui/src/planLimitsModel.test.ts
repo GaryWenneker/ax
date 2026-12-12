@@ -35,7 +35,7 @@ test('the limits answer is read as Claude sent it', () => {
   assert.equal(p.compare?.sessionsWithoutTranscript, 1);
   assert.equal(p.threads?.top.length, 2);
   assert.equal(threadTitle(p.threads!.top[0]!), 'Release ax 2026.7.0');
-  assert.equal(threadTitle(p.threads!.top[1]!), 'Session b1e5a6d9');
+  assert.equal(threadTitle(p.threads!.top[1]!), 'Untitled session');
   assert.equal(p.statusline.state, 'ax');
   assert.equal(p.statusline.chained, 'my.sh');
 });
