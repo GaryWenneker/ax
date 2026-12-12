@@ -62,6 +62,22 @@
       ]
     },
     {
+      "name": "chat input focus style (Gary, 2026-12-12)",
+      "prompt": "chat input in AX Admin: composer, focus style",
+      "note": "The past on this topic must come along by itself: the approved focus-lap spec and its 27 Nov Vault decision; the rule is the safety net.",
+      "expect": [
+        "rule:admin-focus-lap",
+        "spec:admin-focus-lap",
+        "decision:admin-focus-lap"
+      ],
+      "forbid": [
+        "spec:link-plans-to-sessions-b38a9318-plan",
+        "audit:*",
+        "budget",
+        "rule:chocolatey-changelog"
+      ]
+    },
+    {
       "name": "Rust MCP change",
       "prompt": "Rust: make ax_expand in the MCP server keep the cache footer for truncated replies",
       "files": [

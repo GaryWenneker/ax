@@ -34,6 +34,12 @@ async fn real_prompts_get_the_policy_that_concerns_them_and_little_noise() {
     ax_policy::index_policy(ax.db_pool(), root, true)
         .await
         .unwrap();
+    // Approved specs are Vault decisions (what `ax_specs action=decisions
+    // apply=true` writes once on an existing project).
+    let backfill = ax_mcp::spec_decisions::sync_all(ax.db_pool(), root, true)
+        .await
+        .unwrap();
+    assert!(backfill["created"].as_u64().unwrap() > 0, "{backfill}");
     drop(ax);
     // Open audits like the ones every preflight used to carry.
     let audits = root.join(".ax/skill-audits");

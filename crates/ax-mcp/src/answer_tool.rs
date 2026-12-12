@@ -83,7 +83,7 @@ where
                 Found { history, memories }
             };
             // A follow-up in a chat: its earlier turns, oldest first.
-            let conversation = earlier_turns(&args);
+            let conversation = earlier_turns(args);
             let job = answer_model::start_answer(
                 &question,
                 found.history.as_ref(),
@@ -225,6 +225,14 @@ pub fn schema() -> Value {
     })
 }
 
+/// The earlier turns of the chat a follow-up belongs to (`earlierTurns`, `[{role, text}]`).
+/// Not named `conversation`: over remote MCP that key is a chat id and is checked as one.
+pub(crate) fn earlier_turns(args: &Value) -> Option<&Value> {
+    args.get("earlierTurns")
+        .or_else(|| args.get("conversation"))
+        .filter(|v| v.is_array())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -292,12 +300,4 @@ mod tests {
         assert_eq!(p["done"], true);
         assert_eq!(p["state"], "cancelled");
     }
-}
-
-/// The earlier turns of the chat a follow-up belongs to (`earlierTurns`, `[{role, text}]`).
-/// Not named `conversation`: over remote MCP that key is a chat id and is checked as one.
-pub(crate) fn earlier_turns(args: &Value) -> Option<&Value> {
-    args.get("earlierTurns")
-        .or_else(|| args.get("conversation"))
-        .filter(|v| v.is_array())
 }

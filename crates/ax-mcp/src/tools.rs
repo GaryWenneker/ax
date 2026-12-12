@@ -1964,10 +1964,17 @@ async fn preflight_as(
                 .map(|r| (format!("rule:{}", r.id), r.body.clone()))
                 .collect();
             let hits = crate::preflight_gate::matching_specs(ax.project_root(), &gate, &bodies, 2);
-            let block = crate::preflight_gate::specs_block(&hits);
+            let mut decisions = Vec::new();
+            for h in &hits {
+                decisions.push(crate::spec_decisions::decision_of(ax.db_pool(), &h.id).await);
+            }
+            let block = crate::preflight_gate::earlier_block(&hits, &decisions);
             if !block.is_empty() {
-                gate.count("specs", block.len(), true);
-                for h in &hits {
+                gate.count("earlier", block.len(), true);
+                for (h, d) in hits.iter().zip(decisions.iter()) {
+                    if d.is_some() {
+                        gate.shown.insert(format!("decision:{}", h.id));
+                    }
                     gate.shown.insert(format!("spec:{}", h.id));
                     gate.reasons.push((format!("spec:{}", h.id), h.via.clone()));
                 }
@@ -3158,12 +3165,45 @@ async fn specs_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 .and_then(Value::as_i64)
                 .ok_or("version is required")?;
             let revision = ax_usage::approve_revision(pool, &root, id, version, &[]).await?;
+            // The approval is also a decision in the Vault, so recall,
+            // history and preflight find it by topic.
+            let path = format!("docs/specs/{id}/SPEC.md");
+            let approval =
+                crate::spec_decisions::parse(id, &path, &revision.body).unwrap_or_else(|| {
+                    let mut spec = crate::spec_decisions::parse(
+                        id,
+                        &path,
+                        &format!(
+                            "Status: approved on {} (\"approved v{} with ax_specs\")\n{}",
+                            today_ymd(),
+                            revision.version,
+                            revision.body
+                        ),
+                    )
+                    .unwrap_or_default();
+                    spec.id = id.to_string();
+                    spec
+                });
+            let decision = crate::spec_decisions::sync(pool, &approval, true)
+                .await
+                .ok()
+                .and_then(|(_, memory)| memory);
             Ok(json!({
                 "text": format!("Approved {id} v{}.", revision.version),
                 "ok": true,
                 "version": revision.version,
                 "status": revision.status,
+                "decision": decision,
             }))
+        }
+        "decisions" => {
+            // Backfill or refresh the Vault decision of every approved spec
+            // under docs/specs. A dry run unless apply=true.
+            let apply = params
+                .get("apply")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            crate::spec_decisions::sync_all(pool, &root, apply).await
         }
         "import" => {
             // The project's own agent plan folders only (.claude/plans, .cursor/plans, …);
@@ -3176,7 +3216,7 @@ async fn specs_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             }))
         }
         other => Err(format!(
-            "unknown action: {other} (list, get, plan, save, approve, import)"
+            "unknown action: {other} (list, get, plan, save, approve, decisions, import)"
         )),
     }
 }
@@ -7278,6 +7318,25 @@ pub fn server_instructions(has_policy: bool) -> String {
          projectPath must identify this MCP server's project; connect a separate server for another monorepo project. Prefer ax over grep/read for code structure.",
     );
     s
+}
+
+/// Today as `YYYY-MM-DD` (UTC).
+fn today_ymd() -> String {
+    let days = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() / 86_400)
+        .unwrap_or(0) as i64;
+    // Civil from days (Howard Hinnant).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
 }
 
 #[cfg(test)]

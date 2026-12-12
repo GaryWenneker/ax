@@ -660,22 +660,37 @@ pub fn matching_specs(
     hits
 }
 
-/// The approved specs block: a short summary and where to read each one.
-pub fn specs_block(hits: &[SpecHit]) -> String {
+/// "Earlier on this topic": the approved specs this work touches, with when
+/// and by whom they were approved (from their Vault decision), a short
+/// summary and where to read each one.
+pub fn earlier_block(hits: &[SpecHit], decisions: &[Option<ax_memory::MemoryRow>]) -> String {
     if hits.is_empty() {
         return String::new();
     }
     let mut out = String::from(
-        "<ax_specs note=\"Approved specs this work touches. Follow them; read the spec before changing what it covers.\">\n",
+        "<ax_earlier note=\"Earlier on this topic: what was decided before. Follow it instead of designing from scratch; ask the user when the work seems to need something else. More: ax_history / ax_recall with the topic, ax_specs action=get.\">\n",
     );
-    for h in hits {
+    for (i, h) in hits.iter().enumerate() {
         let goal = ax_utils::truncate_chars(&h.goal, 220, "…");
+        let decided = decisions
+            .get(i)
+            .and_then(Option::as_ref)
+            .map(|m| {
+                let when = m
+                    .tags
+                    .iter()
+                    .find_map(|t| t.strip_prefix("approved:"))
+                    .map(|d| format!("approved {d}"))
+                    .unwrap_or_else(|| "approved".into());
+                format!("{when}; Vault decision {}", &m.id[..m.id.len().min(8)])
+            })
+            .unwrap_or_else(|| "approved".into());
         out.push_str(&format!(
-            "- {} (approved): {}. {} Read {}\n",
+            "- spec {} ({decided}): {}. {} Read {}\n",
             h.id, h.title, goal, h.path
         ));
     }
-    out.push_str("</ax_specs>\n");
+    out.push_str("</ax_earlier>\n");
     out
 }
 
@@ -692,8 +707,12 @@ pub fn load_feedback(root: &Path) -> Feedback {
 }
 
 /// Record that `shown` blocks were sent and `used` blocks were used.
+///
+/// Only a caller that reports what it used (`used`) gives evidence: without
+/// that report nothing is recorded, so blocks are never demoted just because
+/// agents do not send feedback.
 pub fn record_feedback(root: &Path, shown: &[String], used: &[String]) {
-    if !root.join(".ax").is_dir() || (shown.is_empty() && used.is_empty()) {
+    if !root.join(".ax").is_dir() || used.is_empty() {
         return;
     }
     let now = std::time::SystemTime::now()
@@ -867,6 +886,19 @@ mod tests {
         // 0.35 + a shared ui topic 0.3 = 0.65, times ~0.7 = ~0.46: still related.
         let s = gate.score("rule:x", &item);
         assert!(s.score < 0.5, "{}", s.score);
+    }
+
+    #[test]
+    fn no_used_report_records_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".ax")).unwrap();
+        let shown = vec!["rule:wcag-contrast".to_string()];
+        for _ in 0..10 {
+            record_feedback(dir.path(), &shown, &[]);
+        }
+        assert_eq!(load_feedback(dir.path()).weight("rule:wcag-contrast"), 1.0);
+        record_feedback(dir.path(), &shown, &shown);
+        assert!(load_feedback(dir.path()).weight("rule:wcag-contrast") > 1.0);
     }
 
     #[test]
