@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import Code from '../components/Code';
 import type { BulkAction } from '../components/BulkBar';
 import DataTable, { type DataColumn } from '../components/DataTable';
 import { callTool } from '../api';
@@ -400,7 +401,7 @@ export function RunDetail({ id }: { id: string }) {
           <Growing items={view.events} what="events">{(grown) => (<ol className="orch-times">
             {grown.map((event) => <li key={String(event.seq)}>{when(typeof event.at === 'number' ? event.at : null)}: {String(event.to).replace(/_/g, ' ')}{event.message ? ` (${String(event.message)})` : ''}</li>)}
           </ol>)}</Growing>
-          <pre className="orch-log" aria-label="Output">{view.lines.length === 0 ? 'No output.' : view.lines.map((line) => line.text).join('\n')}</pre>
+          <Code className="orch-log" aria-label="Output" text={view.lines.length === 0 ? 'No output.' : view.lines.map((line) => line.text).join('\n')} />
         </>
       )}
     </section>

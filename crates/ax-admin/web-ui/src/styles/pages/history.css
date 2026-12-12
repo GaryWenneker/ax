@@ -205,3 +205,36 @@
 @media (prefers-reduced-motion: reduce) {
   .reaction-bubble { animation: none; }
 }
+
+/* A request row without request text: the answer's first sentence, then a muted note. */
+.hx-turn-note { color: var(--text-dim); font-size: 0.9em; font-style: italic; }
+
+/* The other memories of a chat: one compact line each. */
+.hx-memories { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.hx-memories > li { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.hx-memory { display: inline-flex; align-items: center; gap: 6px; min-width: 0; padding: 3px 4px; border: 0; background: none; color: var(--text); font: inherit; font-size: 12.5px; text-align: left; }
+.hx-memory > .codicon { flex: none; font-size: 13px; color: var(--text-dim); }
+.hx-memory-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+button.hx-memory { cursor: pointer; border-radius: 4px; }
+button.hx-memory:hover .hx-memory-title, button.hx-memory:focus-visible .hx-memory-title { color: var(--text-hi); text-decoration: underline; text-underline-offset: 3px; }
+.hx-memory-session { flex: none; max-width: 40%; font-size: 11.5px; color: var(--text-dim); }
+
+/* The files a chat changed, as a folder tree. */
+.ft { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.ft-summary { margin: 0; font-size: 11.5px; }
+.ft-rows { list-style: none; margin: 0; padding: 4px 0; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-input); max-height: 420px; overflow: auto; }
+.ft-row { display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; height: 24px; padding-right: 10px; border: 0; background: none; color: var(--text); font: inherit; font-size: 12px; text-align: left; }
+button.ft-row { cursor: pointer; }
+button.ft-row:hover, button.ft-row:focus-visible { background: color-mix(in srgb, var(--accent-text) 8%, transparent); }
+.ft-chevron { flex: none; font-size: 12px; color: var(--text-dim); }
+.ft-icon { flex: none; font-size: 13px; color: var(--text-dim); }
+.ft-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ft-folder .ft-name { color: var(--text-hi); }
+.ft-count { flex: none; margin-left: auto; font-size: 11px; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+.ft-file--changed .ft-icon { color: var(--warn); }
+.ft-file--changed .ft-name { color: var(--text-hi); font-weight: 500; }
+.ft-file--other { color: var(--text-dim); }
+.ft-file--other .ft-name { color: var(--text-dim); }
+.ft-tag { flex: none; margin-left: auto; font-size: 10.5px; color: var(--text-dim); letter-spacing: 0.02em; }
+.ft-switch { color: var(--text-dim); font-size: 11.5px; }
+.ft-switch:hover { color: var(--text-hi); }

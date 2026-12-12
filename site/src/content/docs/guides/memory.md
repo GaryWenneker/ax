@@ -560,9 +560,11 @@ The timeline has one section per day. Its header stays at the top while you scro
 
 Open a chat to see:
 
-- its requests as a small timeline, each with its time and the answer;
+- its requests as a small timeline, each with its time and the answer; a request whose text was not recorded takes the first sentence of its answer as its title, with *no request recorded* beside it;
 - **Show more** where a request or answer is longer than the row, and **Read the full chat** where the history kept only its first line;
-- the files the session touched, the commits that followed in its folder, and the memories it stored;
+- the files the session touched and the commits that followed in its folder;
+- the files the chat changed as a folder tree: changed files highlighted, folders with their counts, and per folder **Show N other files**, which lists the files of that folder the chat did not change, greyed out as *not included*;
+- the other memories it stored as a short list; a memory whose title was a client wrapper (a relayed message, a background task) gets a readable title;
 - the session by its name with its short id beside it, and **Open session**, **Its memories** and **Its calls**.
 
 ![AX Admin History: an open chat with its requests, answers and the commits that followed](/screenshots/ax-admin-detail-history-chat.png)

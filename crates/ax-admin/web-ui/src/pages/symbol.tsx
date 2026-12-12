@@ -132,7 +132,7 @@ export function SymbolPage({ tools }: { tools: readonly Tool[] }) {
                 <SourceViewer key={entry.hit.id} source={entry.source} language={entry.hit.language} file={entry.hit.file} />
               ) : (
                 <PageEmpty title={entry ? 'No source stored for this symbol' : 'Nothing to show'}>
-                  {nodeQ.result?.text && !entry && <pre className="code-fallback">{nodeQ.result.text.trim()}</pre>}
+                  {nodeQ.result?.text && !entry && <Code className="code-fallback" language="markdown" text={nodeQ.result.text.trim()} />}
                 </PageEmpty>
               )
             ) : active.tool === 'ax_callers' || active.tool === 'ax_callees' ? (
@@ -399,7 +399,7 @@ function ImpactView({ loading, impact, text, error, onOpen }: { loading: boolean
   if (!impact) return null;
   if (impact.missing) return <PageEmpty title="No symbol with this name" />;
   if (impact.hits.length === 0) {
-    return <PageEmpty title="Nothing else is affected">{text && <pre className="code-fallback">{text.trim()}</pre>}</PageEmpty>;
+    return <PageEmpty title="Nothing else is affected">{text && <Code className="code-fallback" language="markdown" text={text.trim()} />}</PageEmpty>;
   }
   const max = Math.max(1, ...impact.files.map((f) => f.hits.length));
   const shown = file ? impact.files.filter((f) => f.file === file).flatMap((f) => f.hits) : impact.hits;

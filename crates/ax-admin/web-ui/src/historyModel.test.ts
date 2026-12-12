@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { burstRepos, commitsAfterChat, dayOf, filterArgs, groupByDay, looksClipped, parseHistory, periodEnd, periodStart, relativeDay, timelineOf, windowOf } from './historyModel.ts';
+import { burstRepos, commitsAfterChat, dayOf, filterArgs, groupByDay, looksClipped, parseHistory, periodEnd, periodStart, relativeDay, timelineOf, turnHeadline, windowOf } from './historyModel.ts';
 
 const at = (s: string) => Date.parse(s);
 
@@ -125,4 +125,16 @@ test('a clipped line and a relative day are recognised', () => {
   assert.equal(relativeDay('2026-12-12', now), 'Today');
   assert.equal(relativeDay('2026-12-11', now), 'Yesterday');
   assert.equal(relativeDay('2026-12-01', now), null);
+});
+
+test('a request row without request text takes the answer\'s first sentence as its title', () => {
+  assert.deepEqual(turnHeadline({ request: 'Ship it', answer: 'Done.' }), { title: 'Ship it', note: null, answer: 'Done.' });
+  assert.deepEqual(turnHeadline({ request: '', answer: 'Version 2026.11.0 was finished at 02:05. The release is published.' }), {
+    title: 'Version 2026.11.0 was finished at 02:05.', note: 'no request recorded', answer: 'The release is published.',
+  });
+  assert.deepEqual(turnHeadline({ request: '  ', answer: null }), { title: 'No request recorded', note: null, answer: null });
+  assert.equal(turnHeadline({ request: '<task-notification>', answer: null }).title, 'Background task finished');
+  const long = turnHeadline({ request: '', answer: `${'word '.repeat(40)}end` });
+  assert.ok(long.title.endsWith('…') && long.title.length <= 121);
+  assert.ok(long.answer?.startsWith('…'));
 });

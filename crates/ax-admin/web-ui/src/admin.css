@@ -396,3 +396,40 @@ a.nav-item:focus-visible { outline: 1px solid var(--accent-text); outline-offset
 .hl .hljs-strong { font-weight: 600; }
 .hl .hljs-emphasis { font-style: italic; }
 .hl .hljs-subst { color: var(--text); }
+
+/* Shell commands, coloured by shellTokens.ts. */
+.hl .sh-command { color: var(--hl-function); font-weight: 600; }
+.hl .sh-flag { color: var(--hl-key); }
+.hl .sh-string { color: var(--hl-string); }
+.hl .sh-placeholder { color: var(--hl-number); font-style: italic; }
+.hl .sh-variable { color: var(--hl-type); }
+.hl .sh-comment { color: var(--hl-comment); font-style: italic; }
+.hl .sh-operator { color: var(--text-dim); }
+
+/* Every code block: a copy button in its top-right corner on hover and focus. */
+.code-block { position: relative; min-width: 0; max-width: 100%; }
+.code-copy {
+  position: absolute; top: 6px; right: 6px; z-index: 1;
+  display: inline-flex; align-items: center; gap: 4px; height: 24px; min-width: 24px; padding: 0 5px;
+  border: 1px solid var(--border); border-radius: 4px; background: color-mix(in srgb, var(--bg-side) 92%, transparent);
+  color: var(--text-dim); font: inherit; font-size: 11px; cursor: pointer;
+  opacity: 0; transition: opacity var(--t-fast, 120ms), color var(--t-fast, 120ms);
+}
+.code-block:hover > .code-copy, .code-block:focus-within > .code-copy, .code-copy--done { opacity: 1; }
+.code-copy:hover, .code-copy:focus-visible { color: var(--text-hi); border-color: var(--accent-text); }
+.code-copy--done { color: var(--ok); }
+@media (hover: none) { .code-copy { opacity: 1; } }
+
+/* Markdown mixed with tag lines (a preflight answer). */
+.tagged-text { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.xml-tag { background: none; padding: 0; font-family: var(--font-mono); font-size: 12px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.tagged-block { border-left: 2px solid color-mix(in srgb, var(--hl-keyword) 45%, var(--border)); padding: 2px 0 2px 12px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.tagged-head { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+details.tagged-block > summary { cursor: pointer; list-style: none; }
+details.tagged-block > summary::-webkit-details-marker { display: none; }
+.tagged-chevron { flex: none; align-self: center; font-size: 12px; color: var(--text-dim); transition: transform var(--t-fast, 120ms); }
+details.tagged-block[open] > summary .tagged-chevron { transform: rotate(90deg); }
+.tagged-lines { flex: none; margin-left: auto; font-size: 11px; color: var(--text-dim); }
+.tagged-body { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.tagged-close { opacity: 0.7; }
+.tagged-line { min-width: 0; }

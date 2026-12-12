@@ -136,11 +136,21 @@ export function guessLanguage(text: string): string {
       JSON.parse(body);
       return 'json';
     } catch {
-      return '';
+      // A TOML table header also opens with a bracket.
+      if (!/^\[\[?[\w.\-" ]+\]\]?\s*$/m.test(body)) return '';
     }
   }
   if (/^---\r?\n/.test(body)) return 'yaml';
-  return looksLikeXml(body) ? 'xml' : '';
+  if (looksLikeXml(body)) return 'xml';
+  const lines = body.split(/\r?\n/).filter((l) => l.trim() && !/^\s*#(?!#)/.test(l));
+  // TOML: a [table] header and key = value lines.
+  if (lines.some((l) => /^\[\[?[\w.\-" ]+\]\]?\s*$/.test(l)) && lines.some((l) => /^[\w.\-"]+\s*=\s*\S/.test(l))) return 'toml';
+  // YAML: most lines are `key: value` or `- item`, at least two keys.
+  const yamlish = lines.filter((l) => /^\s*(- )?[\w.\-"]+:(\s|$)/.test(l) || /^\s*- \S/.test(l)).length;
+  if (lines.length >= 2 && yamlish >= Math.max(2, Math.ceil(lines.length * 0.8)) && lines.filter((l) => /^\s*[\w.\-"]+:(\s|$)/.test(l)).length >= 2) return 'yaml';
+  // Markdown: a heading, a fence or a list.
+  if (body.split(/\r?\n/).some((l) => /^#{1,6}\s+\S/.test(l) || /^\s*```/.test(l))) return 'markdown';
+  return '';
 }
 
 /**

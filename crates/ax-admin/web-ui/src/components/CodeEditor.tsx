@@ -19,7 +19,7 @@ const CodeEditor = forwardRef<HTMLTextAreaElement, Props>(function CodeEditor({ 
     <div className={`code-editor${readOnly ? ' is-readonly' : ''}${className ? ` ${className}` : ''}`}>
       <div className="code-editor-stack">
         {/* A trailing newline keeps the last, empty line as tall as the text area's. */}
-        <Code text={`${value}\n`} language={language} className="code-editor-colour" aria-hidden="true" />
+        <Code text={`${value}\n`} language={language} className="code-editor-colour" aria-hidden="true" copy={false} />
         <textarea
           ref={ref}
           {...rest}

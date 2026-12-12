@@ -169,7 +169,7 @@ const GLOBAL_ITEMS: { kind: 'rule' | 'skill'; id: string; level?: string; descri
   { kind: 'rule', id: 'ledger-append-only', level: 'WARNING', triggers: ['ledger', 'correction'], body: 'The ledger is append-only. A correction is a new row that reverses the old one; rows are never updated or deleted.\n' },
   { kind: 'rule', id: 'english-comments-in-code-only', level: 'INFO', triggers: ['comment'], body: 'Comments and identifiers in code are in English, whatever language the conversation is in.\n' },
   { kind: 'skill', id: 'release-checklist', description: 'Prepare a release: version bump, changelog, tag and the checks that must pass first. Use when the user asks to cut, prepare or ship a release.', triggers: ['release', 'changelog'], body: '1. Run the full test suite.\n2. Bump the version.\n3. Write the changelog entry.\n4. Tag and push.\n' },
-  { kind: 'skill', id: 'pr-review-comments', description: 'Review a colleague\'s pull request without changing their code: one question per comment, with a proposed text, before anything is posted.', triggers: ['review', 'pull request'], body: 'Read the diff first. Propose each comment and ask before posting it.\n' },
+  { kind: 'skill', id: 'pr-review-comments', description: 'Review a colleague\'s pull request without changing their code: one question per comment, with a proposed text, before anything is posted.', triggers: ['review', 'pull request'], body: 'Read the diff first. Propose each comment and ask before posting it.\n\nLink the work item to the pull request:\n\n```\naz repos pr work-item add --id <pr-id> --work-items <id> --org "https://dev.azure.com/acme"\n```\n' },
 ];
 
 async function seedGlobalPolicy(page: Page) {
@@ -324,10 +324,25 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
     ready: async (page) => {
       const frame = page.locator('.page-frame:not([hidden])');
       await frame.getByRole('radio', { name: 'All time' }).click();
+      seedChatMemories();
       const chat = frame.locator('.hx-chat').filter({ hasText: 'Make the call log details readable' }).first();
       await expect(chat).toBeVisible({ timeout: 30_000 });
       if (!(await chat.evaluate((el) => (el as HTMLDetailsElement).open))) await chat.locator('summary').click();
       await expect(chat.locator('.hx-chat-foot')).toBeVisible();
+      // The files the chat changed as a tree; the other files of src/ greyed out as not included.
+      const tree = chat.getByRole('group', { name: 'Files changed in this chat' });
+      await expect(tree).toBeVisible({ timeout: 30_000 });
+      // The first switch loads the folder listing; then open the folder that has other files.
+      const first = tree.getByRole('button', { name: /other files/ }).first();
+      if (await first.count()) {
+        await first.click();
+        const counted = tree.getByRole('button', { name: /^Show \d+ other files?, not included/ }).first();
+        await expect(counted.or(tree.locator('.ft-file--other').first())).toBeVisible({ timeout: 10_000 }).catch(() => undefined);
+        if (!(await tree.locator('.ft-file--other').count()) && await counted.count()) await counted.click();
+        await expect(tree.locator('.ft-file--other').first()).toBeVisible({ timeout: 10_000 }).catch(() => undefined);
+      }
+      // Tall enough for the requests, the commits, the file tree and the memories at once.
+      await page.setViewportSize({ width: 1440, height: 1700 });
       await page.waitForTimeout(800);
       // The open chat near the top, under the day's sticky header.
       await chat.evaluate((el) => { el.scrollIntoView({ block: 'start' }); el.closest('.content')?.scrollBy(0, -64); });
@@ -412,6 +427,30 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
       const sent = frame.getByRole('heading', { name: 'Sent to ax' });
       await expect(sent).toBeVisible({ timeout: 30_000 });
       await sent.evaluate((el) => { el.scrollIntoView({ block: 'start' }); el.closest('.log-scroll')?.scrollBy(0, -52); });
+    },
+  },
+  {
+    // Call log with an ax_preflight call open: its answer mixes Markdown with tag lines, each tag
+    // coloured and what a tag pair holds framed under the tag.
+    name: 'ax-admin-detail-call-preflight', route: '/#/activity/logs',
+    ready: async (page) => {
+      try { ax('preflight', '--prompt', 'Where are invoice totals rounded?'); } catch { /* shown as it is */ }
+      await page.reload();
+      await settled(page);
+      const frame = page.locator('.page-frame:not([hidden])');
+      const row = frame.getByTestId('call-log').getByRole('row').filter({ hasText: 'ax_preflight' }).first();
+      await expect(row).toBeVisible({ timeout: 30_000 });
+      const view = frame.getByTestId('preflight-view');
+      await page.waitForTimeout(500);
+      if (!(await view.count())) await row.getByRole('button', { name: /details of call/ }).first().click();
+      const answered = frame.getByRole('heading', { name: 'ax answered' });
+      await expect(answered).toBeVisible({ timeout: 30_000 });
+      await expect(view).toBeVisible();
+      // Tall enough for what was sent (a coloured command line) and the whole structured answer.
+      await page.setViewportSize({ width: 1440, height: 1500 });
+      const sent = frame.getByRole('heading', { name: 'Sent to ax' });
+      await sent.evaluate((el) => { el.scrollIntoView({ block: 'start' }); el.closest('.log-scroll')?.scrollBy(0, -52); });
+      await page.waitForTimeout(600);
     },
   },
   {
@@ -506,6 +545,27 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
     },
   },
   {
+    // Settings → Global policy, a skill open in the blade: the shell command in its preview in
+    // colour (program, flags, placeholders, strings) with the copy button of the block shown.
+    name: 'ax-admin-detail-skill-command', route: '/#/system/settings',
+    ready: async (page) => {
+      await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Global policy', exact: true }).click();
+      const panel = page.getByRole('region', { name: 'Global policy' });
+      await expect(panel.getByTestId('global-policy-summary')).toBeVisible();
+      await seedGlobalPolicy(page);
+      await panel.getByRole('button', { name: 'Edit the global skill pr-review-comments' }).click();
+      const blade = page.getByTestId('global-policy-editor');
+      const block = blade.locator('.code-block').filter({ has: page.locator('.sh-command') }).first();
+      await expect(block).toBeVisible({ timeout: 15_000 });
+      await expect(block.locator('.sh-placeholder').first()).toHaveText('<pr-id>');
+      await block.scrollIntoViewIfNeeded();
+      await block.hover();
+      const copy = block.getByRole('button', { name: 'Copy' });
+      await expect(copy).toBeVisible();
+      await expect(copy).toHaveCSS('opacity', '1');
+    },
+  },
+  {
     // Settings → Global policy, at its managers: who besides the owners may change global items.
     name: 'ax-admin-detail-global-policy-managers', route: '/#/system/settings',
     ready: async (page) => {
@@ -574,6 +634,27 @@ async function addMembers(page: Page, names: readonly string[]) {
       headers: { ...headers, 'mcp-session-id': session, 'mcp-protocol-version': '2025-11-25' },
       data: { jsonrpc: '2.0', id: 2 + i, method: 'tools/call', params: { name: 'ax_access', arguments: { action: 'members.add', display_name: name, roles: ['member'] } } },
     });
+  }
+}
+
+/**
+ * The memories of the open History chat: file changes (two in src/ of the sample project, the
+ * other files of src/ then show greyed as not included), a turn whose title is a client wrapper,
+ * and a decision. Made once.
+ */
+function seedChatMemories() {
+  const session = '7f3c2a91-5d4e-4b8a-9c11-2e6f0a1b3c4d';
+  let db: DatabaseSync | null = null;
+  try {
+    db = new DatabaseSync(path.join(ALPHA_DIR, '.ax', 'ax.db'), { timeout: 15_000 });
+    const now = Math.floor(Date.now() / 1000) - 7_000;
+    const put = db.prepare("INSERT OR IGNORE INTO memories (id, kind, title, body, files, source, created_at, updated_at, session_id, tier) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 't1')");
+    const changed = ['src/ledger.rs', 'src/money.rs', 'web/src/pages/logs.tsx', 'web/src/components/CallText.tsx', 'web/src/codeFormat.ts', 'web/src/codeFormat.test.ts', 'site/docs/call-log.md'];
+    changed.forEach((file, i) => put.run(`filechange-docs-${i}`, 'file_change', `changed ${file}`, `changed ${file}`, JSON.stringify([file]), 'turn', now + i, now + i, session));
+    put.run('turn-docs-relay', 'turn', '<project_claude_message session="session_01Docs" thread_id="cm', '<project_claude_message session="session_01Docs" thread_id="cmsg_01"> Make the call log readable', '[]', 'turn-hook', now + 20, now + 20, session);
+    put.run('decision-docs-1', 'decision', 'A slice of JSON is indented by a tolerant tokenizer, never by JSON.parse', 'JSON.parse fails on a slice; the tokenizer keeps going.', '[]', 'manual', now + 30, now + 30, session);
+  } catch { /* History shows what is there */ } finally {
+    db?.close();
   }
 }
 

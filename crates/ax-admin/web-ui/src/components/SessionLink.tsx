@@ -2,7 +2,7 @@ import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import { useActiveConnection } from '../activeConnection';
 import { callTool } from '../api';
 import { sessionDetailFrom, sessionListFrom } from '../memoryModel';
-import { SESSIONS_LIST_ARGS, listedSessionNames, needsSessionLookup, realSessionName, resolveSessionName } from '../sessionLinkModel';
+import { SESSIONS_LIST_ARGS, listedSessionNames, needsSessionLookup, resolveSessionName, sessionNameFromDetail } from '../sessionLinkModel';
 import { useQuery } from '../store/hooks';
 import Icon from '../ui/Icon';
 
@@ -38,8 +38,14 @@ function pump() {
         if (result.isError) return null;
         const detail = sessionDetailFrom(result.structuredContent);
         if (!detail) return null;
-        const first = [...detail.turns].sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0)).find((t) => t.summary.trim());
-        return realSessionName({ objective: detail.session.objective, title: detail.session.title, firstRequest: first?.summary ?? null });
+        return sessionNameFromDetail({
+          objective: detail.session.objective,
+          title: detail.session.title,
+          requests: detail.turns.map((t) => ({ at: t.startedAt, text: t.summary })),
+          agent: detail.session.agent,
+          source: detail.session.source,
+          createdAt: detail.session.createdAt,
+        });
       })
       .catch(() => null)
       .then((name) => {
@@ -65,7 +71,7 @@ const snapshot = () => version;
 /**
  * The name of a session for a link: the session list's name, else `hint` (a name
  * the page already holds), else a name looked up by id (batched and cached), else
- * the short id. `named` is false while only the short id is known.
+ * "Session". `named` is false while no name is known.
  */
 export function useSessionName(id: string, hint?: string | null): { name: string; named: boolean } {
   const connection = useActiveConnection();
@@ -95,13 +101,15 @@ export default function SessionLink({ id, hint, onOpen, action = 'Open session',
 }) {
   const { name, named } = useSessionName(id, hint);
   const shown = name.length > max ? `${name.slice(0, max - 1).trimEnd()}…` : name;
-  const shortId = id.length > 8 ? id.slice(0, 8) : id;
+  // A `session_01…` id of another client reads by what follows its prefix.
+  const bare = id.replace(/^session_/, '');
+  const shortId = bare.length > 8 ? bare.slice(0, 8) : bare;
   const title = `${named ? `${name}\n` : ''}${action === 'Open session' ? '' : `${action}\n`}Session ${id}`;
   const body = (
     <>
       <Icon name="comment-discussion" className="session-link-icon" />
       <span className="session-link-name">{shown}</span>
-      {named && <span className="session-link-id mono">{shortId}</span>}
+      <span className="session-link-id mono">{shortId}</span>
     </>
   );
   const cls = `session-link${named ? '' : ' session-link--unnamed'}${className ? ` ${className}` : ''}`;

@@ -4,6 +4,7 @@
 // is on; with it off the editor keeps its plain fields and makes no
 // orchestration call (SPEC-02 B21).
 import { useState } from 'react';
+import Code from '../components/Code';
 import { getPath, listValue, type Draft } from '../agentDraft';
 import {
   contextItems, controlText, controlsFrom, filterItems, itemOrigins, readinessFrom, readinessText,
@@ -190,7 +191,7 @@ export function PreviewView({ preview }: { preview: Record<string, unknown> }) {
             </dl>
             {typeof context.note === 'string' && <p className="hint">{context.note}</p>}
             {typeof context.text === 'string' && context.text !== '' && (
-              <details><summary>The text, as the run receives it</summary><pre className="orch-log" tabIndex={0} aria-label="The context text">{context.text}</pre></details>
+              <details><summary>The text, as the run receives it</summary><Code className="orch-log" tabIndex={0} aria-label="The context text" text={context.text} language="markdown" /></details>
             )}
           </>
         )}

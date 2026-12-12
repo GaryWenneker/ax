@@ -8,7 +8,7 @@ import { useModeAllows, useNavigation, usePersistentState, useQuery } from '../s
 import Icon from '../ui/Icon';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
 import '../styles/pages/insight.css';
-import { useLanguageReady } from '../components/Code';
+import { CopyCode, useLanguageReady } from '../components/Code';
 import { highlightLine } from '../graph/sourceHighlight';
 import { languageFromPath } from '../searchModel';
 import { Growing } from '../ui/InfiniteScroll';
@@ -328,12 +328,15 @@ function SourceView({ entry, onOpen }: { entry: ExploreEntry; onOpen: (name: str
   return (
     <div className="ex-source-wrap">
       {entry.sourceNote && <p className="hint ex-source-note"><Icon name="info" /> {entry.sourceNote}</p>}
+      <div className="code-block">
       <div className="ex-source" role="region" aria-label={`Source of ${entry.name}`} tabIndex={0} style={{ ['--ln-width' as string]: `${width + 1}ch` }}>
         <pre className="hl"><code>
           {lines.map((l, i) => (
             <span key={i} className="ex-line"><span className="ex-ln" aria-hidden={l.n === null}>{l.n ?? ''}</span><span className="ex-code" dangerouslySetInnerHTML={{ __html: highlightLine(l.text, ready ? language : '') }} />{'\n'}</span>
           ))}
         </code></pre>
+      </div>
+      <CopyCode text={lines.map((l) => l.text).join('\n')} />
       </div>
       <div className="ex-source-foot">
         {hidden > 0 && <button type="button" className="btn btn-subtle btn-sm" onClick={() => setOpen(true)}><Icon name="unfold" /> Show {hidden} more {hidden === 1 ? 'line' : 'lines'}</button>}

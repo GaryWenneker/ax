@@ -2,9 +2,12 @@ import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 're
 import { useActiveConnection } from '../activeConnection';
 import { callTool } from '../api';
 import Badge from '../components/Badge';
+import ChangedFileTree from '../components/ChangedFileTree';
 import SessionLink from '../components/SessionLink';
+import { splitChatMemories } from '../chatMemoryModel';
+import { cleanMarkupTitle } from '../taggedTextModel';
 import {
-  burstRepos, commitsAfterChat, dayOf, EMPTY_WINDOWS_TO_STOP, namesPeriod, filterArgs, folderName, looksClipped, parseHistory, parseRecall, periodArgs, periodEnd, periodStart, PERIODS, relativeDay, timelineOf, windowOf,
+  burstRepos, commitsAfterChat, turnHeadline, dayOf, EMPTY_WINDOWS_TO_STOP, namesPeriod, filterArgs, folderName, looksClipped, parseHistory, parseRecall, periodArgs, periodEnd, periodStart, PERIODS, relativeDay, timelineOf, windowOf,
   type HistoryAnswer, type HistoryChat, type HistoryCommit, type HistoryDay, type HistoryTurn, type Period, type TimelineItem,
 } from '../historyModel';
 import { ago, sessionDetailFrom } from '../memoryModel';
@@ -14,7 +17,13 @@ import { Growing, ScrollEnd, useGrowing, useMorePages } from '../ui/InfiniteScro
 import Icon from '../ui/Icon';
 import Thinking from '../ui/Thinking';
 import Typewriter from '../ui/Typewriter';
-import { composeAnswer } from '../historyAnswer';
+import { composeAnswer, languageOf } from '../historyAnswer';
+import { evidenceForModel, rankChats, rankMemories } from '../historyEvidence';
+import { isTimeQuestion, questionBounds } from '../historyTime';
+import { findRefs } from '../refLinks';
+import { HashChip, RefChips } from '../components/CommitView';
+import { GroundedAnswer, SourceBlade, TimeSpentAnswer, useEvidence, type Open } from '../components/GroundedAnswer';
+import '../styles/answer.css';
 import { fallbackReaction } from '../answerModel';
 import { ModelText, useModelReply } from '../components/ModelAnswer';
 import { PageCard, PageEmpty, PageHero, PageShell } from '../ui/Layout';
@@ -264,7 +273,8 @@ function ChatItem({ chat, day, links, startOpen }: { chat: HistoryChat; day: His
   const [open, setOpen] = useState(startOpen);
   const latest = Math.max(0, ...chat.turns.map((t) => t.atMs));
   const firstAt = Math.min(...chat.turns.map((t) => t.atMs));
-  const title = chat.title || chat.turns[chat.turns.length - 1]?.request || chat.session;
+  const raw = chat.title || chat.turns[chat.turns.length - 1]?.request || '';
+  const title = (cleanMarkupTitle(raw)?.title ?? raw) || 'Untitled chat';
   const folder = chat.sourceDir ?? chat.project;
   return (
     <li className="hx-item hx-item--chat">
@@ -290,14 +300,15 @@ function ChatItem({ chat, day, links, startOpen }: { chat: HistoryChat; day: His
 /** One request and its answer, with Show more for text longer than the row shows. */
 function TurnRow({ turn, onFull }: { turn: HistoryTurn; onFull: (() => void) | null }) {
   const [more, setMore] = useState(false);
-  const long = turn.request.length > 220 || (turn.answer?.length ?? 0) > 220;
+  const head = turnHeadline(turn);
+  const long = head.title.length > 220 || (head.answer?.length ?? 0) > 220;
   const clipped = looksClipped(turn.request) || looksClipped(turn.answer);
   return (
     <li className="hx-turn">
       <time className="hx-turn-time">{time(turn.atMs)}</time>
       <div className={`hx-turn-body${more ? ' hx-turn-body--open' : ''}`}>
-        <p className="hx-turn-request history-request">{turn.request || <span className="hint">(no request text)</span>}</p>
-        {turn.answer && <p className="hx-turn-answer history-answer"><Icon name="sparkle" />{turn.answer}</p>}
+        <p className="hx-turn-request history-request">{head.title}{head.note && <span className="hx-turn-note"> · {head.note}</span>}</p>
+        {head.answer && <p className="hx-turn-answer history-answer"><Icon name="sparkle" />{head.answer}</p>}
         {(long || clipped) && (
           <div className="hx-turn-more">
             {long && <button type="button" className="hx-link" onClick={() => setMore(!more)}>{more ? 'Show less' : 'Show more'}</button>}
@@ -318,6 +329,8 @@ function ChatDetail({ chat, day, links, title }: { chat: HistoryChat; day: Histo
   const open = links.canSession ? () => links.toSession(chat.session) : null;
   const files = detail?.session.files ?? [];
   const memories = detail?.memories ?? [];
+  const split = useMemo(() => splitChatMemories(memories), [memories]);
+  const openMemory = links.canVault ? (id: string) => links.toMemory(id) : null;
   return (
     <div className="hx-chat-body">
       <div className="hx-chat-section">
@@ -346,15 +359,22 @@ function ChatDetail({ chat, day, links, title }: { chat: HistoryChat; day: Histo
           )}</Growing>
         </div>
       )}
-      {memories.length > 0 && (
+      {split.files.length > 0 && (
+        <div className="hx-chat-section">
+          <h3 className="hx-section-title">Files changed in this chat</h3>
+          <ChangedFileTree stateKey={chat.session} files={split.files} onOpen={openMemory ? (f) => openMemory(f.memoryId) : null} />
+        </div>
+      )}
+      {split.others.length > 0 && (
         <div className="hx-chat-section">
           <h3 className="hx-section-title">Memories from this chat</h3>
-          <Growing items={memories} what="memories" step={8}>{(grown) => (
-            <ul className="hx-chips">{grown.map((m) => (
+          <Growing items={split.others} what="memories" step={8}>{(grown) => (
+            <ul className="hx-memories">{grown.map((m) => (
               <li key={m.id}>
-                {links.canVault
-                  ? <button type="button" className="chip chip--button" onClick={() => links.toMemory(m.id)}><Icon name="lightbulb" /> {m.title}</button>
-                  : <span className="chip"><Icon name="lightbulb" /> {m.title}</span>}
+                {openMemory
+                  ? <button type="button" className="hx-memory hx-link-row" onClick={() => openMemory(m.id)}><Icon name={m.kind === 'turn' ? 'comment' : 'lightbulb'} /> <span className="hx-memory-title">{m.title}</span></button>
+                  : <span className="hx-memory"><Icon name={m.kind === 'turn' ? 'comment' : 'lightbulb'} /> <span className="hx-memory-title">{m.title}</span></span>}
+                {m.session && <SessionLink id={m.session} max={40} className="hx-memory-session" />}
               </li>
             ))}</ul>
           )}</Growing>
@@ -386,45 +406,63 @@ function Hit({ icon, tone, when, title, children }: { icon: string; tone: 'chat'
 /**
  * The answer to a question or search, from all history (or the chosen period):
  * the days a period in the question names, or the turns, commits and chats that
- * hold its words, and the memories found by words or meaning.
+ * hold its words, and the memories found by words or meaning. A period the
+ * question names wins over the period buttons; a question about time spent is
+ * worked out from the request times. Every line of an answer cites its sources.
  */
 function Answer({ text, period, start, end, filters, links }: { text: string; period: Period; start: string; end: string; filters: Record<string, string>; links: SessionLinks }) {
-  // A period in the question ("yesterday", "gisteren") wins over the period buttons.
-  const bounds = namesPeriod(text) ? {} : periodArgs(period, start, end);
+  const named = useMemo(() => questionBounds(text, Date.now()), [text]);
+  const bounds: Record<string, string> = named ? (named.since && named.until ? { since: named.since, until: named.until } : {}) : periodArgs(period, start, end);
+  const sinceMs = bounds.since ? Date.parse(`${bounds.since}T00:00:00`) : null;
+  const untilMs = bounds.until ? Date.parse(`${bounds.until}T23:59:59.999`) : null;
+  const periodName = named ? named.label : PERIOD_LABEL[period];
+  const timeQuestion = isTimeQuestion(text);
+  const lang = languageOf(text);
   const historyArgs = useMemo(() => ({ query: text, limit: 50, ...AS_JSON, ...bounds, ...filters }), [text, JSON.stringify(bounds), filters]); // eslint-disable-line react-hooks/exhaustive-deps
   const recallArgs = useMemo(() => ({ query: text, limit: 20, ...bounds }), [text, JSON.stringify(bounds)]); // eslint-disable-line react-hooks/exhaustive-deps
   const history = useQuery('ax_history', historyArgs, { maxAgeMs: 30_000 });
   const recall = useQuery('ax_recall', recallArgs, { maxAgeMs: 30_000 });
   const answer = readHistory(history.result);
-  const memories = recall.result && !recall.result.isError ? parseRecall(recall.result.structuredContent) : [];
+  const rawMemories = recall.result && !recall.result.isError ? parseRecall(recall.result.structuredContent) : [];
+  const grounded = useEvidence(text, bounds, filters, history, rawMemories, recall.loading);
+  const memories = useMemo(() => rankMemories(rawMemories, grounded.topic, sinceMs, untilMs), [rawMemories, grounded.topic, sinceMs, untilMs]);
   const entries = answer?.kind === 'search' ? answer.entries : [];
-  const chats = answer?.kind === 'search' ? answer.chats : [];
+  const chats = useMemo(() => (answer?.kind === 'search' ? rankChats(answer.chats, grounded.topic, sinceMs, untilMs) : []), [answer, grounded.topic, sinceMs, untilMs]);
   const days = answer?.kind === 'overview' ? answer.days : [];
   const growDays = useGrowing(days, 'days', 7);
   const growEntries = useGrowing(entries, 'turns and commits');
   const growChats = useGrowing(chats, 'chats');
   const growMemories = useGrowing(memories, 'memories');
-  const waiting = history.loading || recall.loading;
-  const written = useMemo(() => (waiting ? [] : composeAnswer(text, answer, memories)), [waiting, text, answer, memories]);
-  // With an answer model on, it writes the answer from what was found; without, the page puts one together.
-  const found = !waiting && !history.error && answer !== null;
-  const model = useModelReply(text, found, history.result?.structuredContent, recall.result && !recall.result.isError ? recall.result.structuredContent : null);
-  const byModel = model.phase === 'thinking' || model.phase === 'streaming' || model.phase === 'done';
-  const reaction = waiting || model.phase === 'checking' ? null
+  const [open, setOpen] = useState<Open>(null);
+  const nav = useNavigation();
+  const waiting = history.loading || recall.loading || (answer?.kind === 'search' && grounded.waiting);
+  const written = useMemo(() => (waiting || answer?.kind !== 'overview' ? [] : composeAnswer(text, answer, memories)), [waiting, text, answer, memories]);
+  // With an answer model on, it writes the answer from what was found (numbered, so it cites); a time question is worked out, never written by the model.
+  const found = !waiting && !history.error && answer !== null && !timeQuestion;
+  const modelHistory = answer?.kind === 'search' ? evidenceForModel(grounded.topic, grounded.evidence) : history.result?.structuredContent;
+  const model = useModelReply(text, found, modelHistory, answer?.kind === 'search' ? null : (recall.result && !recall.result.isError ? recall.result.structuredContent : null));
+  const byModel = !timeQuestion && (model.phase === 'thinking' || model.phase === 'streaming' || model.phase === 'done');
+  const reaction = waiting || (!timeQuestion && model.phase === 'checking') ? null
     : byModel ? model.reaction
-      : fallbackReaction(answer, memories);
+      : timeQuestion ? '⏱️' : fallbackReaction(answer, memories);
+  const reply = timeQuestion
+    ? <TimeSpentAnswer since={bounds.since ?? null} until={bounds.until ?? null} periodName={periodName} lang={lang} filters={filters} links={links} />
+    : answer?.kind === 'search'
+      ? (model.phase === 'thinking' || (model.phase === 'streaming' && !model.text) ? <Thinking label="ax's model is writing" />
+        : <GroundedAnswer topic={grounded.topic} evidence={grounded.evidence} lang={lang} model={byModel ? model : null} repo={grounded.repo} links={links} />)
+      : byModel ? <ModelText reply={model} /> : <Typewriter paragraphs={written} />;
   return (
     <div className="hx-timeline history-days" data-testid="history-answer">
-      <PageCard className="history-reply hx-reply" title="Answer" {...(byModel ? { description: `Written by ax's local model${model.tokensPerSec > 0 ? ` · ${Math.round(model.tokensPerSec)} tokens/s` : ''}` } : {})}>
+      <PageCard className="history-reply hx-reply" title="Answer" {...(byModel ? { description: `Written by ax's local model from the sources below${model.tokensPerSec > 0 ? ` · ${Math.round(model.tokensPerSec)} tokens/s` : ''}` } : {})}>
         <div className="card-body">
           <div className="history-question" data-testid="history-question">
             <Icon name="account" />
             <p>{text}</p>
             {reaction && <span className="reaction-bubble" role="img" aria-label={`Reaction: ${reaction}`} data-testid="history-reaction" key={reaction}>{reaction}</span>}
           </div>
-          {waiting || model.phase === 'checking' ? <Thinking />
-            : byModel ? <div data-testid="history-reply"><ModelText reply={model} /></div>
-              : <div data-testid="history-reply"><Typewriter paragraphs={written} /></div>}
+          {named && named.period !== period && <p className="ga-period-note hint" data-testid="history-period-note"><Icon name="calendar" /> Using {named.label} from your question{period !== 'all' || named.period === 'all' ? `, not ${PERIOD_LABEL[period]}` : ''}.</p>}
+          {waiting || (!timeQuestion && model.phase === 'checking') ? <Thinking />
+            : <div data-testid="history-reply">{reply}</div>}
         </div>
       </PageCard>
       {waiting ? null
@@ -440,12 +478,17 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
               <ol className="hx-rail hx-rail--card" data-testid="history-entries">
                 {growEntries.grown.map((e) => (
                   <Hit key={`${e.kind}|${e.id}`} icon={e.kind === 'commit' ? 'git-commit' : 'comment'} tone={e.kind === 'commit' ? 'commit' : 'chat'} when={`${dayOf(e.atMs)} ${time(e.atMs)}`} title={new Date(e.atMs).toLocaleString(UI_LOCALE)}>
-                    <p className="hx-hit-title history-request">{e.kind === 'commit' && <code className="hx-hash">{shortHash(e.id)}</code>}{e.title}</p>
+                    <p className="hx-hit-title history-request">
+                      {e.kind === 'commit' && <HashChip hash={e.id} onOpen={() => setOpen({ kind: 'commit', hash: e.id })} />}
+                      {e.kind === 'commit' ? e.title : <button type="button" className="ga-link" onClick={() => setOpen({ kind: 'turn', id: e.id })}>{e.title}</button>}
+                      <RefChips refs={findRefs(`${e.title} ${e.outcome ?? ''}`, grounded.repo)} />
+                    </p>
                     {e.outcome && <p className="hx-hit-text history-answer">{e.outcome}</p>}
-                    {e.files.length > 0 && (
+                    {(e.files.length > 0 || (e.kind !== 'commit' && e.commits.length > 0)) && (
                       <ul className="hx-chips">
-                        {/* fixed-list: the first six files of one turn */}
-                        {e.files.slice(0, 6).map((f) => <li key={f}><span className="hx-file mono" title={f}><Icon name="file" />{f}</span></li>)}
+                        {/* fixed-list: the commits and first six files of one turn */}
+                        {e.kind !== 'commit' && e.commits.slice(0, 4).map((c) => <li key={c}><HashChip hash={c} onOpen={() => setOpen({ kind: 'commit', hash: c })} /></li>)}
+                        {e.files.slice(0, 6).map((f) => <li key={f}><button type="button" className="hx-file mono ga-file" title={`Open ${f} on the Files page`} onClick={() => nav.go('code-files', f)}><Icon name="file" />{f}</button></li>)}
                         {e.files.length > 6 && <li><span className="hx-count">+{e.files.length - 6} more</span></li>}
                       </ul>
                     )}
@@ -454,7 +497,7 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
               </ol>
               {growEntries.end}
             </PageCard>}
-            {chats.length > 0 && <PageCard className="hx-results" title="Chats" description="Requests and answers in any folder that hold these words.">
+            {chats.length > 0 && <PageCard className="hx-results" title="Chats" description="Requests and answers in any folder that hold these words, the closest first.">
               <ol className="hx-rail hx-rail--card" data-testid="history-chats">
                 {growChats.grown.map((c, i) => (
                   <Hit key={`${c.session}|${c.atMs}|${i}`} icon="comment-discussion" tone="chat" when={ago(c.atMs)} title={new Date(c.atMs).toLocaleString(UI_LOCALE)}>
@@ -462,7 +505,8 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
                     <p className="hx-hit-meta">
                       <span className="hx-count">{c.kind}</span>
                       {c.project && <span className="hx-repo" title={c.project}><Icon name="folder" />{folderName(c.project)}</span>}
-                      <SessionLink id={c.session} onOpen={links.canSession ? () => links.toSession(c.session) : null} max={48} />
+                      <SessionLink id={c.session} onOpen={() => setOpen({ kind: 'chat', session: c.session, at: c.atMs, snippet: c.snippet })} action="Show the chat" max={48} />
+                      <RefChips refs={findRefs(c.snippet, grounded.repo)} />
                     </p>
                   </Hit>
                 ))}
@@ -471,12 +515,15 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
             </PageCard>}
           </>
         )}
-      {!waiting && (memories.length > 0 || recall.error) && <PageCard className="hx-results" title="Memories" description="Decisions, fixes, lessons and agent turns that match, by their words and, with semantic search on, by meaning.">
+      {!waiting && !timeQuestion && (memories.length > 0 || recall.error) && <PageCard className="hx-results" title="Memories" description="Decisions, fixes, lessons and agent turns that match, by their words and, with semantic search on, by meaning; unconfirmed candidates last.">
         {recall.error ? <PageEmpty title="The memories could not be searched">{recall.error.split('\n')[0]}</PageEmpty> : (
           <ol className="hx-rail hx-rail--card" data-testid="history-memories">
             {growMemories.grown.map((m) => (
               <Hit key={m.id} icon={m.kind === 'turn' ? 'comment' : 'lightbulb'} tone="memory" when={m.createdAt ? ago(m.createdAt) : ''} title={m.createdAt ? new Date(m.createdAt).toLocaleString(UI_LOCALE) : ''}>
-                <p className="hx-hit-title history-request">{m.title}</p>
+                <p className="hx-hit-title history-request">
+                  {m.kind === 'turn' ? <button type="button" className="ga-link" onClick={() => setOpen({ kind: 'turn', id: m.id })}>{m.title}</button>
+                    : links.canVault ? <button type="button" className="ga-link" onClick={() => links.toMemory(m.id)} title="Open in the Vault">{m.title}</button> : m.title}
+                </p>
                 {m.excerpt && m.excerpt !== m.title && <p className="hx-hit-text history-answer">{m.excerpt}</p>}
                 <p className="hx-hit-meta"><span className="hx-kind">{m.kind}</span>{m.byMeaning && <span className="hx-count"><Icon name="sparkle" /> found by meaning</span>}</p>
               </Hit>
@@ -485,6 +532,7 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
         )}
         {growMemories.end}
       </PageCard>}
+      <SourceBlade open={open} links={links} onClose={() => setOpen(null)} />
     </div>
   );
 }

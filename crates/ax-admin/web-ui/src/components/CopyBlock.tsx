@@ -1,5 +1,4 @@
 import { useRef, useState } from 'react';
-import { shellTokens } from '../shellTokens';
 import Code from './Code';
 
 interface Props {
@@ -38,12 +37,7 @@ export default function CopyBlock({ label, value, shell = false, language }: Pro
           {state === 'copied' ? 'Copied' : 'Copy'}
         </button>
       </div>
-      {shell ? (
-        <pre ref={pre} className="admin-copy-code" tabIndex={0}>
-          {shellTokens(value).map((token, i) =>
-            token.kind === 'text' ? token.text : <span key={i} className={`admin-sh-${token.kind}`}>{token.text}</span>)}
-        </pre>
-      ) : <Code ref={pre} className="admin-copy-code" tabIndex={0} text={value} language={language} />}
+      <Code ref={pre} className="admin-copy-code" tabIndex={0} text={value} language={shell ? 'bash' : language} copy={false} />
       {state === 'select' && <span className="admin-field-hint" role="status">Copying is not allowed here; the text is selected, press Ctrl+C or ⌘C.</span>}
     </div>
   );

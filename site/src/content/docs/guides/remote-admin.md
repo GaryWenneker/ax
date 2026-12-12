@@ -398,6 +398,12 @@ Call log:
 
 ![An open call: what was sent to ax and what it answered, secrets masked](/screenshots/ax-admin-detail-call-exchange.png)
 
+An `ax_preflight` answer opens as a structured view: the project as a path chip, the policy as one card with its rules and skills as chips coloured by level (critical red, warning amber, info blue; a click opens the rule or skill, a redacted one stays muted), each audit of a skill or rule as a warning card with its findings, the chat with its session by name, and the other sections as cards that fold. A tag ax does not know stays a coloured tag around its own framed block. **Raw** shows the answer exactly as ax sent it. A command line that was sent, such as `preflight --prompt …`, is coloured as a shell command:
+
+![An open ax_preflight call: the command that was sent in colour, and the answer as a structured view with the policy card and its rule chips](/screenshots/ax-admin-detail-call-preflight.png)
+
+Every code, command or data block in AX Admin is coloured by its language: shell (program, flags, strings, placeholders such as `<id>`), JSON, XML, YAML, TOML and Markdown, also a block without a language named, which is recognised by its content. Hover a block, or move the keyboard focus into it, for the copy button in its top-right corner; it copies the exact text and says **Copied**.
+
 A JSON answer that is a slice of a larger one is indented and coloured all the same; the raw data of the call follows below it:
 
 ![An open call: a JSON answer pretty-printed and coloured, and the raw data of the call](/screenshots/ax-admin-detail-call-json.png)

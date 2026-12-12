@@ -37,6 +37,10 @@ Connect [ax-admin](/guides/remote-admin/) to the environment and open **Settings
 
 ![A global rule open in the blade: its settings, the Markdown text in colour beside the preview, and Delete, Cancel and Save](/screenshots/ax-admin-detail-global-policy-blade.png)
 
+A command in a rule or skill is coloured in the preview, also in a fence without a language, and the block shows its copy button on hover:
+
+![A global skill open in the blade: a shell command in its preview in colour, with placeholders such as <pr-id>, and the copy button of the block](/screenshots/ax-admin-detail-skill-command.png)
+
 ![Settings, Global policy in ax-admin: who may change global rules and skills, with Appoint and Revoke for an owner](/screenshots/ax-admin-detail-global-policy-managers.png)
 
 ## Appoint managers from the command line

@@ -1,6 +1,8 @@
 // How an `ax_history` answer reads for the History page: what was done in a
 // period, day by day, or the turns, commits and chats about one topic.
 
+import { cleanMarkupTitle } from './taggedTextModel.ts';
+
 export interface HistoryTurn {
   atMs: number;
   turn: string;
@@ -320,4 +322,30 @@ export function relativeDay(day: string, now: number): string | null {
   if (day === dayOf(now)) return 'Today';
   if (day === dayOf(now - DAY_MS)) return 'Yesterday';
   return null;
+}
+
+/**
+ * What a request row says. A request is shown as written; a request that is only
+ * a client wrapper (`<task-notification>`) gets a clean title. Without request
+ * text the answer's first sentence is the title, with "no request recorded"
+ * muted beside it, and the answer goes on from there.
+ */
+export function turnHeadline(turn: { request: string; answer: string | null }): { title: string; note: string | null; answer: string | null } {
+  const request = turn.request.trim();
+  const answer = turn.answer?.trim() || null;
+  if (request) {
+    const clean = cleanMarkupTitle(request);
+    return { title: clean ? clean.title : turn.request, note: null, answer };
+  }
+  if (!answer) return { title: 'No request recorded', note: null, answer: null };
+  const flat = answer.replace(/\s+/g, ' ');
+  const end = /[.!?](\s|$)/.exec(flat);
+  let title = end && end.index < 140 ? flat.slice(0, end.index + 1) : flat.slice(0, 120);
+  let rest = flat.slice(title.length).trim();
+  if (!end || end.index >= 140) {
+    // No sentence end close by: cut at a word and go on with "…".
+    const cut = title.lastIndexOf(' ');
+    if (flat.length > 120 && cut > 60) { title = `${title.slice(0, cut)}…`; rest = `…${flat.slice(cut + 1)}`; }
+  }
+  return { title, note: 'no request recorded', answer: rest || null };
 }
