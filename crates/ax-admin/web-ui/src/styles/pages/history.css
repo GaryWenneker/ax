@@ -169,8 +169,14 @@
 .notes-buttons { display: flex; gap: 4px; }
 .history-reply .typewriter p { margin: 0 0 8px; line-height: 1.6; font-size: 1.02em; }
 .history-reply .typewriter p:last-child { margin-bottom: 0; }
-.typewriter-caret { display: inline-block; width: 0.5em; height: 1em; margin-left: 2px; vertical-align: -0.12em; background: var(--accent-text); animation: typewriter-blink 0.9s steps(1) infinite; }
-@keyframes typewriter-blink { 50% { opacity: 0; } }
+/* While text is written: a tiny ax mark drawing its strokes in turn, and a spinner word. */
+.writing-mark { display: inline-flex; align-items: center; gap: 6px; margin-left: 6px; vertical-align: -0.1em; white-space: nowrap; }
+.writing-mark-svg { width: 1.35em; height: auto; overflow: visible; }
+.writing-mark-svg path { fill: color-mix(in srgb, var(--accent-text) 18%, transparent); stroke: var(--accent-text); stroke-width: 7; stroke-linejoin: round; stroke-dasharray: 1; stroke-dashoffset: 1; animation: wm-draw 2.4s ease-in-out infinite; }
+.writing-mark-svg .wm-b { animation-delay: 0.25s; }
+.writing-mark-svg .wm-c { animation-delay: 0.5s; fill: var(--accent-text); }
+@keyframes wm-draw { 0% { stroke-dashoffset: 1; fill-opacity: 0; } 45%, 70% { stroke-dashoffset: 0; fill-opacity: 1; } 100% { stroke-dashoffset: -1; fill-opacity: 0; } }
+.writing-mark-verb { font-size: var(--fs-xs); font-weight: 600; color: var(--accent-text); animation: thinking-in 0.35s ease-out; }
 .thinking { display: flex; align-items: center; gap: 10px; min-height: 28px; }
 .thinking-tick { font-family: var(--font-mono, monospace); font-size: 1.25em; color: var(--accent-text); width: 1em; text-align: center; }
 .thinking-verb {
@@ -185,7 +191,8 @@
 @keyframes thinking-shimmer { from { background-position: 100% 0; } to { background-position: -150% 0; } }
 @keyframes thinking-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) {
-  .thinking-verb, .typewriter-caret { animation: none; }
+  .thinking-verb, .writing-mark-verb, .writing-mark-svg path { animation: none; }
+  .writing-mark-svg path { stroke-dashoffset: 0; }
   .thinking-verb { color: var(--text-dim); background: none; }
 }
 /* The question with the model's reaction, like a chat reaction. */

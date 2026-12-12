@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useActiveConnection } from '../activeConnection';
 import { callTool } from '../api';
 import Badge from '../components/Badge';
@@ -27,8 +27,10 @@ import { findRefs, remoteToWeb } from '../refLinks';
 import { correctionAnswer, layoutAnswer, layoutAsk } from '../followUp';
 import { shapeAsk, type Shape } from '../answerViews';
 import PeriodAnswerView from '../components/answer/PeriodAnswerView';
+import { CodeAnswerView, PeriodFilesAnswer } from '../components/answer/FilesAnswerView';
+import { fileAsk } from '../fileAnswers';
 import { HashChip, RefChips, RefText } from '../components/CommitView';
-import { GroundedAnswer, SourceBlade, FilesChangedAnswer, TimeSpentAnswer, useEvidence, type Open } from '../components/GroundedAnswer';
+import { GroundedAnswer, SourceBlade, TimeSpentAnswer, useEvidence, type Open } from '../components/GroundedAnswer';
 import '../styles/answer.css';
 import { fallbackReaction, startArgs } from '../answerModel';
 import AnswerChat, { Folded } from '../components/chat/AnswerChat';
@@ -476,7 +478,7 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
   const pageReply = askQuestion
     ? <AskAxAnswer question={text} />
     : fileQuestion
-    ? <FilesChangedAnswer since={bounds.since ?? null} until={bounds.until ?? null} periodName={periodWords(periodName, lang)} lang={lang} filters={filters} links={links} />
+    ? <PeriodFilesAnswer since={bounds.since ?? null} until={bounds.until ?? null} filters={filters} path={fileAsk(text)?.kind === 'files' ? (fileAsk(text) as { path: string | null }).path : null} periodName={periodWords(periodName, lang)} lang={lang} />
     : timeQuestion
     ? <TimeSpentAnswer since={bounds.since ?? null} until={bounds.until ?? null} periodName={periodName} lang={lang} filters={filters} links={links} />
     : answer?.kind === 'search'
@@ -518,11 +520,17 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
     const words = periodWords(b.label, languageOf(question)).toLowerCase();
     return composeAnswer(question, parsed, [], { words, since: b.since, until: b.until }).join('\n\n');
   };
+  // The period the chat's last answer was about: a follow-up about another period moves it, so
+  // a correction after "wat gebeurde er vandaag?" speaks of today. Reset with a new question.
+  const pageQuestion = text;
+  const lastPeriod = useRef<{ key: string; label: string; since: string; until: string | null } | null>(null);
   const periodInWords = (lang: 'nl' | 'en') => {
-    if (!named || !bounds.since) return null;
+    const last = lastPeriod.current?.key === text ? lastPeriod.current : null;
+    const p = last ?? (named && bounds.since ? { label: named.label, since: bounds.since, until: bounds.until ?? null } : null);
+    if (!p) return null;
     const day = (d: string) => new Date(`${d}T12:00:00`).toLocaleDateString(lang === 'nl' ? 'nl-NL' : UI_LOCALE, { weekday: 'long', day: 'numeric', month: 'long' });
-    const until = bounds.until && bounds.until !== bounds.since ? ` – ${day(bounds.until)}` : '';
-    return `${periodWords(named.label, lang).toLowerCase()} (${day(bounds.since)}${until})`;
+    const until = p.until && p.until !== p.since ? ` – ${day(p.until)}` : '';
+    return `${periodWords(p.label, lang).toLowerCase()} (${day(p.since)}${until})`;
   };
   // ax answers these follow-ups itself, before any model: a correction about the date, the
   // same or another period, and a layout of what it found ("zet het in een tabel").
@@ -533,10 +541,27 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
     if (fix) return { text: fix, reaction: null };
     const again = questionBounds(question, Date.now());
     const bare = topicOf(question).words.length === 0;
-    if (again && named && again.label === named.label && bare && (periodQuestion || timeQuestion)) return { text: ownText(question), reaction: null };
+    // Files ("welke bestanden…", "wat is er aan X veranderd") and code ("laat de code van X zien"):
+    // ax's own data as a tree with diffs, or the source in colour.
+    const fa = fileAsk(question);
+    if (fa?.kind === 'code') return { text: `\`${fa.symbol}\``, reaction: null, view: `code:${fa.symbol}` };
+    if (fa?.kind === 'files') {
+      // The period the follow-up names, else the chat's own.
+      const b = again ?? { label: named?.label ?? periodName, since: bounds.since ?? null, until: bounds.until ?? null };
+      const words = periodWords(b.label, lang);
+      const text = fa.path ? (lang === 'nl' ? `Wijzigingen aan ${fa.path}, ${words.toLowerCase()}` : `Changes to ${fa.path}, ${words.toLowerCase()}`) : (lang === 'nl' ? `Gewijzigde bestanden, ${words.toLowerCase()}` : `Changed files, ${words.toLowerCase()}`);
+      return { text, reaction: null, view: `files:${JSON.stringify({ lang, label: b.label, since: b.since ?? null, until: b.until ?? null, path: fa.path })}` };
+    }
+    if (again && named && again.label === named.label && bare && (periodQuestion || timeQuestion)) {
+      lastPeriod.current = null;
+      return { text: ownText(question), reaction: null };
+    }
     if (again && (!named || again.label !== named.label)) {
       const text = await periodAnswer(question);
-      if (text) return { text, reaction: null };
+      if (text) {
+        if (again.since) lastPeriod.current = { key: pageQuestion, label: again.label, since: again.since, until: again.until };
+        return { text, reaction: null };
+      }
     }
     const ask = layoutAsk(question);
     const text = ask ? layoutAnswer(answer, ask, lang, time, dayLabel) : null;
@@ -551,6 +576,11 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
   };
   const renderAnswer = (m: ChatMessage, first: boolean) => {
     if (m.view === 'ask') return <div data-testid="history-reply"><AskAxAnswer question={m.text} /></div>;
+    if (m.view?.startsWith('code:')) return <div data-testid="history-reply"><CodeAnswerView symbol={m.view.slice(5)} /></div>;
+    if (m.view?.startsWith('files:')) {
+      const v = JSON.parse(m.view.slice(6)) as { lang: 'nl' | 'en'; label: string; since: string | null; until: string | null; path: string | null };
+      return <div data-testid="history-reply"><PeriodFilesAnswer since={v.since} until={v.until} filters={filters} path={v.path} periodName={periodWords(v.label, v.lang)} lang={v.lang} /></div>;
+    }
     if (m.view?.startsWith('period:')) return answer?.kind === 'overview' ? <div data-testid="history-reply"><PeriodAnswerView days={answer.days} shape={m.view.slice(7) as Shape} onSession={links.canSession ? links.toSession : null} /></div> : null;
     // A period's own answer: ax's words, then what it found as threads and commits.
     if (m.byPage && first && periodQuestion && answer?.kind === 'overview') return <div data-testid="history-reply">{pageReply}<PeriodAnswerView days={answer.days} shape="list" onSession={links.canSession ? links.toSession : null} /></div>;

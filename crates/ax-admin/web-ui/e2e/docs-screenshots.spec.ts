@@ -674,14 +674,63 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
       await expect(table.locator('th[aria-sort="ascending"]')).toHaveText(/What/);
       await expect(chat).not.toContainText('](http');
       await expect(chat).not.toContainText('fixed-list');
-      // The table spans the reading column; no ax reaction on the questions.
-      const widths = await chat.evaluate((el) => [el.querySelector('[data-testid=period-table]')!.getBoundingClientRect().width, el.querySelector('.chat-msg--assistant .chat-col')!.getBoundingClientRect().width]);
+      // The table spans the answer's card (inside its padding); no ax reaction on the questions.
+      const widths = await chat.evaluate((el) => {
+        const card = el.querySelectorAll('.chat-msg--assistant .chat-bubble')[1]!;
+        const pad = parseFloat(getComputedStyle(card).paddingLeft) + parseFloat(getComputedStyle(card).paddingRight);
+        return [el.querySelector('[data-testid=period-table]')!.getBoundingClientRect().width, card.clientWidth - pad];
+      });
       expect(widths[0]).toBeGreaterThan(widths[1]! - 4);
       await expect(chat.getByTestId('chat-msg-user').getByTestId('chat-reaction')).toHaveCount(0);
       await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
       await page.setViewportSize({ width: 1440, height: 1200 });
       await chat.evaluate((el) => { el.scrollIntoView({ block: 'start' }); el.closest('.content')?.scrollBy(0, -12); el.querySelector('.chat-thread')?.scrollTo(0, 1e6); });
       await page.waitForTimeout(600);
+    },
+  },
+  {
+    // "Welke bestanden heb ik gisteren gewijzigd?" in the chat: the period's files in the shared tree
+    // (Tree | List, git status colours, +/−); a file opens its diff with line numbers in a blade.
+    name: 'ax-admin-detail-history-chat-files', route: '/#/memory/history',
+    ready: async (page) => {
+      await mockAnswerModel(page, () => ({ reaction: '', text: '' }));
+      const frame = page.locator('.page-frame:not([hidden])');
+      await frame.getByRole('searchbox', { name: 'Search all history' }).fill('wat deed je gisteren');
+      await frame.getByRole('button', { name: 'Search', exact: true }).click();
+      const chat = frame.getByTestId('answer-chat');
+      await expect(chat.getByTestId('period-view')).toBeVisible({ timeout: 30_000 });
+      await chat.getByTestId('chat-composer').fill('welke bestanden heb ik gisteren gewijzigd?');
+      await chat.getByTestId('chat-composer').press('Enter');
+      const files = chat.getByTestId('chat-msg-assistant').nth(1).getByTestId('files-view');
+      await expect(files).toBeVisible({ timeout: 30_000 });
+      await expect(files).toContainText(/bestand/);
+      await expect(files.locator('.ft-status').first()).toBeVisible();
+      await expect(files.getByRole('radio', { name: 'List' })).toBeVisible();
+      await files.getByRole('button', { name: /^\w+ ledger\.rs \d/ }).first().click();
+      const blade = page.getByTestId('file-blade');
+      await expect(blade.getByTestId('file-diff').first()).toBeVisible({ timeout: 20_000 });
+      await page.waitForTimeout(800);
+    },
+  },
+  {
+    // "Laat de code van record_payment zien": the symbol's source from the index, coloured, with copy.
+    name: 'ax-admin-detail-history-chat-code', route: '/#/memory/history',
+    ready: async (page) => {
+      await mockAnswerModel(page, () => ({ reaction: '', text: '' }));
+      const frame = page.locator('.page-frame:not([hidden])');
+      await frame.getByRole('searchbox', { name: 'Search all history' }).fill('wat deed je gisteren');
+      await frame.getByRole('button', { name: 'Search', exact: true }).click();
+      const chat = frame.getByTestId('answer-chat');
+      await expect(chat.getByTestId('period-view')).toBeVisible({ timeout: 30_000 });
+      await chat.getByTestId('chat-composer').fill('laat de code van record_payment zien');
+      await chat.getByTestId('chat-composer').press('Enter');
+      const code = chat.getByTestId('chat-msg-assistant').nth(1).getByTestId('code-view');
+      await expect(code).toBeVisible({ timeout: 30_000 });
+      await expect(code.locator('pre.hl')).toContainText('record_payment');
+      await code.locator('pre.hl').hover();
+      await expect(code.getByRole('button', { name: /copy/i }).first()).toBeVisible();
+      await code.scrollIntoViewIfNeeded();
+      await page.waitForTimeout(500);
     },
   },
   {

@@ -158,6 +158,18 @@ pub fn load_now() -> Result<bool, String> {
     Ok(false)
 }
 
+/// Where the loaded model runs: "metal" (the GPU of a Mac) or "cpu"; None when not loaded.
+pub fn device() -> Option<&'static str> {
+    #[cfg(feature = "neural-answer")]
+    {
+        engine::device_name()
+    }
+    #[cfg(not(feature = "neural-answer"))]
+    {
+        None
+    }
+}
+
 pub fn status_json() -> Value {
     let model = selected();
     json!({
@@ -165,6 +177,7 @@ pub fn status_json() -> Value {
         "model": model.map(|m| m.id),
         "modelName": model.map(|m| m.name),
         "loaded": loaded(),
+        "device": device(),
         "built": built(),
         "note": if built() { Value::Null } else { json!("this ax is built without the answer feature") },
         "agentNote": AGENT_NOTE,
@@ -188,7 +201,7 @@ The facts are in the FOUND block. Use only those facts; do not repeat the questi
 When an EARLIER IN THIS CHAT block is given, the QUESTION is a follow-up in that conversation: use the earlier turns to understand what it refers to (it, that, the second one), and do not repeat an earlier answer.
 
 When the facts are numbered ([1], [2], ...):
-- Write a bullet list, one bullet per piece of work that was done, said as its outcome in the past tense (for example: Stored agent turns in the vault), not as a quote of a chat.
+- Write a bullet list, one bullet per piece of work that was done, said as its outcome in the past tense (a verb such as Fixed, Added or Removed, then what in the facts it was about), not as a quote of a chat.
 - Merge facts about the same work into one bullet; never write two bullets that say the same.
 - Leave out facts that are not about the topic of the question.
 - End each bullet with the numbers of its facts, like [1] or [2][5]. Cite only numbers from FOUND.
@@ -207,6 +220,111 @@ Answer format:
 - Then a short Markdown answer: a few bullets or short paragraphs, a heading only when it helps. Keep it under 180 words.
 - Put code, JSON or XML in fenced blocks with a language tag (```json, ```xml, ```rust).
 - Answer in the language of the question (Dutch or English).";
+
+/// Lines of the system prompt's examples. A small model sometimes copies one as if it were
+/// work it found; such a line is taken out of the answer unless the evidence itself says it.
+const PROMPT_EXAMPLES: &[&str] = &[
+    "fixed the ledger total by storing amounts as whole cents",
+    "made invoice totals round each line the same way",
+    "stored agent turns in the vault",
+];
+
+fn normalized(s: &str) -> String {
+    s.to_lowercase()
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The answer without lines that repeat a prompt example the evidence does not hold, and how many went.
+fn drop_prompt_examples(answer: &str, evidence: &str) -> (String, usize) {
+    let ev = normalized(evidence);
+    let examples: Vec<String> = PROMPT_EXAMPLES
+        .iter()
+        .map(|e| normalized(e))
+        .filter(|e| !ev.contains(e.as_str()))
+        .collect();
+    let mut dropped = 0;
+    let kept: Vec<&str> = answer
+        .lines()
+        .filter(|line| {
+            let n = normalized(line);
+            let copied = examples.iter().any(|e| n.contains(e.as_str()));
+            if copied {
+                dropped += 1;
+            }
+            !copied
+        })
+        .collect();
+    (kept.join("\n"), dropped)
+}
+
+/// Words at the start of a line that, said twice, mean the model is looping: a second
+/// line that opens with the same words as an earlier one is a repeat, not new work.
+const REPEAT_WORDS: usize = 7;
+
+/// The words of a line without its bullet, citations and punctuation, lower case.
+fn line_words(line: &str) -> Vec<String> {
+    let mut l = line.trim();
+    for marker in ["- ", "* ", "• "] {
+        l = l.strip_prefix(marker).unwrap_or(l);
+    }
+    normalized(l)
+        .split_whitespace()
+        .filter(|w| !w.chars().all(|c| c.is_ascii_digit()) || w.len() > 2)
+        .map(str::to_string)
+        .collect()
+}
+
+/// The key a line is compared by: its first words, or the whole line when it is short.
+fn repeat_key(words: &[String]) -> Option<String> {
+    (words.len() >= 3).then(|| words[..words.len().min(REPEAT_WORDS)].join(" "))
+}
+
+/// Whether the last line of `text` (still being written or not) repeats an earlier line:
+/// the same opening words, or the same whole line. The engine stops there.
+pub fn repeats_earlier_line(text: &str) -> bool {
+    let lines: Vec<&str> = text.lines().collect();
+    let Some((last, earlier)) = lines.split_last() else {
+        return false;
+    };
+    let words = line_words(last);
+    // A line still being written is judged once it has its opening words.
+    if words.len() < REPEAT_WORDS && !text.ends_with('\n') {
+        return false;
+    }
+    let Some(key) = repeat_key(&words) else {
+        return false;
+    };
+    earlier
+        .iter()
+        .filter_map(|l| repeat_key(&line_words(l)))
+        .any(|k| k == key || (k.starts_with(&key) && words.len() < REPEAT_WORDS))
+}
+
+/// The answer with each repeated line (see [`repeats_earlier_line`]) left out, and how many went.
+pub fn drop_repeated_lines(answer: &str) -> (String, usize) {
+    let mut seen: Vec<String> = Vec::new();
+    let mut dropped = 0;
+    let kept: Vec<&str> = answer
+        .lines()
+        .filter(|line| match repeat_key(&line_words(line)) {
+            Some(key) if seen.contains(&key) => {
+                dropped += 1;
+                false
+            }
+            Some(key) => {
+                seen.push(key);
+                true
+            }
+            None => true,
+        })
+        .collect();
+    (kept.join("\n"), dropped)
+}
 
 /// What the model does for preflight: turn a prompt into search terms, both languages.
 pub const TERMS_PROMPT: &str = "You help ax, a local tool that remembers a developer's work, search its memories and history. Given a developer's prompt, write one line of 3 to 8 short search terms: the key topics, file or code names, and their translation (Dutch to English or English to Dutch). Comma separated, lower case, nothing else.
@@ -778,9 +896,11 @@ impl JobView {
     /// The answer as the Admin and `ax_answer` show it: reaction apart, text without it.
     pub fn answer_json(&self) -> Value {
         let (reaction, text) = split_reaction(&self.raw);
+        // A small model can loop on one sentence: a line said again goes before the check.
+        let (text, repeated) = drop_repeated_lines(&text);
         // An answer is checked against its evidence: what the evidence does not hold is
         // never shown (see `grounded`).
-        let mut dropped = 0;
+        let mut dropped = repeated;
         let text = match (self.kind, self.data.get("evidence").and_then(Value::as_str)) {
             (JobKind::Answer, Some(evidence)) => {
                 let question = self
@@ -790,11 +910,13 @@ impl JobView {
                     .unwrap_or("");
                 let checked =
                     super::grounded::check_answer(&text, evidence, question, is_dutch(question));
-                dropped = checked.dropped;
-                if checked.empty && !self.done {
+                // A line copied from the prompt's own examples is never work that was done.
+                let (kept, copied) = drop_prompt_examples(&checked.text, evidence);
+                dropped += checked.dropped + copied;
+                if (checked.empty || (copied > 0 && kept.trim().is_empty())) && !self.done {
                     String::new()
                 } else {
-                    checked.text
+                    kept
                 }
             }
             _ => text,
@@ -997,6 +1119,19 @@ pub fn start_generation(
     Ok(id)
 }
 
+/// The user turn of an answer (chat format): the earlier turns of the chat, if any, then
+/// the facts and the question.
+pub fn answer_request(
+    question: &str,
+    history: Option<&Value>,
+    memories: Option<&Value>,
+    conversation: Option<&Value>,
+) -> String {
+    let (context, _) = build_context(history, memories, CONTEXT_CAP);
+    let earlier = conversation_block(conversation);
+    user_block(&format!("{earlier}{}", answer_user_turn(question, &context)))
+}
+
 /// Starts an answer to a question over what ax found.
 /// `conversation` holds the earlier turns of the chat it is a follow-up in.
 pub fn start_answer(
@@ -1006,16 +1141,12 @@ pub fn start_answer(
     conversation: Option<&Value>,
 ) -> Result<String, String> {
     let (context, _) = build_context(history, memories, CONTEXT_CAP);
-    let earlier = conversation_block(conversation);
     start_generation(
         JobKind::Answer,
         question,
         None,
         SYSTEM_PROMPT,
-        user_block(&format!(
-            "{earlier}{}",
-            answer_user_turn(question, &context)
-        )),
+        answer_request(question, history, memories, conversation),
         400,
         // The evidence goes with the job: every poll checks the answer against it.
         json!({ "evidence": context, "question": question }),
@@ -1188,6 +1319,32 @@ mod tests {
             (Some("✅".into()), "Done".into())
         );
         assert_eq!(split_reaction("Yes"), (None, "Yes".into()));
+    }
+
+    #[test]
+    fn a_prompt_example_never_survives_grounding() {
+        // Evidence that would let the example through the fact check (no names or numbers to
+        // miss), and the model copying the prompt's examples word for word.
+        let evidence = "2026-12-11 chat: Work on the admin\n2026-12-11 commit: Admin: smaller buttons";
+        let (id, sink) = register_job(
+            JobKind::Answer,
+            "q",
+            None,
+            json!({"evidence": evidence, "question": "what did I do yesterday"}),
+        );
+        sink.push("👍\n- Stored agent turns in the vault\n- Fixed the ledger total by storing amounts as whole cents\n- Made the admin buttons smaller");
+        sink.finish(Ok(()));
+        let v = job(&id).unwrap().answer_json();
+        let text = v["text"].as_str().unwrap();
+        assert!(!text.to_lowercase().contains("vault"), "{text}");
+        assert!(!text.to_lowercase().contains("ledger"), "{text}");
+        assert!(v["dropped"].as_u64().unwrap() >= 2);
+        for example in PROMPT_EXAMPLES {
+            assert!(!SYSTEM_PROMPT.to_lowercase().contains("stored agent turns"), "{example}");
+        }
+        // When the evidence itself holds the words, the line is real work and stays.
+        let (kept, n) = drop_prompt_examples("- Stored agent turns in the vault [1]", "[1] commit: Stored agent turns in the vault");
+        assert_eq!((kept.as_str(), n), ("- Stored agent turns in the vault [1]", 0));
     }
 
     #[test]

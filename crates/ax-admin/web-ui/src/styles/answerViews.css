@@ -87,3 +87,9 @@
 .hcard-meta .mono { font-family: var(--font-mono); }
 .av-focus { border-radius: 4px; }
 .av-focus:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+
+/* Files and code answers */
+.av-intro { margin: 0; color: var(--text); }
+.av-file-commits { display: flex; flex-direction: column; gap: 18px; }
+.av-file-commit-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0 0 8px; font-size: var(--fs-sm); font-weight: 500; }
+.av-code .code-block, .av-code pre { max-height: min(60vh, 640px); overflow: auto; }
