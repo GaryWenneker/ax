@@ -1287,6 +1287,58 @@ struct FinalizeRun<'a> {
     read_path: bool,
 }
 
+/// How long each finalize stage took. A sync of many files spends most of its
+/// time here, after the extraction its own `duration_ms` reports, so the
+/// stages are logged to find the slow one.
+struct FinalizeStages {
+    started: std::time::Instant,
+    current: (&'static str, std::time::Instant),
+    done: Vec<(&'static str, u128)>,
+}
+
+impl FinalizeStages {
+    fn new() -> Self {
+        let now = std::time::Instant::now();
+        Self {
+            started: now,
+            current: ("resolve", now),
+            done: Vec::new(),
+        }
+    }
+
+    fn mark(
+        &mut self,
+        on_progress: &mut Option<Box<dyn FnMut(IndexProgress) + Send>>,
+        label: &'static str,
+    ) {
+        let now = std::time::Instant::now();
+        self.done.push((
+            self.current.0,
+            now.duration_since(self.current.1).as_millis(),
+        ));
+        self.current = (label, now);
+        report_optimizing(on_progress, label);
+    }
+
+    fn finish(&mut self) {
+        let now = std::time::Instant::now();
+        self.done.push((
+            self.current.0,
+            now.duration_since(self.current.1).as_millis(),
+        ));
+        let total = now.duration_since(self.started).as_millis();
+        if total >= 1_000 {
+            let parts: Vec<String> = self
+                .done
+                .iter()
+                .filter(|(_, ms)| *ms >= 50)
+                .map(|(label, ms)| format!("{label}={ms}ms"))
+                .collect();
+            tracing::info!("finalize took {total}ms: {}", parts.join(" "));
+        }
+    }
+}
+
 async fn finalize_after_extract(
     resolver: &mut ReferenceResolver,
     queries: &QueryBuilder,
@@ -1297,6 +1349,7 @@ async fn finalize_after_extract(
     on_progress: &mut Option<Box<dyn FnMut(IndexProgress) + Send>>,
 ) -> Result<(), ax_utils::errors::AxError> {
     let FinalizeRun { scope, read_path } = run;
+    let mut stages = FinalizeStages::new();
     let project_wide = scope.is_none_or(|paths| paths.is_empty());
     let _ = ax_resolution::prune_stale_unresolved_refs(queries).await?;
     let resolution = resolver
@@ -1329,7 +1382,7 @@ async fn finalize_after_extract(
         !read_path && scope.is_some_and(|paths| paths.iter().any(|p| is_kind(p)))
     };
     if project_wide || touched(ax_extraction::markdown::is_doc_path) {
-        report_optimizing(on_progress, "markdown docs");
+        stages.mark(on_progress, "markdown docs");
         let docs_indexed =
             ax_extraction::markdown::index_markdown(project_root, queries, exclude).await?;
         queries
@@ -1337,7 +1390,7 @@ async fn finalize_after_extract(
             .await?;
     }
     if project_wide || touched(ax_extraction::contracts::may_be_contract_path) {
-        report_optimizing(on_progress, "contracts");
+        stages.mark(on_progress, "contracts");
         let contracts_indexed =
             ax_extraction::contracts::index_contracts(project_root, queries, exclude).await?;
         queries
@@ -1345,10 +1398,10 @@ async fn finalize_after_extract(
             .await?;
     }
     if project_wide {
-        report_optimizing(on_progress, "SQLite maintenance");
+        stages.mark(on_progress, "SQLite maintenance");
         db.run_maintenance().await?;
     } else {
-        report_optimizing(on_progress, "SQLite optimize");
+        stages.mark(on_progress, "SQLite optimize");
         db.run_light_maintenance().await?;
     }
     queries
@@ -1365,7 +1418,7 @@ async fn finalize_after_extract(
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as i64)
             .unwrap_or(0);
-        report_optimizing(on_progress, "file-change capture");
+        stages.mark(on_progress, "file-change capture");
         // Watcher batches carry every path that changed on disk: build output,
         // node_modules, worktrees, test artifacts. Only paths the index keeps
         // earn a file-change memory.
@@ -1375,7 +1428,7 @@ async fn finalize_after_extract(
         {
             tracing::warn!("file-change capture failed: {error}");
         }
-        report_optimizing(on_progress, "graph versions");
+        stages.mark(on_progress, "graph versions");
         if let Err(error) =
             ax_memory::record_versions_for_paths(db.pool(), project_root, paths, now).await
         {
@@ -1385,32 +1438,34 @@ async fn finalize_after_extract(
     // A read-path resync only refreshes stale source for the current read;
     // the project-wide memory passes run with the next sync or watch batch.
     if read_path {
+        stages.finish();
         return Ok(());
     }
-    report_optimizing(on_progress, "graph episodes");
+    stages.mark(on_progress, "graph episodes");
     if let Err(error) = ax_memory::capture_graph_episodes(db.pool()).await {
         tracing::warn!("graph episode capture failed: {error}");
     }
-    report_optimizing(on_progress, "activity engrams");
+    stages.mark(on_progress, "activity engrams");
     if let Err(error) = ax_memory::capture_activity_engrams(db.pool()).await {
         tracing::warn!("activity engram capture failed: {error}");
     }
-    report_optimizing(on_progress, "rename re-anchor");
+    stages.mark(on_progress, "rename re-anchor");
     if let Err(error) = ax_memory::reanchor_renames(db.pool()).await {
         tracing::warn!("rename re-anchor failed: {error}");
     }
-    report_optimizing(on_progress, "anchor flags");
+    stages.mark(on_progress, "anchor flags");
     if let Err(error) = ax_memory::refresh_anchor_flags(db.pool()).await {
         tracing::warn!("anchor flag refresh failed: {error}");
     }
-    report_optimizing(on_progress, "memory consolidation");
+    stages.mark(on_progress, "memory consolidation");
     if let Err(error) = ax_memory::consolidate(db.pool()).await {
         tracing::warn!("memory consolidation failed: {error}");
     }
-    report_optimizing(on_progress, "memory re-embed");
+    stages.mark(on_progress, "memory re-embed");
     if let Err(error) = ax_memory::reembed_stale(db.pool(), 32).await {
         tracing::warn!("memory re-embed failed: {error}");
     }
+    stages.finish();
     Ok(())
 }
 
