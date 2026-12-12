@@ -809,15 +809,13 @@ async fn serve_requests(
         // The engine is shared by every connection. Its lock covers the
         // request only and is released before anything is written back, so
         // a client that stops reading cannot stall the other clients.
+        let mut params = req.params.unwrap_or(serde_json::Value::Null);
+        // A wait for ax's answer model happens before the shared engine is locked.
+        crate::preflight_model::prewait(&req.method, &mut params).await;
         let outcome = {
             let mut eng = engine.lock().await;
             eng.policy_sessions().set_active(connection);
-            handle_request(
-                &mut eng,
-                &req.method,
-                req.params.unwrap_or(serde_json::Value::Null),
-            )
-            .await
+            handle_request(&mut eng, &req.method, params).await
         };
         if crate::transport::is_notification(&req.id) {
             line.clear();

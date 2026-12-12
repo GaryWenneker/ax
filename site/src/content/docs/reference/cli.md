@@ -684,7 +684,7 @@ The [local models](/guides/semantic-search/): embedding models for search by mea
 | `ax model pull [id] [--from <folder>] [--use]` | Download (GitHub, Hugging Face as fallback) or copy from a folder; SHA-256 checked. `--use` turns semantic search on |
 | `ax model use <id>` | Turn semantic search on with an installed embedding model, or use an installed answer model for answers |
 | `ax model off [--answers]` | Turn semantic search off (or answers, with `--answers`); the files stay |
-| `ax model preflight [off\|mcp\|all] [--budget <ms>]` | Where the answer model helps preflight and how long preflight waits for it (default `mcp`, 250 ms) |
+| `ax model preflight [off\|mcp\|all] [--budget <ms>]` | Where the answer model helps preflight and how long preflight waits for it (default `all`, 250 ms) |
 | `ax model remove <id>` | Delete a model |
 | `ax model status` | What semantic search does now |
 
@@ -698,7 +698,7 @@ ax model pull --use
 ax model pull multilingual-e5-small --from ~/Downloads/ax-models --use
 ax recall "wanneer onderzochten we database vergrendeling"
 ax model pull qwen2.5-1.5b-instruct --use
-ax model preflight mcp --budget 250
+ax model preflight all --budget 250
 ```
 
 ### `ax answer <question>`
@@ -982,7 +982,7 @@ ax preflight --prompt "How does auth refresh work?"
 printf '%s' "$PROMPT" | ax preflight --prompt-stdin --json
 ```
 
-With an answer model on and `ax model preflight all`, preflight asks a worker for search terms. When it needs longer than the quick wait (`--model-wait-ms`, default 250), it prints only `<ax_model_pending job="pf_…">` and no rules. Then poll until the preflight comes, or skip:
+With an answer model on (and `ax model preflight all`, the default), preflight asks a warm worker for search terms. The first `ax preflight` starts that worker and runs without the model; it stays loaded for 15 minutes after its last step. When it needs longer than the quick wait (`--model-wait-ms`, default 250), it prints only `<ax_model_pending job="pf_…">` and no rules. Then poll until the preflight comes, or skip:
 
 ```bash
 ax preflight --model-job pf_1a2b3c4d5e6f --wait   # up to 7 s per call; prints the preflight when the model is done

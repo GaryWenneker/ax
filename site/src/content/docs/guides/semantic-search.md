@@ -79,7 +79,7 @@ The model lives in `~/.ax/models/<id>/` with a `manifest.json`. Memory vectors a
 
 An answer model writes a short answer to a question about your work: what you did yesterday, which decision was made about a topic, what a memory says. ax finds the facts first (history, memories), the model only words them. It answers in the language of the question, puts code, JSON and XML in fenced blocks, and starts with one reaction emoji (👍 🎉 🤔 🔍 ✅ …) that AX Admin shows as a reaction on your question.
 
-Turn it on in AX Admin (**Settings → Local models → Writes answers**) or from a terminal:
+Turn it on in AX Admin (**Settings → Local models → Writes answers**) or from a terminal. Each group has one active model: it is listed first, with a green **Active** badge and a check. An installed model that is not active shows **Installed** and an **Activate** button; pressing it switches at once, and the server loads the model in the background. `ax model use <id>` (MCP: `ax_neural_model` with `action: "use"`) does the same; `ax model list` marks the active model `ACTIVE`.
 
 ```bash
 ax model pull qwen2.5-1.5b-instruct --use
@@ -100,9 +100,16 @@ Agents and AX Admin use the MCP tool `ax_answer`. An MCP call returns once, so a
 
 With an answer model on, `ax_preflight` asks it for search terms in both languages (for "waarom faalt de login test" also "login, test, failing, inloggen"), and recalls the memories those terms find too. A line `<ax_model_context terms="…">` in the preflight says which terms it used.
 
-Preflight waits at most 250 ms for this step. It runs only where the model is already loaded (the MCP server loads it in the background at start); preflight never loads the model itself. Terms are kept per prompt, so the same prompt again is instant.
+Preflight waits at most 250 ms for this step. It runs only where the model is already loaded; preflight never loads the model itself:
 
-When the step needs longer, preflight returns no rules yet, only:
+- The MCP server loads it in the background when it starts.
+- On the command line, `ax preflight` uses a warm worker (`ax model-job --serve`). The first `ax preflight` starts the worker and runs without the model; later ones use it. The worker stops 15 minutes after its last step, or when you choose another model.
+
+Terms are kept per model and prompt, so the same prompt again is instant.
+
+When the step needs longer and your MCP client can ask you itself (it declares `elicitation`), ax asks there: "ax's model needs longer for "…". Wait for it, or go on without it?" with **Wait** and **Go on without it**. The agent's preflight call stays open meanwhile. When the model finishes first, ax withdraws the question and the agent gets the full preflight. **Go on without it** (or closing the question) gives the agent the standard preflight. This works over stdio, through the shared daemon too. The remote HTTP server cannot ask a client, so remote clients get the text below.
+
+Other clients get no rules yet, only:
 
 ```text
 <ax_model_pending job="pf_…">ax's answer model needs longer for this prompt. …</ax_model_pending>
@@ -115,9 +122,9 @@ The step keeps working while nobody answers. Settings:
 ```bash
 ax model preflight            # show the setting
 ax model preflight off        # never
-ax model preflight mcp        # in the MCP server only (default)
-ax model preflight all        # also in ax preflight on the command line (a worker loads the model, so it usually asks)
+ax model preflight mcp        # in the MCP server only
+ax model preflight all        # in the MCP server and in ax preflight (default; the CLI uses the warm worker)
 ax model preflight --budget 500
 ```
 
-`modelWaitMs` (0 to 7000) on one `ax_preflight` call sets its quick wait. Without an answer model, with the step off, or with an empty prompt, preflight is exactly as before.
+`modelWaitMs` (0 to 7000) on one `ax_preflight` call sets its quick wait. The prompt hook (`UserPromptSubmit`) does not run preflight: it matches policy only, so it never waits for the model and never shows the pending text; the agent's own `ax_preflight` call does. Without an answer model, with the step off, or with an empty prompt, preflight is exactly as before.

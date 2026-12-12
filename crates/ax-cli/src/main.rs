@@ -478,7 +478,13 @@ enum Commands {
     },
     /// Runs one preflight model step (started by `ax preflight`; not for direct use).
     #[command(hide = true, name = "model-job")]
-    ModelJob { job: String },
+    ModelJob {
+        /// Run this one step and exit.
+        job: Option<String>,
+        /// Stay loaded and run the CLI's preflight steps until 15 minutes without one.
+        #[arg(long)]
+        serve: bool,
+    },
     /// Call any ax MCP tool through the MCP server's own pipeline (`ax tool --list`)
     Tool(commands::tool_cmd::ToolCli),
     /// Working context session (same engine as ax_session MCP)
@@ -3277,9 +3283,16 @@ async fn async_main() {
             })
             .await
         }
-        Some(Commands::ModelJob { job }) => {
-            ax_neural::semantic::answer_model::preflight::run(&job);
-            Ok(())
+        Some(Commands::ModelJob { job, serve }) => {
+            use ax_neural::semantic::answer_model::preflight;
+            match (job, serve) {
+                (_, true) => preflight::serve_worker(preflight::WORKER_IDLE),
+                (Some(job), false) => {
+                    preflight::run(&job);
+                    Ok(())
+                }
+                (None, false) => Err("give a job id or --serve".to_string()),
+            }
         }
         Some(Commands::Tool(tool)) => commands::tool_cmd::run(tool.into()).await,
         Some(Commands::Session { action }) => commands::session_cmd::run(action.into()).await,

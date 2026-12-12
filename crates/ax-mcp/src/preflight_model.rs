@@ -63,15 +63,26 @@ fn pending_reply(job: &str, elapsed_ms: i64, still: bool) -> Value {
     })
 }
 
-/// The original preflight arguments of a step, with its terms when it finished.
-fn resume_params(record: &step::Record) -> Value {
-    let mut params = record.params.clone();
+/// The original preflight arguments of a step, with its terms when it finished, and the
+/// private keys (`__ax…`) of the call that finishes it.
+fn resume_params(record: &step::Record, call: &Value) -> Value {
+    let mut params = with_private_keys(record.params.clone(), call);
     if record.state == State::Done {
         if let Some(terms) = &record.terms {
             params[TERMS_ARG] = json!(terms);
         }
     }
     params["modelJob"] = json!(record.job);
+    params
+}
+
+/// Stored arguments plus this call's private keys (the server's, never the caller's).
+fn with_private_keys(mut params: Value, call: &Value) -> Value {
+    if let (Some(map), Some(call)) = (params.as_object_mut(), call.as_object()) {
+        for (k, v) in call.iter().filter(|(k, _)| k.starts_with("__ax")) {
+            map.insert(k.clone(), v.clone());
+        }
+    }
     params
 }
 
@@ -96,9 +107,12 @@ pub async fn before(params: &Value) -> Before {
         step::cancel_session(session);
     }
     let in_server = params.get(CLI_ARG).and_then(Value::as_bool) != Some(true);
-    if prompt.is_empty() || !step::should_run(in_server) {
+    if prompt.is_empty() {
         return Before::Run(params.clone());
     }
+    let Some(runner) = step::runner(in_server, worker_exe().as_deref()) else {
+        return Before::Run(params.clone());
+    };
     if let Some(terms) = step::cached_terms(&prompt) {
         let mut params = params.clone();
         params[TERMS_ARG] = json!(terms);
@@ -113,20 +127,15 @@ pub async fn before(params: &Value) -> Before {
     if let Some(map) = stored.as_object_mut() {
         map.remove("modelWaitMs");
     }
-    let in_process = in_server && ax_neural::semantic::answer_model::loaded();
-    let job = match step::start(
-        &prompt,
-        session.as_deref(),
-        stored,
-        in_process,
-        worker_exe().as_deref(),
-    ) {
+    let job = match step::start(&prompt, session.as_deref(), stored, runner) {
         Ok(job) => job,
         // The model step is extra: when it cannot start, preflight is the standard one.
         Err(_) => return Before::Run(params.clone()),
     };
     match step::wait(&job, Duration::from_millis(budget)).await {
-        Some(record) if record.state != State::Running => Before::Run(resume_params(&record)),
+        Some(record) if record.state != State::Running => {
+            Before::Run(resume_params(&record, params))
+        }
         Some(record) => Before::Reply(pending_reply(
             &job,
             ax_neural::semantic::now_ms() - record.started_ms,
@@ -152,7 +161,7 @@ async fn follow_up(job: &str, params: &Value) -> Before {
     };
     if choice == "skip" {
         let _ = step::choose(job, "skip");
-        let mut params = record.params.clone();
+        let mut params = with_private_keys(record.params.clone(), params);
         params["modelJob"] = json!(job);
         params["modelSkipped"] = json!(true);
         return Before::Run(params);
@@ -164,14 +173,46 @@ async fn follow_up(job: &str, params: &Value) -> Before {
         .map_or(step::WAIT_MAX, Duration::from_millis)
         .min(step::WAIT_MAX);
     match step::wait(job, max).await {
-        Some(record) if record.state != State::Running => Before::Run(resume_params(&record)),
+        Some(record) if record.state != State::Running => {
+            Before::Run(resume_params(&record, params))
+        }
         Some(record) => Before::Reply(pending_reply(
             job,
             ax_neural::semantic::now_ms() - record.started_ms,
             true,
         )),
-        None => Before::Run(record.params.clone()),
+        None => Before::Run(with_private_keys(record.params.clone(), params)),
     }
+}
+
+/// For a shared engine (the daemon): waits for a model step before the engine is locked,
+/// then lets the call itself wait no longer. Other clients are not held up meanwhile.
+pub async fn prewait(method: &str, params: &mut Value) {
+    if method != "tools/call" || params.get("name").and_then(Value::as_str) != Some("ax_preflight")
+    {
+        return;
+    }
+    let Some(args) = params.get_mut("arguments").filter(|a| a.is_object()) else {
+        return;
+    };
+    let Some(job) = args
+        .get("modelJob")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+    else {
+        return;
+    };
+    if args.get("choice").and_then(Value::as_str) == Some("skip") {
+        return;
+    }
+    let max = args
+        .get("modelWaitMs")
+        .and_then(Value::as_u64)
+        .map_or(step::WAIT_MAX, Duration::from_millis)
+        .min(step::WAIT_MAX);
+    let _ = step::choose(&job, "wait");
+    step::wait(&job, max).await;
+    args["modelWaitMs"] = json!(0);
 }
 
 /// Notes in the finished preflight what the model added (or that it was skipped).
@@ -232,6 +273,7 @@ mod tests {
             started_ms: ax_neural::semantic::now_ms(),
             finished_ms: None,
             params: json!({ "prompt": "waarom faalt login", "session": "axs_1" }),
+            queued: false,
         };
         let dir = ax_neural::semantic::models_dir().unwrap().join("jobs");
         std::fs::create_dir_all(&dir).unwrap();

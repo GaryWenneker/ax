@@ -120,47 +120,149 @@ pub async fn run_stdio_server(
         }
         None => McpEngine::new(),
     };
+    // Lines from stdin on a thread, so the loop can poll the answer model while it waits
+    // for the client's answer to a question (see `elicit`).
+    let (tx, rx) = std::sync::mpsc::channel::<std::io::Result<String>>();
+    std::thread::Builder::new()
+        .name("ax-stdin".into())
+        .spawn(move || {
+            let stdin = std::io::stdin();
+            loop {
+                let mut line = String::new();
+                let read = std::io::BufRead::read_line(&mut stdin.lock(), &mut line);
+                let end = matches!(read, Ok(0) | Err(_));
+                if tx.send(read.map(|_| line)).is_err() || end {
+                    return;
+                }
+            }
+        })?;
+    let mut front = crate::elicit::Front::default();
+    let mut work: std::collections::VecDeque<Value> = std::collections::VecDeque::new();
     loop {
-        match StdioTransport::read_request() {
-            Ok(req) => {
-                let outcome =
-                    handle_request(&mut engine, &req.method, req.params.unwrap_or(Value::Null))
-                        .await;
-                if is_notification(&req.id) {
-                    continue;
-                }
-                let id = req.id.clone().unwrap_or(Value::Null);
-                match outcome.result {
-                    Ok(value) => StdioTransport::send_result(id, value)?,
-                    Err(msg) => StdioTransport::send_error_with_data(
-                        Some(id),
-                        outcome.error_code,
-                        &msg,
-                        outcome.error_data,
-                    )?,
-                }
-                // Embedded stdio path (no daemon proxy): stderr + log file +
-                // MCP logging notifications on stdout for Cursor Output.
-                deliver_local(
-                    &outcome.verbose_lines,
-                    engine.project_root().map(|p| p.as_path()),
-                );
-                if outcome.emit_log_notifications {
-                    for text in &outcome.verbose_lines {
-                        let _ = StdioTransport::send_notification_line(
-                            &format_mcp_log_notification(text),
-                        );
-                    }
-                }
+        // The front's own calls run between client lines; a client line waits only as
+        // long as one call (at most `elicit::POLL_WAIT_MS`).
+        let line = if work.is_empty() {
+            match rx.recv() {
+                Ok(line) => Some(line),
+                Err(_) => return Ok(()),
             }
-            // The client closed stdin: stop instead of reading a closed pipe.
-            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
-                StdioTransport::send_error(None, PARSE_ERROR, &e.to_string())?;
+        } else {
+            match rx.try_recv() {
+                Ok(line) => Some(line),
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => return Ok(()),
             }
+        };
+        let Some(line) = line else {
+            let call = work.pop_front().expect("work is not empty");
+            let reply = serve_line(&mut engine, &call).await;
+            if let Some(reply) = reply {
+                route_engine_reply(&mut front, &mut work, reply)?;
+            }
+            continue;
+        };
+        let line = match line {
+            Ok(line) if line.is_empty() => return Ok(()),
+            Ok(line) => line,
             Err(e) => return Err(e.into()),
+        };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let msg = match serde_json::from_str::<Value>(line.trim()) {
+            Ok(msg) => msg,
+            Err(e) => {
+                StdioTransport::send_error(None, PARSE_ERROR, &e.to_string())?;
+                continue;
+            }
+        };
+        if let Some(outs) = front.on_client(&msg) {
+            send_outs(outs, &mut work)?;
+            continue;
+        }
+        // A response the front does not know (no method): nothing to answer.
+        if msg.get("method").is_none() {
+            continue;
+        }
+        if let Some(reply) = serve_line(&mut engine, &msg).await {
+            route_engine_reply(&mut front, &mut work, reply)?;
         }
     }
+}
+
+/// Runs one JSON-RPC request on the engine; the response, or `None` for a notification.
+async fn serve_line(engine: &mut McpEngine, msg: &Value) -> Option<Value> {
+    let req: crate::transport::JsonRpcRequest = match serde_json::from_value(msg.clone()) {
+        Ok(req) => req,
+        Err(e) => {
+            let _ = StdioTransport::send_error(None, PARSE_ERROR, &e.to_string());
+            return None;
+        }
+    };
+    let outcome = handle_request(engine, &req.method, req.params.unwrap_or(Value::Null)).await;
+    // Embedded stdio path (no daemon proxy): stderr + log file +
+    // MCP logging notifications on stdout for Cursor Output.
+    deliver_local(
+        &outcome.verbose_lines,
+        engine.project_root().map(|p| p.as_path()),
+    );
+    if outcome.emit_log_notifications {
+        for text in &outcome.verbose_lines {
+            let _ = StdioTransport::send_notification_line(&format_mcp_log_notification(text));
+        }
+    }
+    if is_notification(&req.id) {
+        return None;
+    }
+    let id = req.id.clone().unwrap_or(Value::Null);
+    let response = match outcome.result {
+        Ok(value) => crate::transport::JsonRpcResponse {
+            jsonrpc: "2.0".to_string(),
+            id: Some(id),
+            result: Some(value),
+            error: None,
+        },
+        Err(message) => crate::transport::JsonRpcResponse {
+            jsonrpc: "2.0".to_string(),
+            id: Some(id),
+            result: None,
+            error: Some(crate::transport::JsonRpcError {
+                code: outcome.error_code,
+                message,
+                data: outcome.error_data,
+            }),
+        },
+    };
+    serde_json::to_value(response).ok()
+}
+
+/// An engine response goes to the client, unless the front holds it back or answers it.
+fn route_engine_reply(
+    front: &mut crate::elicit::Front,
+    work: &mut std::collections::VecDeque<Value>,
+    reply: Value,
+) -> std::io::Result<()> {
+    match front.on_engine(&reply) {
+        Some(outs) => send_outs(outs, work),
+        None => send_value(&reply),
+    }
+}
+
+fn send_outs(
+    outs: Vec<crate::elicit::Out>,
+    work: &mut std::collections::VecDeque<Value>,
+) -> std::io::Result<()> {
+    for out in outs {
+        match out {
+            crate::elicit::Out::Client(msg) => send_value(&msg)?,
+            crate::elicit::Out::Engine(msg) => work.push_back(msg),
+        }
+    }
+    Ok(())
+}
+
+fn send_value(msg: &Value) -> std::io::Result<()> {
+    StdioTransport::send_notification_line(&format!("{msg}\n"))
 }
 
 fn repair_hooks_at_startup(root: &std::path::Path) {

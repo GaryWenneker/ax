@@ -72,9 +72,9 @@ pub async fn handle(args: &Value) -> Result<Value, String> {
                         m["license"].as_str().unwrap_or(""),
                         m["languages"].as_str().unwrap_or(""),
                         if m["active"] == true {
-                            ", on"
+                            ", ACTIVE"
                         } else if m["installed"] == true {
-                            ", installed"
+                            ", installed (action use activates it)"
                         } else {
                             ""
                         }

@@ -148,6 +148,16 @@ pub fn warm() {
     }
 }
 
+/// Loads the chosen answer model in this thread. `Ok(false)` when none is chosen.
+pub fn load_now() -> Result<bool, String> {
+    #[cfg(feature = "neural-answer")]
+    if let Some(spec) = available() {
+        engine::ensure_loaded(spec)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 pub fn status_json() -> Value {
     let model = selected();
     json!({
