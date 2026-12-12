@@ -6,6 +6,7 @@
 pub mod access;
 pub mod act_r;
 pub mod anchors;
+pub mod artifacts;
 pub mod backfill;
 pub mod backup;
 pub mod bench;
@@ -21,6 +22,7 @@ pub mod format;
 pub mod fusion;
 pub mod history;
 pub mod instruction_like;
+pub mod intel;
 pub mod lexicon;
 pub mod offline;
 pub mod pagerank;

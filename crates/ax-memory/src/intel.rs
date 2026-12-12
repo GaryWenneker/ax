@@ -1,0 +1,1101 @@
+//! Project intelligence: what ax keeps of every finished turn, and what it
+//! proposes to remember. Everything is in `.ax/intel/` of the project, outside
+//! git and per person:
+//!
+//! ```text
+//! .ax/intel/turns.jsonl       one line per finished turn: request, outcome,
+//!                             files, commits and a summary ax wrote itself
+//! .ax/intel/summaries.jsonl   the better summary of the local answer model,
+//!                             written later in the background, by turn id
+//! .ax/intel/proposals.jsonl   memories ax proposes; accept, merge or dismiss
+//!                             add a line, the newest line of an id wins
+//! ```
+//!
+//! The files only grow by appended lines, so two agents that finish at once do
+//! not overwrite each other. [`earlier_work_block`] reads them for the
+//! preflight block "Earlier work on <topic>".
+
+use std::collections::HashMap;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::artifacts;
+use crate::project_notes;
+
+/// The folder, relative to the project.
+pub const INTEL_DIR: &str = ".ax/intel";
+const TURNS_FILE: &str = "turns.jsonl";
+const SUMMARIES_FILE: &str = "summaries.jsonl";
+const PROPOSALS_FILE: &str = "proposals.jsonl";
+/// Characters of a request or outcome a digest keeps.
+const DIGEST_TEXT_MAX: usize = 1_200;
+/// Characters the earlier-work block may use.
+pub const EARLIER_WORK_BUDGET_CHARS: usize = 2_400;
+/// Bytes read from the end of `turns.jsonl` for a preflight: recent turns only.
+const TAIL_BYTES: u64 = 512 * 1024;
+
+/// A commit a turn made.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DigestCommit {
+    pub hash: String,
+    #[serde(default)]
+    pub subject: String,
+}
+
+/// One finished turn, as ax keeps it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnDigest {
+    pub turn_id: String,
+    pub session_id: String,
+    /// The session's title when it was known at the end of the turn.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub session_name: String,
+    /// Milliseconds since the epoch.
+    pub at_ms: i64,
+    pub request: String,
+    #[serde(default)]
+    pub outcome: String,
+    #[serde(default)]
+    pub files: Vec<String>,
+    #[serde(default)]
+    pub commits: Vec<DigestCommit>,
+    /// The summary ax writes itself, always there.
+    pub summary: String,
+    /// The answer model's summary, filled in when one was written.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model_summary: String,
+    /// `hook` (IDE hooks) or `cli` (`ax turn finish`, MCP).
+    #[serde(default)]
+    pub source: String,
+}
+
+/// What a turn end hands to [`record_turn`].
+#[derive(Debug, Clone, Default)]
+pub struct TurnEnd {
+    pub turn_id: String,
+    pub session_id: String,
+    pub session_name: String,
+    pub request: String,
+    pub outcome: String,
+    pub files: Vec<String>,
+    /// `hash subject` lines, or bare hashes.
+    pub commits: Vec<String>,
+    pub source: String,
+    pub at_ms: i64,
+}
+
+/// A memory ax proposes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Proposal {
+    pub id: String,
+    /// decision, fix, lesson, convention or preference.
+    pub kind: String,
+    pub title: String,
+    pub body: String,
+    /// The trigger name the memory would get.
+    #[serde(default)]
+    pub trigger: String,
+    /// A project note topic, when it belongs to one.
+    #[serde(default)]
+    pub topic: String,
+    #[serde(default)]
+    pub turn_id: String,
+    #[serde(default)]
+    pub session_id: String,
+    pub at_ms: i64,
+    /// pending, accepted, merged or dismissed.
+    pub status: String,
+    /// The memory it became (accepted) or the one it was merged into.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub memory_id: String,
+    /// Who proposed it: `model` or `agent`.
+    #[serde(default)]
+    pub origin: String,
+}
+
+pub fn intel_dir(root: &Path) -> PathBuf {
+    root.join(INTEL_DIR)
+}
+
+fn ensure_dir(root: &Path) -> Result<PathBuf, String> {
+    let dir = intel_dir(root);
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("could not create {}: {e}", dir.display()))?;
+    let ignore = dir.join(".gitignore");
+    if !ignore.exists() {
+        let _ = std::fs::write(ignore, "*\n");
+    }
+    Ok(dir)
+}
+
+fn append_line<T: Serialize>(root: &Path, file: &str, value: &T) -> Result<(), String> {
+    let dir = ensure_dir(root)?;
+    let mut line = serde_json::to_string(value).map_err(|e| e.to_string())?;
+    line.push('\n');
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join(file))
+        .map_err(|e| e.to_string())?;
+    // One write per line: appends of a few KB do not interleave.
+    f.write_all(line.as_bytes()).map_err(|e| e.to_string())
+}
+
+fn read_lines<T: for<'de> Deserialize<'de>>(path: &Path, tail: Option<u64>) -> Vec<T> {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return Vec::new();
+    };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let mut skip_first = false;
+    if let Some(tail) = tail {
+        if len > tail {
+            let _ = f.seek(SeekFrom::Start(len - tail));
+            skip_first = true;
+        }
+    }
+    let mut text = String::new();
+    let mut bytes = Vec::new();
+    if f.read_to_end(&mut bytes).is_err() {
+        return Vec::new();
+    }
+    text.push_str(&String::from_utf8_lossy(&bytes));
+    text.lines()
+        .skip(usize::from(skip_first))
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
+fn clip(text: &str, max: usize) -> String {
+    let text = text.trim();
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+fn first_line(text: &str) -> &str {
+    text.lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("")
+}
+
+/// The first sentence (or line) of `text`, at most `max` characters.
+fn first_sentence(text: &str, max: usize) -> String {
+    let line = first_line(text);
+    let end = line
+        .char_indices()
+        .find(|(i, c)| {
+            matches!(c, '.' | '!' | '?')
+                && line[i + c.len_utf8()..]
+                    .chars()
+                    .next()
+                    .is_none_or(char::is_whitespace)
+        })
+        .map(|(i, c)| i + c.len_utf8())
+        .unwrap_or(line.len());
+    clip(&line[..end], max)
+}
+
+fn parse_commit(raw: &str) -> Option<DigestCommit> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let (hash, subject) = raw.split_once(char::is_whitespace).unwrap_or((raw, ""));
+    Some(DigestCommit {
+        hash: hash.chars().take(12).collect(),
+        subject: clip(subject, 120),
+    })
+}
+
+/// The summary ax writes without a model: what was asked, what came of it,
+/// which files changed and which commits were made.
+pub fn deterministic_summary(
+    request: &str,
+    outcome: &str,
+    files: &[String],
+    commits: &[DigestCommit],
+) -> String {
+    let mut out = String::new();
+    let asked = first_sentence(request, 140);
+    if !asked.is_empty() {
+        out.push_str(&format!("Asked: {asked}"));
+    }
+    let result = first_sentence(outcome, 200);
+    if !result.is_empty() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(&format!("Result: {result}"));
+    }
+    if !files.is_empty() {
+        let shown: Vec<&str> = files.iter().take(3).map(String::as_str).collect();
+        let more = files.len().saturating_sub(shown.len());
+        out.push_str(&format!(
+            " Changed {} file(s): {}{}.",
+            files.len(),
+            shown.join(", "),
+            if more > 0 {
+                format!(" and {more} more")
+            } else {
+                String::new()
+            }
+        ));
+    }
+    if !commits.is_empty() {
+        let shown: Vec<String> = commits
+            .iter()
+            .take(2)
+            .map(|c| {
+                if c.subject.is_empty() {
+                    c.hash.chars().take(8).collect()
+                } else {
+                    format!(
+                        "{} {}",
+                        c.hash.chars().take(8).collect::<String>(),
+                        c.subject
+                    )
+                }
+            })
+            .collect();
+        out.push_str(&format!(" Commits: {}.", shown.join("; ")));
+    }
+    out.trim().to_string()
+}
+
+/// Keeps a finished turn with its summary. A turn recorded twice (a retried
+/// finish, a hook and `ax turn finish` both) is kept once: readers take the
+/// newest line of a turn id.
+pub fn record_turn(root: &Path, end: TurnEnd) -> Result<TurnDigest, String> {
+    if end.turn_id.trim().is_empty() {
+        return Err("a turn without an id is not kept".into());
+    }
+    let request = crate::redact_secrets(&clip(&end.request, DIGEST_TEXT_MAX));
+    let outcome = crate::redact_secrets(&clip(&end.outcome, DIGEST_TEXT_MAX));
+    let commits: Vec<DigestCommit> = end.commits.iter().filter_map(|c| parse_commit(c)).collect();
+    let mut files = end.files.clone();
+    files.truncate(50);
+    let summary = deterministic_summary(&request, &outcome, &files, &commits);
+    let at_ms = if end.at_ms > 0 {
+        end.at_ms
+    } else {
+        chrono::Utc::now().timestamp_millis()
+    };
+    let digest = TurnDigest {
+        turn_id: end.turn_id,
+        session_id: end.session_id,
+        session_name: clip(&end.session_name, 120),
+        at_ms,
+        request,
+        outcome,
+        files,
+        commits,
+        summary,
+        model_summary: String::new(),
+        source: end.source,
+    };
+    append_line(root, TURNS_FILE, &digest)?;
+    Ok(digest)
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ModelSummary {
+    turn_id: String,
+    summary: String,
+    at_ms: i64,
+}
+
+/// Stores the answer model's summary of a turn.
+pub fn record_model_summary(root: &Path, turn_id: &str, summary: &str) -> Result<(), String> {
+    let summary = clip(&crate::redact_secrets(summary), 600);
+    if summary.is_empty() {
+        return Ok(());
+    }
+    append_line(
+        root,
+        SUMMARIES_FILE,
+        &ModelSummary {
+            turn_id: turn_id.to_string(),
+            summary,
+            at_ms: chrono::Utc::now().timestamp_millis(),
+        },
+    )
+}
+
+fn merge_digests(root: &Path, raw: Vec<TurnDigest>) -> Vec<TurnDigest> {
+    let summaries: HashMap<String, String> =
+        read_lines::<ModelSummary>(&intel_dir(root).join(SUMMARIES_FILE), Some(TAIL_BYTES))
+            .into_iter()
+            .map(|s| (s.turn_id, s.summary))
+            .collect();
+    let mut by_id: HashMap<String, usize> = HashMap::new();
+    let mut out: Vec<TurnDigest> = Vec::new();
+    for mut d in raw {
+        if let Some(s) = summaries.get(&d.turn_id) {
+            d.model_summary = s.clone();
+        }
+        match by_id.get(&d.turn_id) {
+            Some(&i) => {
+                // A later line of the same turn fills in what the earlier one lacked.
+                let old = &out[i];
+                if d.files.is_empty() {
+                    d.files = old.files.clone();
+                }
+                if d.commits.is_empty() {
+                    d.commits = old.commits.clone();
+                }
+                if d.session_name.is_empty() {
+                    d.session_name = old.session_name.clone();
+                }
+                out[i] = d;
+            }
+            None => {
+                by_id.insert(d.turn_id.clone(), out.len());
+                out.push(d);
+            }
+        }
+    }
+    out.sort_by(|a, b| b.at_ms.cmp(&a.at_ms));
+    out
+}
+
+/// Recent turns, newest first (the end of the file only).
+pub fn recent_turns(root: &Path) -> Vec<TurnDigest> {
+    let raw = read_lines(&intel_dir(root).join(TURNS_FILE), Some(TAIL_BYTES));
+    merge_digests(root, raw)
+}
+
+/// Every kept turn, newest first.
+pub fn all_turns(root: &Path) -> Vec<TurnDigest> {
+    let raw = read_lines(&intel_dir(root).join(TURNS_FILE), None);
+    merge_digests(root, raw)
+}
+
+/// One turn by id.
+pub fn turn(root: &Path, turn_id: &str) -> Option<TurnDigest> {
+    all_turns(root).into_iter().find(|d| d.turn_id == turn_id)
+}
+
+// ---------------------------------------------------------------- proposals
+
+fn proposal_id(title: &str, body: &str) -> String {
+    let hash = blake3::hash(format!("{}\n{}", normalize_title(title), body.trim()).as_bytes());
+    format!("prop-{}", &hash.to_hex()[..12])
+}
+
+/// A title as compared for duplicates: lower case words only.
+pub fn normalize_title(title: &str) -> String {
+    title
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn word_set(text: &str) -> std::collections::HashSet<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= 3)
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// How alike the words of two texts are (Dice coefficient), 0.0 to 1.0.
+pub fn similarity(a: &str, b: &str) -> f32 {
+    let (a, b) = (word_set(a), word_set(b));
+    if a.is_empty() || b.is_empty() {
+        return 0.0;
+    }
+    2.0 * a.intersection(&b).count() as f32 / (a.len() + b.len()) as f32
+}
+
+/// The same memory: the same trigger, the same title, or nearly the same words.
+pub fn is_duplicate(
+    a_title: &str,
+    a_body: &str,
+    a_trigger: &str,
+    b_title: &str,
+    b_body: &str,
+    b_trigger: &str,
+) -> bool {
+    let (ta, tb) = (normalize_title(a_trigger), normalize_title(b_trigger));
+    if !ta.is_empty() && ta == tb {
+        return true;
+    }
+    let (na, nb) = (normalize_title(a_title), normalize_title(b_title));
+    if !na.is_empty() && na == nb {
+        return true;
+    }
+    similarity(
+        &format!("{a_title} {a_body}"),
+        &format!("{b_title} {b_body}"),
+    ) >= 0.8
+}
+
+/// Every proposal with its newest state, newest first.
+pub fn proposals(root: &Path) -> Vec<Proposal> {
+    let raw: Vec<Proposal> = read_lines(&intel_dir(root).join(PROPOSALS_FILE), None);
+    let mut by_id: HashMap<String, Proposal> = HashMap::new();
+    let mut first_at: HashMap<String, i64> = HashMap::new();
+    for p in raw {
+        first_at.entry(p.id.clone()).or_insert(p.at_ms);
+        by_id.insert(p.id.clone(), p);
+    }
+    let mut out: Vec<Proposal> = by_id
+        .into_values()
+        .map(|mut p| {
+            p.at_ms = first_at.get(&p.id).copied().unwrap_or(p.at_ms);
+            p
+        })
+        .collect();
+    out.sort_by(|a, b| b.at_ms.cmp(&a.at_ms).then(a.id.cmp(&b.id)));
+    out
+}
+
+/// What [`propose`] did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Proposed {
+    /// A new pending proposal.
+    Added(Proposal),
+    /// The same as a proposal that is already there; nothing was added.
+    Duplicate(Proposal),
+}
+
+/// Adds a proposal, unless one with the same trigger, title or nearly the same
+/// words exists (pending, accepted or merged): then that one is returned.
+pub fn propose(root: &Path, mut p: Proposal) -> Result<Proposed, String> {
+    p.title = clip(&crate::redact_secrets(&p.title), 200);
+    p.body = clip(&crate::redact_secrets(&p.body), 2_000);
+    if p.title.is_empty() || p.body.is_empty() {
+        return Err("a proposal needs a title and a body".into());
+    }
+    if p.id.is_empty() {
+        p.id = proposal_id(&p.title, &p.body);
+    }
+    if p.at_ms == 0 {
+        p.at_ms = chrono::Utc::now().timestamp_millis();
+    }
+    p.status = "pending".into();
+    p.kind = normalize_proposal_kind(&p.kind);
+    if !p.topic.is_empty() {
+        p.topic = project_notes::topic_slug(&p.topic).unwrap_or_default();
+    }
+    for old in proposals(root) {
+        if old.status != "dismissed"
+            && (old.id == p.id
+                || is_duplicate(
+                    &old.title,
+                    &old.body,
+                    &old.trigger,
+                    &p.title,
+                    &p.body,
+                    &p.trigger,
+                ))
+        {
+            return Ok(Proposed::Duplicate(old));
+        }
+    }
+    append_line(root, PROPOSALS_FILE, &p)?;
+    Ok(Proposed::Added(p))
+}
+
+fn normalize_proposal_kind(kind: &str) -> String {
+    let kind = kind.trim().to_ascii_lowercase();
+    match kind.as_str() {
+        "decision" | "fix" | "lesson" | "convention" | "preference" => kind,
+        _ => "lesson".into(),
+    }
+}
+
+/// Sets the state of a proposal: accepted or merged (with the memory id) or dismissed.
+pub fn settle(root: &Path, id: &str, status: &str, memory_id: &str) -> Result<Proposal, String> {
+    if !matches!(status, "accepted" | "merged" | "dismissed" | "pending") {
+        return Err(format!("unknown proposal state {status}"));
+    }
+    let mut p = proposals(root)
+        .into_iter()
+        .find(|p| p.id == id)
+        .ok_or_else(|| format!("no proposal {id}"))?;
+    p.status = status.to_string();
+    p.memory_id = memory_id.to_string();
+    append_line(root, PROPOSALS_FILE, &p)?;
+    Ok(p)
+}
+
+/// Changes the words of a pending proposal before it is accepted.
+pub fn edit_proposal(
+    root: &Path,
+    id: &str,
+    title: Option<&str>,
+    body: Option<&str>,
+    trigger: Option<&str>,
+    topic: Option<&str>,
+) -> Result<Proposal, String> {
+    let mut p = proposals(root)
+        .into_iter()
+        .find(|p| p.id == id)
+        .ok_or_else(|| format!("no proposal {id}"))?;
+    if let Some(t) = title.filter(|t| !t.trim().is_empty()) {
+        p.title = clip(t, 200);
+    }
+    if let Some(b) = body.filter(|b| !b.trim().is_empty()) {
+        p.body = clip(b, 2_000);
+    }
+    if let Some(t) = trigger {
+        p.trigger = t.trim().to_string();
+    }
+    if let Some(t) = topic {
+        p.topic = if t.trim().is_empty() {
+            String::new()
+        } else {
+            project_notes::topic_slug(t)?
+        };
+    }
+    append_line(root, PROPOSALS_FILE, &p)?;
+    Ok(p)
+}
+
+// ---------------------------------------------------------------- the model
+
+/// The system prompt of the turn summary. The model answers in a fixed form
+/// that [`parse_model_reply`] reads.
+pub const SUMMARY_SYSTEM_PROMPT: &str = "You summarize one finished turn of a coding agent for the team's project memory. Write in English. Reply in exactly this form and nothing else:\nSUMMARY: one to three sentences on what was asked, what was done and what is next.\nMEMORY: kind | trigger-name | title | one sentence body\nWrite a MEMORY line only for a decision, fix, lesson, convention or user preference that will matter in later work; at most two. kind is one of decision, fix, lesson, convention, preference. Never include secrets, tokens, passwords or trivia.";
+
+/// The user turn the model gets for a digest.
+pub fn model_prompt(d: &TurnDigest) -> String {
+    let mut out = format!(
+        "Request:\n{}\n\nOutcome:\n{}\n",
+        clip(&d.request, 800),
+        clip(&d.outcome, 1_000)
+    );
+    if !d.files.is_empty() {
+        out.push_str(&format!(
+            "\nFiles changed: {}\n",
+            d.files
+                .iter()
+                .take(10)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    for c in d.commits.iter().take(5) {
+        out.push_str(&format!("Commit: {} {}\n", c.hash, c.subject));
+    }
+    out
+}
+
+/// Reads the model's reply: the summary and the proposed memories.
+pub fn parse_model_reply(text: &str) -> (String, Vec<Proposal>) {
+    let mut summary = Vec::new();
+    let mut memories = Vec::new();
+    let mut in_summary = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("SUMMARY:") {
+            in_summary = true;
+            if !rest.trim().is_empty() {
+                summary.push(rest.trim().to_string());
+            }
+        } else if let Some(rest) = line.strip_prefix("MEMORY:") {
+            in_summary = false;
+            let parts: Vec<&str> = rest.split('|').map(str::trim).collect();
+            if parts.len() >= 4 && !parts[2].is_empty() && !parts[3].is_empty() {
+                memories.push(Proposal {
+                    id: String::new(),
+                    kind: normalize_proposal_kind(parts[0]),
+                    trigger: parts[1].to_string(),
+                    title: parts[2].to_string(),
+                    body: parts[3..].join(" | "),
+                    topic: String::new(),
+                    turn_id: String::new(),
+                    session_id: String::new(),
+                    at_ms: 0,
+                    status: "pending".into(),
+                    memory_id: String::new(),
+                    origin: "model".into(),
+                });
+            }
+        } else if in_summary && !line.is_empty() {
+            summary.push(line.to_string());
+        }
+    }
+    memories.truncate(2);
+    (clip(&summary.join(" "), 600), memories)
+}
+
+// ---------------------------------------------------------------- earlier work
+
+fn words(text: &str) -> Vec<String> {
+    const STOP: &[&str] = &[
+        "the", "and", "for", "with", "that", "this", "from", "into", "what", "when", "how", "are",
+        "was", "were", "you", "your", "can", "will", "should", "would", "make", "add", "use",
+        "all", "but", "not", "have", "has", "now", "then", "also", "een", "het", "van", "voor",
+        "met", "dat", "die", "niet", "ook", "nog", "wat", "hoe",
+    ];
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= 3)
+        .map(str::to_lowercase)
+        .filter(|w| !STOP.contains(&w.as_str()))
+        .collect()
+}
+
+fn overlap(prompt: &[String], text: &str) -> usize {
+    let them = word_set(text);
+    prompt
+        .iter()
+        .filter(|w| {
+            them.contains(w.as_str())
+                || them.iter().any(|t| {
+                    t.len() >= 5
+                        && w.len() >= 5
+                        && (t.starts_with(w.as_str()) || w.starts_with(t.as_str()))
+                })
+        })
+        .count()
+}
+
+/// A decision or other memory the caller found for the block.
+#[derive(Debug, Clone, Default)]
+pub struct BlockMemory {
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+}
+
+/// The pieces of the earlier-work block, for AX Admin and tests.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EarlierWork {
+    pub topic: String,
+    pub turns: Vec<TurnDigest>,
+    pub artifacts: Vec<artifacts::ArtifactMeta>,
+    pub note: Option<String>,
+    pub note_lines: Vec<String>,
+}
+
+/// The topic a prompt is about and what ax kept of it: the best-matching
+/// project note (or artifact topic), the turns about it, newest first, and its
+/// artifacts. `None` when nothing earlier matches.
+pub fn earlier_work(root: &Path, prompt: &str, max_turns: usize) -> Option<EarlierWork> {
+    let prompt_words = words(prompt);
+    if prompt_words.is_empty() {
+        return None;
+    }
+    let notes = project_notes::list(root);
+    let arts = artifacts::list(root);
+    // The topic: the note or artifact topic whose name the prompt shares most words with.
+    let mut topics: Vec<(usize, String)> = Vec::new();
+    for n in &notes {
+        let score = overlap(&prompt_words, &n.topic.replace('-', " ")) * 2
+            + overlap(&prompt_words, &n.description);
+        if score > 0 {
+            topics.push((score, n.topic.clone()));
+        }
+    }
+    for a in &arts {
+        if a.topic.is_empty() {
+            continue;
+        }
+        let score = overlap(&prompt_words, &a.topic.replace('-', " ")) * 2;
+        if score > 0 {
+            topics.push((score, a.topic.clone()));
+        }
+    }
+    topics.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    let topic = topics.first().map(|t| t.1.clone()).unwrap_or_default();
+    let topic_words = words(&topic.replace('-', " "));
+    let mut query = prompt_words.clone();
+    query.extend(topic_words.iter().cloned());
+    query.sort();
+    query.dedup();
+
+    let mut scored: Vec<(usize, TurnDigest)> = recent_turns(root)
+        .into_iter()
+        .filter_map(|d| {
+            let text = format!("{} {} {}", d.request, d.summary, d.files.join(" "));
+            let score = overlap(&query, &text);
+            // One shared word is chance; two, or the topic itself, is a match.
+            let topic_hit =
+                !topic_words.is_empty() && overlap(&topic_words, &text) == topic_words.len();
+            (score >= 2 || topic_hit).then_some((score, d))
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.at_ms.cmp(&a.1.at_ms)));
+    let mut turns: Vec<TurnDigest> = scored.into_iter().take(max_turns).map(|(_, d)| d).collect();
+    turns.sort_by(|a, b| b.at_ms.cmp(&a.at_ms));
+
+    let mut topic_arts: Vec<artifacts::ArtifactMeta> = if topic.is_empty() {
+        Vec::new()
+    } else {
+        arts.iter().filter(|a| a.topic == topic).cloned().collect()
+    };
+    for a in &arts {
+        if topic_arts.len() >= 4 {
+            break;
+        }
+        if !topic_arts.iter().any(|t| t.slug == a.slug) && overlap(&prompt_words, &a.title) >= 2 {
+            topic_arts.push(a.clone());
+        }
+    }
+    topic_arts.truncate(4);
+
+    let note = notes.iter().find(|n| n.topic == topic);
+    let note_lines: Vec<String> = note
+        .map(|n| {
+            let dated: Vec<String> = n
+                .body
+                .lines()
+                .filter(|l| l.trim_start().starts_with("- 20"))
+                .map(|l| l.trim().to_string())
+                .collect();
+            dated.into_iter().rev().take(3).collect()
+        })
+        .unwrap_or_default();
+    if turns.is_empty() && topic_arts.is_empty() && note.is_none() {
+        return None;
+    }
+    Some(EarlierWork {
+        topic: if topic.is_empty() {
+            "this request".into()
+        } else {
+            topic
+        },
+        turns,
+        artifacts: topic_arts,
+        note: note.map(|n| n.topic.clone()),
+        note_lines,
+    })
+}
+
+fn day_of(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms)
+        .map(|t| {
+            t.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
+/// The text of the block, within `budget` characters. `decisions` are the
+/// memories the caller found for the topic.
+pub fn format_earlier_work(work: &EarlierWork, decisions: &[BlockMemory], budget: usize) -> String {
+    let mut out = format!("Earlier work on {}:\n", work.topic);
+    let push = |out: &mut String, line: String| -> bool {
+        if out.chars().count() + line.chars().count() + 1 > budget {
+            return false;
+        }
+        out.push_str(&line);
+        out.push('\n');
+        true
+    };
+    let mut commits: Vec<(String, String)> = Vec::new();
+    if !work.turns.is_empty() {
+        push(&mut out, "Turns (newest first):".into());
+        for d in &work.turns {
+            let summary = if d.model_summary.is_empty() {
+                &d.summary
+            } else {
+                &d.model_summary
+            };
+            let session = if d.session_name.is_empty() {
+                format!("session {}", d.session_id)
+            } else {
+                format!(
+                    "session \"{}\" ({})",
+                    clip(&d.session_name, 60),
+                    d.session_id
+                )
+            };
+            if !push(
+                &mut out,
+                format!("- {} {session}: {}", day_of(d.at_ms), clip(summary, 260)),
+            ) {
+                break;
+            }
+            for c in &d.commits {
+                if !commits.iter().any(|(h, _)| *h == c.hash) {
+                    commits.push((c.hash.clone(), c.subject.clone()));
+                }
+            }
+        }
+    }
+    if !commits.is_empty() {
+        let line = commits
+            .iter()
+            .take(5)
+            .map(|(h, s)| format!("{} {}", h.chars().take(8).collect::<String>(), clip(s, 60)))
+            .collect::<Vec<_>>()
+            .join("; ");
+        push(&mut out, format!("Commits: {line}"));
+    }
+    if !decisions.is_empty() {
+        push(&mut out, "Decisions:".into());
+        for m in decisions {
+            if !push(
+                &mut out,
+                format!("- {} {} ({})", m.kind, clip(&m.title, 140), m.id),
+            ) {
+                break;
+            }
+        }
+    }
+    if let Some(note) = &work.note {
+        let mut line = format!("Note: {note} (ax_project_memory action=get topic={note})");
+        if !work.note_lines.is_empty() {
+            line.push_str(&format!("; latest: {}", work.note_lines.join(" ")));
+        }
+        push(&mut out, clip(&line, 500));
+    }
+    if !work.artifacts.is_empty() {
+        push(&mut out, "Artifacts:".into());
+        for a in &work.artifacts {
+            if !push(
+                &mut out,
+                format!(
+                    "- {} \"{}\" v{} ({}, updated {}): ax_artifact action=get slug={}",
+                    a.kind,
+                    clip(&a.title, 80),
+                    a.latest,
+                    a.slug,
+                    a.updated.get(..10).unwrap_or(&a.updated),
+                    a.slug
+                ),
+            ) {
+                break;
+            }
+        }
+    }
+    out.trim_end().to_string()
+}
+
+/// The short form a later turn of the same session gets when it already has
+/// the full block.
+pub fn earlier_work_reminder(work: &EarlierWork) -> String {
+    format!(
+        "Earlier work on {}: unchanged since an earlier turn of this session ({} turn(s), {} artifact(s)); it is already in your context.",
+        work.topic,
+        work.turns.len(),
+        work.artifacts.len()
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn end(turn: &str, request: &str, outcome: &str, at_ms: i64) -> TurnEnd {
+        TurnEnd {
+            turn_id: turn.into(),
+            session_id: "s-1".into(),
+            session_name: "Release work".into(),
+            request: request.into(),
+            outcome: outcome.into(),
+            files: vec!["src/release.rs".into()],
+            commits: vec!["abc1234def Release: tag first".into()],
+            source: "cli".into(),
+            at_ms,
+        }
+    }
+
+    #[test]
+    fn deterministic_summary_names_request_result_files_and_commits() {
+        let s = deterministic_summary(
+            "Fix the release flow. It fails on Windows.",
+            "Fixed it by tagging first. Tests pass.",
+            &["a.rs".into(), "b.rs".into(), "c.rs".into(), "d.rs".into()],
+            &[DigestCommit {
+                hash: "abc1234def".into(),
+                subject: "Release: tag first".into(),
+            }],
+        );
+        assert_eq!(
+            s,
+            "Asked: Fix the release flow. Result: Fixed it by tagging first. Changed 4 file(s): a.rs, b.rs, c.rs and 1 more. Commits: abc1234d Release: tag first."
+        );
+    }
+
+    #[test]
+    fn turns_are_kept_once_with_the_model_summary_and_secrets_redacted() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        record_turn(root, end("t1", "release flow fix", "done", 1_000)).unwrap();
+        let mut again = end("t1", "release flow fix", "done, retried", 2_000);
+        again.files.clear();
+        record_turn(root, again).unwrap();
+        record_turn(
+            root,
+            end(
+                "t2",
+                "token ghp_abcdefghijklmnopqrstuvwxyz0123456789 leak",
+                "x",
+                3_000,
+            ),
+        )
+        .unwrap();
+        record_model_summary(root, "t1", "Fixed the release flow; next is the site.").unwrap();
+        let all = all_turns(root);
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].turn_id, "t2");
+        assert!(!all[0].request.contains("ghp_abcdef"), "{}", all[0].request);
+        assert_eq!(all[1].outcome, "done, retried");
+        assert_eq!(all[1].files, vec!["src/release.rs".to_string()]);
+        assert_eq!(
+            all[1].model_summary,
+            "Fixed the release flow; next is the site."
+        );
+        assert_eq!(
+            std::fs::read_to_string(intel_dir(root).join(".gitignore")).unwrap(),
+            "*\n"
+        );
+        assert!(record_turn(root, end("", "x", "y", 1)).is_err());
+    }
+
+    #[test]
+    fn proposals_merge_duplicates_and_settle() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let p = |title: &str, trigger: &str| Proposal {
+            id: String::new(),
+            kind: "decision".into(),
+            title: title.into(),
+            body: "Collect the work of a batch in one pull request.".into(),
+            trigger: trigger.into(),
+            topic: "PR flow".into(),
+            turn_id: "t1".into(),
+            session_id: "s-1".into(),
+            at_ms: 0,
+            status: String::new(),
+            memory_id: String::new(),
+            origin: "model".into(),
+        };
+        let Proposed::Added(first) = propose(root, p("One batch PR", "batch-pr")).unwrap() else {
+            panic!("first is new");
+        };
+        assert_eq!(first.topic, "pr-flow");
+        assert!(matches!(
+            propose(root, p("Something else", "batch-pr")).unwrap(),
+            Proposed::Duplicate(_)
+        ));
+        assert!(matches!(
+            propose(root, p("one batch pr!", "")).unwrap(),
+            Proposed::Duplicate(_)
+        ));
+        settle(root, &first.id, "accepted", "mem-1").unwrap();
+        let all = proposals(root);
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].status, "accepted");
+        assert_eq!(all[0].memory_id, "mem-1");
+        assert!(settle(root, "nope", "accepted", "").is_err());
+        assert!(is_duplicate(
+            "a",
+            "release tag first then publish",
+            "",
+            "b",
+            "release tag first then publish",
+            ""
+        ));
+        assert!(!is_duplicate(
+            "a",
+            "release tag first",
+            "",
+            "b",
+            "database locks windows",
+            ""
+        ));
+    }
+
+    #[test]
+    fn model_reply_is_read_line_by_line() {
+        let (summary, memories) = parse_model_reply(
+            "SUMMARY: Moved notes to .ax/memory.\nNext: docs.\nMEMORY: decision | notes-location | Notes live in .ax/memory | They are per person and outside git.\nMEMORY: bogus\n",
+        );
+        assert_eq!(summary, "Moved notes to .ax/memory. Next: docs.");
+        assert_eq!(memories.len(), 1);
+        assert_eq!(memories[0].trigger, "notes-location");
+        assert_eq!(memories[0].kind, "decision");
+    }
+
+    #[test]
+    fn earlier_work_finds_the_topic_turns_note_and_artifacts() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        project_notes::set(
+            root,
+            "release flow",
+            "- 2026-12-10: tag first",
+            "How ax is released",
+        )
+        .unwrap();
+        artifacts::create(
+            root,
+            artifacts::NewArtifact {
+                title: "Release plan".into(),
+                kind: "plan".into(),
+                topic: "release flow".into(),
+                body: "1. Tag".into(),
+                session: Some("s-1".into()),
+                slug: String::new(),
+            },
+        )
+        .unwrap();
+        record_turn(
+            root,
+            end(
+                "t1",
+                "Fix the release flow on Windows",
+                "Tagged first.",
+                1_000,
+            ),
+        )
+        .unwrap();
+        record_turn(
+            root,
+            end("t2", "Make the history page faster", "Paged it.", 2_000),
+        )
+        .unwrap();
+        let work = earlier_work(root, "how does the release work now?", 3).unwrap();
+        assert_eq!(work.topic, "release-flow");
+        assert_eq!(work.turns.len(), 1);
+        assert_eq!(work.turns[0].turn_id, "t1");
+        assert_eq!(work.artifacts.len(), 1);
+        assert_eq!(work.note_lines, vec!["- 2026-12-10: tag first".to_string()]);
+        let text = format_earlier_work(
+            &work,
+            &[BlockMemory {
+                id: "m1".into(),
+                kind: "decision".into(),
+                title: "Tag before publish".into(),
+            }],
+            2_000,
+        );
+        assert!(text.starts_with("Earlier work on release-flow:"), "{text}");
+        assert!(text.contains("session \"Release work\" (s-1)"), "{text}");
+        assert!(
+            text.contains("Commits: abc1234d Release: tag first"),
+            "{text}"
+        );
+        assert!(
+            text.contains("- decision Tag before publish (m1)"),
+            "{text}"
+        );
+        assert!(
+            text.contains("ax_artifact action=get slug=release-plan"),
+            "{text}"
+        );
+        let small = format_earlier_work(&work, &[], 120);
+        assert!(small.chars().count() <= 120, "{small}");
+        assert!(earlier_work(root, "unrelated weather question", 3).is_none());
+    }
+}
