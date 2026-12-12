@@ -204,6 +204,32 @@ const SHOTS = [
   },
 ];
 
+// The help of a command, one picture each: cli-help-<command words>.png, for the guides and the
+// CLI reference (one picture per command; Gary, 2026-12-13).
+const HELP = [
+  ['admin'], ['admin', 'connections'], ['mcp', 'remote'], ['mcp', 'remote', 'serve'], ['mcp', 'remote', 'init'],
+  ['mcp', 'remote', 'key'], ['mcp', 'remote', 'login'], ['mcp', 'remote', 'proxy'], ['init'], ['upgrade'],
+  ['statusline'], ['sync'], ['index'], ['doctor'],
+];
+for (const words of HELP) {
+  SHOTS.push({ name: `cli-help-${words.join('-')}.png`, title: `ax ${words.join(' ')} --help`, steps: [{ args: [...words, '--help'], show: 40 }] });
+}
+// Real output for the AX Admin guide.
+SHOTS.push(
+  { name: 'cli-admin-version.png', title: 'ax admin version', steps: [{ args: ['admin', 'version'] }] },
+  { name: 'cli-remote-status.png', title: 'ax mcp remote status', steps: [{ args: ['mcp', 'remote', 'status'] }] },
+  { name: 'cli-doctor-capabilities.png', title: 'ax doctor --capabilities', steps: [{ args: ['doctor', '--capabilities'], show: 40 }] },
+  { name: 'cli-sync.png', title: 'ax sync', steps: [{ args: ['sync'] }] },
+  {
+    name: 'cli-logs-quality.png', title: 'Preflight quality from ax_logs',
+    steps: [
+      { args: ['preflight', '--prompt', 'how is a payment recorded in the ledger'], quiet: true, check: false },
+      { args: ['tool', 'ax_logs', '--args', '{"quality":{"trend":"week","byAgent":true}}'], show: 30 },
+    ],
+  },
+  { name: 'cli-logs-emoji.png', title: 'Emoji rule violations from ax_logs', steps: [{ args: ['tool', 'ax_logs', '--args', '{"quality":{"violations":"emoji"}}'], show: 24 }] },
+);
+
 const delivery = { session: '', turn: '' };
 const escapeHtml = (text) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const quote = (arg) => (/^[A-Za-z0-9_.,:=/@-]+$/.test(arg) ? arg : `"${arg.replace(/"/g, '\\"')}"`);

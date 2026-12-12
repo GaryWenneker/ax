@@ -1972,3 +1972,73 @@ for (const def of PAGES) {
     await shot(page, `ax-admin-page-${def.id}-light`);
   });
 }
+
+// Pictures for the AX Admin guide (guides/remote-admin.md): every Settings section, the
+// connection form, the command palette, the mode menu. Run with -g guide-shot.
+test('guide-shot settings sections', async ({ page }) => {
+  test.setTimeout(300_000);
+  await connect(page);
+  page.setDefaultTimeout(10_000);
+  await page.goto('/#/system/settings');
+  await settled(page);
+  const nav = page.getByRole('navigation', { name: 'Settings sections' });
+  const buttons = nav.getByRole('button');
+  for (let i = 0; i < (await buttons.count()); i++) {
+    const button = buttons.nth(i);
+    const label = (await button.innerText()).trim();
+    const name = slugOf(label);
+    try {
+      await button.click({ timeout: 3_000 });
+      await page.waitForTimeout(600);
+      const heading = page.locator('.page-frame:not([hidden])').getByRole('heading', { name: label, exact: true }).first();
+      if (await heading.count()) await heading.evaluate((el) => el.scrollIntoView({ block: 'start' }));
+      await page.waitForTimeout(300);
+      await shot(page, `ax-admin-page-system-settings-section-${name}`);
+    } catch { /* left out */ }
+  }
+});
+const GUIDE: { name: string; route: string; act: (page: Page) => Promise<void> }[] = [
+  {
+    name: 'ax-admin-detail-add-connection', route: '/#/overview',
+    act: async (page) => {
+      await page.getByRole('button', { name: 'Connections', exact: true }).click();
+      await page.getByRole('dialog', { name: 'Connections' }).getByRole('button', { name: 'Add connection' }).click();
+      await page.waitForTimeout(600);
+    },
+  },
+  {
+    name: 'ax-admin-detail-browser-sign-in-form', route: '/#/overview',
+    act: async (page) => {
+      await page.getByRole('button', { name: 'Connections', exact: true }).click();
+      await page.getByRole('dialog', { name: 'Connections' }).getByRole('button', { name: 'Add connection' }).click();
+      await page.getByText('Browser sign-in', { exact: true }).first().click();
+      await page.waitForTimeout(600);
+    },
+  },
+  {
+    name: 'ax-admin-detail-palette', route: '/#/overview',
+    act: async (page) => {
+      await page.getByRole('button', { name: /Jump to/ }).click();
+      await page.getByRole('dialog', { name: 'Command palette' }).getByLabel('Search commands').fill('rules');
+      await page.waitForTimeout(400);
+    },
+  },
+  {
+    name: 'ax-admin-detail-mode-menu', route: '/#/overview',
+    act: async (page) => {
+      await page.getByRole('button', { name: /mode/i }).first().click();
+      await page.waitForTimeout(400);
+    },
+  },
+];
+for (const item of GUIDE) {
+  test(`guide-shot ${item.name}`, async ({ page }) => {
+    test.setTimeout(120_000);
+    await connect(page);
+    page.setDefaultTimeout(10_000);
+    await page.goto(item.route);
+    await settled(page);
+    await item.act(page);
+    await shot(page, item.name);
+  });
+}
