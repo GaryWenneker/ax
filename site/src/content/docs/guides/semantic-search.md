@@ -121,6 +121,34 @@ The model is loaded once in the ax server and kept in memory, so later answers s
 
 Agents and AX Admin use the MCP tool `ax_answer`. An MCP call returns once, so an answer is a job: `{"action":"start","question":"…"}` returns `{"job":"ans_…"}` at once, and `{"action":"poll","job":"ans_…"}` returns `{text, reaction, done}`. Without an answer model `start` returns `{"available":false}`. `cancel` stops a job; `jobs` lists running model jobs. A read grant is enough.
 
+## Answers from a vendor CLI
+
+Instead of the local model, the coding CLI you already use can word ax's answers on History, Search, Ask ax and Project memory: **Claude Code**, **GitHub Copilot CLI**, **OpenAI Codex CLI** or the **Cursor CLI**. ax never uses an API key for this. It runs the CLI that is installed and signed in on this machine, with the login you made with that CLI (your subscription or your work account).
+
+Choose it under **Settings → Answer model**, per machine. The page shows each CLI with its path, version and whether it is signed in, a **Test** button that sends "Say OK" through it, and, for a CLI that is missing or signed out, the official install and sign-in commands for this machine (macOS, Linux or Windows), with a link to the vendor's docs and the commands for other systems folded away. ax never runs those commands for you. The local model stays the default.
+
+![AX Admin, Settings, Answer model: ax's local model and the vendor CLIs with their state, a Test button and the install commands for this machine](/screenshots/ax-admin-detail-answer-model.png)
+
+What stays the same:
+
+- **ax gathers the evidence, the CLI only writes.** Every line it writes is checked against what ax found; a line the evidence does not back is left out, exactly as with the local model.
+- **The CLI cannot act.** ax starts it in an empty temporary folder with every tool, file edit, shell command and MCP server switched off by the vendor's own flags, and stops it after two minutes or when you press Stop.
+- **No keys.** The CLI gets a short allow-list of environment variables (home, path, locale, proxy); `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `CODEX_API_KEY`, `CURSOR_API_KEY`, `GH_TOKEN`, `GITHUB_TOKEN`, `COPILOT_GITHUB_TOKEN` and every other `*_API_KEY` or `*_TOKEN` never reach it, so it cannot fall back to a key.
+- **Fallback.** When the CLI fails, is not signed in or times out, the local model answers; without one, ax answers on its own. Each answer says who wrote it: *by Claude CLI*, *by Copilot CLI*, *by ax's local model* or *by ax, not the model*.
+
+:::caution[What leaves the machine]
+With a vendor CLI chosen, ax sends the evidence it gathered for a question (chat titles and requests, commits, memories, code snippets) to that vendor. A Copilot or other CLI signed in with a work account falls under your employer's policy.
+:::
+
+| CLI | How ax runs it |
+|---|---|
+| Claude Code | `claude -p --output-format json --tools "" --strict-mcp-config --setting-sources "" --permission-mode dontAsk --disable-slash-commands --no-session-persistence`, the prompt on stdin |
+| GitHub Copilot CLI | `copilot -s --no-ask-user --no-custom-instructions --disable-builtin-mcps --deny-tool=shell --deny-tool=write --deny-tool=read --deny-tool=url --deny-tool=memory -p …` |
+| OpenAI Codex CLI | `codex exec --sandbox read-only -c approval_policy="never" -c web_search="disabled" -c features.shell_tool=false --ignore-user-config --ignore-rules --skip-git-repo-check --ephemeral -`, the prompt on stdin |
+| Cursor CLI | `cursor-agent -p --output-format json --mode ask --sandbox enabled --trust --workspace .` (never `--force`) |
+
+On Windows ax finds `.exe` installs and npm `.cmd` shims; for an npm shim it runs the package's script with Node directly, so a long prompt is passed safely. Agents and scripts use the same choice through `ax_answer`: `{"action":"backends"}` lists the CLIs, `{"action":"backend","backend":"claude"}` chooses one (`local` goes back), `{"action":"test","backend":"claude"}` runs the probe; choosing and testing need the admin grant. `AX_ANSWER_BACKEND` overrides the choice for one ax process.
+
 ## The answer model in preflight
 
 With an answer model on, `ax_preflight` asks it for search terms in both languages (for "waarom faalt de login test" also "login, test, failing, inloggen"), and recalls the memories those terms find too. A line `<ax_model_context terms="…">` in the preflight says which terms it used.

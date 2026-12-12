@@ -112,7 +112,7 @@ export default function AskAxAnswer({ question, onAsk }: { question: string; onA
         : checked && !checked.empty ? (
           <div className="ask-model" data-testid="ask-model">
             <Markdown text={checked.text} urls />
-            <p className="hint ask-check"><Icon name="shield" /> {lang === 'nl' ? 'Geschreven door ax\'s lokale model, gecontroleerd tegen de bronnen hieronder' : 'Worded by ax\'s local model, checked against the sources below'}{checked.dropped > 0 ? (lang === 'nl' ? `; ${checked.dropped} regel(s) zonder bron weggelaten` : `; ${checked.dropped} line(s) without a source left out`) : ''}.</p>
+            <p className="hint ask-check"><Icon name="shield" /> {model.by && model.by !== "ax's local model" ? (lang === 'nl' ? `Geschreven door ${model.by}, gecontroleerd tegen de bronnen hieronder` : `Worded by ${model.by}, checked against the sources below`) : (lang === 'nl' ? 'Geschreven door ax\'s lokale model, gecontroleerd tegen de bronnen hieronder' : 'Worded by ax\'s local model, checked against the sources below')}{checked.dropped > 0 ? (lang === 'nl' ? `; ${checked.dropped} regel(s) zonder bron weggelaten` : `; ${checked.dropped} line(s) without a source left out`) : ''}.</p>
           </div>
         ) : null}
       <details className="ask-facts" open={!checked || checked.empty}>

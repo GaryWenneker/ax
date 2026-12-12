@@ -1991,6 +1991,8 @@ fn client_tool_permitted(
         // Decided by `server_stop_allowed`: the admin grant.
         "ax_login" => return true,
         "ax_preflight" => "preflight:read",
+        // Choosing or probing this machine's answer CLI is the model grant.
+        "ax_answer" if crate::answer_backends::writes(args) => "admin:nodes",
         "ax_recall" | "ax_history" | "ax_answer" => "memory:read",
         "ax_remember" => "memory:write",
         "ax_offline" => "memory:write",

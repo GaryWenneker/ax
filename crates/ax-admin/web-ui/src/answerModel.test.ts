@@ -7,7 +7,11 @@ import type { HistoryAnswer, MemoryHit } from './historyModel.ts';
 
 test('status, start and poll are read; anything else is null', () => {
   const s = parseAnswerStatus({ available: true, model: 'qwen', modelName: 'Qwen', loaded: false, built: true });
-  assert.deepEqual(s, { available: true, model: 'qwen', modelName: 'Qwen', loaded: false, built: true });
+  assert.deepEqual(s, { available: true, model: 'qwen', modelName: 'Qwen', loaded: false, built: true, backend: 'local', by: "ax's local model" });
+  const cli = parseAnswerStatus({ available: true, backend: 'claude', by: 'Claude CLI' });
+  assert.equal(cli?.by, 'Claude CLI');
+  assert.equal(parsePoll({ done: true, text: 'x', by: 'Copilot CLI' })?.by, 'Copilot CLI');
+  assert.equal(parsePoll({ done: true, text: 'x' })?.by, "ax's local model");
   assert.equal(parseAnswerStatus({ available: false })?.available, false);
   assert.equal(parseAnswerStatus({}), null);
   assert.equal(parseAnswerStatus('x'), null);

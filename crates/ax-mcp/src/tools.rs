@@ -3619,7 +3619,7 @@ async fn answer_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
     let needs_context = params.get("action").and_then(Value::as_str) == Some("start")
         && !params.get("history").is_some_and(Value::is_object)
         && !params.get("memories").is_some_and(Value::is_object)
-        && ax_neural::semantic::answer_model::available().is_some();
+        && ax_neural::semantic::answer_model::can_answer();
     let mut found = None;
     if needs_context {
         let question = params

@@ -39,6 +39,8 @@ export interface ChatMessage {
   view?: string;
   /** Assistant, by the page: where the model's summary is. */
   summaryState?: 'pending' | 'streaming' | 'done' | 'failed';
+  /** Assistant, by a model: who wrote it ("Claude CLI", "ax's local model"). */
+  by?: string;
   /** Assistant: tokens per second when it was written. */
   tokensPerSec?: number;
   /** User: changed and sent again. */

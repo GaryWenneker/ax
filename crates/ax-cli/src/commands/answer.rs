@@ -15,7 +15,7 @@ pub async fn run(question: &str, path: Option<&str>, json: bool) -> Result<(), S
     if question.is_empty() {
         return Err("ask a question, e.g. ax answer \"what did I do yesterday?\"".into());
     }
-    if answer_model::available().is_none() {
+    if !answer_model::can_answer() {
         let hint = if answer_model::built() {
             format!(
                 "No answer model is on. Get one with: ax model pull {} --use",
