@@ -22,6 +22,7 @@ import Icon from '../ui/Icon';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
 import '../styles/pages/environment.css';
 import { Growing } from '../ui/InfiniteScroll';
+import { UI_LOCALE } from '../locale.ts';
 
 const NO_ARGS = {};
 const LOG_ARGS = { limit: 500 };
@@ -76,8 +77,8 @@ function when(ms: number): string {
   const d = new Date(ms);
   const sameDay = d.toDateString() === new Date().toDateString();
   return sameDay
-    ? d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
-    : d.toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+    ? d.toLocaleTimeString(UI_LOCALE, { hour: '2-digit', minute: '2-digit' })
+    : d.toLocaleString(UI_LOCALE, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 }
 
 const pct = (part: number, whole: number) => (whole > 0 ? Math.round((part / whole) * 100) : 0);
@@ -127,7 +128,7 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
   const logs = has('ax_logs');
 
   const span = scope.from !== null && scope.to !== null
-    ? `${period === 'latest-100' || period === 'latest-500' ? `Latest ${scope.entries.length.toLocaleString()} calls` : `${periodLabel(period)}: ${scope.entries.length.toLocaleString()} calls`}, from ${when(scope.from)} to ${when(scope.to)}`
+    ? `${period === 'latest-100' || period === 'latest-500' ? `Latest ${scope.entries.length.toLocaleString(UI_LOCALE)} calls` : `${periodLabel(period)}: ${scope.entries.length.toLocaleString(UI_LOCALE)} calls`}, from ${when(scope.from)} to ${when(scope.to)}`
     : 'No calls in this period';
   const avgPerCall = saving.eligibleCalls > 0 ? Math.round(saving.saved / saving.eligibleCalls) : 0;
   const median = savers.length ? savers[Math.floor(savers.length / 2)] ?? 0 : 0;
@@ -150,10 +151,10 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
         <>
           <div className="env-hero usage-hero" role="group" aria-label="Savings in numbers">
             <Tile index={0} icon="pass" tone="ok" value={compact(saving.saved)} label="tokens saved" hint={`${pct(saving.saved, saving.withoutAx)}% of ${compact(saving.withoutAx)} without ax`} />
-            <Tile index={1} icon="output" value={compact(saving.eligibleTokens)} label="actually sent" hint={`by ${saving.eligibleCalls.toLocaleString()} calls that count`} />
+            <Tile index={1} icon="output" value={compact(saving.eligibleTokens)} label="actually sent" hint={`by ${saving.eligibleCalls.toLocaleString(UI_LOCALE)} calls that count`} />
             <Tile index={2} icon="graph" value={compact(avgPerCall)} label="saved per call" hint={`median ${compact(median)} of the calls that saved`} />
             <Tile index={3} icon="files" value={compact(saving.filesAvoided)} label="file reads avoided" hint="files an agent would have opened" />
-            <Tile index={4} icon="pie-chart" value={`${pct(savers.length, scope.entries.length)}%`} label="calls that save" hint={`${savers.length.toLocaleString()} of ${scope.entries.length.toLocaleString()} calls`} />
+            <Tile index={4} icon="pie-chart" value={`${pct(savers.length, scope.entries.length)}%`} label="calls that save" hint={`${savers.length.toLocaleString(UI_LOCALE)} of ${scope.entries.length.toLocaleString(UI_LOCALE)} calls`} />
             <Tile
               index={5}
               icon="credit-card"
@@ -165,7 +166,7 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
           </div>
           <p className="usage-span">
             <Icon name="clock" /> {span}.
-            {scope.truncated && <span className="usage-warn"> Only the latest {entries.length.toLocaleString()} calls are loaded, so older calls in this period are missing.</span>}
+            {scope.truncated && <span className="usage-warn"> Only the latest {entries.length.toLocaleString(UI_LOCALE)} calls are loaded, so older calls in this period are missing.</span>}
             <span className="hint"> A saving is what reading the files would have cost minus what the graph answer sent; each period counts from its first call, nothing is reset.</span>
           </p>
           {monthSavings && <NoSavingsNote savings={monthSavings} />}
@@ -195,7 +196,7 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
                     {grown.map((t) => (
                       <tr key={t.tool}>
                         <th scope="row" className="mono">{t.tool}</th>
-                        <td className="num">{t.calls.toLocaleString()}</td>
+                        <td className="num">{t.calls.toLocaleString(UI_LOCALE)}</td>
                         <td className="num">{compact(t.sent)}</td>
                         <td className="num">{compact(t.withoutAx)}</td>
                         <td className="num ok-text">{compact(t.saved)}</td>
@@ -206,7 +207,7 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
                   <tfoot>
                     <tr>
                       <th scope="row">All</th>
-                      <td className="num">{saving.eligibleCalls.toLocaleString()}</td>
+                      <td className="num">{saving.eligibleCalls.toLocaleString(UI_LOCALE)}</td>
                       <td className="num">{compact(saving.eligibleTokens)}</td>
                       <td className="num">{compact(saving.withoutAx)}</td>
                       <td className="num ok-text">{compact(saving.saved)}</td>
@@ -225,11 +226,11 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
               {monthSavings && <MonthSavingsFacts savings={monthSavings} />}
               {logsQ.loading ? <Skeleton lines={4} /> : !best ? (monthSavings ? null : <PageEmpty title="Nothing saved in this period" />) : (
                 <dl className="usage-facts">
-                  <div><dt>Best single call</dt><dd><span className="mono">{best.entry.tool}</span> saved <strong className="num">{best.saved.toLocaleString()}</strong> tokens at {when(best.entry.at)}{best.entry.counterfactualFiles ? `, ${best.entry.counterfactualFiles.toLocaleString()} files not read` : ''}</dd></div>
-                  <div><dt>Saved per call</dt><dd><strong className="num">{avgPerCall.toLocaleString()}</strong> on average, <strong className="num">{median.toLocaleString()}</strong> median</dd></div>
+                  <div><dt>Best single call</dt><dd><span className="mono">{best.entry.tool}</span> saved <strong className="num">{best.saved.toLocaleString(UI_LOCALE)}</strong> tokens at {when(best.entry.at)}{best.entry.counterfactualFiles ? `, ${best.entry.counterfactualFiles.toLocaleString(UI_LOCALE)} files not read` : ''}</dd></div>
+                  <div><dt>Saved per call</dt><dd><strong className="num">{avgPerCall.toLocaleString(UI_LOCALE)}</strong> on average, <strong className="num">{median.toLocaleString(UI_LOCALE)}</strong> median</dd></div>
                   <div><dt>Most saved by</dt><dd><span className="mono">{perTool[0]?.tool ?? '–'}</span>, {pct(perTool[0]?.saved ?? 0, saving.saved)}% of all savings</dd></div>
                   <div><dt>Share saved</dt><dd><strong className="num">{pct(saving.saved, saving.withoutAx)}%</strong> of {compact(saving.withoutAx)} tokens an agent would have read</dd></div>
-                  <div><dt>Errors</dt><dd>{saving.errors.toLocaleString()} of {saving.calls.toLocaleString()} calls failed</dd></div>
+                  <div><dt>Errors</dt><dd>{saving.errors.toLocaleString(UI_LOCALE)} of {saving.calls.toLocaleString(UI_LOCALE)} calls failed</dd></div>
                 </dl>
               )}
             </div>
@@ -300,7 +301,7 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
         )}
 
         {logs && (
-          <PageCard title="Busiest tools" description={`Calls in this period, of the latest ${entries.length.toLocaleString()} loaded.`} className="usage-a-busy">
+          <PageCard title="Busiest tools" description={`Calls in this period, of the latest ${entries.length.toLocaleString(UI_LOCALE)} loaded.`} className="usage-a-busy">
             <div className="card-body usage-scroll">
               {logsQ.loading ? <Skeleton lines={5} /> : saving.tools.length === 0 ? <PageEmpty title="No calls yet" /> : (
                 <Bars rows={saving.tools.slice(0, 12).map((t) => ({ label: t.tool, value: t.calls, hint: `${compact(t.tokens)} tok` }))} unit="calls" />
@@ -352,14 +353,14 @@ function SessionBlock({ economics }: { economics: Economics }) {
     <div className="economics">
       <h3 className="usage-subhead">Latest Pi session{economics.sessionId ? <span className="mono hint"> {economics.sessionId.slice(0, 12)}…</span> : null}</h3>
       <dl className="usage-facts usage-facts--grid">
-        <div><dt>Turns</dt><dd className="num">{economics.turns.toLocaleString()}</dd></div>
+        <div><dt>Turns</dt><dd className="num">{economics.turns.toLocaleString(UI_LOCALE)}</dd></div>
         <div><dt>Tokens</dt><dd className="num">{compact(totalTokens)}</dd></div>
         <div><dt>Estimated cost</dt><dd className="num">{money(economics.estimatedCost, economics.currency)}</dd></div>
         {economics.potentialSaving !== null && <div><dt>Could be saved</dt><dd className="num">{money(economics.potentialSaving, economics.currency)}</dd></div>}
       </dl>
       <div className="token-split" aria-label="Token split">
         {[['input', economics.inputTokens], ['output', economics.outputTokens], ['cached', economics.cachedTokens]].map(([label, value]) => (
-          <span key={label as string} className={`token-seg token-seg--${label as string}`} style={{ flexGrow: Math.max(Number(value), 0.0001) }} title={`${label as string}: ${(value as number).toLocaleString()}`} />
+          <span key={label as string} className={`token-seg token-seg--${label as string}`} style={{ flexGrow: Math.max(Number(value), 0.0001) }} title={`${label as string}: ${(value as number).toLocaleString(UI_LOCALE)}`} />
         ))}
       </div>
       <p className="hint token-legend"><span className="dot dot--input" /> input {compact(economics.inputTokens)} <span className="dot dot--output" /> output {compact(economics.outputTokens)} <span className="dot dot--cached" /> cached {compact(economics.cachedTokens)}</p>
@@ -487,8 +488,8 @@ function SavingsChart({ buckets }: { buckets: readonly SavingsBucket[] }) {
   const last = buckets[buckets.length - 1];
   const multiDay = first && last ? new Date(first.start).toDateString() !== new Date(last.end - 1).toDateString() : false;
   const label = (ms: number) => (multiDay
-    ? new Date(ms).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
-    : new Date(ms).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }));
+    ? new Date(ms).toLocaleString(UI_LOCALE, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+    : new Date(ms).toLocaleTimeString(UI_LOCALE, { hour: '2-digit', minute: '2-digit' }));
   const xCount = Math.max(2, Math.min(6, Math.floor(plotW / 130)));
   const xTicks = [...new Set(Array.from({ length: xCount }, (_, k) => Math.round((k * (buckets.length - 1)) / (xCount - 1))))];
   const line = running.map((v, i) => `${i === 0 ? 'M' : 'L'}${(PAD.left + i * slot + slot / 2).toFixed(1)},${y(v, rightMax).toFixed(1)}`).join(' ');
@@ -531,7 +532,7 @@ function SavingsChart({ buckets }: { buckets: readonly SavingsBucket[] }) {
                   y={PAD.top}
                   height={plotH}
                   tabIndex={0}
-                  aria-label={`${label(b.start)} to ${label(b.end)}: ${b.saved.toLocaleString()} saved, ${b.sent.toLocaleString()} sent, ${b.calls} calls`}
+                  aria-label={`${label(b.start)} to ${label(b.end)}: ${b.saved.toLocaleString(UI_LOCALE)} saved, ${b.sent.toLocaleString(UI_LOCALE)} sent, ${b.calls} calls`}
                   onMouseEnter={() => setHover(i)}
                   onFocus={() => setHover(i)}
                   onBlur={() => setHover(null)}
@@ -551,10 +552,10 @@ function SavingsChart({ buckets }: { buckets: readonly SavingsBucket[] }) {
         {shown && hover !== null && (
           <div className={`usage-tip${tipLeft > W * 0.66 ? ' usage-tip--left' : ''}`} style={{ left: tipLeft }} role="status">
             <strong>{label(shown.start)} – {label(shown.end)}</strong>
-            <span><span className="usage-swatch usage-swatch--saved" /> {shown.saved.toLocaleString()} saved</span>
-            <span><span className="usage-swatch usage-swatch--sent" /> {shown.sent.toLocaleString()} sent</span>
-            <span>{shown.calls.toLocaleString()} {shown.calls === 1 ? 'call' : 'calls'}</span>
-            <span className="hint">{(running[hover] ?? 0).toLocaleString()} saved so far</span>
+            <span><span className="usage-swatch usage-swatch--saved" /> {shown.saved.toLocaleString(UI_LOCALE)} saved</span>
+            <span><span className="usage-swatch usage-swatch--sent" /> {shown.sent.toLocaleString(UI_LOCALE)} sent</span>
+            <span>{shown.calls.toLocaleString(UI_LOCALE)} {shown.calls === 1 ? 'call' : 'calls'}</span>
+            <span className="hint">{(running[hover] ?? 0).toLocaleString(UI_LOCALE)} saved so far</span>
           </div>
         )}
       </div>

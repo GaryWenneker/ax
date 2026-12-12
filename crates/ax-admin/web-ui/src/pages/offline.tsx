@@ -18,6 +18,7 @@ import { Problem, useAccess } from './settingsAccess';
 import '../styles/pages/environment.css';
 import '../styles/pages/settings.css';
 import { Growing } from '../ui/InfiniteScroll';
+import { UI_LOCALE } from '../locale.ts';
 
 const STATUS_ARGS = { action: 'status' };
 const REFRESH_MS = 15_000;
@@ -26,7 +27,7 @@ const REFRESH_MS = 15_000;
 function when(iso: string | null, none = UNKNOWN): string {
   if (!iso) return none;
   const t = Date.parse(iso);
-  return Number.isNaN(t) ? iso : new Date(t).toLocaleString();
+  return Number.isNaN(t) ? iso : new Date(t).toLocaleString(UI_LOCALE);
 }
 
 function Stat({ value, label, tone }: { value: string; label: string; tone?: 'danger' | 'ok' | 'warn' | undefined }) {

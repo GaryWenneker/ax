@@ -17,6 +17,7 @@ import Icon from '../ui/Icon';
 import { Head, Problem, useAccess, type Ask } from './settingsAccess';
 import { Growing } from '../ui/InfiniteScroll';
 import '../styles/pages/global-policy.css';
+import { UI_LOCALE } from '../locale.ts';
 
 export const GLOBAL_POLICY_SECTION = 'global-policy';
 
@@ -189,7 +190,7 @@ export function GlobalPolicyPanel() {
                       <td>{row.kind === 'rule' ? <LevelBadge level={row.level} /> : <span className="gp-none">-</span>}</td>
                       <td><State enabled={row.enabled} /></td>
                       <td className="gp-version">{versionLabel(row.version)}</td>
-                      <td className="gp-updated" title={row.changedMs ? new Date(row.changedMs).toLocaleString() : undefined}>{row.changedMs ? ago(row.changedMs) : <span className="gp-none">-</span>}</td>
+                      <td className="gp-updated" title={row.changedMs ? new Date(row.changedMs).toLocaleString(UI_LOCALE) : undefined}>{row.changedMs ? ago(row.changedMs) : <span className="gp-none">-</span>}</td>
                       <td className="gp-actions" onClick={(e) => e.stopPropagation()}>
                         <button type="button" className="icon-btn gp-act" disabled={busy || Boolean(row.problem)} onClick={() => void open(row)} aria-label={`${manage ? 'Edit' : 'View'} the global ${row.kind} ${row.id}`} title={manage ? 'Edit' : 'View'}><Icon name={manage ? 'edit' : 'eye'} /></button>
                         <button type="button" className="icon-btn gp-act gp-act--danger" disabled={busy || !manage} onClick={() => remove(row, false)} aria-label={`Delete the global ${row.kind} ${row.id}`} title={why ?? 'Delete'}><Icon name="trash" /></button>
@@ -285,7 +286,7 @@ function PolicyBlade({ editing, manage, environment, busy, problem, ids, onChang
       {noun === 'rule' && <LevelBadge level={draft.level} />}
       {item && <span className="gp-meta-version">{versionLabel(item.version)}</span>}
       {item && <State enabled={item.frontmatter.enabled !== false} />}
-      {editing.changedMs > 0 && <span className="gp-meta-updated" title={new Date(editing.changedMs).toLocaleString()}>Updated {ago(editing.changedMs)}</span>}
+      {editing.changedMs > 0 && <span className="gp-meta-updated" title={new Date(editing.changedMs).toLocaleString(UI_LOCALE)}>Updated {ago(editing.changedMs)}</span>}
       {item && item.copies > 1 && <Badge icon="copy" label={`${item.copies} copies`} tone="info" />}
       {!manage && <Badge icon="lock" label="read-only" tone="muted" />}
     </>

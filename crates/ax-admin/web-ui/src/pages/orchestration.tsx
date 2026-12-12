@@ -23,6 +23,7 @@ import { SAVE_WAIT, StartDialog, WorkflowEditor } from './orchestrationEditors';
 import { WorkflowRunView } from './workflowRunView';
 import { shownWorkflow, type Problem } from '../workflowDesign';
 import { Growing } from '../ui/InfiniteScroll';
+import { UI_LOCALE } from '../locale.ts';
 
 const TOOL = 'ax_orchestration';
 
@@ -383,7 +384,7 @@ export function RunDetail({ id }: { id: string }) {
           onRetry={async () => { setView((old) => ({ ...old, error: null })); setAttempt((n) => n + 1); }} />
       ) : !view.loaded ? <Skeleton lines={4} /> : (
         <>
-          {view.stale && <p className="orch-degraded" role="alert" data-field="stale-read">{staleNote('the run', view.stale.message, new Date(view.stale.at).toLocaleTimeString())}</p>}
+          {view.stale && <p className="orch-degraded" role="alert" data-field="stale-read">{staleNote('the run', view.stale.message, new Date(view.stale.at).toLocaleTimeString(UI_LOCALE))}</p>}
           <p className="hint" data-field="run.state">State: <State value={view.state} /></p>
           <dl className="orch-facts" aria-label="Run details">
             {facts.map((fact) => (

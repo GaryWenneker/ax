@@ -17,6 +17,7 @@ import { ScrollEnd, useMorePages, Growing } from '../ui/InfiniteScroll';
 import Icon from '../ui/Icon';
 import { useFirstRow } from '../useFirstRow';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
+import { UI_LOCALE } from '../locale.ts';
 
 const LIMIT = 200;
 /** How long a row that just arrived keeps its mark; the sweep in shell.css fits inside it. */
@@ -250,7 +251,7 @@ export function LogsPage({ pages }: { pages: readonly PageId[] }) {
                           onClick={() => setOpen(isOpen ? null : e.id)}
                         >
                           <td className="log-c-state"><span className="log-dot" data-ok={e.ok} aria-label={e.ok ? 'ok' : 'failed'} /></td>
-                          <td className="log-c-time mono" title={new Date(e.at).toLocaleString()}>{clock(e.at)} <span className="hint">{ago(e.at)}</span></td>
+                          <td className="log-c-time mono" title={new Date(e.at).toLocaleString(UI_LOCALE)}>{clock(e.at)} <span className="hint">{ago(e.at)}</span></td>
                           <td className="log-c-tool mono">
                             {e.tool}
                             {!e.ok && <span className="log-flag log-flag--err">failed</span>}
@@ -322,10 +323,10 @@ function CallDetail({ entry, showRaw, onTool, links, scoped, onSession }: {
     <div className="log-detail">
       <dl className="detail-meta log-detail-meta">
         <dt>Call</dt><dd className="mono">#{entry.id}</dd>
-        <dt>When</dt><dd>{new Date(entry.at).toLocaleString()} ({ago(entry.at)})</dd>
+        <dt>When</dt><dd>{new Date(entry.at).toLocaleString(UI_LOCALE)} ({ago(entry.at)})</dd>
         <dt>Result</dt><dd className={entry.ok ? 'ok-text' : 'danger-text'}>{entry.ok ? 'ok' : 'failed'}</dd>
         <dt>Duration</dt><dd>{duration(entry.durationMs)}</dd>
-        <dt>Sent</dt><dd>{entry.responseTokens.toLocaleString()} tokens · {entry.responseChars.toLocaleString()} characters</dd>
+        <dt>Sent</dt><dd>{entry.responseTokens.toLocaleString(UI_LOCALE)} tokens · {entry.responseChars.toLocaleString(UI_LOCALE)} characters</dd>
         <dt>Transport</dt><dd>{entry.transport || 'mcp'}</dd>
         {entry.replicaOrigin && <><dt>From</dt><dd className="mono">{entry.replicaOrigin}</dd></>}
         {session && <><dt>Session</dt><dd><SessionLink id={session} onOpen={links.canSession ? () => links.toSession(session) : null} /></dd></>}
@@ -400,8 +401,8 @@ function Savings({ entry }: { entry: LogEntry }) {
         <span className="log-savings-saved" style={{ flexGrow: Math.max(saved, 0.0001) }} />
       </div>
       <dl className="detail-meta">
-        <dt>Saved</dt><dd className="ok-text">{saved.toLocaleString()} tokens{share !== null ? ` (${share}%)` : ''}</dd>
-        {without !== null && <><dt>Without ax</dt><dd>{without.toLocaleString()} tokens to read the files</dd></>}
+        <dt>Saved</dt><dd className="ok-text">{saved.toLocaleString(UI_LOCALE)} tokens{share !== null ? ` (${share}%)` : ''}</dd>
+        {without !== null && <><dt>Without ax</dt><dd>{without.toLocaleString(UI_LOCALE)} tokens to read the files</dd></>}
         {entry.counterfactualFiles !== null && <><dt>Files avoided</dt><dd>{entry.counterfactualFiles}{entry.counterfactualExactFiles !== null ? ` (${entry.counterfactualExactFiles} named exactly)` : ''}</dd></>}
       </dl>
     </div>
@@ -410,5 +411,5 @@ function Savings({ entry }: { entry: LogEntry }) {
 
 /** "14:03:27" in local time. */
 function clock(at: number): string {
-  return new Date(at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  return new Date(at).toLocaleTimeString(UI_LOCALE, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }

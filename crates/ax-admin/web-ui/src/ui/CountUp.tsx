@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { UI_LOCALE } from '../locale.ts';
 
 const reduced = () => typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
@@ -23,5 +24,5 @@ export default function CountUp({ value, duration = 900 }: { value: number; dura
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
   }, [value, duration]);
-  return <>{shown.toLocaleString()}</>;
+  return <>{shown.toLocaleString(UI_LOCALE)}</>;
 }

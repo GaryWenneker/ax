@@ -2,6 +2,7 @@
 // without React: how an `ax_orchestration` answer reads, and how rows sort.
 
 import { knownCost } from './orchestrationPagesModel.ts';
+import { UI_LOCALE } from './locale.ts';
 
 export type Cell = string | number | null;
 export type Row = { id: string } & Record<string, Cell>;
@@ -24,7 +25,7 @@ export function sortRows<T extends Row>(rows: readonly T[], column: string, desc
 
 /** A moment as local date and time, or a dash. */
 export function when(ms: Cell): string {
-  return typeof ms === 'number' && ms > 0 ? new Date(ms).toLocaleString() : '-';
+  return typeof ms === 'number' && ms > 0 ? new Date(ms).toLocaleString(UI_LOCALE) : '-';
 }
 
 /** A share between 0 and 1 as a percentage, or a dash when there is no run yet. */
@@ -1088,7 +1089,7 @@ const pad = (n: number) => String(n).padStart(2, '0');
 
 /** The browser's own zone. */
 export function viewerZone(): string {
-  return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  return Intl.DateTimeFormat(UI_LOCALE).resolvedOptions().timeZone || 'UTC';
 }
 
 function dayOf(ms: number, zone: string): { key: string; label: string } {

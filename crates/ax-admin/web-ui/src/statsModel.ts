@@ -4,6 +4,7 @@
 // answer is missing, the numbers are read from the result text instead.
 
 type Fields = Record<string, unknown>;
+import { UI_LOCALE } from './locale.ts';
 const fields = (v: unknown): Fields => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Fields) : {});
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
@@ -254,7 +255,7 @@ export function runOutcomeFrom(structured: unknown, text = ''): RunOutcome {
 /** One line for the run history, e.g. "12 files in 840 ms". */
 export function outcomeLine(o: RunOutcome): string {
   const parts: string[] = [];
-  if (o.filesIndexed !== null) parts.push(`${o.filesIndexed.toLocaleString()} ${o.filesIndexed === 1 ? 'file' : 'files'}`);
+  if (o.filesIndexed !== null) parts.push(`${o.filesIndexed.toLocaleString(UI_LOCALE)} ${o.filesIndexed === 1 ? 'file' : 'files'}`);
   if (o.rulesIndexed !== null) parts.push(`${o.rulesIndexed} ${o.rulesIndexed === 1 ? 'rule' : 'rules'}`);
   if (o.skillsIndexed !== null) parts.push(`${o.skillsIndexed} ${o.skillsIndexed === 1 ? 'skill' : 'skills'}`);
   const head = parts.join(', ');

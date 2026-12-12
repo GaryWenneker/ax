@@ -20,15 +20,16 @@ import { ModelText, useModelReply } from '../components/ModelAnswer';
 import { PageCard, PageEmpty, PageHero, PageShell } from '../ui/Layout';
 import { useSessionLinks, type SessionLinks } from '../useSessionLinks';
 import '../styles/pages/history.css';
+import { UI_LOCALE } from '../locale.ts';
 
 const PERIOD_LABEL: Readonly<Record<Period, string>> = {
   all: 'All time', today: 'Today', yesterday: 'Yesterday', 'this week': 'This week', 'last week': 'Last week',
   'last 30 days': 'Last 30 days', 'this month': 'This month', 'last month': 'Last month', custom: 'Dates',
 };
 
-const weekday = (day: string) => new Date(`${day}T12:00:00`).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
-const time = (ms: number) => new Date(ms).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
-const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
+const weekday = (day: string) => new Date(`${day}T12:00:00`).toLocaleDateString(UI_LOCALE, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+const time = (ms: number) => new Date(ms).toLocaleTimeString(UI_LOCALE, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString(UI_LOCALE)} ${n === 1 ? one : many}`;
 const shortHash = (hash: string) => hash.slice(0, 8);
 
 interface Filters { agent: string; folder: string; commit: string; session: string }
@@ -438,7 +439,7 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
             {entries.length > 0 && <PageCard className="hx-results" title="Turns and commits" description="Agent turns that worked on it and the commits that changed it, newest first.">
               <ol className="hx-rail hx-rail--card" data-testid="history-entries">
                 {growEntries.grown.map((e) => (
-                  <Hit key={`${e.kind}|${e.id}`} icon={e.kind === 'commit' ? 'git-commit' : 'comment'} tone={e.kind === 'commit' ? 'commit' : 'chat'} when={`${dayOf(e.atMs)} ${time(e.atMs)}`} title={new Date(e.atMs).toLocaleString()}>
+                  <Hit key={`${e.kind}|${e.id}`} icon={e.kind === 'commit' ? 'git-commit' : 'comment'} tone={e.kind === 'commit' ? 'commit' : 'chat'} when={`${dayOf(e.atMs)} ${time(e.atMs)}`} title={new Date(e.atMs).toLocaleString(UI_LOCALE)}>
                     <p className="hx-hit-title history-request">{e.kind === 'commit' && <code className="hx-hash">{shortHash(e.id)}</code>}{e.title}</p>
                     {e.outcome && <p className="hx-hit-text history-answer">{e.outcome}</p>}
                     {e.files.length > 0 && (
@@ -456,7 +457,7 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
             {chats.length > 0 && <PageCard className="hx-results" title="Chats" description="Requests and answers in any folder that hold these words.">
               <ol className="hx-rail hx-rail--card" data-testid="history-chats">
                 {growChats.grown.map((c, i) => (
-                  <Hit key={`${c.session}|${c.atMs}|${i}`} icon="comment-discussion" tone="chat" when={ago(c.atMs)} title={new Date(c.atMs).toLocaleString()}>
+                  <Hit key={`${c.session}|${c.atMs}|${i}`} icon="comment-discussion" tone="chat" when={ago(c.atMs)} title={new Date(c.atMs).toLocaleString(UI_LOCALE)}>
                     <p className="hx-hit-title history-request">{c.snippet}</p>
                     <p className="hx-hit-meta">
                       <span className="hx-count">{c.kind}</span>
@@ -474,7 +475,7 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
         {recall.error ? <PageEmpty title="The memories could not be searched">{recall.error.split('\n')[0]}</PageEmpty> : (
           <ol className="hx-rail hx-rail--card" data-testid="history-memories">
             {growMemories.grown.map((m) => (
-              <Hit key={m.id} icon={m.kind === 'turn' ? 'comment' : 'lightbulb'} tone="memory" when={m.createdAt ? ago(m.createdAt) : ''} title={m.createdAt ? new Date(m.createdAt).toLocaleString() : ''}>
+              <Hit key={m.id} icon={m.kind === 'turn' ? 'comment' : 'lightbulb'} tone="memory" when={m.createdAt ? ago(m.createdAt) : ''} title={m.createdAt ? new Date(m.createdAt).toLocaleString(UI_LOCALE) : ''}>
                 <p className="hx-hit-title history-request">{m.title}</p>
                 {m.excerpt && m.excerpt !== m.title && <p className="hx-hit-text history-answer">{m.excerpt}</p>}
                 <p className="hx-hit-meta"><span className="hx-kind">{m.kind}</span>{m.byMeaning && <span className="hx-count"><Icon name="sparkle" /> found by meaning</span>}</p>

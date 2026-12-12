@@ -5,6 +5,7 @@ import { useToast } from '../store/hooks';
 import Icon from '../ui/Icon';
 import { Head, Problem, useAccess, type Ask } from './settingsAccess';
 import { Growing } from '../ui/InfiniteScroll';
+import { UI_LOCALE } from '../locale.ts';
 
 export const LOGIN_SECTION = 'login-sessions';
 
@@ -44,7 +45,7 @@ export function LoginPanel() {
                     <tr key={session.id}>
                       <th scope="row">{session.member}</th>
                       <td>{seen(session.lastSeen, now)}</td>
-                      <td>{session.expires > 0 ? new Date(session.expires * 1000).toLocaleString() : 'unknown'}</td>
+                      <td>{session.expires > 0 ? new Date(session.expires * 1000).toLocaleString(UI_LOCALE) : 'unknown'}</td>
                       <td className="stg-row-actions">
                         <button type="button" className="stg-btn" disabled={busy} onClick={() => confirm(sessionAsk(session), { action: 'revoke_session', id: session.id }, `Ended a session of ${session.member}.`)} aria-label={`End this session of ${session.member}`}><Icon name="sign-out" /> End</button>
                       </td>

@@ -32,6 +32,7 @@ import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout
 import { MemoryPage, SessionsPage } from './knowledge';
 import { CleanupCard } from './memoryCleanup';
 import { SemanticHint } from './settingsSemantic';
+import { UI_LOCALE } from '../locale.ts';
 
 const PAGE = 50;
 const SCOPES: readonly MemoryScope[] = ['kept', 'automatic', 'all'];
@@ -517,7 +518,7 @@ function MemoryDetail({ id, canEdit, canToggle, showRaw, links, scoped, onSessio
         <dl className="detail-meta">
           {memory.tags.length > 0 && <><dt>Tags</dt><dd>{memory.tags.map((t) => <span key={t} className="chip">{t}</span>)}</dd></>}
           {memory.files.length > 0 && <><dt>Files</dt><dd>{memory.files.map((f) => <span key={f} className="chip mono">{f}</span>)}</dd></>}
-          {memory.updatedAt && <><dt>Updated</dt><dd className="hint">{new Date(memory.updatedAt).toLocaleString()}</dd></>}
+          {memory.updatedAt && <><dt>Updated</dt><dd className="hint">{new Date(memory.updatedAt).toLocaleString(UI_LOCALE)}</dd></>}
           {memory.sessionId && (
             <>
               <dt>Session</dt>
@@ -788,8 +789,8 @@ function turnTime(ms: number | null): string {
   const date = new Date(ms);
   const today = new Date().toDateString() === date.toDateString();
   return today
-    ? date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-    : date.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    ? date.toLocaleTimeString(UI_LOCALE, { hour: '2-digit', minute: '2-digit' })
+    : date.toLocaleString(UI_LOCALE, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
 function TurnsSection({ turns, onMemory }: { turns: SessionTurn[]; onMemory: (id: string) => void }) {
@@ -835,8 +836,8 @@ function TurnsSection({ turns, onMemory }: { turns: SessionTurn[]; onMemory: (id
                 {expanded && (
                   <div className="turn-detail">
                     <dl className="turn-facts">
-                      <dt>Started</dt><dd className="num">{turn.startedAt ? new Date(turn.startedAt).toLocaleString() : '–'}</dd>
-                      <dt>Ended</dt><dd className="num">{turn.endedAt ? new Date(turn.endedAt).toLocaleString() : turn.status === 'active' ? 'still running' : '–'}</dd>
+                      <dt>Started</dt><dd className="num">{turn.startedAt ? new Date(turn.startedAt).toLocaleString(UI_LOCALE) : '–'}</dd>
+                      <dt>Ended</dt><dd className="num">{turn.endedAt ? new Date(turn.endedAt).toLocaleString(UI_LOCALE) : turn.status === 'active' ? 'still running' : '–'}</dd>
                       <dt>Calls</dt><dd className="num">{turn.calls}</dd>
                     </dl>
                     {turn.tools.length > 0 && (
@@ -873,8 +874,8 @@ function TurnsSection({ turns, onMemory }: { turns: SessionTurn[]; onMemory: (id
 function callTime(at: number): string {
   const date = new Date(at);
   return new Date().toDateString() === date.toDateString()
-    ? date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' })
-    : date.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    ? date.toLocaleTimeString(UI_LOCALE, { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+    : date.toLocaleString(UI_LOCALE, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
 function SessionDetailCard({ id, links, canLogs, onClose }: { id: string; links: SessionLinks; canLogs: boolean; onClose: () => void }) {
@@ -920,8 +921,8 @@ function SessionDetailCard({ id, links, canLogs, onClose }: { id: string; links:
         </div>
         {(session.createdAt || session.completedAt || session.parentSessionId || session.specIds.length + session.planIds.length > 0) && (
           <dl className="turn-facts">
-            {session.createdAt && <><dt>Started</dt><dd className="num">{new Date(session.createdAt).toLocaleString()}</dd></>}
-            {session.completedAt && <><dt>Completed</dt><dd className="num">{new Date(session.completedAt).toLocaleString()}</dd></>}
+            {session.createdAt && <><dt>Started</dt><dd className="num">{new Date(session.createdAt).toLocaleString(UI_LOCALE)}</dd></>}
+            {session.completedAt && <><dt>Completed</dt><dd className="num">{new Date(session.completedAt).toLocaleString(UI_LOCALE)}</dd></>}
             {session.parentSessionId && <><dt>Parent</dt><dd><SessionLink id={session.parentSessionId} className="chip" onOpen={() => links.toSession(session.parentSessionId)} /></dd></>}
             {session.specIds.length > 0 && <><dt>Spec</dt><dd className="mono">{session.specIds.join(', ')}</dd></>}
             {session.planIds.length > 0 && <><dt>Plan</dt><dd className="mono">{session.planIds.join(', ')}</dd></>}
@@ -983,7 +984,7 @@ function SessionDetailCard({ id, links, canLogs, onClose }: { id: string; links:
                   return (
                     <tr key={c.id} className={c.ok ? '' : 'is-failed'}>
                       <td><span className="log-dot" data-ok={c.ok} aria-label={c.ok ? 'ok' : 'failed'} /></td>
-                      <td className="mono hint" title={new Date(c.at).toLocaleString()}>{callTime(c.at)}</td>
+                      <td className="mono hint" title={new Date(c.at).toLocaleString(UI_LOCALE)}>{callTime(c.at)}</td>
                       <td className="mono">{c.tool}</td>
                       <td className="num">{duration(c.durationMs)}</td>
                       <td className="num">{compact(c.responseTokens)}</td>

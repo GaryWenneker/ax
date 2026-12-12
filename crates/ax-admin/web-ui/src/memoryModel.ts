@@ -2,6 +2,7 @@
 // checked field by field; anything unexpected is left out, not guessed.
 
 type Fields = Record<string, unknown>;
+import { UI_LOCALE } from './locale.ts';
 const fields = (v: unknown): Fields => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Fields) : {});
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
@@ -337,7 +338,7 @@ export function ago(ms: number | null, now = Date.now()): string {
   if (h < 36) return `${h} h ago`;
   const d = Math.round(h / 24);
   if (d < 60) return `${d} days ago`;
-  return new Date(ms).toLocaleDateString();
+  return new Date(ms).toLocaleDateString(UI_LOCALE);
 }
 
 // ---------- Context from ax ----------
