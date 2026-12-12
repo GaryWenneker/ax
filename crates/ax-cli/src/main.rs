@@ -96,6 +96,12 @@ enum Commands {
             help = "Do not set Claude Code's status line to `ax statusline` (stays off on upgrade)"
         )]
         no_statusline: bool,
+        #[arg(
+            long,
+            value_name = "LOCATION",
+            help = "Register a shared policy folder or team policy git repo (see `ax policy shared add`)"
+        )]
+        shared_policy: Option<String>,
     },
     /// Remove ax from agent configs
     #[command(long_about = help_text::UNINSTALL_LONG)]
@@ -2305,7 +2311,32 @@ enum CursorAuthCommands {
 }
 
 #[derive(Subcommand)]
+enum SharedPolicyCommands {
+    /// Register a shared folder or a team policy git repo (cloned under ~/.ax/shared)
+    Add {
+        /// A folder (a synced drive) or a git address, without credentials
+        location: String,
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// List the shared locations with when they were last synced
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Forget a shared location; its files stay on disk
+    Remove { id: String },
+    /// Pull the shared git locations now (one, or all)
+    Sync { id: Option<String> },
+}
+
+#[derive(Subcommand)]
 enum PolicyCommands {
+    /// Shared global locations: a synced folder or a team policy repo for every project
+    Shared {
+        #[command(subcommand)]
+        action: SharedPolicyCommands,
+    },
     /// Index .ax/policy files into SQLite (files mode) or show DB counts (database mode)
     Index {
         path: Option<String>,
@@ -2977,9 +3008,15 @@ async fn async_main() {
             mode,
             path,
             no_statusline,
+            shared_policy,
         }) => {
             if no_statusline {
                 commands::statusline::opt_out();
+            }
+            if let Some(location) = shared_policy.as_deref() {
+                if let Err(e) = commands::shared_policy::add(location, None) {
+                    eprintln!("{}", ui::warn_line(format!("Shared policy not registered: {e}")));
+                }
             }
             commands::install::run(yes, all, target, mode, path)
         }
@@ -3662,6 +3699,14 @@ async fn async_main() {
         Some(Commands::Skill { action }) => commands::skill_catalog::run(action).await,
         Some(Commands::Policy { action }) => match action {
             PolicyCommands::Index { path, force } => commands::policy::run_index(path, force).await,
+            PolicyCommands::Shared { action } => match action {
+                SharedPolicyCommands::Add { location, name } => {
+                    commands::shared_policy::add(&location, name.as_deref())
+                }
+                SharedPolicyCommands::List { json } => commands::shared_policy::list(json),
+                SharedPolicyCommands::Remove { id } => commands::shared_policy::remove(&id),
+                SharedPolicyCommands::Sync { id } => commands::shared_policy::sync(id.as_deref()),
+            },
             PolicyCommands::Import { path } => commands::policy::run_import(path).await,
             PolicyCommands::Pull {
                 url,

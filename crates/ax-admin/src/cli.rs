@@ -139,6 +139,7 @@ async fn serve(options: &Options, program: &str, ui: Ui, host: Host) -> Result<(
         host,
         exe: std::env::current_exe().ok(),
     });
+    crate::server::spawn_shared_pulls(app.clone());
     let url = format!("http://127.0.0.1:{port}/");
     println!("{program} is running at {url}");
     println!("Press Ctrl+C to stop.");

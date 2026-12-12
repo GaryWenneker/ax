@@ -30,6 +30,7 @@ pub mod revisions;
 pub mod seed;
 pub mod seeding;
 pub mod shared;
+pub mod shared_sources;
 pub mod skill_groups;
 pub mod stack_catalog;
 pub mod stacks;

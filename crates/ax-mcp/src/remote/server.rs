@@ -1942,7 +1942,7 @@ fn admin_call_mutates(name: &str, args: &Value) -> bool {
     if name == "ax_policy_index"
         && matches!(
             args.get("action").and_then(Value::as_str),
-            Some("history" | "shared")
+            Some("history" | "shared" | "export" | "sources")
         )
     {
         return false;
@@ -2617,12 +2617,24 @@ async fn post_request(
             }
             if name == "ax_policy_index"
                 && args.get("action").is_some_and(|action| {
-                    !matches!(action.as_str(), Some("index" | "history" | "restore" | "shared"))
+                    !matches!(
+                        action.as_str(),
+                        Some(
+                            "index"
+                                | "history"
+                                | "restore"
+                                | "shared"
+                                | "export"
+                                | "adopt"
+                                | "sources"
+                                | "source-sync"
+                        )
+                    )
                 })
             {
                 return error(
                     StatusCode::FORBIDDEN,
-                    "Only action=index, history and restore are available remotely",
+                    "Only action=index, history, restore, shared, export, adopt, sources and source-sync are available remotely",
                 );
             }
             if admin_call_mutates(&name, &args) {
@@ -3352,8 +3364,17 @@ fn rewrite_tool_list(
                 if name == "ax_policy_index" {
                     // Discovery shows the actions that are allowed remotely.
                     if let Some(action) = props.get_mut("action") {
-                        action["enum"] = json!(["index", "history", "restore", "shared"]);
-                        action["description"] = json!("index re-imports the project's policy files. history lists what was removed from and restored to this project. restore writes one removed bundled rule or skill of this project back; pass id. shared lists the agents, skills and rules colleagues share through the repository, with git author and conflicts.");
+                        action["enum"] = json!([
+                            "index",
+                            "history",
+                            "restore",
+                            "shared",
+                            "export",
+                            "adopt",
+                            "sources",
+                            "source-sync"
+                        ]);
+                        action["description"] = json!("index re-imports the project's policy files. history lists what was removed from and restored to this project. restore writes one removed bundled rule or skill of this project back; pass id. shared lists the agents, skills and rules colleagues share through the repository, the shared global locations of this server's user and the server items passed in external, with source, author and conflicts. export gives this project's rules, skills and agents as file text, for colleagues who pull them. adopt copies one shared item into this project's team policy and never replaces a different file without overwrite. sources lists the shared global locations; source-sync pulls them.");
                     }
                 }
                 if !write && (policy_capture || memory_manage) {

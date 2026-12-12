@@ -1405,7 +1405,82 @@ async fn policy_index_tool(ax: &mut Ax, params: Value) -> Result<Value, String> 
             }));
         }
         Some("shared") => {
-            return Ok(ax_policy::shared::catalog(ax.db_pool(), ax.project_root()).await);
+            let external: Vec<ax_policy::shared::ExternalItem> = params
+                .get("external")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|e| format!("external: {e}"))?
+                .unwrap_or_default();
+            let sync = params.get("sync").and_then(Value::as_bool) == Some(true);
+            let root = ax.project_root().to_path_buf();
+            let pool = ax.db_pool().clone();
+            return Ok(ax_policy::shared::catalog_with(&pool, &root, &external, sync).await);
+        }
+        Some("export") => {
+            return Ok(ax_policy::shared::export(ax.db_pool(), ax.project_root()).await);
+        }
+        Some("adopt") => {
+            let kind = params
+                .get("kind")
+                .and_then(Value::as_str)
+                .ok_or("kind is required")?;
+            let id = params
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or("id is required")?;
+            let overwrite = params.get("overwrite").and_then(Value::as_bool) == Some(true);
+            let text = match params.get("text").and_then(Value::as_str) {
+                Some(t) => t.to_string(),
+                None => {
+                    let source = params
+                        .get("source")
+                        .and_then(Value::as_str)
+                        .ok_or("text, or source and path, is required")?;
+                    let path = params
+                        .get("path")
+                        .and_then(Value::as_str)
+                        .ok_or("path is required")?;
+                    ax_policy::shared_sources::file_text(source, path)?
+                }
+            };
+            return ax_policy::shared::adopt(
+                ax.db_pool(),
+                ax.project_root(),
+                kind,
+                id,
+                &text,
+                overwrite,
+            )
+            .await;
+        }
+        Some("sources") => {
+            return Ok(json!({
+                "file": ax_policy::shared_sources::sources_file(),
+                "sources": ax_policy::shared_sources::list(),
+            }));
+        }
+        Some("source-add") => {
+            let location = params
+                .get("location")
+                .and_then(Value::as_str)
+                .ok_or("location is required")?;
+            let name = params.get("name").and_then(Value::as_str);
+            let source = ax_policy::shared_sources::add(location, name)?;
+            return Ok(json!({ "source": source }));
+        }
+        Some("source-remove") => {
+            let id = params
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or("id is required")?;
+            return Ok(json!({ "removed": ax_policy::shared_sources::remove(id)? }));
+        }
+        Some("source-sync") => {
+            return Ok(match params.get("id").and_then(Value::as_str) {
+                Some(id) => json!({ "sources": [ax_policy::shared_sources::sync_one(id)?] }),
+                None => json!({ "sources": ax_policy::shared_sources::sync(true) }),
+            });
         }
         Some("restore") => {
             let id = params
@@ -7036,12 +7111,12 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 // else the first prompt the MCP hook recorded. Never a tag.
                 if item.get("title").is_none() {
                     let title = first_asks.get(&entry.id).cloned().or_else(|| {
-                            mcp_turns
-                                .last()
-                                .and_then(|t| t.title.as_deref())
-                                .map(readable_line)
-                                .filter(|t| !t.is_empty())
-                        });
+                        mcp_turns
+                            .last()
+                            .and_then(|t| t.title.as_deref())
+                            .map(readable_line)
+                            .filter(|t| !t.is_empty())
+                    });
                     if let Some(title) = title {
                         item["title"] = json!(title);
                     }
@@ -8909,7 +8984,10 @@ mod tests {
             )
         };
         for (n, (cited, note)) in [
-            ("Make the History answers a real chat, with reactions", "Gary asks for a chat."),
+            (
+                "Make the History answers a real chat, with reactions",
+                "Gary asks for a chat.",
+            ),
             ("Now add a hover bar", "Second ask."),
         ]
         .into_iter()
@@ -8939,16 +9017,34 @@ mod tests {
             .iter()
             .find(|s| s["id"] == id)
             .unwrap_or_else(|| panic!("listed: {list}"));
-        assert_eq!(row["title"], "Make the History answers a real chat, with reactions");
+        assert_eq!(
+            row["title"],
+            "Make the History answers a real chat, with reactions"
+        );
         let text = list["text"].as_str().unwrap();
-        assert!(text.contains("Make the History answers a real chat"), "{text}");
-        assert!(!text.contains("<relay") && !text.contains("(no objective)"), "{text}");
-        let got = ToolHandler::call_tool(&mut ax, "ax_sessions", json!({"action": "get", "id": id}))
-            .await
-            .expect("get");
+        assert!(
+            text.contains("Make the History answers a real chat"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("<relay") && !text.contains("(no objective)"),
+            "{text}"
+        );
+        let got =
+            ToolHandler::call_tool(&mut ax, "ax_sessions", json!({"action": "get", "id": id}))
+                .await
+                .expect("get");
         let got = got.get("structuredContent").unwrap_or(&got);
-        assert_eq!(got["session"]["title"], "Make the History answers a real chat, with reactions");
-        assert_eq!(got["memories"][0]["title"].as_str().map(|t| t.contains('<')), Some(false));
+        assert_eq!(
+            got["session"]["title"],
+            "Make the History answers a real chat, with reactions"
+        );
+        assert_eq!(
+            got["memories"][0]["title"]
+                .as_str()
+                .map(|t| t.contains('<')),
+            Some(false)
+        );
     }
 
     #[tokio::test]
@@ -8957,12 +9053,23 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("lib.rs"), "pub fn f() {}\n").unwrap();
         let git = |args: &[&str]| {
-            std::process::Command::new("git").args(args).current_dir(dir.path()).output().unwrap()
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(dir.path())
+                .output()
+                .unwrap()
         };
         git(&["init", "-q"]);
-        git(&["remote", "add", "origin", "https://user:secret@github.com/acme/ledger.git"]);
+        git(&[
+            "remote",
+            "add",
+            "origin",
+            "https://user:secret@github.com/acme/ledger.git",
+        ]);
         let mut ax = Ax::init(dir.path()).await.unwrap();
-        let out = ToolHandler::call_tool(&mut ax, "ax_status", json!({})).await.unwrap();
+        let out = ToolHandler::call_tool(&mut ax, "ax_status", json!({}))
+            .await
+            .unwrap();
         let out = out.get("structuredContent").unwrap_or(&out);
         let remote = out["remote"].as_str().expect("remote");
         assert!(remote.contains("github.com/acme/ledger"), "{remote}");

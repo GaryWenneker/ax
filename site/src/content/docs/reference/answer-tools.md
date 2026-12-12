@@ -85,7 +85,7 @@ Every MCP tool is also on the command line as `ax tool <name> --args '<json>'`; 
 |---|---|---|---|---|
 | `ax_agents` | the agent definitions of the project | — | `ax agent`, `ax tool ax_agents` | `name` |
 | `ax_neural_predict` | which skills, rules and files a task is predicted to need | — | `ax tool ax_neural_predict` | `task` |
-| `ax_policy_index` | the policy audit and its history | audit, history | `ax tool ax_policy_index` | `action`, `force`, `id` |
+| `ax_policy_index` | the policy audit and its history | audit, history | `ax tool ax_policy_index` | `action`, `external`, `force`, `id`, `kind`, `location`, `name`, `overwrite`, `path`, `source`, `sync`, `text` |
 | `ax_policy_manage` | one rule, skill or agent in full | get | `ax tool ax_policy_manage` | `action`*, `basedOn`, `create`, `enabled`, `id`, `item`, `kind`*, `name`, `path`, `replace`, `source` |
 | `ax_rules` | the rules that apply to a prompt or files | — | `ax rules`, `ax tool ax_rules` | `files`, `prompt` |
 | `ax_seeding` | which bundled skills and rules the project uses | list, plan | `ax tool ax_seeding` | `action`, `cascade`, `disableAll`, `disable`, `dryRun`, `enableAll`, `enable`, `kind`, `profile`, `scope`, `select`, `selection`, `withDeps` |

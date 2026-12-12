@@ -518,8 +518,17 @@ pub(crate) fn extra_tools() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": {"type":"string", "enum":["index","audit","history","restore","shared"], "description":"audit compares hashes. history lists removal events. restore writes one removed rule or skill back; pass id. shared lists agents, skills and rules in the clients' folders (Claude Code, Copilot, Cursor, Codex, ax) with git author and conflicts."},
-                    "id": {"type":"string", "description":"Rule id or template path for action=restore"},
+                    "action": {"type":"string", "enum":["index","audit","history","restore","shared","export","adopt","sources","source-add","source-remove","source-sync"], "description":"audit compares hashes. history lists removal events. restore writes one removed rule or skill back; pass id. shared lists agents, skills and rules shared through the repository (the clients' folders), the shared global locations in ~/.ax and the server items passed in external, with source, author and conflicts. export gives this project's rules, skills and agents as file text, for colleagues who pull them from this server. adopt copies one shared item into the project's team policy (never replaces a different file without overwrite). sources lists the shared global locations; source-add registers a folder or git address (location, name), source-remove forgets one (id), source-sync pulls now (id, or all)."},
+                    "id": {"type":"string", "description":"Rule id or template path for action=restore; item id for adopt; location id for source-remove and source-sync"},
+                    "kind": {"type":"string", "enum":["rule","skill","agent"], "description":"adopt: what the item is"},
+                    "text": {"type":"string", "description":"adopt: the item's file text (server items)"},
+                    "source": {"type":"string", "description":"adopt: the global location id the item is in (instead of text)"},
+                    "path": {"type":"string", "description":"adopt: the item's path inside that global location"},
+                    "overwrite": {"type":"boolean", "description":"adopt: replace a project file with a different text"},
+                    "location": {"type":"string", "description":"source-add: a folder or git address (no credentials)"},
+                    "name": {"type":"string", "description":"source-add: a name for people"},
+                    "sync": {"type":"boolean", "description":"shared: pull the git locations now instead of when due"},
+                    "external": {"type":"array", "items":{"type":"object"}, "description":"shared: items AX Admin pulled from shared ax servers (kind, id, text, sourceId, sourceName, syncedAt)"},
                     "force": { "type": "boolean", "description": "Force re-import from filesystem into database mode" }
                 }
             }
