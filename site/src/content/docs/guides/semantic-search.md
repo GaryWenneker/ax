@@ -9,6 +9,8 @@ Recall matches the words of a question by default. With semantic search on, `ax 
 
 The model runs inside ax. There is no extra program, library or service, and no text leaves the machine.
 
+Semantic search is in the headless ax for macOS, Linux and Windows on x64. The Windows on Arm build does not have it yet: there `ax model` says that search stays lexical.
+
 A recall within a period, a session or a kind uses meaning too: `ax recall "database vergrendeling" --since "vorige week"` finds the lock memory of last week and leaves out older ones. The History page in AX Admin searches its period the same way.
 
 ## Turn it on
