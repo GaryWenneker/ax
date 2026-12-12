@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { areaOf, areaOfPath, featureGroups, groupAsk, groupsAnswer } from './featureGroups.ts';
+import { areaOf, areaOfPath, featureGroups, groupAsk, groupsAnswer, groupsTable } from './featureGroups.ts';
 import { periodRows } from './answerViews.ts';
 import type { HistoryDay } from './historyModel.ts';
 
@@ -75,4 +75,16 @@ test('the grouped answer is Markdown with counts, short hashes and no invented r
   assert.doesNotMatch(md, /Merge pull request #555/);
   assert.match(groupsAnswer(periodRows(days), 'en', 1), /- … and 1 more/);
   assert.equal(groupsAnswer([], 'en'), 'There is nothing to group in this period.');
+});
+
+test('grouped and in a table: one row per area with counts and examples', () => {
+  const md = groupsTable(periodRows(days), 'nl');
+  const lines = md.split('\n');
+  assert.match(lines[0]!, /^Het werk van deze periode in 4 groepen/);
+  assert.equal(lines[2], '| Onderwerp | Commits | Chats | Voorbeelden |');
+  assert.equal(lines.filter((l) => l.startsWith('| ') && !l.startsWith('| Onderwerp') && !l.startsWith('| ---')).length, 4);
+  assert.match(md, /\| AX Admin \| 1 \| 1 \| /);
+  assert.doesNotMatch(md, /Merge pull request #555/);
+  assert.match(groupsTable(periodRows(days), 'en'), /\| Area \| Commits \| Chats \| Examples \|/);
+  assert.equal(groupsTable([], 'en'), 'There is nothing to group in this period.');
 });

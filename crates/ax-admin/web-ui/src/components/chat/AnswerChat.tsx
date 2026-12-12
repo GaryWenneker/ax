@@ -12,7 +12,7 @@ import Markdown from '../Markdown';
 import { ANSWER_TOOL, answerStatus } from '../ModelAnswer';
 import {
   ask, asMarkdown, busy, contextFor, editAndResend, emptyChat, loadChat, questionOf, quote, reactionCount, regenerate, remove, saveChat,
-  markLooking, settleReply, toggleReaction, update, type Chat, type ChatMessage, type ContextTurn,
+  chatPeriod, markLooking, settleReply, toggleReaction, update, type Chat, type ChatMessage, type ChatPeriod, type ContextTurn,
 } from './chatModel';
 import EmojiPicker from './EmojiPicker';
 import MessageActions from './MessageActions';
@@ -26,7 +26,7 @@ const SILENT_MS = 90_000;
 const LOOKING_AFTER_MS = 4_000;
 
 /** An answer ax writes itself; `view` names a view of the page's own instead of the text. */
-export interface OwnAnswer { text: string; reaction: string | null; view?: string }
+export interface OwnAnswer { text: string; reaction: string | null; view?: string; /** The period the answer moved the chat to. */ period?: ChatPeriod }
 
 export interface AnswerChatProps {
   /** Which page's chat this is, e.g. "history": it is kept per page for this browser tab. */
@@ -50,12 +50,14 @@ export interface AnswerChatProps {
    * ax's own answer to a question, before any model: a follow-up that asks for the
    * earlier answer in another layout (a table, a list per day) is laid out by the page.
    */
-  ownAnswer?: ((question: string, first: boolean) => OwnAnswer | null | Promise<OwnAnswer | null>) | undefined;
+  ownAnswer?: ((question: string, first: boolean, period: ChatPeriod | null) => OwnAnswer | null | Promise<OwnAnswer | null>) | undefined;
   /**
    * What the question is about (a period, filters, the top results): shown as chips
    * at the top of the composer, like attachments on a message.
    */
   scope?: readonly string[] | undefined;
+  /** The first scope chip is the period: it follows the period the chat's answers moved to. */
+  periodChip?: boolean;
   /** With `pageFirst`: the model also writes a short summary on top of the page's answer (grounded; dropped when it fails). */
   summarize?: boolean;
   /**
@@ -82,15 +84,15 @@ const timeOf = (ms: number) => new Date(ms).toLocaleTimeString(UI_LOCALE, { hour
 const fullTime = (ms: number) => new Date(ms).toLocaleString(UI_LOCALE, { dateStyle: 'full', timeStyle: 'short' });
 
 /** The model's short summary on top of the page's own answer, as far as it passed the grounding check. */
-function Summary({ message, ground }: { message: ChatMessage; ground: ((t: string, done: boolean) => string) | undefined }) {
+function Summary({ message, ground, backend }: { message: ChatMessage; ground: ((t: string, done: boolean) => string) | undefined; backend: string }) {
   const st = message.summaryState;
   if (!st) return null;
-  if (st === 'pending') return <div className="chat-summary chat-summary--wait"><Thinking label="ax's model is summing up" /></div>;
+  if (st === 'pending') return <div className="chat-summary chat-summary--wait"><Thinking label={`${backend} is summing up`} /></div>;
   const text = message.summary ?? '';
   const shown = ground ? ground(text, st !== 'streaming') : text;
   // Nothing has passed the check yet: still summing up, not an empty caret.
-  if (st === 'streaming' && !shown.trim()) return <div className="chat-summary chat-summary--wait"><Thinking label="ax's model is summing up" /></div>;
-  if (st === 'failed' || (st === 'done' && !shown.trim())) return <p className="chat-fellback" data-testid="chat-summary-none"><Icon name="info" /> No summary from ax's model this time; below is what ax found.</p>;
+  if (st === 'streaming' && !shown.trim()) return <div className="chat-summary chat-summary--wait"><Thinking label={`${backend} is summing up`} /></div>;
+  if (st === 'failed' || (st === 'done' && !shown.trim())) return <p className="chat-fellback" data-testid="chat-summary-none"><Icon name="info" /> No summary from {backend} this time; below is what ax found.</p>;
   return (
     <div className="chat-summary" data-testid="chat-summary">
       <AnswerText message={{ ...message, byPage: false, state: st === 'streaming' ? 'streaming' : 'done' }} shown={shown} />
@@ -183,13 +185,15 @@ function ChatOptions({ items, onClose }: { items: OptionItem[]; onClose: () => v
  * first question comes from the page's search box; follow-ups from the composer
  * carry the earlier turns. Kept per page in sessionStorage; New chat clears it.
  */
-export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst = false, fallback = null, fallbackFor, ownAnswer, summarize = false, ground, renderAnswer, scope = [], title = 'Chat with ax', about = '', placeholder = 'Ask a follow-up question…', onNewChat }: AnswerChatProps) {
+export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst = false, fallback = null, fallbackFor, ownAnswer, summarize = false, ground, renderAnswer, scope = [], periodChip = false, title = 'Chat with ax', about = '', placeholder = 'Ask a follow-up question…', onNewChat }: AnswerChatProps) {
   const { id: connectionId } = useActiveConnection();
   const toast = useToast();
   const [chat, setChat] = useState<Chat>(() => loadChat(sessionStore(), chatKey));
   const chatRef = useRef(chat);
   const [modelOn, setModelOn] = useState<boolean | null>(null);
   const [modelName, setModelName] = useState<string | null>(null);
+  // The selected answer backend in words ("Claude CLI", "ax's local model"), for the header and pending lines.
+  const [backend, setBackend] = useState<string | null>(null);
   const [options, setOptions] = useState(false);
   const [draft, setDraft] = useState('');
   const [editing, setEditing] = useState<string | null>(null);
@@ -221,7 +225,7 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
     saveChat(sessionStore(), chatKey, next);
   }, [chatKey]);
 
-  useEffect(() => { let live = true; void answerStatus(connectionId).then((s) => { if (live) { setModelOn(s?.available === true); setModelName(s?.available ? (s.backend !== 'local' ? s.by : (s.modelName ?? s.model)) : null); } }); return () => { live = false; }; }, [connectionId]);
+  useEffect(() => { let live = true; void answerStatus(connectionId).then((s) => { if (live) { setModelOn(s?.available === true); setModelName(s?.available ? (s.backend !== 'local' ? s.by : (s.modelName ?? s.model)) : null); setBackend(s?.available && s.backend !== 'local' && s.by ? s.by : "ax's local model"); } }); return () => { live = false; }; }, [connectionId]);
 
   /** Stops the job writing `replyId`, if any; the answer keeps what it has. */
   const stopJob = useCallback((replyId: string, mark: boolean) => {
@@ -305,9 +309,9 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
       return true;
     };
     const failed = () => { if (!own(true)) commit(settleReply(chatRef.current, replyId, { state: 'failed' })); };
-    const laidOut = (await Promise.resolve(ownAnswerRef.current?.(question.text, first)).catch(() => null)) ?? null;
+    const laidOut = (await Promise.resolve(ownAnswerRef.current?.(question.text, first, chatPeriod(chatRef.current, replyId))).catch(() => null)) ?? null;
     if (laidOut) {
-      commit(settleReply(chatRef.current, replyId, { text: laidOut.text, state: 'done', byPage: true, at: Date.now(), ...(laidOut.view ? { view: laidOut.view } : {}) }));
+      commit(settleReply(chatRef.current, replyId, { text: laidOut.text, state: 'done', byPage: true, at: Date.now(), ...(laidOut.view ? { view: laidOut.view } : {}), ...(laidOut.period ? { period: laidOut.period } : {}) }));
       return;
     }
     const status = await answerStatus(connectionId);
@@ -319,7 +323,7 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
       if (!summarizeRef.current) return;
       commit(update(chatRef.current, replyId, { summaryState: 'pending' }));
       await modelJob(replyId, question,
-        (text, done) => commit(update(chatRef.current, replyId, { summary: text, summaryState: done ? 'done' : 'streaming' })),
+        (text, done, _rate, _reaction, by) => commit(update(chatRef.current, replyId, { summary: text, summaryState: done ? 'done' : 'streaming', ...(by ? { by } : {}) })),
         () => commit(update(chatRef.current, replyId, { summary: '', summaryState: 'failed' })));
       return;
     }
@@ -436,8 +440,9 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
   const local = latestBy === "ax's local model";
   const description = modelOn === false
     ? 'ax\'s answer model is off: the page answers the first question; follow-ups need one (Settings → Local models).'
-    : `Answers by ${latestBy}${about ? ` ${about}` : ''}${local && latestRate > 0 ? ` · ${Math.round(latestRate)} tokens/s` : ''}. Follow-ups keep the earlier turns.`;
+    : `Answers by ${backend ?? latestBy}${about ? ` ${about}` : ''}${local && latestRate > 0 ? ` · ${Math.round(latestRate)} tokens/s` : ''}. Follow-ups keep the earlier turns.`;
   const firstQuestion = chat.messages[0]?.id;
+  const moved = chatPeriod(chat);
   // A model answer is shown and copied only as far as it passes the grounding check.
   const shownText = (m: ChatMessage) => (m.role === 'assistant' && !m.byPage && ground ? ground(m.text, m.state !== 'streaming') : m.text);
 
@@ -492,7 +497,7 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
                 <div className="chat-col">
                   <div className="chat-bubble">
                     {mine ? <UserText text={m.text} />
-                      : m.state === 'pending' ? <Thinking label="ax's model is writing" />
+                      : m.state === 'pending' ? <Thinking label={`${backend ?? "ax's model"} is writing`} />
                         : m.state === 'failed' ? (
                           <p className="chat-failed" role="alert">
                             <Icon name="warning" /> {modelOn === false ? 'Follow-up questions need ax\'s answer model. Turn one on under Settings → Local models.' : 'ax\'s model could not answer this.'}
@@ -500,7 +505,7 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
                           </p>
                         )
                           : <>
-                            {m.byPage && <Summary message={m} ground={ground} />}
+                            {m.byPage && <Summary message={m} ground={ground} backend={backend ?? "ax's model"} />}
                             {rich ?? <AnswerText message={m} shown={shownText(m)} />}
                             {m.fellBack && <p className="chat-fellback" data-testid="chat-fellback"><Icon name="info" /> ax's model gave no usable answer, so this is ax's own answer from what it found.</p>}
                           </>}
@@ -530,6 +535,7 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
                       <time className="chat-time" dateTime={new Date(m.at).toISOString()} title={fullTime(m.at)}>{timeOf(m.at)}</time>
                       {m.edited && <span className="chat-note">edited</span>}
                       {m.byPage && !m.fellBack && !m.summaryState && <span className="chat-note">by ax, not the model</span>}
+                      {m.byPage && m.summaryState === 'done' && m.by && <span className="chat-note" data-testid="chat-by">summary by {m.by}</span>}
                       {!m.byPage && m.by && m.state !== 'pending' && <span className="chat-note" data-testid="chat-by">by {m.by}</span>}
                       {m.state === 'stopped' && <span className="chat-note">stopped</span>}
                     </p>
@@ -552,7 +558,7 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
           {scope.length > 0 && (
             <ul className="chat-scope" aria-label="What the question is about" data-testid="chat-scope">
               {/* fixed-list: the few parts of the question's scope */}
-              {scope.map((s) => <li key={s} className="chat-scope-chip"><Icon name="filter" /> {s}</li>)}
+              {(periodChip && moved ? [moved.label, ...scope.slice(1)] : scope).map((s) => <li key={s} className="chat-scope-chip"><Icon name="filter" /> {s}</li>)}
             </ul>
           )}
           <textarea

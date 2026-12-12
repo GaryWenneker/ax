@@ -744,6 +744,73 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
     },
   },
   {
+    // Gary's own prompts in order, with Claude CLI as the answer backend: the period chips, the note
+    // and the composer agree; the first answer keeps its rows folded; grouping in a table comes from
+    // ax at once; another period in a table moves the chip; files give the tree. The search bar folds.
+    name: 'ax-admin-detail-history-chat-gary', route: '/#/memory/history',
+    ready: async (page) => {
+      await mockAnswerModel(page, () => ({ reaction: '', text: '' }), { backend: 'claude', by: 'Claude CLI' });
+      const frame = page.locator('.page-frame:not([hidden])');
+      await frame.getByRole('radio', { name: 'Today' }).click();
+      await frame.getByRole('searchbox', { name: 'Search all history' }).fill('wat heb ik gisteren gedaan');
+      await frame.getByRole('button', { name: 'Search', exact: true }).click();
+      const chat = frame.getByTestId('answer-chat');
+      const first = chat.getByTestId('chat-msg-assistant').first();
+      await expect(first.getByTestId('period-view')).toBeVisible({ timeout: 30_000 });
+      // One source of truth for the period: the chip follows the question, no note, the composer agrees.
+      await expect(frame.getByRole('radio', { name: 'Yesterday' })).toHaveAttribute('aria-checked', 'true');
+      await expect(frame.getByTestId('history-period-note')).toHaveCount(0);
+      await expect(chat.getByTestId('chat-scope')).toHaveText(/Yesterday/);
+      // The selected backend by name, not "ax's local model".
+      await expect(chat.locator('.card-desc')).toContainText('Answers by Claude CLI');
+      // The rows are folded counts, closed until asked for.
+      await expect(first.getByTestId('fold-commits')).toBeVisible();
+      await expect(first.getByTestId('commit-row').first()).toBeHidden();
+      const ask = async (q: string, n: number) => {
+        await chat.getByTestId('chat-composer').fill(q);
+        await chat.getByTestId('chat-composer').press('Enter');
+        await expect(chat.getByTestId('chat-msg-assistant')).toHaveCount(n + 1);
+        await expect(chat.getByTestId('chat-composer')).toBeEnabled({ timeout: 30_000 });
+        return chat.getByTestId('chat-msg-assistant').nth(n);
+      };
+      const groups = await ask('geef mij gegroepeerd alle activiteiten qua functionaliteit in een tabel.', 1);
+      await expect(groups.locator('table')).toBeVisible();
+      await expect(groups.locator('table')).toContainText('Onderwerp');
+      await expect(groups.getByTestId('period-view')).toHaveCount(0);
+      await expect(groups).not.toContainText('summing up');
+      await expect(chat.getByTestId('chat-scope')).toHaveText(/Yesterday/);
+      const today = await ask('toon dat van vandaag in een tabel.', 2);
+      await expect(today.getByTestId('period-table')).toBeVisible({ timeout: 30_000 });
+      await expect(chat.getByTestId('chat-scope')).toHaveText(/Today/);
+      const files = (await ask('welke bestanden heb ik gisteren gewijzigd?', 3)).getByTestId('files-view');
+      await expect(files).toBeVisible({ timeout: 30_000 });
+      await expect(chat.getByTestId('chat-scope')).toHaveText(/Yesterday/);
+      // Two-sided: your message at the right edge of the thread, ax's answer at the left.
+      const edges = await chat.evaluate((el) => {
+        const t = el.querySelector('.chat-thread')!.getBoundingClientRect();
+        const mine = el.querySelector('.chat-msg--user .chat-bubble')!.getBoundingClientRect();
+        const axs = el.querySelector('.chat-msg--assistant .chat-avatar')!.getBoundingClientRect();
+        return { right: t.right - mine.right, left: axs.left - t.left };
+      });
+      expect(edges.right).toBeLessThan(48);
+      expect(edges.left).toBeLessThan(48);
+      // The search bar folds to one line with the question and the period, and is remembered.
+      await frame.getByTestId('history-bar-fold').click();
+      await expect(frame.getByTestId('history-bar-summary')).toContainText('wat heb ik gisteren gedaan');
+      await expect(frame.getByTestId('history-bar-summary')).toContainText('Yesterday');
+      await expect(frame.getByRole('searchbox', { name: 'Search all history' })).toHaveCount(0);
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+      await page.setViewportSize({ width: 1440, height: 1000 });
+      // The picture: the grouped table and today's table under the folded bar.
+      await chat.evaluate((el) => {
+        const t = el.querySelector('.chat-thread') as HTMLElement;
+        const g = el.querySelectorAll('.chat-msg--user')[1] as HTMLElement;
+        t.scrollTop = g.offsetTop - 12;
+      });
+      await page.waitForTimeout(600);
+    },
+  },
+  {
     // "Welke bestanden heb ik gisteren gewijzigd?" in the chat: the period's files in the shared tree
     // (Tree | List, git status colours, +/−); a file opens its diff with line numbers in a blade.
     name: 'ax-admin-detail-history-chat-files', route: '/#/memory/history',
@@ -801,9 +868,13 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
       const chat = frame.getByTestId('answer-chat');
       const view = chat.getByTestId('chat-msg-assistant').first().getByTestId('period-view');
       await expect(view).toBeVisible({ timeout: 30_000 });
+      // The rows are not the answer: closed disclosures with counts, opened on a click.
+      await expect(view.getByTestId('pr-summary')).toBeVisible();
+      await expect(view.getByTestId('commit-row').first()).toBeHidden();
+      await view.getByTestId('fold-chats').locator('summary').click();
+      await view.getByTestId('fold-commits').locator('summary').click();
       await expect(view.getByTestId('thread-row').first()).toBeVisible();
       await expect(view.getByTestId('commit-row').first()).toBeVisible();
-      await expect(view.getByTestId('pr-summary')).toBeVisible();
       // A session's card on focus (keyboard), closed by Escape; nothing in it that ax does not hold.
       const session = view.getByTestId('thread-row').first().locator('button.av-session, .av-focus').first();
       await session.focus();
@@ -1324,13 +1395,13 @@ async function seedOldMemories() {
  * poll returns the reply `reply` gives for the start arguments, at once and done. The page is
  * reloaded so nothing it asked before the stand-in counts.
  */
-async function mockAnswerModel(page: Page, reply: (args: Record<string, unknown>) => { text: string; reaction: string }) {
+async function mockAnswerModel(page: Page, reply: (args: Record<string, unknown>) => { text: string; reaction: string }, backend: { backend: string; by: string } | null = null) {
   const jobs = new Map<string, { text: string; reaction: string }>();
   await page.route('**/api/remote/tools/ax_answer', async (route) => {
     const body = route.request().postDataJSON() as { arguments?: Record<string, unknown> };
     const args = body.arguments ?? {};
     const ok = (structuredContent: unknown) => route.fulfill({ json: { text: JSON.stringify(structuredContent), structuredContent, isError: false } });
-    if (args.action === 'status') return ok({ available: true, model: 'qwen2.5-1.5b-instruct', modelName: 'Qwen2.5 1.5B Instruct', loaded: true, built: true });
+    if (args.action === 'status') return ok({ available: true, model: 'qwen2.5-1.5b-instruct', modelName: 'Qwen2.5 1.5B Instruct', loaded: true, built: true, ...(backend ?? {}) });
     if (args.action === 'start' || args.action === 'code') {
       const job = `ans_e2e_${jobs.size + 1}`;
       jobs.set(job, reply(args));
@@ -1338,7 +1409,7 @@ async function mockAnswerModel(page: Page, reply: (args: Record<string, unknown>
     }
     if (args.action === 'poll') {
       const r = jobs.get(String(args.job)) ?? { text: '', reaction: '' };
-      return ok({ job: args.job, text: r.text, reaction: r.reaction, done: true, error: null, tokens: 64, elapsedMs: 1400, tokensPerSec: 46 });
+      return ok({ job: args.job, text: r.text, reaction: r.reaction, done: true, error: null, tokens: 64, elapsedMs: 1400, tokensPerSec: 46, ...(backend ? { by: backend.by } : {}) });
     }
     return ok({ job: args.job ?? null, cancelled: true });
   });

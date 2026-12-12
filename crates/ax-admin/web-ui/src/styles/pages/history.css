@@ -226,3 +226,17 @@ button.hx-memory { cursor: pointer; border-radius: 4px; }
 button.hx-memory:hover .hx-memory-title, button.hx-memory:focus-visible .hx-memory-title { color: var(--text-hi); text-decoration: underline; text-underline-offset: 3px; }
 .hx-memory-session { flex: none; max-width: 40%; font-size: 11.5px; color: var(--text-dim); }
 
+
+/* The search bar folded to one line (query and period); a click opens it again. */
+.hx-search--folded { padding: 0; }
+.hx-fold-summary {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 8px var(--card-pad-x);
+  background: none; border: 0; border-radius: inherit; color: var(--text); font: inherit; text-align: left; cursor: pointer;
+}
+.hx-fold-summary:hover { background: color-mix(in srgb, var(--bg-raised) 60%, transparent); }
+.hx-fold-summary:focus-visible { outline: 2px solid var(--accent-text); outline-offset: -2px; }
+.hx-fold-summary > .codicon-search { color: var(--accent-text); }
+.hx-fold-query { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-hi); }
+.hx-fold-period { display: inline-flex; align-items: center; gap: 6px; flex: none; font-size: var(--fs-sm); color: var(--text-dim); }
+.hx-fold-chevron { flex: none; color: var(--text-dim); }
+.hx-fold { flex: none; }

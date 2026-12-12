@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   ask, asMarkdown, busy, contextFor, CONTEXT_CHARS, editAndResend, emptyChat, loadChat, looksLikeQuestion, questionOf, quote,
-  reactionCount, regenerate, remove, saveChat, setAxReaction, toggleReaction, update, markLooking, settleReply, LOOKING, type Chat,
+  reactionCount, regenerate, remove, saveChat, setAxReaction, toggleReaction, update, markLooking, settleReply, LOOKING, chatPeriod, type Chat,
 } from './chatModel.ts';
 import type { KeyValueStore } from './emojiModel.ts';
 
@@ -188,4 +188,23 @@ test('only a slow answer gets 👀, and it goes when the answer arrives; the per
   assert.deepEqual(chat.messages[0]!.reactions.map((x) => [x.emoji, x.ax, x.mine]), [['🎉', false, true]]);
   // An answer already written is not marked afterwards.
   assert.deepEqual(markLooking(chat, r.replyId), chat);
+});
+
+test('the chat period is the last answer that named one, before a given reply too', () => {
+  let c = ask(emptyChat('wat deed je gisteren'), 'wat deed je gisteren', 1);
+  c = settleReply(c.chat, c.replyId, { text: 'a', state: 'done' });
+  assert.equal(chatPeriod(c), null);
+  let r = ask(c, 'toon dat van vandaag in een tabel', 2);
+  const today = { label: 'Today', since: '2026-12-12', until: '2026-12-12' };
+  c = settleReply(r.chat, r.replyId, { text: 'b', state: 'done', period: today });
+  assert.deepEqual(chatPeriod(c), today);
+  r = ask(c, 'en gisteren in een tabel', 3);
+  // Before the new reply is written the chat is still about today.
+  assert.deepEqual(chatPeriod(r.chat, r.replyId), today);
+  const yesterday = { label: 'Yesterday', since: '2026-12-11', until: '2026-12-11' };
+  c = settleReply(r.chat, r.replyId, { text: 'c', state: 'done', period: yesterday });
+  assert.deepEqual(chatPeriod(c), yesterday);
+  // Regenerating drops the reply's period until it is written again.
+  const again = regenerate(c, r.replyId, 4, 'r4')!;
+  assert.deepEqual(chatPeriod(again.chat), today);
 });

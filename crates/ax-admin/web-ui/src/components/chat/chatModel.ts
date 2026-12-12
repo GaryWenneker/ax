@@ -45,6 +45,24 @@ export interface ChatMessage {
   tokensPerSec?: number;
   /** User: changed and sent again. */
   edited?: boolean;
+  /** Assistant, by the page: the period this answer is about, when it moved the chat to another one. */
+  period?: ChatPeriod;
+}
+
+/** A period a chat is about: its chip label and its days (null for all time). */
+export interface ChatPeriod { label: string; since: string | null; until: string | null }
+
+/**
+ * The period the chat is about after its latest answers: the last answer that named one,
+ * else none (the page's own period). One source of truth for the composer chip and follow-ups.
+ */
+export function chatPeriod(chat: Chat, before?: string): ChatPeriod | null {
+  const end = before ? chat.messages.findIndex((m) => m.id === before) : chat.messages.length;
+  for (let i = (end < 0 ? chat.messages.length : end) - 1; i >= 0; i--) {
+    const m = chat.messages[i]!;
+    if (m.role === 'assistant' && m.period) return m.period;
+  }
+  return null;
 }
 
 export interface Chat {

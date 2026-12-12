@@ -11,8 +11,9 @@
   scroll-behavior: auto; overscroll-behavior: contain;
 }
 .chat-thread:focus-visible { outline: 2px solid var(--accent-text); outline-offset: -2px; }
-/* One centered reading column, like a chat with Claude. */
-.chat-thread > *, .chat-composer > * { width: 100%; max-width: var(--chat-column, 800px); margin-left: auto; margin-right: auto; }
+/* Two-sided, over the panel's full width: your messages at the right edge, ax's answers at the
+   left edge with the avatar at the far left. Prose keeps a readable line length (see .chat-bubble). */
+.chat-thread > *, .chat-composer > * { width: 100%; max-width: none; margin-left: 0; margin-right: 0; }
 .chat-empty { display: flex; flex-direction: column; align-items: center; gap: 10px; margin: auto; padding: 24px; color: var(--text-dim); text-align: center; }
 .chat-empty .ax-mark { width: 40px; height: auto; color: var(--text-dim); }
 .chat-empty p { margin: 0; max-width: 46ch; }
@@ -31,8 +32,9 @@
 }
 .chat-avatar .ax-mark { width: 12px; height: auto; color: var(--text-hi); }
 .chat-col { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.chat-msg--user .chat-col { align-items: flex-end; max-width: 75%; }
-.chat-msg--assistant .chat-col { flex: 1 1 auto; }
+.chat-msg--user .chat-col { align-items: flex-end; max-width: min(75%, 760px); margin-left: auto; }
+.chat-msg--assistant .chat-col { flex: 1 1 auto; max-width: min(100%, var(--chat-answer, 1120px)); margin-right: auto; }
+.chat-msg--assistant .chat-bubble :is(p, li, blockquote) { max-width: 96ch; }
 .chat-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-height: 26px; margin-top: -2px; }
 .chat-meta:empty { display: none; }
 .chat-msg--user .chat-foot { flex-direction: row-reverse; }

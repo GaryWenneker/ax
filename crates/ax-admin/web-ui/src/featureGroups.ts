@@ -183,3 +183,27 @@ export function groupsAnswer(rows: readonly PeriodRow[], lang: Lang, perGroup = 
   }
   return out.join('\n').trim();
 }
+
+/**
+ * The groups as a Markdown table ("gegroepeerd … in een tabel"): per area its counts and a few
+ * examples, merge commits left out of the examples when the area has other work.
+ */
+export function groupsTable(rows: readonly PeriodRow[], lang: Lang, examples = 3): string {
+  const nl = lang === 'nl';
+  const groups = featureGroups(rows, lang);
+  if (groups.length === 0) return nl ? 'Er is niets om te groeperen in deze periode.' : 'There is nothing to group in this period.';
+  const cell = (s: string) => s.replace(/\|/g, '\\|');
+  const isMerge = (r: PeriodRow) => r.kind === 'commit' && /^Merge (pull request|branch)\b/i.test(r.subject);
+  const out = [
+    nl ? `Het werk van deze periode in ${groups.length} ${groups.length === 1 ? 'groep' : 'groepen'}, door ax ingedeeld op onderwerp:` : `The work of this period in ${groups.length} ${groups.length === 1 ? 'group' : 'groups'}, grouped by ax by topic:`,
+    '',
+    nl ? '| Onderwerp | Commits | Chats | Voorbeelden |' : '| Area | Commits | Chats | Examples |',
+    '| --- | ---: | ---: | --- |',
+  ];
+  for (const g of groups) {
+    const pick = g.rows.some((r) => !isMerge(r)) ? g.rows.filter((r) => !isMerge(r)) : g.rows;
+    const ex = pick.slice(0, examples).map((r) => cell(clip(r.kind === 'commit' ? r.subject : r.title, 60))).join('; ');
+    out.push(`| ${cell(g.label)} | ${g.commits} | ${g.chats} | ${ex} |`);
+  }
+  return out.join('\n');
+}

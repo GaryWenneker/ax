@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { periodFollowUp } from './periodFollowUp.ts';
+import { onlyLayoutWords, periodFollowUp } from './periodFollowUp.ts';
 
 const NOW = new Date('2026-12-12T12:00:00').getTime();
 const ask = (q: string) => {
@@ -29,4 +29,19 @@ test('a layout without a period keeps the chat period; a period without a layout
   assert.deepEqual(ask('zet het in een tabel'), { period: null, files: false, layout: 'table' });
   assert.equal(ask('wat gebeurde er vandaag?'), null);
   assert.equal(ask('what happened today?'), null);
+});
+
+test('grouping and a shape combine; rows asked by name', () => {
+  const g = periodFollowUp('geef mij gegroepeerd alle activiteiten qua functionaliteit in een tabel.', NOW)!;
+  assert.deepEqual([g.layout, g.shape, g.period], ['groups', 'table', null]);
+  assert.equal(periodFollowUp('group the work by feature as a table', NOW)!.shape, 'table');
+  const c = periodFollowUp('toon de commits', NOW)!;
+  assert.deepEqual([c.layout, c.only], ['list', 'commits']);
+  assert.equal(periodFollowUp('show the chats of yesterday', NOW)!.only, 'chats');
+});
+
+test('a question of layout words only is about the period as a whole', () => {
+  assert.equal(onlyLayoutWords(['gegroepeerd', 'alle', 'activiteiten', 'qua', 'functionaliteit', 'tabel']), true);
+  assert.equal(onlyLayoutWords(['ledger', 'tabel']), false);
+  assert.equal(onlyLayoutWords([]), true);
 });

@@ -96,3 +96,9 @@
 .av-file-commits { display: flex; flex-direction: column; gap: 18px; }
 .av-file-commit-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0 0 8px; font-size: var(--fs-sm); font-weight: 500; }
 .av-code .code-block, .av-code pre { max-height: min(60vh, 640px); overflow: auto; }
+
+/* A period's own answer: its work as closed disclosures in one row; an open one takes the full width. */
+.av-prs-inline { display: contents; }
+.av-folds { align-items: flex-start; }
+.av-folds > details[open], .av-prs-inline > details[open] { flex-basis: 100%; }
+.av-fold > .av-list { margin-top: 8px; }

@@ -101,12 +101,12 @@ function ChatTitle({ row, onSession }: { row: ChatRow; onSession: OnSession }) {
 }
 
 /** The pull requests of the period, merged ones grouped ("7 merged") and folded. */
-function PrSummary({ rows }: { rows: readonly PeriodRow[] }) {
+function PrSummary({ rows, bare = false }: { rows: readonly PeriodRow[]; /** Inside another row of disclosures: no wrapper of its own. */ bare?: boolean }) {
   const groups = useMemo(() => prGroups(rows), [rows]);
   const commitOf = (n: number) => rows.find((r): r is CommitRow => r.kind === 'commit' && r.prs.some((p) => p.n === n)) ?? null;
   if (groups.merged.length + groups.other.length === 0) return null;
   return (
-    <div className="av-prs" data-testid="pr-summary">
+    <div className={bare ? 'av-prs-inline' : 'av-prs'} data-testid="pr-summary">
       {groups.merged.length > 0 && (
         <details className="av-pr-group">
           <summary><Icon name="git-merge" /> {groups.merged.length} merged</summary>
@@ -119,6 +119,31 @@ function PrSummary({ rows }: { rows: readonly PeriodRow[] }) {
           <span className="av-pr-list">{groups.other.map((p) => <PrChip key={p.n} pr={p} commit={commitOf(p.n)} />)}</span>
         </details>
       )}
+    </div>
+  );
+}
+
+/** The period's work as closed disclosures: merged and open pull requests, commits and chats. */
+function FoldedRows({ rows, onSession }: { rows: readonly PeriodRow[]; onSession: OnSession }) {
+  const commits = rows.filter((r): r is CommitRow => r.kind === 'commit');
+  const chats = rows.filter((r): r is ChatRow => r.kind === 'chat');
+  return (
+    <div className="av av--folded" data-testid="period-view" data-shape="folded">
+      <div className="av-prs av-folds">
+        <PrSummary rows={rows} bare />
+        {commits.length > 0 && (
+          <details className="av-pr-group av-fold" data-testid="fold-commits">
+            <summary><Icon name="git-commit" /> {plural(commits.length, 'commit')}</summary>
+            <ul className="av-list">{commits.map((c) => <CommitItem key={c.id} row={c} />)}</ul>
+          </details>
+        )}
+        {chats.length > 0 && (
+          <details className="av-pr-group av-fold" data-testid="fold-chats">
+            <summary><Icon name="comment-discussion" /> {plural(chats.length, 'chat')}</summary>
+            <ul className="av-list">{chats.map((c) => <Thread key={c.id} row={c} onSession={onSession} />)}</ul>
+          </details>
+        )}
+      </div>
     </div>
   );
 }
@@ -206,10 +231,11 @@ const STEP = 15;
  * pull requests as chips), chats as threads with their requests, in the shape the
  * person asked for: a sortable table, a list of threads or a tree per day.
  */
-export default function PeriodAnswerView({ days, shape, onSession = null }: { days: readonly HistoryDay[]; shape: Shape; onSession?: OnSession }) {
+export default function PeriodAnswerView({ days, shape, onSession = null, collapsed = false }: { days: readonly HistoryDay[]; shape: Shape; onSession?: OnSession; /** Only folded counts ("84 commits"), opened on a click: the rows are not the answer. */ collapsed?: boolean }) {
   const rows = useMemo(() => periodRows(days), [days]);
   const [limit, setLimit] = useState(STEP);
   if (rows.length === 0) return null;
+  if (collapsed) return <FoldedRows rows={rows} onSession={onSession} />;
   const more = rows.length > limit;
   const shown = rows.slice(0, limit);
   return (
