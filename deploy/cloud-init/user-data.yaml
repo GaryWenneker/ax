@@ -38,7 +38,7 @@ write_files:
       [Container]
       ContainerName=ax
       # The ax release this file was published with (deploy/scripts/set-version.mjs).
-      Image=ghcr.io/garywenneker/ax-slim:2026.10.1-server
+      Image=ghcr.io/garywenneker/ax-slim:2026.11.0-server
       # %E is ~/.config for a user service and /etc for a system service.
       EnvironmentFile=%E/ax-mcp/ax.env
       Environment=AX_WORKDIR=/home/ax/project
