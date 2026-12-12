@@ -42,6 +42,7 @@ Any change that adds or materially changes:
 Every part of ax and ax-admin that the website documents has a picture in the documentation, and the picture shows the current build. A documentation change is not done until its pictures are retaken.
 
 - Every ax-admin page has `site/public/screenshots/ax-admin-page-<page id>.png`, shown in `guides/remote-admin.md`. A new page in `crates/ax-admin/web-ui/src/pages.ts` gets its picture in the same change.
+- Every ax-admin page has its own docs page, `site/src/content/docs/admin/<page id>.md`, listed in the AX Admin group of the sidebar. Every AX Admin docs page (those pages and `guides/remote-admin.md`) shows at least three current pictures, and one more for every `##` topic beyond three. This holds for every docs change, asked or not.
 - Every guide that explains a group of commands shows a terminal picture (`cli-*.png`) of those commands with real output.
 - Pictures are generated, not made by hand, from a throwaway sample project (`site/scripts/sample-project/`). Never photograph a real project or a real person's data.
 - ax-admin pictures use its "Cursor frost" accent; terminal pictures use the site's colors.

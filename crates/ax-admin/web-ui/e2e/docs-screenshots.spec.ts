@@ -18,7 +18,8 @@ import { PAGES } from '../src/pages';
 // does not: an open rule, an agent's run tab, the workflow designer and a run.
 const SHOTS = process.env.AX_E2E_SCREENSHOTS ?? '';
 test.skip(!SHOTS || process.env.AX_E2E_SEEDED !== '1', 'needs AX_E2E_SCREENSHOTS and AX_E2E_SEED_ORCHESTRATION=1');
-test.describe.configure({ mode: 'serial' });
+// AX_E2E_KEEP_GOING=1 takes the other pictures when one fails, instead of stopping at it.
+test.describe.configure({ mode: process.env.AX_E2E_KEEP_GOING === '1' ? 'default' : 'serial' });
 
 const env = (name: string): string => process.env[name] ?? '';
 const ALPHA = env('AX_E2E_ALPHA_URL');
@@ -1879,5 +1880,82 @@ for (const detail of DETAILS) {
     await settled(page);
     if (detail.ready) await detail.ready(page);
     await shot(page, detail.name);
+  });
+}
+
+// A tour of every page for its own page in the docs (site/src/content/docs/admin/<id>.md): each
+// tab, each section of a page with sections, the first item opened, an action of its own (EXTRA)
+// and the page at phone width (and at tablet width where TABLET names it). Every AX Admin docs
+// page shows at least three pictures (site/tests/docs-screenshots.test.ts).
+const slugOf = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').replace(/-\d+$/, '').slice(0, 30);
+const TABLET = new Set(['agent-overview', 'agent-workers', 'code-explore', 'activity-stats', 'shared-capture', 'tools', 'agent-audit', 'agent-budgets']);
+type Frame = ReturnType<Page['locator']>;
+const EXTRA: Record<string, { name: string; act: (page: Page, frame: Frame) => Promise<void> }[]> = {
+  'shared-skills': [{ name: 'new', act: async (page, frame) => { await frame.getByRole('button', { name: /New skill/ }).first().click(); await expect(page.getByRole('dialog').last()).toBeVisible(); } }],
+  'shared-capture': [{ name: 'proposal', act: async (_page, frame) => { await frame.getByRole('button', { name: /Propose a rule/ }).click(); } }],
+  'agent-budgets': [{ name: 'new', act: async (page, frame) => { await frame.getByRole('button', { name: /Add a limit/ }).first().click(); await expect(page.getByRole('dialog').last()).toBeVisible(); } }],
+  'agent-audit': [{ name: 'filtered', act: async (_page, frame) => { await frame.getByRole('searchbox').first().fill('e2e-writer'); } }],
+  'code-files': [{ name: 'file', act: async (_page, frame) => { await frame.getByText('ledger.rs', { exact: true }).first().click(); } }],
+  'code-architecture': [
+    { name: 'insights', act: async (_page, frame) => { await frame.getByRole('button', { name: 'Insights', exact: true }).first().click(); } },
+    { name: 'report', act: async (_page, frame) => { await frame.getByRole('button', { name: 'Report', exact: true }).first().click(); } },
+  ],
+  'system-operations': [
+    { name: 'confirm', act: async (page, frame) => { await frame.getByRole('button', { name: 'Sync', exact: true }).first().click(); await expect(page.getByRole('dialog').last()).toBeVisible(); } },
+    { name: 'done', act: async (page, frame) => { await frame.getByRole('button', { name: 'Sync', exact: true }).first().click(); await page.getByRole('dialog').last().getByRole('button', { name: /Sync/ }).last().click(); await page.waitForTimeout(2_000); } },
+  ],
+  tools: [{ name: 'form', act: async (_page, frame) => { await frame.getByText('ax_search', { exact: true }).first().click(); } }],
+  'code-explore': [{ name: 'another', act: async (_page, frame) => { const box = frame.locator('input:not([type=checkbox]):not([type=radio]), textarea').first(); await box.fill('Where are invoice totals rounded?'); await box.press('Enter'); } }],
+};
+async function openPage(page: Page, def: (typeof PAGES)[number]) {
+  await page.goto(`/#${def.path}`);
+  const frame = page.locator('.page-frame:not([hidden])');
+  await expect(frame).toBeVisible();
+  await settled(page);
+  const fill = FILLS[def.id];
+  if (fill) {
+    const box = frame.locator('input:not([type=checkbox]):not([type=radio]), textarea').first();
+    await box.fill(fill.text);
+    await box.press('Enter');
+    await settled(page);
+  }
+  return frame;
+}
+for (const def of PAGES) {
+  test(`tour ${def.id}`, async ({ page }) => {
+    test.setTimeout(180_000);
+    await connect(page);
+    page.setDefaultTimeout(10_000);
+    let frame = await openPage(page, def);
+    const tabs = frame.getByRole('tab');
+    for (let i = 1; i < Math.min(await tabs.count(), 5); i++) {
+      const tab = tabs.nth(i);
+      const name = slugOf(await tab.innerText());
+      try { await tab.click({ timeout: 3_000 }); await shot(page, `ax-admin-page-${def.id}-tab-${name}`); } catch { /* left out */ }
+    }
+    const navs = frame.getByRole('navigation');
+    if (await navs.count()) {
+      const buttons = navs.first().getByRole('button');
+      for (let i = 0; i < Math.min(await buttons.count(), 12); i++) {
+        const button = buttons.nth(i);
+        const name = slugOf(await button.innerText());
+        try { await button.click({ timeout: 3_000 }); await shot(page, `ax-admin-page-${def.id}-section-${name}`); } catch { /* left out */ }
+      }
+    }
+    frame = await openPage(page, def);
+    const open = frame.getByRole('button', { name: /^Open\b/ }).first();
+    if (await open.count()) {
+      try { await open.click({ timeout: 3_000 }); await shot(page, `ax-admin-page-${def.id}-open`); } catch { /* left out */ }
+    }
+    for (const extra of EXTRA[def.id] ?? []) {
+      frame = await openPage(page, def);
+      try { await extra.act(page, frame); await shot(page, `ax-admin-page-${def.id}-${extra.name}`); } catch { /* left out */ }
+    }
+    for (const [size, viewport] of [['phone', { width: 390, height: 844 }], ['tablet', { width: 820, height: 1180 }]] as const) {
+      if (size === 'tablet' && !TABLET.has(def.id)) continue;
+      await page.setViewportSize(viewport);
+      await openPage(page, def);
+      await shot(page, `ax-admin-page-${def.id}-${size}`);
+    }
   });
 }
