@@ -17,7 +17,7 @@ import { PageCard, PageEmpty, PageHero, PageShell, Skeleton, Unknown } from '../
 import { Problem, useAccess } from './settingsAccess';
 import '../styles/pages/environment.css';
 import '../styles/pages/settings.css';
-import { Growing } from '../ui/InfiniteScroll';
+import { VirtualItems } from '../ui/VirtualList';
 import { UI_LOCALE } from '../locale.ts';
 
 const STATUS_ARGS = { action: 'status' };
@@ -355,12 +355,12 @@ function Events({ status, onChanged }: { status: OfflineStatus; onChanged: () =>
               <PageEmpty title={filterArg ? 'No event matches' : `Nothing in ${folder}/`} />
             ) : (
               <div className="admin-table-wrap">
-                <Growing items={listing.events} what="events">{(grown) => (<table className="admin-table offline-table">
+                <VirtualItems items={listing.events} what="events">{(shown) => (<table className="admin-table offline-table">
                   <thead>
                     <tr><th>Event</th><th>Type</th><th>Agent</th><th>Session</th><th>Plan / step</th><th>Status</th><th>Reason</th><th className="num">Age</th></tr>
                   </thead>
                   <tbody>
-                    {grown.map((e: EventRow) => (
+                    {shown.map((e: EventRow) => (
                       <tr
                         key={e.eventId}
                         className={`offline-row${selected === e.eventId ? ' offline-row--selected' : ''}`}
@@ -380,7 +380,7 @@ function Events({ status, onChanged }: { status: OfflineStatus; onChanged: () =>
                       </tr>
                     ))}
                   </tbody>
-                </table>)}</Growing>
+                </table>)}</VirtualItems>
               </div>
             )}
           </>
@@ -409,30 +409,30 @@ function AuditAndDoctor({ version }: { version: number }) {
       <PageCard title="Decisions" description="Every retry, dismissal and authorized delete, newest last (.ax/offline/resolutions.jsonl).">
         <div className="card-body">
           {audit.length === 0 ? <p className="hint">No decisions recorded yet.</p> : (
-            <Growing items={audit.slice().reverse()} what="decisions">{(grown) => (<ul className="calm-list offline-audit">
-              {grown.map((a, i) => (
-                <li key={`${a.eventId}-${i}`} className="offline-audit-row">
+            <VirtualItems items={audit.slice().reverse()} what="decisions">{(shown, first) => (<ul className="calm-list offline-audit">
+              {shown.map((a, i) => (
+                <li key={`${a.eventId}-${first + i}`} className="offline-audit-row">
                   <Badge icon={a.action === 'apply' ? 'shield' : a.action === 'dismiss' ? 'circle-slash' : 'debug-restart'} label={a.action} tone={a.action === 'apply' ? 'warn' : undefined} />
                   <span className="mono">{a.eventId.slice(0, 13)}…</span>
                   <span className="hint">{a.from ?? '?'} → {a.to ?? '?'} · {a.actor ?? UNKNOWN} · {when(a.at)}</span>
                   {a.note && <span className="offline-audit-note">{a.note}</span>}
                 </li>
               ))}
-            </ul>)}</Growing>
+            </ul>)}</VirtualItems>
           )}
         </div>
       </PageCard>
       <PageCard title="Doctor" description="Problems with the spool and what to do about them.">
         <div className="card-body">
           {doctor.loading && <Skeleton lines={2} />}
-          <Growing items={findings} what="findings">{(grown) => (<ul className="calm-list">
-            {grown.map((f) => (
+          <VirtualItems items={findings} what="findings">{(shown) => (<ul className="calm-list">
+            {shown.map((f) => (
               <li key={`${f.code}-${f.detail}`} className="offline-audit-row">
                 <Badge icon={f.level === 'error' ? 'error' : f.level === 'warn' ? 'warning' : 'info'} label={f.code} tone={f.level === 'error' ? 'danger' : f.level === 'warn' ? 'warn' : 'info'} />
                 <span>{f.detail}</span>
               </li>
             ))}
-          </ul>)}</Growing>
+          </ul>)}</VirtualItems>
         </div>
       </PageCard>
     </>
@@ -459,10 +459,10 @@ function Clients() {
             <p className="hint"><Icon name="question" /> A client that never uploaded is not listed: its state is {UNKNOWN}, not empty.</p>
             {clients.length > 0 && (
               <div className="admin-table-wrap">
-                <Growing items={clients} what="clients">{(grown) => (<table className="admin-table">
+                <VirtualItems items={clients} what="clients">{(clientRows) => (<table className="admin-table">
                   <thead><tr><th>Client</th><th>State</th><th>Reported</th><th className="num">Pending</th><th className="num">Conflicts</th><th className="num">Rejected</th><th className="num">Oldest pending</th><th className="num">Uploads</th></tr></thead>
                   <tbody>
-                    {grown.map((c) => (
+                    {clientRows.map((c) => (
                       <tr key={c.clientId}>
                         <td><span className="mono">{c.clientId}</span>{c.label && <span className="hint"> {c.label}</span>}</td>
                         <td><Badge icon={c.state === 'RECENT' ? 'pass' : 'history'} label={c.state} tone={c.state === 'RECENT' ? 'ok' : 'info'} /></td>
@@ -475,7 +475,7 @@ function Clients() {
                       </tr>
                     ))}
                   </tbody>
-                </table>)}</Growing>
+                </table>)}</VirtualItems>
               </div>
             )}
           </>
@@ -560,6 +560,7 @@ function Settings({ onChanged }: { onChanged: () => void }) {
           {groups.map(([group, label]) => (
             <fieldset key={group} className="admin-fieldset offline-settings-group">
               <legend className="offline-sub">{label}</legend>
+              {/* fixed-list: the settings of one group, defined in the code */}
               {SETTINGS.filter((d) => d.group === group).map((def) => (
                 <SettingRow key={def.key} def={def} value={valueOf(def.key)} fromUser={settings.userKeys.includes(def.key)}
                   error={errors[def.key] ?? null} onChange={(v) => setDraft((d) => ({ ...d, [def.key]: v }))} />

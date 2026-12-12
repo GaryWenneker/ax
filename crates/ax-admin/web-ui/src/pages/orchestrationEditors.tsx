@@ -20,7 +20,7 @@ import { canonical, designEdges, designNodes, fromSource, problemsOf, problemTex
 import { WorkflowDesigner } from './workflowDesigner';
 import { failureOf } from '../viewState';
 import Code from '../components/Code';
-import { Growing } from '../ui/InfiniteScroll';
+import { VirtualItems } from '../ui/VirtualList';
 
 const TOOL = 'ax_orchestration';
 type Fields = Record<string, unknown>;
@@ -570,8 +570,8 @@ export function WorkflowTriggers({ id }: { id: string }) {
       <h3 className="wf-panel-title">{title}</h3>
       {failed && <p className="orch-degraded" role="alert">The schedules could not be read again: {failed.replace(/[.\s]+$/, '')}. This is the last list read.</p>}
       {triggers.length === 0 ? <p className="hint">No schedule or event starts this workflow. Make one on the Schedules page and choose Workflow under Starts.</p> : (
-        <Growing items={triggers} what="triggers">{(grown) => (<ul className="wf-trigger-list">
-          {grown.map((t) => (
+        <VirtualItems items={triggers} what="triggers">{(shown) => (<ul className="wf-trigger-list">
+          {shown.map((t) => (
             <li key={t.id} className="wf-trigger" data-trigger={t.id}>
               <Badge icon={TRIGGER_ICONS[t.kind] ?? 'symbol-misc'} label={t.kind} tone={t.kind === 'event' ? 'info' : undefined} />
               <span className="mono">{t.id}</span>
@@ -580,7 +580,7 @@ export function WorkflowTriggers({ id }: { id: string }) {
               {t.sentences.map((sentence) => <span key={sentence} className="hint wf-trigger-why" data-field="trigger-why">{sentence}</span>)}
             </li>
           ))}
-        </ul>)}</Growing>
+        </ul>)}</VirtualItems>
       )}
     </section>
   );

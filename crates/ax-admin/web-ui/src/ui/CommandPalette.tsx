@@ -95,6 +95,7 @@ export default function CommandPalette({ commands, onClose, onAsk = null }: { co
         </div>
         <ul ref={list} id="palette-list" className="palette-list" role="listbox">
           {shown.length === 0 && <li className="palette-empty">Nothing matches “{query}”.</li>}
+          {/* fixed-list: the pages and commands of the app, ranked; the arrow keys walk all of them */}
           {shown.map((command, index) => (
             <li
               key={command.id}

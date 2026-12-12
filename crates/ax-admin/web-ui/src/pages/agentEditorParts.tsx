@@ -15,7 +15,7 @@ import type { Query } from '../store/hooks';
 import { failureOf } from '../viewState';
 import { limitText } from '../runDialogModel';
 import { FormField } from '../ui/Form';
-import { Growing } from '../ui/InfiniteScroll';
+import { VirtualItems } from '../ui/VirtualList';
 
 type OnChange = (path: string, value: unknown) => void;
 
@@ -77,9 +77,9 @@ export function ContextPicker({ draft, path, field, kind, label, options, previe
                   </>
                 )}
               </div>
-              <Growing items={shown} what="items">{(grown) => (<ul className="agent-picker-list">
+              <VirtualItems items={shown} what="items">{(shown) => (<ul className="agent-picker-list">
                 {shown.length === 0 && <li className="hint">{items.length === 0 ? `This project has no ${label.toLowerCase()}.` : 'Nothing matches.'}</li>}
-                {grown.map((item) => (
+                {shown.map((item) => (
                   <li key={item.id}>
                     <label className="toggle-line">
                       <input type="checkbox" checked={own.includes(item.id)} onChange={(e) => toggle(item.id, e.target.checked)} />
@@ -89,16 +89,16 @@ export function ContextPicker({ draft, path, field, kind, label, options, previe
                     </label>
                   </li>
                 ))}
-              </ul>)}</Growing>
+              </ul>)}</VirtualItems>
               {missing.length > 0 && <p className="agent-field-error" role="alert">Not in this project: {missing.join(', ')}. A save is refused until they exist or are removed.</p>}
             </>
           );
         }}
       </QueryView>
       {selected.length > 0 && (
-        <Growing items={selected} what="items">{(grown) => (<ul className="agent-picker-selected" aria-label={`${label} the agent gets`}>
-          {grown.map((row) => <li key={row.id}><span className="mono">{row.id}</span> <span className="hint">{row.origin}</span></li>)}
-        </ul>)}</Growing>
+        <VirtualItems items={selected} what="items">{(shown) => (<ul className="agent-picker-selected" aria-label={`${label} the agent gets`}>
+          {shown.map((row) => <li key={row.id}><span className="mono">{row.id}</span> <span className="hint">{row.origin}</span></li>)}
+        </ul>)}</VirtualItems>
       )}
     </fieldset>
   );

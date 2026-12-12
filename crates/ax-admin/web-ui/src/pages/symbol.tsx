@@ -14,7 +14,7 @@ import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout
 import { KindTile } from './search';
 import '../styles/pages/code.css';
 import Code from '../components/Code';
-import { Growing } from '../ui/InfiniteScroll';
+import { VirtualItems } from '../ui/VirtualList';
 
 const VIEWS = [
   { tool: 'ax_node', label: 'Source' },
@@ -252,15 +252,15 @@ function SymbolHeader({ symbol, title, entry, exact, others, loading, failed, fa
           {others.length > 0 && (
             <div className="code-others">
               <span className="hint">{exact ? 'Also matches' : 'Did you mean'}</span>
-              <Growing items={others} what="symbols">{(grown) => (<ul className="chip-list">
-                {grown.map((o) => (
+              <VirtualItems items={others} what="symbols">{(shown) => (<ul className="chip-list">
+                {shown.map((o) => (
                   <li key={o.hit.id}>
                     <button type="button" className="chip chip--button mono" title={o.hit.qualifiedName} onClick={() => onOpen(o.hit.qualifiedName)}>
                       <Icon name={kindIcon(o.hit.kind)} /> {o.hit.name} <span className="hint">{baseName(o.hit.file)}</span>
                     </button>
                   </li>
                 ))}
-              </ul>)}</Growing>
+              </ul>)}</VirtualItems>
             </div>
           )}
         </div>
@@ -411,8 +411,8 @@ function ImpactView({ loading, impact, text, error, onOpen }: { loading: boolean
         <span className="figure"><span className="figure-value num"><CountUp value={impact.files.length} /></span><span className="figure-label">files</span></span>
       </div>
       <p className="hint">What a change here could touch, up to three steps out. Choose a file to see only its symbols.</p>
-      <Growing items={impact.files} what="files" step={12}>{(grown) => (<ul className="tool-bars code-impact-files">
-        {grown.map((f, i) => (
+      <VirtualItems items={impact.files} what="files">{(shown) => (<ul className="tool-bars code-impact-files">
+        {shown.map((f, i) => (
           <li key={f.file} style={{ animationDelay: `${i * 30}ms` }}>
             <button type="button" className={`tool-bar${file === f.file ? ' tool-bar--on' : ''}`} aria-pressed={file === f.file} onClick={() => setFile(file === f.file ? null : f.file)} title={f.file}>
               <span className="tool-bar-name mono">{baseName(f.file)}</span>
@@ -422,7 +422,7 @@ function ImpactView({ loading, impact, text, error, onOpen }: { loading: boolean
             </button>
           </li>
         ))}
-      </ul>)}</Growing>
+      </ul>)}</VirtualItems>
       {impact.files.length > 12 && <p className="hint">And {impact.files.length - 12} more files.</p>}
       <HitRows key={file ?? ''} hits={shown} label="Affected symbols" onOpen={onOpen} />
     </div>

@@ -264,9 +264,9 @@ export function runRows(raw: unknown): Row[] {
 }
 
 /** One page of `runs` (SPEC-11 U6): its rows and the cursor of the next page, null on the last. */
-export function runsPageOf(raw: unknown): { rows: Row[]; nextCursor: string | null } {
-  if (!isRecord(raw)) return { rows: [], nextCursor: null };
-  return { rows: runRows(raw), nextCursor: text(raw.nextCursor) || null };
+export function runsPageOf(raw: unknown): { rows: Row[]; nextCursor: string | null; total: number | null } {
+  if (!isRecord(raw)) return { rows: [], nextCursor: null, total: null };
+  return { rows: runRows(raw), nextCursor: text(raw.nextCursor) || null, total: num(raw.total) };
 }
 
 export function workflowRows(raw: unknown): Row[] {

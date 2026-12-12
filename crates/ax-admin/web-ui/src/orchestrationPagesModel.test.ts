@@ -234,7 +234,8 @@ test('SPEC-11 U6: a page of runs carries the cursor of the next page; the last p
   assert.equal(page.rows[0]?.id, 'r-1');
   assert.equal(page.nextCursor, '5:r-1');
   assert.equal(runsPageOf({ runs: [], nextCursor: null }).nextCursor, null);
-  assert.deepEqual(runsPageOf(null), { rows: [], nextCursor: null });
+  assert.deepEqual(runsPageOf(null), { rows: [], nextCursor: null, total: null });
+  assert.equal(runsPageOf({ runs: [], nextCursor: null, total: 12_000 }).total, 12_000, 'a window carries the total it scrolls over');
 });
 
 test('SPEC-11 U6: the run detail shows revision, runtime, model, trigger, blocking reason, snapshot and cost with its kind', () => {

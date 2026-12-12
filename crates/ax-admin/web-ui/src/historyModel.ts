@@ -188,6 +188,19 @@ export function windowOf(start: string, end: string): { since: string; until: st
   return { since, until: end, next };
 }
 
+/** How many windows of `WINDOW_DAYS` days the period from `start` to `end` holds: the rows of its one scrollbar. */
+export function windowCount(start: string, end: string): number {
+  const days = Math.round((Date.parse(`${end}T12:00:00`) - Date.parse(`${start}T12:00:00`)) / DAY_MS) + 1;
+  return Math.max(1, Math.ceil(days / WINDOW_DAYS));
+}
+
+/** Window `index` of the period, counted from its end (0 is the newest), as since and until days. */
+export function windowAt(start: string, end: string, index: number): { since: string; until: string } {
+  const endMs = Date.parse(`${end}T12:00:00`) - index * WINDOW_DAYS * DAY_MS;
+  const startMs = Date.parse(`${start}T12:00:00`);
+  return { since: dayOf(Math.max(startMs, endMs - (WINDOW_DAYS - 1) * DAY_MS)), until: dayOf(endMs) };
+}
+
 /** The filters the page sends with every call, left out when empty. */
 export function filterArgs(f: { agent: string; folder: string; commit: string; session: string }): Record<string, string> {
   const out: Record<string, string> = {};

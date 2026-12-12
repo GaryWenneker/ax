@@ -437,7 +437,9 @@ Files:
 
 ![ax-admin Files: the indexed files as a tree with details per file](/screenshots/ax-admin-page-code-files.png)
 
-A long list never has pages to turn. The Call log, the Vault, Sessions and every table (runs, events, audit trail) show their newest rows first and read the next ones when the end of the list is scrolled into view; **Show more** at the end does the same from the keyboard, and a read that failed stays visible with **Try again**. The Files page reads the whole file list in one call (`ax_files` with `action: "table"`) and draws only the rows on screen, so a project of more than ten thousand files opens at once, also with every folder open.
+A long list never has pages to turn and never grows while you scroll. The Call log, the Vault, Sessions, History and every table (runs, events, audit trail) are one virtual list each: the server says how many rows there are, so the scrollbar spans all of them from the start, and only the rows in view are drawn and read. Drag the scrollbar to the end and only the last rows are read; grey placeholder rows show while they come. A window that failed to read stays visible with **Try again**. The Files page reads the whole file list in one call (`ax_files` with `action: "table"`) and draws only the rows on screen, so a project of more than ten thousand files opens at once, also with every folder open.
+
+![The Call log dragged to its end: 12,005 calls in one scrollbar, and only the last window was read](/screenshots/ax-admin-detail-virtual-call-log.png)
 
 **Reference**
 
@@ -607,9 +609,18 @@ Every editor uses the same form layout. A field has its label above it, the cont
 
 ### Long lists
 
-Every list in ax-admin grows while you scroll: it shows its first rows, and when its end comes into view the next rows are added. The end of the list is also a button (**Show more …**), for the keyboard and a screen reader. A list the server sends in pages asks for the next page there; a failed read stays visible with **Try again** and is never shown as the end of the list. Summaries that used to stop at their top 12 or 16 (the most connected symbols, impact files, document types) now continue the same way. Only sets that cannot grow, such as the sections of Settings or the legend beside a chart, are shown whole.
+Every list in ax-admin is a virtual list: you scroll through all of it at once, and only the part on screen is fetched and drawn.
 
-![The end of a long list in ax-admin: the next rows come when it scrolls into view, or with Show more](/screenshots/ax-admin-detail-infinite-scroll.png)
+- **The whole list in one scrollbar.** The server sends the total with the first rows (`ax_logs`, `ax_sessions`, `ax_memory_manage` and `ax_orchestration` runs take `offset` and answer `total`), so the scrollbar has its full height from the start. There are no page numbers, no **Load more** and no list that grows page after page.
+- **Only the window in view is read.** Scrolling reads the page of rows that comes into view, at its offset, and keeps it, so scrolling back reads nothing again. Dragging the scrollbar or pressing <kbd>End</kbd> jumps straight there: the rows in between are skipped, and only the window where the scrollbar stops is read. Placeholder rows hold the place until it arrives.
+- **Only the rows in view are drawn**, plus a few above and below, so a Vault of 435,000 memories scrolls as smoothly as one of ten. Selection, the arrow keys, the context menu, hover cards and row links work as before; the arrow keys walk on into rows that are not read yet.
+- **New rows do not move what you read.** The Call log and Runs are pinned to the newest row when you opened them; calls and runs that come later appear at the top without shifting the rows in view.
+- **Sorting and filters start the list again** at the top, with the new total. On the Call log, **Only failed** and **Only saving** are filtered by the server, over every call.
+- **History** is one list of weeks from the first chat or commit ax knows of (`ax_history` with `first: true`) to today; only the weeks in view are read.
+
+Lists the page already holds (search results, a file's symbols, usage per tool) are drawn the same way once they have more than 80 rows. Only sets that are small by nature, such as the sections of Settings or the legend beside a chart, are shown whole.
+
+![The Vault halfway down a virtual list: the scrollbar spans every memory, and only the rows in view were read](/screenshots/ax-admin-detail-infinite-scroll.png)
 
 ### Select several rows
 

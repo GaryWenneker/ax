@@ -744,23 +744,57 @@ async fn logs_tool(ax: &Ax, params: Value) -> Result<Value, String> {
             "previewMaxBytes": ax_usage::PREVIEW_MAX_BYTES,
         }));
     }
-    let entries = ax_usage::recent_mcp_calls(&project, Some(limit), before, tool, session).await?;
+    // `offset`: a window of the list (virtual lists), with the total it scrolls over.
+    // Without it the page is read as before, by `before` alone.
+    let offset = match params.get("offset") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_i64()
+                .filter(|n| *n >= 0)
+                .ok_or("offset is a number of calls to skip: 0 or more")?,
+        ),
+    };
+    // `outcome`: only failed calls, or only calls that saved tokens.
+    let outcome = match params.get("outcome").and_then(Value::as_str).map(str::trim) {
+        None | Some("") | Some("all") => None,
+        Some(o @ ("failed" | "saving")) => Some(o),
+        Some(other) => return Err(format!("outcome {other:?} is not one of all, failed, saving")),
+    };
+    let entries = match offset {
+        Some(offset) => {
+            ax_usage::mcp_call_window(&project, Some(limit), offset, before, tool, session, outcome)
+                .await?
+        }
+        None => ax_usage::recent_mcp_calls(&project, Some(limit), before, tool, session).await?,
+    };
+    let total = match offset {
+        Some(_) => Some(ax_usage::mcp_call_count(&project, before, tool, session, outcome).await?),
+        None => None,
+    };
     // Average noise of the preflight calls this filter covers; an unreadable
-    // figure leaves the page as it is.
-    let noise = ax_usage::mcp_call_noise(&project, tool, session).await.ok();
+    // figure leaves the page as it is. A window after the first needs none.
+    let noise = match offset {
+        Some(n) if n > 0 => None,
+        _ => ax_usage::mcp_call_noise(&project, tool, session).await.ok(),
+    };
     let text = ax_usage::format_mcp_call_log(&entries);
     // A full page may have older rows behind it; a short page is the end.
     let next_before = (entries.len() as i64 == limit)
         .then(|| entries.last().map(|entry| entry.id))
         .flatten();
-    Ok(json!({
+    let mut out = json!({
         "text": text,
         "entries": entries,
         "limit": limit,
         "nextBefore": next_before,
         "noise": noise,
         "previewMaxBytes": ax_usage::PREVIEW_MAX_BYTES,
-    }))
+    });
+    if let (Some(offset), Some(total)) = (offset, total) {
+        out["offset"] = json!(offset);
+        out["total"] = json!(total);
+    }
+    Ok(out)
 }
 
 /// `ax_logs` with `summary`: the Usage page's figures over every call of a
@@ -3910,6 +3944,15 @@ async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
         }
         return Ok(json!({ "text": format!("No turn memory or commit with id {id}.") }));
     }
+    // `first`: when the history starts, so a client can size one scrollbar over all of it.
+    if params.get("first").and_then(Value::as_bool) == Some(true) {
+        let first = ax_usage::work_overview::first_activity_ms(ax.project_root()).await;
+        let text = match first {
+            Some(ms) => format!("The history starts at {ms} (ms since 1970)."),
+            None => "There is no history yet.".to_string(),
+        };
+        return Ok(json!({ "text": text, "firstMs": first }));
+    }
     let text_param = |key: &str| {
         params
             .get(key)
@@ -6157,6 +6200,37 @@ fn session_filter(params: &Value) -> Result<ax_usage::SessionFilter, String> {
     })
 }
 
+/// The lowercased words of `ax_sessions list` `text`; empty when it is not given.
+fn session_words(params: &Value) -> Vec<String> {
+    params
+        .get("text")
+        .and_then(Value::as_str)
+        .map(|t| t.split_whitespace().map(str::to_lowercase).collect())
+        .unwrap_or_default()
+}
+
+/// Whether every word is in the session's id, objective, title, agent or source.
+fn session_has_words(
+    words: &[String],
+    id: &str,
+    stored: Option<&ax_usage::StoredWorkingContext>,
+    record: &ax_usage::SessionRecord,
+) -> bool {
+    if words.is_empty() {
+        return true;
+    }
+    let hay = format!(
+        "{} {} {} {} {}",
+        id,
+        stored.map(|s| s.context.objective.as_str()).unwrap_or(""),
+        record.title.as_deref().unwrap_or(""),
+        record.agent.as_deref().unwrap_or(""),
+        record.source
+    )
+    .to_lowercase();
+    words.iter().all(|w| hay.contains(w.as_str()))
+}
+
 /// Specs and plans each session is linked to in the project database: explicit links,
 /// bindings, and revisions written in the session. Tables an older database lacks count
 /// as empty.
@@ -6470,6 +6544,8 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             // The registry holds every session from its creation on, completed ones too;
             // the older stores are merged in so nothing listed before disappears.
             let filter = session_filter(&params)?;
+            // `text`: every word must be in the session's id, objective, title, agent or source.
+            let words = session_words(&params);
             let registry =
                 ax_usage::list_sessions(&root, &ax_usage::SessionFilter::default()).await?;
             let records: std::collections::HashMap<&str, &ax_usage::SessionRecord> = registry
@@ -6498,6 +6574,7 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                     }
                 };
                 session_passes(record, &filter, links.get(&m.id))
+                    && session_has_words(&words, &m.id, m.stored, record)
             })
             .collect();
             let total = merged.len();

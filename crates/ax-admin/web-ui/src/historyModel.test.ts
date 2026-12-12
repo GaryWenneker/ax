@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { burstRepos, commitsAfterChat, dayOf, filterArgs, groupByDay, looksClipped, parseHistory, periodEnd, periodStart, relativeDay, timelineOf, turnHeadline, windowOf } from './historyModel.ts';
+import { burstRepos, commitsAfterChat, dayOf, filterArgs, groupByDay, looksClipped, parseHistory, periodEnd, periodStart, relativeDay, timelineOf, turnHeadline, windowAt, windowCount, windowOf } from './historyModel.ts';
 
 const at = (s: string) => Date.parse(s);
 
@@ -137,4 +137,14 @@ test('a request row without request text takes the answer\'s first sentence as i
   const long = turnHeadline({ request: '', answer: `${'word '.repeat(40)}end` });
   assert.ok(long.title.endsWith('…') && long.title.length <= 121);
   assert.ok(long.answer?.startsWith('…'));
+});
+
+test('a period is one scrollbar of week windows, newest first, the last cut at the start', () => {
+  assert.equal(windowCount('2026-12-06', '2026-12-12'), 1);
+  assert.equal(windowCount('2026-11-01', '2026-11-30'), 5);
+  assert.deepEqual(windowAt('2026-11-01', '2026-11-30', 0), { since: '2026-11-24', until: '2026-11-30' });
+  assert.deepEqual(windowAt('2026-11-01', '2026-11-30', 4), { since: '2026-11-01', until: '2026-11-02' });
+  // Window 0 is the window the page reads first.
+  const first = windowOf('2026-11-01', '2026-11-30');
+  assert.deepEqual(windowAt('2026-11-01', '2026-11-30', 0), { since: first.since, until: first.until });
 });

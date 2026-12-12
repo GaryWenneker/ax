@@ -754,3 +754,46 @@ async fn a_refused_approval_is_audited_as_approve_refused() {
             .unwrap();
     assert_eq!(reserved, 0);
 }
+
+/// Virtual lists (Gary 2026-12-12): a window at any offset, with the total of every run that
+/// matches, so ax-admin draws one scrollbar over all runs and reads only the window in view.
+#[tokio::test]
+async fn an_offset_reads_any_window_and_counts_every_matching_run() {
+    let f = fixture(agent(json!({}))).await;
+    let now = runs::now_ms();
+    for n in 0..250 {
+        store(
+            &f.pool,
+            Stored {
+                id: &format!("run-{n:03}"),
+                state: if n % 5 == 0 { "failed" } else { "completed" },
+                created_at: now - n * 1_000,
+                ..Stored::default()
+            },
+        )
+        .await;
+    }
+    // Without an offset nothing is counted: the page stays as cheap as before.
+    let first = runs::list_runs_page(&f.pool, &RunFilter::default(), 100).await.unwrap();
+    assert_eq!(first.total, None);
+    let window = |offset: i64, state: Option<&str>| RunFilter {
+        offset: Some(offset),
+        state: state.map(str::to_string),
+        ..RunFilter::default()
+    };
+    let head = runs::list_runs_page(&f.pool, &window(0, None), 100).await.unwrap();
+    assert_eq!(head.total, Some(250));
+    assert_eq!(ids(&head), ids(&first));
+    // The last window: the 50 oldest runs, newest first.
+    let last = runs::list_runs_page(&f.pool, &window(200, None), 100).await.unwrap();
+    assert_eq!(last.total, Some(250));
+    assert_eq!(last.runs.len(), 50);
+    assert_eq!(last.runs.first().unwrap().id, "run-200");
+    assert_eq!(last.runs.last().unwrap().id, "run-249");
+    // A filter counts only what it keeps, in the window and in the total.
+    let failed = runs::list_runs_page(&f.pool, &window(40, Some("failed")), 100).await.unwrap();
+    assert_eq!(failed.total, Some(50));
+    assert_eq!(failed.runs.len(), 10);
+    assert!(failed.runs.iter().all(|run| run.state == RunState::Failed));
+    assert_eq!(runs::count_runs(&f.pool, &window(0, Some("failed"))).await.unwrap(), 50);
+}

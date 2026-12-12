@@ -17,7 +17,7 @@ import {
 import { useQuery, useToast } from '../store/hooks';
 import Blade from '../ui/Blade';
 import Icon from '../ui/Icon';
-import { useGrowing } from '../ui/InfiniteScroll';
+import { useVirtualItems } from '../ui/VirtualList';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
 import Thinking from '../ui/Thinking';
 import '../styles/answer.css';
@@ -48,7 +48,7 @@ export function ProjectMemoryPage() {
     const byTopic = new Map(notes.map((n) => [n.topic, n]));
     return askedNotes(asked.picks).map((p) => byTopic.get(p.topic)).filter((n): n is NoteSummary => Boolean(n));
   }, [notes, filter, asked]);
-  const grow = useGrowing(shown, 'notes');
+  const grow = useVirtualItems(shown, 64);
   const [open, setOpen] = useState<Open>(null);
   const budget = parsed?.budgetChars || 6000;
   const total = useMemo(() => notes.reduce((n, note) => n + note.chars, 0), [notes]);
@@ -99,12 +99,11 @@ export function ProjectMemoryPage() {
         ) : (
           <>
           {asked && <MemoryAnswer key={question} question={question} preview={asked} onOpen={(topic) => setOpen({ kind: 'view', topic })} />}
-          <ul className="pm-list" data-testid="project-notes">
-            {grow.grown.map((note) => <NoteRow key={note.topic} note={note} budget={budget} onOpen={() => setOpen({ kind: 'view', topic: note.topic })} />)}
+          <ul className="pm-list" data-testid="project-notes" {...grow.box}>
+            {grow.shown.map((note) => <NoteRow key={note.topic} note={note} budget={budget} onOpen={() => setOpen({ kind: 'view', topic: note.topic })} />)}
           </ul>
           </>
         )}
-        {grow.end}
       </PageCard>
 
       {indexMarkdown && notes.length > 0 && (

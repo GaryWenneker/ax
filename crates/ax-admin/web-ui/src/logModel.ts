@@ -49,6 +49,8 @@ export interface LogEntry {
 export interface LogPage {
   entries: LogEntry[];
   nextBefore: number | null;
+  /** Calls that match the filter, when a window was asked for (`offset`); null from an older environment. */
+  total: number | null;
   /** Average noise of the preflight calls the filter covers; null when the environment does not measure it. */
   noise: { average: number | null; calls: number } | null;
   /** Bytes of a request or answer the log keeps. */
@@ -96,6 +98,7 @@ export function logPageFrom(structured: unknown): LogPage | null {
   return {
     entries,
     nextBefore: num(f.nextBefore),
+    total: num(f.total),
     noise: f.noise && typeof f.noise === 'object' ? { average: num(noise.average), calls: num(noise.calls) ?? 0 } : null,
     previewMaxBytes: num(f.previewMaxBytes),
   };

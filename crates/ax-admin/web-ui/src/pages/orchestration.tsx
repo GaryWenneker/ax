@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import Code from '../components/Code';
 import type { BulkAction } from '../components/BulkBar';
 import DataTable, { type DataColumn } from '../components/DataTable';
@@ -26,7 +26,8 @@ import { failureOf, staleNote, stateOf } from '../viewState';
 import { SAVE_WAIT, StartDialog, WorkflowEditor } from './orchestrationEditors';
 import { WorkflowRunView } from './workflowRunView';
 import { shownWorkflow, type Problem } from '../workflowDesign';
-import { Growing } from '../ui/InfiniteScroll';
+import { VirtualItems } from '../ui/VirtualList';
+import { useRangeSource } from '../ui/VirtualList';
 import { UI_LOCALE } from '../locale.ts';
 import '../styles/pages/orchestration.css';
 
@@ -171,7 +172,7 @@ export function UnplannedNote({ unplanned }: { unplanned: readonly Unplanned[] }
   return (
     <div className="orch-degraded" role="status" data-field="unplanned">
       <p>{unplanned.length === 1 ? 'One enabled schedule has no times listed here:' : `${unplanned.length} enabled schedules have no times listed here:`}</p>
-      <Growing items={unplanned} what="schedules">{(grown) => (<ul>{grown.map((u) => <li key={u.scheduleId}>{unplannedText(u)}</li>)}</ul>)}</Growing>
+      <VirtualItems items={unplanned} what="schedules">{(shown) => (<ul>{shown.map((u) => <li key={u.scheduleId}>{unplannedText(u)}</li>)}</ul>)}</VirtualItems>
     </div>
   );
 }
@@ -410,14 +411,14 @@ export function RunDetail({ id }: { id: string }) {
             ))}
           </dl>
           <h3 className="orch-section-title">Timeline</h3>
-          <Growing items={view.events} what="events">{(grown) => (<ol className="orch-timeline" aria-label="State changes">
-            {grown.map((event) => (
+          <VirtualItems items={view.events} what="events">{(shown) => (<ol className="orch-timeline" aria-label="State changes">
+            {shown.map((event) => (
               <li key={String(event.seq)}>
                 <span className="orch-timeline-time">{when(typeof event.at === 'number' ? event.at : null)}</span>
                 <span className="orch-timeline-what">{String(event.to).replace(/_/g, ' ')}{event.message ? <span className="hint">{String(event.message)}</span> : null}</span>
               </li>
             ))}
-          </ol>)}</Growing>
+          </ol>)}</VirtualItems>
           <h3 className="orch-section-title">Output</h3>
           <Code className="orch-log" aria-label="Output" text={view.lines.length === 0 ? 'No output.' : view.lines.map((line) => line.text).join('\n')} />
         </>
@@ -463,38 +464,50 @@ function RunsFilters({ value, onApply }: { value: RunsFilter; onApply: (filter: 
   );
 }
 
-/** Older pages of runs, read with the cursor of the page before (SPEC-11 U6). */
-type Older = { key: string; rows: Row[]; cursor: string | null; loading: boolean; error: string | null };
+/**
+ * Every run that matches `args`, as one virtual list: the first page comes from `query` (read again
+ * every few seconds), the rest a window at a time (offset and limit). The list is pinned to the
+ * newest run of the first page, so runs that start later do not move the rows in view.
+ */
+export function useRunsSource(base: Record<string, unknown>) {
+  const connection = useActiveConnection();
+  // An environment from before windows refuses `offset`: it then gets the first page alone, as before.
+  const [legacy, setLegacy] = useState(false);
+  const args = legacy ? base : { ...base, offset: 0 };
+  const query = useQuery(TOOL, args, { refreshMs: 5_000 });
+  const refused = query.result?.isError === true && /\boffset\b/.test(query.result.text);
+  useEffect(() => { if (refused) setLegacy(true); }, [refused]);
+  const first = runsPageOf(query.result && !query.result.isError ? query.result.structuredContent : null);
+  const newest = first.rows.reduce((top, row) => Math.max(top, Number(row.created ?? 0)), 0);
+  const userTo = typeof base.to === 'number' ? base.to : null;
+  const pinTo = newest > 0 ? (userTo === null ? newest + 1 : Math.min(userTo, newest + 1)) : userTo;
+  const key = `${JSON.stringify(base)}|${pinTo ?? ''}`;
+  const seed = useMemo(() => (first.total !== null ? { key, rows: first.rows, total: first.total } : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [query.result, key]);
+  const source = useRangeSource<Row>({
+    key,
+    pageSize: RUN_LIMIT,
+    seed,
+    enabled: first.total !== null,
+    load: async (offset, limit) => {
+      const result = await callTool(connection.id, TOOL, { ...base, limit, offset, ...(pinTo !== null ? { to: pinTo } : {}) });
+      if (result.isError) throw new Error(result.text || 'The environment refused the call');
+      const page = runsPageOf(result.structuredContent);
+      return { rows: page.rows, total: page.total ?? offset + page.rows.length };
+    },
+  });
+  return { query, source };
+}
 
+/** Whether a first page of runs carries a total, so the table can read the rest a window at a time. */
+export const windowed = (data: unknown) => runsPageOf(data).total !== null;
 export function RunsPage() {
   // SPEC-09 U5: the address can name a run to open, or an event or correlation to filter by.
   const nav = useNavigation();
-  const connection = useActiveConnection();
   const filter = runsFilterOf(nav.item);
   const [server, setServer] = useState<RunsFilter>(NO_RUNS_FILTER);
-  const args = { action: 'runs', limit: RUN_LIMIT, ...filter.args, ...runsQueryArgs(server) };
-  const key = JSON.stringify(args);
-  const query = useQuery(TOOL, args, { refreshMs: 5_000 });
-  const first = runsPageOf(query.result && !query.result.isError ? query.result.structuredContent : null);
-  const [older, setOlder] = useState<Older>({ key, rows: [], cursor: null, loading: false, error: null });
-  // Other filters: the older pages of the filters before are dropped.
-  if (older.key !== key) setOlder({ key, rows: [], cursor: null, loading: false, error: null });
-  const nextCursor = older.key === key && (older.rows.length > 0 || older.error !== null) ? older.cursor : first.nextCursor;
-  const loadOlder = () => {
-    if (!nextCursor || (older.key === key && older.loading)) return;
-    const shown = first.rows;
-    setOlder((old) => ({ ...old, loading: true, error: null }));
-    void callTool(connection.id, TOOL, { ...args, cursor: nextCursor }).then((result) => {
-      if (result.isError) throw new Error(result.text || 'The environment refused the call');
-      const page = runsPageOf(result.structuredContent);
-      // The first page as it was read is kept with the older pages, so a newer run arriving on the
-      // next poll cannot push a run out between the first page and the older ones.
-      setOlder((old) => (old.key !== key ? old : { key, rows: [...(old.rows.length === 0 ? shown : old.rows), ...page.rows], cursor: page.nextCursor, loading: false, error: null }));
-    }).catch((e: unknown) => {
-      // A failed page is said, never shown as the end of the list.
-      setOlder((old) => (old.key !== key ? old : { ...old, cursor: nextCursor, loading: false, error: e instanceof Error ? e.message : 'The environment could not be reached' }));
-    });
-  };
+  const { query, source } = useRunsSource({ action: 'runs', limit: RUN_LIMIT, ...filter.args, ...runsQueryArgs(server) });
   const filtered = filter.label !== null || Object.keys(runsQueryArgs(server)).length > 0;
   const degraded = useHostDegraded();
   const act = useAction();
@@ -513,10 +526,6 @@ export function RunsPage() {
       onRun: () => setCancelling({ rows: active, clear }),
     }];
   };
-  const loaded = (data: unknown): Row[] => {
-    const seen = new Set<string>();
-    return [...runRows(data), ...(older.key === key ? older.rows : [])].filter((row) => !seen.has(row.id) && Boolean(seen.add(row.id)));
-  };
   return (
     <Frame title="Runs" about="Every run of every agent, newest first, filtered by the server. A cost that the runtime did not report is shown as unknown.">
       <PageCard title={filter.label ?? 'Runs'} body actions={filter.label ? <button type="button" className="btn btn-subtle btn-sm" onClick={() => nav.setItem(null)}>Show all runs</button> : undefined}>
@@ -527,9 +536,9 @@ export function RunsPage() {
             : <EmptyState icon="play" title="No runs yet" action={<a className="btn btn-sm" href="#/shared/agents">Run an agent</a>}>A run is recorded here when an agent runs by hand, on a schedule or in a workflow.</EmptyState>}>
           {(data) => (
             <>
-              <DataTable label="Runs" what="runs" rows={loaded(data)} columns={RUN_COLUMNS} initialSort="created" initialDescending
+              <DataTable label="Runs" what="runs" rows={runRows(data)} columns={RUN_COLUMNS} initialSort="created" initialDescending
                 rowName={(row) => `run ${short(row.id)} of ${String(row.agent)}`} bulk={bulk}
-                more={{ more: Boolean(nextCursor), loading: older.key === key && older.loading, error: older.key === key ? older.error : null, onMore: loadOlder }}
+                {...(windowed(data) ? { source } : {})}
                 detail={(row) => <RunDetail id={row.id} />}
                 actions={(row) => (
                   <>
@@ -540,9 +549,6 @@ export function RunsPage() {
                     {['failed', 'timed_out', 'interrupted'].includes(String(row.state)) && <Act label="Retry" of={`run ${short(row.id)}`} run={() => act({ action: 'runRetry', id: row.id })} />}
                   </>
                 )} />
-              {older.key === key && older.error !== null && (
-                <p className="orch-degraded" role="alert" data-field="older-runs-error">Older runs could not be read: {older.error}</p>
-              )}
             </>
           )}
         </Listing>

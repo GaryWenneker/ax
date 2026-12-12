@@ -12,7 +12,7 @@ import DataTable, { type DataColumn } from '../components/DataTable';
 import { actionsFor, connectTarget, healthText, ordered, stateBadge, uptime } from '../environmentsModel';
 import Blade from '../ui/Blade';
 import Icon from '../ui/Icon';
-import { Growing } from '../ui/InfiniteScroll';
+import { VirtualItems } from '../ui/VirtualList';
 import { PageCard, PageHero, PageShell, PageStack, Skeleton } from '../ui/Layout';
 import '../styles/pages/environments.css';
 
@@ -141,9 +141,9 @@ export function EnvironmentsView({ compact = false }: { compact?: boolean }) {
 
   /** The narrow list of the connect screen: one block per environment, actions below it. */
   const list = (rows: LocalEnvironment[], what: string) => (
-    <Growing items={rows} what={what}>{(grown) => (
+    <VirtualItems items={rows} what={what}>{(shown) => (
       <ul className="env-list" aria-label={what}>
-        {grown.map((e) => {
+        {shown.map((e) => {
           const b = stateBadge(e.status);
           return (
             <li key={keyOf(e)} className="env-item">
@@ -161,7 +161,7 @@ export function EnvironmentsView({ compact = false }: { compact?: boolean }) {
           );
         })}
       </ul>
-    )}</Growing>
+    )}</VirtualItems>
   );
 
   const actions = (r: Row) => {

@@ -131,6 +131,7 @@ pub fn definition() -> Value {
     properties["query"] = json!({ "type": "string", "description": "runs: only runs whose id, agent or reason holds this text, whatever its case" });
     properties["cursor"] =
         json!({ "type": "string", "description": "runs: the nextCursor of the previous page" });
+    properties["offset"] = json!({ "type": "number", "description": "runs: a window of the list, skipping this many runs; the answer then carries total, the number of runs that match" });
     properties["mode"] = json!({ "type": "string", "enum": ["original", "latest"], "description": "runReplay: original (default) replays the agent as that run got it; latest as it is now" });
     definition
 }
@@ -706,6 +707,7 @@ pub const ARGUMENT_TAKERS: &[(&str, &[&str])] = &[
     ("trigger", &["runs"]),
     ("query", &["runs"]),
     ("cursor", &["runs"]),
+    ("offset", &["runs"]),
     ("mode", &["runReplay"]),
     ("ids", &["scheduleUpcoming"]),
     ("count", &["scheduleNext"]),
@@ -774,6 +776,7 @@ async fn tool_as(
         "trigger",
         "query",
         "cursor",
+        "offset",
         "mode",
     ];
     if let Some(unknown) = arguments.keys().find(|key| !KNOWN.contains(&key.as_str())) {
@@ -1456,6 +1459,15 @@ async fn tool_as(
                 to: whole(args, "to")?,
                 text: optional_text(args, "query")?,
                 cursor: optional_text(args, "cursor")?,
+                offset: match args.get("offset") {
+                    None | Some(Value::Null) => None,
+                    Some(value) => Some(
+                        value
+                            .as_i64()
+                            .filter(|n| *n >= 0)
+                            .ok_or("offset is a number of runs to skip: 0 or more")?,
+                    ),
+                },
                 ..runs::RunFilter::default()
             };
             let page = runs::list_runs_page(&pool, &filter, limit)

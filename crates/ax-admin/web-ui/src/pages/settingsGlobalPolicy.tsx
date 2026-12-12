@@ -15,7 +15,7 @@ import { Segmented } from '../ui/Controls';
 import { CheckRow, FormField, FormFooter, FormGroup, FormGrid, OptionRows, TagInput } from '../ui/Form';
 import Icon from '../ui/Icon';
 import { Head, Problem, useAccess, type Ask } from './settingsAccess';
-import { Growing } from '../ui/InfiniteScroll';
+import { VirtualItems } from '../ui/VirtualList';
 import '../styles/pages/global-policy.css';
 import { UI_LOCALE } from '../locale.ts';
 
@@ -169,12 +169,12 @@ export function GlobalPolicyPanel() {
           {shown.length === 0 ? (
             <p className="gp-empty" data-testid="global-policy-empty">{emptyFilterText(kind, query)}</p>
           ) : (
-            <Growing items={shown} what="rules and skills">{(grown) => (
+            <VirtualItems items={shown} what="rules and skills">{(shown) => (
               <table className="gp-table" data-testid="global-policy-items">
                 <colgroup><col className="gp-col-item" /><col className="gp-col-level" /><col className="gp-col-state" /><col className="gp-col-version" /><col className="gp-col-updated" /><col className="gp-col-actions" /></colgroup>
                 <thead><tr><th scope="col">Name</th><th scope="col">Level</th><th scope="col">State</th><th scope="col">Version</th><th scope="col">Updated</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
                 <tbody>
-                  {grown.map((row) => (
+                  {shown.map((row) => (
                     <tr key={`${row.kind}:${row.id}`} className={`gp-row${row.problem ? ' has-problem' : ''}`} onClick={() => void open(row)}>
                       <th scope="row" className="gp-item">
                         <div className="gp-item-line">
@@ -199,7 +199,7 @@ export function GlobalPolicyPanel() {
                   ))}
                 </tbody>
               </table>
-            )}</Growing>
+            )}</VirtualItems>
           )}
         </div>
       )}
@@ -227,10 +227,10 @@ export function GlobalPolicyPanel() {
             {' '}An owner appoints managers below. A member's token also needs the scope <code>admin:global-policy</code>, which only owners and appointed managers can carry.
           </p>
           {people.managers.length === 0 ? <p className="stg-panel-about" data-testid="global-policy-no-managers">No manager is appointed.</p> : (
-            <Growing items={people.managers} what="managers">{(grown) => (<table className="stg-table" data-testid="global-policy-managers">
+            <VirtualItems items={people.managers} what="managers">{(shown) => (<table className="stg-table" data-testid="global-policy-managers">
               <thead><tr><th scope="col">Manager</th><th scope="col">Role</th><th scope="col">Appointed</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
               <tbody>
-                {grown.map((m) => (
+                {shown.map((m) => (
                   <tr key={m.memberId}>
                     <th scope="row">{m.name}{!m.active && <> <Badge icon="warning" label="disabled or read-only: cannot change" tone="warn" /></>}</th>
                     <td>{m.role}</td>
@@ -241,7 +241,7 @@ export function GlobalPolicyPanel() {
                   </tr>
                 ))}
               </tbody>
-            </table>)}</Growing>
+            </table>)}</VirtualItems>
           )}
           {can?.appoint ? (
             people.candidates.length === 0 ? <p className="stg-panel-about">Every active member who is not read-only is an owner or a manager already. Add members under Users & roles.</p> : (

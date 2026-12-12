@@ -7,7 +7,7 @@ import { freeAgentName, groupFound, importEffect, type FoundAgent } from '../pol
 import Dialog from '../ui/Dialog';
 import Icon from '../ui/Icon';
 import { PageEmpty } from '../ui/Layout';
-import { Growing } from '../ui/InfiniteScroll';
+import { VirtualItems } from '../ui/VirtualList';
 
 export interface ImportChoice { name?: string; replace?: boolean }
 
@@ -67,8 +67,8 @@ export function ImportAgentsDialog({ found, taken, refreshing, onRefresh, onImpo
         ) : groups.map((group) => (
           <section key={group.source} aria-label={group.label}>
             <h3 className="agent-import-source">{group.label}</h3>
-            <Growing items={group.files} what="files">{(grown) => (<ul className="policy-list" aria-label={`Agent files: ${group.label}`}>
-              {grown.map((file) => {
+            <VirtualItems items={group.files} what="files">{(shown) => (<ul className="policy-list" aria-label={`Agent files: ${group.label}`}>
+              {shown.map((file) => {
                 const other = freeAgentName(file.name, taken);
                 return (
                   <li key={file.path} className="policy-row agent-import-row">
@@ -105,7 +105,7 @@ export function ImportAgentsDialog({ found, taken, refreshing, onRefresh, onImpo
                   </li>
                 );
               })}
-            </ul>)}</Growing>
+            </ul>)}</VirtualItems>
           </section>
         ))}
       </div>

@@ -1261,3 +1261,23 @@ details[open] > summary > .pf-chevron { transform: rotate(90deg); }
 .log-link .codicon { font-size: 12px; }
 .log-exchange h4 .codicon { font-size: 12px; vertical-align: -1px; margin-right: 2px; }
 .log-exchange h4 .hint { font-weight: 400; }
+
+/* Virtual lists (.agents/rules/ax-admin-infinite-scroll.mdc): the scrollbar spans every row, only the
+   rows in view are in the page. Spacers hold the height of the rows above and below; rows that scroll
+   in do not animate, and the browser does not anchor on them. */
+.vlist { overflow-anchor: none; position: relative; }
+.vlist .vlist-spacer, .vlist .vlist-spacer > td { padding: 0; margin: 0; border: 0; background: none; list-style: none; pointer-events: none; }
+.vlist .log-row, .vlist .policy-row, .vlist > li, .vlist tr { animation: none; }
+.vlist-placeholder { height: 12px; margin: 4px 0; }
+.log-row--placeholder td { height: 28px; }
+.policy-row--placeholder { min-height: 52px; display: flex; flex-direction: column; justify-content: center; gap: 6px; cursor: default; }
+.policy-row--placeholder .vlist-placeholder { margin: 0; }
+
+/* History: the period as one virtual list of weeks. */
+.hx-weeks { list-style: none; margin: 0; padding: 0; }
+.hx-week { list-style: none; }
+.hx-week-quiet { margin: 0; padding: 6px 0 6px 4px; font-size: 12px; }
+.hx-week-loading { display: flex; flex-direction: column; gap: 10px; padding: 16px 4px; min-height: 200px; }
+.data-table .vlist { max-height: min(70vh, 760px); overflow-y: auto; }
+/* A list drawn a window at a time: rows come and go while scrolling, without their entry animation. */
+.vitems[data-window] * { animation: none !important; }

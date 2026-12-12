@@ -1550,18 +1550,15 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
     },
   },
   {
-    // The same list at its end: the next rows come when it scrolls into view, or with the button.
+    // A virtual list: the Vault halfway down. The scrollbar spans every memory at once; only the
+    // rows in view are drawn, and only their window was read.
     name: 'ax-admin-detail-infinite-scroll', route: '/#/memory/vault',
     ready: async (page) => {
-      // Without IntersectionObserver the list waits for the button, so the picture shows where it grows.
-      await page.addInitScript(() => { Reflect.deleteProperty(window, 'IntersectionObserver'); });
-      await page.reload();
       await settled(page);
-      const card = page.getByRole('region', { name: 'Clean up', exact: true });
-      await card.getByRole('radio', { name: '365 days' }).click();
-      const end = card.getByTestId('scroll-end');
-      await expect(end).toBeVisible({ timeout: 20_000 });
-      await end.evaluate((el) => el.scrollIntoView({ block: 'end' }));
+      const list = page.getByRole('listbox', { name: 'Memories' });
+      await expect(list).toHaveAttribute('data-virtual', 'true', { timeout: 20_000 });
+      await list.evaluate((el) => { el.scrollTop = el.scrollHeight / 2; });
+      await expect(list.locator('[role=option]:not(.policy-row--placeholder)').first()).toBeVisible({ timeout: 20_000 });
     },
   },
 ];
