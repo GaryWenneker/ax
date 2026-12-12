@@ -152,3 +152,18 @@ test('no page shows the same picture twice', () => {
   });
   assert.deepEqual(twice, [], 'Show another picture: a second one must show something the first does not');
 });
+
+// A light-theme picture under any name: the mean grey value of every picture a page shows
+// stays dark. A picture with a light background (an old light Command Center shot) fails.
+test('every picture on the site is dark', async () => {
+  const { default: sharp } = await import('sharp');
+  const light: string[] = [];
+  for (const name of referenced.keys()) {
+    if (!name.endsWith('.png')) continue;
+    const file = path.join(shots, name);
+    if (!existsSync(file)) continue;
+    const { channels } = await sharp(file).greyscale().stats();
+    if (channels[0].mean > 100) light.push(`${name} (${Math.round(channels[0].mean)})`);
+  }
+  assert.deepEqual(light, [], 'Take this picture in the dark theme');
+});

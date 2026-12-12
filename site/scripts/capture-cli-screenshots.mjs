@@ -232,7 +232,7 @@ SHOTS.push(
 
 // The pictures of the docs pages beyond the guides above (see cli-doc-shots.mjs).
 const { docShots } = await import('./cli-doc-shots.mjs');
-SHOTS.push(...docShots({ path, work, project }));
+SHOTS.push(...docShots({ path, work, project, repo: path.resolve(here, '../..') }));
 
 const delivery = { session: '', turn: '' };
 const escapeHtml = (text) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -292,12 +292,20 @@ try {
         step.setup();
         continue;
       }
+      if (step.sh) {
+        // Another program (an installer's --help, ls): shown as typed, run in the sample project.
+        const result = spawnSync(step.sh[0], step.sh.slice(1), { cwd: step.dir ? path.join(work, step.dir) : project, env, encoding: 'utf8', timeout: 60_000 });
+        const out = `${result.stdout}${result.stderr}`.replaceAll(realpathSync(home), '~').replaceAll(home, '~').replaceAll(realpathSync(work), '~').replaceAll(work, '~').replaceAll(os.homedir(), '~').trimEnd();
+        if (step.quiet) continue;
+        blocks.push({ command: step.shown, output: out });
+        continue;
+      }
       if (step.file) {
         // A configuration file, shown as `cat <file>`.
         const file = path.join(project, step.file);
         if (step.write !== undefined) { mkdirSync(path.dirname(file), { recursive: true }); writeFileSync(file, step.write); }
         if (step.quiet) continue;
-        blocks.push({ command: `cat ${step.label || step.file}`, output: readFileSync(file, 'utf8').trimEnd() });
+        blocks.push({ command: `cat ${step.label || step.file}`, output: readFileSync(file, 'utf8').replaceAll(realpathSync(work), '~').replaceAll(work, '~').trimEnd() });
         continue;
       }
       step.args = step.args.map((arg) => (arg === '@session' ? delivery.session : arg === '@turn' ? delivery.turn
