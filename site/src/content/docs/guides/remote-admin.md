@@ -352,6 +352,10 @@ Search:
 
 ![ax-admin Search with ranked results and the selected symbol](/screenshots/ax-admin-page-code-search.png)
 
+The answer is a chat with ax, the same as on History: ask a follow-up in the box under it and the model answers with the earlier turns and the same top results, every answer checked against those symbols. Each message takes emoji reactions, and hovering it shows a bar to react, reply with a quote, copy, or (under **More**) copy as Markdown, edit and resend your question, regenerate an answer or delete it from the chat. **New chat** starts again; a new search starts a new chat. See [What did I do when?](/guides/memory/#what-did-i-do-when).
+
+![ax-admin Search: the answer as a chat with a follow-up, a reaction and the emoji picker open](/screenshots/ax-admin-detail-search-chat.png)
+
 Symbol:
 
 ![ax-admin Symbol: source, callers, callees and impact of one symbol](/screenshots/ax-admin-page-code-symbol.png)
