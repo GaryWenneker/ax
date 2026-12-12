@@ -71,6 +71,7 @@ test('initCommands starts in the folder, answers the IDE question and never forc
   assert.ok(!text.includes('--force'));
   const kept = initCommands(mac, '/p', { profile: 'full', workspace: true, ides: null, servePort: 7444 }, true);
   assert.equal(kept, 'cd "/p"\nax init . --non-interactive --profile full --workspace');
+  assert.match(initCommands(mac, '/p', { profile: 'clean', workspace: false, hooks: false, ides: null, servePort: null }), /--profile clean --no-hooks$/);
   const win = hostFrom({ os: 'windows', shell: 'powershell', home: 'C:\\Users\\a', axProgram: 'ax.exe', adminProgram: 'ax-admin.exe', separator: '\\' });
   const w = initCommands(win, 'C:\\work\\app', { profile: 'clean', workspace: false, ides: [], servePort: null });
   assert.match(w, /\$env:AX_INIT_IDES = "none"/);

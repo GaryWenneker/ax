@@ -439,7 +439,12 @@ async fn run_inner(
         }
     }
 
-    if let HookInstall::ManagedElsewhere(dir) =
+    if seeding.no_hooks {
+        println!(
+            "{}",
+            info_line("Git hooks skipped (--no-hooks); run `ax sync` or `ax sync --watch` to keep the index fresh.")
+        );
+    } else if let HookInstall::ManagedElsewhere(dir) =
         install_git_sync_hooks(&root).map_err(|e| e.to_string())?
     {
         eprintln!(
