@@ -2,6 +2,14 @@
 // period, day by day, or the turns, commits and chats about one topic.
 
 import { cleanMarkupTitle } from './taggedTextModel.ts';
+import { WRAPPER_TAG, readableLine, unwrapMessage } from './envelopeModel.ts';
+
+/** Text that carries an envelope or a wrapper tag, as its human text; other text as it is. */
+function clean(text: string): string {
+  if (!WRAPPER_TAG.test(text) && !text.startsWith('This session is being continued')) return text;
+  const opened = unwrapMessage(text);
+  return opened.text || readableLine(text);
+}
 
 export interface HistoryTurn {
   atMs: number;
@@ -75,8 +83,9 @@ export function dayOf(ms: number): string {
 
 function chatFrom(raw: unknown): HistoryChat | null {
   if (!isRecord(raw)) return null;
-  const turns = list(raw.turns).filter(isRecord).map((t) => ({ atMs: num(t.atMs), turn: str(t.turn), request: str(t.request), answer: strOrNull(t.answer) }));
-  return { project: str(raw.project), session: str(raw.session), title: strOrNull(raw.title), agent: strOrNull(raw.agent), sourceDir: strOrNull(raw.sourceDir), turns };
+  // Requests and titles without envelopes (relay, wake, task notification): clean text everywhere.
+  const turns = list(raw.turns).filter(isRecord).map((t) => ({ atMs: num(t.atMs), turn: str(t.turn), request: clean(str(t.request)), answer: strOrNull(t.answer) }));
+  return { project: str(raw.project), session: str(raw.session), title: strOrNull(clean(str(raw.title))), agent: strOrNull(raw.agent), sourceDir: strOrNull(raw.sourceDir), turns };
 }
 
 /** Chats and commits grouped per local day, newest day first; a chat that ran on several days shows on each with that day's turns. */
@@ -118,9 +127,9 @@ export function parseHistory(raw: unknown): HistoryAnswer | null {
   }
   if (Array.isArray(raw.entries)) {
     const entries = list(raw.entries).filter(isRecord).map((e) => ({
-      atMs: num(e.atMs ?? e.at_ms), kind: str(e.kind), id: str(e.id), title: str(e.title), outcome: strOrNull(e.outcome), files: strings(e.files), commits: strings(e.commits),
+      atMs: num(e.atMs ?? e.at_ms), kind: str(e.kind), id: str(e.id), title: clean(str(e.title)), outcome: strOrNull(e.outcome), files: strings(e.files), commits: strings(e.commits),
     }));
-    const chats = list(raw.chats).filter(isRecord).map((c) => ({ atMs: num(c.atMs ?? c.at_ms), project: str(c.project), session: str(c.session), kind: str(c.kind), snippet: str(c.snippet) }));
+    const chats = list(raw.chats).filter(isRecord).map((c) => ({ atMs: num(c.atMs ?? c.at_ms), project: str(c.project), session: str(c.session), kind: str(c.kind), snippet: clean(str(c.snippet)) }));
     return { kind: 'search', entries, chats };
   }
   return null;
@@ -237,7 +246,7 @@ export function parseRecall(raw: unknown): MemoryHit[] {
     const signals = why ? strings(why.signals) : strings(m.signals);
     const created = typeof m.createdAt === 'number' ? m.createdAt : null;
     return {
-      id: str(m.id), kind: str(m.kind), title: str(m.title) || str(m.id), excerpt: str(m.excerpt),
+      id: str(m.id), kind: str(m.kind), title: clean(str(m.title)) || str(m.id), excerpt: clean(str(m.excerpt)),
       createdAt: created === null ? null : created < 1e12 ? created * 1000 : created,
       byMeaning: signals.includes('semantic'),
     };

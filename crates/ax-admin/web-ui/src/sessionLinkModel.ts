@@ -4,6 +4,7 @@
 
 import { sessionTitle, type SessionSummary } from './memoryModel.ts';
 import { UI_LOCALE } from './locale.ts';
+import { unwrapMessage } from './envelopeModel.ts';
 
 /** The first page of sessions, as the Sessions page asks for it, so both share one answer. */
 export const SESSIONS_LIST_ARGS = { action: 'list', limit: 50, offset: 0 } as const;
@@ -87,8 +88,8 @@ function oneLine(text: string, max = 90): string {
  */
 export function realSessionName(s: { objective?: string | null; title?: string | null; firstRequest?: string | null }): string | null {
   for (const candidate of [s.objective, s.title, s.firstRequest]) {
-    // A request that opens with a pasted link names the chat by its words, not by the link.
-    const line = oneLine((candidate ?? '').replace(/^(?:\s*<?https?:\/\/\S+>?)+/, ''));
+    // Envelopes (relay, wake, task notification) and a leading pasted link are no name: the words inside are.
+    const line = oneLine(unwrapMessage(candidate ?? '').text);
     if (line && !line.startsWith('<')) return line;
   }
   return null;

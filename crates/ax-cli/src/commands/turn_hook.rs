@@ -751,14 +751,12 @@ pub(crate) async fn append_to_conversation(
 /// The first line the person wrote: wrappers a client adds (`<skill-context>`,
 /// `<system-reminder>`, a slash command line) are not a title.
 fn turn_title(prompt: &str, file_count: usize) -> String {
-    let spoken = ax_usage::spoken_text(prompt);
-    let first_line = spoken
-        .lines()
-        .chain(prompt.lines())
-        .map(str::trim)
-        .find(|l| !l.is_empty());
-    match first_line {
-        Some(line) => clip(line, TITLE_CHARS),
+    // Envelopes (a relay, a wake, a task notification) are titled by the human text inside.
+    if let Some(title) = ax_usage::envelope::clean_title(prompt, TITLE_CHARS) {
+        return title;
+    }
+    match ax_usage::envelope::unwrap(prompt).kind {
+        Some(kind) => format!("{} message", kind.label()),
         None => format!("Agent turn changed {file_count} file(s)"),
     }
 }

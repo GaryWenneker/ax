@@ -5,6 +5,7 @@ import { memoryOf } from '../memoryModel';
 import { remoteToWeb } from '../refLinks';
 import { useQuery } from '../store/hooks';
 import { parseTurnBody, turnTitle, type TurnSections } from '../turnMemoryModel';
+import { unwrapMessage } from '../envelopeModel';
 import type { SessionLinks } from '../useSessionLinks';
 import type { ChangedFile } from '../chatMemoryModel';
 import Blade from '../ui/Blade';
@@ -14,6 +15,7 @@ import HoverCard from './answer/HoverCard';
 import ChangedFileTree from './ChangedFileTree';
 import { CommitDiff, HashChip, RefText } from './CommitView';
 import Markdown from './Markdown';
+import { RequestView } from './TurnMemoryView';
 import SessionLink from './SessionLink';
 import '../styles/turnBlade.css';
 
@@ -96,7 +98,7 @@ export function TurnSectionsView({ t, onOpenFile, details, onDetail, selected }:
     <>
       {t.request && (
         <Section title="Request" icon="account" testId="turn-request">
-          <div className="tb-request"><Markdown text={t.request} /></div>
+          <RequestView request={t.request} />
         </Section>
       )}
       {t.outcome && (
@@ -137,7 +139,7 @@ export default function TurnBlade({ id, links, onClose }: { id: string; links: S
   const [details, setDetails] = useState<ReadonlyMap<string, CommitView>>(new Map());
   const onDetail = useCallback((hash: string, c: CommitView) => setDetails((d) => (d.get(hash) === c ? d : new Map(d).set(hash, c))), []);
   const [selected, setSelected] = useState<string | null>(null);
-  const title = turnTitle(t.request) || m?.title || 'Agent turn';
+  const title = turnTitle(unwrapMessage(t.request).text) || m?.title || 'Agent turn';
   const at = m?.updatedAt ?? m?.createdAt ?? null;
   const agent = m ? agentOf(m.tags, m.source) : null;
   // The chat the body names is where the turn happened; the memory's session is where ax stored it.

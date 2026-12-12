@@ -8,6 +8,7 @@ import { useActiveConnection } from '../activeConnection';
 import { bulkMessage, confirmList, countOf, needing, runBulk, type BulkOutcome } from '../bulkModel';
 import Badge from '../components/Badge';
 import SessionLink from '../components/SessionLink';
+import Code from '../components/Code';
 import BulkBar, { type BulkAction } from '../components/BulkBar';
 import { QueryCard } from '../components/cards';
 import ConfirmDialog from '../components/ConfirmDialog';
@@ -15,6 +16,7 @@ import JsonTree from '../components/JsonTree';
 import Markdown from '../components/Markdown';
 import ChangedFileTree from '../components/ChangedFileTree';
 import { MemoryCommit } from '../components/CommitView';
+import TurnMemoryView, { EnvelopeChip } from '../components/TurnMemoryView';
 import { isCommitMemory, parseCommitMemory } from '../commitModel';
 import ContextBreakdown from '../components/ContextBreakdown';
 import {
@@ -559,7 +561,9 @@ function MemoryDetail({ id, canEdit, canToggle, showRaw, links, scoped, onSessio
           {canEdit && <button type="button" className="btn btn-subtle--remove btn-sm" onClick={() => onForget(memory)}><Icon name="trash" /> Forget</button>}
         </div>
       </div>
-      <div className="detail-body">{commit ? <MemoryCommit stored={commit} /> : memory.body ? <Markdown text={memory.body} /> : <p className="hint">No text.</p>}</div>
+      <div className="detail-body">{commit ? <MemoryCommit stored={commit} />
+        : memory.body && memory.kind === 'turn' ? <TurnMemoryView body={memory.body} renderChat={(chat, turn) => <span className="tb-chip tb-chip--link"><SessionLink id={chat} max={40} />{turn !== null && <span className="hint">turn {turn}</span>}</span>} />
+          : memory.body ? <Markdown text={memory.body} /> : <p className="hint">No text.</p>}</div>
       {tokens && (
         <div className="memory-tokens">
           <ContextBreakdown
@@ -851,8 +855,10 @@ function TurnsSection({ turns, onMemory }: { turns: SessionTurn[]; onMemory: (id
                     {turn.status === 'failed' && <Badge icon="error" label="failed" tone="danger" />}
                     <Icon name={expanded ? 'chevron-up' : 'chevron-down'} className="turn-caret" />
                   </span>
-                  <span className={`turn-title${turn.summary ? '' : ' hint'}`}>
-                    {turn.summary || `Turn ${turn.number ?? ''} · ${turn.calls} ${turn.calls === 1 ? 'call' : 'calls'}`.trim()}
+                  <span className={`turn-title${turn.summary && turn.summary !== `${turn.envelope} message` ? '' : ' hint'}`}>
+                    {turn.envelope && <EnvelopeChip kind={turn.envelope} />}
+                    {/* A row that kept only the envelope's tag says so with the chip alone. */}
+                    {(turn.summary && turn.summary !== `${turn.envelope} message` ? turn.summary : '') || `Turn ${turn.number ?? ''} · ${turn.calls} ${turn.calls === 1 ? 'call' : 'calls'}`.trim()}
                   </span>
                 </button>
                 {!expanded && (turn.tools.length > 0 || turn.memories.length > 0) && (
@@ -867,6 +873,7 @@ function TurnsSection({ turns, onMemory }: { turns: SessionTurn[]; onMemory: (id
                 )}
                 {expanded && (
                   <div className="turn-detail">
+                    {turn.raw && <details className="tb-raw" data-testid="turn-raw"><summary>Raw</summary><Code text={turn.raw} language="xml" /></details>}
                     <dl className="turn-facts">
                       <dt>Started</dt><dd className="num">{turn.startedAt ? new Date(turn.startedAt).toLocaleString(UI_LOCALE) : '–'}</dd>
                       <dt>Ended</dt><dd className="num">{turn.endedAt ? new Date(turn.endedAt).toLocaleString(UI_LOCALE) : turn.status === 'active' ? 'still running' : '–'}</dd>

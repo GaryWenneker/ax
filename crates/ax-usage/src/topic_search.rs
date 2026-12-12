@@ -1262,7 +1262,14 @@ async fn memory_findings(pool: &SqlitePool, topic: &Topic) -> Vec<Finding> {
     let mut out = Vec::new();
     for (id, kind, title, body, at) in rows {
         if kind == "turn" {
-            let request = crate::work_overview::request_text(&title);
+            // A wrapped ask (relay, wake) is matched on its human text, read from the
+            // whole body: the stored title may be only the envelope's first line.
+            let opened = crate::envelope::unwrap(&body);
+            let request = if opened.kind.is_some() && !opened.text.is_empty() {
+                opened.text
+            } else {
+                crate::work_overview::request_text(&title)
+            };
             if is_context_entry(&request) {
                 continue;
             }
