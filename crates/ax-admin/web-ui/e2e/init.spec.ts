@@ -49,7 +49,7 @@ test('a new folder is initialized from the connect screen, started and connected
   await expect(statusline).toBeChecked();
   await expect(commands).not.toContainText('--no-statusline');
   await statusline.uncheck();
-  await expect(commands).toContainText('ax init . --non-interactive --profile clean --no-statusline');
+  await expect(commands).toContainText('ax init . --non-interactive --profile clean --no-hooks --no-statusline');
   await statusline.check();
   await expect(commands).not.toContainText('--no-statusline');
   await shot(page, 'ax-admin-init-blade');
