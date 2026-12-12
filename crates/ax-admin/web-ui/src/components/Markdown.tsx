@@ -49,7 +49,7 @@ function BlockView({ block, links }: { block: Block; links: MarkdownLinks | unde
       return (
         <div className="admin-table-wrap" tabIndex={0}>
           <table className="admin-table">
-            // fixed-list: the content of one document
+            {/* fixed-list: the content of one document */}
             <thead><tr>{block.header.map((cell, j) => <th key={j} scope="col">{inline(cell, links)}</th>)}</tr></thead>
             <tbody>
               {/* fixed-list: the content of one document */}

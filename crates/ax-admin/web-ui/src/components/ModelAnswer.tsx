@@ -99,7 +99,7 @@ export function ModelText({ reply }: { reply: ModelReply }) {
   if (reply.phase === 'thinking' || (reply.phase === 'streaming' && !text)) return <Thinking label="ax's model is writing" />;
   return (
     <div className="model-answer" aria-live="polite" aria-busy={!done} data-done={done} data-testid="model-answer">
-      <Markdown text={text} />
+      <Markdown text={text} urls />
       {!done && <span className="typewriter-caret" aria-hidden="true" />}
     </div>
   );

@@ -12,7 +12,7 @@ import Markdown from '../Markdown';
 import { ANSWER_TOOL, answerStatus } from '../ModelAnswer';
 import {
   ask, asMarkdown, busy, contextFor, editAndResend, emptyChat, loadChat, questionOf, quote, reactionCount, regenerate, remove, saveChat,
-  setAxReaction, toggleReaction, update, type Chat, type ChatMessage, type ContextTurn,
+  markLooking, settleReply, toggleReaction, update, type Chat, type ChatMessage, type ContextTurn,
 } from './chatModel';
 import EmojiPicker from './EmojiPicker';
 import MessageActions from './MessageActions';
@@ -21,6 +21,11 @@ import '../../styles/chat.css';
 const POLL_MS = 150;
 /** A model answer with no text after this long counts as failed, so the page's own answer shows. */
 const SILENT_MS = 90_000;
+/** A question waits this long before ax marks it 👀 (looking it up). */
+const LOOKING_AFTER_MS = 4_000;
+
+/** An answer ax writes itself; `view` names a view of the page's own instead of the text. */
+export interface OwnAnswer { text: string; reaction: string | null; view?: string }
 
 export interface AnswerChatProps {
   /** Which page's chat this is, e.g. "history": it is kept per page for this browser tab. */
@@ -44,7 +49,12 @@ export interface AnswerChatProps {
    * ax's own answer to a question, before any model: a follow-up that asks for the
    * earlier answer in another layout (a table, a list per day) is laid out by the page.
    */
-  ownAnswer?: ((question: string, first: boolean) => { text: string; reaction: string | null; view?: string } | null) | undefined;
+  ownAnswer?: ((question: string, first: boolean) => OwnAnswer | null | Promise<OwnAnswer | null>) | undefined;
+  /**
+   * What the question is about (a period, filters, the top results): shown as chips
+   * at the top of the composer, like attachments on a message.
+   */
+  scope?: readonly string[] | undefined;
   /** With `pageFirst`: the model also writes a short summary on top of the page's answer (grounded; dropped when it fails). */
   summarize?: boolean;
   /**
@@ -108,7 +118,7 @@ export function AnswerText({ message, shown }: { message: ChatMessage; shown: st
   if (fresh) return <Typewriter paragraphs={message.text.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean)} />;
   return (
     <div className="model-answer" aria-busy={live} data-done={!live} data-testid="model-answer">
-      <Markdown text={text} />
+      <Markdown text={text} urls />
       {live && <span className="typewriter-caret" aria-hidden="true" />}
     </div>
   );
@@ -130,18 +140,52 @@ export function Folded({ children }: { children: ReactNode }) {
   return <div ref={box} className="chat-folded">{children}</div>;
 }
 
+interface OptionItem { id: string; icon: string; label: string; run: () => void; disabled: boolean }
+
+/** The composer's "+" menu: arrow keys move, Enter or a click runs, Escape closes. */
+function ChatOptions({ items, onClose }: { items: OptionItem[]; onClose: () => void }) {
+  const list = useRef<HTMLUListElement>(null);
+  useEffect(() => {
+    list.current?.querySelector<HTMLElement>('button:not(:disabled)')?.focus();
+    const down = (e: MouseEvent) => { if (list.current && !list.current.parentElement?.contains(e.target as Node)) onClose(); };
+    document.addEventListener('mousedown', down);
+    return () => document.removeEventListener('mousedown', down);
+  }, [onClose]);
+  const onKey = (e: KeyboardEvent<HTMLUListElement>) => {
+    const buttons = [...(list.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])];
+    const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === 'ArrowDown') { e.preventDefault(); buttons[(at + 1) % buttons.length]?.focus(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); buttons[(at - 1 + buttons.length) % buttons.length]?.focus(); }
+    else if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); onClose(); (list.current?.previousElementSibling as HTMLElement | null)?.focus(); }
+  };
+  return (
+    <ul ref={list} className="chat-menu chat-options" role="menu" aria-label="Chat options" onKeyDown={onKey} data-testid="chat-options-menu">
+      {/* fixed-list: the composer's three options */}
+      {items.map((item) => (
+        <li key={item.id} role="none">
+          <button type="button" role="menuitem" className="chat-menu-item" disabled={item.disabled} onClick={() => { onClose(); item.run(); }}>
+            <Icon name={item.icon} /> {item.label}
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 /**
  * A chat with ax's answer model about what the page found: the person's questions
  * on the right, the answers on the left, each with reactions and a hover bar. The
  * first question comes from the page's search box; follow-ups from the composer
  * carry the earlier turns. Kept per page in sessionStorage; New chat clears it.
  */
-export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst = false, fallback = null, fallbackFor, ownAnswer, summarize = false, ground, renderAnswer, title = 'Chat with ax', about = '', placeholder = 'Ask a follow-up question…' }: AnswerChatProps) {
+export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst = false, fallback = null, fallbackFor, ownAnswer, summarize = false, ground, renderAnswer, scope = [], title = 'Chat with ax', about = '', placeholder = 'Ask a follow-up question…' }: AnswerChatProps) {
   const { id: connectionId } = useActiveConnection();
   const toast = useToast();
   const [chat, setChat] = useState<Chat>(() => loadChat(sessionStore(), chatKey));
   const chatRef = useRef(chat);
   const [modelOn, setModelOn] = useState<boolean | null>(null);
+  const [modelName, setModelName] = useState<string | null>(null);
+  const [options, setOptions] = useState(false);
   const [draft, setDraft] = useState('');
   const [editing, setEditing] = useState<string | null>(null);
   const [picker, setPicker] = useState<{ id: string; anchor: HTMLElement } | null>(null);
@@ -172,7 +216,7 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
     saveChat(sessionStore(), chatKey, next);
   }, [chatKey]);
 
-  useEffect(() => { let live = true; void answerStatus(connectionId).then((s) => { if (live) setModelOn(s?.available === true); }); return () => { live = false; }; }, [connectionId]);
+  useEffect(() => { let live = true; void answerStatus(connectionId).then((s) => { if (live) { setModelOn(s?.available === true); setModelName(s?.available ? (s.modelName ?? s.model) : null); } }); return () => { live = false; }; }, [connectionId]);
 
   /** Stops the job writing `replyId`, if any; the answer keeps what it has. */
   const stopJob = useCallback((replyId: string, mark: boolean) => {
@@ -183,7 +227,7 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
     if (run.job) void callTool(connectionId, ANSWER_TOOL, { action: 'cancel', job: run.job }).catch(() => {});
     jobs.current.delete(replyId);
     const m = chatRef.current.messages.find((x) => x.id === replyId);
-    if (mark && m && (m.state === 'pending' || m.state === 'streaming')) commit(update(chatRef.current, replyId, { state: m.text ? 'stopped' : 'failed' }));
+    if (mark && m && (m.state === 'pending' || m.state === 'streaming')) commit(settleReply(chatRef.current, replyId, { state: m.text ? 'stopped' : 'failed' }));
     if (m && (m.summaryState === 'pending' || m.summaryState === 'streaming')) commit(update(chatRef.current, replyId, { summaryState: m.summary ? 'done' : 'failed' }));
   }, [commit, connectionId]);
 
@@ -252,23 +296,19 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
     const own = (fellBack: boolean) => {
       const page = fallbackForRef.current ? fallbackForRef.current(question.text, first) : first ? fallbackRef.current : null;
       if (!page) return false;
-      let next = update(chatRef.current, replyId, { text: page.text, state: 'done', byPage: true, at: Date.now(), ...(fellBack ? { fellBack: true } : {}) });
-      next = setAxReaction(next, question.id, page.reaction);
-      commit(next);
+      commit(settleReply(chatRef.current, replyId, { text: page.text, state: 'done', byPage: true, at: Date.now(), ...(fellBack ? { fellBack: true } : {}) }));
       return true;
     };
-    const failed = () => { if (!own(true)) commit(update(chatRef.current, replyId, { state: 'failed' })); };
-    const laidOut = ownAnswerRef.current?.(question.text, first) ?? null;
+    const failed = () => { if (!own(true)) commit(settleReply(chatRef.current, replyId, { state: 'failed' })); };
+    const laidOut = (await Promise.resolve(ownAnswerRef.current?.(question.text, first)).catch(() => null)) ?? null;
     if (laidOut) {
-      let next = update(chatRef.current, replyId, { text: laidOut.text, state: 'done', byPage: true, at: Date.now(), ...(laidOut.view ? { view: laidOut.view } : {}) });
-      next = setAxReaction(next, question.id, laidOut.reaction);
-      commit(next);
+      commit(settleReply(chatRef.current, replyId, { text: laidOut.text, state: 'done', byPage: true, at: Date.now(), ...(laidOut.view ? { view: laidOut.view } : {}) }));
       return;
     }
     const status = await answerStatus(connectionId);
     const on = status?.available === true;
     setModelOn(on);
-    if (!on) { if (!own(false)) commit(update(chatRef.current, replyId, { state: 'failed' })); return; }
+    if (!on) { if (!own(false)) commit(settleReply(chatRef.current, replyId, { state: 'failed' })); return; }
     if (first && pageFirstRef.current && own(false)) {
       // ax's own answer stands; the model may add a short grounded summary on top.
       if (!summarizeRef.current) return;
@@ -278,11 +318,14 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
         () => commit(update(chatRef.current, replyId, { summary: '', summaryState: 'failed' })));
       return;
     }
-    await modelJob(replyId, question, (text, done, rate, reaction) => {
-      let next = update(chatRef.current, replyId, { text, state: done ? 'done' : text ? 'streaming' : 'pending', tokensPerSec: rate });
-      if (reaction && !questionOf(next, replyId)?.reactions.some((r) => r.ax && r.emoji === reaction)) next = setAxReaction(next, question.id, reaction);
-      commit(next);
-    }, failed);
+    // Only a slow answer gets ax's 👀 on the question, gone once the answer is written.
+    const looking = window.setTimeout(() => commit(markLooking(chatRef.current, replyId)), LOOKING_AFTER_MS);
+    await modelJob(replyId, question, (text, done, rate) => {
+      if (text) window.clearTimeout(looking);
+      const patch = { text, state: done ? 'done' : text ? 'streaming' : 'pending', tokensPerSec: rate } as const;
+      commit(text || done ? settleReply(chatRef.current, replyId, patch) : update(chatRef.current, replyId, patch));
+    }, () => { window.clearTimeout(looking); failed(); });
+    window.clearTimeout(looking);
   }, [commit, connectionId, modelJob]);
 
   // Jobs stop when the page goes away.
@@ -361,6 +404,9 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); }
     else if (e.key === 'Escape' && editing) { e.preventDefault(); setEditing(null); setDraft(''); }
   };
+  // The composer grows with its text, up to a third of the window.
+  const grow = (el: HTMLTextAreaElement) => { el.style.height = 'auto'; el.style.height = `${Math.min(el.scrollHeight, Math.round(window.innerHeight / 3))}px`; };
+  useLayoutEffect(() => { if (composer.current) grow(composer.current); }, [draft]);
   const focusComposer = () => window.requestAnimationFrame(() => {
     const el = composer.current;
     if (!el) return;
@@ -388,7 +434,7 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
   const shownText = (m: ChatMessage) => (m.role === 'assistant' && !m.byPage && ground ? ground(m.text, m.state !== 'streaming') : m.text);
 
   return (
-    <section className="card chat-card" aria-label={title} data-testid="answer-chat">
+    <section className={`card chat-card${chat.messages.length > 0 ? ' has-thread' : ''}`} aria-label={title} data-testid="answer-chat">
       <div className="card-head">
         <div className="card-head-text">
           <h2 className="card-title">{title}</h2>
@@ -450,7 +496,6 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
                             {rich ?? <AnswerText message={m} shown={shownText(m)} />}
                             {m.fellBack && <p className="chat-fellback" data-testid="chat-fellback"><Icon name="info" /> ax's model gave no usable answer, so this is ax's own answer from what it found.</p>}
                           </>}
-                    {m.state !== 'pending' && <MessageActions handlers={handlers} forceOpen={picker?.id === m.id} />}
                   </div>
                   <div className="chat-foot">
                     {m.reactions.length > 0 && (
@@ -476,9 +521,10 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
                       <span className="sr-only">{mine ? 'You' : 'ax'}, </span>
                       <time className="chat-time" dateTime={new Date(m.at).toISOString()} title={fullTime(m.at)}>{timeOf(m.at)}</time>
                       {m.edited && <span className="chat-note">edited</span>}
-                      {m.byPage && <span className="chat-note">by ax, not the model</span>}
+                      {m.byPage && !m.fellBack && <span className="chat-note">by ax, not the model</span>}
                       {m.state === 'stopped' && <span className="chat-note">stopped</span>}
                     </p>
+                    {m.state !== 'pending' && <MessageActions handlers={handlers} forceOpen={picker?.id === m.id} />}
                   </div>
                 </div>
               </article>
@@ -494,20 +540,44 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
           <p className="chat-editing"><Icon name="edit" /> Editing your message; sending it again drops what came after it. <button type="button" className="hx-link" onClick={() => { setEditing(null); setDraft(''); }}>Cancel</button></p>
         )}
         <div className="chat-compose-row">
+          {scope.length > 0 && (
+            <ul className="chat-scope" aria-label="What the question is about" data-testid="chat-scope">
+              {/* fixed-list: the few parts of the question's scope */}
+              {scope.map((s) => <li key={s} className="chat-scope-chip"><Icon name="filter" /> {s}</li>)}
+            </ul>
+          )}
           <textarea
             ref={composer}
             rows={1}
             value={draft}
-            onChange={(e) => setDraft(e.target.value)}
+            onChange={(e) => { setDraft(e.target.value); grow(e.currentTarget); }}
             onKeyDown={onComposerKey}
             placeholder={writing ? 'ax is writing…' : placeholder}
             aria-label="Message to ax"
             disabled={writing !== null}
             data-testid="chat-composer"
           />
-          {writing
-            ? <button type="button" className="btn chat-send chat-stop" onClick={stop} aria-label="Stop writing" title="Stop"><Icon name="debug-stop" /></button>
-            : <button type="submit" className="btn chat-send" disabled={!draft.trim()} aria-label={editing ? 'Send again' : 'Send'} title={editing ? 'Send again' : 'Send'}><Icon name="send" /></button>}
+          <div className="chat-compose-bar">
+            <div className="chat-options-wrap">
+              <button type="button" className="chat-tool" aria-label="Chat options" aria-haspopup="menu" aria-expanded={options} title="Options" onClick={() => setOptions((o) => !o)} data-testid="chat-options">
+                <Icon name="add" />
+              </button>
+              {options && (
+                <ChatOptions
+                  onClose={() => setOptions(false)}
+                  items={[
+                    { id: 'new', icon: 'add', label: 'New chat', run: newChat, disabled: chat.messages.length === 0 },
+                    { id: 'quote', icon: 'quote', label: 'Reply to the last answer', run: () => { const last = [...chatRef.current.messages].reverse().find((x) => x.role === 'assistant' && x.state === 'done'); if (last) { setDraft((d) => quote({ ...last, text: shownText(last) }) + d); focusComposer(); } }, disabled: !chat.messages.some((x) => x.role === 'assistant' && x.state === 'done') },
+                    { id: 'copy', icon: 'copy', label: 'Copy the chat as Markdown', run: () => copy(chatRef.current.messages.map((x) => asMarkdown({ ...x, text: shownText(x) }, UI_LOCALE)).join('\n\n'), 'Chat copied as Markdown'), disabled: chat.messages.length === 0 },
+                  ]}
+                />
+              )}
+            </div>
+            <span className="chat-model" data-testid="chat-model" title={modelOn === false ? 'Turn on an answer model under Settings → Local models' : 'ax\'s local answer model'}>{modelOn === false ? 'No model' : modelName ?? ''}</span>
+            {writing
+              ? <button type="button" className="btn chat-send chat-stop" onClick={stop} aria-label="Stop writing" title="Stop"><Icon name="debug-stop" /></button>
+              : <button type="submit" className="btn chat-send" disabled={!draft.trim()} aria-label={editing ? 'Send again' : 'Send'} title={editing ? 'Send again' : 'Send'}><Icon name="arrow-up" /></button>}
+          </div>
         </div>
         <p className="chat-hint"><kbd>Enter</kbd> sends · <kbd>Shift</kbd>+<kbd>Enter</kbd> a new line</p>
       </form>

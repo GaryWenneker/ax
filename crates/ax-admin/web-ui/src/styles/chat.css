@@ -1,65 +1,63 @@
 /* The answer chat (components/chat): a thread of questions and answers, reactions,
    the hover bar, the composer and the emoji picker. */
 
-.chat-card { position: relative; overflow: visible; }
-.chat-thread-wrap { position: relative; border-top: 1px solid var(--border); }
+.chat-card { position: relative; overflow: visible; display: flex; flex-direction: column; }
+/* With a thread the chat gets the room: a tall panel, the composer pinned at its bottom. */
+.chat-card.has-thread { height: clamp(520px, calc(100vh - 150px), 1400px); }
+.chat-thread-wrap { position: relative; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; border-top: 1px solid var(--border); }
 .chat-thread {
-  position: relative; display: flex; flex-direction: column; gap: 14px;
-  max-height: max(420px, calc(100vh - 240px)); min-height: 120px; overflow-y: auto;
-  padding: 26px var(--card-pad-x) 12px; scroll-behavior: auto; overscroll-behavior: contain;
+  position: relative; flex: 1 1 auto; display: flex; flex-direction: column; gap: 14px;
+  min-height: 120px; overflow-y: auto; padding: 28px var(--card-pad-x) 16px;
+  scroll-behavior: auto; overscroll-behavior: contain;
 }
+.chat-card:not(.has-thread) .chat-thread { max-height: max(420px, calc(100vh - 240px)); }
 .chat-thread:focus-visible { outline: 2px solid var(--accent-text); outline-offset: -2px; }
+/* One centered reading column, like a chat with Claude. */
+.chat-thread > *, .chat-composer > * { width: 100%; max-width: var(--chat-column, 800px); margin-left: auto; margin-right: auto; }
 .chat-empty { display: flex; flex-direction: column; align-items: center; gap: 10px; margin: auto; padding: 24px; color: var(--text-dim); text-align: center; }
 .chat-empty .ax-mark { width: 40px; height: auto; color: var(--text-dim); }
 .chat-empty p { margin: 0; max-width: 46ch; }
 
 /* ---------- Messages ---------- */
-.chat-msg { position: relative; display: flex; gap: 8px; align-items: flex-start; max-width: 100%; }
-/* Within a turn (a question and its answer) and within a group of one sender: closer together. */
-.chat-msg--user + .chat-msg--assistant, .chat-msg.is-grouped { margin-top: -6px; }
-.chat-msg.is-grouped .chat-avatar { visibility: hidden; }
+.chat-msg { position: relative; display: flex; gap: 12px; align-items: flex-start; flex: none; }
 .chat-msg:focus { outline: none; }
-.chat-msg--user { flex-direction: row-reverse; }
+.chat-msg--user { justify-content: flex-end; }
+.chat-msg--user + .chat-msg--assistant { margin-top: -4px; }
+/* Your messages carry no avatar; ax's answers a small mark at their start. */
+.chat-msg--user .chat-avatar { display: none; }
+.chat-msg.is-grouped .chat-avatar { visibility: hidden; }
 .chat-avatar {
-  flex: none; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%;
-  background: var(--bg-raised); border: 1px solid var(--border); color: var(--text-dim); margin-top: 6px; font-size: 12px;
+  flex: none; display: grid; place-items: center; width: 22px; height: 22px; margin-top: 1px; border-radius: 6px;
+  background: var(--bg-raised); border: 1px solid var(--border); color: var(--text-dim);
 }
 .chat-avatar .ax-mark { width: 12px; height: auto; color: var(--text-hi); }
-.chat-avatar .codicon { font-size: 12px !important; }
-.chat-msg--user .chat-avatar { background: color-mix(in srgb, var(--accent) 16%, var(--bg-raised)); border-color: color-mix(in srgb, var(--accent) 35%, var(--border)); color: var(--accent-text); }
-.chat-col { display: flex; flex-direction: column; gap: 3px; min-width: 0; max-width: min(78ch, 86%); }
-.chat-msg--user .chat-col { align-items: flex-end; }
+.chat-col { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.chat-msg--user .chat-col { align-items: flex-end; max-width: 75%; }
 .chat-msg--assistant .chat-col { flex: 1 1 auto; }
-.chat-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-height: 0; }
+.chat-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-height: 26px; margin-top: -2px; }
+.chat-meta:empty { display: none; }
 .chat-msg--user .chat-foot { flex-direction: row-reverse; }
-.chat-meta { display: flex; align-items: baseline; gap: 6px; margin: 0; font-size: 11px; line-height: 16px; color: var(--text-dim); padding: 0 4px; }
+.chat-meta { display: flex; align-items: baseline; gap: 8px; margin: 0; font-size: 11px; line-height: 16px; color: var(--text-dim); padding: 0 2px; }
 .chat-msg--user .chat-meta { flex-direction: row-reverse; }
-/* The time shows on hover or focus; notes (edited, stopped) always. */
+/* The time shows on hover or focus; notes (edited, stopped, by ax) always, quietly. */
 .chat-time { opacity: 0; transition: opacity var(--t-fast) var(--ease-out); }
 .chat-msg:hover .chat-time, .chat-msg:focus-within .chat-time { opacity: 1; }
 .chat-note { font-style: italic; }
-.chat-foot:not(:has(.chat-reactions)):not(:has(.chat-note)) { height: 0; overflow: visible; }
-.chat-fellback { display: flex; align-items: center; gap: 6px; margin: 6px 0 0; font-size: var(--fs-xs); color: var(--text-dim); }
-.chat-summary { margin: 0 0 8px; padding: 0 0 8px; border-bottom: 1px solid var(--border); }
+.chat-fellback { display: flex; align-items: center; gap: 6px; margin: 8px 0 0; font-size: var(--fs-xs); color: var(--text-dim); }
+.chat-summary { margin: 0 0 10px; padding: 0 0 10px; border-bottom: 1px solid var(--border); }
 .chat-summary--wait { color: var(--text-dim); }
 .chat-summary + .chat-fellback, .chat-fellback:first-child { margin: 0 0 6px; }
 
-.chat-bubble {
-  position: relative; padding: 6px 11px; border-radius: 12px; line-height: 1.5;
-  background: var(--bg-raised); border: 1px solid var(--border); color: var(--text);
-  transition: border-color var(--t-fast) var(--ease-out), box-shadow var(--t-fast) var(--ease-out);
-  overflow-wrap: anywhere;
-}
-.chat-msg--assistant .chat-bubble { border-top-left-radius: 4px; }
+/* ax's answer is text in the column, without a card around it. */
+.chat-bubble { position: relative; line-height: 1.6; color: var(--text); overflow-wrap: anywhere; min-width: 0; }
+.chat-msg--assistant .chat-bubble { padding-top: 2px; }
 .chat-msg--user .chat-bubble {
-  border-top-right-radius: 4px;
-  background: color-mix(in srgb, var(--accent) 14%, var(--bg-panel));
-  border-color: color-mix(in srgb, var(--accent) 38%, var(--border));
+  padding: 9px 14px; border-radius: 16px; line-height: 1.5;
+  background: color-mix(in srgb, var(--accent) 9%, var(--bg-raised));
+  border: 1px solid color-mix(in srgb, var(--accent) 18%, var(--border));
   color: var(--text-hi);
 }
-.chat-msg:hover .chat-bubble, .chat-msg:focus-within .chat-bubble { border-color: var(--border-hi); }
-.chat-msg--user:hover .chat-bubble, .chat-msg--user:focus-within .chat-bubble { border-color: color-mix(in srgb, var(--accent) 60%, var(--border)); }
-.chat-msg.is-editing .chat-bubble { box-shadow: 0 0 0 2px color-mix(in srgb, var(--warn) 60%, transparent); }
+.chat-msg.is-editing .chat-bubble { box-shadow: 0 0 0 2px color-mix(in srgb, var(--warn) 60%, transparent); border-radius: 16px; }
 .chat-user-text { margin: 0; white-space: pre-wrap; }
 .chat-quote {
   margin: 0 0 6px; padding: 4px 10px; border-left: 3px solid var(--accent-text); color: var(--text);
@@ -69,43 +67,46 @@
 .chat-bubble .model-answer > :last-child, .chat-bubble .typewriter > :last-child { margin-bottom: 0; }
 .chat-bubble .thinking { min-height: 22px; }
 .chat-failed { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0; color: var(--warn); }
+/* Tables in an answer: the column's full width, cells wrap, a sticky header, row lines. */
+.chat-bubble .admin-table-wrap { max-height: min(70vh, 720px); border-radius: 8px; overflow: auto; }
+.chat-bubble .admin-table { table-layout: auto; }
+.chat-bubble .admin-table th, .chat-bubble .admin-table td { white-space: normal; overflow-wrap: break-word; vertical-align: top; padding: 7px 12px; }
+.chat-bubble .admin-table th { z-index: 1; background: var(--bg-raised); }
+.chat-bubble .admin-table td:first-child { white-space: nowrap; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+.chat-bubble .admin-table tbody tr:nth-child(even) td { background: color-mix(in srgb, var(--bg-raised) 45%, transparent); }
+.chat-bubble .admin-table tbody tr:last-child td { border-bottom: 0; }
 
-/* ---------- Hover bar ---------- */
+ /* ---------- Hover bar (under the message, like Claude's) ---------- */
 .chat-actions {
-  position: absolute; top: -24px; right: 8px; z-index: 3; display: flex; gap: 2px; padding: 2px;
-  background: var(--bg-panel); border: 1px solid var(--border-hi); border-radius: 8px;
-  box-shadow: 0 6px 18px rgb(0 0 0 / 0.28);
-  opacity: 0; transform: translateY(3px); pointer-events: none;
-  transition: opacity var(--t-fast) var(--ease-out), transform var(--t-fast) var(--ease-out);
+  position: relative; display: flex; gap: 2px;
+  opacity: 0; transition: opacity var(--t-fast) var(--ease-out);
 }
-.chat-msg--user .chat-actions { right: auto; left: 8px; }
-.chat-msg:hover .chat-actions, .chat-msg:focus-within .chat-actions, .chat-actions.is-open {
-  opacity: 1; transform: none; pointer-events: auto;
-}
+.chat-msg:hover .chat-actions, .chat-msg:focus-within .chat-actions, .chat-actions.is-open { opacity: 1; }
 .chat-action {
   position: relative; display: grid; place-items: center; width: 28px; height: 26px; border: 0; border-radius: 6px;
-  background: transparent; color: var(--text); cursor: pointer;
+  background: transparent; color: var(--text-dim); cursor: pointer;
 }
 .chat-action:hover, .chat-action[aria-expanded='true'] { background: var(--bg-hover); color: var(--text-hi); }
 .chat-action:focus-visible { outline: 2px solid var(--accent-text); outline-offset: -2px; }
 /* Tooltips under the buttons. */
 .chat-action[data-tip]::after {
-  content: attr(data-tip); position: absolute; top: calc(100% + 6px); left: 50%; transform: translateX(-50%);
+  content: attr(data-tip); position: absolute; top: calc(100% + 6px); left: 50%; transform: translateX(-50%); z-index: 6;
   padding: 3px 8px; border-radius: 6px; background: var(--text-hi); color: var(--bg); font-size: var(--fs-xs);
   white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity var(--t-fast) var(--ease-out) 300ms;
 }
 .chat-action[data-tip]:hover::after, .chat-action[data-tip]:focus-visible::after { opacity: 1; }
 .chat-action[aria-expanded='true']::after, .chat-actions.is-open .chat-action::after { opacity: 0; }
 .chat-menu {
-  position: absolute; top: calc(100% + 4px); right: 0; z-index: 5; min-width: 200px; margin: 0; padding: 4px; list-style: none;
+  position: absolute; top: calc(100% + 4px); left: 0; z-index: 5; min-width: 200px; margin: 0; padding: 4px; list-style: none;
   background: var(--bg-panel); border: 1px solid var(--border-hi); border-radius: 8px; box-shadow: 0 10px 28px rgb(0 0 0 / 0.35);
 }
-.chat-msg--user .chat-menu { right: auto; left: 0; }
+.chat-msg--user .chat-menu { left: auto; right: 0; }
 .chat-menu-item {
   display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 10px; border: 0; border-radius: 6px;
   background: transparent; color: var(--text); font: inherit; font-size: var(--fs-sm); text-align: left; cursor: pointer;
 }
-.chat-menu-item:hover, .chat-menu-item:focus-visible { background: var(--bg-hover); color: var(--text-hi); outline: none; }
+.chat-menu-item:hover:not(:disabled), .chat-menu-item:focus-visible { background: var(--bg-hover); color: var(--text-hi); outline: none; }
+.chat-menu-item:disabled { color: var(--text-dim); cursor: default; }
 .chat-menu-item.is-danger { color: var(--danger); }
 
 /* ---------- Reactions ---------- */
@@ -135,26 +136,44 @@
 }
 .chat-latest:focus-visible { outline: 2px solid var(--text-hi); outline-offset: 2px; }
 
-/* ---------- Composer ---------- */
-.chat-composer { padding: 8px var(--card-pad-x) 10px; border-top: 1px solid var(--border); }
+/* ---------- Composer (a raised card, like Claude's) ---------- */
+.chat-composer { flex: none; padding: 6px var(--card-pad-x) 14px; }
 .chat-compose-row {
-  display: flex; align-items: flex-end; gap: 6px; padding: 3px 3px 3px 10px;
-  border: 1px solid var(--border-hi); border-radius: 10px; background: var(--bg-input);
+  display: flex; flex-direction: column; gap: 4px; padding: 10px 10px 8px 14px;
+  --field-bg: var(--bg-raised); border: 1px solid var(--border-hi); border-radius: 18px; background: var(--bg-raised);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.22);
   transition: border-color var(--t-fast) var(--ease-out), box-shadow var(--t-fast) var(--ease-out);
 }
-.chat-compose-row:focus-within { border-color: var(--accent-dim); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
+.chat-compose-row:focus-within { border-color: var(--accent-dim); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent), 0 8px 24px rgb(0 0 0 / 0.22); }
 .chat-composer.is-editing .chat-compose-row { border-color: var(--warn); }
 .chat-compose-row textarea {
-  flex: 1 1 auto; min-height: 22px; max-height: 200px; padding: 4px 0; resize: none; border: 0; outline: none;
+  width: 100%; min-height: 26px; padding: 4px 0; resize: none; border: 0; outline: none; overflow-y: auto;
   background: transparent; color: var(--text-hi); font: inherit; line-height: 1.5;
 }
 .chat-compose-row textarea::placeholder { color: var(--text-dim); }
 .chat-compose-row textarea:disabled { cursor: not-allowed; }
-.chat-send { flex: none; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border-radius: 7px; }
-.chat-stop { --btn-bg: var(--bg-raised); --btn-fg: var(--danger); --btn-border: var(--danger); background: var(--bg-raised); color: var(--danger); border-color: var(--danger); }
+.chat-scope { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 2px; padding: 0; list-style: none; }
+.chat-scope-chip {
+  display: inline-flex; align-items: center; gap: 5px; max-width: 100%; padding: 3px 9px; border-radius: 8px;
+  border: 1px solid var(--border-hi); background: var(--bg-panel); color: var(--text); font-size: var(--fs-xs);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.chat-scope-chip .codicon { font-size: 12px !important; color: var(--text-dim); }
+.chat-compose-bar { display: flex; align-items: center; gap: 8px; }
+.chat-options-wrap { position: relative; margin-right: auto; }
+.chat-options { top: auto; bottom: calc(100% + 6px); left: 0; }
+.chat-tool {
+  display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border-radius: 8px;
+  border: 1px solid transparent; background: transparent; color: var(--text); cursor: pointer;
+}
+.chat-tool:hover, .chat-tool[aria-expanded='true'] { background: var(--bg-hover); color: var(--text-hi); }
+.chat-tool:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 1px; }
+.chat-model { font-size: var(--fs-sm); color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chat-send { flex: none; display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border-radius: 9px; }
+.chat-stop { --btn-bg: var(--bg-panel); --btn-fg: var(--danger); --btn-border: var(--danger); background: var(--bg-panel); color: var(--danger); border-color: var(--danger); }
 /* The keys hint only while the composer has focus. */
-.chat-composer:not(:focus-within) .chat-hint { display: none; }
-.chat-hint { margin: 5px 2px 0; font-size: var(--fs-xs); color: var(--text-dim); }
+.chat-composer:not(:focus-within) .chat-hint { visibility: hidden; }
+.chat-hint { margin: 6px 0 0; padding: 0 6px; font-size: var(--fs-xs); color: var(--text-dim); }
 .chat-hint kbd { font-family: var(--font-mono); font-size: 11px; padding: 0 4px; border: 1px solid var(--border-hi); border-radius: 4px; color: var(--text); }
 .chat-editing { display: flex; align-items: center; gap: 6px; margin: 0 0 8px; font-size: var(--fs-sm); color: var(--warn); }
 

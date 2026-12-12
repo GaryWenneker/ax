@@ -24,7 +24,7 @@ import { isAskAxQuestion } from '../askAx';
 import AskAxAnswer from '../components/AskAxAnswer';
 import { isTimeQuestion, periodWords, questionBounds } from '../historyTime';
 import { findRefs, remoteToWeb } from '../refLinks';
-import { layoutAnswer, layoutAsk } from '../followUp';
+import { correctionAnswer, layoutAnswer, layoutAsk } from '../followUp';
 import { HashChip, RefChips, RefText } from '../components/CommitView';
 import { GroundedAnswer, SourceBlade, FilesChangedAnswer, TimeSpentAnswer, useEvidence, type Open } from '../components/GroundedAnswer';
 import '../styles/answer.css';
@@ -101,7 +101,7 @@ export function HistoryPage({ pages = [] }: { pages?: readonly PageId[] }) {
               <input type="search" className="search-input" aria-label="Search all history" placeholder="Ask or search: “what did I do yesterday?”, a topic, file, symbol or commit" value={draft} onChange={(e) => setDraft(e.target.value)} />
             </div>
             <button type="submit" className="btn hx-go">Search</button>
-            {(text || filtered) && <button type="button" className="btn btn-subtle btn-sm" onClick={clear}>Clear</button>}
+            {(text || filtered) && <button type="button" className="btn btn-subtle" onClick={clear}>Clear</button>}
           </div>
           <div className="hx-toolbar">
             <div className="history-periods" role="radiogroup" aria-label="Period">
@@ -237,7 +237,7 @@ function TimelineRow({ item, day, links }: { item: TimelineItem; day: HistoryDay
 }
 
 /** A model answer that says it found nothing. */
-const NOTHING_FOUND = /^(ik vond niets|ik heb niets gevonden|niets gevonden|i found nothing|nothing found|i could not find)/i;
+const NOTHING_FOUND = /^(👍\s*)?(ik vond niets|ik heb niets gevonden|niets gevonden|ik heb geen|er (was|waren) geen|i found nothing|nothing found|i could not find|i did not have|i didn't have|there (was|were) no)/i;
 const dayLabel = (day: string) => new Date(`${day}T12:00:00`).toLocaleDateString(UI_LOCALE, { weekday: 'short', day: 'numeric', month: 'short' });
 
 function CommitLine({ commit, withTime = false }: { commit: HistoryCommit; withTime?: boolean }) {
@@ -454,6 +454,7 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
   const growMemories = useGrowing(memories, 'memories');
   const [open, setOpen] = useState<Open>(null);
   const nav = useNavigation();
+  const connection = useActiveConnection();
   const waiting = history.loading || recall.loading || (answer?.kind === 'search' && grounded.waiting);
   const nothingPeriod = useMemo(() => ({ words: periodWords(periodName, lang).toLowerCase(), since: bounds.since ?? null, until: bounds.until ?? null }), [periodName, lang, bounds.since, bounds.until]); // eslint-disable-line react-hooks/exhaustive-deps
   const written = useMemo(() => (waiting || answer?.kind !== 'overview' ? [] : composeAnswer(text, answer, memories, nothingPeriod)), [waiting, text, answer, memories, nothingPeriod]);
@@ -462,7 +463,10 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
   const periodQuestion = answer?.kind === 'overview';
   // The answer is a chat with ax's model: it writes from what was found (numbered, so it cites), and a
   // follow-up gets the same evidence. Time spent and changed files are worked out by the page, never by the model.
-  const modelHistory = answer?.kind === 'search' ? evidenceForModel(grounded.topic, grounded.evidence) : history.result?.structuredContent;
+  // A period goes as its days (the shape every ax version reads); the flat JSON of
+  // ax_history reached older models as "nothing found".
+  const modelHistory = answer?.kind === 'search' ? evidenceForModel(grounded.topic, grounded.evidence)
+    : answer?.kind === 'overview' ? { days: answer.days } : history.result?.structuredContent;
   const modelMemories = answer?.kind === 'search' ? null : (recall.result && !recall.result.isError ? recall.result.structuredContent : null);
   // `earlierTurns`, not `conversation`: over remote MCP that key is a chat id.
   const requestFor = (question: string, earlierTurns: ContextTurn[]) => ({ ...startArgs(question, modelHistory, modelMemories), earlierTurns });
@@ -480,7 +484,10 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
     ? [answerIntro(grounded.topic, answerItems(grounded.evidence), lang), ...answerItems(grounded.evidence).map((i) => `- ${i.text}`)].join('\n')
     : written.join('\n\n') || text;
   // Every model answer, a follow-up too, passes the same check against the evidence the model got.
-  const evidence = answer?.kind === 'search' ? evidenceText(grounded.evidence) : periodQuestion ? pageText : null;
+  // A period's summary is checked against everything the model was given for it (every chat,
+  // request and commit of the period), not only against ax's short own answer.
+  const periodEvidence = useMemo(() => (periodQuestion ? `${pageText}\n${JSON.stringify(history.result?.structuredContent ?? '')}` : null), [periodQuestion, pageText, history.result]);
+  const evidence = answer?.kind === 'search' ? evidenceText(grounded.evidence) : periodEvidence;
   // Nothing left after the check is no answer at all (''), so ax's own answer stands in for it.
   const ground = evidence !== null ? (t: string) => {
     const checked = checkAnswer(t, evidence, answer?.kind === 'search' ? grounded.topic.words.join(' ') : text, lang);
@@ -489,25 +496,51 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
   } : undefined;
   // A follow-up that asks about the same period again gets ax's own answer when the model fails.
   const pageAnswer = { text: pageText, reaction: pageReaction };
+  // ax's own answer for the chat's period, in the language of the message it answers.
+  const ownText = (question: string) => (answer?.kind === 'overview' ? composeAnswer(question, answer, memories, nothingPeriod).join('\n\n') : pageText);
   // When the model gives nothing usable, a follow-up gets ax's own answer for the chat's period
   // and topic, unless it names another period; "could not answer" only when there is no data.
   const fallbackFor = (question: string, first: boolean) => {
     if (first) return pageAnswer;
     const again = questionBounds(question, Date.now());
     if (again && (!named || again.label !== named.label)) return null;
-    return answer || timeQuestion ? pageAnswer : null;
+    return answer || timeQuestion ? { text: ownText(question), reaction: null } : null;
   };
-  // "zet het in een tabel", "only the commits, per day": ax lays out what it found itself.
-  const ownAnswer = (question: string, first: boolean) => {
+  // Another period in a follow-up ("wat gebeurde er vandaag?"): ax reads and answers that period.
+  const periodAnswer = async (question: string): Promise<string | null> => {
+    const b = questionBounds(question, Date.now());
+    if (!b) return null;
+    const r = await callTool(connection.id, 'ax_history', { query: '', limit: 200, ...AS_JSON, ...(b.since && b.until ? { since: b.since, until: b.until } : {}), ...filters }).catch(() => null);
+    const parsed = r ? readHistory(r) : null;
+    if (!parsed) return null;
+    const words = periodWords(b.label, languageOf(question)).toLowerCase();
+    return composeAnswer(question, parsed, [], { words, since: b.since, until: b.until }).join('\n\n');
+  };
+  const periodInWords = (lang: 'nl' | 'en') => {
+    if (!named || !bounds.since) return null;
+    const day = (d: string) => new Date(`${d}T12:00:00`).toLocaleDateString(lang === 'nl' ? 'nl-NL' : UI_LOCALE, { weekday: 'long', day: 'numeric', month: 'long' });
+    const until = bounds.until && bounds.until !== bounds.since ? ` – ${day(bounds.until)}` : '';
+    return `${periodWords(named.label, lang).toLowerCase()} (${day(bounds.since)}${until})`;
+  };
+  // ax answers these follow-ups itself, before any model: a correction about the date, the
+  // same or another period, and a layout of what it found ("zet het in een tabel").
+  const ownAnswer = async (question: string, first: boolean) => {
     if (first) return null;
-    // The same period asked again ("wat is er gisteren gedaan?"): ax's own answer for it.
+    const lang = languageOf(question);
+    const fix = correctionAnswer(question, Date.now(), periodInWords(lang), lang, UI_LOCALE);
+    if (fix) return { text: fix, reaction: null };
     const again = questionBounds(question, Date.now());
-    if (again && named && again.label === named.label && topicOf(question).words.length === 0 && (periodQuestion || timeQuestion)) return pageAnswer;
+    const bare = topicOf(question).words.length === 0;
+    if (again && named && again.label === named.label && bare && (periodQuestion || timeQuestion)) return { text: ownText(question), reaction: null };
+    if (again && (!named || again.label !== named.label)) {
+      const text = await periodAnswer(question);
+      if (text) return { text, reaction: null };
+    }
     const ask = layoutAsk(question);
-    const text = ask ? layoutAnswer(answer, ask, languageOf(question), time, dayLabel) : null;
-    if (text) return { text, reaction: '📋' };
+    const text = ask ? layoutAnswer(answer, ask, lang, time, dayLabel) : null;
+    if (text) return { text, reaction: null };
     // A follow-up about code, rules, calls, status, specs or notes goes to Ask ax's router.
-    if (!ask && isAskAxQuestion(question)) return { text: question, reaction: '🧭', view: 'ask' };
+    if (!ask && isAskAxQuestion(question)) return { text: question, reaction: null, view: 'ask' };
     return null;
   };
   const renderAnswer = (m: ChatMessage, first: boolean) => {
@@ -523,7 +556,7 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
       {named && named.period !== period && <p className="ga-period-note hint" data-testid="history-period-note"><Icon name="calendar" /> Using {named.label} from your question{period !== 'all' || named.period === 'all' ? `, not ${PERIOD_LABEL[period]}` : ''}.</p>}
       {waiting
         ? <PageCard className="history-reply hx-reply" title="Answer"><div className="card-body"><Thinking /></div></PageCard>
-        : <AnswerChat chatKey="history" seed={text} ready={!history.error && (answer !== null || timeQuestion)} requestFor={requestFor} pageFirst={timeQuestion || periodQuestion} summarize={periodQuestion} fallback={pageAnswer} fallbackFor={fallbackFor} ownAnswer={ownAnswer} ground={ground} renderAnswer={renderAnswer} title="Answer" />}
+        : <AnswerChat chatKey="history" seed={text} ready={!history.error && (answer !== null || timeQuestion)} requestFor={requestFor} pageFirst={timeQuestion || periodQuestion} summarize={periodQuestion} fallback={pageAnswer} fallbackFor={fallbackFor} ownAnswer={ownAnswer} ground={ground} renderAnswer={renderAnswer} scope={[periodName, ...Object.entries(filters).map(([k, v]) => `${k}: ${v}`)]} title="Answer" />}
       {waiting ? null
         : history.error || !answer ? <Empty icon="warning" title="The history could not be read">{history.error ? history.error.split('\n')[0] : 'The answer was not in the expected form.'} <button type="button" className="btn btn-subtle btn-sm" onClick={() => void history.refetch()}>Try again</button></Empty>
         : answer.kind === 'overview' ? (

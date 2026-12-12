@@ -584,7 +584,8 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
       await frame.getByRole('button', { name: 'Search', exact: true }).click();
       await expect(frame.getByTestId('model-answer')).toBeVisible({ timeout: 60_000 });
       await expect(frame.getByTestId('model-answer').and(frame.locator('[data-done=true]'))).toBeVisible({ timeout: 120_000 });
-      await expect(frame.getByTestId('chat-reaction').first()).toBeVisible();
+      // ax puts no reaction of its own on the question once the answer is there.
+      await expect(frame.getByTestId('chat-msg-user').first().getByTestId('chat-reaction')).toHaveCount(0);
       await page.waitForTimeout(600);
     },
   },
@@ -631,8 +632,38 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
     },
   },
   {
-    // History as a chat with ax: two turns (the follow-up keeps the context), the model's reaction
-    // and one of yours on the question, and the reaction picker opened from the hover bar of the
+    // A period chat laid out as a table by ax itself ("zet het in een tabel"): full column
+    // width, rendered links to the commit and the pull request, no code comment in the DOM.
+    name: 'ax-admin-detail-history-chat-table', route: '/#/memory/history',
+    ready: async (page) => {
+      await mockAnswerModel(page, () => ({ reaction: '', text: '' }));
+      const frame = page.locator('.page-frame:not([hidden])');
+      await frame.getByRole('searchbox', { name: 'Search all history' }).fill('wat deed je gisteren');
+      await frame.getByRole('button', { name: 'Search', exact: true }).click();
+      const chat = frame.getByTestId('answer-chat');
+      await expect(chat.getByTestId('chat-msg-assistant').first().getByTestId('history-reply')).toBeVisible({ timeout: 30_000 });
+      await expect(chat.getByTestId('chat-scope')).toContainText('Yesterday');
+      await chat.getByTestId('chat-composer').fill('kan je die in een lijstje uitschrijven, bijvoorbeeld in een tabel?');
+      await chat.getByTestId('chat-composer').press('Enter');
+      const table = chat.getByTestId('chat-msg-assistant').nth(1).locator('table.admin-table');
+      await expect(table).toBeVisible({ timeout: 30_000 });
+      await expect(table.getByRole('link', { name: '#42' })).toHaveAttribute('href', 'https://github.com/acme/ledger/pull/42');
+      await expect(table.getByRole('link', { name: /^[0-9a-f]{7}$/ }).first()).toHaveAttribute('href', /^https:\/\/github\.com\/acme\/ledger\/commit\/[0-9a-f]+$/);
+      await expect(chat).not.toContainText('](http');
+      await expect(chat).not.toContainText('fixed-list');
+      // The table spans the reading column; no ax reaction on the questions.
+      const widths = await chat.evaluate((el) => [el.querySelector('table.admin-table')!.getBoundingClientRect().width, el.querySelector('.chat-msg--assistant .chat-col')!.getBoundingClientRect().width]);
+      expect(widths[0]).toBeGreaterThan(widths[1]! - 4);
+      await expect(chat.getByTestId('chat-msg-user').getByTestId('chat-reaction')).toHaveCount(0);
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+      await page.setViewportSize({ width: 1440, height: 1200 });
+      await chat.evaluate((el) => { el.scrollIntoView({ block: 'start' }); el.closest('.content')?.scrollBy(0, -12); el.querySelector('.chat-thread')?.scrollTo(0, 1e6); });
+      await page.waitForTimeout(600);
+    },
+  },
+  {
+    // History as a chat with ax: two turns (the follow-up keeps the context), your reaction on
+    // the question (ax adds none), and the reaction picker opened from the hover bar of the
     // latest answer. The answer model is mocked, so the picture needs no model.
     name: 'ax-admin-detail-history-chat-thread', route: '/#/memory/history',
     ready: async (page) => {
@@ -649,15 +680,16 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
       await chat.getByTestId('chat-composer').press('Enter');
       await expect(chat.getByTestId('chat-msg-assistant')).toHaveCount(2);
       await expect(chat.getByTestId('chat-msg-assistant').nth(1).locator('[data-done=true]').first()).toBeVisible({ timeout: 30_000 });
-      // Your reaction next to ax's on the question.
+      // A normal question and answer leave no reaction of ax; yours is the only one.
       const question = chat.getByTestId('chat-msg-user').first();
+      await expect(question.getByTestId('chat-reaction')).toHaveCount(0);
       await question.hover();
       await question.getByRole('button', { name: 'Add reaction' }).first().click();
       const picker = page.getByTestId('emoji-picker');
       await picker.getByRole('textbox', { name: 'Search emoji' }).fill('tada');
       await expect(picker.getByRole('option').first()).toHaveAccessibleName('party popper');
       await picker.getByRole('textbox', { name: 'Search emoji' }).press('Enter');
-      await expect(question.getByTestId('chat-reaction')).toHaveCount(2);
+      await expect(question.getByTestId('chat-reaction')).toHaveCount(1);
       // More: Edit & resend on your messages, Regenerate on answers.
       await question.hover();
       await question.getByRole('button', { name: 'More actions' }).click();

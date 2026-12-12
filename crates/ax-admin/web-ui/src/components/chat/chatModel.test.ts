@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   ask, asMarkdown, busy, contextFor, CONTEXT_CHARS, editAndResend, emptyChat, loadChat, looksLikeQuestion, questionOf, quote,
-  reactionCount, regenerate, remove, saveChat, setAxReaction, toggleReaction, update, type Chat,
+  reactionCount, regenerate, remove, saveChat, setAxReaction, toggleReaction, update, markLooking, settleReply, LOOKING, type Chat,
 } from './chatModel.ts';
 import type { KeyValueStore } from './emojiModel.ts';
 
@@ -170,4 +170,22 @@ test("a routed answer keeps its view across a reload", () => {
   const r = ask(emptyChat('q'), 'q');
   saveChat(store, 'search', update(r.chat, r.replyId, { text: 'wie roept record_payment aan?', state: 'done', byPage: true, view: 'ask' }));
   assert.equal(loadChat(store, 'search').messages[1]!.view, 'ask');
+});
+
+test('a normal question and answer leave no reaction of ax on the question', () => {
+  const r = ask(emptyChat('q'), 'wat deed ik gisteren');
+  let chat = update(r.chat, r.replyId, { text: 'Je werkte aan', state: 'streaming' });
+  chat = settleReply(chat, r.replyId, { text: 'Je werkte aan de history.', state: 'done' });
+  assert.deepEqual(chat.messages[0]!.reactions, []);
+});
+
+test('only a slow answer gets 👀, and it goes when the answer arrives; the person’s reactions stay', () => {
+  const r = ask(emptyChat('q'), 'q');
+  let chat = toggleReaction(r.chat, r.questionId, '🎉');
+  chat = markLooking(chat, r.replyId);
+  assert.deepEqual(chat.messages[0]!.reactions.map((x) => [x.emoji, x.ax, x.mine]), [[LOOKING, true, false], ['🎉', false, true]]);
+  chat = settleReply(chat, r.replyId, { text: 'done', state: 'done' });
+  assert.deepEqual(chat.messages[0]!.reactions.map((x) => [x.emoji, x.ax, x.mine]), [['🎉', false, true]]);
+  // An answer already written is not marked afterwards.
+  assert.deepEqual(markLooking(chat, r.replyId), chat);
 });

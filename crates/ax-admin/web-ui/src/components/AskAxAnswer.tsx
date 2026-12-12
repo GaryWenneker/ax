@@ -111,7 +111,7 @@ export default function AskAxAnswer({ question, onAsk }: { question: string; onA
       {writing ? <Thinking label="ax's model is writing" />
         : checked && !checked.empty ? (
           <div className="ask-model" data-testid="ask-model">
-            <Markdown text={checked.text} />
+            <Markdown text={checked.text} urls />
             <p className="hint ask-check"><Icon name="shield" /> {lang === 'nl' ? 'Geschreven door ax\'s lokale model, gecontroleerd tegen de bronnen hieronder' : 'Worded by ax\'s local model, checked against the sources below'}{checked.dropped > 0 ? (lang === 'nl' ? `; ${checked.dropped} regel(s) zonder bron weggelaten` : `; ${checked.dropped} line(s) without a source left out`) : ''}.</p>
           </div>
         ) : null}

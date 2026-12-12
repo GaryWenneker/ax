@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { layoutAnswer, layoutAsk } from './followUp.ts';
+import { correctionAnswer, layoutAnswer, layoutAsk } from './followUp.ts';
 import type { HistoryAnswer } from './historyModel.ts';
 
 const answer: HistoryAnswer = {
@@ -34,4 +34,13 @@ test('the period is laid out as a table, newest first, commits linked to their f
   assert.match(commits, /^- D2026-12-11 t3000 · \[27aec47\]/);
   assert.equal(layoutAnswer({ kind: 'search', entries: [], chats: [] }, layoutAsk('tabel')!, 'nl', time, day), null);
   assert.equal(layoutAnswer({ ...answer, days: [] }, layoutAsk('tabel')!, 'nl', time, day), 'Er is niets om op een rij te zetten in deze periode.');
+});
+
+test('a correction about the day is answered from the clock, in the language of the message', () => {
+  const sat = new Date(2026, 11, 12, 12, 30).getTime();
+  assert.equal(correctionAnswer('dat klopt niet. het is zaterdag.', sat, 'gisteren (vrijdag 11 december)', 'nl', 'en-GB'),
+    'Klopt, vandaag is zaterdag 12 december; gisteren was vrijdag 11 december. Het overzicht hierboven ging over gisteren (vrijdag 11 december).');
+  assert.match(correctionAnswer("that's wrong, today is Saturday", sat, null, 'en', 'en-GB')!, /^Right, today is Saturday 12 December; yesterday was Friday 11 December\.$/);
+  assert.equal(correctionAnswer('wat gebeurde er vandaag?', sat, null, 'nl', 'en-GB'), null);
+  assert.equal(correctionAnswer('dat klopt niet', sat, null, 'nl', 'en-GB'), null);
 });

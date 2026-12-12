@@ -117,3 +117,20 @@ export function layoutAnswer(answer: HistoryAnswer | null, ask: LayoutAsk, lang:
   }
   return out.join('\n').trim();
 }
+
+const CORRECTION = /\b(klopt niet|niet waar|dat is fout|onjuist|that'?s (not right|wrong)|not true|that is wrong|wrong)\b/i;
+const WEEKDAY = /\b(maandag|dinsdag|woensdag|donderdag|vrijdag|zaterdag|zondag|monday|tuesday|wednesday|thursday|friday|saturday|sunday|vandaag|today)\b/i;
+
+/**
+ * A correction about the date ("dat klopt niet. het is zaterdag."): ax answers it from the
+ * clock, never from the model, saying what today is and which period the chat was about.
+ * `period` is that period in words with its dates, such as "gisteren (vrijdag 11 december)".
+ */
+export function correctionAnswer(question: string, now: number, period: string | null, lang: Lang, locale: string): string | null {
+  if (!CORRECTION.test(question) || !WEEKDAY.test(question)) return null;
+  const day = (ms: number) => new Date(ms).toLocaleDateString(lang === 'nl' ? 'nl-NL' : locale, { weekday: 'long', day: 'numeric', month: 'long' });
+  const today = day(now);
+  const yesterday = day(now - 86_400_000);
+  if (lang === 'nl') return `Klopt, vandaag is ${today}; gisteren was ${yesterday}.${period ? ` Het overzicht hierboven ging over ${period}.` : ''}`;
+  return `Right, today is ${today}; yesterday was ${yesterday}.${period ? ` The overview above was about ${period}.` : ''}`;
+}

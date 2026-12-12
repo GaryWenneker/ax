@@ -225,6 +225,7 @@ export function SearchPage() {
           ready
           title="Answer"
           about="over the top results"
+          scope={[`Top ${sources.length} results`, ...sources.slice(0, 3).map((h) => h.name)]}
           placeholder="Ask a follow-up about this code…"
           requestFor={requestFor}
           ownAnswer={ownAnswer}

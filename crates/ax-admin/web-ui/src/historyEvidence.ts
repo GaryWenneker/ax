@@ -13,7 +13,7 @@ kan kun kunt je jij jou jouw u mij me mijn ik we wij ons onze in een de het het 
 wat wie wanneer waarom hoe welke welk waar wel niet nog al allemaal alles iets niets veel meer
 met over aan op van voor naar bij tot uit om door tegen sinds betrekking aanzien opzicht
 lijst lijstje opsommen opsomming noemen geven geef laat zien vertel vertellen samenvatten samenvatting overzicht
-heb hebt heeft hebben had hadden ben bent is zijn was waren wordt worden werd gedaan doen deed gemaakt maken
+heb hebt heeft hebben had hadden ben bent is zijn was waren wordt worden werd gedaan doen deed gemaakt maken gebeurd gebeurde gebeurden gebeuren happened happen
 verleden eerder vroeger ooit gisteren vandaag week maand jaar afgelopen vorige deze laatst laatste
 graag even eens alsjeblieft aub dus ook nu toen dan maar en of
 can could would will you your me my i we our us in a an the that this these those there here

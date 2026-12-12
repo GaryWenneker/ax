@@ -89,6 +89,27 @@ export function update(chat: Chat, id: string, patch: Partial<Omit<ChatMessage, 
   return { ...chat, messages: chat.messages.map((m) => (m.id === id ? { ...m, ...patch } : m)) };
 }
 
+/** ax's only reaction of its own: 👀 on a question while a slow answer is being looked up. */
+export const LOOKING = '👀';
+
+/** A question waits long for its answer: ax marks it with 👀 (never a decorative emoji). */
+export function markLooking(chat: Chat, replyId: string): Chat {
+  const q = questionOf(chat, replyId);
+  const reply = chat.messages.find((m) => m.id === replyId);
+  if (!q || !reply || (reply.state !== 'pending' && !(reply.state === 'streaming' && !reply.text))) return chat;
+  return setAxReaction(chat, q.id, LOOKING);
+}
+
+/**
+ * An answer arrives (or ends): it is changed with `patch`, and ax's 👀 on its question
+ * goes away. A normal question and answer leave no reaction of ax; the person's stay.
+ */
+export function settleReply(chat: Chat, replyId: string, patch: Partial<Omit<ChatMessage, 'id' | 'role'>>): Chat {
+  const next = update(chat, replyId, patch);
+  const q = questionOf(next, replyId);
+  return q && q.reactions.some((r) => r.ax) ? setAxReaction(next, q.id, null) : next;
+}
+
 /** Sets ax's reaction on a message (the model's emoji on the question), replacing an earlier one of ax. */
 export function setAxReaction(chat: Chat, id: string, emoji: string | null): Chat {
   return {

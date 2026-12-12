@@ -194,6 +194,14 @@ When the facts are numbered ([1], [2], ...):
 - End each bullet with the numbers of its facts, like [1] or [2][5]. Cite only numbers from FOUND.
 - Never copy a fact that ends in … ; say what it did in your own words.
 
+When the facts are a period without numbers (History with days, chats, requests and commits):
+- The question asks what was done in that period; \"you\" and \"je\" mean the developer and their agents. There was work: never say there was none.
+- Write 2 to 4 bullets about the main work of the period, each in your own words and in the past tense. Do not copy a request or a commit subject, and do not count things.
+- Example FOUND: 2026-12-11 commit: Ledger: total in integer cents, never floats (#42); 2026-12-11 chat: Round invoice totals to whole cents
+- Example answer:
+  - Fixed the ledger total by storing amounts as whole cents
+  - Made invoice totals round each line the same way
+
 Answer format:
 - First line: exactly one emoji as your reaction to the question (for example 👍 🎉 🤔 🔍 ✅), nothing else on that line.
 - Then a short Markdown answer: a few bullets or short paragraphs, a heading only when it helps. Keep it under 180 words.
@@ -254,14 +262,44 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 }
 
 /// Lines from an `ax_history` JSON answer (overview by day, or a search).
+/// The days of a period overview. `ax_history` in JSON gives a period as flat `chats` and
+/// `commits` (no `days`): they are grouped per local day here, so the model sees them.
+fn period_days(history: &Value) -> Vec<Value> {
+    if let Some(days) = history.get("days").and_then(Value::as_array) {
+        return days.clone();
+    }
+    let chats = history.get("chats").and_then(Value::as_array);
+    let commits = history.get("commits").and_then(Value::as_array);
+    if chats.is_none() && commits.is_none() {
+        return Vec::new();
+    }
+    let mut days: std::collections::BTreeMap<String, (Vec<Value>, Vec<Value>, u64)> = Default::default();
+    for chat in chats.into_iter().flatten() {
+        let turns = chat.get("turns").and_then(Value::as_array);
+        let last = turns
+            .into_iter()
+            .flatten()
+            .filter_map(|t| t.get("atMs").and_then(Value::as_i64))
+            .max()
+            .unwrap_or(0);
+        let entry = days.entry(day_of(last)).or_default();
+        entry.2 += turns.map_or(0, Vec::len) as u64;
+        entry.0.push(chat.clone());
+    }
+    for commit in commits.into_iter().flatten() {
+        let at = commit.get("atMs").and_then(Value::as_i64).unwrap_or(0);
+        days.entry(day_of(at)).or_default().1.push(commit.clone());
+    }
+    days.into_iter()
+        .rev()
+        .map(|(day, (chats, commits, requests))| json!({"day": day, "chats": chats, "commits": commits, "requests": requests}))
+        .collect()
+}
+
 fn history_lines(history: &Value) -> Vec<String> {
     let mut out = Vec::new();
-    for day in history
-        .get("days")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
+    for day in period_days(history) {
+        let day = &day;
         out.push(format!(
             "Day {} ({} requests)",
             text(day, "day"),
@@ -1064,9 +1102,24 @@ mod tests {
         ));
         assert!(ctx.contains("[2] 2026-12-10 commit: Vault: keep engrams (#42)\n"));
         assert!(!ctx.contains("skipped") && !ctx.contains("raw"), "{ctx}");
-        for needle in ["[2][5]", "past tense", "Merge facts", "not about the topic"] {
+        for needle in ["[2][5]", "past tense", "Merge facts", "not about the topic", "a period without numbers", "Do not copy a request", "never say there was none"] {
             assert!(SYSTEM_PROMPT.contains(needle), "{needle}");
         }
+    }
+
+    #[test]
+    fn a_flat_period_overview_reaches_the_model() {
+        let at = 1_796_990_000_000_i64;
+        let history = json!({
+            "sinceMs": 0, "untilMs": 0,
+            "chats": [{"title": "Round invoice totals", "session": "s1", "turns": [{"atMs": at, "request": "fix the cents"}]}],
+            "commits": [{"atMs": at, "hash": "27aec47", "subject": "Ledger: never floats (#42)"}]
+        });
+        let (ctx, _) = build_context(Some(&history), None, 10_000);
+        assert!(ctx.contains("- chat \"Round invoice totals\" (1 turns)"), "{ctx}");
+        assert!(ctx.contains("- commit: Ledger: never floats (#42)"), "{ctx}");
+        assert!(ctx.contains(&format!("Day {} (1 requests)", day_of(at))), "{ctx}");
+        assert_ne!(ctx.trim(), "(nothing found)");
     }
 
     #[test]
@@ -1164,5 +1217,34 @@ mod tests {
     fn day_names_are_civil_dates() {
         assert_eq!(day_of(0), "1970-01-01");
         assert_eq!(day_of(1_765_497_600_000), "2025-12-12");
+    }
+}
+
+#[cfg(all(test, feature = "neural-answer"))]
+mod period_probe {
+    use super::*;
+
+    /// Prints what the answer model writes for a period question and what survives the
+    /// grounding check (AX_MODELS_DIR with a model on, HISTORY_JSON an ax_history overview).
+    #[test]
+    #[ignore]
+    fn probe_period_summary() {
+        let path = std::env::var("HISTORY_JSON").expect("HISTORY_JSON");
+        let history: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let q = std::env::var("Q").unwrap_or("wat deed je gisteren".into());
+        let runs: usize = std::env::var("RUNS").ok().and_then(|r| r.parse().ok()).unwrap_or(3);
+        let (context, _) = build_context(Some(&history), None, CONTEXT_CAP);
+        println!("CONTEXT ({} chars):\n{}", context.len(), context.chars().take(1500).collect::<String>());
+        let mut kept = 0;
+        for i in 0..runs {
+            let mut out = String::new();
+            let stop = AtomicBool::new(false);
+            generate_blocking(SYSTEM_PROMPT, &user_block(&answer_user_turn(&q, &context)), 400, &mut |t| out.push_str(t), &stop).unwrap();
+            let (_, text) = split_reaction(&out);
+            let checked = super::super::grounded::check_answer(&text, &context, &q, is_dutch(&q));
+            if !checked.empty { kept += 1; }
+            println!("--- run {i}: dropped {} empty {}\n{out}\n=> {}", checked.dropped, checked.empty, checked.text);
+        }
+        println!("SURVIVED {kept}/{runs}");
     }
 }
