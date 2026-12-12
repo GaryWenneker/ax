@@ -1,0 +1,7 @@
+{"type":"user","sessionId":"s-1","cwd":"/work/app","uuid":"u1","timestamp":"2026-12-10T21:00:00Z","message":{"role":"user","content":"Put the ax and AX Admin versions in the footer"}}
+{"type":"assistant","sessionId":"s-1","timestamp":"2026-12-10T21:00:05Z","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"SECRET_TOOL_INPUT"}}]}}
+{"type":"user","sessionId":"s-1","timestamp":"2026-12-10T21:00:06Z","message":{"content":[{"type":"tool_result","content":"TOOL_RESULT_TEXT"}]}}
+{"type":"assistant","sessionId":"s-1","timestamp":"2026-12-10T21:09:00Z","message":{"content":[{"type":"thinking","thinking":"THINKING_TEXT"},{"type":"text","text":"The footer now shows both versions."}]}}
+{"type":"user","sessionId":"s-1","isMeta":true,"timestamp":"2026-12-10T21:10:00Z","message":{"content":"<local-command-caveat>x</local-command-caveat>"}}
+{"type":"user","sessionId":"s-1","isSidechain":true,"timestamp":"2026-12-10T21:11:00Z","message":{"content":"SUBAGENT_PROMPT"}}
+{"type":"summary","summary":"SUMMARY_TEXT","leafUuid":"u1"}

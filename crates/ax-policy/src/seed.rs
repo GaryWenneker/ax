@@ -124,6 +124,10 @@ const TEMPLATES: &[Template] = &[
         rel: "skills/pnpm-release-age/SKILL.md",
         body: include_str!("../templates/skills/pnpm-release-age/SKILL.md"),
     },
+    Template {
+        rel: "skills/import-chats/SKILL.md",
+        body: include_str!("../templates/skills/import-chats/SKILL.md"),
+    },
 ];
 
 /// Relative path + embedded body within a skill directory (e.g. `SKILL.md`, `references/gauntlet.md`).

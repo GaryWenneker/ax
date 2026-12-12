@@ -659,19 +659,29 @@ pub async fn list_unassigned() -> Result<Vec<UnassignedConversation>, String> {
 /// (`None` drops it from the bucket without importing). Returns the turns written.
 pub async fn assign_unassigned(uuid: &str, root: Option<&Path>) -> Result<usize, String> {
     let home = crate::store::open_pool().await.map_err(|e| e.to_string())?;
-    let body: Option<String> = sqlx::query_scalar(
-        "SELECT body_json FROM ax_import_unassigned WHERE conversation_uuid = ?",
+    let row: Option<(String, String)> = sqlx::query_as(
+        "SELECT source, body_json FROM ax_import_unassigned WHERE conversation_uuid = ?",
     )
     .bind(uuid)
     .fetch_optional(&home)
     .await
     .map_err(|e| e.to_string())?;
-    let body = body.ok_or_else(|| format!("no unassigned conversation {uuid}"))?;
+    let (source, body) = row.ok_or_else(|| format!("no unassigned conversation {uuid}"))?;
     let mut written = 0;
     if let Some(root) = root {
         if crate::project_store::history_db_path(root).is_none() {
             return Err(format!("{} is not an ax project", root.display()));
         }
+    }
+    if let (Some(root), true) = (root, source.starts_with("import:")) {
+        // A vendor chat the chat import parked (chat_sources).
+        let value: Value =
+            serde_json::from_str(&body).map_err(|_| "the stored chat cannot be read")?;
+        let pool = crate::project_store::open_project_pool(root)
+            .await
+            .map_err(|e| e.to_string())?;
+        written = crate::chat_sources::write_parked(&pool, root, &value).await?;
+    } else if let Some(root) = root {
         let conversation = serde_json::from_str::<Value>(&body)
             .ok()
             .as_ref()

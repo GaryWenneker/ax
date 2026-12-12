@@ -4290,13 +4290,141 @@ async fn history_import_tool(ax: &Ax, action: &str, params: &Value) -> Result<Va
             Ok(json!({ "text": text, "turns": turns }))
         }
         other => Err(format!(
-            "unknown ax_history action {other:?}: use import, unassigned, assign or drop"
+            "unknown ax_history action {other:?}: use sources, import, import_status, unassigned, assign or drop"
         )),
+    }
+}
+
+/// `ax_history` actions for the chats of the agents on this machine:
+/// `sources` (per vendor: found, new, already indexed; writes nothing),
+/// `import` with `vendor` (one vendor or `all`; `dryRun`, `since`, `project`)
+/// and `import_status` (`jobId`). A run that takes longer than a moment goes on
+/// in the background and answers with its job id. Same fields as
+/// `ax history import --vendor … --json`.
+async fn history_chat_import_tool(action: &str, params: &Value) -> Result<Value, String> {
+    use ax_usage::chat_sources as cs;
+    let text = |key: &str| {
+        params
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+    };
+    if action == "import_status" {
+        let id = text("jobId").ok_or("import_status needs jobId")?;
+        let mut status = cs::job_status(&id).ok_or_else(|| format!("no import job {id}"))?;
+        status["text"] = json!(chat_job_text(&status));
+        return Ok(status);
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64);
+    let options = chat_import_options(
+        text("vendor").as_deref(),
+        action == "sources" || params.get("dryRun").and_then(Value::as_bool) == Some(true),
+        text("since").as_deref(),
+        text("project").as_deref(),
+        now,
+    )?;
+    let home = cs::SourceHome::detect().ok_or("no home folder to find agent chats in")?;
+    if options.dry_run {
+        let report = cs::import_chats(&home, &options, &ax_context::directory::chat_place).await?;
+        let mut out = serde_json::to_value(&report).map_err(|e| e.to_string())?;
+        out["text"] = json!(cs::format_report(&report));
+        return Ok(out);
+    }
+    let id = cs::start_import_job(home, options, &ax_context::directory::chat_place);
+    // A short run answers at once; a long one is followed with import_status.
+    let wait_until = std::time::Instant::now() + CHAT_IMPORT_WAIT;
+    loop {
+        let status = cs::job_status(&id).ok_or("the import job went missing")?;
+        if status["status"] != "running" || std::time::Instant::now() >= wait_until {
+            let mut out = match status.get("report") {
+                Some(report) if report.is_object() => {
+                    let mut out = report.clone();
+                    out["jobId"] = status["jobId"].clone();
+                    out["status"] = status["status"].clone();
+                    out
+                }
+                _ => status.clone(),
+            };
+            out["text"] = json!(chat_job_text(&status));
+            return Ok(out);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
+/// How long `ax_history action=import` waits for a run before it answers with the job id.
+const CHAT_IMPORT_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The options of a chat import, from the `ax_history` / `ax history import` arguments.
+pub fn chat_import_options(
+    vendor: Option<&str>,
+    dry_run: bool,
+    since: Option<&str>,
+    project: Option<&str>,
+    now_ms: i64,
+) -> Result<ax_usage::chat_sources::ImportOptions, String> {
+    let since_ms = match since {
+        Some(text) => Some(
+            ax_memory::period_since(text, now_ms)
+                .ok_or("since takes a date (YYYY-MM-DD) or a period")?,
+        ),
+        None => None,
+    };
+    let project = match project {
+        Some(path) => {
+            let path = std::path::PathBuf::from(path);
+            let path = path.canonicalize().unwrap_or(path);
+            if ax_usage::history_db_path(&path).is_none() {
+                return Err(format!("{} is not an ax project", path.display()));
+            }
+            Some(path)
+        }
+        None => None,
+    };
+    Ok(ax_usage::chat_sources::ImportOptions {
+        vendors: ax_usage::chat_sources::parse_vendors(vendor)?,
+        dry_run,
+        since_ms,
+        project,
+        ..Default::default()
+    })
+}
+
+fn chat_job_text(status: &Value) -> String {
+    let id = status["jobId"].as_str().unwrap_or("");
+    match status["status"].as_str() {
+        Some("done") => serde_json::from_value::<ax_usage::chat_sources::ChatImportReport>(
+            status["report"].clone(),
+        )
+        .map(|r| ax_usage::chat_sources::format_report(&r))
+        .unwrap_or_else(|_| "Import done.".into()),
+        Some("failed") => format!(
+            "Import {id} failed: {}",
+            status["error"].as_str().unwrap_or("unknown error")
+        ),
+        _ => {
+            let p = &status["progress"];
+            format!(
+                "Import {id} is running: {} of {} chats read ({}), {} new turns so far. Follow it with ax_history action=import_status jobId={id}.",
+                p["sessionsDone"], p["sessionsTotal"], p["vendor"].as_str().unwrap_or(""), p["newTurns"]
+            )
+        }
     }
 }
 
 async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
     if let Some(action) = params.get("action").and_then(Value::as_str) {
+        let vendor_import = matches!(action, "sources" | "import_status")
+            || (action == "import"
+                && params.get("path").is_none()
+                && params.get("dataBase64").is_none());
+        if vendor_import {
+            return history_chat_import_tool(action, &params).await;
+        }
         return history_import_tool(ax, action, &params).await;
     }
     // `ids`: the changed files of many commits at once (a period's file tree), two git
@@ -4406,8 +4534,11 @@ async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
     // most once in CHAT_IMPORT_EVERY_MS, so a page that reads many weeks in a row does not
     // scan the chat folders for each of them.
     if chat_import_due(now) {
-        let _ = ax_usage::chat_import::import_new_claude_chats(&ax_context::directory::chat_place)
-            .await;
+        // Every vendor's new chats, in the background: a first run reads them all.
+        tokio::spawn(ax_usage::chat_sources::import_new_chats(
+            &ax_context::directory::chat_place,
+            None,
+        ));
     }
     if params.get("conversations").and_then(Value::as_bool) != Some(true) {
         let depth =

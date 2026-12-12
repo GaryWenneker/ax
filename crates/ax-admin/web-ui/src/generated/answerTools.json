@@ -626,7 +626,9 @@
         "properties": {
           "action": {
             "enum": [
+              "sources",
               "import",
+              "import_status",
               "unassigned",
               "assign",
               "drop"
@@ -693,6 +695,9 @@
             },
             "type": "array"
           },
+          "jobId": {
+            "type": "string"
+          },
           "kind": {
             "description": "user, assistant",
             "type": "string"
@@ -724,6 +729,10 @@
             "type": "string"
           },
           "until": {
+            "type": "string"
+          },
+          "vendor": {
+            "description": "import: agent chats of all, claude, codex, cursor-cli, copilot-cli",
             "type": "string"
           }
         },

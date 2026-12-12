@@ -45,6 +45,7 @@ const RECOMMENDED: &[&str] = &[
     "skill:systematic-debugging",
     "skill:tdd",
     "skill:design-first",
+    "skill:import-chats",
     // Machine scope.
     "skill:review-loop",
     "skill:pr-review-comments",

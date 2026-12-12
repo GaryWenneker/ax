@@ -326,6 +326,7 @@ enum Commands {
         json: bool,
     },
     /// When did I change X: dated agent turns and git commits for a file, symbol, or topic.
+    /// `ax history import --vendor all` imports the chats of every agent on this machine;
     /// `ax history import <export.zip|conversations.json>` imports a claude.ai data export.
     History {
         query: Option<String>,
@@ -358,9 +359,21 @@ enum Commands {
         all: bool,
         #[arg(
             long,
-            help = "Import Claude Code chats (~/.claude/projects) into the history first; with --since only those changed since then"
+            help = "Import the chats of every agent on this machine first (same as `ax history import --vendor all`); with --since only those since then"
         )]
         import_chats: bool,
+        #[arg(
+            long,
+            help = "With import: the agent chats of this vendor instead of a claude.ai export: all, claude, codex, cursor-cli, copilot-cli"
+        )]
+        vendor: Option<String>,
+        #[arg(
+            long,
+            help = "With import: per vendor, the chats found, new and already indexed; writes nothing"
+        )]
+        sources: bool,
+        #[arg(long, help = "With import --vendor: no output")]
+        quiet: bool,
         #[arg(
             long,
             requires = "conversations",
@@ -3175,6 +3188,9 @@ async fn async_main() {
             conversations,
             all,
             import_chats,
+            vendor,
+            sources,
+            quiet,
             session,
             from_session,
             agent,
@@ -3186,15 +3202,29 @@ async fn async_main() {
             depth,
             json,
         }) => {
-            if query.as_deref() == Some("import") {
+            if query.as_deref() == Some("import") && (vendor.is_some() || sources || export.is_none()) {
+                if export.is_some() {
+                    Err("--vendor imports agent chats; leave out the EXPORT file".to_string())
+                } else {
+                    commands::memory::run_chat_import(
+                        vendor.as_deref(),
+                        dry_run || sources,
+                        since.as_deref(),
+                        project.as_deref(),
+                        json,
+                        quiet,
+                    )
+                    .await
+                }
+            } else if query.as_deref() == Some("import") {
                 match export {
                     Some(export) => {
                         commands::memory::run_history_import(export, project, dry_run, json).await
                     }
                     None => Err("ax history import needs the claude.ai export: a .zip or conversations.json".to_string()),
                 }
-            } else if export.is_some() || project.is_some() || dry_run {
-                Err("EXPORT, --project and --dry-run go with `ax history import`".to_string())
+            } else if export.is_some() || project.is_some() || dry_run || vendor.is_some() || sources || quiet {
+                Err("EXPORT, --project, --dry-run, --vendor, --sources and --quiet go with `ax history import`".to_string())
             } else {
             let range = commands::memory::HistoryRange {
                 since,
