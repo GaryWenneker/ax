@@ -94,7 +94,7 @@ export function SearchPage() {
   const asking = models.answer !== null && natural;
   const sources = useMemo(() => hits.slice(0, 6), [hits]);
   const symbols = useMemo(() => answerSymbols(sources), [sources]);
-  const requestFor = (question: string, conversation: ContextTurn[]) => ({ action: 'code', question, symbols, conversation });
+  const requestFor = (question: string, conversation: ContextTurn[]) => ({ action: 'code', question, symbols, earlierTurns: conversation });
   const ground = (text: string, done: boolean) => {
     const evidence = codeEvidence(symbols);
     const lang = languageOf(term);
