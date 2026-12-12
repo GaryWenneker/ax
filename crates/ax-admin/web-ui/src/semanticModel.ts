@@ -1,14 +1,42 @@
-// How the answers of `ax_neural_model` read for the Semantic search section of Settings.
+// How the answers of `ax_neural_model` read for the Local models section of Settings:
+// embedding models (search by meaning) and answer models (write answers).
+
+export type ModelKind = 'embedding' | 'generative';
+export type Capability = 'search' | 'answers';
 
 export interface SemanticModel {
   id: string;
   name: string;
+  /** `embedding` finds by meaning and cannot write text; `generative` writes answers. */
+  kind: ModelKind;
+  capabilities: Capability[];
+  /** Short plain text, such as "Fastest". Empty when the server does not say. */
+  speed: string;
   sizeBytes: number;
   languages: string;
   license: string;
   recommended: boolean;
   installed: boolean;
+  /** Embedding: semantic search uses it. Generative: ax uses it for answers. */
   active: boolean;
+}
+
+/** The catalogue with what the server says about answers. */
+export interface Catalog {
+  models: SemanticModel[];
+  /** Whether this ax can run an answer model at all. */
+  answerBuilt: boolean;
+  answerModel: string | null;
+  /** The answer model never replaces the agent in the IDE. */
+  agentNote: string;
+}
+
+export interface AnswerState {
+  state: 'on' | 'off';
+  model: string | null;
+  modelName: string | null;
+  loaded: boolean;
+  built: boolean;
 }
 
 export type Phase = 'downloading' | 'verifying' | 'done' | 'failed';
@@ -29,6 +57,8 @@ export interface SemanticStatus {
   installed: string[];
   downloads: Download[];
   note: string | null;
+  /** The answer model, when the server reports it. */
+  answer: AnswerState | null;
 }
 
 export interface Source {
@@ -50,16 +80,56 @@ const PHASES: readonly Phase[] = ['downloading', 'verifying', 'done', 'failed'];
 /** `action=list`: the catalogue. `null` when it is not one. */
 export function parseModels(raw: unknown): SemanticModel[] | null {
   if (!isRecord(raw) || !Array.isArray(raw.models)) return null;
-  return raw.models.filter(isRecord).filter((m) => text(m.id) !== '').map((m) => ({
-    id: text(m.id),
-    name: text(m.name) || text(m.id),
-    sizeBytes: num(m.sizeBytes),
-    languages: text(m.languages),
-    license: text(m.license),
-    recommended: m.recommended === true,
-    installed: m.installed === true,
-    active: m.active === true,
-  }));
+  return raw.models.filter(isRecord).filter((m) => text(m.id) !== '').map((m) => {
+    const kind: ModelKind = m.kind === 'generative' ? 'generative' : 'embedding';
+    const caps = Array.isArray(m.capabilities) ? m.capabilities.filter((c): c is Capability => c === 'search' || c === 'answers') : [];
+    return {
+      id: text(m.id),
+      name: text(m.name) || text(m.id),
+      kind,
+      capabilities: caps.length > 0 ? caps : [kind === 'generative' ? 'answers' : 'search'],
+      speed: text(m.speed),
+      sizeBytes: num(m.sizeBytes),
+      languages: text(m.languages),
+      license: text(m.license),
+      recommended: m.recommended === true,
+      installed: m.installed === true,
+      active: m.active === true,
+    };
+  });
+}
+
+export const DEFAULT_AGENT_NOTE = 'The answer model never replaces the agent in your IDE (Copilot, Claude, Cursor, …). It only helps ax find and present information faster.';
+
+/** `action=list` with its top-level fields. `null` when it is not one. */
+export function parseCatalog(raw: unknown): Catalog | null {
+  const models = parseModels(raw);
+  if (!models || !isRecord(raw)) return null;
+  return {
+    models,
+    answerBuilt: raw.answerBuilt === true,
+    answerModel: text(raw.answerModel) || null,
+    agentNote: text(raw.agentNote) || DEFAULT_AGENT_NOTE,
+  };
+}
+
+/** The models of one kind, in catalogue order. */
+export function ofKind(models: readonly SemanticModel[], kind: ModelKind): SemanticModel[] {
+  return models.filter((m) => m.kind === kind);
+}
+
+export const CAPABILITY_LABEL: Readonly<Record<Capability, string>> = { search: 'Search by meaning', answers: 'Writes answers' };
+
+/** "123 MB · languages · speed · licence", leaving out what is unknown. */
+export function factsLine(m: SemanticModel): string {
+  return [megabytes(m.sizeBytes), m.languages, m.speed, m.license].filter((x) => x !== '').join(' · ');
+}
+
+/** The one-line state of answers. */
+export function answerLine(answer: AnswerState | null, catalog: Catalog | null): string {
+  if (catalog && !catalog.answerBuilt && !(answer?.built)) return 'This ax is built without answer models.';
+  if (answer?.state === 'on') return `Answers on with ${answer.modelName ?? answer.model ?? 'a model'}${answer.loaded ? '' : ' (loads on first use)'}`;
+  return 'Off: History answers are put together from what was found';
 }
 
 export function parseDownload(raw: unknown): Download | null {
@@ -79,6 +149,18 @@ export function parseStatus(raw: unknown): SemanticStatus | null {
     installed: Array.isArray(raw.installed) ? raw.installed.filter((x): x is string => typeof x === 'string') : [],
     downloads: Array.isArray(raw.downloads) ? raw.downloads.map(parseDownload).filter((d): d is Download => d !== null) : [],
     note: text(raw.note) || null,
+    answer: parseAnswerState(raw.answer),
+  };
+}
+
+function parseAnswerState(raw: unknown): AnswerState | null {
+  if (!isRecord(raw)) return null;
+  return {
+    state: raw.state === 'on' ? 'on' : 'off',
+    model: text(raw.model) || null,
+    modelName: text(raw.modelName) || null,
+    loaded: raw.loaded === true,
+    built: raw.built !== false,
   };
 }
 
@@ -123,12 +205,44 @@ export function stateLine(status: SemanticStatus, download: Download | null): st
   return 'Off: recall finds memories by their words only';
 }
 
-/** The model the primary button downloads: the recommended one, else the first. */
-export function recommendedOf(models: readonly SemanticModel[]): SemanticModel | null {
-  return models.find((m) => m.recommended) ?? models[0] ?? null;
+/** The model the primary button downloads: the recommended one, else the first (of a kind, when given). */
+export function recommendedOf(models: readonly SemanticModel[], kind?: ModelKind): SemanticModel | null {
+  const pool = kind ? models.filter((m) => m.kind === kind) : models;
+  return pool.find((m) => m.recommended) ?? pool[0] ?? null;
 }
 
 /** Whether a download is still running, so the card keeps polling. */
 export function running(d: Download | null): boolean {
   return d !== null && (d.phase === 'downloading' || d.phase === 'verifying');
+}
+
+export type PreflightMode = 'off' | 'mcp' | 'all';
+
+/** How preflight uses the answer model: where it runs, and how long it waits before asking. */
+export interface PreflightSetting {
+  mode: PreflightMode;
+  budgetMs: number;
+}
+
+export const PREFLIGHT_DEFAULT: PreflightSetting = { mode: 'mcp', budgetMs: 250 };
+export const PREFLIGHT_MAX_MS = 7000;
+
+export const PREFLIGHT_MODES: readonly { value: PreflightMode; label: string }[] = [
+  { value: 'off', label: 'Off' },
+  { value: 'mcp', label: 'In the MCP server' },
+  { value: 'all', label: 'Also on the command line' },
+];
+
+/** A wait in whole ms, kept within 0–7000; anything that is not a number is the default. */
+export function clampBudget(value: unknown): number {
+  const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() !== '' ? Number(value) : NaN;
+  if (!Number.isFinite(n)) return PREFLIGHT_DEFAULT.budgetMs;
+  return Math.min(PREFLIGHT_MAX_MS, Math.max(0, Math.round(n)));
+}
+
+/** `action=preflight`. `null` when it is not one (an older server). */
+export function parsePreflight(raw: unknown): PreflightSetting | null {
+  if (!isRecord(raw) || typeof raw.mode !== 'string') return null;
+  const mode: PreflightMode = raw.mode === 'off' || raw.mode === 'all' ? raw.mode : 'mcp';
+  return { mode, budgetMs: clampBudget(raw.budgetMs) };
 }

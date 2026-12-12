@@ -3,7 +3,7 @@
 //! process so a background pull (MCP, AX Admin) can be followed with a progress call.
 
 use super::{
-    model_dir, now_ms, replace_file, spec, write_manifest, FileRole, Manifest, ModelFile, ModelSpec,
+    model_dir, now_ms, replace_file, spec, write_manifest, Manifest, ModelFile, ModelSpec,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -124,7 +124,7 @@ fn describe(error: &reqwest::Error) -> String {
 pub async fn check(id: &str) -> Result<Value, String> {
     let spec = spec(id)?;
     let client = http_client(Some(CHECK_TIMEOUT))?;
-    let file = spec.file(FileRole::Model);
+    let file = spec.main_file();
     let mut sources = vec![("github", file.github_url())];
     if let Some(url) = file.fallback_url {
         sources.push(("huggingface", url.to_string()));
@@ -338,6 +338,7 @@ async fn fetch_one(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::semantic::FileRole;
 
     #[test]
     fn progress_counts_percent_and_keeps_the_last_state() {

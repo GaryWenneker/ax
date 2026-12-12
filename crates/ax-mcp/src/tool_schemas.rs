@@ -48,7 +48,10 @@ pub(crate) fn preflight_tool() -> Value {
                     "type": "string",
                     "enum": ["auto", "off", "compact", "expanded"],
                     "description": "Opt in to deterministic source retrieval during preflight; no model is called"
-                }
+                },
+                "modelJob": { "type": "string" },
+                "choice": { "type": "string", "enum": ["wait", "skip"] },
+                "modelWaitMs": { "type": "integer" }
             }
         }
     })
@@ -766,6 +769,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
             "inputSchema": { "type": "object", "properties": { "modelId": { "type": "string" } } }
         }),
         crate::model_tool::schema(),
+        crate::answer_tool::schema(),
         json!({
             "name": "ax_neural_register",
             "description": "Register a model artifact by checksum. Registering does not promote. CLI: ax neural register",

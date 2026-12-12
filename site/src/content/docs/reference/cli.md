@@ -673,17 +673,18 @@ ax recall --file src/ledger.rs --json
 ax recall f9ab242fa34f66d9a0ccc1bc0b5eb203112671ba
 ```
 
-### `ax model list|check|pull|use|off|remove|status`
+### `ax model list|check|pull|use|off|remove|status|preflight`
 
-The local embedding model for [semantic search](/guides/semantic-search/). Same code as the MCP tool `ax_neural_model` and the Semantic search section of AX Admin. Every subcommand takes `--json`.
+The [local models](/guides/semantic-search/): embedding models for search by meaning (they cannot write text) and answer models that write short answers. Same code as the MCP tool `ax_neural_model` and **Settings → Local models** in AX Admin. Every subcommand takes `--json`. An answer model never replaces the agent in your IDE; it only helps ax find and present information.
 
 | Command | Description |
 |---|---|
-| `ax model list` | The models ax knows: size, languages, license, recommended, installed, on |
+| `ax model list` | The models ax knows, by what they can do (Search by meaning, Writes answers): size, speed, license, languages, installed, on |
 | `ax model check [id]` | Whether the GitHub release and the Hugging Face fallback can be reached, or the error |
 | `ax model pull [id] [--from <folder>] [--use]` | Download (GitHub, Hugging Face as fallback) or copy from a folder; SHA-256 checked. `--use` turns semantic search on |
-| `ax model use <id>` | Turn semantic search on with an installed model |
-| `ax model off` | Turn semantic search off; the files stay |
+| `ax model use <id>` | Turn semantic search on with an installed embedding model, or use an installed answer model for answers |
+| `ax model off [--answers]` | Turn semantic search off (or answers, with `--answers`); the files stay |
+| `ax model preflight [off\|mcp\|all] [--budget <ms>]` | Where the answer model helps preflight and how long preflight waits for it (default `mcp`, 250 ms) |
 | `ax model remove <id>` | Delete a model |
 | `ax model status` | What semantic search does now |
 
@@ -696,6 +697,17 @@ ax model check
 ax model pull --use
 ax model pull multilingual-e5-small --from ~/Downloads/ax-models --use
 ax recall "wanneer onderzochten we database vergrendeling"
+ax model pull qwen2.5-1.5b-instruct --use
+ax model preflight mcp --budget 250
+```
+
+### `ax answer <question>`
+
+A short Markdown answer from the [answer model](/guides/semantic-search/#answers), streamed to the terminal. ax finds the history and memories for the question first; the model only words them, in the language of the question, starting with one reaction emoji. Prints tokens and tokens per second at the end. `--json` prints `{text, reaction, done, tokens, tokensPerSec}` at the end instead. Without an answer model it says how to get one.
+
+```bash
+ax answer "wat heb ik gisteren gedaan?"
+ax answer --json "which decision did we make about pull requests?"
 ```
 
 ### `ax history [query]`
@@ -968,6 +980,13 @@ Run the same policy/memory/working-context inject as MCP `ax_preflight`.
 ```bash
 ax preflight --prompt "How does auth refresh work?"
 printf '%s' "$PROMPT" | ax preflight --prompt-stdin --json
+```
+
+With an answer model on and `ax model preflight all`, preflight asks a worker for search terms. When it needs longer than the quick wait (`--model-wait-ms`, default 250), it prints only `<ax_model_pending job="pf_…">` and no rules. Then poll until the preflight comes, or skip:
+
+```bash
+ax preflight --model-job pf_1a2b3c4d5e6f --wait   # up to 7 s per call; prints the preflight when the model is done
+ax preflight --model-job pf_1a2b3c4d5e6f --skip   # the standard preflight now
 ```
 
 ### `ax session`

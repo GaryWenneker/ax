@@ -14,6 +14,9 @@ neural-ort = ["dep:ort", "dep:tokenizers", "tokenizers/onig", "neural-runtime"]
 ## Pure-Rust ONNX embeddings (tract + tokenizers with fancy-regex) for semantic memory
 ## search with a model from `ax model pull`. No native library, no extra file to ship.
 neural-tract = ["dep:tract-onnx", "dep:tokenizers", "tokenizers/fancy-regex"]
+## The answer model: a small local model (quantized Qwen2, GGUF) that writes short answers
+## from what ax found. Pure Rust (candle), CPU only.
+neural-answer = ["dep:candle-core", "dep:candle-nn", "dep:candle-transformers", "dep:tokenizers", "tokenizers/fancy-regex"]
 ## Retrieval experiments (query prior, code-aware discovery, recovery, learn validation).
 ## Nothing in dispatch reaches them; they build for tests and with this feature only.
 neural-lab = []
@@ -36,6 +39,9 @@ tokio = { workspace = true }
 ort = { version = "2.0.0-rc.10", optional = true, default-features = false, features = ["download-binaries", "ndarray", "std", "tls-rustls"] }
 tokenizers = { version = "0.23", optional = true, default-features = false }
 tract-onnx = { version = "0.22.6", optional = true }
+candle-core = { version = "0.11.1", optional = true, default-features = false }
+candle-transformers = { version = "0.11.1", optional = true, default-features = false }
+candle-nn = { version = "0.11.1", optional = true, default-features = false }
 ## Model downloads for semantic search (`ax model pull`), checked with SHA-256.
 reqwest = { workspace = true }
 sha2 = "0.11"

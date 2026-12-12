@@ -107,6 +107,8 @@ pub async fn run_stdio_server(
             return Ok(());
         }
     }
+    // Serving in this process: load the answer model in the background.
+    ax_neural::semantic::answer_model::warm();
 
     spawn_ppid_watchdog(|| std::process::exit(0));
     let _liveness = install_main_thread_watchdog();
@@ -527,7 +529,13 @@ async fn call_tool_and_wrap_as(
         );
     let args = match name {
         "ax_preflight" => {
-            let turns = engine.turns().on_preflight(&conversation);
+            // A follow-up for the answer model's step (`modelJob`) finishes the same
+            // turn: it is not counted again.
+            let turns = if args.get("modelJob").is_some() {
+                engine.turns().count(&conversation)
+            } else {
+                engine.turns().on_preflight(&conversation)
+            };
             let mut args = with_chat(args, &conversation);
             args[crate::tools::TURNS_ARG] = json!(turns);
             args
@@ -987,6 +995,10 @@ pub(crate) fn lean_structured(name: &str, value: &Value) -> Option<Value> {
             "policyError": value.get("policyError"),
             "policyFreshness": value.get("policyFreshness"),
             "timings": value.get("timings"),
+            // The answer model step: a pending job to wait for or skip, or what it added.
+            "modelPending": value.get("modelPending"),
+            "modelContext": value.get("modelContext"),
+            "modelJob": value.get("modelJob"),
         })),
         // Summary text is in content.text; keep structured stats for scripts.
         "ax_status" => Some(json!({

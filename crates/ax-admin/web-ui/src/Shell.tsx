@@ -26,6 +26,7 @@ import {
 import { QueryStore } from './store/queryStore';
 import CommandPalette, { type Command } from './ui/CommandPalette';
 import { dialogOpen } from './ui/Dialog';
+import ModelJobs from './components/ModelJobs';
 import { ErrorBoundary } from './ui/ErrorBoundary';
 import AxMark from './ui/AxMark';
 import Icon from './ui/Icon';
@@ -431,6 +432,7 @@ export default function Shell(props: Props) {
                 {active && store && (
                   <ActiveConnectionContext.Provider value={active}>
                     <StoreContext.Provider value={store}>
+                      {names.includes('ax_answer') && <ModelJobs />}
                       {visitedPages.filter((id) => pageIds.includes(id)).map((id) => (
                         <PageFrame key={`${active.id}:${id}`} id={id} active={id === route.page} item={id === route.page ? route.item : items[id] ?? null} go={go} replace={replace}>
                           <ErrorBoundary fallbackTitle="This view failed to render">

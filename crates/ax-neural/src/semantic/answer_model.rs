@@ -1,0 +1,997 @@
+//! The answer model: a small local model that writes short answers from what ax found.
+//!
+//! It never replaces the agent in the IDE; it only summarises ax's own data (history,
+//! memories, notes) into a clear Markdown answer, and helps preflight pick search terms.
+//! Retrieval comes first: ax finds the facts, the model only words them.
+//!
+//! One code path for `ax answer`, the MCP tool `ax_answer`, AX Admin and preflight. The model
+//! is loaded once per process and kept in memory; jobs run on their own thread and stream
+//! their text, so a caller can poll (MCP, Admin) or follow along (CLI).
+//!
+//! Inference is pure Rust (candle, quantized Qwen2 from GGUF) and builds with the
+//! `neural-answer` feature. Without it the catalogue, downloads and status still work.
+
+use super::{
+    catalog, installed, models_dir, now_ms, spec, write_atomic, ModelKind, ModelSpec, AGENT_NOTE,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+#[cfg(feature = "neural-answer")]
+mod engine;
+pub mod preflight;
+#[cfg(feature = "neural-answer")]
+mod qwen2;
+
+/// Whether answer inference is built into this program.
+pub fn built() -> bool {
+    cfg!(feature = "neural-answer")
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct Selection {
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default = "yes")]
+    enabled: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn selection_path() -> Result<std::path::PathBuf, String> {
+    Ok(models_dir()?.join("answer.json"))
+}
+
+fn read_selection() -> Option<Selection> {
+    let raw = std::fs::read(selection_path().ok()?).ok()?;
+    serde_json::from_slice(&raw).ok()
+}
+
+/// The answer model in use: the one picked with `use`, else the first installed one
+/// (recommended first). `None` when answers are turned off or none is installed.
+pub fn selected() -> Option<&'static ModelSpec> {
+    let selection = read_selection().unwrap_or(Selection {
+        model: None,
+        enabled: true,
+    });
+    if !selection.enabled {
+        return None;
+    }
+    if let Some(id) = selection.model.as_deref() {
+        if let Ok(spec) = spec(id) {
+            if spec.kind == ModelKind::Generative && installed(spec.id).is_some() {
+                return Some(spec);
+            }
+        }
+    }
+    let mut generative: Vec<&'static ModelSpec> = catalog()
+        .iter()
+        .filter(|m| m.kind == ModelKind::Generative)
+        .collect();
+    generative.sort_by_key(|m| !m.recommended);
+    generative.into_iter().find(|m| installed(m.id).is_some())
+}
+
+/// The model answers come from in this program: selected and built in.
+pub fn available() -> Option<&'static ModelSpec> {
+    if built() {
+        selected()
+    } else {
+        None
+    }
+}
+
+/// Uses an installed answer model for answers.
+pub fn use_answer_model(id: &str) -> Result<&'static ModelSpec, String> {
+    let spec = spec(id)?;
+    if spec.kind != ModelKind::Generative {
+        return Err(format!("'{}' is not an answer model", spec.id));
+    }
+    if installed(spec.id).is_none() {
+        return Err(format!(
+            "model '{}' is not installed; run `ax model pull {}` first",
+            spec.id, spec.id
+        ));
+    }
+    write_selection(&Selection {
+        model: Some(spec.id.to_string()),
+        enabled: true,
+    })?;
+    Ok(spec)
+}
+
+/// Turns answers off; the model stays on disk.
+pub fn turn_off() -> Result<bool, String> {
+    let was = selected().is_some();
+    write_selection(&Selection {
+        model: read_selection().and_then(|s| s.model),
+        enabled: false,
+    })?;
+    #[cfg(feature = "neural-answer")]
+    engine::unload();
+    Ok(was)
+}
+
+fn write_selection(selection: &Selection) -> Result<(), String> {
+    write_atomic(
+        &selection_path()?,
+        &serde_json::to_vec_pretty(selection).map_err(|e| e.to_string())?,
+    )
+}
+
+/// Whether the model is in memory now (a first answer then starts at once).
+pub fn loaded() -> bool {
+    #[cfg(feature = "neural-answer")]
+    {
+        engine::loaded_id().is_some()
+    }
+    #[cfg(not(feature = "neural-answer"))]
+    {
+        false
+    }
+}
+
+/// Loads the answer model in the background, so the first answer or preflight does not wait.
+pub fn warm() {
+    #[cfg(feature = "neural-answer")]
+    if let Some(spec) = available() {
+        if engine::loaded_id() != Some(spec.id) {
+            std::thread::spawn(move || {
+                let _ = engine::ensure_loaded(spec);
+            });
+        }
+    }
+}
+
+pub fn status_json() -> Value {
+    let model = selected();
+    json!({
+        "state": if model.is_some() && built() { "on" } else { "off" },
+        "model": model.map(|m| m.id),
+        "modelName": model.map(|m| m.name),
+        "loaded": loaded(),
+        "built": built(),
+        "note": if built() { Value::Null } else { json!("this ax is built without the answer feature") },
+        "agentNote": AGENT_NOTE,
+    })
+}
+
+// ---------------------------------------------------------------------------------------
+// Prompt
+// ---------------------------------------------------------------------------------------
+
+/// What the model knows about ax and how it must answer.
+pub const SYSTEM_PROMPT: &str = "You are the answer helper inside ax, a local tool that remembers a developer's work. You never replace the developer's coding agent; you only summarise what ax found.
+
+What ax knows:
+- History: days with chats (an agent conversation in an IDE), turns (one request and the agent's answer) and git commits.
+- Memories: decisions, bug fixes, lessons, conventions and notes the developer or agent stored.
+- Project notes and code symbols (functions, files) from ax's code graph.
+
+The facts are in the FOUND block. Use only those facts; do not repeat the question. If they do not answer the question, say so in one sentence.
+
+Answer format:
+- First line: exactly one emoji as your reaction to the question (for example 👍 🎉 🤔 🔍 ✅), nothing else on that line.
+- Then a short Markdown answer: a few bullets or short paragraphs, a heading only when it helps. Keep it under 150 words.
+- Put code, JSON or XML in fenced blocks with a language tag (```json, ```xml, ```rust).
+- Answer in the language of the question (Dutch or English).";
+
+/// What the model does for preflight: turn a prompt into search terms, both languages.
+pub const TERMS_PROMPT: &str = "You help ax, a local tool that remembers a developer's work, search its memories and history. Given a developer's prompt, write one line of 3 to 8 short search terms: the key topics, file or code names, and their translation (Dutch to English or English to Dutch). Comma separated, lower case, nothing else.
+
+Example prompt: Waarom faalt de login test sinds gisteren?
+Example line: login, test, failing, falen, authentication, inloggen";
+
+/// The reactions an answer starts with; the model picks one.
+pub const REACTIONS: &[&str] = &["👍", "🎉", "🤔", "🔍", "✅", "💡", "👀", "📝", "🙂", "⚠️"];
+
+/// The system prompts the engine computes when it loads, so first calls are quick.
+pub const KNOWN_SYSTEM_PROMPTS: &[&str] = &[SYSTEM_PROMPT, TERMS_PROMPT];
+
+/// The longest context the model reads, in characters: about 1000 tokens, so the first
+/// word comes quickly on a laptop.
+pub const CONTEXT_CAP: usize = 3_600;
+
+fn text(v: &Value, key: &str) -> String {
+    v.get(key)
+        .and_then(Value::as_str)
+        .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+        .unwrap_or_default()
+}
+
+fn clip(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+fn day_of(ms: i64) -> String {
+    // UTC date; good enough to order and name days in a short context.
+    let days = ms.div_euclid(86_400_000);
+    let (y, m, d) = civil_from_days(days);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// Days since 1970-01-01 to (year, month, day). Howard Hinnant's algorithm.
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// Lines from an `ax_history` JSON answer (overview by day, or a search).
+fn history_lines(history: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    for day in history
+        .get("days")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        out.push(format!(
+            "Day {} ({} requests)",
+            text(day, "day"),
+            day.get("requests").and_then(Value::as_u64).unwrap_or(0)
+        ));
+        for chat in day
+            .get("chats")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let turns = chat.get("turns").and_then(Value::as_array);
+            let title = Some(text(chat, "title"))
+                .filter(|t| !t.is_empty())
+                .or_else(|| {
+                    turns
+                        .and_then(|t| t.last())
+                        .map(|t| text(t, "request"))
+                        .filter(|t| !t.is_empty())
+                })
+                .unwrap_or_else(|| text(chat, "session"));
+            out.push(format!(
+                "- chat \"{}\" ({} turns)",
+                clip(&title, 90),
+                turns.map_or(0, Vec::len)
+            ));
+            for turn in turns.into_iter().flatten().rev().take(3) {
+                let request = text(turn, "request");
+                if !request.is_empty() {
+                    out.push(format!("  - asked: {}", clip(&request, 120)));
+                }
+            }
+        }
+        for commit in day
+            .get("commits")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            out.push(format!("- commit: {}", clip(&text(commit, "subject"), 110)));
+        }
+    }
+    for entry in history
+        .get("entries")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let at = entry.get("atMs").and_then(Value::as_i64).unwrap_or(0);
+        let outcome = text(entry, "outcome");
+        out.push(format!(
+            "- {} {} \"{}\"{}",
+            day_of(at),
+            text(entry, "kind"),
+            clip(&text(entry, "title"), 100),
+            if outcome.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", clip(&outcome, 120))
+            }
+        ));
+    }
+    for chat in history
+        .get("chats")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        // Search hits in chats (the overview's chats sit under days).
+        if chat.get("snippet").is_some() {
+            let at = chat.get("atMs").and_then(Value::as_i64).unwrap_or(0);
+            out.push(format!(
+                "- {} chat: {}",
+                day_of(at),
+                clip(&text(chat, "snippet"), 140)
+            ));
+        }
+    }
+    out
+}
+
+/// Lines from an `ax_recall` answer.
+fn memory_lines(memories: &Value) -> Vec<String> {
+    let list = memories
+        .get("matches")
+        .or_else(|| memories.get("memories"))
+        .and_then(Value::as_array);
+    list.into_iter()
+        .flatten()
+        .map(|m| {
+            let title = Some(text(m, "title"))
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| text(m, "id"));
+            let body = Some(text(m, "excerpt"))
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| text(m, "body"));
+            let kind = text(m, "kind");
+            format!(
+                "- {} \"{}\"{}",
+                if kind.is_empty() {
+                    "memory".into()
+                } else {
+                    kind
+                },
+                clip(&title, 100),
+                if body.is_empty() || body == title {
+                    String::new()
+                } else {
+                    format!(": {}", clip(&body, 160))
+                }
+            )
+        })
+        .collect()
+}
+
+/// The FOUND block: memories first (they are short and dense), then history, capped at
+/// `cap` characters on whole lines. Returns the block and whether lines were left out.
+pub fn build_context(
+    history: Option<&Value>,
+    memories: Option<&Value>,
+    cap: usize,
+) -> (String, bool) {
+    let mut lines = Vec::new();
+    let mem = memories.map(memory_lines).unwrap_or_default();
+    if !mem.is_empty() {
+        lines.push("Memories:".to_string());
+        lines.extend(mem);
+    }
+    let hist = history.map(history_lines).unwrap_or_default();
+    if !hist.is_empty() {
+        lines.push("History:".to_string());
+        lines.extend(hist);
+    }
+    let mut out = String::new();
+    let mut cut = false;
+    for line in lines {
+        if out.len() + line.len() + 1 > cap {
+            cut = true;
+            break;
+        }
+        out.push_str(&line);
+        out.push('\n');
+    }
+    if out.is_empty() {
+        out.push_str("(nothing found)\n");
+    }
+    (out, cut)
+}
+
+/// A system block in Qwen's chat format. The engine computes it once and keeps it.
+pub fn system_block(system: &str) -> String {
+    format!("<|im_start|>system\n{system}<|im_end|>\n")
+}
+
+/// A user turn and the start of the model's answer.
+pub fn user_block(user: &str) -> String {
+    format!("<|im_start|>user\n{user}<|im_end|>\n<|im_start|>assistant\n")
+}
+
+/// Dutch or English, by counting common words (the answer follows the question).
+pub fn is_dutch(text: &str) -> bool {
+    const NL: &[&str] = &[
+        "wat",
+        "wie",
+        "wanneer",
+        "waarom",
+        "hoe",
+        "welke",
+        "waar",
+        "heb",
+        "hebben",
+        "ik",
+        "je",
+        "jij",
+        "we",
+        "wij",
+        "de",
+        "het",
+        "een",
+        "er",
+        "is",
+        "zijn",
+        "gedaan",
+        "gemaakt",
+        "gisteren",
+        "vandaag",
+        "vorige",
+        "deze",
+        "afgelopen",
+        "week",
+        "maand",
+        "over",
+        "aan",
+        "mijn",
+        "onze",
+        "afspraak",
+        "niet",
+        "ook",
+        "van",
+        "voor",
+        "met",
+    ];
+    const EN: &[&str] = &[
+        "what",
+        "who",
+        "when",
+        "why",
+        "how",
+        "which",
+        "where",
+        "did",
+        "do",
+        "does",
+        "have",
+        "has",
+        "i",
+        "you",
+        "we",
+        "the",
+        "a",
+        "an",
+        "is",
+        "are",
+        "was",
+        "were",
+        "done",
+        "made",
+        "yesterday",
+        "today",
+        "last",
+        "this",
+        "past",
+        "week",
+        "month",
+        "about",
+        "on",
+        "my",
+        "our",
+        "rule",
+        "not",
+        "also",
+        "of",
+        "for",
+        "with",
+    ];
+    let mut nl = 0;
+    let mut en = 0;
+    for word in text
+        .split(|c: char| !c.is_alphanumeric())
+        .map(str::to_lowercase)
+    {
+        nl += usize::from(NL.contains(&word.as_str()));
+        en += usize::from(EN.contains(&word.as_str()));
+    }
+    nl > en
+}
+
+/// The user turn of an answer: the facts, the question and the language to answer in.
+pub fn answer_user_turn(question: &str, context: &str) -> String {
+    let lang = if is_dutch(question) {
+        "Dutch"
+    } else {
+        "English"
+    };
+    format!(
+        "FOUND:\n{context}\nQUESTION: {}\n\n(Reply in {lang}. Start with one emoji on its own line.)",
+        question.trim()
+    )
+}
+
+/// The whole prompt in Qwen's chat format.
+pub fn build_prompt(question: &str, context: &str) -> String {
+    format!(
+        "{}{}",
+        system_block(SYSTEM_PROMPT),
+        user_block(&answer_user_turn(question, context))
+    )
+}
+
+/// Splits the model's first line off when it is a reaction (one short emoji line).
+/// Returns (reaction, rest). While the first line is still being written, nothing is
+/// shown yet (`None`, "").
+pub fn split_reaction(text: &str) -> (Option<String>, String) {
+    let trimmed = text.trim_start();
+    let Some((first, rest)) = trimmed.split_once('\n') else {
+        // Still on the first line: hold it back while it looks like an emoji.
+        if trimmed.chars().count() <= 3 && !trimmed.chars().any(|c| c.is_alphanumeric()) {
+            return (None, String::new());
+        }
+        return (None, trimmed.to_string());
+    };
+    let first = first.trim();
+    let looks_like_emoji = !first.is_empty()
+        && first.chars().count() <= 4
+        && !first
+            .chars()
+            .any(|c| c.is_alphanumeric() || c.is_ascii_punctuation());
+    if looks_like_emoji {
+        (Some(first.to_string()), rest.trim_start().to_string())
+    } else {
+        (None, trimmed.to_string())
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Jobs
+// ---------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum JobKind {
+    Answer,
+    Preflight,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum JobState {
+    Running,
+    Done,
+    Cancelled,
+    Failed,
+}
+
+#[derive(Debug)]
+struct Job {
+    kind: JobKind,
+    /// The question or prompt, short, for lists.
+    prompt: String,
+    /// The chat session a preflight job belongs to.
+    session: Option<String>,
+    text: String,
+    tokens: usize,
+    state: JobState,
+    error: Option<String>,
+    started_ms: i64,
+    finished_ms: Option<i64>,
+    /// First token time, for tokens per second.
+    first_token_ms: Option<i64>,
+    cancel: Arc<AtomicBool>,
+    /// The user chose to wait (AX Admin or the agent); informational.
+    waiting: bool,
+    /// Extra data the caller keeps with the job (preflight keeps its prompt here).
+    data: Value,
+}
+
+static JOBS: Mutex<Option<HashMap<String, Job>>> = Mutex::new(None);
+
+fn with_jobs<T>(f: impl FnOnce(&mut HashMap<String, Job>) -> T) -> T {
+    let mut guard = JOBS.lock().unwrap_or_else(|e| e.into_inner());
+    f(guard.get_or_insert_with(HashMap::new))
+}
+
+/// Finished jobs are kept this long so a late poll still gets the answer.
+const KEEP_MS: i64 = 15 * 60 * 1000;
+
+fn prune(jobs: &mut HashMap<String, Job>) {
+    let now = now_ms();
+    jobs.retain(|_, j| j.finished_ms.is_none_or(|f| now - f < KEEP_MS));
+}
+
+fn new_id(kind: JobKind) -> String {
+    let prefix = match kind {
+        JobKind::Answer => "ans_",
+        JobKind::Preflight => "mj_",
+    };
+    format!(
+        "{prefix}{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..12]
+    )
+}
+
+/// What a job has so far.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobView {
+    pub job: String,
+    pub kind: JobKind,
+    pub prompt: String,
+    pub session: Option<String>,
+    /// The raw text the model wrote so far.
+    pub raw: String,
+    pub state: JobState,
+    pub done: bool,
+    pub error: Option<String>,
+    pub tokens: usize,
+    pub elapsed_ms: i64,
+    pub tokens_per_sec: Option<f64>,
+    pub waiting: bool,
+    pub data: Value,
+}
+
+impl JobView {
+    /// The answer as the Admin and `ax_answer` show it: reaction apart, text without it.
+    pub fn answer_json(&self) -> Value {
+        let (reaction, text) = split_reaction(&self.raw);
+        json!({
+            "job": self.job,
+            "text": text,
+            "reaction": reaction,
+            "done": self.done,
+            "state": self.state,
+            "error": self.error,
+            "tokens": self.tokens,
+            "elapsedMs": self.elapsed_ms,
+            "tokensPerSec": self.tokens_per_sec,
+        })
+    }
+}
+
+fn view(id: &str, j: &Job) -> JobView {
+    let now = now_ms();
+    let end = j.finished_ms.unwrap_or(now);
+    let tps = j.first_token_ms.and_then(|first| {
+        let secs = (end - first) as f64 / 1000.0;
+        (secs > 0.05 && j.tokens > 1).then(|| ((j.tokens - 1) as f64 / secs * 10.0).round() / 10.0)
+    });
+    JobView {
+        job: id.to_string(),
+        kind: j.kind,
+        prompt: j.prompt.clone(),
+        session: j.session.clone(),
+        raw: j.text.clone(),
+        state: j.state,
+        done: j.state != JobState::Running,
+        error: j.error.clone(),
+        tokens: j.tokens,
+        elapsed_ms: end - j.started_ms,
+        tokens_per_sec: tps,
+        waiting: j.waiting,
+        data: j.data.clone(),
+    }
+}
+
+pub fn job(id: &str) -> Option<JobView> {
+    with_jobs(|jobs| jobs.get(id).map(|j| view(id, j)))
+}
+
+pub fn jobs() -> Vec<JobView> {
+    with_jobs(|jobs| {
+        prune(jobs);
+        let mut out: Vec<JobView> = jobs.iter().map(|(id, j)| view(id, j)).collect();
+        out.sort_by_key(|v| -v.elapsed_ms);
+        out
+    })
+}
+
+/// Stops a job. Returns false when it was not running.
+pub fn cancel(id: &str) -> bool {
+    with_jobs(|jobs| match jobs.get_mut(id) {
+        Some(j) if j.state == JobState::Running => {
+            j.cancel.store(true, Ordering::SeqCst);
+            j.state = JobState::Cancelled;
+            j.finished_ms = Some(now_ms());
+            true
+        }
+        _ => false,
+    })
+}
+
+/// Marks that the user chose to wait for a job.
+pub fn mark_waiting(id: &str) -> bool {
+    with_jobs(|jobs| match jobs.get_mut(id) {
+        Some(j) => {
+            j.waiting = true;
+            true
+        }
+        None => false,
+    })
+}
+
+/// Cancels running preflight jobs of a session (a new prompt there makes them stale).
+pub fn cancel_session_preflight(session: &str) -> Vec<String> {
+    let ids: Vec<String> = with_jobs(|jobs| {
+        jobs.iter()
+            .filter(|(_, j)| {
+                j.kind == JobKind::Preflight
+                    && j.state == JobState::Running
+                    && j.session.as_deref() == Some(session)
+            })
+            .map(|(id, _)| id.clone())
+            .collect()
+    });
+    for id in &ids {
+        cancel(id);
+    }
+    ids
+}
+
+/// What a job's runner calls with each piece of text.
+pub struct JobSink {
+    id: String,
+    cancel: Arc<AtomicBool>,
+}
+
+impl JobSink {
+    pub fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst)
+    }
+    pub fn push(&self, piece: &str) {
+        with_jobs(|jobs| {
+            if let Some(j) = jobs.get_mut(&self.id) {
+                if j.first_token_ms.is_none() {
+                    j.first_token_ms = Some(now_ms());
+                }
+                j.text.push_str(piece);
+                j.tokens += 1;
+            }
+        });
+    }
+    pub fn finish(&self, result: Result<(), String>) {
+        with_jobs(|jobs| {
+            if let Some(j) = jobs.get_mut(&self.id) {
+                if j.state == JobState::Running {
+                    j.state = match result {
+                        Ok(()) => JobState::Done,
+                        Err(e) => {
+                            j.error = Some(e);
+                            JobState::Failed
+                        }
+                    };
+                    j.finished_ms = Some(now_ms());
+                }
+            }
+        });
+    }
+}
+
+/// Registers a job and returns its id with the sink its runner writes to. The caller runs
+/// the work (see [`start_generation`]); tests drive the sink by hand.
+pub fn register_job(
+    kind: JobKind,
+    prompt: &str,
+    session: Option<&str>,
+    data: Value,
+) -> (String, JobSink) {
+    let id = new_id(kind);
+    let cancel = Arc::new(AtomicBool::new(false));
+    with_jobs(|jobs| {
+        prune(jobs);
+        jobs.insert(
+            id.clone(),
+            Job {
+                kind,
+                prompt: clip(prompt.trim(), 200),
+                session: session.map(str::to_string),
+                text: String::new(),
+                tokens: 0,
+                state: JobState::Running,
+                error: None,
+                started_ms: now_ms(),
+                finished_ms: None,
+                first_token_ms: None,
+                cancel: cancel.clone(),
+                waiting: false,
+                data,
+            },
+        );
+    });
+    (id.clone(), JobSink { id, cancel })
+}
+
+/// Starts writing an answer to `chat_prompt` on its own thread. Errors when no answer
+/// model is available.
+pub fn start_generation(
+    kind: JobKind,
+    label: &str,
+    session: Option<&str>,
+    system: &'static str,
+    user: String,
+    max_tokens: usize,
+    data: Value,
+) -> Result<String, String> {
+    let spec = available().ok_or_else(|| "no answer model is installed and on".to_string())?;
+    let (id, sink) = register_job(kind, label, session, data);
+    #[cfg(feature = "neural-answer")]
+    {
+        std::thread::Builder::new()
+            .name(format!("ax-answer-{id}"))
+            .spawn(move || {
+                let result = engine::generate(spec, system, &user, max_tokens, &sink);
+                sink.finish(result);
+            })
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(feature = "neural-answer"))]
+    {
+        let _ = (spec, system, user, max_tokens);
+        sink.finish(Err("this ax is built without the answer feature".into()));
+    }
+    Ok(id)
+}
+
+/// Starts an answer to a question over what ax found.
+pub fn start_answer(
+    question: &str,
+    history: Option<&Value>,
+    memories: Option<&Value>,
+) -> Result<String, String> {
+    let (context, _) = build_context(history, memories, CONTEXT_CAP);
+    start_generation(
+        JobKind::Answer,
+        question,
+        None,
+        SYSTEM_PROMPT,
+        user_block(&answer_user_turn(question, &context)),
+        400,
+        Value::Null,
+    )
+}
+
+/// Runs a prompt to the end on this thread (CLI, preflight helpers), calling `on_text`
+/// with each piece. Stops early when `stop` turns true.
+pub fn generate_blocking(
+    system: &'static str,
+    user: &str,
+    max_tokens: usize,
+    on_text: &mut dyn FnMut(&str),
+    stop: &AtomicBool,
+) -> Result<(), String> {
+    let spec = available().ok_or_else(|| "no answer model is installed and on".to_string())?;
+    #[cfg(feature = "neural-answer")]
+    {
+        engine::generate_with(spec, system, user, max_tokens, on_text, stop)
+    }
+    #[cfg(not(feature = "neural-answer"))]
+    {
+        let _ = (spec, system, user, max_tokens, on_text, stop);
+        Err("this ax is built without the answer feature".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn context_puts_memories_first_and_respects_the_cap() {
+        let history = json!({
+            "kind": "overview",
+            "days": [{
+                "day": "2026-12-11", "requests": 4,
+                "chats": [{"title": "History page", "session": "s1",
+                    "turns": [{"request": "make one search box", "atMs": 1}]}],
+                "commits": [{"subject": "History: one search box", "atMs": 2}]
+            }]
+        });
+        let memories = json!({"matches": [
+            {"id": "m1", "kind": "decision", "title": "Use one batch PR", "excerpt": "No PR per feature."}
+        ]});
+        let (ctx, cut) = build_context(Some(&history), Some(&memories), 10_000);
+        assert!(!cut);
+        let mem_at = ctx.find("Use one batch PR").unwrap();
+        let hist_at = ctx.find("History page").unwrap();
+        assert!(mem_at < hist_at, "{ctx}");
+        assert!(ctx.contains("commit: History: one search box"));
+        assert!(ctx.contains("asked: make one search box"));
+        assert!(ctx.contains("decision \"Use one batch PR\": No PR per feature."));
+
+        let (small, cut) = build_context(Some(&history), Some(&memories), 60);
+        assert!(cut);
+        assert!(small.len() <= 60, "{small}");
+        let (empty, _) = build_context(None, None, 100);
+        assert_eq!(empty, "(nothing found)\n");
+    }
+
+    #[test]
+    fn context_reads_search_answers_and_odd_shapes() {
+        let history = json!({"kind": "search",
+            "entries": [{"atMs": 1_765_000_000_000i64, "kind": "turn", "title": "fix login", "outcome": "done"}],
+            "chats": [{"atMs": 1_765_000_000_000i64, "snippet": "we talked about login"}]});
+        let (ctx, _) = build_context(Some(&history), Some(&json!("not an object")), 1000);
+        assert!(ctx.contains("turn \"fix login\": done"));
+        assert!(ctx.contains("chat: we talked about login"));
+        assert!(ctx.contains("2025-12-06"), "{ctx}");
+    }
+
+    #[test]
+    fn prompt_names_ax_data_and_the_answer_format() {
+        let p = build_prompt("  Wat deed ik gisteren?  ", "Memories:\n- x\n");
+        assert!(p.starts_with("<|im_start|>system\n"));
+        assert!(p.ends_with("<|im_start|>assistant\n"));
+        assert!(p.contains("QUESTION: Wat deed ik gisteren?\n\n(Reply in Dutch."));
+        assert!(build_prompt("What did I do?", "").contains("(Reply in English."));
+        assert!(is_dutch("Wat is de afspraak over pull requests?"));
+        assert!(!is_dutch("What is our rule for pull requests?"));
+        for needle in [
+            "History",
+            "Memories",
+            "commits",
+            "exactly one emoji",
+            "```json",
+            "language of the question",
+            "never replace",
+        ] {
+            assert!(SYSTEM_PROMPT.contains(needle), "{needle}");
+        }
+    }
+
+    #[test]
+    fn reaction_is_split_off_the_first_line() {
+        assert_eq!(
+            split_reaction("👍\n## Gisteren\n- a"),
+            (Some("👍".into()), "## Gisteren\n- a".into())
+        );
+        assert_eq!(split_reaction("🔍"), (None, String::new()));
+        assert_eq!(
+            split_reaction("Hello\nworld"),
+            (None, "Hello\nworld".into())
+        );
+        assert_eq!(
+            split_reaction("\n✅\nDone"),
+            (Some("✅".into()), "Done".into())
+        );
+        assert_eq!(split_reaction("Yes"), (None, "Yes".into()));
+    }
+
+    #[test]
+    fn jobs_stream_finish_and_cancel() {
+        let (id, sink) = register_job(JobKind::Answer, "q", None, Value::Null);
+        sink.push("🎉\n");
+        sink.push("Done.");
+        let v = job(&id).unwrap();
+        assert!(!v.done);
+        assert_eq!(v.answer_json()["reaction"], "🎉");
+        assert_eq!(v.answer_json()["text"], "Done.");
+        sink.finish(Ok(()));
+        assert_eq!(job(&id).unwrap().state, JobState::Done);
+        assert!(!cancel(&id), "a finished job is not cancelled");
+
+        let (pf, sink) = register_job(JobKind::Preflight, "p", Some("axs_1"), json!({"x": 1}));
+        assert!(mark_waiting(&pf));
+        assert_eq!(cancel_session_preflight("axs_other"), Vec::<String>::new());
+        assert_eq!(cancel_session_preflight("axs_1"), vec![pf.clone()]);
+        assert!(sink.cancelled());
+        sink.finish(Ok(()));
+        let v = job(&pf).unwrap();
+        assert_eq!(
+            v.state,
+            JobState::Cancelled,
+            "finish after cancel keeps cancelled"
+        );
+        assert!(v.waiting);
+        assert!(jobs().iter().any(|j| j.job == pf));
+    }
+
+    #[test]
+    fn day_names_are_civil_dates() {
+        assert_eq!(day_of(0), "1970-01-01");
+        assert_eq!(day_of(1_765_497_600_000), "2025-12-12");
+    }
+}
