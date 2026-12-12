@@ -150,7 +150,7 @@ export function HistoryPage({ pages = [] }: { pages?: readonly PageId[] }) {
 
   return (
     <PageShell className="history-page">
-      <PageHero eyebrow="Persistent Memory" title="History" {...(folded ? {} : { subtitle: 'Search everything you and your agents did: chats, requests, answers, commits and memories. Ask in your own words; a period in the question is understood.' })} actions={<button type="button" className="btn btn-sm" onClick={() => setImporting(true)}>Import claude.ai chats</button>} />
+      <PageHero eyebrow="Persistent Memory" title="History" {...(folded ? {} : { subtitle: 'Search everything you and your agents did: chats, requests, answers, commits and memories. Ask in your own words; a period in the question is understood.' })} actions={<button type="button" className="btn btn-sm" onClick={() => setImporting(true)}>Import chats</button>} />
       {importing && <HistoryImportBlade onClose={() => setImporting(false)} />}
       {folded ? (
         <PageCard className="hx-search hx-search--folded">

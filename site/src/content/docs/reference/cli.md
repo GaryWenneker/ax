@@ -768,6 +768,24 @@ ax history import ~/Downloads/data-2026-12-12.zip --dry-run
 ax history import conversations.json --project ~/code/my-app
 ```
 
+With `--vendor` instead of an export, `ax history import` reads the chats each coding agent keeps on this machine ([Import agent chats](/guides/import-chats/)):
+
+```text
+ax history import --vendor <all|claude|codex|cursor-cli|cursor-ide|copilot-cli|vscode-copilot|gemini[,…]> [--dry-run | --sources] [--since PERIOD] [--project PATH] [--json] [--quiet]
+```
+
+| Flag | Description |
+|---|---|
+| `--vendor` | `all`, or one or more agents separated by commas |
+| `--dry-run` | Count per agent what would be added; nothing is written |
+| `--sources` | Only the counts per agent (same as `--dry-run`) |
+| `--since` | Only turns from this date (`YYYY-MM-DD`) or period on |
+| `--project` | Only the chats of this ax project |
+| `--json` | The report as JSON: per agent `vendor`, `label`, `detected`, `path`, `sessionsFound`, `newSessions`, `updatedSessions`, `newTurns`, `alreadyIndexed`, `unchangedSessions`, `unassignedSessions`, `lastImportMs` |
+| `--quiet` | Print nothing (for hooks) |
+
+`ax history --import-chats` is the same as `ax history import --vendor all`.
+
 #### Periods
 
 A period works in `--since`, in `--until` and inside the question itself. It can be English or Dutch:

@@ -488,7 +488,7 @@ When a prompt asks "wanneer heb ik…", "when did I…", "what did I change…" 
 
 Ask ax what you did in a period, about a topic, in a folder, with an agent or in a commit. `ax history` (CLI), `ax_history` (MCP) and the **History** page in AX Admin answer the same question.
 
-Chats you had on claude.ai can join this history: **Import claude.ai chats** on the History page (or [`ax history import`](/reference/cli/#ax-history-import)) reads the claude.ai data export, shows per project how many turns it would add, and imports them. Conversations about ax that name no project are listed under **Unassigned** in the same panel, to assign to this project or remove. Each project keeps its history in its own `.ax/history.db` ([Where ax keeps your data](/getting-started/configuration/#where-ax-keeps-your-data)).
+Chats of other agents on this machine (Codex, Cursor, Copilot, Gemini) join this history through **Import chats** on the History page or `ax history import --vendor all`: see [Import agent chats](/guides/import-chats/). Chats you had on claude.ai can join it too: the same **Import chats** panel (or [`ax history import`](/reference/cli/#ax-history-import)) reads the claude.ai data export, shows per project how many turns it would add, and imports them. Conversations about ax that name no project are listed under **Unassigned** in the same panel, to assign to this project or remove. Each project keeps its history in its own `.ax/history.db` ([Where ax keeps your data](/getting-started/configuration/#where-ax-keeps-your-data)).
 
 **A period alone** gives an overview: per day, every chat with what was asked and what was answered, and every commit. No search word is needed.
 
@@ -735,7 +735,7 @@ Every agent turn is kept in the running ax, also when the folder has no `.ax` an
 
 `ax history <words>` also searches what was asked and answered in the chats of every folder, through a full-text index, and lists the best hit of each chat. `ax_history` with `allProjects: true` and `conversations: true` does the same over MCP.
 
-**Older chats.** `ax history --import-chats` reads the Claude Code transcripts under `~/.claude/projects/` once and adds every request and answer to the store, with its folder and time. After that, new chats are added on their own (at most every 5 minutes); the first automatic run covers the last 30 days. A chat that ax already recorded is not added twice.
+**Older chats.** `ax history import --vendor all` (or `ax history --import-chats`) reads the chats of every agent on this machine, Claude Code transcripts under `~/.claude/projects/` included, and adds every request and answer to the store, with its folder and time. After that, new chats are added on their own (at most every 5 minutes). The first run reads everything. A chat that ax already recorded is not added twice. See [Import agent chats](/guides/import-chats/).
 
 ### Ask ax anything about your project
 
