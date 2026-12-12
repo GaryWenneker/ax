@@ -19,6 +19,14 @@ Every operation asks first and names the environment.
 
 ![Sync asks first](/screenshots/ax-admin-page-system-operations-confirm.png)
 
+## The same from a terminal
+
+`ax sync` and `ax index` do the same on the server machine.
+
+![ax sync --help](/screenshots/cli-help-sync.png)
+
+![ax index --help](/screenshots/cli-help-index.png)
+
 ## On a phone
 
 Index & sync at phone width.
