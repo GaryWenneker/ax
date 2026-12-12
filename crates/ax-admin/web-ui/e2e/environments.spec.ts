@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { expect, test, type Page } from '@playwright/test';
 
 // Environments: an ax in a temporary folder on a free port is added, started,
@@ -8,6 +9,7 @@ import { expect, test, type Page } from '@playwright/test';
 //   AX_E2E_ENV_FOLDER    an indexed folder with .ax/remote-mcp.json (ax mcp remote init)
 //   AX_E2E_ENV_PORT      a free port for its ax
 //   AX_E2E_SCREENSHOTS   optional: where the documentation screenshots go
+//   AX_E2E_AX            optional: the ax program, to start one by hand that AX Admin did not start
 test.describe.configure({ mode: 'serial' });
 
 const need = (name: string): string => {
@@ -132,6 +134,36 @@ test('it stops, and is removed from the list without touching the folder', async
     await row(page).getByRole('button', { name: `Stop ${NAME}` }).click();
     await expect(row(page)).toContainText('Stopped', { timeout: 40_000 });
   }
+  expect(await health()).toBe(null);
+  await row(page).getByRole('button', { name: `Remove ${NAME} from the list` }).click();
+  await page.getByRole('button', { name: 'Remove', exact: true }).click();
+  await expect(row(page)).toHaveCount(0);
+});
+
+test('an ax AX Admin did not start is only stopped after a confirmation', async ({ page }) => {
+  const program = process.env.AX_E2E_AX;
+  test.skip(!program, 'AX_E2E_AX is not set');
+  const child = spawn(program ?? 'ax', ['mcp', 'remote', 'serve', '--config', '.ax/remote-mcp.json', '--port', PORT], { cwd: FOLDER, detached: true, stdio: 'ignore' });
+  child.unref();
+  await expect.poll(health, { timeout: 60_000 }).toBe(200);
+  await page.goto('/');
+  await page.getByTestId('env-add').click();
+  const blade = page.getByTestId('env-blade');
+  await blade.getByLabel('Folder', { exact: true }).fill(FOLDER);
+  await blade.getByLabel('Port', { exact: true }).fill(PORT);
+  await blade.getByLabel(/^Name/).fill(NAME);
+  await page.getByTestId('env-save').click();
+  await expect(row(page)).toContainText('Running');
+  await expect(row(page)).not.toContainText('Started here');
+  await row(page).getByRole('button', { name: `Stop ${NAME}` }).click();
+  const dialog = page.getByRole('dialog', { name: /did not start/ });
+  await expect(dialog).toContainText(`pid ${child.pid}`);
+  await shot(page, 'environments-confirm');
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  expect(await health()).toBe(200);
+  await row(page).getByRole('button', { name: `Stop ${NAME}` }).click();
+  await page.getByRole('dialog', { name: /did not start/ }).getByRole('button', { name: 'Stop it' }).click();
+  await expect(row(page)).toContainText('Stopped', { timeout: 40_000 });
   expect(await health()).toBe(null);
   await row(page).getByRole('button', { name: `Remove ${NAME} from the list` }).click();
   await page.getByRole('button', { name: 'Remove', exact: true }).click();

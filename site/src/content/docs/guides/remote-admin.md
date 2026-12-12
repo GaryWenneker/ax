@@ -273,6 +273,8 @@ What each action does:
 
 - **Start** runs `ax mcp remote serve --config <configuration> --bind 127.0.0.1 --port <port>` in the folder, in the background, with the `ax` beside AX Admin (or on the PATH). Its output goes to `~/.ax-admin/logs/env-<id>.log`, and it keeps running when AX Admin stops. A folder without a configuration is not started; the drawer shows the commands to set it up.
 - **Stop** and **Restart** stop a process AX Admin started itself (same pid and start time as recorded) at once. Any other `ax mcp remote serve` on the port is only stopped after you confirm it in a dialog that names its pid and command line. A program that is not `ax mcp remote serve` is never stopped.
+![Stopping an ax that AX Admin did not start asks first, naming its pid and command line](/screenshots/ax-admin-environments-confirm.png)
+
 - An ax that **launchd, systemd, a Windows service or ax-stack** manages is never stopped or restarted from here, because the manager would start it again. Its drawer shows the commands for that manager instead, such as `ax-stack restart` or `launchctl kickstart -k gui/<uid>/<label>` on a Mac.
 - **Use** switches AX Admin to a saved connection on that port; **Connect…** opens the connection form with the project address filled in, for the API key. **In use** marks the environment AX Admin looks at now.
 
