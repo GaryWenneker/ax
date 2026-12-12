@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { EnvStatus, LocalEnvironment } from './api.ts';
-import { actionsFor, connectTarget, environmentFor, healthText, localPort, ordered, stateBadge, uptime } from './environmentsModel.ts';
+import { actionsFor, connectTarget, environmentFor, healthText, localPort, metaOf, ordered, splitStopped, stateBadge, stateSentence, uptime, useLabel } from './environmentsModel.ts';
 
 const STOPPED: EnvStatus = { state: 'stopped', pid: null, program: null, command: null, cwd: null, uptimeSecs: null, version: null, health: null, healthError: 'Connection refused', managed: null, startedHere: false, config: null, log: null };
 const RUNNING: EnvStatus = { ...STOPPED, state: 'running', pid: 42, health: 200, healthError: null, uptimeSecs: 3725 };
@@ -65,4 +65,37 @@ test('environmentFor prefers the linked environment, then the port', () => {
   assert.equal(environmentFor(list, { id: 'c2', url: 'http://127.0.0.1:7444/mcp' })?.id, 'b');
   assert.equal(environmentFor(list, { id: 'c3', url: 'https://remote.example/mcp' }), null);
   assert.equal(environmentFor(null, { id: 'c1', url: 'x' }), null);
+});
+
+test('a row that does not run says so in one plain sentence', () => {
+  assert.equal(stateSentence(env({ status: RUNNING })), null);
+  assert.equal(stateSentence(env({})), 'Not running. Start it to serve port 7291.');
+  assert.equal(stateSentence(env({ initialized: false })), 'Not running. Initialize the folder first; then it can start.');
+  assert.equal(stateSentence(env({ id: null })), 'Not running. It announced itself earlier, but nothing answers on port 7291 now.');
+  assert.equal(stateSentence(env({ status: { ...RUNNING, state: 'unhealthy', health: 503 } })), 'It listens on port 7291, but its health check answered 503.');
+  assert.equal(stateSentence(env({ status: { ...RUNNING, state: 'other' } })), 'Another program holds port 7291.');
+});
+
+test('the meta row lists what is known about a process, and nothing for a stopped one', () => {
+  assert.deepEqual(metaOf({ ...RUNNING, version: 'ax 2026.11.0' }), [
+    { label: 'PID', value: '42' },
+    { label: 'Version', value: 'ax 2026.11.0' },
+    { label: 'Up', value: '1 h 2 min' },
+    { label: 'Health', value: '200' },
+  ]);
+  assert.deepEqual(metaOf({ ...RUNNING, uptimeSecs: null, version: null }).map((m) => m.label), ['PID', 'Health']);
+  assert.deepEqual(metaOf(STOPPED), []);
+});
+
+test('stopped rows are split off below the ones that run', () => {
+  const { live, stopped } = splitStopped([env({ name: 'a' }), env({ name: 'b', status: RUNNING }), env({ name: 'c', status: { ...RUNNING, state: 'other' } })]);
+  assert.deepEqual(live.map((e) => e.name), ['b', 'c']);
+  assert.deepEqual(stopped.map((e) => e.name), ['a']);
+});
+
+test('switching reads the same with and without a saved connection; the dialog one ends in an ellipsis', () => {
+  assert.equal(useLabel({ kind: 'use', id: 'c' }), 'Use in AX Admin');
+  assert.equal(useLabel({ kind: 'add', url: 'u' }), 'Use in AX Admin…');
+  assert.equal(useLabel({ kind: 'none' }), null);
+  assert.equal(useLabel({ kind: 'active' }), null);
 });

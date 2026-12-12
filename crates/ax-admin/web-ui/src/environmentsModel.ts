@@ -82,3 +82,44 @@ export function environmentFor(list: EnvironmentList | null, connection: { id: s
   return port === null ? null : all.find((e) => e.id && e.port === port) ?? null;
 }
 
+
+/** One plain sentence for a row that does not run as it should; null for a running one. */
+export function stateSentence(e: LocalEnvironment): string | null {
+  const s = e.status;
+  switch (s.state) {
+    case 'running': return null;
+    case 'unhealthy': return `It listens on port ${e.port}, but its health check answered ${healthText(s)}.`;
+    case 'other': return `Another program holds port ${e.port}.`;
+    default:
+      if (e.id && e.folderExists && !e.initialized) return 'Not running. Initialize the folder first; then it can start.';
+      return e.id
+      ? `Not running. Start it to serve port ${e.port}.`
+      : `Not running. It announced itself earlier, but nothing answers on port ${e.port} now.`;
+  }
+}
+
+/** The facts of a process that runs, as label and value; empty when nothing runs. */
+export function metaOf(s: EnvStatus): { label: string; value: string }[] {
+  if (s.state === 'stopped') return [];
+  const meta: { label: string; value: string }[] = [];
+  if (s.pid !== null) meta.push({ label: 'PID', value: String(s.pid) });
+  if (s.version) meta.push({ label: 'Version', value: s.version });
+  if (s.uptimeSecs !== null) meta.push({ label: 'Up', value: uptime(s.uptimeSecs) });
+  meta.push({ label: 'Health', value: healthText(s) });
+  return meta;
+}
+
+/** The rows that run (or hold their port) and, apart, the stopped ones, each in their order. */
+export function splitStopped<T extends { status: EnvStatus }>(list: readonly T[]): { live: T[]; stopped: T[] } {
+  return { live: list.filter((e) => e.status.state !== 'stopped'), stopped: list.filter((e) => e.status.state === 'stopped') };
+}
+
+/**
+ * The label of the button that switches AX Admin to an environment. With a saved connection it
+ * switches at once; without one it opens the connection form for the API key first (the ellipsis).
+ */
+export function useLabel(target: ReturnType<typeof connectTarget>): string | null {
+  if (target.kind === 'use') return 'Use in AX Admin';
+  if (target.kind === 'add') return 'Use in AX Admin…';
+  return null;
+}

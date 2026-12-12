@@ -9,12 +9,12 @@ import ConfirmDialog from '../components/ConfirmDialog';
 import ConnectionForm from '../components/ConnectionForm';
 import CopyBlock from '../components/CopyBlock';
 import DataTable, { type DataColumn } from '../components/DataTable';
-import { actionsFor, connectTarget, healthText, ordered, stateBadge, uptime } from '../environmentsModel';
+import { actionsFor, connectTarget, healthText, metaOf, ordered, splitStopped, stateBadge, stateSentence, uptime, useLabel } from '../environmentsModel';
 import Blade from '../ui/Blade';
 import InitBlade from '../components/InitBlade';
 import Icon from '../ui/Icon';
 import { VirtualItems } from '../ui/VirtualList';
-import { PageCard, PageHero, PageShell, PageStack, Skeleton } from '../ui/Layout';
+import { EmptyState, PageCard, PageHero, PageShell, PageStack, Skeleton } from '../ui/Layout';
 import '../styles/pages/environments.css';
 
 /** Fired when the Environments page switched or added the active connection. */
@@ -125,67 +125,98 @@ export function EnvironmentsView({ compact = false }: { compact?: boolean }) {
     { key: 'name', label: 'Name', search: true, render: (r) => <strong>{r.name}</strong> },
     { key: 'folder', label: 'Folder', search: true, wrap: true, render: (r) => r.folder && host ? <span className="env-folder"><code title={r.folder}>{shortPath(host, r.folder)}</code> <Badge icon="device-desktop" label="This computer" tone="info" /></span> : <span className="hint">Not known</span> },
     { key: 'port', label: 'Port', numeric: true },
-    { key: 'state', label: 'Status', filter: true, render: (r) => { const e = byId.get(r.id); if (!e) return null; const b = stateBadge(e.status); return <span className="env-status"><Badge icon={b.icon} label={b.label} tone={b.tone} />{e.status.managed && <Badge icon="lock" label={`Managed by ${e.status.managed.by}`} tone="warn" />}{e.status.startedHere && <Badge icon="rocket" label="Started here" tone="muted" />}{e.id && e.folderExists && !e.initialized && <Badge icon="circle-slash" label="Not initialized" tone="warn" />}</span>; } },
+    { key: 'state', label: 'Status', filter: true, render: (r) => { const e = byId.get(r.id); return e ? badges(e) : null; } },
     { key: 'pid', label: 'PID', numeric: true },
     { key: 'version', label: 'Version', render: (r) => r.version ?? '—' },
     { key: 'uptime', label: 'Up', numeric: true, render: (r) => uptime(r.uptime) },
     { key: 'health', label: 'Health', render: (r) => <span className={r.health === '200' ? 'env-health env-health--ok' : 'env-health'}>{r.health}</span> },
   ];
 
-  const compactColumns: DataColumn<Row>[] = [
-    { key: 'name', label: 'Environment', search: true, wrap: true, render: (r) => <span><strong>{r.name}</strong>{r.folder && host && <code className="env-sub" title={r.folder}>{shortPath(host, r.folder)}</code>}</span> },
-    { key: 'port', label: 'Port', numeric: true },
-    { key: 'state', label: 'Status', wrap: true, render: (r) => { const e = byId.get(r.id); if (!e) return null; const b = stateBadge(e.status); return <span className="env-status"><Badge icon={b.icon} label={b.label} tone={b.tone} />{e.status.managed && <Badge icon="lock" label={`Managed by ${e.status.managed.by}`} tone="warn" />}{e.status.startedHere && <Badge icon="rocket" label="Started here" tone="muted" />}{e.id && e.folderExists && !e.initialized && <Badge icon="circle-slash" label="Not initialized" tone="warn" />}<span className="env-sub">{[e.status.pid ? `pid ${e.status.pid}` : null, e.status.version, e.status.uptimeSecs !== null ? `up ${uptime(e.status.uptimeSecs)}` : null, `health ${healthText(e.status)}`].filter(Boolean).join(' · ')}</span></span>; } },
-  ];
-  const shownColumns = compact ? compactColumns : columns;
   const [opened, setOpened] = useState<string | null>(null);
   const openedEnv = opened ? byId.get(opened) ?? null : null;
 
-  /** The narrow list of the connect screen: one block per environment, actions below it. */
+  /** The badges beside a name: status first, then who manages it and what is still missing. */
+  const badges = (e: LocalEnvironment) => {
+    const b = stateBadge(e.status);
+    return (
+      <span className="env-badges">
+        <Badge icon={b.icon} label={b.label} tone={b.tone} />
+        {e.status.managed && <Badge icon="lock" label={`Managed by ${e.status.managed.by}`} tone="warn" />}
+        {e.status.startedHere && <Badge icon="rocket" label="Started here" tone="muted" />}
+        {e.id && e.folderExists && !e.initialized && <Badge icon="circle-slash" label="Not initialized" tone="warn" />}
+      </span>
+    );
+  };
+
+  /** One row of the narrow list on the connect screen: name and badges, where, facts, actions. */
+  const item = (e: LocalEnvironment) => {
+    const meta = metaOf(e.status);
+    const sentence = stateSentence(e);
+    return (
+      <li key={keyOf(e)} className={`env-row env-row--${e.status.state}`}>
+        <span className="env-row-icon" aria-hidden="true"><Icon name="server-environment" /></span>
+        <div className="env-row-body">
+          <div className="env-row-head">
+            <span className="env-row-name">
+              <strong className="env-row-title">{e.name}</strong>
+              <code className="env-row-where" title={e.folder ?? undefined}>{e.folder && host ? `${shortPath(host, e.folder)} · ` : ''}port {e.port}</code>
+            </span>
+            {badges(e)}
+          </div>
+          {meta.length > 0 && (
+            <dl className="env-meta">
+              {meta.map((m) => <div key={m.label}><dt>{m.label}</dt><dd className={m.label === 'Health' && m.value === '200' ? 'env-health--ok' : undefined}>{m.value}</dd></div>)}
+            </dl>
+          )}
+          {sentence && <p className="env-row-note">{sentence}</p>}
+          <div className="env-row-actions">
+            {actions(rowOf(e))}
+            <button type="button" className="btn btn-subtle btn-sm env-icon-btn" onClick={() => setOpened(keyOf(e))} aria-label={`Open ${e.name}`} title="Details and commands"><Icon name="chevron-right" /></button>
+          </div>
+        </div>
+      </li>
+    );
+  };
+
+  /** The narrow list of the connect screen; a virtual list, drawn whole while it is short. */
   const list = (rows: LocalEnvironment[], what: string) => (
     <VirtualItems items={rows} what={what}>{(shown) => (
-      <ul className="env-list" aria-label={what}>
-        {shown.map((e) => {
-          const b = stateBadge(e.status);
-          return (
-            <li key={keyOf(e)} className="env-item">
-              <div className="env-item-main">
-                <strong>{e.name}</strong>
-                {e.folder && host && <code className="env-sub" title={e.folder}>{shortPath(host, e.folder)} · port {e.port}</code>}
-                <span className="env-status"><Badge icon={b.icon} label={b.label} tone={b.tone} />{e.status.managed && <Badge icon="lock" label={`Managed by ${e.status.managed.by}`} tone="warn" />}{e.status.startedHere && <Badge icon="rocket" label="Started here" tone="muted" />}{e.id && e.folderExists && !e.initialized && <Badge icon="circle-slash" label="Not initialized" tone="warn" />}</span>
-                <span className="env-sub">{[e.status.pid ? `pid ${e.status.pid}` : null, e.status.version, e.status.uptimeSecs !== null ? `up ${uptime(e.status.uptimeSecs)}` : null, `health ${healthText(e.status)}`].filter(Boolean).join(' · ')}</span>
-              </div>
-              <div className="env-item-actions">
-                {actions(rowOf(e))}
-                <button type="button" className="btn btn-subtle btn-sm" onClick={() => setOpened(keyOf(e))} aria-label={`Open ${e.name}`}>Open</button>
-              </div>
-            </li>
-          );
-        })}
-      </ul>
+      <ul className="env-list" aria-label={what}>{shown.map(item)}</ul>
     )}</VirtualItems>
   );
 
+  const addPrefill = (e: LocalEnvironment) => setBlade({ mode: 'add', prefill: { name: e.name, folder: e.folder ?? undefined, port: e.port, config: e.config ?? undefined } });
+
+  /**
+   * The buttons of a row. One primary action, in the outline style: Initialize, Start, Add to list
+   * or Use in AX Admin, whichever comes first; the others are quiet. Edit and Remove are icons.
+   */
   const actions = (r: Row) => {
     const e = byId.get(r.id);
     if (!e) return null;
     const a = actionsFor(e);
     const doing = e.id ? busy[e.id] ?? busy[keyOf(e)] : busy[keyOf(e)];
     const target = connectTarget(e);
+    const initialize = !!(e.id && e.folder && e.folderExists && !e.initialized);
+    const start = a.start && e.initialized;
+    const primary = initialize ? 'initialize' : start ? 'start' : !e.id ? 'add' : 'use';
+    const style = (kind: string) => `btn ${primary === kind ? 'btn-secondary' : 'btn-subtle'} btn-sm`;
+    const label = useLabel(target);
     return (
       <span className="env-actions">
-        {e.id && e.folder && e.folderExists && !e.initialized && <button type="button" className="btn btn-sm" onClick={() => setInitFor({ folder: e.folder ?? undefined, port: e.port })} aria-label={`Initialize ${e.name}`}><Icon name="rocket" /> Initialize</button>}
-        {a.start && e.initialized && <button type="button" className="btn btn-sm" disabled={!!doing} onClick={() => void run(e, 'start')} aria-label={`Start ${e.name}`}><Icon name="play" /> {doing === 'start' ? 'Starting…' : 'Start'}</button>}
+        {initialize && <button type="button" className={style('initialize')} onClick={() => setInitFor({ folder: e.folder ?? undefined, port: e.port })} aria-label={`Initialize ${e.name}`}><Icon name="rocket" /> Initialize</button>}
+        {start && <button type="button" className={style('start')} disabled={!!doing} onClick={() => void run(e, 'start')} aria-label={`Start ${e.name}`}><Icon name="play" /> {doing === 'start' ? 'Starting…' : 'Start'}</button>}
+        {!e.id && <button type="button" className={style('add')} onClick={() => addPrefill(e)} aria-label={`Add ${e.name} to the list`} title="Add it to your list, to start, stop and restart it from here"><Icon name="add" /> Add to list</button>}
+        {target.kind === 'active' && <Badge icon="plug" label="In use" tone="ok" />}
+        {label && <button type="button" className={style('use')} disabled={!!doing} onClick={() => void use(e)} aria-label={`Use ${e.name} in AX Admin`}
+          title={target.kind === 'use' ? 'Switch AX Admin to this environment, with its saved connection' : 'Connect first: enter its API key, then AX Admin switches to it'}>
+          <Icon name="plug" /> {label}</button>}
         {a.restart && <button type="button" className="btn btn-subtle btn-sm" disabled={!!doing} onClick={() => void run(e, 'restart')} aria-label={`Restart ${e.name}`}><Icon name="debug-restart" /> {doing === 'restart' ? 'Restarting…' : 'Restart'}</button>}
         {a.stop && <button type="button" className="btn btn-danger-subtle btn-sm" disabled={!!doing} onClick={() => void run(e, 'stop')} aria-label={`Stop ${e.name}`}><Icon name="debug-stop" /> {doing === 'stop' ? 'Stopping…' : 'Stop'}</button>}
-        {target.kind === 'active' && <Badge icon="plug" label="In use" tone="ok" />}
-        {(target.kind === 'use' || target.kind === 'add') && <button type="button" className="btn btn-subtle btn-sm" disabled={!!doing} onClick={() => void use(e)} aria-label={`Use ${e.name} in AX Admin`}><Icon name="plug" /> {target.kind === 'use' ? 'Use' : 'Connect…'}</button>}
-        {e.id
-          ? <>
-              <button type="button" className="btn btn-subtle btn-sm" onClick={() => setBlade({ mode: 'edit', env: e })} aria-label={`Edit ${e.name}`}><Icon name="edit" /></button>
-              <button type="button" className="btn btn-subtle btn-sm" onClick={() => setRemoving(e)} aria-label={`Remove ${e.name} from the list`}><Icon name="trash" /></button>
-            </>
-          : <button type="button" className="btn btn-subtle btn-sm" onClick={() => setBlade({ mode: 'add', prefill: { name: e.name, folder: e.folder ?? undefined, port: e.port, config: e.config ?? undefined } })} aria-label={`Add ${e.name} to the list`}><Icon name="add" /> Add to list</button>}
+        {e.id && <>
+          <button type="button" className="btn btn-subtle btn-sm env-icon-btn" onClick={() => setBlade({ mode: 'edit', env: e })} aria-label={`Edit ${e.name}`} title="Edit"><Icon name="edit" /></button>
+          <button type="button" className="btn btn-subtle btn-sm env-icon-btn" onClick={() => setRemoving(e)} aria-label={`Remove ${e.name} from the list`} title="Remove from the list"><Icon name="trash" /></button>
+        </>}
       </span>
     );
   };
@@ -195,32 +226,62 @@ export function EnvironmentsView({ compact = false }: { compact?: boolean }) {
     return e && host ? <EnvironmentDetail env={e} host={host} /> : null;
   };
 
+  const runningFound = found.find((e) => e.status.state === 'running') ?? null;
+  const emptyText = runningFound
+    ? `${runningFound.name} already runs on this computer. Add it to your list to start, stop or restart it here, or add another folder.`
+    : 'Add the folder where ax runs and the port it uses.';
+  const emptyAction = runningFound
+    ? <button type="button" className="btn btn-sm" onClick={() => addPrefill(runningFound)}><Icon name="add" /> Add {runningFound.name}</button>
+    : <button type="button" className="btn btn-sm" onClick={() => setBlade({ mode: 'add' })}><Icon name="add" /> Add environment</button>;
+  const empty = { icon: 'server-environment', title: 'No environments in your list yet', text: emptyText, action: emptyAction };
+  const description = host ? `Folders where ax runs, each on its own port. Commands are for ${shellName(host)}.` : 'Folders where ax runs, each on its own port.';
+  const foundSplit = splitStopped(found);
+
   return (
     <>
       <PageCard
+        className={compact ? 'env-card env-card--compact' : 'env-card'}
         title={compact ? 'Ax on this computer' : 'Environments'}
-        description={host ? `Folders where ax runs, each on its own port. Commands are for ${shellName(host)}.` : 'Folders where ax runs, each on its own port.'}
+        {...(compact ? {} : { description })}
         actions={<>
-          <button type="button" className="btn btn-subtle btn-sm" onClick={() => void load()} aria-label="Refresh environments"><Icon name="refresh" /></button>
+          <button type="button" className="btn btn-subtle btn-sm env-icon-btn" onClick={() => void load()} aria-label="Refresh environments" title="Refresh"><Icon name="refresh" /></button>
           <button type="button" className="btn btn-subtle btn-sm" onClick={() => setInitFor({})} data-testid="env-init"><Icon name="rocket" /> Initialize a project…</button>
           <button type="button" className="btn btn-sm" onClick={() => setBlade({ mode: 'add' })} data-testid="env-add"><Icon name="add" /> Add environment</button>
         </>}
       >
         <div className="env-body" data-testid="environments">
+          {compact && <p className="env-intro">{description}</p>}
           {note && <div className={`settings-toast settings-toast--${note.kind}`} role={note.kind === 'err' ? 'alert' : 'status'}>{note.text}</div>}
           {error && <div className="settings-toast settings-toast--err" role="alert">{error}</div>}
-          {!data && !error ? <Skeleton lines={3} /> : compact ? (saved.length > 0 ? list(saved, 'Saved environments') : <p className="hint">No environments yet. Add the folder where ax runs and the port it uses.</p>) : (
-            <DataTable label="Saved environments" what="environments" rows={saved.map(rowOf)} columns={shownColumns} initialSort="name" rowName={(r) => r.name} actions={actions} detail={detail}
-              empty={{ icon: 'server-environment', title: 'No environments yet', text: 'Add the folder where ax runs and the port it uses.', action: <button type="button" className="btn btn-sm" onClick={() => setBlade({ mode: 'add' })}><Icon name="add" /> Add environment</button> }} />
+          {!data && !error ? <Skeleton lines={3} /> : compact ? (saved.length > 0 ? list(saved, 'Saved environments') : (
+            <EmptyState compact icon={empty.icon} title={empty.title} action={empty.action}>{empty.text}</EmptyState>
+          )) : (
+            <DataTable label="Saved environments" what="environments" rows={saved.map(rowOf)} columns={columns} initialSort="name" rowName={(r) => r.name} actions={actions} detail={detail} empty={empty} />
           )}
           {found.length > 0 && (
             <section className="env-found" aria-label="Other ax on this computer">
-              <h3 className="env-subtitle">Other ax on this computer</h3>
-              <p className="hint">Found because they announce themselves. They are not in your list; add one to start, stop or restart it from here.</p>
-              {compact ? list(found, 'Other ax on this computer') : <DataTable label="Other ax on this computer" what="servers" rows={found.map(rowOf)} columns={shownColumns} initialSort="port" rowName={(r) => r.name} actions={actions} detail={detail} />}
+              <div className="env-found-head">
+                <h3 className="env-subtitle">Other ax on this computer</h3>
+                <p className="hint">They announce themselves but are not in your list. Add one to start, stop or restart it here.</p>
+              </div>
+              {compact ? (
+                <>
+                  {foundSplit.live.length > 0 && list(foundSplit.live, 'Other ax on this computer')}
+                  {foundSplit.stopped.length > 0 && (
+                    <details className="env-stopped" open={foundSplit.live.length === 0}>
+                      <summary>
+                        <Icon name="circle-slash" />
+                        <span>{foundSplit.stopped.length} stopped</span>
+                        <span className="env-stopped-why">announced earlier, not answering now</span>
+                      </summary>
+                      {list(foundSplit.stopped, 'Stopped ax on this computer')}
+                    </details>
+                  )}
+                </>
+              ) : <DataTable label="Other ax on this computer" what="servers" rows={found.map(rowOf)} columns={columns} initialSort="port" rowName={(r) => r.name} actions={actions} detail={detail} />}
             </section>
           )}
-          {data?.file && host && <p className="hint">The list is kept in <code>{shortPath(host, data.file)}</code>, not in git.</p>}
+          {data?.file && host && <p className="hint env-file">The list is kept in <code>{shortPath(host, data.file)}</code>, not in git.</p>}
         </div>
       </PageCard>
       {openedEnv && host && (

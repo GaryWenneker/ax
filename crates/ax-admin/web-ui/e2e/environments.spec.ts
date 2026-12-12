@@ -29,7 +29,7 @@ async function shot(page: Page, name: string) {
 }
 
 const card = (page: Page) => page.getByTestId('environments');
-const row = (page: Page) => card(page).locator('tr, li.env-item').filter({ hasText: NAME });
+const row = (page: Page) => card(page).locator('tr, li.env-row').filter({ hasText: NAME });
 
 async function health(): Promise<number | null> {
   try {
@@ -95,7 +95,7 @@ test('the quick start names the folder and starts with cd there', async ({ page 
   await shot(page, 'environments-quick-start');
 });
 
-const pidOf = async (page: Page) => (await row(page).innerText()).match(/pid (\d+)/)?.[1] ?? null;
+const pidOf = async (page: Page) => (await row(page).innerText()).match(/PID\s+(\d+)/)?.[1] ?? null;
 
 test('it restarts as a new process', async ({ page }) => {
   await page.goto('/');
