@@ -17,10 +17,30 @@ pub struct PreflightArgs {
     pub known_context: Option<String>,
     pub context_reset: bool,
     pub json: bool,
+    /// Follow-up of an <ax_model_pending> reply.
+    pub model_job: Option<String>,
+    pub skip: bool,
+    pub model_wait_ms: Option<u64>,
 }
 
 pub async fn run(args: PreflightArgs) -> Result<(), String> {
-    let root = resolve_project_root(args.path);
+    let root = resolve_project_root(args.path.clone());
+    // A follow-up for the answer model's step belongs to the turn its preflight opened:
+    // no new turn, no new title.
+    if let Some(job) = &args.model_job {
+        let mut params = json!({
+            "modelJob": job,
+            "choice": if args.skip { "skip" } else { "wait" },
+        });
+        if let Some(ms) = args.model_wait_ms {
+            params["modelWaitMs"] = json!(ms);
+        }
+        if let Some(session) = &args.session {
+            params["session"] = json!(session);
+        }
+        let result = invoke_shared_tool(&root, "ax_preflight", params).await?;
+        return print_result(&result, args.json);
+    }
     let prompt = if args.prompt_stdin {
         read_stdin()?
     } else {
@@ -77,18 +97,24 @@ pub async fn run(args: PreflightArgs) -> Result<(), String> {
     if let Some(known) = &args.known_context {
         params["known_context"] = json!(known);
     }
+    if let Some(ms) = args.model_wait_ms {
+        params["modelWaitMs"] = json!(ms);
+    }
 
     // The call log, activity and session event are written once for every CLI
     // command in main (`record_cli_command` + `flush_cli_call`).
     let result = invoke_shared_tool(&root, "ax_preflight", params).await?;
+    print_result(&result, args.json)
+}
 
-    if args.json {
+fn print_result(result: &Value, json: bool) -> Result<(), String> {
+    if json {
         println!(
             "{}",
-            serde_json::to_string_pretty(&result).map_err(|e| e.to_string())?
+            serde_json::to_string_pretty(result).map_err(|e| e.to_string())?
         );
     } else {
-        println!("{}", ax_mcp::format_tool_result(&result));
+        println!("{}", ax_mcp::format_tool_result(result));
     }
     Ok(())
 }
@@ -140,6 +166,12 @@ pub async fn invoke_shared_tool(root: &Path, name: &str, args: Value) -> Result<
 /// Tools that keep per-chat state get the CLI session when the caller named none,
 /// so a CLI call lands in the same chat as the rest of the command.
 fn with_cli_session(name: &str, mut args: Value) -> Value {
+    if name == "ax_preflight" {
+        // This process has no warm answer model; preflight knows to use a worker.
+        if let Some(map) = args.as_object_mut() {
+            map.insert(ax_mcp::preflight_model::CLI_ARG.into(), json!(true));
+        }
+    }
     if !matches!(name, "ax_preflight" | "ax_session" | "ax_durable") {
         return args;
     }

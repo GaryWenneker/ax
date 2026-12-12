@@ -164,7 +164,7 @@ jobs:
           shared-key: ci-headless
       - name: The headless feature set compiles on this system
         if: matrix.orchestration == 'with'
-        run: cargo check --locked -p ax-cli --no-default-features --features "minimal-grammars mimalloc replication orchestration admin semantic"
+        run: cargo check --locked -p ax-cli --no-default-features --features "minimal-grammars mimalloc replication orchestration admin semantic answer"
       - name: It also compiles without replication
         if: matrix.orchestration == 'with'
         run: cargo check --locked -p ax-cli --no-default-features --features "minimal-grammars mimalloc orchestration"

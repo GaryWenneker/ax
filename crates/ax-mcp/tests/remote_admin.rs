@@ -91,6 +91,8 @@ const RECORDED_WRITE_LIST: &[&str] = &[
     "ax_affected",
     // SPEC-1B of docs/specs/agent-orchestration: agents are read as skills are.
     "ax_agents",
+    // The answer model's jobs (docs: guides/semantic-search#answers).
+    "ax_answer",
     "ax_api",
     "ax_cache_status",
     "ax_callees",

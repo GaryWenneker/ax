@@ -427,6 +427,8 @@ fn acquire_daemon_lock_or_exit(project_root: &Path) -> PathBuf {
 }
 
 pub async fn run_daemon(project_root: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
+    // The answer model loads in the background, so preflight and answers find it warm.
+    ax_neural::semantic::answer_model::warm();
     let pid_path = acquire_daemon_lock_or_exit(&project_root);
     // Only a socket that cannot be bound falls back to TCP. Once the socket
     // daemon serves clients it never hands over to a second daemon.

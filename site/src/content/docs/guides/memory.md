@@ -556,6 +556,10 @@ On top comes a short written answer in the language of the question, built from 
 
 ![AX Admin History: the spinner and its words while a question is answered](/screenshots/ax-admin-detail-history-thinking.png)
 
+With an [answer model](/guides/semantic-search/#answers) on, the answer on top is written by that model instead: it streams in as Markdown, with code, JSON and XML in coloured blocks (JSON and XML pretty-printed), and the model's reaction emoji pops up on your question like a chat reaction. Without an answer model the page writes the summary itself and adds a simple reaction: 🔍 when it found something, 🤔 when it found nothing, 🎉 for many commits. Animations stop when the system asks for reduced motion. The answer model never replaces your agent; it only words what ax found.
+
+![AX Admin History: the answer model's streamed answer with its reaction on the question](/screenshots/ax-admin-detail-history-model-answer.png)
+
 A question, answered from all history and the memories:
 
 ![AX Admin History: a question in plain words, with the memories that answer it](/screenshots/ax-admin-detail-history-question.png)

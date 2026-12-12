@@ -167,10 +167,10 @@ const DETAILS: readonly { name: string; route: string; ready?: (page: Page) => P
     },
   },
   {
-    // Settings → Semantic search: the model list, reachability and the download button.
+    // Settings → Local models: search and answer models with what each can do, reachability and the download button.
     name: 'ax-admin-detail-semantic-search', route: '/#/system/settings',
     ready: async (page) => {
-      await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Semantic search', exact: true }).click();
+      await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Local models', exact: true }).click();
       await expect(page.getByTestId('semantic-models')).toBeVisible();
       await page.waitForTimeout(1500);
     },
@@ -187,6 +187,32 @@ const DETAILS: readonly { name: string; route: string; ready?: (page: Page) => P
       await expect(frame.locator('.skeleton')).toHaveCount(0, { timeout: 30_000 });
       await expect(frame.getByTestId('history-memories')).toContainText('Ledger total was off by one cent');
       await expect(frame.getByTestId('history-reply').locator('[data-done=true]')).toBeVisible({ timeout: 15_000 });
+    },
+  },
+  {
+    // Settings → Local models, scrolled to the answer models: what each model can do, and the note that it never replaces the agent.
+    name: 'ax-admin-detail-local-models', route: '/#/system/settings',
+    ready: async (page) => {
+      await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Local models', exact: true }).click();
+      await expect(page.getByTestId('model-agent-note')).toBeVisible();
+      await expect(page.getByTestId('answer-models')).toBeVisible();
+      await page.getByTestId('answer-models').scrollIntoViewIfNeeded();
+      await page.waitForTimeout(800);
+    },
+  },
+  {
+    // History with an answer model on: the model's reaction on the question and its Markdown answer.
+    // Needs an answer model installed in the e2e sandbox (AX_MODELS_DIR); it waits for the whole answer.
+    name: 'ax-admin-detail-history-model-answer', route: '/#/memory/history',
+    ready: async (page) => {
+      const frame = page.locator('.page-frame:not([hidden])');
+      await frame.getByRole('radio', { name: 'All time' }).click();
+      await frame.getByRole('searchbox', { name: 'Search all history' }).fill('why was the ledger total wrong?');
+      await frame.getByRole('button', { name: 'Search', exact: true }).click();
+      await expect(frame.getByTestId('model-answer')).toBeVisible({ timeout: 60_000 });
+      await expect(frame.getByTestId('model-answer').and(frame.locator('[data-done=true]'))).toBeVisible({ timeout: 120_000 });
+      await expect(frame.getByTestId('history-reaction')).toBeVisible();
+      await page.waitForTimeout(600);
     },
   },
   {

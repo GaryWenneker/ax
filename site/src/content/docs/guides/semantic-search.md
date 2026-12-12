@@ -1,7 +1,20 @@
 ---
-title: Semantic search
-description: Find memories by meaning, also across languages, with a small local embedding model that ax downloads and checks for you.
+title: Local models
+description: Small local models that ax downloads and checks for you. Embedding models find memories by meaning, also across languages. Answer models write short answers from what ax found.
 ---
+
+ax can use two kinds of small local model. Both run inside ax, on the CPU; no text leaves the machine.
+
+| Kind | What it can do | What it cannot do | Used by |
+|---|---|---|---|
+| Embedding model | **Search by meaning**: a Dutch question finds an English memory | Write text | `ax recall`, `ax_recall`, `ax neural search`, the History search |
+| Answer model | **Writes answers**: a short Markdown answer from what ax found, with a reaction emoji | Search on its own; it only words what ax found | `ax answer`, `ax_answer`, the History answer in AX Admin, preflight search terms |
+
+:::note[The answer model never replaces your agent]
+An answer model never replaces the agent in your IDE (Copilot, Claude, Cursor and others). It is an internal helper of ax, to find and present ax's own information faster and better. Your agent still does the work.
+:::
+
+## Semantic search
 
 Recall matches the words of a question by default. With semantic search on, `ax recall`, `ax_recall`, `ax neural search` and `ax_neural_search` also rank memories by meaning. A Dutch question then finds an English memory: "wanneer onderzochten we database vergrendeling" finds the memory about SQLite lock contention.
 
@@ -15,7 +28,7 @@ A recall within a period, a session or a kind uses meaning too: `ax recall "data
 
 ## Turn it on
 
-In AX Admin, open **Settings → Semantic search** and press **Download and turn on**. The card shows whether GitHub can be reached first, then the download progress. The Vault shows a link to this section while semantic search is off.
+In AX Admin, open **Settings → Local models** and press **Download and turn on**. The card shows whether GitHub can be reached first, then the download progress. The Vault shows a link to this section while semantic search is off.
 
 ![AX Admin, Settings, Semantic search: the two models, whether GitHub and Hugging Face can be reached, the Download and turn on button and the folder field](/screenshots/ax-admin-detail-semantic-search.png)
 
@@ -33,12 +46,14 @@ ax model pull multilingual-e5-small --use
 
 ## The models
 
-| Model | Size | Languages | License |
-|---|---|---|---|
-| `multilingual-e5-small` (recommended) | 135 MB | About 100, Dutch and English among them | MIT |
-| `paraphrase-multilingual-minilm-l12-v2` | 128 MB | About 50, Dutch and English among them | Apache-2.0 |
+| Model | Can do | Size | Speed | Languages | License |
+|---|---|---|---|---|---|
+| `multilingual-e5-small` (recommended) | Search by meaning | 135 MB | Fast | About 100, Dutch and English among them | MIT |
+| `paraphrase-multilingual-minilm-l12-v2` | Search by meaning | 128 MB | Fastest | About 50, Dutch and English among them | Apache-2.0 |
+| `qwen2.5-1.5b-instruct` (recommended) | Writes answers | 1124 MB | About 40 tokens a second on a laptop CPU | About 30, Dutch and English among them | Apache-2.0 |
+| `qwen2.5-0.5b-instruct` | Writes answers | 498 MB | Fastest: about 85 tokens a second | About 30, Dutch and English among them | Apache-2.0 |
 
-Both are int8 ONNX models with 384 dimensions.
+The embedding models are int8 ONNX models with 384 dimensions; they cannot write text. The answer models are Qwen2.5 Instruct models in GGUF format with Q4_K_M quantisation. The 1.5B model writes better answers; the 0.5B model is faster and follows instructions less well.
 
 ## Where the model comes from
 
@@ -59,3 +74,46 @@ The folder may hold the release names (`multilingual-e5-small-int8.onnx`, `multi
 ## How it works
 
 The model lives in `~/.ax/models/<id>/` with a `manifest.json`. Memory vectors are stored in the project database, in `neural_embedding`, per memory and model. A memory gets its vector on the next search, a few dozen per search, and again when its text changes. Recall fuses the word ranking and the meaning ranking; with no model on, recall works as before.
+
+## Answers
+
+An answer model writes a short answer to a question about your work: what you did yesterday, which decision was made about a topic, what a memory says. ax finds the facts first (history, memories), the model only words them. It answers in the language of the question, puts code, JSON and XML in fenced blocks, and starts with one reaction emoji (👍 🎉 🤔 🔍 ✅ …) that AX Admin shows as a reaction on your question.
+
+Turn it on in AX Admin (**Settings → Local models → Writes answers**) or from a terminal:
+
+```bash
+ax model pull qwen2.5-1.5b-instruct --use
+ax answer "wat heb ik gisteren gedaan?"
+```
+
+`ax answer` streams the answer to the terminal and prints the speed at the end. `ax model off --answers` turns answers off; the files stay. Without an answer model, the History page keeps its written summary.
+
+The model is loaded once in the ax server and kept in memory, so later answers start at once. The fixed instructions it gets are computed once too, so only the question and the found facts are read per answer. The found facts are capped at about 3600 characters, so the first words come within a second or two.
+
+Agents and AX Admin use the MCP tool `ax_answer`. An MCP call returns once, so an answer is a job: `{"action":"start","question":"…"}` returns `{"job":"ans_…"}` at once, and `{"action":"poll","job":"ans_…"}` returns `{text, reaction, done}`. Without an answer model `start` returns `{"available":false}`. `cancel` stops a job; `jobs` lists running model jobs. A read grant is enough.
+
+## The answer model in preflight
+
+With an answer model on, `ax_preflight` asks it for search terms in both languages (for "waarom faalt de login test" also "login, test, failing, inloggen"), and recalls the memories those terms find too. A line `<ax_model_context terms="…">` in the preflight says which terms it used.
+
+Preflight waits at most 250 ms for this step. It runs only where the model is already loaded (the MCP server loads it in the background at start); preflight never loads the model itself. Terms are kept per prompt, so the same prompt again is instant.
+
+When the step needs longer, preflight returns no rules yet, only:
+
+```text
+<ax_model_pending job="pf_…">ax's answer model needs longer for this prompt. …</ax_model_pending>
+```
+
+The agent tells you in one line that ax is still searching and that you can say skip. It keeps its turn and calls `ax_preflight {"modelJob":"pf_…","choice":"wait"}` (CLI: `ax preflight --model-job pf_… --wait`), which blocks up to 7 seconds; it calls again while the model is still working. When you say skip, it calls with `"choice":"skip"` (CLI: `--skip`) and gets the standard preflight at once. AX Admin shows the same choice in a banner (**Wait** / **Go on without it**); when the model finishes first, the banner goes away and the agent's next call gets the full preflight. A new prompt in the same chat stops the old step. The follow-up calls do not count as a new turn.
+
+The step keeps working while nobody answers. Settings:
+
+```bash
+ax model preflight            # show the setting
+ax model preflight off        # never
+ax model preflight mcp        # in the MCP server only (default)
+ax model preflight all        # also in ax preflight on the command line (a worker loads the model, so it usually asks)
+ax model preflight --budget 500
+```
+
+`modelWaitMs` (0 to 7000) on one `ax_preflight` call sets its quick wait. Without an answer model, with the step off, or with an empty prompt, preflight is exactly as before.

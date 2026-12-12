@@ -463,7 +463,22 @@ enum Commands {
         context_reset: bool,
         #[arg(long)]
         json: bool,
+        /// Follow up an <ax_model_pending> reply: the job id it named.
+        #[arg(long = "model-job", value_name = "JOB")]
+        model_job: Option<String>,
+        /// With --model-job: wait for ax's answer model (up to 7 s per call).
+        #[arg(long, conflicts_with = "skip")]
+        wait: bool,
+        /// With --model-job: go on without the model (the standard preflight now).
+        #[arg(long)]
+        skip: bool,
+        /// How long preflight waits for ax's answer model, 0-7000 ms (default 250).
+        #[arg(long = "model-wait-ms", value_name = "MS")]
+        model_wait_ms: Option<u64>,
     },
+    /// Runs one preflight model step (started by `ax preflight`; not for direct use).
+    #[command(hide = true, name = "model-job")]
+    ModelJob { job: String },
     /// Call any ax MCP tool through the MCP server's own pipeline (`ax tool --list`)
     Tool(commands::tool_cmd::ToolCli),
     /// Working context session (same engine as ax_session MCP)
@@ -857,7 +872,16 @@ enum Commands {
         #[command(subcommand)]
         action: Option<OffloadCommands>,
     },
-    /// The local embedding model for semantic search: list, check, pull, use, remove, status.
+    /// A short written answer from ax's local answer model over your history and memories.
+    Answer {
+        /// The question, in Dutch or English.
+        question: Vec<String>,
+        #[arg(long, help = "Project root. Defaults to the current directory")]
+        path: Option<String>,
+        #[arg(long, help = "Print JSON at the end instead of streaming text")]
+        json: bool,
+    },
+    /// The local models: search by meaning (embedding) and answers: list, check, pull, use, remove, status.
     Model {
         #[arg(long, global = true, help = "Print JSON")]
         json: bool,
@@ -3230,6 +3254,10 @@ async fn async_main() {
             known_context,
             context_reset,
             json,
+            model_job,
+            wait: _,
+            skip,
+            model_wait_ms,
         }) => {
             commands::preflight::run(commands::preflight::PreflightArgs {
                 path,
@@ -3241,8 +3269,15 @@ async fn async_main() {
                 known_context,
                 context_reset,
                 json,
+                model_job,
+                skip,
+                model_wait_ms,
             })
             .await
+        }
+        Some(Commands::ModelJob { job }) => {
+            ax_neural::semantic::answer_model::preflight::run(&job);
+            Ok(())
         }
         Some(Commands::Tool(tool)) => commands::tool_cmd::run(tool.into()).await,
         Some(Commands::Session { action }) => commands::session_cmd::run(action.into()).await,
@@ -3967,6 +4002,11 @@ async fn async_main() {
             None => commands::offload::run(Some("status".into()), None, None),
         },
         Some(Commands::Model { json, action }) => commands::model::run(action, json).await,
+        Some(Commands::Answer {
+            question,
+            path,
+            json,
+        }) => commands::answer::run(&question.join(" "), path.as_deref(), json).await,
         Some(Commands::Neural { path, action }) => match commands::neural::project_root(path) {
             Err(error) => Err(error),
             Ok(root) => match action {
@@ -4367,6 +4407,8 @@ fn cli_command_name(cmd: &Option<Commands>) -> Option<String> {
         Some(Commands::Mcp { .. }) => Some("mcp".into()),
         Some(Commands::Offload { .. }) => Some("offload".into()),
         Some(Commands::Model { .. }) => Some("model".into()),
+        Some(Commands::Answer { .. }) => Some("answer".into()),
+        Some(Commands::ModelJob { .. }) => None,
         Some(Commands::Neural { .. }) => Some("neural".into()),
         Some(Commands::Web { .. }) => Some("web".into()),
         #[cfg(feature = "admin")]

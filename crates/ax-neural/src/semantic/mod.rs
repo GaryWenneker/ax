@@ -8,6 +8,7 @@
 //! The embedder itself is pure Rust (tract + tokenizers) and builds with the `neural-tract`
 //! feature. Without it the catalogue, downloads and status still work; search stays lexical.
 
+pub mod answer_model;
 pub mod download;
 #[cfg(feature = "neural-tract")]
 mod embed;
@@ -29,15 +30,46 @@ pub const MODELS_DIR_ENV: &str = "AX_MODELS_DIR";
 #[serde(rename_all = "lowercase")]
 pub enum FileRole {
     Model,
+    /// The weights of an answer model (GGUF).
+    Weights,
     Tokenizer,
     License,
 }
+
+/// What a model can do: find by meaning (embedding) or write text (generative).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ModelKind {
+    /// Turns text into vectors for search by meaning. Cannot write text.
+    Embedding,
+    /// Writes short answers from what ax found.
+    Generative,
+}
+
+impl ModelKind {
+    pub fn capabilities(self) -> &'static [&'static str] {
+        match self {
+            ModelKind::Embedding => &["search"],
+            ModelKind::Generative => &["answers"],
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            ModelKind::Embedding => "Search by meaning",
+            ModelKind::Generative => "Writes answers",
+        }
+    }
+}
+
+/// Shown wherever answer models are listed.
+pub const AGENT_NOTE: &str = "An answer model never replaces the agent in your IDE (Copilot, Claude, Cursor and others). It only helps ax find and present information faster.";
 
 impl FileRole {
     /// The name the file has in `<models>/<id>/`.
     pub fn local_name(self) -> &'static str {
         match self {
             FileRole::Model => "model.onnx",
+            FileRole::Weights => "model.gguf",
             FileRole::Tokenizer => "tokenizer.json",
             FileRole::License => "LICENSE.txt",
         }
@@ -72,6 +104,9 @@ impl ModelFile {
 #[derive(Debug, Clone)]
 pub struct ModelSpec {
     pub id: &'static str,
+    pub kind: ModelKind,
+    /// Short plain words on how fast it is.
+    pub speed: &'static str,
     pub name: &'static str,
     pub languages: &'static str,
     pub license: &'static str,
@@ -90,6 +125,13 @@ impl ModelSpec {
     pub fn size_bytes(&self) -> u64 {
         self.files.iter().map(|f| f.size).sum()
     }
+    /// The large file: the ONNX graph or the GGUF weights.
+    pub fn main_file(&self) -> &ModelFile {
+        self.files
+            .iter()
+            .find(|f| matches!(f.role, FileRole::Model | FileRole::Weights))
+            .expect("every model has a main file")
+    }
     pub fn file(&self, role: FileRole) -> &ModelFile {
         self.files
             .iter()
@@ -98,9 +140,11 @@ impl ModelSpec {
     }
 }
 
-static CATALOG: [ModelSpec; 2] = [
+static CATALOG: [ModelSpec; 4] = [
     ModelSpec {
         id: "multilingual-e5-small",
+        kind: ModelKind::Embedding,
+        speed: "Fast",
         name: "Multilingual E5 small (int8)",
         languages: "About 100 languages, Dutch and English among them",
         license: "MIT",
@@ -139,6 +183,8 @@ static CATALOG: [ModelSpec; 2] = [
     },
     ModelSpec {
         id: "paraphrase-multilingual-minilm-l12-v2",
+        kind: ModelKind::Embedding,
+        speed: "Fastest",
         name: "Paraphrase multilingual MiniLM L12 v2 (int8)",
         languages: "About 50 languages, Dutch and English among them",
         license: "Apache-2.0",
@@ -175,16 +221,103 @@ static CATALOG: [ModelSpec; 2] = [
             },
         ],
     },
+    ModelSpec {
+        id: "qwen2.5-1.5b-instruct",
+        kind: ModelKind::Generative,
+        speed: "Fast: about 40 tokens a second on a laptop CPU",
+        name: "Qwen2.5 1.5B Instruct (Q4_K_M)",
+        languages: "About 30 languages, Dutch and English among them",
+        license: "Apache-2.0",
+        recommended: true,
+        max_tokens: 32_768,
+        dims: 0,
+        query_prefix: "",
+        passage_prefix: "",
+        min_score: 0.0,
+        files: [
+            ModelFile {
+                role: FileRole::Weights,
+                asset: "qwen2.5-1.5b-instruct-q4_k_m.gguf",
+                upstream: &["qwen2.5-1.5b-instruct-q4_k_m.gguf"],
+                sha256: "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e",
+                size: 1_117_320_736,
+                fallback_url: Some("https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/91cad51170dc346986eccefdc2dd33a9da36ead9/qwen2.5-1.5b-instruct-q4_k_m.gguf"),
+            },
+            ModelFile {
+                role: FileRole::Tokenizer,
+                asset: "qwen2.5-1.5b-instruct-tokenizer.json",
+                upstream: &["tokenizer.json"],
+                sha256: "c0382117ea329cdf097041132f6d735924b697924d6f6fc3945713e96ce87539",
+                size: 7_031_645,
+                fallback_url: Some("https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct/resolve/989aa7980e4cf806f80c7fef2b1adb7bc71aa306/tokenizer.json"),
+            },
+            ModelFile {
+                role: FileRole::License,
+                asset: "qwen2.5-1.5b-instruct-LICENSE.txt",
+                upstream: &["LICENSE", "LICENSE.txt"],
+                sha256: "832dd9e00a68dd83b3c3fb9f5588dad7dcf337a0db50f7d9483f310cd292e92e",
+                size: 11_343,
+                fallback_url: Some("https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/91cad51170dc346986eccefdc2dd33a9da36ead9/LICENSE"),
+            },
+        ],
+    },
+    ModelSpec {
+        id: "qwen2.5-0.5b-instruct",
+        kind: ModelKind::Generative,
+        speed: "Fastest: about 85 tokens a second on a laptop CPU",
+        name: "Qwen2.5 0.5B Instruct (Q4_K_M)",
+        languages: "About 30 languages, Dutch and English among them",
+        license: "Apache-2.0",
+        recommended: false,
+        max_tokens: 32_768,
+        dims: 0,
+        query_prefix: "",
+        passage_prefix: "",
+        min_score: 0.0,
+        files: [
+            ModelFile {
+                role: FileRole::Weights,
+                asset: "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+                upstream: &["qwen2.5-0.5b-instruct-q4_k_m.gguf"],
+                sha256: "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db",
+                size: 491_400_032,
+                fallback_url: Some("https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q4_k_m.gguf"),
+            },
+            ModelFile {
+                role: FileRole::Tokenizer,
+                asset: "qwen2.5-0.5b-instruct-tokenizer.json",
+                upstream: &["tokenizer.json"],
+                sha256: "c0382117ea329cdf097041132f6d735924b697924d6f6fc3945713e96ce87539",
+                size: 7_031_645,
+                fallback_url: Some("https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct/resolve/7ae557604adf67be50417f59c2c2f167def9a775/tokenizer.json"),
+            },
+            ModelFile {
+                role: FileRole::License,
+                asset: "qwen2.5-0.5b-instruct-LICENSE.txt",
+                upstream: &["LICENSE", "LICENSE.txt"],
+                sha256: "832dd9e00a68dd83b3c3fb9f5588dad7dcf337a0db50f7d9483f310cd292e92e",
+                size: 11_343,
+                fallback_url: Some("https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/LICENSE"),
+            },
+        ],
+    },
 ];
 
 pub fn catalog() -> &'static [ModelSpec] {
     &CATALOG
 }
 
+/// The recommended embedding model.
 pub fn recommended() -> &'static ModelSpec {
+    recommended_of(ModelKind::Embedding)
+}
+
+/// The recommended model of a kind.
+pub fn recommended_of(kind: ModelKind) -> &'static ModelSpec {
     CATALOG
         .iter()
-        .find(|m| m.recommended)
+        .find(|m| m.kind == kind && m.recommended)
+        .or_else(|| CATALOG.iter().find(|m| m.kind == kind))
         .unwrap_or(&CATALOG[0])
 }
 
@@ -259,6 +392,9 @@ pub fn active_model() -> Option<&'static ModelSpec> {
     let raw = std::fs::read(active_path().ok()?).ok()?;
     let active: Active = serde_json::from_slice(&raw).ok()?;
     let spec = spec(&active.model).ok()?;
+    if spec.kind != ModelKind::Embedding {
+        return None;
+    }
     installed(spec.id).map(|_| spec)
 }
 
@@ -274,6 +410,9 @@ pub fn search_active() -> Option<&'static ModelSpec> {
 /// Turns semantic search on with an installed model.
 pub fn use_model(id: &str) -> Result<&'static ModelSpec, String> {
     let spec = spec(id)?;
+    if spec.kind == ModelKind::Generative {
+        return answer_model::use_answer_model(spec.id);
+    }
     if installed(spec.id).is_none() {
         return Err(format!(
             "model '{}' is not installed; run `ax model pull {}` first",
@@ -307,6 +446,9 @@ pub fn remove(id: &str) -> Result<bool, String> {
     let spec = spec(id)?;
     if active_model().is_some_and(|m| m.id == spec.id) {
         turn_off()?;
+    }
+    if answer_model::selected().is_some_and(|m| m.id == spec.id) {
+        answer_model::turn_off()?;
     }
     let dir = model_dir(spec.id)?;
     if !dir.exists() {
@@ -370,6 +512,7 @@ pub fn import_from_folder(id: &str, folder: &Path) -> Result<Manifest, String> {
         for name in names {
             candidates.push(folder.join(name));
             candidates.push(folder.join("onnx").join(name));
+            candidates.push(folder.join("gguf").join(name));
         }
         let mut found = None;
         let mut mismatches = Vec::new();
@@ -440,7 +583,7 @@ pub(crate) fn replace_file(from: &Path, to: &Path) -> Result<(), String> {
     std::fs::rename(from, to).map_err(|e| format!("cannot move into {}: {e}", to.display()))
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
@@ -450,7 +593,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     replace_file(&tmp, path)
 }
 
-pub(crate) fn now_ms() -> i64 {
+pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
@@ -459,9 +602,16 @@ pub(crate) fn now_ms() -> i64 {
 /// One catalogue row as JSON, with its state on this computer.
 pub fn model_json(spec: &ModelSpec) -> Value {
     let manifest = installed(spec.id);
-    let active = active_model().is_some_and(|m| m.id == spec.id);
+    let active = match spec.kind {
+        ModelKind::Embedding => active_model().is_some_and(|m| m.id == spec.id),
+        ModelKind::Generative => answer_model::selected().is_some_and(|m| m.id == spec.id),
+    };
     json!({
         "id": spec.id,
+        "kind": spec.kind,
+        "capabilities": spec.kind.capabilities(),
+        "capabilityLabel": spec.kind.label(),
+        "speed": spec.speed,
         "name": spec.name,
         "sizeBytes": spec.size_bytes(),
         "languages": spec.languages,
@@ -473,7 +623,7 @@ pub fn model_json(spec: &ModelSpec) -> Value {
         "active": active,
         "source": manifest.as_ref().map(|m| m.source.clone()),
         "installedAt": manifest.as_ref().map(|m| m.installed_at),
-        "githubUrl": spec.file(FileRole::Model).github_url(),
+        "githubUrl": spec.main_file().github_url(),
     })
 }
 
@@ -482,6 +632,9 @@ pub fn list_json() -> Value {
         "models": catalog().iter().map(model_json).collect::<Vec<_>>(),
         "modelsDir": models_dir().ok().map(|d| d.display().to_string()),
         "embedderBuilt": embedder_built(),
+        "answerBuilt": answer_model::built(),
+        "answerModel": answer_model::selected().map(|m| m.id),
+        "agentNote": AGENT_NOTE,
     })
 }
 
@@ -509,6 +662,7 @@ pub fn status_json() -> Value {
         "installed": catalog().iter().filter(|m| installed(m.id).is_some()).map(|m| m.id).collect::<Vec<_>>(),
         "downloads": downloads,
         "modelsDir": models_dir().ok().map(|d| d.display().to_string()),
+        "answer": answer_model::status_json(),
         "note": if embedder_built() { Value::Null } else { json!("this ax is built without the semantic feature; search stays lexical") },
     })
 }
@@ -563,10 +717,32 @@ mod tests {
 
     #[test]
     fn catalogue_has_one_recommended_model_with_all_files() {
-        assert_eq!(catalog().iter().filter(|m| m.recommended).count(), 1);
+        for kind in [ModelKind::Embedding, ModelKind::Generative] {
+            assert_eq!(
+                catalog()
+                    .iter()
+                    .filter(|m| m.kind == kind && m.recommended)
+                    .count(),
+                1
+            );
+        }
         assert_eq!(recommended().id, "multilingual-e5-small");
+        assert_eq!(
+            recommended_of(ModelKind::Generative).id,
+            "qwen2.5-1.5b-instruct"
+        );
         for m in catalog() {
-            assert_eq!(m.dims, 384);
+            match m.kind {
+                ModelKind::Embedding => {
+                    assert_eq!(m.dims, 384);
+                    assert_eq!(m.main_file().role, FileRole::Model);
+                }
+                ModelKind::Generative => {
+                    assert_eq!(m.main_file().role, FileRole::Weights);
+                    assert!(m.main_file().asset.ends_with(".gguf"));
+                    assert_eq!(m.license, "Apache-2.0");
+                }
+            }
             for f in &m.files {
                 assert_eq!(f.sha256.len(), 64, "{}", f.asset);
                 assert!(f.github_url().starts_with(GITHUB_RELEASE_BASE));

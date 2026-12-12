@@ -14,6 +14,8 @@ import Icon from '../ui/Icon';
 import Thinking from '../ui/Thinking';
 import Typewriter from '../ui/Typewriter';
 import { composeAnswer } from '../historyAnswer';
+import { fallbackReaction } from '../answerModel';
+import { ModelText, useModelReply } from '../components/ModelAnswer';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
 import '../styles/pages/history.css';
 
@@ -214,10 +216,26 @@ function Answer({ text, period, start, end, filters }: { text: string; period: P
   const growMemories = useGrowing(memories, 'memories');
   const waiting = history.loading || recall.loading;
   const written = useMemo(() => (waiting ? [] : composeAnswer(text, answer, memories)), [waiting, text, answer, memories]);
+  // With an answer model on, it writes the answer from what was found; without, the page puts one together.
+  const found = !waiting && !history.error && answer !== null;
+  const model = useModelReply(text, found, history.result?.structuredContent, recall.result && !recall.result.isError ? recall.result.structuredContent : null);
+  const byModel = model.phase === 'thinking' || model.phase === 'streaming' || model.phase === 'done';
+  const reaction = waiting || model.phase === 'checking' ? null
+    : byModel ? model.reaction
+      : fallbackReaction(answer, memories);
   return (
     <div className="history-days" data-testid="history-answer">
-      <PageCard className="history-reply" title="Answer">
-        <div className="card-body">{waiting ? <Thinking /> : <div data-testid="history-reply"><Typewriter paragraphs={written} /></div>}</div>
+      <PageCard className="history-reply" title="Answer" {...(byModel ? { description: `Written by ax's local model${model.tokensPerSec > 0 ? ` · ${Math.round(model.tokensPerSec)} tokens/s` : ''}` } : {})}>
+        <div className="card-body">
+          <div className="history-question" data-testid="history-question">
+            <Icon name="account" />
+            <p>{text}</p>
+            {reaction && <span className="reaction-bubble" role="img" aria-label={`Reaction: ${reaction}`} data-testid="history-reaction" key={reaction}>{reaction}</span>}
+          </div>
+          {waiting || model.phase === 'checking' ? <Thinking />
+            : byModel ? <div data-testid="history-reply"><ModelText reply={model} /></div>
+              : <div data-testid="history-reply"><Typewriter paragraphs={written} /></div>}
+        </div>
       </PageCard>
       {waiting ? null
         : history.error || !answer ? <PageCard><PageEmpty title="The history could not be read">{history.error ? history.error.split('\n')[0] : 'The answer was not in the expected form.'} <button type="button" className="btn btn-subtle btn-sm" onClick={() => void history.refetch()}>Try again</button></PageEmpty></PageCard>

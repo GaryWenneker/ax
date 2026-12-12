@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { parseCheck, parseModels, parseProgress, parseStatus, percent, reachabilityLines, recommendedOf, running, stateLine, megabytes } from './semanticModel.ts';
+import { answerLine, CAPABILITY_LABEL, DEFAULT_AGENT_NOTE, factsLine, ofKind, parseCatalog, parseCheck, parseModels, parseProgress, parseStatus, percent, reachabilityLines, recommendedOf, running, stateLine, megabytes } from './semanticModel.ts';
 
 const LIST = {
   models: [
@@ -54,4 +54,61 @@ test('reachability names each source as reachable or blocked', () => {
   assert.equal(check.reachable, true);
   assert.deepEqual(reachabilityLines(check), ['GitHub blocked: dns error', 'Hugging Face reachable']);
   assert.equal(parseCheck({}), null);
+});
+
+test('embedding and answer models are told apart, with what each can do', () => {
+  const raw = {
+    models: [
+      { id: 'multilingual-e5-small', name: 'E5', kind: 'embedding', capabilities: ['search'], sizeBytes: 135_000_000, languages: 'About 100 languages', license: 'MIT', recommended: true },
+      { id: 'qwen2.5-1.5b-instruct', name: 'Qwen 1.5B', kind: 'generative', capabilities: ['answers'], speed: 'Fast', sizeBytes: 1_117_000_000, languages: 'Dutch, English', license: 'Apache-2.0', recommended: true, installed: true, active: true },
+      { id: 'qwen2.5-0.5b-instruct', name: 'Qwen 0.5B', kind: 'generative', speed: 'Fastest', sizeBytes: 491_000_000, license: 'Apache-2.0' },
+      { id: 'old', name: 'No kind' },
+    ],
+    answerBuilt: true, answerModel: 'qwen2.5-1.5b-instruct', agentNote: 'Never replaces your agent.',
+  };
+  const c = parseCatalog(raw);
+  assert.ok(c);
+  assert.equal(c.answerBuilt, true);
+  assert.equal(c.answerModel, 'qwen2.5-1.5b-instruct');
+  assert.equal(c.agentNote, 'Never replaces your agent.');
+  assert.deepEqual(ofKind(c.models, 'generative').map((m) => m.id), ['qwen2.5-1.5b-instruct', 'qwen2.5-0.5b-instruct']);
+  assert.deepEqual(ofKind(c.models, 'embedding').map((m) => m.id), ['multilingual-e5-small', 'old']);
+  assert.deepEqual(c.models[2]?.capabilities, ['answers']);
+  assert.deepEqual(c.models[3]?.capabilities, ['search']);
+  assert.equal(CAPABILITY_LABEL.answers, 'Writes answers');
+  assert.equal(CAPABILITY_LABEL.search, 'Search by meaning');
+  assert.equal(factsLine(c.models[1]!), '1117 MB · Dutch, English · Fast · Apache-2.0');
+  assert.equal(factsLine(c.models[2]!), '491 MB · Fastest · Apache-2.0');
+  assert.equal(recommendedOf(c.models, 'generative')?.id, 'qwen2.5-1.5b-instruct');
+  assert.equal(recommendedOf(c.models, 'embedding')?.id, 'multilingual-e5-small');
+  assert.equal(parseCatalog({ models: [] })?.agentNote, DEFAULT_AGENT_NOTE);
+  assert.equal(parseCatalog({ models: [] })?.answerBuilt, false);
+  assert.equal(parseCatalog({}), null);
+});
+
+test('the answer state line', () => {
+  const s = parseStatus({ state: 'off', answer: { state: 'on', model: 'q', modelName: 'Qwen', loaded: false, built: true } });
+  assert.equal(s?.answer?.state, 'on');
+  assert.equal(answerLine(s?.answer ?? null, null), 'Answers on with Qwen (loads on first use)');
+  assert.equal(answerLine({ state: 'on', model: 'q', modelName: null, loaded: true, built: true }, null), 'Answers on with q');
+  assert.match(answerLine(null, null), /^Off/);
+  assert.equal(answerLine(null, { models: [], answerBuilt: false, answerModel: null, agentNote: '' }), 'This ax is built without answer models.');
+  assert.equal(parseStatus({ state: 'on' })?.answer, null);
+});
+
+test('the preflight setting is read and the wait kept within 0–7000 ms', async () => {
+  const { parsePreflight, clampBudget, PREFLIGHT_DEFAULT, PREFLIGHT_MODES } = await import('./semanticModel.ts');
+  assert.deepEqual(parsePreflight({ mode: 'all', budgetMs: 500 }), { mode: 'all', budgetMs: 500 });
+  assert.deepEqual(parsePreflight({ mode: 'off' }), { mode: 'off', budgetMs: 250 });
+  assert.equal(parsePreflight({ mode: 'weird', budgetMs: 99999 })?.mode, 'mcp');
+  assert.equal(parsePreflight({ mode: 'mcp', budgetMs: 99999 })?.budgetMs, 7000);
+  assert.equal(parsePreflight({ mode: 'mcp', budgetMs: -5 })?.budgetMs, 0);
+  assert.equal(parsePreflight({}), null);
+  assert.equal(parsePreflight(null), null);
+  assert.equal(clampBudget('300'), 300);
+  assert.equal(clampBudget(''), 250);
+  assert.equal(clampBudget('abc'), 250);
+  assert.equal(clampBudget(12.6), 13);
+  assert.deepEqual(PREFLIGHT_DEFAULT, { mode: 'mcp', budgetMs: 250 });
+  assert.deepEqual(PREFLIGHT_MODES.map((m) => m.value), ['off', 'mcp', 'all']);
 });

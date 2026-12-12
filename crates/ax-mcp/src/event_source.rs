@@ -58,6 +58,8 @@ const READ_ONLY_TOOLS: &[&str] = &[
     "ax_graph",
     "ax_guard",
     "ax_history",
+    // Starts and reads answer jobs in memory; writes nothing to the project.
+    "ax_answer",
     "ax_impact",
     "ax_insights",
     "ax_logs",

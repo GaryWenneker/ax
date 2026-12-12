@@ -11,7 +11,7 @@ path = "src/main.rs"
 [features]
 ## The full distribution. A headless build (see `slim/`) uses `--no-default-features` and
 ## names its features, `orchestration` among them.
-default = ["web", "desktop", "self-update", "orchestration", "admin", "semantic"]
+default = ["web", "desktop", "self-update", "orchestration", "admin", "semantic", "answer"]
 ## `ax web`, `ax share`, `ax ship --watch` (embedded Command Center). Brings replication with it.
 web = ["dep:ax-web", "replication"]
 ## `ax server` and the `ax_replication` tool: this Ax as a replication Primary or Replica.
@@ -31,6 +31,9 @@ admin = ["dep:ax-admin"]
 ## Semantic memory search with a local embedding model (`ax model`): pure Rust (tract),
 ## no native library. On by default and in the headless build (see `slim/`).
 semantic = ["ax-neural/neural-tract"]
+## The answer model (`ax answer`, `ax_answer`): a small local model that writes short answers
+## from what ax found, and helps preflight pick search terms. Pure Rust (candle), CPU only.
+answer = ["ax-neural/neural-answer"]
 ## `ax desktop` native Command Center (wgpu/egui).
 desktop = ["web", "dep:ax-desktop-client"]
 ## `ax upgrade` and the post-command update notice.

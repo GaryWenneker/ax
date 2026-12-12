@@ -549,6 +549,7 @@ impl ToolHandler {
             "ax_graph" => crate::graph_view::tool(ax, params).await,
             "ax_report" => report(ax, params).await,
             "ax_neural_model" => crate::model_tool::handle(&params).await,
+            "ax_answer" => answer_tool(ax, params).await,
             name if name.starts_with("ax_neural_") => {
                 ax_neural::dispatch::handle(ax.project_root(), name, &params, Some(ax.db_pool()))
                     .await
@@ -1329,7 +1330,14 @@ fn resolve_preflight_cwd(ax: &Ax, params: &Value) -> Result<PathBuf, String> {
 }
 
 async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
-    preflight_as(ax, params, None).await
+    match crate::preflight_model::before(&params).await {
+        crate::preflight_model::Before::Run(params) => {
+            let mut out = preflight_as(ax, params.clone(), None).await?;
+            crate::preflight_model::after(&params, &mut out);
+            Ok(out)
+        }
+        crate::preflight_model::Before::Reply(reply) => Ok(reply),
+    }
 }
 
 /// What one agent run asks of the preflight engine (agent-orchestration-overhaul
@@ -1529,6 +1537,22 @@ async fn preflight_as(
     let mut memories = ax_memory::recall_for_prompt_near(ax.db_pool(), &prompt, &files, 3)
         .await
         .unwrap_or_default();
+    // The answer model's search terms (both languages) find memories the prompt's own
+    // words miss; they join the same memory block.
+    let mut model_added: Option<usize> = None;
+    if let Some(terms) = crate::preflight_model::terms_of(&params) {
+        let extra = ax_memory::recall_for_prompt_near(ax.db_pool(), &terms, &files, 3)
+            .await
+            .unwrap_or_default();
+        let mut added = 0;
+        for hit in extra {
+            if !memories.iter().any(|m| m.memory.id == hit.memory.id) {
+                memories.push(hit);
+                added += 1;
+            }
+        }
+        model_added = Some(added);
+    }
     stages.lap("memories");
     // The policy rows are read at most once per preflight: link expansion
     // and the provenance list below both use them.
@@ -2005,6 +2029,9 @@ async fn preflight_as(
     stages.lap("context_budget");
     if let Some(offline) = offline {
         out["offline"] = offline;
+    }
+    if let Some(added) = model_added {
+        out["modelContext"] = json!({ "addedMemories": added });
     }
     // A run's context build is not an interactive preflight: it adds no
     // `preflight.*` timings.
@@ -3219,6 +3246,40 @@ async fn recall(ax: &mut Ax, params: Value) -> Result<Value, String> {
 }
 
 /// Count each recalled memory and turn as consulted (best effort).
+/// `ax_answer`: with no history or memories passed, ax finds them for the question first
+/// (the history search and recall agents use), then the answer model words them.
+async fn answer_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
+    let needs_context = params.get("action").and_then(Value::as_str) == Some("start")
+        && !params.get("history").is_some_and(Value::is_object)
+        && !params.get("memories").is_some_and(Value::is_object)
+        && ax_neural::semantic::answer_model::available().is_some();
+    let mut found = None;
+    if needs_context {
+        let question = params
+            .get("question")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let history = history_tool(
+            ax,
+            json!({ "query": question, "format": "json", "limit": 200 }),
+        )
+        .await
+        .ok();
+        let memories = recall(ax, json!({ "query": question, "limit": 8 }))
+            .await
+            .ok();
+        found = Some(crate::answer_tool::Found { history, memories });
+    }
+    crate::answer_tool::handle(&params, |_| async move {
+        found.unwrap_or(crate::answer_tool::Found {
+            history: None,
+            memories: None,
+        })
+    })
+    .await
+}
+
 async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
     if let Some(id) = params.get("id").and_then(|v| v.as_str()) {
         let entry = ax_memory::history_entry(ax.db_pool(), id)
@@ -6817,7 +6878,8 @@ pub fn server_instructions(has_policy: bool) -> String {
     // first durable directive can bootstrap the policy store.
     s.push_str(
         "Turn start: call ax_preflight with the user prompt and open/changed files. If you have not called it this turn, call it now before other work.\n\
-         Directive capture (IMPORTANT): whenever the user states a durable rule — phrases like 'je moet', 'altijd', 'nooit', 'voortaan', 'always', 'never', 'you must', or '@rule' — treat it as a rule to persist. preflight returns directiveDetected + a ready captureProposal; ask the questions it lists, then call ax_policy_capture(action=\"save\", rule) after the user confirms. This works even if the project has no policy yet — the first save bootstraps it. Do not silently ignore such directives.\n\n",
+         Directive capture (IMPORTANT): whenever the user states a durable rule — phrases like 'je moet', 'altijd', 'nooit', 'voortaan', 'always', 'never', 'you must', or '@rule' — treat it as a rule to persist. preflight returns directiveDetected + a ready captureProposal; ask the questions it lists, then call ax_policy_capture(action=\"save\", rule) after the user confirms. This works even if the project has no policy yet — the first save bootstraps it. Do not silently ignore such directives.\n\
+         Answer model: when ax_preflight returns <ax_model_pending job=...> (no rules yet), tell the user in one line that ax is still searching and they can say skip; keep your turn and call ax_preflight {\"modelJob\": job, \"choice\": \"wait\"} again while it says still running (up to 7 s per call), or \"choice\": \"skip\" when the user says skip. modelWaitMs (0-7000) sets the quick wait.\n\n",
     );
     if has_policy {
         s.push_str(

@@ -4,6 +4,7 @@
 pub mod admin;
 pub mod affected;
 pub mod agent;
+pub mod answer;
 pub mod api;
 pub(crate) mod ax_process;
 pub mod bootstrap;
