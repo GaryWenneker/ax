@@ -552,11 +552,9 @@ async fn record_mcp_call_once(record: &McpCallRecord) -> Result<(), String> {
     .bind(&record.tool)
     .bind(&record.project)
     .bind(record.response_chars)
-    .bind(if record.internal {
-        0
-    } else {
-        record.response_tokens_est
-    })
+    // What was sent, also for an internal call (ax-admin's own, flagged
+    // `internal`): totals leave internal rows out by that flag.
+    .bind(record.response_tokens_est)
     .bind(record.counterfactual_files)
     .bind(record.counterfactual_exact_files)
     .bind(
@@ -1731,7 +1729,7 @@ pub async fn query_savings_summary(q: &SavingsQuery) -> Result<SavingsSummary, S
                 COALESCE(SUM(CASE WHEN savings_eligible = 1 THEN counterfactual_files ELSE 0 END), 0) AS counterfactual_files,
                 COALESCE(SUM(CASE WHEN savings_eligible = 1 THEN counterfactual_tokens_est ELSE 0 END), 0) AS counterfactual_tokens_est,
                 COALESCE(SUM(CASE WHEN savings_eligible = 1 THEN response_tokens_est ELSE 0 END), 0) AS graph_response_tokens_est,
-                COALESCE(SUM(response_tokens_est), 0) AS response_tokens_est,
+                COALESCE(SUM(CASE WHEN internal = 0 THEN response_tokens_est ELSE 0 END), 0) AS response_tokens_est,
                 COALESCE(SUM(CASE WHEN savings_eligible = 1 THEN counterfactual_exact_files ELSE 0 END), 0) AS counterfactual_exact_files,
                 COUNT(DISTINCT CASE WHEN project IS NOT NULL AND project != '' THEN project END) AS projects_active,
                 COALESCE(AVG(CASE WHEN duration_ms IS NOT NULL THEN duration_ms END), 0.0) AS avg_duration_raw,
@@ -4002,6 +4000,55 @@ mod tests {
             summary.cli_tokens_saved_est + 9,
             "combined total includes the CLI explore row and the MCP row"
         );
+    }
+
+    /// An internal call (ax-admin's own) keeps the tokens it sent on its row,
+    /// and the totals still leave it out.
+    #[tokio::test]
+    async fn an_internal_call_keeps_its_tokens_out_of_the_totals() {
+        let _env = UsageDbEnv::new().await;
+        let pool = open_pool().await.expect("pool");
+        for (internal, tokens) in [(true, 77), (false, 5)] {
+            record_mcp_call(McpCallRecord {
+                tool: "ax_cache_status".into(),
+                project: Some("/tmp/ax".into()),
+                response_chars: 325,
+                response_tokens_est: tokens,
+                counterfactual_files: None,
+                counterfactual_exact_files: None,
+                counterfactual_tokens_est: None,
+                tokens_saved_est: None,
+                duration_ms: Some(1),
+                ok: true,
+                savings_eligible: false,
+                response_preview: None,
+                counterfactual_preview: None,
+                transport: "mcp".into(),
+                internal,
+                request_preview: None,
+                session_id: None,
+                prompt: None,
+                follow_up: None,
+                noise_ratio: None,
+            })
+            .await
+            .expect("insert");
+        }
+        let stored: i64 = sqlx::query_scalar(
+            "SELECT response_tokens_est FROM mcp_call_log WHERE internal = 1",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("internal row");
+        assert_eq!(stored, 77, "the row says what was sent");
+        let summary = query_savings_summary(&SavingsQuery {
+            period: UsagePeriod::Week,
+            from: None,
+            to: None,
+        })
+        .await
+        .expect("summary");
+        assert_eq!(summary.response_tokens_est, 5, "internal tokens are not counted");
     }
 
     #[tokio::test]

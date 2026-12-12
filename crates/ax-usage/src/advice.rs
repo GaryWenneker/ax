@@ -130,10 +130,10 @@ pub async fn tool_call_stats_in(
         "SELECT tool,
                 COUNT(*),
                 COALESCE(SUM(CASE WHEN ok = 0 THEN 1 ELSE 0 END), 0),
-                COALESCE(SUM(CASE WHEN ok = 0 THEN response_tokens_est ELSE 0 END), 0),
-                COALESCE(SUM(CASE WHEN ok != 0 AND response_tokens_est > ?1 THEN 1 ELSE 0 END), 0),
-                COALESCE(SUM(CASE WHEN ok != 0 AND response_tokens_est > ?1 THEN response_tokens_est ELSE 0 END), 0),
-                COALESCE(SUM(CASE WHEN ok != 0 AND response_tokens_est > ?1 THEN response_tokens_est - ?1 ELSE 0 END), 0)
+                COALESCE(SUM(CASE WHEN ok = 0 AND internal = 0 THEN response_tokens_est ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN ok != 0 AND internal = 0 AND response_tokens_est > ?1 THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN ok != 0 AND internal = 0 AND response_tokens_est > ?1 THEN response_tokens_est ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN ok != 0 AND internal = 0 AND response_tokens_est > ?1 THEN response_tokens_est - ?1 ELSE 0 END), 0)
          FROM mcp_call_log
          WHERE project = ?2 AND created_at >= ?3
          GROUP BY tool

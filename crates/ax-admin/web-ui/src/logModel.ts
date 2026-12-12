@@ -174,7 +174,8 @@ export function logStats(entries: readonly LogEntry[]): LogStats {
     errors: entries.filter((e) => !e.ok).length,
     avgMs: durations.length ? Math.round(durations.reduce((a, b) => a + b, 0) / durations.length) : null,
     p95Ms: percentile(durations, 95),
-    tokens: entries.reduce((sum, e) => sum + e.responseTokens, 0),
+    // An internal call (ax-admin's own) shows its tokens but is never counted.
+    tokens: entries.reduce((sum, e) => sum + (e.internal ? 0 : e.responseTokens), 0),
     tools,
     saved,
     withoutAx,
