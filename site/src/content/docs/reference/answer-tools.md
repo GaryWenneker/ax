@@ -13,26 +13,26 @@ Every MCP tool is also on the command line as `ax tool <name> --args '<json>'`; 
 
 | MCP tool | Answers questions about | Actions | CLI | Arguments |
 |---|---|---|---|---|
-| `ax_history` | what was done when: turns, chats and commits by period, topic, agent, folder or commit | — | `ax history`, `ax tool ax_history` | `agent`, `allProjects`, `commit`, `conversations`, `depth`, `diffChars`, `folder`, `format`, `fromSession`, `id`, `kind`, `limit`, `path`, `query`, `since`, `until` |
+| `ax_history` | what was done when: turns, chats and commits by period, topic, agent, folder or commit | — | `ax history`, `ax tool ax_history` | `agent`, `allProjects`, `commit`, `conversations`, `depth`, `diffChars`, `folder`, `format`, `fromSession`, `id`, `kind`, `limit`, `path`, `period`, `query`, `since`, `until` |
 
 ## files
 
 | MCP tool | Answers questions about | Actions | CLI | Arguments |
 |---|---|---|---|---|
 | `ax_files` | the project's files and what the index leaves out | list, table, exclusions | `ax files`, `ax tool ax_files` | `action` |
-| `ax_history` | what was done when: turns, chats and commits by period, topic, agent, folder or commit | — | `ax history`, `ax tool ax_history` | `agent`, `allProjects`, `commit`, `conversations`, `depth`, `diffChars`, `folder`, `format`, `fromSession`, `id`, `kind`, `limit`, `path`, `query`, `since`, `until` |
+| `ax_history` | what was done when: turns, chats and commits by period, topic, agent, folder or commit | — | `ax history`, `ax tool ax_history` | `agent`, `allProjects`, `commit`, `conversations`, `depth`, `diffChars`, `folder`, `format`, `fromSession`, `id`, `kind`, `limit`, `path`, `period`, `query`, `since`, `until` |
 
 ## time
 
 | MCP tool | Answers questions about | Actions | CLI | Arguments |
 |---|---|---|---|---|
-| `ax_history` | what was done when: turns, chats and commits by period, topic, agent, folder or commit | — | `ax history`, `ax tool ax_history` | `agent`, `allProjects`, `commit`, `conversations`, `depth`, `diffChars`, `folder`, `format`, `fromSession`, `id`, `kind`, `limit`, `path`, `query`, `since`, `until` |
+| `ax_history` | what was done when: turns, chats and commits by period, topic, agent, folder or commit | — | `ax history`, `ax tool ax_history` | `agent`, `allProjects`, `commit`, `conversations`, `depth`, `diffChars`, `folder`, `format`, `fromSession`, `id`, `kind`, `limit`, `path`, `period`, `query`, `since`, `until` |
 
 ## commit
 
 | MCP tool | Answers questions about | Actions | CLI | Arguments |
 |---|---|---|---|---|
-| `ax_history` | what was done when: turns, chats and commits by period, topic, agent, folder or commit | — | `ax history`, `ax tool ax_history` | `agent`, `allProjects`, `commit`, `conversations`, `depth`, `diffChars`, `folder`, `format`, `fromSession`, `id`, `kind`, `limit`, `path`, `query`, `since`, `until` |
+| `ax_history` | what was done when: turns, chats and commits by period, topic, agent, folder or commit | — | `ax history`, `ax tool ax_history` | `agent`, `allProjects`, `commit`, `conversations`, `depth`, `diffChars`, `folder`, `format`, `fromSession`, `id`, `kind`, `limit`, `path`, `period`, `query`, `since`, `until` |
 
 ## session
 

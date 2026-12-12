@@ -567,6 +567,10 @@
             "description": "With a commit id: only this file's diff",
             "type": "string"
           },
+          "period": {
+            "description": "Same as since: today, yesterday, last week, gisteren",
+            "type": "string"
+          },
           "query": {
             "description": "File path, symbol name, or topic",
             "type": "string"

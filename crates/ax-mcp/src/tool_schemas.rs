@@ -670,6 +670,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                 "properties": {
                     "query": { "type": "string", "description": "File path, symbol name, or topic" },
                     "since": { "type": "string", "description": "YYYY-MM-DD or period (last week, gisteren)" },
+                    "period": { "type": "string", "description": "Same as since: today, yesterday, last week, gisteren" },
                     "until": { "type": "string" },
                     "conversations": { "type": "boolean" },
                     "kind": { "type": "string", "description": "user, assistant" },

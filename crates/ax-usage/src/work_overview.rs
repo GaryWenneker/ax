@@ -607,7 +607,7 @@ pub fn plan_history(
     let query = query.map(str::trim).unwrap_or("");
     if query.is_empty() {
         if since_ms.is_none() && until_ms.is_none() {
-            return Err("give a file, symbol, topic or period (or --since / --until)".into());
+            return Err("give a query (file, symbol or topic) or a period: since / period (\"today\", \"last week\") or --since / --until".into());
         }
         return Ok(HistoryPlan::Overview {
             since_ms: since_ms.unwrap_or(0),

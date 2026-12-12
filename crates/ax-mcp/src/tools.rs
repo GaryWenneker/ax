@@ -3701,7 +3701,8 @@ async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             ax_memory::Depth::parse(params.get("depth").and_then(Value::as_str).unwrap_or("hot"))?;
         let ask = ax_usage::work_overview::HistoryAsk {
             query: text_param("query"),
-            since: text_param("since"),
+            // `period` is what agents and models reach for ("today", "last week").
+            since: text_param("since").or_else(|| text_param("period")),
             until: text_param("until"),
             limit: params
                 .get("limit")
@@ -3729,7 +3730,7 @@ async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
     }
     let plan = ax_usage::work_overview::plan_history(
         text_param("query").as_deref(),
-        text_param("since").as_deref(),
+        text_param("since").or_else(|| text_param("period")).as_deref(),
         text_param("until").as_deref(),
         now,
     )?;
@@ -9724,6 +9725,9 @@ mod tests {
         assert!(bad.unwrap_err().contains("YYYY-MM-DD"));
         let empty = ToolHandler::call_tool(&mut ax, "ax_history", json!({})).await;
         assert!(empty.unwrap_err().contains("period"));
+        // Agents and models ask with `period`; it means the same as `since`.
+        let today = ToolHandler::call_tool(&mut ax, "ax_history", json!({ "period": "today" })).await;
+        assert!(today.is_ok(), "{today:?}");
     }
 
     #[tokio::test]
