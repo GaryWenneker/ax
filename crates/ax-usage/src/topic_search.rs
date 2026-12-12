@@ -681,7 +681,8 @@ fn rerank(found: &mut Vec<Finding>, question: &str, embed: &Embedder) -> Retriev
     let texts: Vec<String> = found[..take]
         .iter()
         .map(|f| {
-            format!("{}\n{}", f.title, f.snippet)
+            // The matched passage first: the cut keeps what the topic is about.
+            format!("{}\n{}", f.snippet, f.title)
                 .chars()
                 .take(RERANK_CHARS)
                 .collect()
@@ -883,7 +884,18 @@ fn dedup_key(f: &Finding) -> String {
             .take(14)
             .collect::<Vec<_>>()
             .join(" "),
-        FindingKind::Chat => f.id.clone(),
+        // One chat can hold several items about the topic (an ask in a summary,
+        // a report on it): each distinct passage counts once.
+        FindingKind::Chat => format!(
+            "{} {}",
+            f.id,
+            f.title
+                .to_lowercase()
+                .split_whitespace()
+                .take(8)
+                .collect::<Vec<_>>()
+                .join(" ")
+        ),
         FindingKind::Commit => crate::work_overview::commit_subject_key(&f.title),
         _ => f.id.clone(),
     }
@@ -940,6 +952,145 @@ fn is_context_entry(text: &str) -> bool {
         || t.starts_with("[auto-continue]")
 }
 
+// ---------- Long messages: one item at a time ----------
+
+/// Characters of an item quoted as its title: the whole of a usual item.
+const ITEM_TITLE_CHARS: usize = 360;
+
+/// Most characters one segment keeps: a numbered item or a paragraph.
+const SEGMENT_MAX_CHARS: usize = 700;
+
+/// Whether a line opens a list item: `5.`, `5)`, `-`, `*`, `•`.
+fn opens_item(line: &str) -> bool {
+    let t = line.trim_start();
+    if let Some(rest) = t.strip_prefix(['-', '*', '•']) {
+        return rest.starts_with(' ');
+    }
+    let digits = t.chars().take_while(|c| c.is_ascii_digit()).count();
+    digits > 0
+        && digits <= 3
+        && t[digits..].starts_with(['.', ')'])
+        && t[digits + 1..].starts_with(' ')
+}
+
+/// A long message split into its items: each numbered or bulleted item with
+/// the lines that continue it, and otherwise each paragraph. A paragraph that
+/// introduces a list ("Gary's asks:") stays with nothing of the list.
+pub fn segments(text: &str) -> Vec<String> {
+    item_segments(text).into_iter().map(|s| s.text).collect()
+}
+
+/// One item or paragraph of a long message.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Segment {
+    pub text: String,
+    /// A list item under a line that introduces asks ("Gary's asks, in this
+    /// order:", "Dit wil ik allemaal:"): the item is an ask of the person.
+    pub asked: bool,
+}
+
+/// Words of a line that introduces a list of asks, Dutch and English.
+const ASK_INTRO: &[&str] = &[
+    "ask",
+    "asks",
+    "asked",
+    "request",
+    "requests",
+    "requested",
+    "wants",
+    "wanted",
+    "vraag",
+    "vragen",
+    "vroeg",
+    "verzoek",
+    "verzoeken",
+    "wensen",
+    "wil",
+];
+
+fn introduces_asks(paragraph: &str) -> bool {
+    let t = paragraph.trim();
+    let last = t.lines().last().unwrap_or("").trim_end_matches(['*', ' ']);
+    last.ends_with(':')
+        && last
+            .to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|w| ASK_INTRO.contains(&w))
+}
+
+/// [`segments`] with whether each item stands in a list of asks.
+pub fn item_segments(text: &str) -> Vec<Segment> {
+    let mut out: Vec<Segment> = Vec::new();
+    let mut current = String::new();
+    let mut is_item = false;
+    let mut under_asks = false;
+    let mut flush = |current: &mut String, is_item: bool, out: &mut Vec<Segment>| {
+        let piece = current.trim();
+        if !piece.is_empty() {
+            // A paragraph, or an item that is a heading ("1. Primary Request and
+            // Intent:"), starts a new list: of asks or of something else.
+            let heading = !is_item
+                || piece
+                    .lines()
+                    .next()
+                    .is_some_and(|l| l.trim_end().ends_with(':'));
+            if heading {
+                under_asks = introduces_asks(piece);
+            }
+            out.push(Segment {
+                text: piece.chars().take(SEGMENT_MAX_CHARS).collect(),
+                asked: is_item && !heading && under_asks,
+            });
+        }
+        current.clear();
+    };
+    for line in text.lines() {
+        let opens = opens_item(line);
+        if line.trim().is_empty() || opens {
+            flush(&mut current, is_item, &mut out);
+            if opens {
+                is_item = true;
+            }
+        }
+        if !line.trim().is_empty() {
+            if current.is_empty() && !opens {
+                is_item = false;
+            }
+            current.push_str(line.trim());
+            current.push('\n');
+        }
+    }
+    flush(&mut current, is_item, &mut out);
+    out
+}
+
+/// The opening of a message, for the checks that read how it starts.
+fn head(text: &str) -> String {
+    text.chars().take(ASK_MAX_CHARS).collect()
+}
+
+/// How a text matches the topic. A long text is scored one item (or
+/// paragraph) at a time, so one ask of a message with many can rank on its
+/// own: the best item comes back with the match, to quote instead of the
+/// opening of the message. A short text is scored whole.
+fn best_match(topic: &Topic, text: &str) -> Option<(Relevance, Option<Segment>)> {
+    if text.split_whitespace().count() <= LONG_TEXT_WORDS {
+        return relevance(topic, text).map(|r| (r, None));
+    }
+    let best = item_segments(text)
+        .into_iter()
+        .filter_map(|seg| relevance(topic, &seg.text).map(|r| (r, seg)))
+        .max_by(|(a, x), (b, y)| {
+            (a.complete, x.asked, a.score)
+                .partial_cmp(&(b.complete, y.asked, b.score))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+    match best {
+        Some((rel, seg)) => Some((rel, Some(seg))),
+        None => relevance(topic, text).map(|r| (r, None)),
+    }
+}
+
 /// Most chat entries a topic search reads.
 const CHAT_SCAN: i64 = 4_000;
 
@@ -975,12 +1126,23 @@ async fn chat_findings(
         } else {
             String::new()
         };
+        // A long message counts as an ask through its items: see `item.asked` below.
         let ask = kind == "user" && !is_context_entry(&request);
-        let text = if ask { request } else { body };
-        let Some(rel) = relevance(topic, &text) else {
+        let long_own = kind == "user" && !ask && !is_context_entry(&head(&request));
+        let text = if ask || long_own { request } else { body };
+        let Some((rel, item)) = best_match(topic, &text) else {
             continue;
         };
-        let snippet = snippet_at(&text, rel.at_word);
+        let (title, snippet) = match &item {
+            Some(item) => (
+                one_line(&item.text, ITEM_TITLE_CHARS),
+                snippet_at(&item.text, rel.at_word),
+            ),
+            None => (one_line(&text, 160), snippet_at(&text, rel.at_word)),
+        };
+        // An item in a list of the person's asks is an ask, also when a summary
+        // or brief restates it ("Gary's asks, in this order: … 5. …").
+        let ask = ask || (kind == "user" && item.as_ref().is_some_and(|i| i.asked));
         out.push(Finding {
             kind: if ask {
                 FindingKind::Ask
@@ -988,7 +1150,7 @@ async fn chat_findings(
                 FindingKind::Chat
             },
             id: session,
-            title: one_line(&text, 160),
+            title,
             snippet,
             at_ms: at * 1000,
             project: Some(project),
@@ -1079,12 +1241,15 @@ async fn memory_findings(pool: &SqlitePool, topic: &Topic) -> Vec<Finding> {
                     semantic: None,
                     why: rel.found.join(" + "),
                 });
-            } else if let Some(rel) = relevance(topic, &body) {
+            } else if let Some((rel, item)) = best_match(topic, &body) {
                 out.push(Finding {
                     kind: FindingKind::Turn,
                     id,
                     title: one_line(&request, 160),
-                    snippet: snippet_at(&body, rel.at_word),
+                    snippet: match &item {
+                        Some(item) => snippet_at(&item.text, rel.at_word),
+                        None => snippet_at(&body, rel.at_word),
+                    },
                     at_ms: at,
                     project: None,
                     path: None,
@@ -1097,12 +1262,15 @@ async fn memory_findings(pool: &SqlitePool, topic: &Topic) -> Vec<Finding> {
             continue;
         }
         let text = format!("{title}\n{body}");
-        if let Some(rel) = relevance(topic, &text) {
+        if let Some((rel, item)) = best_match(topic, &text) {
             out.push(Finding {
                 kind: FindingKind::Memory,
                 id,
                 title: one_line(&title, 160),
-                snippet: snippet_at(&text, rel.at_word),
+                snippet: match &item {
+                    Some(item) => snippet_at(&item.text, rel.at_word),
+                    None => snippet_at(&text, rel.at_word),
+                },
                 at_ms: at,
                 project: None,
                 path: None,
@@ -1718,7 +1886,7 @@ mod tests {
             .unwrap();
         let entries = [
             ("c-border", "user", "Kun je de animatie rondom de borders van de tekstboxen in de hele admin maken, een lichtje dat over de rand loopt?", "2026-11-27T10:30:00+01:00"),
-            ("c-nav", "user", "Laat de icons in de sidebar animeren als je op een navigatie-item klikt", "2026-12-10T15:00:00+01:00"),
+            ("c-nav", "user", MULTI_ASK, "2026-12-10T15:00:00+01:00"),
             ("c-noise", "user", "Zet de website installers klaar en regel SignPath voor de informatie op de downloadpagina", "2026-12-11T09:00:00+01:00"),
             ("c-noise", "user", "Geef de Settings route een eigen tab en geef mij informatie over de styling", "2026-12-11T10:00:00+01:00"),
         ];
@@ -1735,6 +1903,63 @@ mod tests {
                 .unwrap();
         }
         (dir, pool)
+    }
+
+    /// Gary's 10 Dec message: many asks as numbered items, one of them the
+    /// sidebar icons, longer than one ask is.
+    const MULTI_ASK: &str = "Maak de AX Admin bewerkschermen professioneler. Dit wil ik allemaal in deze ronde:\n\
+1. Every edit screen gets one form layout with labels above the fields, the same spacing and the same button row at the bottom, for rules, skills, agents, schedules and the server settings.\n\
+2. The Files page must open fast on Windows, also with large folders, and every list grows while you scroll instead of paging.\n\
+3. The footer shows the ax version and the AX Admin version next to each other, so I can see what runs.\n\
+4. An extra multi color accent in Settings next to the existing accents, with a preview of the buttons and badges.\n\
+5. Laat de icons in de sidebar animeren als je op een navigatie-item klikt, één keer, en respecteer reduced motion.\n\
+6. The Global policy page and the memory view get the same professional forms, with a rich view of a memory and its links.\n\
+7. Neural intelligence: make the features work end to end and show in the overview which model is active and how fresh the index is.";
+
+    #[test]
+    fn a_long_message_splits_into_its_items() {
+        let items = segments(MULTI_ASK);
+        assert_eq!(items.len(), 8, "{items:#?}");
+        assert!(items[0].starts_with("Maak de AX Admin"));
+        assert!(items[5].starts_with("5. Laat de icons in de sidebar"));
+        // Without list items, paragraphs are the segments.
+        assert_eq!(segments("first part\nstill first\n\nsecond part").len(), 2);
+    }
+
+    #[test]
+    fn one_item_of_a_long_message_matches_and_is_quoted_alone() {
+        let topic = clean_topic("geef mij informatie over het animeren van de icons in de sidebar");
+        let (rel, item) = best_match(&topic, MULTI_ASK).expect("item 5 matches");
+        assert!(rel.complete);
+        let item = item.expect("a long message quotes its item");
+        assert!(
+            item.text
+                .starts_with("5. Laat de icons in de sidebar animeren"),
+            "{item:?}"
+        );
+        assert!(!item.text.contains("Files page"));
+        assert!(
+            item.asked,
+            "an item under \"Dit wil ik allemaal:\" is an ask"
+        );
+    }
+
+    #[test]
+    fn items_under_an_ask_intro_are_asks_and_other_lists_are_not() {
+        let summary = "**Package 1: Release**\n- Get CI green.\n- Verify the release.\n\n**Package 3: AX Admin.** Gary's asks, in this order:\n1. Token savings visible.\n5. Professional edit forms everywhere. The nav icon animates on click.\n9. Optional Next Step:\nTell the user the commit landed.\n10. Fix the build.\n\nNotes\n- a note";
+        let segs = item_segments(summary);
+        let asked: Vec<&str> = segs
+            .iter()
+            .filter(|s| s.asked)
+            .map(|s| s.text.as_str())
+            .collect();
+        assert_eq!(
+            asked,
+            [
+                "1. Token savings visible.",
+                "5. Professional edit forms everywhere. The nav icon animates on click."
+            ]
+        );
     }
 
     fn top(found: &TopicFindings, n: usize) -> Vec<String> {
@@ -1789,9 +2014,14 @@ mod tests {
         let q = "geef mij informatie over het animeren van de icons in de sidebar";
         let found = search_topic(&sources, &clean_topic(q), None, None).await;
         let top = top(&found, 3).join("\n");
+        // One item of the long 10 Dec message ranks and is quoted alone.
         assert!(
-            top.contains("icons in de sidebar animeren"),
-            "the ask is missing:\n{top}"
+            top.contains("Ask s-c-nav 5. Laat de icons in de sidebar animeren"),
+            "the ask's item is missing:\n{top}"
+        );
+        assert!(
+            !top.contains("Files page"),
+            "the whole message was quoted:\n{top}"
         );
         assert!(
             top.contains("plays its icon animation"),

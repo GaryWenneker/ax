@@ -24,6 +24,14 @@
       ]
     },
     {
+      "id": "sidebar-icon-ask-item",
+      "question": "geef mij informatie over het animeren van de icons in de sidebar",
+      "note": "The 10 Dec ask is item 5 of a long numbered list (\"5. Professional edit forms everywhere … The nav icon animates on click\"); that item alone must rank and be quoted.",
+      "expect": [
+        "Professional edit forms everywhere"
+      ]
+    },
+    {
       "id": "focus-lap",
       "question": "wat weet je over de focus lap?",
       "expect": [
