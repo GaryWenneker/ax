@@ -142,3 +142,7 @@ td.orch-actions { display: table-cell; }
 /* A view that scrolls and pads itself (the workflow run) keeps its own padding. */
 .drawer-view:has(> .wf-run-scroll) { padding: 0; overflow: hidden; }
 .orch-tab > .orch-facts:has(> .orch-tab-action) { justify-content: flex-end; }
+/* The workflow editor card: block layout as the designer measures it, padded to the card's edges. */
+.wf-editor-card > :not(.card-head) { margin-inline: var(--card-pad-x); }
+.wf-editor-card > :not(.card-head) + :not(.card-head) { margin-top: 12px; }
+.wf-editor-card > :last-child { margin-bottom: var(--card-pad-y); }

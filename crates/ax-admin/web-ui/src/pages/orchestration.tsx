@@ -1068,11 +1068,11 @@ export function WorkersPage() {
           return (
             <>
               <StatTiles label="Execution">
-                <StatTile field="host" label="Host" icon="server-process" tone={host === 'running' ? 'ok' : 'warn'}
-                  value={<span className="stat-tile-text">Host: {host}</span>}
+                <StatTile label="Host" icon="server-process" tone={host === 'running' ? 'ok' : 'warn'}
+                  value={<span className="stat-tile-text" data-field="host"><span className="sr-only">Host: </span>{host}</span>}
                   sub={host === 'absent' ? 'Runs are recorded but not executed until the orchestration service runs.' : 'The orchestration service of this environment executes runs.'} />
                 <StatTile label="Workers" icon="server" value={rows.length} sub={`${runtimes} with a vendor runtime`} />
-                <StatTile field="isolation" label="Isolation" icon="shield" value={<span className="stat-tile-text">{typeof isolation?.text === 'string' ? `Isolation: ${isolation.text}` : 'Isolation: not reported'}</span>} />
+                <StatTile label="Isolation" icon="shield" value={<span className="stat-tile-text" data-field="isolation"><span className="sr-only">Isolation: </span>{typeof isolation?.text === 'string' ? isolation.text : 'not reported'}</span>} />
               </StatTiles>
               <PageCard title="Workers" description="Each machine that can execute runs, with its system, runtimes and isolation.">
                 <DataTable label="Workers" what="workers" rows={rows} columns={WORKER_COLUMNS} initialSort="id" rowName={(row) => row.id}

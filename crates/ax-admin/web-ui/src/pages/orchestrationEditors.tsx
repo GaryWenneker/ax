@@ -748,7 +748,7 @@ export function WorkflowEditor({ source: initial, version = null, unknownKeys: o
   const store = () => void save(workflowSaveArgs(canonical(doc), editId, base), 'The workflow was stored as a new version.');
   const keysText = unknownKeys.map((p) => p.field || p.message).join(', ');
   return (
-    <PageCard body title="Workflow" description="Add nodes from the palette, connect them, and configure the selected one. Nodes with the same needs run in parallel; an approval node waits for a person.">
+    <PageCard className="wf-editor-card" title="Workflow" description="Add nodes from the palette, connect them, and configure the selected one. Nodes with the same needs run in parallel; an approval node waits for a person.">
       {unknownKeys.length > 0 && (
         <section className="wf-unknown" aria-label="Keys ax does not know">
           <p><Badge icon="warning" label="Keys ax does not know" tone="warn" /> The stored version has keys this ax does not know. They are left out of the canvas and the source below. Saving stores the workflow without them; Save asks first. To keep them, close without saving and use the ax version that wrote them.</p>
