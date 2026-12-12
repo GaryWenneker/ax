@@ -162,3 +162,24 @@ export function shortPath(host: HostInfo, path: string): string {
   if (host.shell === 'posix' && host.home && (path === host.home || path.startsWith(host.home + '/'))) return '~' + path.slice(host.home.length);
   return path;
 }
+
+/** What `ax init` is asked for from AX Admin. `ides` null: ax chooses (saved list, else found IDEs). */
+export interface InitChoice { profile: string; workspace: boolean; ides: readonly string[] | null; servePort: number | null }
+
+/**
+ * The commands AX Admin runs to initialize `folder`, as a person would type them here: `ax init`
+ * with the IDE answer, and `ax mcp remote init` when serving is asked for and the configuration
+ * is not there yet. Never `--force`.
+ */
+export function initCommands(host: HostInfo, folder: string, choice: InitChoice, configExists = false): string {
+  const init = ax(host, 'init', '.', '--non-interactive', '--profile', choice.profile, ...(choice.workspace ? ['--workspace'] : []));
+  const ides = choice.ides === null ? null : choice.ides.length === 0 ? 'none' : choice.ides.join(' ');
+  const lines: string[] = [];
+  if (ides !== null) lines.push(host.shell === 'powershell' ? `$env:AX_INIT_IDES = ${quote(host.shell, ides)}` : `export AX_INIT_IDES=${arg(host.shell, ides)}`);
+  lines.push(init);
+  if (choice.servePort !== null && !configExists) {
+    const config = folderConfigPath(host, folder);
+    lines.push(ax(host, 'mcp', 'remote', 'init', '--config', configArg(host, folder, config), '--path', '.', '--port', String(choice.servePort)));
+  }
+  return inFolder(host, folder, lines);
+}

@@ -282,6 +282,42 @@ What each action does:
 
 ![An environment opened: what runs, and its commands for macOS, each starting with cd into the folder](/screenshots/ax-admin-environments-detail.png)
 
+### When ax isn't running
+
+When the ax AX Admin looks at does not answer, every page shows **ax isn't running · Start ax** above the usual "is unavailable" message, with the folder and the port. **Start ax** starts that environment the same way **Start** on the Environments page does and connects again once it answers; when it fails, the banner shows why, with the last lines of its log. An ax managed by launchd, systemd, a Windows service or ax-stack is not started from here: the banner names the manager instead. For a port on this computer that is not in the list yet, the banner asks for the folder first and adds it to Environments.
+
+![ax isn't running · Start ax, with the folder and port of the environment](/screenshots/ax-admin-start-ax.png)
+
+### Initialize a project
+
+**Initialize a project…** (on the Environments page and the connect screen, and **Initialize project…** in an environment's drawer) runs `ax init` in a folder on this computer without a terminal. A saved environment whose folder has no ax project yet shows **Not initialized** and **Initialize** instead of **Start**.
+
+![A folder that was never initialized: Not initialized, with Initialize instead of Start](/screenshots/ax-admin-init-not-initialized.png)
+
+The blade asks for:
+
+- **Folder**: the full path, with the folders you initialized before and the ones AX Admin knows as suggestions.
+- **Skills and rules**: the `ax init --profile`: Clean (the default), Recommended or Full.
+- **IDEs and agents to connect**: **Let ax choose** (the IDEs saved for the project, else the ones found on this computer), or tick them yourself; none ticked connects none.
+- **Monorepo** (`--workspace`), and **Serve it for AX Admin on port** with a free port suggested: this also runs `ax mcp remote init`, which writes `.ax/remote-mcp.json` with an admin key. AX Admin keeps that key in memory to connect and never shows it or sends it to the browser.
+- Git hooks are always installed by `ax init` (after commit, merge and checkout); the status line is not an option yet.
+
+Under the options it shows the exact commands for the shell of this computer, starting with `cd` into the folder. **Initialize** runs them and shows their output while they run.
+
+![Initialize a project: folder, skills and rules, IDEs, monorepo and serving port](/screenshots/ax-admin-init-blade.png)
+
+When it is done, **Start and connect** adds the folder to Environments (or uses the one that is there), starts it and switches AX Admin to it.
+
+![Done: the commands and their output, with Start and connect](/screenshots/ax-admin-init-done.png)
+
+Safety:
+
+- A folder that already has `.ax` is refused unless you tick **Re-run on an existing project**. `ax init` then only syncs: `.ax`, `ax.db` and an existing `.ax/remote-mcp.json` stay as they are. AX Admin never passes `--force`.
+- The folder must be an existing absolute path; the root of the disk and your home folder are refused.
+- Init runs through AX Admin's own loopback API with its request token, like Start and Stop, and only on this computer.
+
+![An existing project: refused until Re-run on an existing project is ticked](/screenshots/ax-admin-init-rerun.png)
+
 Every action is a request to AX Admin's own loopback address with its request token, like every other change; nothing else on the network can start or stop an ax. Tested on macOS; the Linux (`ss`, `/proc`, systemd) and Windows (`netstat`, PowerShell, `tasklist /svc`) paths are written for those systems but not yet run there.
 
 ## Where credentials are kept

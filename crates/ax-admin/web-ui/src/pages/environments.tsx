@@ -11,6 +11,7 @@ import CopyBlock from '../components/CopyBlock';
 import DataTable, { type DataColumn } from '../components/DataTable';
 import { actionsFor, connectTarget, healthText, ordered, stateBadge, uptime } from '../environmentsModel';
 import Blade from '../ui/Blade';
+import InitBlade from '../components/InitBlade';
 import Icon from '../ui/Icon';
 import { VirtualItems } from '../ui/VirtualList';
 import { PageCard, PageHero, PageShell, PageStack, Skeleton } from '../ui/Layout';
@@ -53,6 +54,7 @@ export function EnvironmentsView({ compact = false }: { compact?: boolean }) {
   const [removing, setRemoving] = useState<LocalEnvironment | null>(null);
   const [blade, setBlade] = useState<BladeState | null>(null);
   const [connect, setConnect] = useState<{ env: LocalEnvironment; url: string } | null>(null);
+  const [initFor, setInitFor] = useState<{ folder?: string | undefined; port?: number | undefined; initialized?: boolean | undefined } | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -123,7 +125,7 @@ export function EnvironmentsView({ compact = false }: { compact?: boolean }) {
     { key: 'name', label: 'Name', search: true, render: (r) => <strong>{r.name}</strong> },
     { key: 'folder', label: 'Folder', search: true, wrap: true, render: (r) => r.folder && host ? <span className="env-folder"><code title={r.folder}>{shortPath(host, r.folder)}</code> <Badge icon="device-desktop" label="This computer" tone="info" /></span> : <span className="hint">Not known</span> },
     { key: 'port', label: 'Port', numeric: true },
-    { key: 'state', label: 'Status', filter: true, render: (r) => { const e = byId.get(r.id); if (!e) return null; const b = stateBadge(e.status); return <span className="env-status"><Badge icon={b.icon} label={b.label} tone={b.tone} />{e.status.managed && <Badge icon="lock" label={`Managed by ${e.status.managed.by}`} tone="warn" />}{e.status.startedHere && <Badge icon="rocket" label="Started here" tone="muted" />}</span>; } },
+    { key: 'state', label: 'Status', filter: true, render: (r) => { const e = byId.get(r.id); if (!e) return null; const b = stateBadge(e.status); return <span className="env-status"><Badge icon={b.icon} label={b.label} tone={b.tone} />{e.status.managed && <Badge icon="lock" label={`Managed by ${e.status.managed.by}`} tone="warn" />}{e.status.startedHere && <Badge icon="rocket" label="Started here" tone="muted" />}{e.id && e.folderExists && !e.initialized && <Badge icon="circle-slash" label="Not initialized" tone="warn" />}</span>; } },
     { key: 'pid', label: 'PID', numeric: true },
     { key: 'version', label: 'Version', render: (r) => r.version ?? '—' },
     { key: 'uptime', label: 'Up', numeric: true, render: (r) => uptime(r.uptime) },
@@ -133,7 +135,7 @@ export function EnvironmentsView({ compact = false }: { compact?: boolean }) {
   const compactColumns: DataColumn<Row>[] = [
     { key: 'name', label: 'Environment', search: true, wrap: true, render: (r) => <span><strong>{r.name}</strong>{r.folder && host && <code className="env-sub" title={r.folder}>{shortPath(host, r.folder)}</code>}</span> },
     { key: 'port', label: 'Port', numeric: true },
-    { key: 'state', label: 'Status', wrap: true, render: (r) => { const e = byId.get(r.id); if (!e) return null; const b = stateBadge(e.status); return <span className="env-status"><Badge icon={b.icon} label={b.label} tone={b.tone} />{e.status.managed && <Badge icon="lock" label={`Managed by ${e.status.managed.by}`} tone="warn" />}{e.status.startedHere && <Badge icon="rocket" label="Started here" tone="muted" />}<span className="env-sub">{[e.status.pid ? `pid ${e.status.pid}` : null, e.status.version, e.status.uptimeSecs !== null ? `up ${uptime(e.status.uptimeSecs)}` : null, `health ${healthText(e.status)}`].filter(Boolean).join(' · ')}</span></span>; } },
+    { key: 'state', label: 'Status', wrap: true, render: (r) => { const e = byId.get(r.id); if (!e) return null; const b = stateBadge(e.status); return <span className="env-status"><Badge icon={b.icon} label={b.label} tone={b.tone} />{e.status.managed && <Badge icon="lock" label={`Managed by ${e.status.managed.by}`} tone="warn" />}{e.status.startedHere && <Badge icon="rocket" label="Started here" tone="muted" />}{e.id && e.folderExists && !e.initialized && <Badge icon="circle-slash" label="Not initialized" tone="warn" />}<span className="env-sub">{[e.status.pid ? `pid ${e.status.pid}` : null, e.status.version, e.status.uptimeSecs !== null ? `up ${uptime(e.status.uptimeSecs)}` : null, `health ${healthText(e.status)}`].filter(Boolean).join(' · ')}</span></span>; } },
   ];
   const shownColumns = compact ? compactColumns : columns;
   const [opened, setOpened] = useState<string | null>(null);
@@ -150,7 +152,7 @@ export function EnvironmentsView({ compact = false }: { compact?: boolean }) {
               <div className="env-item-main">
                 <strong>{e.name}</strong>
                 {e.folder && host && <code className="env-sub" title={e.folder}>{shortPath(host, e.folder)} · port {e.port}</code>}
-                <span className="env-status"><Badge icon={b.icon} label={b.label} tone={b.tone} />{e.status.managed && <Badge icon="lock" label={`Managed by ${e.status.managed.by}`} tone="warn" />}{e.status.startedHere && <Badge icon="rocket" label="Started here" tone="muted" />}</span>
+                <span className="env-status"><Badge icon={b.icon} label={b.label} tone={b.tone} />{e.status.managed && <Badge icon="lock" label={`Managed by ${e.status.managed.by}`} tone="warn" />}{e.status.startedHere && <Badge icon="rocket" label="Started here" tone="muted" />}{e.id && e.folderExists && !e.initialized && <Badge icon="circle-slash" label="Not initialized" tone="warn" />}</span>
                 <span className="env-sub">{[e.status.pid ? `pid ${e.status.pid}` : null, e.status.version, e.status.uptimeSecs !== null ? `up ${uptime(e.status.uptimeSecs)}` : null, `health ${healthText(e.status)}`].filter(Boolean).join(' · ')}</span>
               </div>
               <div className="env-item-actions">
@@ -172,7 +174,8 @@ export function EnvironmentsView({ compact = false }: { compact?: boolean }) {
     const target = connectTarget(e);
     return (
       <span className="env-actions">
-        {a.start && <button type="button" className="btn btn-sm" disabled={!!doing} onClick={() => void run(e, 'start')} aria-label={`Start ${e.name}`}><Icon name="play" /> {doing === 'start' ? 'Starting…' : 'Start'}</button>}
+        {e.id && e.folder && e.folderExists && !e.initialized && <button type="button" className="btn btn-sm" onClick={() => setInitFor({ folder: e.folder ?? undefined, port: e.port })} aria-label={`Initialize ${e.name}`}><Icon name="rocket" /> Initialize</button>}
+        {a.start && e.initialized && <button type="button" className="btn btn-sm" disabled={!!doing} onClick={() => void run(e, 'start')} aria-label={`Start ${e.name}`}><Icon name="play" /> {doing === 'start' ? 'Starting…' : 'Start'}</button>}
         {a.restart && <button type="button" className="btn btn-subtle btn-sm" disabled={!!doing} onClick={() => void run(e, 'restart')} aria-label={`Restart ${e.name}`}><Icon name="debug-restart" /> {doing === 'restart' ? 'Restarting…' : 'Restart'}</button>}
         {a.stop && <button type="button" className="btn btn-danger-subtle btn-sm" disabled={!!doing} onClick={() => void run(e, 'stop')} aria-label={`Stop ${e.name}`}><Icon name="debug-stop" /> {doing === 'stop' ? 'Stopping…' : 'Stop'}</button>}
         {target.kind === 'active' && <Badge icon="plug" label="In use" tone="ok" />}
@@ -199,6 +202,7 @@ export function EnvironmentsView({ compact = false }: { compact?: boolean }) {
         description={host ? `Folders where ax runs, each on its own port. Commands are for ${shellName(host)}.` : 'Folders where ax runs, each on its own port.'}
         actions={<>
           <button type="button" className="btn btn-subtle btn-sm" onClick={() => void load()} aria-label="Refresh environments"><Icon name="refresh" /></button>
+          <button type="button" className="btn btn-subtle btn-sm" onClick={() => setInitFor({})} data-testid="env-init"><Icon name="rocket" /> Initialize a project…</button>
           <button type="button" className="btn btn-sm" onClick={() => setBlade({ mode: 'add' })} data-testid="env-add"><Icon name="add" /> Add environment</button>
         </>}
       >
@@ -221,7 +225,14 @@ export function EnvironmentsView({ compact = false }: { compact?: boolean }) {
       </PageCard>
       {openedEnv && host && (
         <Blade title={openedEnv.name} subtitle={`Port ${openedEnv.port} on this computer`} onClose={() => setOpened(null)} width="lg" testId="env-open">
-          <div className="drawer-view">{<EnvironmentDetail env={openedEnv} host={host} />}</div>
+          <div className="drawer-view">
+            {openedEnv.folder && openedEnv.folderExists && (
+              <div className="admin-actions">
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => { const e = openedEnv; setOpened(null); setInitFor({ folder: e.folder ?? undefined, port: e.port, initialized: e.initialized }); }} data-testid="env-open-init"><Icon name="rocket" /> Initialize project…</button>
+              </div>
+            )}
+            <EnvironmentDetail env={openedEnv} host={host} />
+          </div>
         </Blade>
       )}
       {blade && (
@@ -246,6 +257,12 @@ export function EnvironmentsView({ compact = false }: { compact?: boolean }) {
       )}
       {removing && (
         <ConfirmDialog title={`Remove “${removing.name}” from the list?`} message="Only the entry goes. Whatever runs on its port keeps running, and nothing in the folder changes." confirmLabel="Remove" onConfirm={() => void remove(removing)} onCancel={() => setRemoving(null)} />
+      )}
+      {initFor && host && (
+        <InitBlade host={host} folder={initFor.folder ?? ''} port={initFor.port ?? data?.suggestedPort ?? null} initialized={initFor.initialized ?? false}
+          known={[...saved, ...found].flatMap((e) => (e.folder ? [e.folder] : []))}
+          onClose={() => { setInitFor(null); void load(); }}
+          onDone={(text) => setNote({ kind: 'ok', text })} />
       )}
       {connect && (
         <Blade title={`Connect to ${connect.env.name}`} subtitle="Paste the API key that ax mcp remote init or key printed." onClose={() => setConnect(null)} testId="env-connect">

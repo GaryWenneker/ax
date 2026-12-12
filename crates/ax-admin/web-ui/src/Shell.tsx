@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import StartAx from './components/StartAx';
 import { flushSync } from 'react-dom';
 import { ADMIN_RESTARTED, ApiError, callTool, discoverLocal, restartLocal, updateStatus, type Connection, type LocalServer, type RemoteInfo } from './api';
 import UpdateBanner from './components/UpdateBanner';
@@ -424,6 +425,7 @@ export default function Shell(props: Props) {
                 {remote.state === 'loading' && <PageLoading label={`Connecting to ${shown?.name ?? 'the environment'}…`} />}
                 {remote.state === 'error' && (
                   <div className="page">
+                    <StartAx connection={shown} onStarted={props.onRetry} />
                     <div className="settings-toast settings-toast--err" role="alert"><strong>{shown?.name ?? 'The environment'} is unavailable.</strong> {remote.message}</div>
                     <div className="admin-actions">
                       <button type="button" className="btn" onClick={props.onRetry}>Try again</button>

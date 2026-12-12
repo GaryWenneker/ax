@@ -1,0 +1,17 @@
+.init-body { display: grid; gap: 16px; padding: 0 24px 24px; }
+.init-body .env-form { padding: 16px 0 0; overflow: visible; }
+.init-fields { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; gap: 14px; }
+.init-check { display: flex; align-items: center; gap: 8px; padding: 3px 0; flex-wrap: wrap; }
+.init-check input[type="checkbox"], .init-check input[type="radio"] { margin: 0; }
+.init-check--fixed { color: var(--text-muted); }
+.init-ides { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 2px 12px; padding-left: 22px; }
+.env-form .init-check .init-port { width: 10ch; flex: 0 0 auto; }
+.init-rerun { border: 1px solid var(--warn, #b45309); border-radius: 8px; padding: 8px 10px; }
+.init-log { max-height: 320px; overflow: auto; }
+.init-output, .init-commands { display: grid; gap: 8px; min-width: 0; }
+.start-ax { display: grid; gap: 10px; border: 1px solid var(--warn, #b45309); border-radius: 10px; padding: 14px 16px; margin-bottom: 16px; }
+.start-ax-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.start-ax-head strong { font-size: 15px; }
+.start-ax-folder { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.start-ax-folder .settings-input { flex: 1; min-width: 240px; }
+.start-ax pre { max-height: 220px; overflow: auto; }
