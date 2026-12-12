@@ -656,6 +656,8 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
     // A topic of its own goes to the model with its own search (requestFor), not the period's overview.
     if (!first && isTopic(question)) return null;
     const again: ChatPeriod | null = questionBounds(question, Date.now());
+    // A period in the question wins over a period chip: the chip then shows the question's period.
+    if (!first && again && chosenPeriod) setChosen(chosen.filter((x) => x.kind !== 'period'));
     const pf = periodFollowUp(question, Date.now());
     // The first question is the page's own; only a layout asked in the search box is laid out here.
     if (first && !(pf && !pf.files && answer?.kind === 'overview')) return null;

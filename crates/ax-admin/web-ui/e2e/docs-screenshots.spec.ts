@@ -766,11 +766,16 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
       // The rows are folded counts, closed until asked for.
       await expect(first.getByTestId('fold-commits')).toBeVisible();
       await expect(first.getByTestId('commit-row').first()).toBeHidden();
+      const atEnd = () => chat.getByTestId('chat-thread').evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
       const ask = async (q: string, n: number) => {
         await chat.getByTestId('chat-composer').fill(q);
         await chat.getByTestId('chat-composer').press('Enter');
         await expect(chat.getByTestId('chat-msg-assistant')).toHaveCount(n + 1);
         await expect(chat.getByTestId('chat-composer')).toBeEnabled({ timeout: 30_000 });
+        // The chat follows to its end by itself, also when the answer grows after it arrived.
+        await expect.poll(atEnd, { timeout: 10_000 }).toBeLessThanOrEqual(2);
+        await page.waitForTimeout(700);
+        expect(await atEnd()).toBeLessThanOrEqual(2);
         return chat.getByTestId('chat-msg-assistant').nth(n);
       };
       const groups = await ask('geef mij gegroepeerd alle activiteiten qua functionaliteit in een tabel.', 1);
@@ -807,13 +812,21 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
       await page.mouse.move(box.x + box.width / 2, box.y + 20);
       for (let i = 0; i < 12; i++) await page.mouse.wheel(0, 400);
       await expect.poll(() => thread.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(2);
-      const hidden = await chat.evaluate((el) => {
+      // A clear gap between the last message and the composer box.
+      const gap = await chat.evaluate((el) => {
         const msgs = el.querySelectorAll('.chat-msg');
         const last = msgs[msgs.length - 1]!.getBoundingClientRect();
-        const form = el.querySelector('.chat-composer')!.getBoundingClientRect();
-        return last.bottom - form.top;
+        const box = el.querySelector('.chat-compose-row')!.getBoundingClientRect();
+        return box.top - last.bottom;
       });
-      expect(hidden).toBeLessThanOrEqual(1);
+      expect(gap).toBeGreaterThanOrEqual(24);
+      // Scrolling up on purpose stops following and shows Jump to latest, which goes back to the end.
+      const tbox = (await thread.boundingBox())!;
+      await page.mouse.move(tbox.x + tbox.width / 2, tbox.y + 60);
+      for (let i = 0; i < 4; i++) await page.mouse.wheel(0, -400);
+      await expect(chat.getByTestId('chat-latest')).toBeVisible();
+      await chat.getByTestId('chat-latest').click();
+      await expect.poll(() => thread.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(2);
       // The wheel over the composer scrolls the chat as well.
       await thread.evaluate((el) => { el.scrollTop = 0; });
       const cbox = (await chat.locator('.chat-compose-row').boundingBox())!;
@@ -924,6 +937,11 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
       await composer.fill('');
       await chips.filter({ hasText: 'claude' }).getByTestId('scope-remove').click();
       await expect(chips).toHaveCount(2);
+      // A period in the question wins over the period chip, and the chip then shows it, dashed.
+      await send('staat er in de history iets over oplevering van verschillende functionaliteiten vandaag?', 3);
+      await expect(chips.first()).toContainText('Today');
+      await expect(chips.first()).toHaveClass(/is-implicit/);
+      await expect(chat.getByTestId('chat-scope')).not.toContainText('Yesterday');
       // The picture: the picker open over the composer.
       await page.mouse.move(5, 5);
       await composer.pressSequentially('/');

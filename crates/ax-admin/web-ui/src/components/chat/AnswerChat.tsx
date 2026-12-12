@@ -233,7 +233,11 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
     const fit = () => {
       const fr = f.getBoundingClientRect();
       const over = Math.min(fr.height + 16, Math.max(0, t.getBoundingClientRect().bottom - fr.top));
-      t.style.setProperty('--composer-over', `${Math.ceil(over)}px`);
+      const next = `${Math.ceil(over)}px`;
+      if (t.style.getPropertyValue('--composer-over') === next) return;
+      t.style.setProperty('--composer-over', next);
+      // The room below changed: a chat that follows its end stays at it.
+      if (stuck.current) { t.scrollTop = t.scrollHeight; placed.current = t.scrollTop; }
     };
     fit();
     const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fit);
@@ -247,6 +251,7 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
       if (composerWheel(e.deltaY, box) === 'composer') return;
       if (e.target instanceof Element && e.target.closest('.scope-picker, .chat-menu')) return;
       e.preventDefault();
+      userAt.current = Date.now();
       t.scrollBy({ top: e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY });
     };
     f.addEventListener('wheel', wheel, { passive: false });
@@ -400,33 +405,52 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
     void run(r.replyId);
   }, [seed, ready, commit, run, stopJob]);
 
-  // The thread follows a growing answer until its question reaches the top (as a chat with
-  // Claude does), and stops following when the person scrolls.
-  useLayoutEffect(() => {
+  // The thread sticks to its end: a sent question, a streaming answer and anything that grows in
+  // it afterwards (a table, a file tree) keep the end in view. Scrolling up on purpose lets go and
+  // shows "Jump to latest"; scrolling back to the end sticks again.
+  const stuck = useRef(true);
+  const toEnd = () => {
     const box = thread.current;
     if (!box) return;
-    const q = pin.current ? box.querySelector<HTMLElement>(`[data-msg="${pin.current}"]`) : null;
-    if (q) box.scrollTop = Math.min(q.offsetTop - 12, box.scrollHeight - box.clientHeight);
-    else if (atBottom) box.scrollTop = box.scrollHeight;
+    box.scrollTop = box.scrollHeight;
     placed.current = box.scrollTop;
-    // Once the answer is written the question lets go.
-    if (pin.current && !busy(chat)) pin.current = null;
-  }, [chat]); // eslint-disable-line react-hooks/exhaustive-deps
-  const unpin = () => { pin.current = null; };
+  };
+  useLayoutEffect(() => { if (stuck.current) toEnd(); }, [chat]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const box = thread.current;
+    if (!box || typeof MutationObserver === 'undefined') return;
+    const grew = () => { if (stuck.current) toEnd(); };
+    const mo = new MutationObserver(grew);
+    mo.observe(box, { childList: true, subtree: true, characterData: true });
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(grew);
+    ro?.observe(box);
+    return () => { mo.disconnect(); ro?.disconnect(); };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // When the person last touched the thread (wheel, touch, keys, the scrollbar): only their scroll lets go.
+  const userAt = useRef(0);
+  const unpin = () => { pin.current = null; userAt.current = Date.now(); };
   const onScroll = () => {
     const box = thread.current;
-    // A scroll the page did not make (the scrollbar, a jump) lets go of the question.
-    if (box && Math.abs(box.scrollTop - placed.current) > 2) unpin();
-    if (box) setAtBottom(box.scrollHeight - box.scrollTop - box.clientHeight < 48);
+    if (!box) return;
+    const end = box.scrollHeight - box.scrollTop - box.clientHeight < 8;
+    // Up from where the page put it, by the person (wheel, keys, scrollbar): stop following.
+    if (box.scrollTop < placed.current - 2 && Date.now() - userAt.current < 600) stuck.current = false;
+    if (end) stuck.current = true;
+    placed.current = box.scrollTop;
+    setAtBottom(stuck.current || box.scrollHeight - box.scrollTop - box.clientHeight < 48);
   };
-  /** Keeps a new question in view at the top while its answer grows under it. */
-  const follow = (questionId: string | null) => { pin.current = questionId; setAtBottom(true); };
+  /** A new question: follow the conversation to its end again. */
+  const follow = (questionId: string | null) => { pin.current = questionId; stuck.current = true; setAtBottom(true); window.requestAnimationFrame(toEnd); };
   const toLatest = () => {
-    unpin();
+    stuck.current = true;
     const box = thread.current;
+    pin.current = null;
+    // The jump is ours, not the person's: a wheel that is still settling must not let go again.
+    userAt.current = 0;
     if (box) box.scrollTo({ top: box.scrollHeight, behavior: 'smooth' });
     setAtBottom(true);
-    unpin();
+    // Land exactly on the end, also when the smooth scroll was cut short.
+    window.setTimeout(() => { if (stuck.current) toEnd(); }, 450);
   };
 
   // The composer grows with its text, up to eight lines.
@@ -546,7 +570,7 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
         </div>
       </div>
       <div className="chat-thread-wrap">
-        <div ref={thread} className="chat-thread" onScroll={onScroll} onWheel={unpin} onTouchMove={unpin} onKeyDown={unpin} role="log" aria-label="Conversation" aria-live="polite" tabIndex={0} data-testid="chat-thread">
+        <div ref={thread} className="chat-thread" onScroll={onScroll} onWheel={unpin} onTouchMove={unpin} onKeyDown={unpin} onPointerDown={unpin} role="log" aria-label="Conversation" aria-live="polite" tabIndex={0} data-testid="chat-thread">
           {chat.messages.length === 0 && (
             <div className="chat-empty">
               <AxMark />
