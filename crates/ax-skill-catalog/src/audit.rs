@@ -1138,6 +1138,22 @@ fn civil_from_days(z: i64) -> (i32, u32, u32) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn example_paths_are_not_missing_files() {
+        for path in [
+            "src/main/java/com/acme/billing/InvoiceService.java:line",
+            "path/to/file.rs",
+            "examples/foo/bar.ts",
+            "https://example.com/x",
+            "your-project/src/app.ts",
+        ] {
+            assert!(super::is_illustrative_path(path), "{path}");
+        }
+        for path in [".ax/policy/", "crates/ax-mcp/src/tools.rs", "docs/specs/x/SPEC.md"] {
+            assert!(!super::is_illustrative_path(path), "{path}");
+        }
+    }
+
     use super::*;
 
     fn write_skill(dir: &Path, body: &str) {
