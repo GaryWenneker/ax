@@ -56,6 +56,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref }}
+          # The changelog is built from the commits since the previous release tag.
+          fetch-depth: 0
+          fetch-tags: true
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -78,7 +81,13 @@ jobs:
           }
           python -m unittest discover -s scripts -p 'test_chocolatey_prepare.py'
           if ($LASTEXITCODE -ne 0) { throw 'chocolatey_prepare tests failed' }
-          python scripts/chocolatey_prepare.py --tag $tag --out out
+          python -m unittest discover -s scripts -p 'test_release_notes.py'
+          if ($LASTEXITCODE -ne 0) { throw 'release_notes tests failed' }
+          # Every package carries this version's changelog for the Chocolatey moderator.
+          python scripts/release_notes.py --tag $tag --out out/RELEASE_NOTES.md
+          if ($LASTEXITCODE -ne 0) { throw "release_notes.py failed ($LASTEXITCODE)" }
+          Get-Content out/RELEASE_NOTES.md | Add-Content $env:GITHUB_STEP_SUMMARY
+          python scripts/chocolatey_prepare.py --tag $tag --out out --notes-file out/RELEASE_NOTES.md
           if ($LASTEXITCODE -ne 0) { throw "chocolatey_prepare.py failed ($LASTEXITCODE)" }
           "version=$version" >> $env:GITHUB_OUTPUT
       - name: choco pack
