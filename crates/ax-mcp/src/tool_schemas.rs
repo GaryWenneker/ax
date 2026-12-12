@@ -653,7 +653,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_history",
-            "description": "When did I change X, or what was done in a period? Dated turns, chats and commits, newest first. depth=archive adds old graph changes and logs. id: one turn in full. conversations=true: every session's requests and answers.",
+            "description": "When did I change X, or what was done in a period? Dated turns, chats and commits, newest first. depth=archive adds old graph changes and logs. id: one turn in full. conversations=true: every session's requests and answers. action=import|unassigned|assign: the claude.ai data export.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -670,7 +670,14 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                     "fromSession": { "type": "string" },
                     "folder": { "type": "string", "description": "Path text" },
                     "commit": { "type": "string", "description": "Hash or subject text" },
-                    "allProjects": { "type": "boolean" }
+                    "allProjects": { "type": "boolean" },
+                    "action": { "type": "string", "enum": ["import", "unassigned", "assign"], "description": "claude.ai data export: import it, list conversations that name no project, or assign one" },
+                    "path": { "type": "string", "description": "import: export zip or conversations.json on this machine" },
+                    "dataBase64": { "type": "string", "description": "import: the export file's bytes" },
+                    "project": { "type": "string", "description": "import: every conversation into this project; assign: target (default this project)" },
+                    "dryRun": { "type": "boolean", "description": "import: counts per project only" },
+                    "uuid": { "type": "string", "description": "assign: conversation uuid" },
+                    "drop": { "type": "boolean", "description": "assign: remove it instead" }
                 }
             }
         }),

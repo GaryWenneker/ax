@@ -3284,7 +3284,91 @@ async fn answer_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
     .await
 }
 
+/// `ax_history` actions for the claude.ai data export: `import` (a `path` on
+/// the server, or the file's bytes as `dataBase64`), `unassigned` (the
+/// conversations about ax that name no project) and `assign` (`uuid` into
+/// `project`, this project by default; `drop: true` removes it instead).
+async fn history_import_tool(ax: &Ax, action: &str, params: &Value) -> Result<Value, String> {
+    use ax_usage::claude_ai_import as cai;
+    let text = |key: &str| {
+        params
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+    };
+    let project = match text("project") {
+        Some(path) => {
+            let path = std::path::PathBuf::from(path);
+            if ax_usage::history_db_path(&path).is_none() {
+                return Err(format!("{} is not an ax project", path.display()));
+            }
+            Some(path)
+        }
+        None => None,
+    };
+    match action {
+        "import" => {
+            let dry_run = params.get("dryRun").and_then(Value::as_bool) == Some(true);
+            let report = if let Some(data) = text("dataBase64") {
+                use base64::Engine as _;
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(data.as_bytes())
+                    .map_err(|e| format!("dataBase64: {e}"))?;
+                cai::import_export_bytes(&bytes, project.as_deref(), dry_run).await?
+            } else if let Some(path) = text("path") {
+                cai::import_export(std::path::Path::new(&path), project.as_deref(), dry_run).await?
+            } else {
+                return Err("import needs path (a file on this machine) or dataBase64".into());
+            };
+            let mut out = serde_json::to_value(&report).map_err(|e| e.to_string())?;
+            out["text"] = json!(cai::format_report(&report));
+            Ok(out)
+        }
+        "unassigned" => {
+            let list = cai::list_unassigned().await?;
+            let lines: Vec<String> = list
+                .iter()
+                .map(|c| format!("- {} {} ({} turns)", c.uuid, c.title, c.turns))
+                .collect();
+            Ok(json!({
+                "text": if lines.is_empty() { "No unassigned conversations.".to_string() } else { lines.join("\n") },
+                "conversations": list,
+            }))
+        }
+        "assign" => {
+            let uuid = text("uuid").ok_or("assign needs uuid")?;
+            let drop = params.get("drop").and_then(Value::as_bool) == Some(true);
+            let target = if drop {
+                None
+            } else {
+                Some(
+                    project
+                        .or_else(|| Some(ax.project_root().to_path_buf()))
+                        .ok_or("assign needs project")?,
+                )
+            };
+            let turns = cai::assign_unassigned(&uuid, target.as_deref()).await?;
+            let text = match &target {
+                Some(root) => format!(
+                    "Assigned {uuid} to {}: {turns} turn(s) written.",
+                    root.display()
+                ),
+                None => format!("Removed {uuid} from the unassigned conversations."),
+            };
+            Ok(json!({ "text": text, "turns": turns }))
+        }
+        other => Err(format!(
+            "unknown ax_history action {other:?}: use import, unassigned or assign"
+        )),
+    }
+}
+
 async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
+    if let Some(action) = params.get("action").and_then(Value::as_str) {
+        return history_import_tool(ax, action, &params).await;
+    }
     if let Some(id) = params.get("id").and_then(|v| v.as_str()) {
         let entry = ax_memory::history_entry(ax.db_pool(), id)
             .await

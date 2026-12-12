@@ -169,6 +169,17 @@ fn message_text(message: &Value) -> String {
     parts.join("\n\n")
 }
 
+/// A claude.ai project export also holds the app's own notices (`kind`
+/// `status`, `activity`, `message_routed`, `thread_*`, `error`, ...): progress
+/// lines and routing, not words of the chat. A message without a `kind`, or
+/// with `widget`, `text` or `message`, is part of the chat.
+fn is_notice(message: &Value) -> bool {
+    match message.get("kind").and_then(Value::as_str) {
+        None => false,
+        Some(kind) => !matches!(kind, "widget" | "text" | "message" | "onboarding"),
+    }
+}
+
 /// The conversations of a parsed `conversations.json` (an array, or an object
 /// holding one under `conversations`). Entries without a uuid are left out.
 pub fn parse_conversations(root: &Value) -> Vec<ExportConversation> {
@@ -195,6 +206,9 @@ pub fn parse_conversations(root: &Value) -> Vec<ExportConversation> {
             .or_else(|| conversation.get("messages"))
             .and_then(Value::as_array);
         for (index, message) in messages.into_iter().flatten().enumerate() {
+            if is_notice(message) {
+                continue;
+            }
             let text = message_text(message);
             if text.trim().is_empty() {
                 continue;
@@ -347,7 +361,7 @@ pub enum Placement {
 }
 
 /// The project a conversation belongs to among `candidates`. With `only`
-/// (`--project`), a conversation about that project or about ax goes there.
+/// (`--project`), every conversation goes to that project.
 pub fn place(
     conversation: &ExportConversation,
     candidates: &[PathBuf],
@@ -356,11 +370,9 @@ pub fn place(
     let text = conversation_text(conversation);
     let about_ax = AX_TERMS.iter().any(|t| text.contains(t));
     if let Some(project) = only {
-        return if about_ax || project_score(&text, &conversation.title, project) > 0 {
-            Placement::Project(project.to_path_buf())
-        } else {
-            Placement::Skipped
-        };
+        // `--project` decides: every conversation of the export goes there (an
+        // export of one claude.ai project is about that project throughout).
+        return Placement::Project(project.to_path_buf());
     }
     let mut best: Option<(u32, &PathBuf)> = None;
     for root in candidates {
@@ -743,6 +755,20 @@ mod tests {
                 ]
             },
             {
+                "uuid": "c-project-export",
+                "name": "Project thread",
+                "created_at": "2026-11-05T10:00:00Z",
+                "source": "claude.ai-project",
+                "state": "open",
+                "chat_messages": [
+                    {"uuid": "p1", "sender": "human", "author": "Gary", "created_at": "2026-11-05T10:00:00Z", "text": "Plan the ax-mcp change"},
+                    {"uuid": "p2", "sender": "assistant", "author": "agent", "kind": "status", "created_at": "2026-11-05T10:00:01Z", "text": "Reading the plan ✱"},
+                    {"uuid": "p3", "sender": "assistant", "author": "agent", "kind": "message_routed", "created_at": "2026-11-05T10:00:02Z", "text": "Routed to a thread."},
+                    {"uuid": "p4", "sender": "assistant", "author": "agent", "created_at": "2026-11-05T10:03:00Z", "text": "Here is the plan."},
+                    {"uuid": "p5", "sender": "assistant", "author": "agent", "kind": "widget", "created_at": "2026-11-05T10:04:00Z", "text": "Choose a folder: Sent"}
+                ]
+            },
+            {
                 "uuid": "c-recipe",
                 "name": "Pancakes",
                 "created_at": "2026-11-04T10:00:00Z",
@@ -755,7 +781,7 @@ mod tests {
     #[test]
     fn the_parser_takes_content_blocks_text_attachments_and_missing_fields() {
         let parsed = parse_conversations(&fixture(Path::new("/work/demo")));
-        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed.len(), 4);
         let first = &parsed[0];
         assert_eq!(first.title, "Fix the history store");
         assert_eq!(first.turns.len(), 2);
@@ -767,6 +793,21 @@ mod tests {
         assert_eq!(first.turns[1].id, "c-ax-2");
         assert_eq!(first.turns[1].at_ms, first.created_ms);
         assert_eq!(first.turns[1].answer, "It expires.");
+    }
+
+    #[test]
+    fn notices_of_a_project_export_are_not_part_of_the_answer() {
+        let parsed = parse_conversations(&fixture(Path::new("/x")));
+        let thread = parsed
+            .iter()
+            .find(|c| c.uuid == "c-project-export")
+            .unwrap();
+        assert_eq!(thread.turns.len(), 1);
+        assert_eq!(
+            thread.turns[0].answer,
+            "Here is the plan.\n\nChoose a folder: Sent"
+        );
+        assert_eq!(thread.turns[0].end_ms - thread.turns[0].at_ms, 240_000);
     }
 
     #[test]
@@ -783,7 +824,7 @@ mod tests {
             zip.finish().unwrap();
         }
         let value = read_export_bytes(buf.get_ref()).unwrap();
-        assert_eq!(parse_conversations(&value).len(), 3);
+        assert_eq!(parse_conversations(&value).len(), 4);
     }
 
     #[tokio::test]
@@ -801,7 +842,7 @@ mod tests {
             .unwrap();
         assert!(dry.dry_run);
         assert_eq!(dry.skipped, 1);
-        assert_eq!(dry.unassigned.conversations, 1);
+        assert_eq!(dry.unassigned.conversations, 2);
         let scope = crate::context_cache::project_scope(&root);
         assert_eq!(dry.projects[&scope].new_turns, 2);
         assert!(
@@ -832,8 +873,8 @@ mod tests {
                 .timestamp_millis()
         );
         let unassigned = list_unassigned().await.unwrap();
-        assert_eq!(unassigned.len(), 1);
-        assert_eq!(unassigned[0].uuid, "c-generic");
+        let ids: Vec<&str> = unassigned.iter().map(|c| c.uuid.as_str()).collect();
+        assert_eq!(ids, ["c-project-export", "c-generic"]);
 
         // Again: nothing new.
         let again = import_conversations(&conversations, &candidates, None, false)
@@ -847,6 +888,12 @@ mod tests {
             assign_unassigned("c-generic", Some(&root)).await.unwrap(),
             1
         );
+        assert_eq!(list_unassigned().await.unwrap().len(), 1);
+        // Dropping removes it without importing.
+        assert_eq!(
+            assign_unassigned("c-project-export", None).await.unwrap(),
+            0
+        );
         assert!(list_unassigned().await.unwrap().is_empty());
         let sessions = crate::session_registry::list_sessions(&root, &Default::default())
             .await
@@ -855,7 +902,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn with_a_project_named_every_ax_conversation_goes_there() {
+    async fn with_a_project_named_every_conversation_goes_there() {
         let _env = UsageDbEnv::new().await;
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("other");
@@ -865,8 +912,8 @@ mod tests {
             .await
             .unwrap();
         let scope = crate::context_cache::project_scope(&root);
-        assert_eq!(report.projects[&scope].conversations, 2);
-        assert_eq!(report.skipped, 1);
+        assert_eq!(report.projects[&scope].conversations, 4);
+        assert_eq!(report.skipped, 0);
         assert_eq!(report.unassigned.conversations, 0);
     }
 }

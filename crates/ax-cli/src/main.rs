@@ -286,9 +286,23 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// When did I change X: dated agent turns and git commits for a file, symbol, or topic
+    /// When did I change X: dated agent turns and git commits for a file, symbol, or topic.
+    /// `ax history import <export.zip|conversations.json>` imports a claude.ai data export.
     History {
         query: Option<String>,
+        /// With `import`: the claude.ai export (zip or conversations.json)
+        #[arg(value_name = "EXPORT")]
+        export: Option<std::path::PathBuf>,
+        #[arg(
+            long,
+            help = "With import: put every conversation of the export into this project"
+        )]
+        project: Option<std::path::PathBuf>,
+        #[arg(
+            long = "dry-run",
+            help = "With import: show the counts per project, write nothing"
+        )]
+        dry_run: bool,
         #[arg(
             long,
             help = "Only entries from this date (YYYY-MM-DD) or period (\"last week\", \"gisteren\", \"last 3 days\")"
@@ -3004,6 +3018,9 @@ async fn async_main() {
         }
         Some(Commands::History {
             query,
+            export,
+            project,
+            dry_run,
             since,
             until,
             conversations,
@@ -3020,6 +3037,16 @@ async fn async_main() {
             depth,
             json,
         }) => {
+            if query.as_deref() == Some("import") {
+                match export {
+                    Some(export) => {
+                        commands::memory::run_history_import(export, project, dry_run, json).await
+                    }
+                    None => Err("ax history import needs the claude.ai export: a .zip or conversations.json".to_string()),
+                }
+            } else if export.is_some() || project.is_some() || dry_run {
+                Err("EXPORT, --project and --dry-run go with `ax history import`".to_string())
+            } else {
             let range = commands::memory::HistoryRange {
                 since,
                 until,
@@ -3034,6 +3061,7 @@ async fn async_main() {
                 from_session,
             };
             commands::memory::run_history(query, range, limit, id, depth, json).await
+            }
         }
         Some(Commands::CaptureGit { limit, quiet, json }) => {
             commands::memory::run_capture_git(limit, quiet, json).await
