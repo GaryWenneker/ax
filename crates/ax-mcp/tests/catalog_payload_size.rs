@@ -79,6 +79,8 @@ async fn catalog_payload_is_recorded_and_bounded() {
     // not trip it, but low enough that adding a dozen tools has to be a decision.
     // 24_500 since 2026-12-11: ax_history gained agent, folder, commit and
     // session filters, ax_recall periods, ax_remember a project memory topic.
+    // 2026-12-12: trimmed back to ~22,100 (repeated projectPath/session/fresh
+    // descriptions, long session/remember/history texts) instead of raising it.
     const MAX_CHARS: usize = 24_500;
     assert!(
         default_chars <= MAX_CHARS,

@@ -9460,6 +9460,9 @@ mod tests {
 
     #[tokio::test]
     async fn policy_manage_runs_on_stdio_and_refuses_bad_input() {
+        // Reaches global.db through AX_GLOBAL_DB / AX_HOME_DIR, which other
+        // tests change: read them only under the shared guard.
+        let _env = crate::test_env::shared().await;
         let dir = tempfile::tempdir().unwrap();
         let mut ax = Ax::init(dir.path()).await.unwrap();
         let save = json!({
@@ -9662,6 +9665,9 @@ mod tests {
     /// SPEC-1B A1, A2, A5 to A9.
     #[tokio::test]
     async fn policy_manage_handles_agents_like_rules_and_skills() {
+        // Reaches global.db through AX_GLOBAL_DB / AX_HOME_DIR, which other
+        // tests change: read them only under the shared guard.
+        let _env = crate::test_env::shared().await;
         let dir = tempfile::tempdir().unwrap();
         let mut ax = Ax::init(dir.path()).await.unwrap();
         let saved = ToolHandler::call_tool(&mut ax, "ax_policy_manage", agent_save("Validates."))
@@ -9813,6 +9819,9 @@ mod tests {
     /// SPEC-1B A10, A11, C1, C4 to C6 through the tools.
     #[tokio::test]
     async fn ax_agents_lists_without_bodies_and_gets_one_with_its_body() {
+        // Reaches global.db through AX_GLOBAL_DB / AX_HOME_DIR, which other
+        // tests change: read them only under the shared guard.
+        let _env = crate::test_env::shared().await;
         let dir = tempfile::tempdir().unwrap();
         let mut ax = Ax::init(dir.path()).await.unwrap();
         let empty = ToolHandler::call_tool(&mut ax, "ax_agents", json!({}))
@@ -9921,6 +9930,9 @@ mod tests {
     /// SPEC-1B P6: an agent is not matched to a prompt and adds nothing to preflight.
     #[tokio::test]
     async fn ax_agents_finds_files_outside_policy_and_imports_them() {
+        // Reaches global.db through AX_GLOBAL_DB / AX_HOME_DIR, which other
+        // tests change: read them only under the shared guard.
+        let _env = crate::test_env::shared().await;
         let dir = tempfile::tempdir().unwrap();
         let mut ax = Ax::init(dir.path()).await.unwrap();
         std::fs::create_dir_all(dir.path().join(".claude/agents/team")).unwrap();
@@ -10009,6 +10021,9 @@ mod tests {
 
     #[tokio::test]
     async fn preflight_is_unchanged_by_agents() {
+        // Reaches global.db through AX_GLOBAL_DB / AX_HOME_DIR, which other
+        // tests change: read them only under the shared guard.
+        let _env = crate::test_env::shared().await;
         let dir = tempfile::tempdir().unwrap();
         let mut ax = Ax::init(dir.path()).await.unwrap();
         let prompt = json!({ "prompt": "check the implementation against the specification" });
@@ -10047,6 +10062,9 @@ mod tests {
 
     #[tokio::test]
     async fn policy_lists_carry_resolved_groups_and_catalog() {
+        // Reaches global.db through AX_GLOBAL_DB / AX_HOME_DIR, which other
+        // tests change: read them only under the shared guard.
+        let _env = crate::test_env::shared().await;
         let dir = tempfile::tempdir().unwrap();
         let mut ax = Ax::init(dir.path()).await.unwrap();
         for save in [
