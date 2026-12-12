@@ -2831,6 +2831,9 @@ test('11-A: Budgets shows each limit with its kind, used and remaining, the cost
   }
 });
 
+/** The targets of the stored limits, as the CLI reads them. */
+const budgetTargets = (): string[] => (JSON.parse(ax('run', 'budget', '--json')) as { limits?: { target?: string | null }[] }).limits?.map((limit) => String(limit.target ?? '')) ?? [];
+
 // SPEC-11 U3, scenario 5: a scoped limit is added, changed and removed on the Budgets page; a refusal is in the server's words.
 test('a-11-B: Budgets adds, changes and removes a weekly agent limit; a refused change shows the server text; a failed read is an error', async ({ page }) => {
   try {
@@ -2868,7 +2871,7 @@ test('a-11-B: Budgets adds, changes and removes a weekly agent limit; a refused 
     const use = page.getByRole('group', { name: 'Limit use' });
     await expect(use.locator('.stat-tile').filter({ hasText: 'agent e2e-reviewer: cost per ISO week (UTC)' })).toContainText('hard');
     // The CLI reads the same limit.
-    expect(ax('run', 'budget', '--json')).toContain('e2e-reviewer');
+    expect(budgetTargets()).toContain('e2e-reviewer');
     // Change: the scope, target and period stay; the amount changes.
     await row.getByRole('button', { name: /^Change agent e2e-reviewer/ }).click();
     await expect(editor.getByRole('combobox', { name: 'Scope' })).toBeDisabled();
@@ -2892,7 +2895,7 @@ test('a-11-B: Budgets adds, changes and removes a weekly agent limit; a refused 
     await again.getByRole('button', { name: /^Remove agent e2e-reviewer/ }).click();
     await page.getByRole('dialog').getByRole('button', { name: 'Remove limit' }).click();
     await expect(card.getByRole('table', { name: 'Limits' }).getByRole('row').filter({ hasText: 'agent e2e-reviewer' })).toHaveCount(0);
-    expect(ax('run', 'budget', '--json')).not.toContain('e2e-reviewer');
+    expect(budgetTargets()).not.toContain('e2e-reviewer');
     // A failed read is an error with the server's text, never an empty page.
     await page.route(TOOL, async (route) => {
       if (actionOf(route) === 'limits') await route.fulfill({ json: { text: 'the budget settings could not be read', isError: true, structuredContent: null } });
