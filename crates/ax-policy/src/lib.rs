@@ -24,6 +24,7 @@ pub mod pack;
 pub mod parse;
 pub mod paths;
 pub mod provenance;
+pub mod relevance;
 pub mod review;
 pub mod revisions;
 pub mod seed;

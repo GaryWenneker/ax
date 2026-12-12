@@ -1672,25 +1672,63 @@ async fn preflight_as(
             memories.clear();
         }
     }
+    // The relevance gate: an interactive preflight with a prompt sends only
+    // what concerns it. An agent run keeps what its agent names.
+    let gate_on = run.is_none()
+        && !prompt.trim().is_empty()
+        && crate::preflight_gate::gate_enabled(ax.project_root());
+    let feedback = if gate_on {
+        crate::preflight_gate::load_feedback(ax.project_root())
+    } else {
+        Default::default()
+    };
+    let mut gate = crate::preflight_gate::Gate::new(&prompt, &files, feedback, gate_on);
+    if gate_on && policy_rows.is_none() {
+        policy_rows = ax.policy_rows().await.ok();
+    }
+    if gate_on {
+        let before = memories.len();
+        memories.retain(|m| {
+            let mut labels: Vec<&str> = m.memory.tags.iter().map(String::as_str).collect();
+            labels.push(&m.memory.title);
+            gate.score(
+                &format!("memory:{}", m.memory.id),
+                &ax_policy::relevance::Item {
+                    labels,
+                    text: &m.memory.body,
+                    ..Default::default()
+                },
+            )
+            .related()
+        });
+        let dropped = before - memories.len();
+        if dropped > 0 {
+            gate.leave_out(format!("{dropped} memories"), "ax_recall");
+        }
+    }
+    let follow_up = params.get("modelJob").is_some();
+    let shown_once: Vec<String> = params
+        .get(crate::server::SESSION_ARG)
+        .and_then(|s| s.get("shownOnce"))
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+    let mut newly_shown: Vec<String> = Vec::new();
     stages.lap("links");
     let meta = ax_policy::build_preflight_meta(&status, &result);
     let session_delivered: Option<std::collections::HashMap<String, u64>> = params
         .get(crate::server::SESSION_ARG)
         .and_then(|s| s.get("delivered"))
         .and_then(|d| serde_json::from_value(d.clone()).ok());
+    let selection = {
+        let (rule_rows, skill_rows) = policy_rows
+            .as_ref()
+            .map(|(r, k)| (r.as_slice(), k.as_slice()))
+            .unwrap_or((&[], &[]));
+        gate.select_policy(&result, rule_rows, skill_rows)
+    };
     let required_result = MatchResult {
-        rules: result
-            .rules
-            .iter()
-            .filter(|r| r.always_apply || r.level.eq_ignore_ascii_case("CRITICAL"))
-            .cloned()
-            .collect(),
-        skills: result
-            .skills
-            .iter()
-            .filter(|s| s.always_apply)
-            .cloned()
-            .collect(),
+        rules: selection.required.rules.clone(),
+        skills: selection.required.skills.clone(),
         inject: String::new(),
     };
     let session = params.get(crate::server::SESSION_ARG);
@@ -1698,15 +1736,81 @@ async fn preflight_as(
     if policy_error.is_some() {
         policy_inject.push_str(&result.inject);
     }
-    if let Ok(audits) = ax_skill_catalog::project_briefs(ax.project_root()) {
-        if !audits.is_empty() {
-            policy_inject.push_str(&audits);
+    gate.count("policy", policy_inject.len(), true);
+    if gate.enabled {
+        for r in &selection.required.rules {
+            gate.shown.insert(format!("rule:{}", r.id));
+        }
+        for k in &selection.required.skills {
+            gate.shown.insert(format!("skill:{}", k.name));
+        }
+        for p in &selection.pointers {
+            gate.shown.insert(format!("ref:{}", p.id));
+        }
+    }
+    let refs = crate::preflight_gate::Gate::pointer_block(&selection.pointers);
+    gate.count("policy_refs", refs.len(), false);
+    policy_inject.push_str(&refs);
+    // Audits: only those of the rules and skills this prompt matched, once per
+    // session, and never in a follow-up of a model job (same turn).
+    if !gate_on {
+        if let Ok(audits) = ax_skill_catalog::project_briefs(ax.project_root()) {
+            if !audits.is_empty() {
+                policy_inject.push_str(&audits);
+            }
+        }
+    } else if !follow_up {
+        let selected: Vec<String> = selection
+            .required
+            .rules
+            .iter()
+            .chain(selection.optional.rules.iter())
+            .map(|r| r.id.clone())
+            .chain(
+                selection
+                    .required
+                    .skills
+                    .iter()
+                    .chain(selection.optional.skills.iter())
+                    .map(|s| s.name.clone()),
+            )
+            .collect();
+        let open = ax_skill_catalog::open_audit_names(ax.project_root());
+        let (related, unrelated): (Vec<String>, Vec<String>) = open
+            .into_iter()
+            .partition(|name| selected.iter().any(|s| s.eq_ignore_ascii_case(name)));
+        let (earlier, fresh): (Vec<String>, Vec<String>) = related
+            .into_iter()
+            .partition(|name| shown_once.contains(&format!("audit:{name}")));
+        if !fresh.is_empty() {
+            if let Ok(audits) =
+                ax_skill_catalog::project_briefs_for(ax.project_root(), Some(&fresh))
+            {
+                gate.count("audits", audits.len(), true);
+                gate.shown
+                    .extend(fresh.iter().map(|n| format!("audit:{n}")));
+                policy_inject.push_str(&audits);
+                newly_shown.extend(fresh.iter().map(|n| format!("audit:{n}")));
+            }
+        }
+        if !earlier.is_empty() {
+            policy_inject.push_str(&format!(
+                "<ax_audits_note>{} open audit(s) shown earlier in this session: {}. `ax skill brief <name>` shows one again.</ax_audits_note>\n",
+                earlier.len(),
+                earlier.join(", ")
+            ));
+        }
+        if !unrelated.is_empty() {
+            gate.leave_out(
+                format!("open audits of {}", unrelated.join(", ")),
+                "ax skill brief <name>",
+            );
         }
     }
     if let Some(note) = ax_core::database_incident_notice(ax.project_root()) {
         policy_inject.push_str(&note);
     }
-    let policy_blocks = optional_policy_blocks(ax, session, &result, &mut delivered);
+    let policy_blocks = optional_policy_blocks(ax, session, &selection.optional, &mut delivered);
     crate::verbose::push_line(format!(
         "enrich policy matched_rules={} matched_skills={} inject_chars={} mode={}",
         meta.matched_rules,
@@ -1742,7 +1846,7 @@ async fn preflight_as(
     optional_blocks.extend(memory_blocks(ax, &prompt, &files, &memories, archive).await);
     stages.lap("memory_blocks");
     if run.is_none() {
-        optional_blocks.extend(turn_history_block(ax, &prompt, &files).await);
+        optional_blocks.extend(turn_history_block(ax, &prompt, &files, &gate).await);
         let (period, blocks) = chat_history_blocks(ax, &prompt, &params).await;
         // The overview of a named period is the answer itself: it is always sent.
         if let Some(period) = period {
@@ -1778,7 +1882,15 @@ async fn preflight_as(
             if !inject.is_empty() {
                 inject.push('\n');
             }
-            inject.push_str(&ax_core::review_language::review_language_line(language));
+            let line = ax_core::review_language::review_language_line(language);
+            if gate.keep(
+                "review_language",
+                &["pr", "pull request", "review", "comment", "github"],
+                &line,
+                "ax_status",
+            ) {
+                inject.push_str(&line);
+            }
         }
         Err(error) => {
             if !inject.is_empty() {
@@ -1799,6 +1911,7 @@ async fn preflight_as(
             &mut delivered,
             &mut inject,
             &mut optional_blocks,
+            &mut gate,
         )
         .await;
         stages.lap("session_context");
@@ -1808,7 +1921,12 @@ async fn preflight_as(
             params.get("prompt").and_then(Value::as_str).unwrap_or(""),
             ax_memory::project_notes::PREFLIGHT_BUDGET_CHARS,
         );
-        if !notes.is_empty() {
+        if gate.keep(
+            "project_memory",
+            &[notes.as_str()],
+            &notes,
+            "ax_project_memory / ax notes show",
+        ) {
             if !inject.is_empty() {
                 inject.push('\n');
             }
@@ -1816,23 +1934,89 @@ async fn preflight_as(
         }
         stages.lap("project_memory");
 
+        let chat = chat_of(&params);
         let spec_text =
-            ax_usage::gated_preflight_block(ax.db_pool(), ax.project_root(), &chat_of(&params))
-                .await;
+            ax_usage::gated_preflight_block(ax.db_pool(), ax.project_root(), &chat).await;
         stages.lap("spec");
-        if !spec_text.is_empty() {
+        let spec_shown = !spec_text.is_empty()
+            && spec_text != "none"
+            && (!gate.enabled
+                || ax_usage::session_has_bound_spec(ax.db_pool(), &chat).await
+                || gate.keep("spec", &[spec_text.as_str()], &spec_text, "ax spec show"));
+        if spec_shown {
+            gate.shown.insert("spec".into());
+        }
+        if spec_shown || (!gate.enabled && !spec_text.is_empty()) {
             if !inject.is_empty() {
                 inject.push('\n');
             }
             inject.push_str(&ax_section("spec", &spec_text));
         }
 
-        if let Ok((decision, text)) = ax_usage::budget_check(Some(ax.project_root())).await {
-            if decision != "allow" && !text.is_empty() {
+        // Approved specs (docs/specs/<id>/SPEC.md) this prompt touches: the
+        // ones a sent rule names, and the closest by topic.
+        if gate.enabled {
+            let bodies: Vec<(String, String)> = selection
+                .required
+                .rules
+                .iter()
+                .chain(selection.optional.rules.iter())
+                .map(|r| (format!("rule:{}", r.id), r.body.clone()))
+                .collect();
+            let hits = crate::preflight_gate::matching_specs(ax.project_root(), &gate, &bodies, 2);
+            let block = crate::preflight_gate::specs_block(&hits);
+            if !block.is_empty() {
+                gate.count("specs", block.len(), true);
+                for h in &hits {
+                    gate.shown.insert(format!("spec:{}", h.id));
+                    gate.reasons.push((format!("spec:{}", h.id), h.via.clone()));
+                }
                 if !inject.is_empty() {
                     inject.push('\n');
                 }
-                inject.push_str(&text);
+                inject.push_str(&block);
+            }
+        }
+
+        if let Ok((decision, text)) = ax_usage::budget_check(Some(ax.project_root())).await {
+            if decision != "allow" && !text.is_empty() {
+                // The budget notice is shown once per session and compact,
+                // unless the prompt is about budget or cost.
+                let about_budget = gate
+                    .score(
+                        "budget",
+                        &ax_policy::relevance::Item {
+                            labels: vec![
+                                "cost",
+                                "costs",
+                                "spend",
+                                "spending",
+                                "kosten",
+                                "euro",
+                                "overspend",
+                            ],
+                            ..Default::default()
+                        },
+                    )
+                    .related();
+                let first_time = !shown_once.iter().any(|n| n == "budget") && !follow_up;
+                if !gate.enabled {
+                    if !inject.is_empty() {
+                        inject.push('\n');
+                    }
+                    inject.push_str(&text);
+                } else if about_budget || first_time {
+                    let line = compact_budget_notice(&text);
+                    gate.count("budget", line.len(), about_budget);
+                    if !inject.is_empty() {
+                        inject.push('\n');
+                    }
+                    inject.push_str(&line);
+                    newly_shown.push("budget".into());
+                    gate.shown.insert("budget".into());
+                } else {
+                    gate.leave_out("budget notice (shown earlier)", "ax_status");
+                }
             }
         }
     }
@@ -1905,6 +2089,37 @@ async fn preflight_as(
     let reserve = settings
         .context_memory_tokens
         .unwrap_or(ax_usage::MEMORY_RESERVE_TOKENS);
+    if gate.enabled {
+        optional_blocks = optional_blocks
+            .into_iter()
+            .filter_map(|mut block| {
+                match block.id.as_str() {
+                    "history:chats" | "history:recent" => {
+                        let fetch = "ax_history";
+                        block.text = gate.filter_lines(&block.id, &block.text, fetch)?;
+                    }
+                    "metamemory" => {
+                        let text = block.text.clone();
+                        if !gate.keep(
+                            "archive cues",
+                            &[text.as_str()],
+                            &text,
+                            "ax_recall depth=archive",
+                        ) {
+                            return None;
+                        }
+                    }
+                    _ => gate.count(&block.id, block.text.len(), true),
+                }
+                Some(block)
+            })
+            .collect();
+        let line = gate.left_out_line();
+        if !line.is_empty() {
+            inject.push('\n');
+            inject.push_str(&line);
+        }
+    }
     let mut blocks = vec![ax_usage::ContextBlock {
         id: "required".into(),
         class: ax_usage::ContextClass::HardRequired,
@@ -2038,6 +2253,48 @@ async fn preflight_as(
         k if policy_blocks_id(k, &blocks) => kept(k),
         _ => true,
     });
+    let ctx_id = params
+        .get(crate::server::SESSION_ARG)
+        .and_then(|s| s.get("ctx"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    if let Some(ctx_id) = &ctx_id {
+        // The marker the caller passes back as `ctx`: only then are bodies it
+        // already holds sent as references.
+        let mut held: std::collections::BTreeSet<&str> = session_delivered
+            .as_ref()
+            .map(|m| m.keys().map(String::as_str).collect())
+            .unwrap_or_default();
+        held.extend(delivered.iter().map(|(k, _)| k.as_str()));
+        let marker = format!(
+            "\n<ax_ctx id=\"{ctx_id}\" held=\"{}\">Pass ctx=\"{ctx_id}\" (CLI --ctx {ctx_id}) on your next preflight in this context window to get references instead of bodies you hold. A subagent, or this agent after a compaction or /clear, leaves it out.</ax_ctx>",
+            held.len()
+        );
+        if let Some(text) = out.get("inject").and_then(Value::as_str) {
+            out["inject"] = json!(format!("{text}{marker}"));
+        }
+        out["ctx"] = json!({ "id": ctx_id, "held": held.len() });
+        out[crate::server::CTX_KEY] = json!(ctx_id);
+    }
+    if !newly_shown.is_empty() {
+        out[crate::server::SHOWN_ONCE_KEY] = json!(newly_shown);
+    }
+    if gate.enabled {
+        let total = out
+            .get("inject")
+            .and_then(Value::as_str)
+            .map_or(0, str::len);
+        out["noise"] = gate.noise(total);
+        let used = crate::preflight_gate::used_arg(&params);
+        let shown: Vec<String> = gate.shown.iter().cloned().collect();
+        crate::preflight_gate::record_feedback(ax.project_root(), &shown, &used);
+        out["blocks"] = json!(shown);
+        out["relevance"] = json!(gate
+            .reasons
+            .iter()
+            .map(|(k, v)| (k.clone(), json!(v)))
+            .collect::<serde_json::Map<_, _>>());
+    }
     if !delivered.is_empty() {
         out[crate::server::DELIVERED_KEY] = json!(delivered);
     }
@@ -2056,6 +2313,20 @@ async fn preflight_as(
         out["timings"] = timings;
     }
     Ok(out)
+}
+
+/// The budget notice on one line: `AX BUDGET … · 1078% of monthly budget consumed · …`.
+fn compact_budget_notice(text: &str) -> String {
+    let line = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    format!(
+        "<ax_budget>{}</ax_budget>",
+        ax_utils::truncate_chars(&line, 240, "…")
+    )
 }
 
 /// One bounded offline import for preflight. `None` when there is nothing
@@ -2104,11 +2375,7 @@ fn optional_policy_blocks(
     delivered: &mut Vec<(String, u64)>,
 ) -> Vec<ax_usage::ContextBlock> {
     let mut policy_blocks = Vec::new();
-    for r in result
-        .rules
-        .iter()
-        .filter(|r| !r.always_apply && !r.level.eq_ignore_ascii_case("CRITICAL"))
-    {
+    for r in result.rules.iter() {
         let item = MatchResult {
             rules: vec![r.clone()],
             skills: vec![],
@@ -2122,7 +2389,7 @@ fn optional_policy_blocks(
             text: crate::smart_output::policy_markdown(&text),
         });
     }
-    for s in result.skills.iter().filter(|s| !s.always_apply) {
+    for s in result.skills.iter() {
         let item = MatchResult {
             rules: vec![],
             skills: vec![s.clone()],
@@ -2367,11 +2634,36 @@ async fn turn_history_block(
     ax: &Ax,
     prompt: &str,
     files: &[String],
+    gate: &crate::preflight_gate::Gate,
 ) -> Option<ax_usage::ContextBlock> {
     let open_files = project_relative_files(ax.project_root(), files).await;
-    let turns = ax_memory::related_turns(ax.db_pool(), prompt, &open_files, 3)
+    let mut turns = ax_memory::related_turns(ax.db_pool(), prompt, &open_files, 3)
         .await
         .unwrap_or_default();
+    if gate.enabled {
+        // A turn is sent when it is about the prompt's topic and recent, or
+        // when it is very close to the prompt.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        turns.retain(|row| {
+            let touched_file = row.files.iter().any(|f| open_files.contains(f));
+            let mut labels: Vec<&str> = row.tags.iter().map(String::as_str).collect();
+            labels.push(&row.title);
+            let score = gate.score(
+                "history",
+                &ax_policy::relevance::Item {
+                    labels,
+                    text: &row.body,
+                    ..Default::default()
+                },
+            );
+            touched_file
+                || (score.related()
+                    && crate::preflight_gate::turn_is_current(row.created_at, score.score, now))
+        });
+    }
     let turn_block = ax_memory::format_turn_history_block(&turns, 1_200);
     if turn_block.is_empty() {
         return None;
@@ -2398,6 +2690,7 @@ async fn session_context(
     delivered: &mut Vec<(String, u64)>,
     inject: &mut String,
     optional_blocks: &mut Vec<ax_usage::ContextBlock>,
+    gate: &mut crate::preflight_gate::Gate,
 ) {
     if ax_usage::cache_enabled() {
         if !inject.is_empty() {
@@ -2468,7 +2761,14 @@ async fn session_context(
                 .lines()
                 .next()
                 .is_some_and(|header| header.contains("stale=true"));
-            if let Some(nudge) = ax_usage::session_nudge(turns, stale) {
+            if let Some(nudge) = ax_usage::session_nudge(turns, stale).filter(|nudge| {
+                gate.keep(
+                    "nudge",
+                    &["session", "notes", "working context", "compact"],
+                    nudge,
+                    "ax_session action=get",
+                )
+            }) {
                 inject.push('\n');
                 inject.push_str(&ax_section("nudge", &nudge));
             }
@@ -3776,7 +4076,7 @@ async fn skill(ax: &mut Ax, params: Value) -> Result<Value, String> {
         .and_then(Value::as_u64);
     if seen == Some(hash) {
         let mut value = json!({
-            "text": format!("Skill '{name}' is unchanged since you loaded it earlier in this session; use the copy in your context."),
+            "text": format!("Skill '{name}' is unchanged since you loaded it earlier in this context window (ctx); use the copy in your context, or call again without ctx."),
             "name": name,
             "unchanged": true,
         });
@@ -3786,8 +4086,13 @@ async fn skill(ax: &mut Ax, params: Value) -> Result<Value, String> {
     let source_path = row.source_path.clone();
     let mut value = json!(row);
     attach_skill_audit(&mut value, ax, name, &source_path);
-    if session.is_some() {
+    if let Some(session) = session {
         value[crate::server::DELIVERED_KEY] = json!([[key, hash]]);
+        // The body went to the caller's context: recorded under its marker.
+        if let Some(ctx) = session.get("ctx").and_then(Value::as_str) {
+            value[crate::server::CTX_KEY] = json!(ctx);
+            value["ctx"] = json!(ctx);
+        }
     }
     Ok(value)
 }

@@ -1380,6 +1380,7 @@ dependencies = [
  "ax-memory",
  "ax-offline",
  "ax-utils",
+ "blake3",
  "chrono",
  "chrono-tz",
  "dirs",

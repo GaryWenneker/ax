@@ -12,6 +12,7 @@ pub mod context_authority;
 mod context_cache;
 mod context_export;
 mod context_plan;
+pub mod context_reset;
 mod continuity;
 mod cost;
 mod cost_report;
@@ -205,8 +206,8 @@ pub use spec_registry::{
     approve_revision, approved_revision, capture_finished_plan, check_linked_files,
     delivered_version, ensure_spec_schema, import_plan_mode_files, import_workspace_plans,
     is_plan_request, list_revisions, list_specs, on_turn_finished, record_delivery, revision,
-    save_revision, show_spec, spec_context_block, spec_pointer_for, sync_markdown, SpecHistoryRow,
-    SpecListItem, SpecPointer, SpecRevision,
+    save_revision, session_has_bound_spec, show_spec, spec_context_block, spec_pointer_for,
+    sync_markdown, SpecHistoryRow, SpecListItem, SpecPointer, SpecRevision,
 };
 pub use store::{open_pool, usage_db_path};
 pub mod chat_import;

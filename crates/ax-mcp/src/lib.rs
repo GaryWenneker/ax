@@ -35,6 +35,8 @@ pub mod pi_knowledge;
 pub mod policy_scope_grant;
 pub mod policy_session;
 pub mod ppid_watchdog;
+pub mod preflight_eval;
+pub mod preflight_gate;
 pub mod preflight_model;
 pub mod protocol;
 pub mod proxy;

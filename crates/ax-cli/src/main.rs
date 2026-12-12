@@ -478,6 +478,18 @@ enum Commands {
         /// How long preflight waits for ax's answer model, 0-7000 ms (default 250).
         #[arg(long = "model-wait-ms", value_name = "MS")]
         model_wait_ms: Option<u64>,
+        /// The <ax_ctx id=…> your last preflight in this context window returned:
+        /// bodies you already hold come back as references. Leave it out in a
+        /// subagent or after a compaction.
+        #[arg(long, value_name = "ID")]
+        ctx: Option<String>,
+        /// Blocks of the last preflight you used, comma-separated (rule:<id>, skill:<name>, project_memory, …).
+        #[arg(long, value_name = "BLOCKS")]
+        used: Option<String>,
+        /// Run the preflight regression set in this JSON file against this
+        /// project: expected and forbidden blocks per prompt and a noise ceiling.
+        #[arg(long, value_name = "FIXTURES")]
+        eval: Option<String>,
     },
     /// Runs one preflight model step (started by `ax preflight`; not for direct use).
     #[command(hide = true, name = "model-job")]
@@ -1014,6 +1026,9 @@ enum Commands {
     /// Claude Stop/SubagentStop hook (hidden; reads hook JSON on stdin, may block via decision JSON)
     #[command(hide = true, name = "stop-hook")]
     StopHook,
+    /// Claude PreCompact/SessionStart hook (hidden): a compacted or cleared context gets policy bodies again
+    #[command(hide = true, name = "context-hook")]
+    ContextHook,
     /// Agent turn start/end hook for per-turn memories (hidden; reads hook JSON on stdin, prints nothing)
     #[command(hide = true, name = "turn-hook")]
     TurnHook {
@@ -3270,8 +3285,15 @@ async fn async_main() {
             wait: _,
             skip,
             model_wait_ms,
+            ctx,
+            used,
+            eval,
         }) => {
-            commands::preflight::run(commands::preflight::PreflightArgs {
+            match eval {
+                Some(fixtures) => commands::preflight::run_eval(path, &fixtures, json).await,
+                None => commands::preflight::run(commands::preflight::PreflightArgs {
+                ctx,
+                used,
                 path,
                 prompt,
                 prompt_stdin,
@@ -3285,7 +3307,8 @@ async fn async_main() {
                 skip,
                 model_wait_ms,
             })
-            .await
+            .await,
+            }
         }
         Some(Commands::ModelJob { job, serve }) => {
             use ax_neural::semantic::answer_model::preflight;
@@ -3741,6 +3764,7 @@ async fn async_main() {
         Some(Commands::PromptHook) => commands::prompt_hook::run().await,
         Some(Commands::SessionHook) => commands::session_hook::run().await,
         Some(Commands::StopHook) => commands::stop_hook::run().await,
+        Some(Commands::ContextHook) => commands::context_hook::run().await,
         Some(Commands::TurnHook { phase }) => commands::turn_hook::run(phase).await,
         Some(Commands::ReadGuard { ide }) => commands::read_guard::run(&ide).await,
         Some(Commands::WatchdogChild {
@@ -4449,6 +4473,7 @@ fn cli_command_name(cmd: &Option<Commands>) -> Option<String> {
         Some(Commands::PromptHook) => None,
         Some(Commands::SessionHook) => None,
         Some(Commands::StopHook) => None,
+        Some(Commands::ContextHook) => None,
         Some(Commands::TurnHook { .. }) => None,
         Some(Commands::ReadGuard { .. }) => None,
         Some(Commands::WatchdogChild { .. }) => None,

@@ -1,0 +1,132 @@
+{
+  "noiseCeiling": 0.15,
+  "cases": [
+    {
+      "name": "admin polish (#47440)",
+      "call": 47440,
+      "prompt": "admin polish: budgets page and all AX Admin pages professional layout",
+      "expect": [
+        "rule:wcag-contrast",
+        "rule:outline-badges",
+        "rule:modal-forms",
+        "rule:ax-admin-infinite-scroll",
+        "rule:first-row-open",
+        "rule:english-only"
+      ],
+      "forbid": [
+        "audit:java-review",
+        "audit:domain",
+        "audit:startup",
+        "budget",
+        "rule:chocolatey-changelog",
+        "rule:release-all-platforms",
+        "rule:java-*",
+        "rule:kotlin-*",
+        "rule:utf8-no-bom"
+      ]
+    },
+    {
+      "name": "preflight quality (#47444)",
+      "call": 47444,
+      "prompt": "preflight quality: per-caller rule body dedupe, UI rule matching, audits scoping, call log prompt markers",
+      "expect": [
+        "rule:mcp-callmcp-shape",
+        "rule:subagents",
+        "rule:cli-mcp-parity-ide-rules",
+        "rule:prefer-mcp-ops",
+        "rule:policy-capture",
+        "skill:startup"
+      ],
+      "forbid": [
+        "audit:java-review",
+        "audit:domain",
+        "budget",
+        "rule:chocolatey-changelog",
+        "rule:java-*",
+        "skill:java-review",
+        "skill:domain"
+      ]
+    },
+    {
+      "name": "chat UI in ax-admin (#47434)",
+      "call": 47434,
+      "prompt": "Chat UI for History and Search answers in ax-admin: AnswerChat, emoji picker, reactions, hover action bar",
+      "expect": [
+        "rule:admin-focus-lap",
+        "spec:admin-focus-lap"
+      ],
+      "forbid": [
+        "spec:link-plans-to-sessions-b38a9318-plan",
+        "audit:*",
+        "budget"
+      ]
+    },
+    {
+      "name": "Rust MCP change",
+      "prompt": "Rust: make ax_expand in the MCP server keep the cache footer for truncated replies",
+      "files": [
+        "crates/ax-mcp/src/tools.rs"
+      ],
+      "expect": [
+        "rule:rust-errors",
+        "rule:mcp-callmcp-shape"
+      ],
+      "forbid": [
+        "rule:wcag-contrast",
+        "rule:modal-forms",
+        "rule:first-row-open",
+        "rule:chocolatey-changelog",
+        "audit:*",
+        "budget",
+        "spec:admin-*",
+        "rule:javascript-async",
+        "rule:python-async"
+      ]
+    },
+    {
+      "name": "docs change",
+      "prompt": "update the policy engine guide in the docs site with the new preflight relevance gate",
+      "expect": [
+        "rule:docs-with-features"
+      ],
+      "forbid": [
+        "rule:wcag-contrast",
+        "rule:java-*",
+        "rule:chocolatey-changelog",
+        "rule:kubernetes-safety",
+        "audit:java-review",
+        "audit:domain",
+        "spec:admin-*"
+      ]
+    },
+    {
+      "name": "Dutch history question",
+      "prompt": "wat hebben we gisteren aan de call log gedaan?",
+      "forbid": [
+        "rule:wcag-contrast",
+        "rule:modal-forms",
+        "rule:chocolatey-changelog",
+        "rule:rust-*",
+        "audit:*",
+        "budget"
+      ],
+      "noiseCeiling": 0.6,
+      "note": "A short reply: the one-line pointers to the CRITICAL rules are most of it."
+    },
+    {
+      "name": "release and Chocolatey",
+      "prompt": "cut release 2026.7.1 and update the Chocolatey changelog and release notes",
+      "expect": [
+        "rule:chocolatey-changelog",
+        "rule:release-all-platforms"
+      ],
+      "forbid": [
+        "rule:wcag-contrast",
+        "rule:modal-forms",
+        "rule:first-row-open",
+        "rule:ax-admin-infinite-scroll",
+        "audit:java-review"
+      ]
+    }
+  ]
+}

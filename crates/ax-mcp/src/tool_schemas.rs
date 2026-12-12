@@ -49,6 +49,17 @@ pub(crate) fn preflight_tool() -> Value {
                     "enum": ["auto", "off", "compact", "expanded"],
                     "description": "Opt in to deterministic source retrieval during preflight; no model is called"
                 },
+                "ctx": {
+                    "type": "string",
+                    "description": "The id of the <ax_ctx> marker your last preflight in this context window returned. With it, bodies you already hold come back as one-line references; without it (a subagent, after a compaction or /clear) every body is sent"
+                },
+                "used": {
+                    "anyOf": [
+                        { "type": "array", "items": { "type": "string" } },
+                        { "type": "string" }
+                    ],
+                    "description": "Blocks of the last preflight you used (names from its `blocks` list, such as rule:wcag-contrast or project_memory); ax weighs blocks per project by it"
+                },
                 "modelJob": { "type": "string" },
                 "choice": { "type": "string", "enum": ["wait", "skip"] },
                 "modelWaitMs": { "type": "integer" }

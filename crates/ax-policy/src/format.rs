@@ -110,7 +110,7 @@ impl<'a> Tracker<'a> {
         let mut out = String::new();
         if !self.unchanged.is_empty() {
             out.push_str(&format!(
-                "_Unchanged since earlier in this session (bodies not resent): {}. If they are not in your context, call `ax_rules` / `ax_skill` by name._\n\n",
+                "_Already sent to this context window (ctx), bodies not resent: {}. If they are not in your context, call `ax_rules` / `ax_skill` by name, or leave `ctx` out._\n\n",
                 self.unchanged.join(", ")
             ));
         }

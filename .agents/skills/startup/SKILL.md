@@ -1,6 +1,6 @@
 ---
 name: startup
-description: Runs the mandatory ax session-start sequence (ax_preflight with matched rules and skills). Use at the start of every new chat or user message when .ax/policy/ is indexed.
+description: Runs the mandatory ax session-start sequence (ax_preflight with matched rules and skills). Use at the start of every new chat or user message when the project's policy (`.agents/rules`, `.agents/skills`) is indexed.
 triggers: ["session start", "new message", "preflight", "startup", "turn start"]
 tags: ["workflow", "preflight"]
 priority: 100
@@ -29,7 +29,8 @@ printf '%s' "$PROMPT" | ax preflight --prompt-stdin --session <id> --json
 ```
 
 - Apply all **CRITICAL** rules from `inject` before editing files.
-- If a skill matched (including this one), follow its workflow from `inject` — do not re-read `.ax/policy/` on disk.
+- If a skill matched (including this one), follow its workflow from `inject` — do not re-read `.agents/rules/` or `.agents/skills/` on disk.
+- Preflight ends with `<ax_ctx id=…>`. Pass that id back as `ctx` (CLI `--ctx`) on the next preflight in the same context window: bodies you already have then come back as one-line references. After a compaction or `/clear`, and in every subagent, leave `ctx` out so the bodies come again.
 - **Fallback:** If `inject` lacks `<ax_policy>` (some MCP clients filter it), this skill delivers the startup workflow — follow it.
 - `ax_rules` / `ax_skill` are for on-demand loads — preflight already returns full bodies in `inject` on turn start.
 
