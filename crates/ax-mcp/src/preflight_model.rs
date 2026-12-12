@@ -134,6 +134,7 @@ pub async fn before(params: &Value) -> Before {
     };
     match step::wait(&job, Duration::from_millis(budget)).await {
         Some(record) if record.state != State::Running => {
+            step::delivered(&job);
             Before::Run(resume_params(&record, params))
         }
         Some(record) => Before::Reply(pending_reply(
@@ -153,7 +154,7 @@ async fn follow_up(job: &str, params: &Value) -> Before {
     let record = match step::read(job) {
         Some(record) => record,
         None => {
-            let text = format!("No model job {job} (it ended over 30 minutes ago, or ran elsewhere). Call ax_preflight with the prompt again.");
+            let text = format!("No model job {job} (it was delivered, skipped, ended over an hour ago, or ran elsewhere). Call ax_preflight with the prompt again.");
             return Before::Reply(
                 json!({ "text": text, "inject": text, "modelJob": { "job": job, "state": "unknown" } }),
             );
@@ -174,6 +175,7 @@ async fn follow_up(job: &str, params: &Value) -> Before {
         .min(step::WAIT_MAX);
     match step::wait(job, max).await {
         Some(record) if record.state != State::Running => {
+            step::delivered(job);
             Before::Run(resume_params(&record, params))
         }
         Some(record) => Before::Reply(pending_reply(
@@ -333,6 +335,10 @@ mod tests {
                 .unwrap()
                 .contains("terms=\"login, inloggen\""));
             assert_eq!(out["modelContext"]["job"], "pf_done");
+            assert!(
+                step::read("pf_done").is_none(),
+                "a delivered step keeps no prompt"
+            );
 
             write_record("pf_run", State::Running, None);
             let Before::Reply(r) = before(&json!({
@@ -353,7 +359,14 @@ mod tests {
                 panic!("skip runs the standard preflight");
             };
             assert!(terms_of(&p).is_none());
-            assert_eq!(step::read("pf_run").unwrap().state, State::Cancelled);
+            assert_eq!(
+                p["prompt"], "waarom faalt login",
+                "skip still runs the stored call"
+            );
+            assert!(
+                step::read("pf_run").is_none(),
+                "a skipped step keeps no prompt"
+            );
             let mut out = json!({ "inject": "rules" });
             after(&p, &mut out);
             assert!(out["inject"].as_str().unwrap().contains("skipped"));
@@ -377,7 +390,10 @@ mod tests {
             .unwrap();
             let params = json!({ "prompt": "next prompt", "session": "axs_1" });
             assert!(matches!(before(&params).await, Before::Run(_)));
-            assert_eq!(step::read("pf_old").unwrap().state, State::Cancelled);
+            assert!(
+                step::read("pf_old").is_none(),
+                "a cancelled step keeps no prompt"
+            );
         })
         .await;
     }

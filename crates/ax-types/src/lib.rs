@@ -811,7 +811,12 @@ pub struct GraphStats {
     #[serde(default)]
     pub source_expected_files: i64,
     pub db_size_bytes: i64,
+    /// Unix ms of the newest node write: when the graph last changed.
     pub last_updated: i64,
+    /// Unix ms of the last sync or index, also one that found nothing to
+    /// change: when the index was last confirmed current.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_checked: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unresolved_ref_count: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]

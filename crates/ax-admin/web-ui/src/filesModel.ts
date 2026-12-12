@@ -2,6 +2,8 @@
 // symbols of one file (`ax_api` with the file path as module). Each field is
 // checked on its own; rows without a path are left out.
 
+import { sortRows } from './treeViewModel.ts';
+
 type Fields = Record<string, unknown>;
 const fields = (v: unknown): Fields => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Fields) : {});
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
@@ -327,4 +329,18 @@ export function rowWindow(count: number, rowHeight: number, scrollTop: number, v
   const start = Math.max(0, Math.min(count, first) - overscan);
   const end = Math.min(count, first + shown + overscan);
   return { start, end, before: start * rowHeight, after: (count - end) * rowHeight };
+}
+
+export type FileListSort = 'path' | 'symbols' | 'size' | 'problems';
+
+/**
+ * Every file of the tree as one flat list (the List view): one row per file at
+ * depth 0, sorted by path or by a number, highest first, ties by path.
+ */
+export function listRows(root: TreeNode, sort: FileListSort = 'path'): TreeRow[] {
+  const files: TreeNode[] = [];
+  const walk = (node: TreeNode) => { for (const child of node.children) { if (child.kind === 'file') files.push(child); else walk(child); } };
+  walk(root);
+  const value = (n: TreeNode) => (sort === 'symbols' ? n.nodeCount : sort === 'size' ? n.size : sort === 'problems' ? n.issueCount : 0);
+  return sortRows(files, sort, (n) => value(n)).map((node) => ({ node, depth: 0, open: false }));
 }

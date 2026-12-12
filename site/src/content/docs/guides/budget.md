@@ -18,7 +18,26 @@ ax budget set --monthly 60 --currency eur --usd-per-eur 1.08 --working-days 22 -
 ax budget plan
 ```
 
-EUR converts only when `usdPerEur` is set (how many USD equal 1 EUR). Leave it unset and Ax will not invent an exchange rate.
+EUR converts only when `usdPerEur` is set (how many USD equal 1 EUR). Leave it unset and Ax will not invent an exchange rate. With a rate, ax-admin shows every amount on the Usage page in euros (dollars / `usdPerEur`); without one every amount stays in dollars, so one card never mixes $ and €.
+
+### API billing or a subscription
+
+Every cost Ax shows is an **API list price**: tokens times the catalog price of the model, per token class (input, output, cache read at the cache-read price, cache write at the cache-write price). That is money spent only when you pay per token through the API. On a plan with a fixed price (Claude Max, Cursor Pro) it is what the same calls would have cost through the API.
+
+Set `budget.billing` to say which applies:
+
+```json
+{ "budget": { "monthly": 180, "currency": "EUR", "usdPerEur": 1.08, "billing": "subscription" } }
+```
+
+- `api` (the default): list prices are spend and are compared with the budget as above.
+- `subscription`: nothing is compared with the budget. `ax_budget` answers **allow**, no budget banner is shown, and ax-admin labels the figures **API value** instead of spent, without a ring or an "over by".
+
+`ax_budget` `action: "set"` takes `billing: "api"` or `"subscription"`; the Edit budget form on the Usage page has the same choice.
+
+### Model prices
+
+A model id from a transcript is matched to the catalog with dots and dashes in a version treated alike: Claude Code's `claude-opus-5-5` is the catalog's `anthropic/claude-opus-5.5`. Before v2026.12 that id matched the shorter `claude-opus-5` first and was priced at its higher rates (cache reads $0.50 instead of $0.20 per million tokens), which more than doubled the cost of a month of Claude Code use.
 
 Warning, critical, and hard thresholds default to 75, 90, and 100 percent. Crossing the hard limit returns **deny** from `ax_budget`. That tool sets `enforced: false`. Ax does not block the provider HTTP call. An integration can refuse to start a turn when it sees deny.
 

@@ -3,7 +3,7 @@ import { useActiveConnection } from '../activeConnection';
 import { callTool } from '../api';
 import { exportProblem, parseImportReport, parseUnassigned, reportLines, type ImportReport, type Unassigned } from '../historyImportModel';
 import Dialog from '../ui/Dialog';
-import { useGrowing } from '../ui/InfiniteScroll';
+import { useVirtualItems } from '../ui/VirtualList';
 
 /** The file as base64, read by the browser (fast for large files). */
 function readBase64(file: File): Promise<string> {
@@ -33,7 +33,7 @@ export function HistoryImportBlade({ onClose }: { onClose: () => void }) {
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [unassigned, setUnassigned] = useState<Unassigned[]>([]);
-  const grow = useGrowing(unassigned, 'conversations', 25);
+  const grow = useVirtualItems(unassigned, 36);
 
   const call = useCallback(async (args: Record<string, unknown>) => {
     const result = await callTool(connection.id, 'ax_history', args);
@@ -108,14 +108,14 @@ export function HistoryImportBlade({ onClose }: { onClose: () => void }) {
           <section aria-label="Preview">
             <h3>Preview of {file?.name}</h3>
             {/* fixed-list: one summary line per project */}
-            <ul>{reportLines(preview).map((line) => <li key={line}>{line}</li>)}</ul>
+            <ul>{/* fixed-list: a few report lines */}{reportLines(preview).map((line) => <li key={line}>{line}</li>)}</ul>
           </section>
         )}
         {done && (
           <section aria-label="Result" role="status">
             <h3>Imported</h3>
             {/* fixed-list: one summary line per project */}
-            <ul>{reportLines(done).map((line) => <li key={line}>{line}</li>)}</ul>
+            <ul>{/* fixed-list: a few report lines */}{reportLines(done).map((line) => <li key={line}>{line}</li>)}</ul>
           </section>
         )}
         <section aria-label="Unassigned conversations">
@@ -123,8 +123,8 @@ export function HistoryImportBlade({ onClose }: { onClose: () => void }) {
           {unassigned.length === 0
             ? <p className="hint">No conversations wait for a project.</p>
             : (
-              <ul className="history-import-unassigned">
-                {grow.grown.map((c) => (
+              <ul className="history-import-unassigned" {...grow.box}>
+                {grow.shown.map((c) => (
                   <li key={c.uuid}>
                     <span>{c.title} <span className="hint">({c.turns} {c.turns === 1 ? 'turn' : 'turns'})</span></span>
                     <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void assign(c.uuid, false)}>{project.trim() ? 'Assign to that project' : 'Assign to this project'}</button>
@@ -133,7 +133,6 @@ export function HistoryImportBlade({ onClose }: { onClose: () => void }) {
                 ))}
               </ul>
             )}
-          {grow.more && grow.end}
         </section>
       </div>
     </Dialog>

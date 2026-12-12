@@ -672,7 +672,16 @@ async fn last_turn_check(root: &std::path::Path) -> serde_json::Value {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64);
-    let errors = ax_usage::usage_db_path().with_file_name("hook-errors.log");
+    // The project's log first, then the home fallback older hooks wrote to.
+    let mut logs = super::turn_hook::hook_error_logs(root);
+    if logs.is_empty() {
+        logs.push(super::turn_hook::hook_error_log_path(Some(root)));
+    }
+    let errors = logs
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect::<Vec<_>>()
+        .join(" and ");
     match ax_usage::last_turn_started(root).await {
         Some(at) if now - at < TURN_SILENCE_DAYS * 86_400_000 => check(
             "turn_hooks",
@@ -693,10 +702,14 @@ async fn last_turn_check(root: &std::path::Path) -> serde_json::Value {
                 "turn hooks are installed, but no turn was recorded for {} days",
                 (now - at) / 86_400_000
             ),
-            Some(format!(
-                "See {} for what the hooks could not record, then run ax install for your agent",
-                errors.display()
-            )),
+            Some(match super::turn_hook::last_hook_error(root) {
+                Some(last) => format!(
+                    "See {errors} for what the hooks could not record (latest: {last}), then run ax install for your agent"
+                ),
+                None => format!(
+                    "See {errors} for what the hooks could not record, then run ax install for your agent"
+                ),
+            }),
         ),
     }
 }

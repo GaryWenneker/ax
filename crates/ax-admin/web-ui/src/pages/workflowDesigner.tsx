@@ -6,6 +6,7 @@
 // on the canvas come later (SPEC-10 part 2).
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { fitView, zoomAt, type View } from '../viewport';
+import Icon from '../ui/Icon';
 import {
   addNode, connect, designEdges, designNodes, GUARD_OPS, guardMode, guardOp, guardValueProblem, guardValueText, moveNode, nodeSummary, outputFields, problemText, readGuardValue, related, removeEdge, removeNode, renameNode,
   setGuard, setNodeField, withLayout, type DesignNode, type Guard, type GuardMode, type NodeKind, type Problem, type WorkflowDoc,
@@ -159,6 +160,9 @@ export function WorkflowDesigner({ doc, onChange, problems, disabled, disabledRe
   const inPanel = (el: EventTarget | null): el is Element => el instanceof Element && el.closest('.wf-panel') !== null && rootRef.current?.contains(el) === true;
   const onFocusIn = (event: ReactFocusEvent<HTMLDivElement>) => {
     const el = event.target;
+    // The designer itself holds a focus whose control went away (ui/focusKeeper, ui/Dialog): where it
+    // goes back to stays as it was.
+    if (el === rootRef.current) return;
     const inside = inPanel(el);
     panelFocus.current = { inside, field: inside ? panelFieldOf(el) : null, seq: panelFocus.current.seq + 1 };
   };
@@ -213,7 +217,10 @@ export function WorkflowDesigner({ doc, onChange, problems, disabled, disabledRe
     shownPanel.current = panelKey;
     const root = rootRef.current;
     const active = document.activeElement;
-    if (!moved || !root || !panelFocus.current.inside || (active !== null && active !== document.body)) return;
+    // In a blade, the dialog hands the focus a removed control lost to the designer (ui/Dialog, data-focus-hold):
+    // that counts as no focus. A click on the blade's own text focuses the blade: a choice, left alone.
+    const lost = active === null || active === document.body || active === root;
+    if (!moved || !root || !panelFocus.current.inside || !lost) return;
     const panel = root.querySelector<HTMLElement>('.wf-panel');
     if (!panel) return;
     const field = panelFocus.current.field;
@@ -496,7 +503,7 @@ export function WorkflowDesigner({ doc, onChange, problems, disabled, disabledRe
   });
 
   return (
-    <div className="wf-designer" ref={rootRef} data-focus-hold onKeyDown={onKeyDown} onFocus={onFocusIn} onBlur={onFocusOut}>
+    <div className="wf-designer" ref={rootRef} data-focus-hold data-own-escape onKeyDown={onKeyDown} onFocus={onFocusIn} onBlur={onFocusOut}>
       <div className="wf-toolbar" role="toolbar" aria-label="Designer tools">
         <span className="wf-toolbar-label">Add</span>
         {(Object.keys(KIND_KEYS) as NodeKind[]).map((kind) => (
@@ -509,10 +516,12 @@ export function WorkflowDesigner({ doc, onChange, problems, disabled, disabledRe
         <button type="button" className="btn btn-secondary btn-sm" disabled={disabled || !selected} aria-keyshortcuts="Delete" onClick={removeSelection}>Delete selection {shortcut('Del')}</button>
         <button type="button" className="btn btn-secondary btn-sm" disabled={disabled || nodes.length === 0} aria-keyshortcuts="L" onClick={relayout}>Auto-layout {shortcut('L')}</button>
         <button type="button" className="btn btn-secondary btn-sm" aria-pressed={dependencyView} aria-keyshortcuts="D" onClick={() => setDependencyView((on) => !on)}>Dependency view {shortcut('D')}</button>
-        <span className="wf-toolbar-sep" aria-hidden="true" />
-        <button type="button" className="btn btn-subtle btn-sm" aria-keyshortcuts="+" onClick={() => zoomBy(1.25)}>Zoom in {shortcut('+')}</button>
-        <button type="button" className="btn btn-subtle btn-sm" aria-keyshortcuts="-" onClick={() => zoomBy(0.8)}>Zoom out {shortcut('-')}</button>
-        <button type="button" className="btn btn-subtle btn-sm" aria-keyshortcuts="0" onClick={() => setView(null)}>Fit {shortcut('0')}</button>
+        {/* The view controls as one icon group at the end, so the toolbar fits one line at 1440 px. */}
+        <span className="wf-zoom" role="group" aria-label="View">
+          <button type="button" className="btn btn-subtle btn-sm wf-zoom-btn" aria-label="Zoom in" title="Zoom in (+)" aria-keyshortcuts="+" onClick={() => zoomBy(1.25)}><Icon name="zoom-in" /></button>
+          <button type="button" className="btn btn-subtle btn-sm wf-zoom-btn" aria-label="Zoom out" title="Zoom out (-)" aria-keyshortcuts="-" onClick={() => zoomBy(0.8)}><Icon name="zoom-out" /></button>
+          <button type="button" className="btn btn-subtle btn-sm wf-zoom-btn" aria-label="Fit" title="Fit (0)" aria-keyshortcuts="0" onClick={() => setView(null)}><Icon name="screen-normal" /></button>
+        </span>
       </div>
       {disabled && disabledReason && <p className="hint wf-disabled">{disabledReason}</p>}
       <p className="hint wf-status" role="status" aria-live="polite">{status}</p>

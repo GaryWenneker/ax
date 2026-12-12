@@ -1,15 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import type { Tool } from '../api';
 import { callTool } from '../api';
-import { ScrollEnd, useMorePages, Growing } from '../ui/InfiniteScroll';
+import { VirtualItems } from '../ui/VirtualList';
+import { PlaceholderBar, placeholderWidth, RangeError, useRangeSource, useVirtualWindow, virtualAttrs } from '../ui/VirtualList';
+import { rangeOf } from '../virtualModel';
 import { useActiveConnection } from '../activeConnection';
 import { bulkMessage, confirmList, countOf, needing, runBulk, type BulkOutcome } from '../bulkModel';
 import Badge from '../components/Badge';
+import SessionLink from '../components/SessionLink';
 import BulkBar, { type BulkAction } from '../components/BulkBar';
 import { QueryCard } from '../components/cards';
 import ConfirmDialog from '../components/ConfirmDialog';
 import JsonTree from '../components/JsonTree';
 import Markdown from '../components/Markdown';
+import ChangedFileTree from '../components/ChangedFileTree';
+import { MemoryCommit } from '../components/CommitView';
+import { isCommitMemory, parseCommitMemory } from '../commitModel';
 import ContextBreakdown from '../components/ContextBreakdown';
 import {
   ago, contextBreakdown, DEFAULT_FILTER, emptyTitle, filterFrom, formatCount, kindAfterScopeChange, kindCountsFrom, kindInfo,
@@ -31,12 +37,17 @@ import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout
 import { MemoryPage, SessionsPage } from './knowledge';
 import { CleanupCard } from './memoryCleanup';
 import { SemanticHint } from './settingsSemantic';
+import { UI_LOCALE } from '../locale.ts';
 
-const PAGE = 50;
+const PAGE = 100;
+/** The height of one memory's row, before it is measured. */
+const MEMORY_ROW_PX = 54;
 const SCOPES: readonly MemoryScope[] = ['kept', 'automatic', 'all'];
 const SCOPE_LABEL: Record<MemoryScope, string> = { kept: 'Kept', automatic: 'Automatic', all: 'Everything' };
 const kindIcon = (kind: string) => kindInfo(kind).icon;
 const NO_MEMORIES: readonly Memory[] = [];
+/** A memory's files, in the Vault's words: no chat, and a file opens on the Files page. */
+const VAULT_FILE_LABELS = { heading: 'Files', open: 'Open in Files', changed: '', notIncluded: 'Not named by this memory' } as const;
 
 /** A question asked on the Overview, handed over once. */
 function takeQuestion(): string {
@@ -98,9 +109,6 @@ function Vault({ tools, pages: shown }: { tools: readonly Tool[]; pages: readonl
   }, [setFilter]);
   const text = useDebounced(filter.text.trim(), 300);
   const session = filter.session ?? '';
-  const [pages, setPages] = useState(1);
-  useEffect(() => setPages(1), [text, filter.kind, filter.state, filter.scope, session]);
-
   const baseArgs = useMemo(() => ({
     action: 'list',
     limit: PAGE,
@@ -122,7 +130,26 @@ function Vault({ tools, pages: shown }: { tools: readonly Tool[]; pages: readonl
     if (result.isError) throw new Error(result.text || 'The environment refused the change');
     return result;
   }, [connection.id]);
-  const refresh = () => store.invalidate(['ax_memory_manage', 'ax_recall']);
+  // Every memory that matches is one virtual list: the scrollbar spans them all from the start and
+  // only the window in view is read (offset and limit), cached by page.
+  const listKey = JSON.stringify(baseArgs);
+  const seed = useMemo(() => (first.result && !first.result.isError ? { key: listKey, rows: firstPage.memories, total: firstPage.total } : null), [first.result, firstPage, listKey]);
+  const source = useRangeSource<Memory>({
+    key: listKey,
+    pageSize: PAGE,
+    seed,
+    enabled: first.result !== null && !first.result.isError,
+    load: async (offset, limit) => {
+      const result = await callTool(connection.id, 'ax_memory_manage', { ...baseArgs, limit, offset });
+      if (result.isError) throw new Error(result.text || 'The environment refused the call');
+      const page = memoryPageFrom(result.structuredContent);
+      return { rows: page.memories, total: page.total };
+    },
+  });
+  const count = source.total ?? 0;
+  const win = useVirtualWindow({ count, estimate: MEMORY_ROW_PX, measure: true, onRange: source.request, resetKey: listKey });
+  const reloadList = source.reload;
+  const refresh = () => { store.invalidate(['ax_memory_manage', 'ax_recall']); reloadList(); };
 
   const toggle = async (memory: Memory, enabled: boolean) => {
     try {
@@ -148,12 +175,10 @@ function Vault({ tools, pages: shown }: { tools: readonly Tool[]; pages: readonl
     }
   };
 
-  // The rows loaded so far, page by page, as the chunks report them: what a selection can hold.
-  const [loaded, setLoaded] = useState<readonly (readonly Memory[])[]>([]);
-  const report = useCallback((index: number, list: readonly Memory[]) => {
-    setLoaded((old) => (old[index] === list ? old : Object.assign([...old], { [index]: list })));
-  }, []);
-  const onScreen = useMemo(() => Array.from({ length: pages }, (_, i) => loaded[i] ?? []).flat(), [loaded, pages]);
+  // The rows read so far, in list order: what a selection can hold and the arrow keys walk.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const held = useMemo(() => source.loaded(), [source.version, source.key]);
+  const onScreen = useMemo(() => held.map((r) => r.row), [held]);
   const rows = useMemo(() => onScreen.map((m) => ({ id: m.id, selectable: true })), [onScreen]);
   // The list does not refresh by itself. Coming back to the page asks for it again, so the first
   // memory that opens is the newest one and not the top of the list as it was on the last visit.
@@ -191,14 +216,23 @@ function Vault({ tools, pages: shown }: { tools: readonly Tool[]; pages: readonl
     };
   }, [refollow, setFilter]);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
-  const listRef = useRef<HTMLUListElement>(null);
-  const focusRow = (id: string) => listRef.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`)?.focus();
+  // A row off screen is scrolled into view first, then focused once it is drawn.
+  const focusRow = (id: string) => {
+    const at = held.find((r) => r.row.id === id);
+    if (at) win.scrollToIndex(at.index);
+    const focus = () => win.scroller?.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`)?.focus();
+    focus();
+    window.requestAnimationFrame(() => window.requestAnimationFrame(focus));
+  };
   const picking = useSelection(canWrite ? rows : [], progress !== null, nav.item, focusRow);
-  // Arrow keys walk the loaded rows; the address follows, as on Rules and Skills.
+  // Arrow keys walk the whole list, read or not; the address follows, as on Rules and Skills.
   const move = (from: string, delta: number) => {
-    const at = onScreen.findIndex((m) => m.id === from);
-    const next = onScreen[Math.max(0, Math.min(onScreen.length - 1, at + delta))];
-    if (at < 0 || !next) return;
+    const at = held.find((r) => r.row.id === from)?.index ?? -1;
+    if (at < 0) return;
+    const target = Math.max(0, Math.min(count - 1, at + delta));
+    win.scrollToIndex(target);
+    const next = source.row(target);
+    if (!next) return;
     firstRow.stop();
     nav.setItem(next.id);
     focusRow(next.id);
@@ -266,7 +300,7 @@ function Vault({ tools, pages: shown }: { tools: readonly Tool[]; pages: readonl
             {session && (
               <div className="filter-row log-scope" data-testid="vault-session">
                 <span className="chip log-scope-chip" title={session}>
-                  <Icon name="comment-discussion" /> <span className="log-scope-name">{links.label(session)}</span>
+                  <SessionLink id={session} className="log-scope-name" />
                   <button type="button" className="log-scope-clear" aria-label="Show the memories of every session" onClick={() => scope('')}><Icon name="close" /></button>
                 </span>
                 {links.canSession && <button type="button" className="btn btn-subtle btn-sm" onClick={() => links.toSession(session)}>Open session <Icon name="arrow-right" /></button>}
@@ -296,17 +330,17 @@ function Vault({ tools, pages: shown }: { tools: readonly Tool[]; pages: readonl
                 onClear={picking.clear}
               />
             )}
-            <ul ref={listRef} className="policy-list" role="listbox" aria-label="Memories" key={`${text}|${filter.kind}|${filter.state}|${filter.scope}|${session}`} onKeyDown={picking.onKeyDown}>
-              {Array.from({ length: pages }, (_, i) => (
-                <MemoryChunk key={i} index={i} args={{ ...baseArgs, offset: i * PAGE }} selected={nav.item} onSelect={(id) => { firstRow.stop(); nav.setItem(id); }} canToggle={canWrite} onToggle={toggle} onRows={report} onMove={move} reachable={!onScreen.some((m) => m.id === nav.item)} picking={canWrite ? picking : null} busy={progress !== null} session={session} sessionName={links.label} onSession={scope} />
-              ))}
-              {pages * PAGE < firstPage.total && (
-                <li className="list-more" role="presentation">
-                  {/* The next rows are asked for once the last ones have arrived. */}
-                  <ScrollEnd what="memories" more loading={loaded[pages - 1] === undefined} onMore={() => setPages((p) => p + 1)} />
-                </li>
-              )}
+            <ul ref={win.scrollerRef as (el: HTMLUListElement | null) => void} className="policy-list vlist" role="listbox" aria-label="Memories" onKeyDown={picking.onKeyDown} {...virtualAttrs(source, win)}>
+              <li ref={win.topRef} className="vlist-spacer" role="presentation" style={{ height: win.before }} />
+              {/* virtual-list: only the rows in view of every memory that matches */}
+              {rangeOf(win.start, win.end).map((index) => {
+                const m = source.row(index);
+                if (!m) return <li key={`p${index}`} data-vindex={index} className="policy-row policy-row--placeholder" role="presentation"><PlaceholderBar width={placeholderWidth(index)} /><PlaceholderBar width={placeholderWidth(index + 3) - 20} /></li>;
+                return <MemoryRow key={m.id} m={m} index={index} count={count} selected={nav.item} onSelect={(id) => { firstRow.stop(); nav.setItem(id); }} canToggle={canWrite} onToggle={toggle} onMove={move} reachable={!onScreen.some((x) => x.id === nav.item)} picking={canWrite ? picking : null} busy={progress !== null} session={session} sessionName={links.label} onSession={scope} />;
+              })}
+              <li className="vlist-spacer" role="presentation" style={{ height: win.after }} />
             </ul>
+            <RangeError source={source} what="memories" />
             </>
           )}
         </PageCard>
@@ -388,7 +422,12 @@ function Vault({ tools, pages: shown }: { tools: readonly Tool[]; pages: readonl
   );
 }
 
-function MemoryChunk({ index: page, args, selected, onSelect, canToggle, onToggle, onRows, onMove, reachable, picking, busy, session, sessionName, onSession }: {
+function MemoryRow({ m, index, count, selected, onSelect, canToggle, onToggle, onMove, reachable, picking, busy, session, sessionName, onSession }: {
+  m: Memory;
+  /** The row's place in the whole list, from 0. */
+  index: number;
+  /** Rows in the whole list. */
+  count: number;
   /** The session the list is filtered on; empty for none. */
   session: string;
   sessionName: (session: string) => string;
@@ -398,75 +437,59 @@ function MemoryChunk({ index: page, args, selected, onSelect, canToggle, onToggl
   onMove: (from: string, delta: number) => void;
   /** No row of the list is open, so the first row takes the Tab stop. */
   reachable: boolean;
-  /** Which page of the list this is. */
-  index: number;
-  /** Tells the list which rows this page shows, so they can be selected. */
-  onRows: (page: number, memories: readonly Memory[]) => void;
   /** The list's selection, or null when rows cannot be ticked. */
   picking: SelectionControl | null;
   /** A bulk action runs. */
   busy: boolean;
-  args: Record<string, unknown>;
   selected: string | null;
   onSelect: (id: string) => void;
   canToggle: boolean;
   onToggle: (m: Memory, enabled: boolean) => Promise<void>;
 }) {
-  const query = useQuery('ax_memory_manage', args, { maxAgeMs: 20_000 });
-  const { memories } = useMemo(() => memoryPageFrom(query.result?.structuredContent), [query.result]);
-  useEffect(() => { onRows(page, memories); }, [onRows, page, memories]);
-  // A page that leaves the screen (another filter, an empty answer) takes its rows out of the selection.
-  useEffect(() => () => onRows(page, NO_MEMORIES), [onRows, page]);
-  if (query.loading) return <li><Skeleton lines={3} /></li>;
+  const kind = kindInfo(m.kind);
+  const summary = oneLine(m.summary);
   return (
-    <>
-      {memories.map((m, index) => {
-        const kind = kindInfo(m.kind);
-        const summary = oneLine(m.summary);
-        return (
-        <li
-          key={m.id}
-          data-id={m.id}
-          role="option"
-          aria-selected={m.id === selected}
-          tabIndex={m.id === selected || (reachable && page === 0 && index === 0) ? 0 : -1}
-          className={`policy-row memory-row${m.enabled ? '' : ' policy-row--off'}${picking?.selection.has(m.id) ? ' policy-row--picked' : ''}`}
-          style={{ animationDelay: `${Math.min(index, 14) * 16}ms` }}
-          onClick={(e) => { if (!picking?.onRowClick(e, m.id)) onSelect(m.id); }}
-          onMouseDown={picking?.onRowMouseDown}
-          onKeyDown={(e) => {
-            // Space ticks the row and Shift+Arrow stretches the selection, where rows can be ticked.
-            if (picking?.onRowKey(e, m.id)) return;
-            // A key on the tick box or the switch belongs to that control.
-            if (e.target !== e.currentTarget) return;
-            if (e.key === 'ArrowDown') { e.preventDefault(); onMove(m.id, 1); }
-            else if (e.key === 'ArrowUp') { e.preventDefault(); onMove(m.id, -1); }
-            else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(m.id); }
-          }}
+    <li
+      data-id={m.id}
+      data-vindex={index}
+      role="option"
+      aria-setsize={count}
+      aria-posinset={index + 1}
+      aria-selected={m.id === selected}
+      tabIndex={m.id === selected || (reachable && index === 0) ? 0 : -1}
+      className={`policy-row memory-row${m.enabled ? '' : ' policy-row--off'}${picking?.selection.has(m.id) ? ' policy-row--picked' : ''}`}
+      onClick={(e) => { if (!picking?.onRowClick(e, m.id)) onSelect(m.id); }}
+      onMouseDown={picking?.onRowMouseDown}
+      onKeyDown={(e) => {
+        // Space ticks the row and Shift+Arrow stretches the selection, where rows can be ticked.
+        if (picking?.onRowKey(e, m.id)) return;
+        // A key on the tick box or the switch belongs to that control.
+        if (e.target !== e.currentTarget) return;
+        if (e.key === 'ArrowDown') { e.preventDefault(); onMove(m.id, 1); }
+        else if (e.key === 'ArrowUp') { e.preventDefault(); onMove(m.id, -1); }
+        else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(m.id); }
+      }}
+    >
+      {picking && <Checkbox state={picking.selection.has(m.id)} label={`Select ${m.title}`} disabled={busy} onChange={(shift) => picking.pick(m.id, shift)} />}
+      <span className={`memory-kind memory-kind--${kind.tone}`} role="img" aria-label={kind.label} title={kind.label}><Icon name={kind.icon} /></span>
+      <span className="policy-row-main">
+        <span className="policy-row-title">{oneLine(m.title)}</span>
+        <span className="policy-row-sub"><span className="memory-kind-label">{kind.label}</span>{summary && <> · {summary}</>}</span>
+      </span>
+      {m.sessionId && m.sessionId !== session && (
+        <button
+          type="button"
+          className="icon-btn memory-session"
+          aria-label={`Only the memories of the session ${sessionName(m.sessionId)}`}
+          title={`From the session “${sessionName(m.sessionId)}”. Show only its memories.`}
+          onClick={(e) => { e.stopPropagation(); onSession(m.sessionId as string); }}
         >
-          {picking && <Checkbox state={picking.selection.has(m.id)} label={`Select ${m.title}`} disabled={busy} onChange={(shift) => picking.pick(m.id, shift)} />}
-          <span className={`memory-kind memory-kind--${kind.tone}`} role="img" aria-label={kind.label} title={kind.label}><Icon name={kind.icon} /></span>
-          <span className="policy-row-main">
-            <span className="policy-row-title">{oneLine(m.title)}</span>
-            <span className="policy-row-sub"><span className="memory-kind-label">{kind.label}</span>{summary && <> · {summary}</>}</span>
-          </span>
-          {m.sessionId && m.sessionId !== session && (
-            <button
-              type="button"
-              className="icon-btn memory-session"
-              aria-label={`Only the memories of the session ${sessionName(m.sessionId)}`}
-              title={`From the session “${sessionName(m.sessionId)}”. Show only its memories.`}
-              onClick={(e) => { e.stopPropagation(); onSession(m.sessionId as string); }}
-            >
-              <Icon name="comment-discussion" />
-            </button>
-          )}
-          <span className="memory-age">{ago(m.updatedAt)}</span>
-          {canToggle && <Switch checked={m.enabled} label={`${m.title} ${m.enabled ? 'on' : 'off'}`} onChange={(v) => void onToggle(m, v)} />}
-        </li>
-        );
-      })}
-    </>
+          <Icon name="comment-discussion" />
+        </button>
+      )}
+      <span className="memory-age">{ago(m.updatedAt)}</span>
+      {canToggle && <Switch checked={m.enabled} label={`${m.title} ${m.enabled ? 'on' : 'off'}`} onChange={(v) => void onToggle(m, v)} />}
+    </li>
   );
 }
 
@@ -486,6 +509,7 @@ function MemoryDetail({ id, canEdit, canToggle, showRaw, links, scoped, onSessio
   onClose: () => void;
 }) {
   const query = useQuery('ax_memory_manage', { action: 'get', id }, { maxAgeMs: 20_000 });
+  const nav = useNavigation();
   const memory = memoryOf(query.result?.structuredContent);
   const tokens = memoryTokensFrom(query.result?.structuredContent);
   if (query.loading) return <PageCard className="detail-card"><Skeleton lines={8} /></PageCard>;
@@ -499,6 +523,7 @@ function MemoryDetail({ id, canEdit, canToggle, showRaw, links, scoped, onSessio
       </PageCard>
     );
   }
+  const commit = memory.body && isCommitMemory(memory.body) ? parseCommitMemory(memory.title, memory.body, memory.updatedAt ?? null) : null;
   return (
     <PageCard className="detail-card">
       <div className="detail-head">
@@ -515,15 +540,13 @@ function MemoryDetail({ id, canEdit, canToggle, showRaw, links, scoped, onSessio
         </div>
         <dl className="detail-meta">
           {memory.tags.length > 0 && <><dt>Tags</dt><dd>{memory.tags.map((t) => <span key={t} className="chip">{t}</span>)}</dd></>}
-          {memory.files.length > 0 && <><dt>Files</dt><dd>{memory.files.map((f) => <span key={f} className="chip mono">{f}</span>)}</dd></>}
-          {memory.updatedAt && <><dt>Updated</dt><dd className="hint">{new Date(memory.updatedAt).toLocaleString()}</dd></>}
+          {memory.files.length > 0 && !commit && <><dt>Files</dt><dd className="memory-files"><ChangedFileTree stateKey={`memory:${memory.id}`} view="vault-memory" labels={VAULT_FILE_LABELS} files={memory.files.map((path) => ({ path, memoryId: memory.id }))} onOpen={(f) => nav.go('code-files', f.path)} /></dd></>}
+          {memory.updatedAt && <><dt>Updated</dt><dd className="hint">{new Date(memory.updatedAt).toLocaleString(UI_LOCALE)}</dd></>}
           {memory.sessionId && (
             <>
               <dt>Session</dt>
               <dd className="memory-session-links">
-                {links.canSession
-                  ? <button type="button" className="chip chip--button" title={`Open the session ${memory.sessionId}`} onClick={() => links.toSession(memory.sessionId as string)}><Icon name="comment-discussion" /> {links.label(memory.sessionId)}</button>
-                  : <span className="chip mono">{memory.sessionId}</span>}
+                <SessionLink id={memory.sessionId} className="chip" onOpen={links.canSession ? () => links.toSession(memory.sessionId as string) : null} />
                 {memory.sessionId !== scoped && <button type="button" className="chip chip--button" onClick={() => onSession(memory.sessionId as string)}><Icon name="database" /> Its other memories</button>}
                 {links.canLog && <button type="button" className="chip chip--button" onClick={() => links.toLog(memory.sessionId as string)}><Icon name="output" /> Its calls</button>}
               </dd>
@@ -536,7 +559,7 @@ function MemoryDetail({ id, canEdit, canToggle, showRaw, links, scoped, onSessio
           {canEdit && <button type="button" className="btn btn-subtle--remove btn-sm" onClick={() => onForget(memory)}><Icon name="trash" /> Forget</button>}
         </div>
       </div>
-      <div className="detail-body">{memory.body ? <Markdown text={memory.body} /> : <p className="hint">No text.</p>}</div>
+      <div className="detail-body">{commit ? <MemoryCommit stored={commit} /> : memory.body ? <Markdown text={memory.body} /> : <p className="hint">No text.</p>}</div>
       {tokens && (
         <div className="memory-tokens">
           <ContextBreakdown
@@ -627,6 +650,8 @@ function MemoryEditor({ memory, onClose, onSaved, manage }: {
 const SESSIONS_ARGS = SESSIONS_LIST_ARGS;
 /** How many of a session's calls its detail shows; the Call log has the rest. */
 const SESSION_CALLS = 50;
+/** The height of one session's row, before it is measured. */
+const SESSION_ROW_PX = 58;
 
 export function AgentSessionsPage({ tools, pages }: { tools: readonly Tool[]; pages: readonly PageId[] }) {
   if (!tools.some((t) => t.name === 'ax_sessions')) return <SessionsPage tools={tools} />;
@@ -636,39 +661,41 @@ export function AgentSessionsPage({ tools, pages }: { tools: readonly Tool[]; pa
 function AgentSessions({ pages, canLogs }: { pages: readonly PageId[]; canLogs: boolean }) {
   const nav = useNavigation();
   const links = useSessionLinks(pages, { titles: false });
-  const list = useQuery('ax_sessions', SESSIONS_ARGS, { maxAgeMs: 15_000, refreshMs: 30_000 });
-  const { total, activeToday, sessions: newest } = useMemo(() => sessionListFrom(list.result?.structuredContent), [list.result]);
-  // The sessions after the first ones come as the list is scrolled.
-  const connection = useActiveConnection();
-  const older = useMorePages<SessionSummary, number>('sessions', newest.length < total ? newest.length : null, async (offset) => {
-    const result = await callTool(connection.id, 'ax_sessions', { ...SESSIONS_ARGS, offset });
-    if (result.isError) throw new Error(result.text || 'The environment refused the call');
-    const page = sessionListFrom(result.structuredContent);
-    const end = offset + page.sessions.length;
-    return { rows: page.sessions, next: page.sessions.length > 0 && end < page.total ? end : null };
-  });
-  const sessions = useMemo(() => {
-    if (older.rows.length === 0) return newest;
-    const seen = new Set<string>();
-    return [...newest, ...older.rows].filter((s) => !seen.has(s.id) && Boolean(seen.add(s.id)));
-  }, [newest, older.rows]);
   const [text, setText] = usePersistentState('sessions:text', '');
   const [status, setStatus] = usePersistentState<'' | SessionStatus>('sessions:status', '');
-  const shown = useMemo(() => {
-    const words = text.toLowerCase().split(/\s+/).filter(Boolean);
-    return sessions.filter((s) => (!status || s.status === status)
-      && words.every((w) => `${s.objective} ${s.title} ${s.agent} ${s.model} ${s.source} ${s.id}`.toLowerCase().includes(w)));
-  }, [sessions, text, status]);
+  const words = useDebounced(text.trim(), 300);
+  // The server filters and counts: the list is one virtual list over every session that matches.
+  const args = useMemo(() => ({ ...SESSIONS_ARGS, ...(words ? { text: words } : {}), ...(status ? { status } : {}) }), [words, status]);
+  const list = useQuery('ax_sessions', args, { maxAgeMs: 15_000, refreshMs: 30_000 });
+  const { total, activeToday, sessions: newest } = useMemo(() => sessionListFrom(list.result?.structuredContent), [list.result]);
+  const connection = useActiveConnection();
+  const listKey = JSON.stringify(args);
+  const seed = useMemo(() => (list.result && !list.result.isError ? { key: listKey, rows: newest, total } : null), [list.result, newest, total, listKey]);
+  const source = useRangeSource<SessionSummary>({
+    key: listKey,
+    pageSize: SESSIONS_ARGS.limit,
+    seed,
+    enabled: list.result !== null && !list.result.isError,
+    load: async (offset, limit) => {
+      const result = await callTool(connection.id, 'ax_sessions', { ...args, limit, offset });
+      if (result.isError) throw new Error(result.text || 'The environment refused the call');
+      const page = sessionListFrom(result.structuredContent);
+      return { rows: page.sessions, total: page.total };
+    },
+  });
+  const count = source.total ?? 0;
+  const win = useVirtualWindow({ count, estimate: SESSION_ROW_PX, measure: true, onRange: source.request, resetKey: listKey });
+  const sessions = newest;
   const attention = sessions.filter((s) => s.warnings.length > 0).length;
   // Arriving with nothing open shows the first session.
-  useFirstRow(useMemo(() => shown.map((s) => s.id), [shown]), list.result !== null && !list.loading && !list.refreshing, nav.item);
+  useFirstRow(useMemo(() => newest.map((s) => s.id), [newest]), list.result !== null && !list.loading && !list.refreshing, nav.item);
   const today = activeToday ?? sessions.filter((s) => (lastSeen(s) ?? 0) > Date.now() - 86_400_000).length;
 
   return (
     <PageShell className="page--wide page--fill">
       <PageHero eyebrow="Persistent Memory" title="Sessions" subtitle="What every agent working on this project is doing: its objective, decisions, open questions and the memories it left behind." />
       <div className="stat-strip">
-        <span className="stat"><span className="stat-value num">{list.result ? total : '–'}</span><span className="stat-label">sessions</span></span>
+        <span className="stat"><span className="stat-value num">{list.result ? total : '–'}</span><span className="stat-label">{words || status ? 'sessions match' : 'sessions'}</span></span>
         <span className="stat"><span className="stat-value num">{list.result ? today : '–'}</span><span className="stat-label">active today</span></span>
         {attention > 0 && <span className="stat"><span className="stat-value num">{attention}</span><span className="stat-label">need attention</span></span>}
         {list.refreshing && <span className="stat-refresh"><span className="spinner" /> refreshing</span>}
@@ -678,7 +705,7 @@ function AgentSessions({ pages, canLogs }: { pages: readonly PageId[]; canLogs: 
           <div className="filter-stack">
             <div className="search-field">
               <Icon name="search" />
-              <input type="search" className="search-input" placeholder="Filter by title, agent, source or model" aria-label="Filter sessions" value={text} onChange={(e) => setText(e.target.value)} />
+              <input type="search" className="search-input" placeholder="Filter by title, objective, agent or source" aria-label="Filter sessions" value={text} onChange={(e) => setText(e.target.value)} />
             </div>
             <select className="settings-input select-compact" aria-label="Session status" value={status} onChange={(e) => setStatus(e.target.value as '' | SessionStatus)}>
               <option value="">All statuses</option>
@@ -690,19 +717,22 @@ function AgentSessions({ pages, canLogs }: { pages: readonly PageId[]; canLogs: 
           </div>
           {list.loading ? <Skeleton lines={7} /> : list.result?.isError || (list.error && !list.result) ? (
             <PageEmpty title="Could not load the sessions"><span>{list.result?.text || list.error}</span></PageEmpty>
-          ) : shown.length === 0 ? (
+          ) : count === 0 ? (
             <PageEmpty title={text || status ? 'No session matches.' : 'No agent sessions yet.'}><span className="hint">A session appears as soon as it starts: ax session start, ax turn begin or an agent's first ax call.</span></PageEmpty>
           ) : (
-            <ul className="policy-list" role="listbox" aria-label="Sessions">
-              {shown.map((s, index) => (
-                <SessionRow key={s.id} session={s} index={index} selected={nav.item === s.id} onSelect={() => nav.setItem(s.id)} />
-              ))}
-              {(older.more || older.loading || older.error !== null) && (
-                <li className="list-more" role="presentation">
-                  <ScrollEnd what="sessions" more={older.more} loading={older.loading} error={older.error} onMore={older.loadMore} />
-                </li>
-              )}
+            <>
+            <ul ref={win.scrollerRef as (el: HTMLUListElement | null) => void} className="policy-list vlist" role="listbox" aria-label="Sessions" {...virtualAttrs(source, win)}>
+              <li ref={win.topRef} className="vlist-spacer" role="presentation" style={{ height: win.before }} />
+              {/* virtual-list: only the rows in view of every session that matches */}
+              {rangeOf(win.start, win.end).map((index) => {
+                const s = source.row(index);
+                if (!s) return <li key={`p${index}`} data-vindex={index} className="policy-row policy-row--placeholder" role="presentation"><PlaceholderBar width={placeholderWidth(index)} /><PlaceholderBar width={placeholderWidth(index + 5) - 20} /></li>;
+                return <SessionRow key={s.id} session={s} index={index} count={count} selected={nav.item === s.id} onSelect={() => nav.setItem(s.id)} />;
+              })}
+              <li className="vlist-spacer" role="presentation" style={{ height: win.after }} />
             </ul>
+            <RangeError source={source} what="sessions" />
+            </>
           )}
         </PageCard>
         <div className="detail">
@@ -720,16 +750,18 @@ function AgentSessions({ pages, canLogs }: { pages: readonly PageId[]; canLogs: 
   );
 }
 
-function SessionRow({ session, index, selected, onSelect }: { session: SessionSummary; index: number; selected: boolean; onSelect: () => void }) {
+function SessionRow({ session, index, count, selected, onSelect }: { session: SessionSummary; index: number; count: number; selected: boolean; onSelect: () => void }) {
   const seen = lastSeen(session);
   const live = seen !== null && seen > Date.now() - 15 * 60_000;
   return (
     <li
       role="option"
+      data-vindex={index}
+      aria-setsize={count}
+      aria-posinset={index + 1}
       aria-selected={selected}
-      tabIndex={selected ? 0 : -1}
+      tabIndex={selected || (index === 0) ? 0 : -1}
       className="policy-row session-row"
-      style={{ animationDelay: `${Math.min(index, 14) * 16}ms` }}
       onClick={onSelect}
       onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(); } }}
     >
@@ -756,9 +788,9 @@ function Section({ title, icon, items, mono }: { title: string; icon: string; it
   return (
     <section className="session-section">
       <h3 className="session-section-title"><Icon name={icon} /> {title} <span className="hint">{items.length}</span></h3>
-      <Growing items={items} what="items">{(grown) => (<ul className={`session-items${mono ? ' mono' : ''}`}>
-        {grown.map((item, i) => <li key={`${i}:${item}`}>{item}</li>)}
-      </ul>)}</Growing>
+      <VirtualItems items={items} what="items">{(shown) => (<ul className={`session-items${mono ? ' mono' : ''}`}>
+        {shown.map((item, i) => <li key={`${i}:${item}`}>{item}</li>)}
+      </ul>)}</VirtualItems>
     </section>
   );
 }
@@ -789,8 +821,8 @@ function turnTime(ms: number | null): string {
   const date = new Date(ms);
   const today = new Date().toDateString() === date.toDateString();
   return today
-    ? date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-    : date.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    ? date.toLocaleTimeString(UI_LOCALE, { hour: '2-digit', minute: '2-digit' })
+    : date.toLocaleString(UI_LOCALE, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
 function TurnsSection({ turns, onMemory }: { turns: SessionTurn[]; onMemory: (id: string) => void }) {
@@ -836,23 +868,23 @@ function TurnsSection({ turns, onMemory }: { turns: SessionTurn[]; onMemory: (id
                 {expanded && (
                   <div className="turn-detail">
                     <dl className="turn-facts">
-                      <dt>Started</dt><dd className="num">{turn.startedAt ? new Date(turn.startedAt).toLocaleString() : '–'}</dd>
-                      <dt>Ended</dt><dd className="num">{turn.endedAt ? new Date(turn.endedAt).toLocaleString() : turn.status === 'active' ? 'still running' : '–'}</dd>
+                      <dt>Started</dt><dd className="num">{turn.startedAt ? new Date(turn.startedAt).toLocaleString(UI_LOCALE) : '–'}</dd>
+                      <dt>Ended</dt><dd className="num">{turn.endedAt ? new Date(turn.endedAt).toLocaleString(UI_LOCALE) : turn.status === 'active' ? 'still running' : '–'}</dd>
                       <dt>Calls</dt><dd className="num">{turn.calls}</dd>
                     </dl>
                     {turn.tools.length > 0 && (
-                      <Growing items={turn.tools} what="tools">{(grown) => (<ul className="calm-list turn-tools">
-                        {grown.map((t) => (
+                      <VirtualItems items={turn.tools} what="tools">{(shown) => (<ul className="calm-list turn-tools">
+                        {shown.map((t) => (
                           <li key={t.tool}><span className="mono">{t.tool}</span><span className="num hint">{t.count}</span></li>
                         ))}
-                      </ul>)}</Growing>
+                      </ul>)}</VirtualItems>
                     )}
                     {turn.memories.length > 0 && (
-                      <Growing items={turn.memories} what="memories">{(grown) => (<ul className="chip-list">
-                        {grown.map((m) => (
+                      <VirtualItems items={turn.memories} what="memories">{(shown) => (<ul className="chip-list">
+                        {shown.map((m) => (
                           <li key={m.id}><button type="button" className="chip chip--button" onClick={() => onMemory(m.id)}><Icon name={kindIcon(m.kind)} /> {m.title}</button></li>
                         ))}
-                      </ul>)}</Growing>
+                      </ul>)}</VirtualItems>
                     )}
                   </div>
                 )}
@@ -874,8 +906,8 @@ function TurnsSection({ turns, onMemory }: { turns: SessionTurn[]; onMemory: (id
 function callTime(at: number): string {
   const date = new Date(at);
   return new Date().toDateString() === date.toDateString()
-    ? date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' })
-    : date.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    ? date.toLocaleTimeString(UI_LOCALE, { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+    : date.toLocaleString(UI_LOCALE, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
 function SessionDetailCard({ id, links, canLogs, onClose }: { id: string; links: SessionLinks; canLogs: boolean; onClose: () => void }) {
@@ -921,9 +953,9 @@ function SessionDetailCard({ id, links, canLogs, onClose }: { id: string; links:
         </div>
         {(session.createdAt || session.completedAt || session.parentSessionId || session.specIds.length + session.planIds.length > 0) && (
           <dl className="turn-facts">
-            {session.createdAt && <><dt>Started</dt><dd className="num">{new Date(session.createdAt).toLocaleString()}</dd></>}
-            {session.completedAt && <><dt>Completed</dt><dd className="num">{new Date(session.completedAt).toLocaleString()}</dd></>}
-            {session.parentSessionId && <><dt>Parent</dt><dd><button type="button" className="chip chip--button mono" onClick={() => links.toSession(session.parentSessionId)}>{session.parentSessionId}</button></dd></>}
+            {session.createdAt && <><dt>Started</dt><dd className="num">{new Date(session.createdAt).toLocaleString(UI_LOCALE)}</dd></>}
+            {session.completedAt && <><dt>Completed</dt><dd className="num">{new Date(session.completedAt).toLocaleString(UI_LOCALE)}</dd></>}
+            {session.parentSessionId && <><dt>Parent</dt><dd><SessionLink id={session.parentSessionId} className="chip" onOpen={() => links.toSession(session.parentSessionId)} /></dd></>}
             {session.specIds.length > 0 && <><dt>Spec</dt><dd className="mono">{session.specIds.join(', ')}</dd></>}
             {session.planIds.length > 0 && <><dt>Plan</dt><dd className="mono">{session.planIds.join(', ')}</dd></>}
           </dl>
@@ -956,9 +988,9 @@ function SessionDetailCard({ id, links, canLogs, onClose }: { id: string; links:
               <Icon name="database" /> Memories left behind <span className="hint">{memories.length}</span>
               {links.canVault && <button type="button" className="btn btn-subtle btn-sm session-section-link" onClick={() => links.toVault(id)}>Show in the Vault <Icon name="arrow-right" /></button>}
             </h3>
-            <Growing items={memories} what="memories">{(grown) => (<ul className="chip-list">
-              {grown.map((m) => <li key={m.id}><button type="button" className="chip chip--button" onClick={() => links.toMemory(m.id)}><Icon name={kindIcon(m.kind)} /> {m.title}</button></li>)}
-            </ul>)}</Growing>
+            <VirtualItems items={memories} what="memories">{(shown) => (<ul className="chip-list">
+              {shown.map((m) => <li key={m.id}><button type="button" className="chip chip--button" onClick={() => links.toMemory(m.id)}><Icon name={kindIcon(m.kind)} /> {m.title}</button></li>)}
+            </ul>)}</VirtualItems>
           </section>
         )}
         {logged.length > 0 ? (
@@ -967,7 +999,7 @@ function SessionDetailCard({ id, links, canLogs, onClose }: { id: string; links:
               <Icon name="output" /> Call log <span className="hint">{logged.length === SESSION_CALLS && logPage?.nextBefore != null ? `latest ${logged.length}` : logged.length}</span>
               {links.canLog && <button type="button" className="btn btn-subtle btn-sm session-section-link" onClick={() => links.toLog(id)}>Open in the Call log <Icon name="arrow-right" /></button>}
             </h3>
-            <Growing items={logged} what="calls">{(grown) => (<table className="session-calls">
+            <VirtualItems items={logged} what="calls">{(shown) => (<table className="session-calls">
               <thead>
                 <tr>
                   <th scope="col"><span className="sr-only">Result</span></th>
@@ -979,12 +1011,12 @@ function SessionDetailCard({ id, links, canLogs, onClose }: { id: string; links:
                 </tr>
               </thead>
               <tbody>
-                {grown.map((c) => {
+                {shown.map((c) => {
                   const saved = savedBy(c);
                   return (
                     <tr key={c.id} className={c.ok ? '' : 'is-failed'}>
                       <td><span className="log-dot" data-ok={c.ok} aria-label={c.ok ? 'ok' : 'failed'} /></td>
-                      <td className="mono hint" title={new Date(c.at).toLocaleString()}>{callTime(c.at)}</td>
+                      <td className="mono hint" title={new Date(c.at).toLocaleString(UI_LOCALE)}>{callTime(c.at)}</td>
                       <td className="mono">{c.tool}</td>
                       <td className="num">{duration(c.durationMs)}</td>
                       <td className="num">{compact(c.responseTokens)}</td>
@@ -993,19 +1025,19 @@ function SessionDetailCard({ id, links, canLogs, onClose }: { id: string; links:
                   );
                 })}
               </tbody>
-            </table>)}</Growing>
+            </table>)}</VirtualItems>
           </section>
         ) : calls.length > 0 && (
           <section className="session-section">
             <h3 className="session-section-title"><Icon name="pulse" /> Recent calls <span className="hint">{calls.length}</span></h3>
-            <Growing items={calls} what="calls">{(grown) => (<ul className="calm-list log-list">
-              {grown.map((c, i) => (
+            <VirtualItems items={calls} what="calls">{(shown) => (<ul className="calm-list log-list">
+              {shown.map((c, i) => (
                 <li key={`${i}:${c.tool}`} className="log-row">
                   <span className="log-dot" data-ok={c.ok} aria-hidden="true" />
                   <span className="log-main"><span className="log-tool mono">{c.tool}</span><span className="log-sub">{[ago(c.at), c.durationMs === null ? '' : `${c.durationMs} ms`].filter(Boolean).join(' · ')}</span></span>
                 </li>
               ))}
-            </ul>)}</Growing>
+            </ul>)}</VirtualItems>
           </section>
         )}
       </div>

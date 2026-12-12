@@ -469,6 +469,14 @@ pub struct McpCallRecord {
     /// What the caller sent: the arguments or the command line. Stored redacted
     /// and cut to [`PREVIEW_MAX_BYTES`].
     pub request_preview: Option<String>,
+    /// The user prompt the call carries (preflight `prompt`, answer `question`,
+    /// turn begin). Stored redacted and cut like a preview.
+    pub prompt: Option<String>,
+    /// The earlier call this one continues. The insert links it to the most
+    /// recent earlier call of the project whose reply carried it.
+    pub follow_up: Option<crate::call_links::FollowUp>,
+    /// Share (0..1) of a preflight reply with no relation to the prompt.
+    pub noise_ratio: Option<f64>,
 }
 
 /// Upkeep tools: their answer tells an agent only that the work ran, so the call
@@ -526,22 +534,27 @@ fn insert_is_retryable(err: &str) -> bool {
 async fn record_mcp_call_once(record: &McpCallRecord) -> Result<(), String> {
     let pool = open_pool().await.map_err(|e| e.to_string())?;
     let now = chrono::Utc::now().timestamp_millis();
+    let origin = match record.follow_up.as_ref() {
+        Some(follow_up) => {
+            find_origin_call(&pool, record.project.as_deref(), follow_up, None).await
+        }
+        None => None,
+    };
     sqlx::query(
         "INSERT INTO mcp_call_log
          (tool, project, response_chars, response_tokens_est, counterfactual_files,
           counterfactual_exact_files, counterfactual_tokens_est, tokens_saved_est,
           duration_ms, ok, savings_eligible, response_preview, counterfactual_preview,
-          created_at, transport, session_id, internal, request_preview)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          created_at, transport, session_id, internal, request_preview,
+          prompt, origin_call_id, noise_ratio)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&record.tool)
     .bind(&record.project)
     .bind(record.response_chars)
-    .bind(if record.internal {
-        0
-    } else {
-        record.response_tokens_est
-    })
+    // What was sent, also for an internal call (ax-admin's own, flagged
+    // `internal`): totals leave internal rows out by that flag.
+    .bind(record.response_tokens_est)
     .bind(record.counterfactual_files)
     .bind(record.counterfactual_exact_files)
     .bind(
@@ -565,9 +578,19 @@ async fn record_mcp_call_once(record: &McpCallRecord) -> Result<(), String> {
     )
     .bind(i64::from(record.internal))
     .bind(stored_preview(record.request_preview.as_deref()))
+    .bind(stored_preview(record.prompt.as_deref()))
+    .bind(origin)
+    .bind(
+        record
+            .noise_ratio
+            .filter(|r| r.is_finite())
+            .map(|r| r.clamp(0.0, 1.0)),
+    )
     .execute(&pool)
     .await
     .map_err(|e| e.to_string())?;
+    // The savings estimate of this call used the file-token cache.
+    crate::tokenizer::flush_token_cache_counters(&pool).await;
     if let Some(project) = record.project.as_deref() {
         crate::retention::maybe_prune_call_log(&pool, project).await;
     }
@@ -586,6 +609,41 @@ pub async fn record_mcp_call(record: McpCallRecord) -> Result<(), String> {
             Err(err) => return Err(err),
         }
     }
+}
+
+/// How far back (in call-log ids) a follow-up looks for the call it continues,
+/// and how far ahead an older call looks for its follow-ups.
+const FOLLOW_UP_WINDOW: i64 = 5_000;
+
+/// The most recent earlier call of `project` whose reply carried what
+/// `follow_up` continues. `before` bounds the search for a row already stored.
+/// A call that is itself a follow-up is never an origin.
+async fn find_origin_call(
+    pool: &sqlx::SqlitePool,
+    project: Option<&str>,
+    follow_up: &crate::call_links::FollowUp,
+    before: Option<i64>,
+) -> Option<i64> {
+    sqlx::query_scalar::<_, i64>(
+        "SELECT id FROM mcp_call_log
+         WHERE project IS ?1 AND (?2 IS NULL OR tool = ?2) AND tool <> 'ax_expand'
+           AND (?3 IS NULL OR id < ?3)
+           AND id > COALESCE(?3, (SELECT COALESCE(MAX(id), 0) + 1 FROM mcp_call_log)) - ?5
+           AND origin_call_id IS NULL
+           AND COALESCE(request_preview, '') NOT LIKE '%model-job%'
+           AND COALESCE(request_preview, '') NOT LIKE '%modelJob%'
+           AND response_preview LIKE ?4 ESCAPE '\\'
+         ORDER BY id DESC LIMIT 1",
+    )
+    .bind(project)
+    .bind(follow_up.origin_tool())
+    .bind(before)
+    .bind(follow_up.like_pattern())
+    .bind(FOLLOW_UP_WINDOW)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
 }
 
 /// One row of the MCP call log as shown to an administrator. It carries no
@@ -627,6 +685,58 @@ pub struct McpCallLogEntry {
     /// The start of what ax answered, secrets masked.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub response_preview: Option<String>,
+    /// How many characters of the answer the log kept (the first
+    /// [`PREVIEW_MAX_BYTES`] bytes); `response_chars` is what the agent got.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub response_kept_chars: Option<i64>,
+    /// The user prompt this call carries: stored, or read from the request
+    /// preview of a call logged before ax stored it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    /// The earlier call this follow-up continues.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin_call_id: Option<i64>,
+    /// The prompt of that earlier call: a follow-up carries none of its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin_prompt: Option<String>,
+    /// Later calls that continue this one, oldest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub follow_ups: Vec<i64>,
+    /// Share (0..1) of a preflight reply with no relation to the prompt.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub noise_ratio: Option<f64>,
+}
+
+/// The average noise of the preflight calls a call-log filter covers.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpCallNoise {
+    /// Average share (0..1) of a preflight reply with no relation to the prompt.
+    pub average: Option<f64>,
+    /// Preflight calls that carried a noise measurement.
+    pub calls: i64,
+}
+
+/// Average noise of the preflight calls of `project`, narrowed like a call-log
+/// page (`tool`, `session`).
+pub async fn mcp_call_noise(
+    project: &str,
+    tool: Option<&str>,
+    session: Option<&str>,
+) -> Result<McpCallNoise, String> {
+    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let (average, calls): (Option<f64>, i64) = sqlx::query_as(
+        "SELECT AVG(noise_ratio), COUNT(noise_ratio) FROM mcp_call_log
+         WHERE project = ?1 AND tool = 'ax_preflight' AND noise_ratio IS NOT NULL
+           AND (?2 IS NULL OR tool = ?2) AND (?3 IS NULL OR session_id = ?3)",
+    )
+    .bind(project)
+    .bind(tool)
+    .bind(session)
+    .fetch_one(&pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(McpCallNoise { average, calls })
 }
 
 pub const MCP_CALL_LOG_DEFAULT_LIMIT: i64 = 100;
@@ -649,14 +759,58 @@ pub async fn recent_mcp_calls(
     tool: Option<&str>,
     session: Option<&str>,
 ) -> Result<Vec<McpCallLogEntry>, String> {
-    query_mcp_calls(project, limit, before, tool, session, None).await
+    query_mcp_calls(project, limit, before, tool, session, None, 0).await
+}
+
+/// A window of the call log, newest first: `limit` calls from `offset` on, of
+/// the calls older than `before` (the list as it stood when it was first read,
+/// so new calls do not move the window). Used by virtual lists.
+pub async fn mcp_call_window(
+    project: &str,
+    limit: Option<i64>,
+    offset: i64,
+    before: Option<i64>,
+    tool: Option<&str>,
+    session: Option<&str>,
+    outcome: Option<&str>,
+) -> Result<Vec<McpCallLogEntry>, String> {
+    query_mcp_calls_where(project, limit, before, tool, session, None, offset.max(0), outcome).await
+}
+
+/// How many calls of the call log match: the total a virtual list scrolls over.
+/// `outcome` is `failed` (only failed calls) or `saving` (only calls that saved tokens).
+pub async fn mcp_call_count(
+    project: &str,
+    before: Option<i64>,
+    tool: Option<&str>,
+    session: Option<&str>,
+    outcome: Option<&str>,
+) -> Result<i64, String> {
+    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let (count,): (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM mcp_call_log
+         WHERE project = ?1 AND (?2 IS NULL OR id < ?2) AND (?3 IS NULL OR tool = ?3)
+               AND (?4 IS NULL OR session_id = ?4)
+               AND (?5 IS NULL OR (?5 = 'failed' AND ok = 0)
+                    OR (?5 = 'saving' AND (CASE WHEN tokens_saved_est IS NOT NULL THEN tokens_saved_est
+                        ELSE COALESCE(counterfactual_tokens_est, 0) - COALESCE(response_tokens_est, 0) END) > 0))",
+    )
+    .bind(project)
+    .bind(before)
+    .bind(tool)
+    .bind(session)
+    .bind(outcome)
+    .fetch_one(&pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(count)
 }
 
 /// One call of the call log with what the caller sent and what ax answered,
 /// secrets masked. A page of the log never carries these bodies; one call does.
 pub async fn mcp_call_entry(project: &str, id: i64) -> Result<Option<McpCallLogEntry>, String> {
     Ok(
-        query_mcp_calls(project, Some(1), None, None, None, Some(id))
+        query_mcp_calls(project, Some(1), None, None, None, Some(id), 0)
             .await?
             .into_iter()
             .next(),
@@ -670,6 +824,21 @@ async fn query_mcp_calls(
     tool: Option<&str>,
     session: Option<&str>,
     id: Option<i64>,
+    offset: i64,
+) -> Result<Vec<McpCallLogEntry>, String> {
+    query_mcp_calls_where(project, limit, before, tool, session, id, offset, None).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn query_mcp_calls_where(
+    project: &str,
+    limit: Option<i64>,
+    before: Option<i64>,
+    tool: Option<&str>,
+    session: Option<&str>,
+    id: Option<i64>,
+    offset: i64,
+    outcome: Option<&str>,
 ) -> Result<Vec<McpCallLogEntry>, String> {
     use sqlx::Row as _;
     let pool = open_pool().await.map_err(|e| e.to_string())?;
@@ -677,11 +846,14 @@ async fn query_mcp_calls(
         "SELECT id, created_at, tool, transport, ok, duration_ms, response_chars, response_tokens_est,
                 savings_eligible, tokens_saved_est, counterfactual_files, counterfactual_tokens_est,
                 counterfactual_exact_files, replica_origin, session_id, internal,
-                request_preview, response_preview
+                request_preview, response_preview, prompt, origin_call_id, noise_ratio
          FROM mcp_call_log
          WHERE project = ?1 AND (?2 IS NULL OR id < ?2) AND (?3 IS NULL OR tool = ?3)
                AND (?5 IS NULL OR session_id = ?5) AND (?6 IS NULL OR id = ?6)
-         ORDER BY id DESC LIMIT ?4",
+               AND (?8 IS NULL OR (?8 = 'failed' AND ok = 0)
+                    OR (?8 = 'saving' AND (CASE WHEN tokens_saved_est IS NOT NULL THEN tokens_saved_est
+                        ELSE COALESCE(counterfactual_tokens_est, 0) - COALESCE(response_tokens_est, 0) END) > 0))
+         ORDER BY id DESC LIMIT ?4 OFFSET ?7",
     )
     .bind(project)
     .bind(before)
@@ -689,11 +861,18 @@ async fn query_mcp_calls(
     .bind(mcp_call_log_limit(limit))
     .bind(session)
     .bind(id)
+    .bind(offset)
+    .bind(outcome)
     .fetch_all(&pool)
     .await
     .map_err(|e| e.to_string())?;
-    rows.iter()
+    let mut full_previews = Vec::with_capacity(rows.len());
+    let mut entries = rows
+        .iter()
         .map(|row| -> Result<McpCallLogEntry, sqlx::Error> {
+            let request: Option<String> = row.try_get("request_preview")?;
+            let response: Option<String> = row.try_get("response_preview")?;
+            full_previews.push((request.clone(), response.clone()));
             Ok(McpCallLogEntry {
                 id: row.try_get("id")?,
                 at: row.try_get("created_at")?,
@@ -713,16 +892,110 @@ async fn query_mcp_calls(
                     .try_get::<Option<String>, _>("session_id")?
                     .filter(|s| !s.is_empty()),
                 internal: row.try_get::<i64, _>("internal")? != 0,
-                request_preview: row
-                    .try_get::<Option<String>, _>("request_preview")?
-                    .filter(|_| id.is_some()),
-                response_preview: row
-                    .try_get::<Option<String>, _>("response_preview")?
-                    .filter(|_| id.is_some()),
+                response_kept_chars: response.as_deref().map(|t| t.chars().count() as i64),
+                request_preview: request.filter(|_| id.is_some()),
+                response_preview: response.filter(|_| id.is_some()),
+                prompt: row
+                    .try_get::<Option<String>, _>("prompt")?
+                    .filter(|p| !p.trim().is_empty()),
+                origin_call_id: row.try_get("origin_call_id")?,
+                origin_prompt: None,
+                follow_ups: Vec::new(),
+                noise_ratio: row.try_get("noise_ratio")?,
             })
         })
-        .collect::<Result<_, _>>()
-        .map_err(|e| e.to_string())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    link_call_log_entries(&pool, project, &mut entries, &full_previews).await;
+    Ok(entries)
+}
+
+/// Fill the prompt, origin and follow-ups of a page of the call log. Rows
+/// logged before ax stored them get both from their request and response
+/// previews; nothing is written back.
+async fn link_call_log_entries(
+    pool: &sqlx::SqlitePool,
+    project: &str,
+    entries: &mut [McpCallLogEntry],
+    previews: &[(Option<String>, Option<String>)],
+) {
+    use crate::call_links::{like_escape, links_from_preview, pending_jobs};
+    // Stored follow-ups of every call on this page, in one read.
+    let (low, high) = entries.iter().fold((i64::MAX, i64::MIN), |(lo, hi), e| {
+        (lo.min(e.id), hi.max(e.id))
+    });
+    let stored: Vec<(i64, i64)> = if entries.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_as(
+            "SELECT origin_call_id, id FROM mcp_call_log
+             WHERE origin_call_id BETWEEN ?1 AND ?2 ORDER BY id",
+        )
+        .bind(low)
+        .bind(high)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default()
+    };
+    for (entry, (request, response)) in entries.iter_mut().zip(previews) {
+        entry.follow_ups = stored
+            .iter()
+            .filter(|(origin, _)| *origin == entry.id)
+            .map(|(_, id)| *id)
+            .collect();
+        let derived = request
+            .as_deref()
+            .map(|r| links_from_preview(&entry.tool, r))
+            .unwrap_or_default();
+        if entry.prompt.is_none() && entry.origin_call_id.is_none() {
+            entry.prompt = derived.prompt.clone();
+        }
+        if entry.origin_call_id.is_none() {
+            if let Some(follow_up) = derived.follow_up.as_ref() {
+                entry.origin_call_id =
+                    find_origin_call(pool, Some(project), follow_up, Some(entry.id)).await;
+            }
+        }
+        // An older call that left a model job pending: the calls that asked for it.
+        let is_follow_up = entry.origin_call_id.is_some() || derived.follow_up.is_some();
+        if entry.tool == "ax_preflight" && !is_follow_up {
+            for job in response.as_deref().map(pending_jobs).unwrap_or_default() {
+                let later: Vec<i64> = sqlx::query_scalar(
+                    "SELECT id FROM mcp_call_log
+                     WHERE project = ?1 AND tool = 'ax_preflight' AND origin_call_id IS NULL
+                       AND id > ?2 AND id <= ?2 + ?3 AND request_preview LIKE ?4 ESCAPE '\\'
+                     ORDER BY id",
+                )
+                .bind(project)
+                .bind(entry.id)
+                .bind(FOLLOW_UP_WINDOW)
+                .bind(format!("%{}%", like_escape(&job)))
+                .fetch_all(pool)
+                .await
+                .unwrap_or_default();
+                entry.follow_ups.extend(later);
+            }
+            entry.follow_ups.sort_unstable();
+            entry.follow_ups.dedup();
+        }
+        if let Some(origin) = entry.origin_call_id {
+            entry.origin_prompt = call_prompt(pool, origin).await;
+        }
+    }
+}
+
+/// The prompt of one call: stored, else read from its request preview.
+async fn call_prompt(pool: &sqlx::SqlitePool, id: i64) -> Option<String> {
+    let (tool, prompt, request): (String, Option<String>, Option<String>) =
+        sqlx::query_as("SELECT tool, prompt, request_preview FROM mcp_call_log WHERE id = ?1")
+            .bind(id)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten()?;
+    prompt
+        .filter(|p| !p.trim().is_empty())
+        .or_else(|| request.and_then(|r| crate::call_links::links_from_preview(&tool, &r).prompt))
 }
 
 /// Markdown table of a call-log page.
@@ -815,6 +1088,22 @@ pub fn stash_cli_output(tool: &str, printed: &str) {
     }
 }
 
+static CLI_LINKS: std::sync::Mutex<Option<crate::call_links::CallLinks>> =
+    std::sync::Mutex::new(None);
+
+/// Keep the prompt and follow-up link of the tool a CLI command ran in-process
+/// (`ax turn begin` reads its prompt from stdin, so the command line lacks it).
+pub fn stash_cli_call_links(tool: &str, args: &Value) {
+    let links = crate::call_links::links_from_args(tool, args);
+    if links.prompt.is_some() || links.follow_up.is_some() {
+        *CLI_LINKS.lock().unwrap_or_else(|e| e.into_inner()) = Some(links);
+    }
+}
+
+fn take_cli_links() -> Option<crate::call_links::CallLinks> {
+    CLI_LINKS.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
 fn take_cli_stash() -> Option<CliStash> {
     CLI_STASH.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
@@ -870,6 +1159,10 @@ pub async fn flush_cli_call(
         }
     }
     let tool_name = tool.clone();
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let links =
+        take_cli_links().unwrap_or_else(|| crate::call_links::links_from_argv(&tool, &argv));
+    let noise_ratio = crate::call_links::noise_ratio_of(&structured);
     record_mcp_call(McpCallRecord {
         tool,
         project: project.map(|p| p.display().to_string()),
@@ -888,6 +1181,9 @@ pub async fn flush_cli_call(
         internal: is_internal_tool(&tool_name),
         request_preview: stored_preview(Some(&cli_command_line())),
         session_id,
+        prompt: links.prompt,
+        follow_up: links.follow_up,
+        noise_ratio,
     })
     .await
 }
@@ -1497,7 +1793,7 @@ pub async fn query_savings_summary(q: &SavingsQuery) -> Result<SavingsSummary, S
                 COALESCE(SUM(CASE WHEN savings_eligible = 1 THEN counterfactual_files ELSE 0 END), 0) AS counterfactual_files,
                 COALESCE(SUM(CASE WHEN savings_eligible = 1 THEN counterfactual_tokens_est ELSE 0 END), 0) AS counterfactual_tokens_est,
                 COALESCE(SUM(CASE WHEN savings_eligible = 1 THEN response_tokens_est ELSE 0 END), 0) AS graph_response_tokens_est,
-                COALESCE(SUM(response_tokens_est), 0) AS response_tokens_est,
+                COALESCE(SUM(CASE WHEN internal = 0 THEN response_tokens_est ELSE 0 END), 0) AS response_tokens_est,
                 COALESCE(SUM(CASE WHEN savings_eligible = 1 THEN counterfactual_exact_files ELSE 0 END), 0) AS counterfactual_exact_files,
                 COUNT(DISTINCT CASE WHEN project IS NOT NULL AND project != '' THEN project END) AS projects_active,
                 COALESCE(AVG(CASE WHEN duration_ms IS NOT NULL THEN duration_ms END), 0.0) AS avg_duration_raw,
@@ -2565,12 +2861,33 @@ async fn parse_transcript(
 }
 
 async fn import_claude_file(path: &Path, roots: &[String]) -> Result<bool, String> {
-    let session_id = path
+    let session_id = claude_session_id(path);
+    import_transcript("claude", &session_id, path, roots, process_claude_line).await
+}
+
+/// The session id of a Claude Code transcript: the file name, and for a
+/// subagent's transcript (`{slug}/{session}/subagents/agent-{id}.jsonl`) the
+/// parent session and the agent, `{session}/agent-{id}`. A subagent's model
+/// calls are its own API calls; they are in no other transcript.
+fn claude_session_id(path: &Path) -> String {
+    let stem = path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("unknown")
         .to_string();
-    import_transcript("claude", &session_id, path, roots, process_claude_line).await
+    match claude_subagent_parent(path) {
+        Some(parent) => format!("{parent}/{stem}"),
+        None => stem,
+    }
+}
+
+/// The parent session folder name when `path` is a subagent transcript.
+fn claude_subagent_parent(path: &Path) -> Option<&str> {
+    let dir = path.parent()?;
+    if dir.file_name()?.to_str()? != "subagents" {
+        return None;
+    }
+    dir.parent()?.file_name()?.to_str()
 }
 
 async fn import_cursor_file(path: &Path, roots: &[String]) -> Result<bool, String> {
@@ -2708,6 +3025,9 @@ fn transcript_project(agent: &str, path: &Path, roots: &[String]) -> Option<Stri
         path.ancestors()
             .find(|a| a.file_name().and_then(|n| n.to_str()) == Some("agent-transcripts"))?
             .parent()?
+    } else if claude_subagent_parent(path).is_some() {
+        // {slug}/{session}/subagents/agent-{id}.jsonl
+        path.parent()?.parent()?.parent()?
     } else {
         path.parent()?
     };
@@ -2762,11 +3082,19 @@ fn cursor_transcript_matches(path: &Path) -> bool {
     parent_name.is_some() && parent_name == file_stem
 }
 
-/// Claude Code stores one transcript per chat as `{slug}/{id}.jsonl`; the
-/// transcripts of its subagents are part of that chat and are not counted twice.
+/// A Claude Code transcript: a chat's `{slug}/{id}.jsonl`, or a subagent's
+/// `{slug}/{id}/subagents/agent-{a}.jsonl`. A subagent's responses carry
+/// message ids no chat transcript holds (checked on 14,415 December
+/// responses: no overlap), so leaving them out undercounted the model calls by
+/// about a third.
 fn claude_transcript_matches(path: &Path) -> bool {
-    path.extension().and_then(|e| e.to_str()) == Some("jsonl")
-        && !path.to_string_lossy().contains("subagents")
+    if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+        return false;
+    }
+    let in_subagents = path
+        .components()
+        .any(|c| c.as_os_str() == std::ffi::OsStr::new("subagents"));
+    !in_subagents || claude_subagent_parent(path).is_some()
 }
 
 /// The transcript files of one agent under `dir`. A missing folder has none.
@@ -3385,6 +3713,29 @@ mod tests {
     }
 
     #[test]
+    fn claude_subagent_transcripts_are_their_own_sessions_of_the_chat_project() {
+        let chat = Path::new("/h/.claude/projects/-p-app/abc.jsonl");
+        let sub = Path::new("/h/.claude/projects/-p-app/abc/subagents/agent-a1.jsonl");
+        assert!(claude_transcript_matches(chat));
+        assert!(claude_transcript_matches(sub));
+        // Only a subagents folder directly under a chat counts.
+        assert!(!claude_transcript_matches(Path::new(
+            "/h/.claude/projects/-p-app/abc/subagents/deep/agent-a1.jsonl"
+        )));
+        assert_eq!(claude_session_id(chat), "abc");
+        assert_eq!(claude_session_id(sub), "abc/agent-a1");
+        let roots = vec!["/p/app".to_string()];
+        assert_eq!(
+            transcript_project("claude", sub, &roots).as_deref(),
+            Some("/p/app")
+        );
+        assert_eq!(
+            transcript_project("claude", chat, &roots).as_deref(),
+            Some("/p/app")
+        );
+    }
+
+    #[test]
     fn claude_tool_classification() {
         let mut acc = SessionAccum::default();
         classify_claude_tool("Read", &mut acc);
@@ -3520,6 +3871,50 @@ mod tests {
         let got: Vec<f64> = summary.daily.iter().map(|d| d.cost_saved_usd_est).collect();
         assert_eq!(got, expected);
         assert!(scans <= 1, "{scans} catalog reads for {} days", got.len());
+    }
+
+    #[tokio::test]
+    async fn call_log_windows_count_every_call_and_read_any_offset() {
+        let _env = UsageDbEnv::new().await;
+        let pool = open_pool().await.expect("pool");
+        // 250 calls: every tenth failed, every fifth saved tokens.
+        for n in 0..250_i64 {
+            sqlx::query("INSERT INTO mcp_call_log(tool,project,response_chars,response_tokens_est,ok,created_at,tokens_saved_est) VALUES (?, '/p', 1, 10, ?, ?, ?)")
+                .bind(if n % 2 == 0 { "ax_explore" } else { "ax_search" })
+                .bind(if n % 10 == 0 { 0 } else { 1 })
+                .bind(1_000 + n)
+                .bind(if n % 5 == 0 { Some(100_i64) } else { Some(0) })
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        assert_eq!(mcp_call_count("/p", None, None, None, None).await.unwrap(), 250);
+        assert_eq!(mcp_call_count("/p", None, Some("ax_explore"), None, None).await.unwrap(), 125);
+        assert_eq!(mcp_call_count("/p", None, None, None, Some("failed")).await.unwrap(), 25);
+        assert_eq!(mcp_call_count("/p", None, None, None, Some("saving")).await.unwrap(), 50);
+        assert_eq!(mcp_call_count("/other", None, None, None, None).await.unwrap(), 0);
+
+        let head = mcp_call_window("/p", Some(100), 0, None, None, None, None).await.unwrap();
+        assert_eq!(head.len(), 100);
+        // The last window: the 50 oldest calls, newest first, with nothing read in between.
+        let pin = head[0].id + 1;
+        let last = mcp_call_window("/p", Some(100), 200, Some(pin), None, None, None).await.unwrap();
+        assert_eq!(last.len(), 50);
+        assert!(last.windows(2).all(|w| w[0].id > w[1].id));
+        assert_eq!(last.first().unwrap().id, head.last().unwrap().id - 101);
+        assert_eq!(last.last().unwrap().id, head.last().unwrap().id - 150);
+        // A call that comes later does not move the pinned window.
+        sqlx::query("INSERT INTO mcp_call_log(tool,project,response_chars,response_tokens_est,ok,created_at) VALUES ('ax_node','/p',1,1,1,9999)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let again = mcp_call_window("/p", Some(100), 200, Some(pin), None, None, None).await.unwrap();
+        assert_eq!(again.iter().map(|c| c.id).collect::<Vec<_>>(), last.iter().map(|c| c.id).collect::<Vec<_>>());
+        assert_eq!(mcp_call_count("/p", Some(pin), None, None, None).await.unwrap(), 250);
+        // Filters hold in the window too.
+        let failed = mcp_call_window("/p", Some(100), 20, None, None, None, Some("failed")).await.unwrap();
+        assert_eq!(failed.len(), 5);
+        assert!(failed.iter().all(|c| !c.ok));
     }
 
     async fn session_counts(session_id: &str) -> (Option<String>, i64, i64, i64) {
@@ -3686,6 +4081,9 @@ mod tests {
             internal: false,
             request_preview: None,
             session_id: None,
+            prompt: None,
+            follow_up: None,
+            noise_ratio: None,
         })
         .await
         .expect("mcp insert");
@@ -3710,6 +4108,57 @@ mod tests {
             summary.tokens_saved_est,
             summary.cli_tokens_saved_est + 9,
             "combined total includes the CLI explore row and the MCP row"
+        );
+    }
+
+    /// An internal call (ax-admin's own) keeps the tokens it sent on its row,
+    /// and the totals still leave it out.
+    #[tokio::test]
+    async fn an_internal_call_keeps_its_tokens_out_of_the_totals() {
+        let _env = UsageDbEnv::new().await;
+        let pool = open_pool().await.expect("pool");
+        for (internal, tokens) in [(true, 77), (false, 5)] {
+            record_mcp_call(McpCallRecord {
+                tool: "ax_cache_status".into(),
+                project: Some("/tmp/ax".into()),
+                response_chars: 325,
+                response_tokens_est: tokens,
+                counterfactual_files: None,
+                counterfactual_exact_files: None,
+                counterfactual_tokens_est: None,
+                tokens_saved_est: None,
+                duration_ms: Some(1),
+                ok: true,
+                savings_eligible: false,
+                response_preview: None,
+                counterfactual_preview: None,
+                transport: "mcp".into(),
+                internal,
+                request_preview: None,
+                session_id: None,
+                prompt: None,
+                follow_up: None,
+                noise_ratio: None,
+            })
+            .await
+            .expect("insert");
+        }
+        let stored: i64 =
+            sqlx::query_scalar("SELECT response_tokens_est FROM mcp_call_log WHERE internal = 1")
+                .fetch_one(&pool)
+                .await
+                .expect("internal row");
+        assert_eq!(stored, 77, "the row says what was sent");
+        let summary = query_savings_summary(&SavingsQuery {
+            period: UsagePeriod::Week,
+            from: None,
+            to: None,
+        })
+        .await
+        .expect("summary");
+        assert_eq!(
+            summary.response_tokens_est, 5,
+            "internal tokens are not counted"
         );
     }
 
@@ -3793,6 +4242,9 @@ mod tests {
             internal: false,
             request_preview: None,
             session_id: None,
+            prompt: None,
+            follow_up: None,
+            noise_ratio: None,
         }
     }
 
@@ -3856,6 +4308,149 @@ mod tests {
             .await
             .expect("unknown chat");
         assert!(nobody.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_prompt_call_and_its_model_job_follow_up_are_linked() {
+        let _env = UsageDbEnv::new().await;
+        let project = Some("/tmp/ax".to_string());
+        let ask = serde_json::json!({"prompt": "admin polish: the call log"});
+        let links = crate::call_links::links_from_args("ax_preflight", &ask);
+        record_mcp_call(McpCallRecord {
+            tool: "ax_preflight".into(),
+            project: project.clone(),
+            response_preview: Some(
+                "<ax_model_pending job=\"pf_7a33fb711537\" wait=\"ax preflight --model-job pf_7a33fb711537 --wait\"/>"
+                    .into(),
+            ),
+            request_preview: request_preview_of(&ask),
+            prompt: links.prompt,
+            follow_up: links.follow_up,
+            ..sample_record()
+        })
+        .await
+        .expect("prompt call");
+        // An unrelated call in between is not the origin.
+        record_mcp_call(McpCallRecord {
+            tool: "ax_preflight".into(),
+            project: project.clone(),
+            response_preview: Some("<ax_model_pending job=\"pf_other\"/>".into()),
+            ..sample_record()
+        })
+        .await
+        .expect("other call");
+        let follow = serde_json::json!({"modelJob": "pf_7a33fb711537"});
+        let links = crate::call_links::links_from_args("ax_preflight", &follow);
+        let result = serde_json::json!({"text": "x", "noise": {"ratio": 0.25, "noiseChars": 25, "totalChars": 100}});
+        record_mcp_call(McpCallRecord {
+            tool: "ax_preflight".into(),
+            project: project.clone(),
+            response_chars: 7_127,
+            response_preview: Some("# Ax context".into()),
+            request_preview: request_preview_of(&follow),
+            prompt: links.prompt,
+            follow_up: links.follow_up,
+            noise_ratio: crate::call_links::noise_ratio_of(&result),
+            ..sample_record()
+        })
+        .await
+        .expect("follow-up");
+
+        let calls = recent_mcp_calls("/tmp/ax", None, None, None, None)
+            .await
+            .expect("calls");
+        let (follow_up, other, origin) = (&calls[0], &calls[1], &calls[2]);
+        assert_eq!(origin.prompt.as_deref(), Some("admin polish: the call log"));
+        assert_eq!(origin.follow_ups, [follow_up.id]);
+        assert!(other.follow_ups.is_empty());
+        assert_eq!(follow_up.prompt, None);
+        assert_eq!(follow_up.origin_call_id, Some(origin.id));
+        assert_eq!(
+            follow_up.origin_prompt.as_deref(),
+            Some("admin polish: the call log")
+        );
+        assert_eq!(follow_up.noise_ratio, Some(0.25));
+        assert_eq!(follow_up.response_chars, 7_127);
+        assert_eq!(follow_up.response_kept_chars, Some(12));
+        let stored: Option<i64> =
+            sqlx::query_scalar("SELECT origin_call_id FROM mcp_call_log WHERE id = ?")
+                .bind(follow_up.id)
+                .fetch_one(&open_pool().await.unwrap())
+                .await
+                .unwrap();
+        assert_eq!(stored, Some(origin.id));
+        let json = serde_json::to_value(follow_up).unwrap();
+        assert_eq!(json["originCallId"], origin.id);
+        assert_eq!(json["noiseRatio"], 0.25);
+
+        let noise = mcp_call_noise("/tmp/ax", None, None).await.expect("noise");
+        assert_eq!(noise.calls, 1);
+        assert_eq!(noise.average, Some(0.25));
+    }
+
+    #[tokio::test]
+    async fn older_rows_show_their_prompt_and_follow_up_from_the_previews() {
+        let _env = UsageDbEnv::new().await;
+        let pool = open_pool().await.unwrap();
+        // Rows as ax wrote them before it stored a prompt or an origin.
+        for (request, response) in [
+            (
+                "preflight --prompt admin polish: rows and links --session axs_1",
+                "<ax_model_pending job=\"pf_7a33fb711537\"/>",
+            ),
+            ("explore --query unrelated", "graph answer"),
+            (
+                "preflight --model-job pf_7a33fb711537 --skip",
+                "# Ax context",
+            ),
+        ] {
+            let tool = if request.starts_with("explore") {
+                "ax_explore"
+            } else {
+                "ax_preflight"
+            };
+            sqlx::query(
+                "INSERT INTO mcp_call_log (tool, project, response_chars, response_tokens_est, ok,
+                 created_at, transport, request_preview, response_preview)
+                 VALUES (?, '/tmp/ax', 1, 1, 1, 1, 'cli', ?, ?)",
+            )
+            .bind(tool)
+            .bind(request)
+            .bind(response)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let calls = recent_mcp_calls("/tmp/ax", None, None, None, None)
+            .await
+            .expect("calls");
+        let (follow_up, origin) = (&calls[0], &calls[2]);
+        assert_eq!(
+            origin.prompt.as_deref(),
+            Some("admin polish: rows and links")
+        );
+        assert_eq!(origin.follow_ups, [follow_up.id]);
+        assert_eq!(follow_up.prompt, None);
+        assert_eq!(follow_up.origin_call_id, Some(origin.id));
+        assert_eq!(
+            follow_up.origin_prompt.as_deref(),
+            Some("admin polish: rows and links")
+        );
+        assert_eq!(calls[1].prompt, None);
+        // One call alone links the same way.
+        let one = mcp_call_entry("/tmp/ax", follow_up.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(one.origin_call_id, Some(origin.id));
+        // Nothing was written back.
+        let stored: Option<i64> =
+            sqlx::query_scalar("SELECT origin_call_id FROM mcp_call_log WHERE id = ?")
+                .bind(follow_up.id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(stored, None);
     }
 
     #[tokio::test]

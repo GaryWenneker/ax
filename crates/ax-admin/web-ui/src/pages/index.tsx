@@ -22,6 +22,7 @@ import { PolicyPage } from './policy';
 import { SettingsPage } from './settings';
 import { SpecsPage } from './specs';
 import { ToolsPage } from './tools';
+import { EnvironmentsPage } from './environments';
 import { AuditPage, BudgetsPage, OverviewPage as AgentOverviewPage, RunsPage, VendorsPage, WorkersPage, WorkflowsPage } from './orchestration';
 import { EventsPage, SchedulesPage } from './orchestrationScheduling';
 
@@ -29,7 +30,7 @@ export function PageView({ page, tools, pages }: { page: PageId; tools: readonly
   switch (page) {
     case 'overview': return <OverviewPage tools={tools} pages={pages} />;
     case 'memory-vault': return <VaultPage tools={tools} pages={pages} />;
-    case 'memory-history': return <HistoryPage />;
+    case 'memory-history': return <HistoryPage pages={pages} />;
     case 'memory-notes': return <ProjectMemoryPage />;
     case 'memory-intel': return <IntelPage pages={pages} />;
     case 'memory-artifacts': return <ArtifactsPage pages={pages} />;
@@ -50,6 +51,7 @@ export function PageView({ page, tools, pages }: { page: PageId; tools: readonly
     case 'code-files': return <FilesPage />;
     case 'activity-usage': return <UsagePage tools={tools} />;
     case 'activity-logs': return <LogsPage pages={pages} />;
+    case 'system-environments': return <EnvironmentsPage />;
     case 'tools': return <ToolsPage tools={tools} />;
     case 'agent-overview': return <AgentOverviewPage />;
     case 'agent-schedules': return <SchedulesPage />;

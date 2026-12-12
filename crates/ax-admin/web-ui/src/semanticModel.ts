@@ -65,10 +65,14 @@ export interface Source {
   source: string;
   reachable: boolean;
   error: string | null;
+  /** False for a fallback that was not asked because the source answered. */
+  needed: boolean;
 }
 
 export interface Reachability {
   reachable: boolean;
+  /** The source downloads come from: `github`, else `huggingface`, else none. */
+  source: string | null;
   sources: Source[];
 }
 
@@ -193,18 +197,39 @@ export function parseProgress(raw: unknown): Download | null {
 /** `action=check`. */
 export function parseCheck(raw: unknown): Reachability | null {
   if (!isRecord(raw) || !Array.isArray(raw.sources)) return null;
-  const sources = raw.sources.filter(isRecord).map((s) => ({ source: text(s.source), reachable: s.reachable === true, error: text(s.error) || null }));
-  return { reachable: sources.some((s) => s.reachable), sources };
+  const sources = raw.sources.filter(isRecord).map((s) => ({ source: text(s.source), reachable: s.reachable === true, error: text(s.error) || null, needed: s.needed !== false }));
+  const source = text(raw.source) || sources.find((s) => s.reachable)?.source || null;
+  return { reachable: sources.some((s) => s.reachable), source, sources };
 }
 
 const SOURCE_NAMES: Record<string, string> = { github: 'GitHub', huggingface: 'Hugging Face' };
 
-/** "GitHub reachable" or "GitHub blocked: <error>", one per source. */
-export function reachabilityLines(check: Reachability): string[] {
+export interface ReachabilityLine {
+  text: string;
+  /** `ok`: the source in use; `muted`: a fallback nobody needs; `bad`: blocked and needed. */
+  tone: 'ok' | 'muted' | 'bad';
+}
+
+/**
+ * One line per source. GitHub (the release `models-1`) is the source; Hugging Face is
+ * only a fallback, so when GitHub answers a blocked Hugging Face is no problem and shows
+ * muted as "fallback, not needed".
+ */
+export function reachabilityParts(check: Reachability): ReachabilityLine[] {
+  const githubOk = check.sources.some((s) => s.source === 'github' && s.reachable);
   return check.sources.map((s) => {
     const name = SOURCE_NAMES[s.source] ?? s.source;
-    return s.reachable ? `${name} reachable` : `${name} blocked: ${s.error ?? 'no answer'}`;
+    if (s.source === 'github') {
+      return s.reachable ? { text: `${name} reachable · the source`, tone: 'ok' } : { text: `${name} blocked: ${s.error ?? 'no answer'}`, tone: 'bad' };
+    }
+    if (!s.needed || githubOk) return { text: `${name}: fallback, not needed`, tone: 'muted' };
+    return s.reachable ? { text: `${name} reachable · used as fallback`, tone: 'ok' } : { text: `${name} blocked: ${s.error ?? 'no answer'}`, tone: 'bad' };
   });
+}
+
+/** The lines of `reachabilityParts` as plain text. */
+export function reachabilityLines(check: Reachability): string[] {
+  return reachabilityParts(check).map((l) => l.text);
 }
 
 export function percent(d: Download): number {

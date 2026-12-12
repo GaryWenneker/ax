@@ -7,7 +7,41 @@
 use std::path::Path;
 use std::process::Command;
 
+/// Stamps the program with its commit and build time, for "when was this built?".
+fn stamp() {
+    let git = |args: &[&str]| -> Option<String> {
+        let out = Command::new("git").args(args).output().ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+    println!("cargo:rerun-if-changed=src");
+    for name in ["HEAD", "index"] {
+        if let Some(path) = git(&["rev-parse", "--git-path", name]) {
+            println!("cargo:rerun-if-changed={path}");
+        }
+    }
+    let commit = git(&["rev-parse", "--short=9", "HEAD"])
+        .map(|hash| {
+            let dirty = git(&["status", "--porcelain", "--untracked-files=no"]).is_some();
+            if dirty {
+                format!("{hash}-dirty")
+            } else {
+                hash
+            }
+        })
+        .unwrap_or_default();
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    println!("cargo:rustc-env=AX_ADMIN_BUILD_COMMIT={commit}");
+    println!("cargo:rustc-env=AX_ADMIN_BUILD_EPOCH={secs}");
+}
+
 fn main() {
+    stamp();
     // Without the interface in the program there is nothing to build or stage.
     if std::env::var_os("CARGO_FEATURE_EMBED_UI").is_none() {
         return;

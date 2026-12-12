@@ -2,7 +2,7 @@
 
 use crate::context_cache::{cache_enabled, cache_threshold, context_cache_counts};
 use crate::store::open_pool;
-use crate::tokenizer::{token_cache_status, TokenCacheStatus};
+use crate::tokenizer::{shared_token_cache_counters, token_cache_status, TokenCacheStatus};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CacheStatusSnapshot {
@@ -55,6 +55,13 @@ pub async fn load_cache_status(session: Option<&str>) -> CacheStatusSnapshot {
     };
     match open_pool().await {
         Ok(pool) => {
+            // Hits and misses of every process, not only this one: the server
+            // AX Admin asks rarely counts file tokens itself.
+            if let Some((hits, misses, evictions)) = shared_token_cache_counters(&pool).await {
+                snap.tokens.hits = hits;
+                snap.tokens.misses = misses;
+                snap.tokens.evictions = evictions;
+            }
             let now = chrono::Utc::now().timestamp();
             let session_for_counts = if known { session } else { None };
             match context_cache_counts(&pool, now, session_for_counts).await {

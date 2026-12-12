@@ -2,6 +2,7 @@
 // Fields are checked one by one; some numbers only exist in the report text.
 
 type Fields = Record<string, unknown>;
+import { UI_LOCALE } from './locale.ts';
 const fields = (v: unknown): Fields => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Fields) : {});
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
@@ -21,12 +22,16 @@ export interface Budget {
 }
 
 export type BudgetCurrency = 'USD' | 'EUR';
+/** How model calls are paid: per token through the API, or a fixed plan. */
+export type Billing = 'api' | 'subscription';
 
 export interface BudgetSettings {
   enabled: boolean;
   monthly: number;
   currency: BudgetCurrency;
   usdPerEur: number | null;
+  /** api (default): list prices are spend. subscription: they are an API-equivalent value only. */
+  billing: Billing;
   workingDays: number;
   /** When the budget was last reset, in Unix milliseconds; null or absent when it was not. */
   resetAt?: number | null;
@@ -54,6 +59,7 @@ function settingsFrom(v: unknown): BudgetSettings | null {
     monthly: num(s.monthly) ?? 0,
     currency: s.currency === 'EUR' ? 'EUR' : 'USD',
     usdPerEur: num(s.usdPerEur),
+    billing: s.billing === 'subscription' ? 'subscription' : 'api',
     workingDays: num(s.workingDays) ?? 22,
     resetAt: num(s.resetAt),
   };
@@ -91,7 +97,8 @@ export function budgetFrom(structured: unknown, text: string): Budget | null {
     decision: decision || 'unknown',
     enforced: f.enforced === true,
     note: str(f.note),
-    percentUsed: fromText ?? (settings?.enabled ? month?.usagePercent ?? null : null),
+    // On a subscription list prices are not spend, so there is no share of the budget.
+    percentUsed: settings?.billing === 'subscription' ? null : fromText ?? (settings?.enabled ? month?.usagePercent ?? null : null),
     amount: amount?.[1]?.trim() || (settings?.enabled && settings.monthly > 0 ? money(settings.monthly, settings.currency) : ''),
     settings,
     month,
@@ -104,6 +111,7 @@ export interface BudgetDraft {
   monthly: string;
   currency: BudgetCurrency;
   usdPerEur: string;
+  billing: Billing;
   workingDays: string;
 }
 
@@ -113,6 +121,7 @@ export function budgetDraftFrom(settings: BudgetSettings | null): BudgetDraft {
     monthly: settings && settings.monthly > 0 ? String(settings.monthly) : '',
     currency: settings?.currency ?? 'USD',
     usdPerEur: settings?.usdPerEur ? String(settings.usdPerEur) : '',
+    billing: settings?.billing ?? 'api',
     workingDays: String(settings?.workingDays ?? 22),
   };
 }
@@ -135,12 +144,13 @@ export function budgetDraftProblem(d: BudgetDraft): string | null {
 
 /** Arguments for `ax_budget` action=set. Switching off keeps the stored amount. */
 export function budgetSetArgs(d: BudgetDraft): Record<string, unknown> {
-  if (!d.enabled) return { action: 'set', enabled: false };
+  if (!d.enabled) return { action: 'set', enabled: false, billing: d.billing };
   const args: Record<string, unknown> = {
     action: 'set',
     enabled: true,
     monthly: decimal(d.monthly),
     currency: d.currency,
+    billing: d.billing,
     workingDays: Number(d.workingDays.trim()),
   };
   if (d.currency === 'EUR') args.usdPerEur = decimal(d.usdPerEur);
@@ -238,7 +248,7 @@ export function adviceFrom(structured: unknown): { items: Advice[]; avoidableTok
 export function money(value: number | null, currency: string): string {
   if (value === null) return '–';
   try {
-    return new Intl.NumberFormat(undefined, { style: 'currency', currency }).format(value);
+    return new Intl.NumberFormat(UI_LOCALE, { style: 'currency', currency }).format(value);
   } catch {
     return `${value.toFixed(2)} ${currency}`;
   }
@@ -443,4 +453,97 @@ export function noSavingsReason(savings: MonthSavings | null): string | null {
   }
   const tools = savings.topTools.map((t) => `${t.tool} (${t.calls.toLocaleString('en-US')})`).join(', ');
   return `${calls} this month${tools ? `: ${tools}` : ''}. None asked the graph, so nothing was saved.`;
+}
+
+/**
+ * A USD amount in the budget's currency: catalog prices are USD, and a euro
+ * budget converts them with its own `usdPerEur` (amount / rate). Without a
+ * euro rate the amount stays in USD, so one card never mixes $ and €.
+ */
+export function inBudgetCurrency(usd: number, settings: BudgetSettings | null): { value: number; currency: BudgetCurrency } {
+  if (settings?.currency === 'EUR' && settings.usdPerEur && settings.usdPerEur > 0) return { value: usd / settings.usdPerEur, currency: 'EUR' };
+  return { value: usd, currency: 'USD' };
+}
+
+/** `inBudgetCurrency` written as money. */
+export function budgetMoney(usd: number | null, settings: BudgetSettings | null): string {
+  if (usd === null) return money(null, 'USD');
+  const { value, currency } = inBudgetCurrency(usd, settings);
+  return money(value, currency);
+}
+
+/** One tool's share of the period's savings (server-side `ax_logs` summary). */
+export interface SummaryToolSaving { tool: string; calls: number; sent: number; withoutAx: number; saved: number; percent: number }
+export interface SummaryToolUse { tool: string; calls: number; errors: number; tokens: number; saved: number }
+export interface SummaryBucket { start: number; end: number; saved: number; sent: number; calls: number }
+
+/** The Usage page's figures for one period, totalled by ax over every call of it. */
+export interface CallSummary {
+  calls: number;
+  errors: number;
+  internalCalls: number;
+  from: number | null;
+  to: number | null;
+  tokens: number;
+  saved: number;
+  withoutAx: number;
+  sent: number;
+  countingCalls: number;
+  savingCalls: number;
+  filesAvoided: number;
+  savedPerCall: number;
+  medianSaved: number;
+  best: { id: number; tool: string; at: number; saved: number; files: number | null } | null;
+  perTool: SummaryToolSaving[];
+  busiest: SummaryToolUse[];
+  timeline: SummaryBucket[];
+}
+
+/** `ax_logs` with `summary`: `{ summary: {...} }`; null from an older ax that answers a page instead. */
+export function callSummaryFrom(structured: unknown): CallSummary | null {
+  const raw = fields(structured).summary;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const s = fields(raw);
+  const rows = (v: unknown): Fields[] => (Array.isArray(v) ? v.map(fields) : []);
+  const n = (v: unknown) => num(v) ?? 0;
+  const best = s.best && typeof s.best === 'object' ? fields(s.best) : null;
+  return {
+    calls: n(s.calls),
+    errors: n(s.errors),
+    internalCalls: n(s.internalCalls),
+    from: num(s.from),
+    to: num(s.to),
+    tokens: n(s.tokens),
+    saved: n(s.saved),
+    withoutAx: n(s.withoutAx),
+    sent: n(s.sent),
+    countingCalls: n(s.countingCalls),
+    savingCalls: n(s.savingCalls),
+    filesAvoided: n(s.filesAvoided),
+    savedPerCall: n(s.savedPerCall),
+    medianSaved: n(s.medianSaved),
+    best: best && str(best.tool) ? { id: n(best.id), tool: str(best.tool), at: n(best.at), saved: n(best.saved), files: num(best.files) } : null,
+    perTool: rows(s.perTool).filter((t) => str(t.tool)).map((t) => {
+      const withoutAx = n(t.withoutAx);
+      const saved = n(t.saved);
+      return { tool: str(t.tool), calls: n(t.calls), sent: n(t.sent), withoutAx, saved, percent: withoutAx > 0 ? (saved / withoutAx) * 100 : 0 };
+    }),
+    busiest: rows(s.busiest).filter((t) => str(t.tool)).map((t) => ({ tool: str(t.tool), calls: n(t.calls), errors: n(t.errors), tokens: n(t.tokens), saved: n(t.saved) })),
+    timeline: rows(s.timeline).map((b) => ({ start: n(b.start), end: n(b.end), saved: n(b.saved), sent: n(b.sent), calls: n(b.calls) })),
+  };
+}
+
+/** Which calls a period covers, as `ax_logs` `summary` arguments. Today starts at local midnight; 7 days is the last 168 hours. */
+export function summaryArgs(period: 'latest-100' | 'latest-500' | 'today' | 'week', now: number): Record<string, unknown> {
+  switch (period) {
+    case 'latest-100': return { summary: { latest: 100, buckets: 24 } };
+    case 'latest-500': return { summary: { latest: 500, buckets: 24 } };
+    case 'today': return { summary: { since: new Date(new Date(now).setHours(0, 0, 0, 0)).getTime(), buckets: 24 } };
+    case 'week': return { summary: { since: now - 7 * 24 * 3600_000, buckets: 28 } };
+  }
+}
+
+/** `part / whole` as a whole percentage; 0 when there is no whole. */
+export function percentOf(part: number, whole: number): number {
+  return whole > 0 ? Math.round((part / whole) * 100) : 0;
 }

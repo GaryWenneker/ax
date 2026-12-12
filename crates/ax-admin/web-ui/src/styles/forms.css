@@ -187,23 +187,3 @@ form.drawer-editor { overflow-y: auto; }
 .tag-input { align-content: flex-start; max-height: 136px; overflow-y: auto; }
 form.drawer-editor :is(.form-grid, .form-rows) { max-width: none; }
 
-/* ---------- Settings: the global policy editor ---------- */
-.gp-editor { display: flex; flex-direction: column; gap: 20px; }
-.gp-editor-head { display: flex; align-items: flex-start; gap: 16px; padding-bottom: 16px; border-bottom: 1px solid var(--border); }
-.gp-editor-title { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-.gp-editor-title h3 { margin: 0; font-size: var(--fs-lg, 16px); font-weight: 600; color: var(--text-hi); }
-.gp-editor-title code { font-family: var(--font-mono); font-weight: 500; color: var(--accent-text); }
-.gp-editor-meta { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; }
-.gp-form { display: flex; flex-direction: column; gap: 24px; }
-.gp-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; min-height: 420px; }
-.gp-body .drawer-pane { min-height: 0; }
-.gp-body .drawer-textarea { min-height: 380px; }
-.gp-note { margin: 0; max-width: 80ch; }
-.gp-savebar {
-  position: sticky; bottom: 0; z-index: 2; margin: 0 calc(-1 * var(--card-pad-x, 16px)); padding: 12px var(--card-pad-x, 16px);
-  border-top: 1px solid var(--border); background: var(--bg-panel);
-}
-@media (max-width: 900px) { .gp-body { grid-template-columns: minmax(0, 1fr); } }
-/* The save bar sticks to the bottom of the page while the editor is open: the settings card
-   must not be a scroll container of its own for that. */
-.stg-body:has(.gp-editor), .stg-body:has(.gp-editor) .stg-panel { overflow: visible; }

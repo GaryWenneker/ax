@@ -4,6 +4,7 @@ import { callTool } from '../api';
 import { parseAnswerStatus, parsePoll, parseStart, prettyFences, startArgs, type AnswerStatus } from '../answerModel';
 import Markdown from './Markdown';
 import Thinking from '../ui/Thinking';
+import WritingMark from '../ui/WritingMark';
 
 export const ANSWER_TOOL = 'ax_answer';
 const POLL_MS = 150;
@@ -29,6 +30,8 @@ export interface ModelReply {
   text: string;
   reaction: string | null;
   tokensPerSec: number;
+  /** Who wrote it, after "by" ("Claude CLI", "ax's local model"). */
+  by?: string;
 }
 
 /**
@@ -58,7 +61,7 @@ export function useModelReply(question: string, ready: boolean, history: unknown
         if (!live) return;
         if (!p) { stop('failed'); return; }
         if (p.error && !p.text) { stop('failed'); return; }
-        setReply({ phase: p.done ? 'done' : p.text ? 'streaming' : 'thinking', text: p.text, reaction: p.reaction, tokensPerSec: p.tokensPerSec });
+        setReply({ phase: p.done ? 'done' : p.text ? 'streaming' : 'thinking', text: p.text, reaction: p.reaction, tokensPerSec: p.tokensPerSec, by: p.by });
         if (p.done) { finished = true; return; }
         timer = window.setTimeout(() => void poll(), POLL_MS);
       } catch {
@@ -99,8 +102,8 @@ export function ModelText({ reply }: { reply: ModelReply }) {
   if (reply.phase === 'thinking' || (reply.phase === 'streaming' && !text)) return <Thinking label="ax's model is writing" />;
   return (
     <div className="model-answer" aria-live="polite" aria-busy={!done} data-done={done} data-testid="model-answer">
-      <Markdown text={text} />
-      {!done && <span className="typewriter-caret" aria-hidden="true" />}
+      <Markdown text={text} urls />
+      {!done && <WritingMark />}
     </div>
   );
 }

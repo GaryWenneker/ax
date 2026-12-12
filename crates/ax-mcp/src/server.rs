@@ -358,6 +358,9 @@ async fn dispatch(
             "serverInfo": {
                 "name": "ax",
                 "version": env!("CARGO_PKG_VERSION"),
+                "commit": crate::build_info::COMMIT,
+                "builtAt": crate::build_info::local_time(crate::build_info::built_at_ms()),
+                "builtAtMs": crate::build_info::built_at_ms(),
                 "icons": [{
                     "src": concat!("data:image/png;base64,", include_str!("../assets/ax-icon.png.b64")),
                     "mimeType": "image/png",
@@ -441,23 +444,42 @@ fn attach_policy_session(engine: &mut McpEngine, mut args: Value) -> Value {
         .get(crate::tools::CHAT_ARG)
         .and_then(Value::as_str)
         .map(str::to_string);
-    let view = engine.policy_sessions().view(
+    // Bodies are only withheld for the caller that passes back the marker of
+    // the context they went to (`ctx`); see policy_session::AgentContext.
+    let ctx = args.get("ctx").and_then(Value::as_str).map(str::to_string);
+    let reset_after = engine
+        .project_root()
+        .and_then(|root| ax_usage::context_reset::last_reset_ms(root));
+    let view = engine.policy_sessions().view_context(
         chat.as_deref(),
+        ctx.as_deref(),
         std::time::Instant::now(),
         policy_session_ttl(),
+        reset_after,
     );
     if !args.is_object() {
         args = json!({});
     }
-    args[SESSION_ARG] = json!({ "client": view.client_name, "delivered": view.delivered, "reset": args.get("__axContextReset").and_then(Value::as_bool).unwrap_or(false) });
+    args[SESSION_ARG] = json!({
+        "client": view.client_name,
+        "delivered": view.delivered,
+        "ctx": view.ctx_id,
+        "ctxKnown": view.known,
+        "shownOnce": view.shown_once,
+        "reset": args.get("__axContextReset").and_then(Value::as_bool).unwrap_or(false),
+    });
     args
 }
 
 pub(crate) fn record_policy_delivery(engine: &mut McpEngine, mut value: Value) -> Value {
-    let Some(delivered) = value
-        .as_object_mut()
-        .and_then(|obj| obj.remove(DELIVERED_KEY))
-    else {
+    value = record_shown_once(engine, value);
+    let Some(obj) = value.as_object_mut() else {
+        return value;
+    };
+    let ctx = obj
+        .remove(CTX_KEY)
+        .and_then(|v| v.as_str().map(str::to_string));
+    let Some(delivered) = obj.remove(DELIVERED_KEY) else {
         return value;
     };
     let pairs: Vec<(String, u64)> = delivered
@@ -466,7 +488,31 @@ pub(crate) fn record_policy_delivery(engine: &mut McpEngine, mut value: Value) -
         .flatten()
         .filter_map(|pair| Some((pair.get(0)?.as_str()?.to_string(), pair.get(1)?.as_u64()?)))
         .collect();
-    engine.policy_sessions().record(pairs);
+    match ctx {
+        Some(ctx) => engine.policy_sessions().record_context(&ctx, pairs),
+        None => engine.policy_sessions().record(pairs),
+    }
+    value
+}
+
+/// Private result key: notices preflight showed that appear once per session.
+pub(crate) const SHOWN_ONCE_KEY: &str = "__axShownOnce";
+/// Private result key: the context marker the delivered bodies belong to.
+pub(crate) const CTX_KEY: &str = "__axCtx";
+
+pub(crate) fn record_shown_once(engine: &mut McpEngine, mut value: Value) -> Value {
+    if let Some(names) = value
+        .as_object_mut()
+        .and_then(|obj| obj.remove(SHOWN_ONCE_KEY))
+    {
+        let names: Vec<String> = names
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|n| n.as_str().map(str::to_string))
+            .collect();
+        engine.policy_sessions().mark_shown(names);
+    }
     value
 }
 
@@ -622,6 +668,8 @@ async fn call_tool_and_wrap_as(
     let internal =
         ax_usage::is_internal_tool(name) || engine.policy_sessions().client_name() == "ax-admin";
     let request_preview = ax_usage::request_preview_of(&args);
+    // The user prompt the call carries and the earlier call a follow-up continues.
+    let links = ax_usage::call_links::links_from_args(name, &args);
     let started = std::time::Instant::now();
     let (args, conversation, graph_conversation) = prepare_call_args(engine, name, args);
     let session_write = name == "ax_session"
@@ -650,7 +698,7 @@ async fn call_tool_and_wrap_as(
     if let Some(root) = reuse_root {
         if let Some(hit) = confirmed_reuse_hit(engine, root, &graph_conversation, name, &args).await
         {
-            let (wrapped, text, sent, avoided) = reuse_hit_reply(&hit);
+            let (wrapped, text, _sent, avoided) = reuse_hit_reply(&hit);
             // A failed hit counter only under-reports savings; the reply is already decided.
             let _ = ax_usage::reuse_record_hit(root, &hit.key, avoided).await;
             if verbose {
@@ -660,8 +708,8 @@ async fn call_tool_and_wrap_as(
                 spawn_record_mcp_call(McpCallRecord {
                     tool: name.to_string(),
                     project: project_root.map(|p| p.display().to_string()),
-                    response_chars: text.len() as i64,
-                    response_tokens_est: sent,
+                    response_chars: sent_text(&wrapped).len() as i64,
+                    response_tokens_est: ax_usage::count_tokens(&sent_text(&wrapped)) as i64,
                     counterfactual_files: None,
                     counterfactual_exact_files: None,
                     counterfactual_tokens_est: Some(hit.original_tokens),
@@ -675,6 +723,9 @@ async fn call_tool_and_wrap_as(
                     internal,
                     request_preview: request_preview.clone(),
                     session_id: Some(conversation.clone()),
+                    prompt: links.prompt.clone(),
+                    follow_up: links.follow_up.clone(),
+                    noise_ratio: None,
                 });
             }
             return Ok(wrapped);
@@ -772,56 +823,55 @@ async fn call_tool_and_wrap_as(
                 }
             }
             let cached = ax_usage::cache_project_reply(project_root, name, &annotated).await;
-            let (model_text, structured, hint, response_tokens, response_chars, tokens_saved) =
-                match &cached {
-                    ax_usage::CacheOutcome::Stubbed {
-                        text: stub,
+            let (model_text, structured, hint, _, _, tokens_saved) = match &cached {
+                ax_usage::CacheOutcome::Stubbed {
+                    text: stub,
+                    id,
+                    original_tokens,
+                    sent_tokens,
+                    removed_tokens,
+                } => {
+                    if let Some(line) = ax_usage::format_context_store_line(
+                        crate::verbose::trace_session().as_deref(),
                         id,
-                        original_tokens,
-                        sent_tokens,
-                        removed_tokens,
-                    } => {
-                        if let Some(line) = ax_usage::format_context_store_line(
-                            crate::verbose::trace_session().as_deref(),
-                            id,
-                            *original_tokens,
-                            *sent_tokens,
-                            *removed_tokens,
-                        ) {
-                            push_line(line);
-                        }
-                        let saved = if est.savings_eligible {
-                            est.tokens_saved_est.saturating_add(*removed_tokens)
-                        } else {
-                            est.tokens_saved_est
-                        };
-                        (
-                            stub.clone(),
-                            Some(json!({
-                                "contextCacheId": id,
-                                "originalTokens": original_tokens,
-                                "sentTokens": sent_tokens,
-                                "removedTokens": removed_tokens,
-                                "tokenMeasurement": if ax_usage::tokenizer_available() { "o200k_base" } else { "estimate" },
-                            })),
-                            None,
-                            *sent_tokens,
-                            stub.len() as i64,
-                            saved,
-                        )
+                        *original_tokens,
+                        *sent_tokens,
+                        *removed_tokens,
+                    ) {
+                        push_line(line);
                     }
-                    ax_usage::CacheOutcome::Passthrough => {
-                        let model_text = annotated.clone();
-                        (
-                            model_text.clone(),
-                            structured,
-                            token_budget_hint(name, est.response_tokens_est),
-                            est.response_tokens_est,
-                            model_text.len() as i64,
-                            est.tokens_saved_est,
-                        )
-                    }
-                };
+                    let saved = if est.savings_eligible {
+                        est.tokens_saved_est.saturating_add(*removed_tokens)
+                    } else {
+                        est.tokens_saved_est
+                    };
+                    (
+                        stub.clone(),
+                        Some(json!({
+                            "contextCacheId": id,
+                            "originalTokens": original_tokens,
+                            "sentTokens": sent_tokens,
+                            "removedTokens": removed_tokens,
+                            "tokenMeasurement": if ax_usage::tokenizer_available() { "o200k_base" } else { "estimate" },
+                        })),
+                        None,
+                        *sent_tokens,
+                        stub.len() as i64,
+                        saved,
+                    )
+                }
+                ax_usage::CacheOutcome::Passthrough => {
+                    let model_text = annotated.clone();
+                    (
+                        model_text.clone(),
+                        structured,
+                        token_budget_hint(name, est.response_tokens_est),
+                        est.response_tokens_est,
+                        model_text.len() as i64,
+                        est.tokens_saved_est,
+                    )
+                }
+            };
             let text_source = json!({ "text": model_text });
             let wrapped = wrap_call_tool_result_parts(
                 &text_source,
@@ -835,6 +885,11 @@ async fn call_tool_and_wrap_as(
             if verbose {
                 push_outbound(name, &wrapped, full, duration_ms);
             }
+            // The log counts exactly what the agent gets: the text with any
+            // token-budget hint appended, measured after wrapping.
+            let sent = sent_text(&wrapped);
+            let (response_chars, response_tokens) =
+                (sent.len() as i64, ax_usage::count_tokens(&sent) as i64);
             let cache_id = match &cached {
                 ax_usage::CacheOutcome::Stubbed { id, .. } => Some(id.clone()),
                 ax_usage::CacheOutcome::Passthrough => None,
@@ -881,6 +936,9 @@ async fn call_tool_and_wrap_as(
                     internal,
                     request_preview: request_preview.clone(),
                     session_id: Some(conversation.clone()),
+                    prompt: links.prompt.clone(),
+                    follow_up: links.follow_up.clone(),
+                    noise_ratio: ax_usage::call_links::noise_ratio_of(value),
                 });
             }
             Ok(wrapped)
@@ -890,7 +948,8 @@ async fn call_tool_and_wrap_as(
                 push_error(name, msg);
             }
             let err_val = json!({ "error": msg });
-            let text = tool_result_text(&err_val);
+            let reply = wrap_call_tool_result(err_val, true);
+            let text = sent_text(&reply);
             if records {
                 spawn_record_mcp_call(McpCallRecord {
                     tool: name.to_string(),
@@ -914,11 +973,29 @@ async fn call_tool_and_wrap_as(
                     internal,
                     request_preview: request_preview.clone(),
                     session_id: Some(conversation.clone()),
+                    prompt: links.prompt.clone(),
+                    follow_up: links.follow_up.clone(),
+                    noise_ratio: None,
                 });
             }
-            Ok(wrap_call_tool_result(err_val, true))
+            Ok(reply)
         }
     }
+}
+
+/// The text an agent gets from a `tools/call` reply: every text part of
+/// `content`, joined as a client shows them.
+pub(crate) fn sent_text(wrapped: &Value) -> String {
+    wrapped["content"]
+        .as_array()
+        .map(|parts| {
+            parts
+                .iter()
+                .filter_map(|p| p["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default()
 }
 
 /// MCP `tools/call` must return `{ content: [{ type, text }], structuredContent?, isError? }`.
@@ -1128,6 +1205,11 @@ pub(crate) fn lean_structured(name: &str, value: &Value) -> Option<Value> {
                 obj.remove("inject");
             }
             Some(trimmed)
+        }
+        // A search by meaning keeps its block (model, coverage, hits) for AX Admin; the
+        // word hits stay text only.
+        "ax_search" if value.get("meaning").is_some() => {
+            Some(json!({ "meaning": value.get("meaning") }))
         }
         // Data tools carry a compact text projection; the JSON would only
         // duplicate it, so omit structuredContent.
@@ -1454,6 +1536,12 @@ mod policy_integration {
     async fn policy_fixture() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
+        // These fixtures test delivery, not relevance: every rule is sent.
+        std::fs::write(
+            root.join("ax.json"),
+            r#"{ "preflight": { "relevanceGate": false } }"#,
+        )
+        .unwrap();
         let rules = root.join(".agents").join("rules");
         std::fs::create_dir_all(&rules).unwrap();
         for id in FIXTURE_RULES {
@@ -1550,9 +1638,21 @@ mod policy_integration {
 
     /// A project whose only policy is three always-apply rules without links, so reply sizes
     /// depend on session skipping alone and not on this repo's live policy.
+    /// The `<ax_ctx id="…">` marker of a preflight reply.
+    fn ctx_of(text: &str) -> String {
+        let start = text.find("<ax_ctx id=\"").expect("ctx marker") + "<ax_ctx id=\"".len();
+        text[start..].split('"').next().unwrap().to_string()
+    }
+
     async fn session_fixture() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
+        // These fixtures test delivery, not relevance: every rule is sent.
+        std::fs::write(
+            root.join("ax.json"),
+            r#"{ "preflight": { "relevanceGate": false } }"#,
+        )
+        .unwrap();
         let rules = root.join(".agents").join("rules");
         std::fs::create_dir_all(&rules).unwrap();
         for id in ["alpha", "beta", "gamma"] {
@@ -1713,16 +1813,57 @@ mod policy_integration {
             .await
             .result
             .expect("first");
-        let second = handle_request(&mut engine, "tools/call", call)
+        let first = reply_text(&first);
+        // Only the caller that passes its context marker back gets references.
+        let ctx = ctx_of(&first);
+        let mut again = call.clone();
+        again["arguments"]["ctx"] = json!(ctx);
+        let second = handle_request(&mut engine, "tools/call", again)
             .await
             .result
             .expect("second");
-        let (first, second) = (reply_text(&first), reply_text(&second));
+        let second = reply_text(&second);
         assert!(first.contains("## Rules (always apply)"), "{first}");
         assert!(!first.contains(DELIVERED_KEY) && !second.contains(DELIVERED_KEY));
         assert!(
-            second.contains("Unchanged since earlier in this session"),
+            second.contains("Already sent to this context window"),
             "{second}"
+        );
+        // Another caller in the same chat (a subagent) passes no marker: bodies.
+        let sub = reply_text(
+            &handle_request(&mut engine, "tools/call", call.clone())
+                .await
+                .result
+                .expect("subagent"),
+        );
+        assert!(sub.contains("Rule alpha applies to every change."), "{sub}");
+        // A wrong marker: bodies.
+        let mut wrong = call.clone();
+        wrong["arguments"]["ctx"] = json!("c_not_issued");
+        let wrong = reply_text(
+            &handle_request(&mut engine, "tools/call", wrong)
+                .await
+                .result
+                .expect("wrong marker"),
+        );
+        assert!(
+            wrong.contains("Rule alpha applies to every change."),
+            "{wrong}"
+        );
+        // After a compaction (the hook records it), the same marker gets bodies again.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        ax_usage::context_reset::record_reset(dir.path(), "PreCompact").unwrap();
+        let mut after = call.clone();
+        after["arguments"]["ctx"] = json!(ctx);
+        let after = reply_text(
+            &handle_request(&mut engine, "tools/call", after)
+                .await
+                .result
+                .expect("after compaction"),
+        );
+        assert!(
+            after.contains("Rule alpha applies to every change."),
+            "{after}"
         );
         assert!(
             second.len() * 2 < first.len(),
@@ -1784,6 +1925,8 @@ mod policy_integration {
                 .result
                 .expect("first"),
         );
+        let mut call = call;
+        call["arguments"]["ctx"] = json!(ctx_of(&first));
         let second = reply_text(
             &handle_request(&mut engine, "tools/call", call)
                 .await
@@ -1853,11 +1996,14 @@ mod policy_integration {
         )
         .await;
         let preflight = json!({ "name": "ax_preflight", "arguments": { "prompt": "start" } });
-        handle_request(&mut engine, "tools/call", preflight)
-            .await
-            .result
-            .expect("preflight");
-        let call = json!({ "name": "ax_skill", "arguments": { "name": "fixture-skill" } });
+        let ctx = ctx_of(&reply_text(
+            &handle_request(&mut engine, "tools/call", preflight)
+                .await
+                .result
+                .expect("preflight"),
+        ));
+        let call =
+            json!({ "name": "ax_skill", "arguments": { "name": "fixture-skill", "ctx": ctx } });
         let first = reply_text(
             &handle_request(&mut engine, "tools/call", call.clone())
                 .await
@@ -2027,6 +2173,12 @@ mod reuse_integration {
         crate::test_env::exclusive().await
     }
 
+    /// The `<ax_ctx id="…">` marker of a preflight reply.
+    fn marker_of(text: &str) -> String {
+        let start = text.find("<ax_ctx id=\"").expect("ctx marker") + "<ax_ctx id=\"".len();
+        text[start..].split('"').next().unwrap().to_string()
+    }
+
     async fn fixture() -> (tempfile::TempDir, McpEngine) {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
@@ -2034,6 +2186,12 @@ mod reuse_integration {
         std::fs::write(
             root.join("src/lib.rs"),
             fixture_source("reuse_beta_helper() + 1"),
+        )
+        .unwrap();
+        // Session reuse and nudges are tested here, not relevance.
+        std::fs::write(
+            root.join("ax.json"),
+            r#"{ "preflight": { "relevanceGate": false } }"#,
         )
         .unwrap();
         {
@@ -2933,7 +3091,7 @@ mod reuse_integration {
         let chat = session_of(&text(
             &call(&mut engine, "ax_preflight", json!({ "prompt": "start" })).await,
         ));
-        let again = json!({ "prompt": "continue", "session": chat });
+        let mut again = json!({ "prompt": "continue", "session": chat });
         call(
             &mut engine,
             "ax_node",
@@ -2945,6 +3103,8 @@ mod reuse_integration {
             session_block(&first).is_some_and(|b| b.contains("reuse_alpha_target")),
             "{first}"
         );
+        // The same agent context passes its marker back.
+        again["ctx"] = json!(marker_of(&first));
         let second = text(&call(&mut engine, "ax_preflight", again.clone()).await);
         assert_eq!(session_block(&second), None, "listed again: {second}");
         call(
@@ -3282,7 +3442,7 @@ mod reuse_integration {
         let second = call(
             &mut engine,
             "ax_preflight",
-            json!({"prompt":"start","session":"same"}),
+            json!({"prompt":"start","session":"same","ctx": marker_of(&text(&first))}),
         )
         .await;
         assert!(text(&second).len() < text(&first).len());
@@ -3509,6 +3669,95 @@ mod event_source_integration {
             "agent calls are still recorded: {rows:?}"
         );
         assert_eq!(session_events(&observer).await, 0, "no session events");
+    }
+
+    /// The call log counts exactly what the agent gets, for every tool: the
+    /// text of every content part, the token-budget hint included (a large
+    /// `ax_rules` reply logged 104 characters less than it sent).
+    #[tokio::test]
+    async fn the_call_log_counts_what_the_agent_gets_for_every_tool() {
+        let _env = crate::test_env::shared().await;
+        let (_dir, engine) = fixture().await;
+        let root = engine.project_root().unwrap().to_path_buf();
+        drop(engine);
+        // Enough policy for an ax_rules reply over the token-budget hint threshold.
+        std::fs::create_dir_all(root.join(".agents/rules")).unwrap();
+        for i in 0..12 {
+            let body =
+                format!("Rule body {i}: ").repeat(1) + &"keep each word measured. ".repeat(220);
+            std::fs::write(
+                root.join(format!(".agents/rules/big-{i}.mdc")),
+                format!("---\nid: big-{i}\nlevel: CRITICAL\nalwaysApply: true\nenabled: true\nstatus: approved\n---\n\n# Big rule {i}\n\n{body}\n"),
+            )
+            .unwrap();
+        }
+        {
+            let ax = ax_core::Ax::init(&root).await.unwrap();
+            ax_policy::index_policy(ax.db_pool(), &root, true)
+                .await
+                .unwrap();
+        }
+        // An agent's client: its calls count tokens (ax-admin's are internal).
+        let mut engine = McpEngine::with_project_root(root.clone());
+        handle_request(
+            &mut engine,
+            "initialize",
+            json!({ "clientInfo": { "name": "claude-code" } }),
+        )
+        .await;
+        engine.set_event_source(EventSource::Agent);
+        let session = crate::chat_session::mint_session();
+        let tools: Vec<(&str, Value)> = vec![
+            ("ax_rules", json!({})),
+            ("ax_status", json!({})),
+            ("ax_search", json!({"query": "observed_fixture"})),
+            ("ax_explore", json!({"query": "observed_fixture"})),
+            ("ax_recall", json!({"query": "fixture"})),
+            ("ax_preflight", json!({"prompt": "change observed_fixture"})),
+            ("ax_node", json!({"name": "no_such_symbol_here"})),
+            ("ax_no_such_tool", json!({})),
+        ];
+        let mut sent: Vec<(String, usize, usize)> = Vec::new();
+        for (name, args) in &tools {
+            let mut args = args.clone();
+            args["session"] = json!(session);
+            let outcome = handle_request(
+                &mut engine,
+                "tools/call",
+                json!({ "name": name, "arguments": args }),
+            )
+            .await;
+            let Ok(reply) = outcome.result else { continue };
+            let text = sent_text(&reply);
+            sent.push((name.to_string(), text.len(), ax_usage::count_tokens(&text)));
+        }
+        assert!(
+            sent.iter()
+                .any(|(n, _, t)| n == "ax_rules" && *t as i64 >= TOKEN_HINT_THRESHOLD),
+            "ax_rules is large enough for the hint: {sent:?}"
+        );
+        let mut rows: Vec<(String, i64, i64)> = Vec::new();
+        for _ in 0..200 {
+            rows = sqlx::query_as(
+                "SELECT tool, response_chars, response_tokens_est FROM mcp_call_log WHERE session_id = ? ORDER BY id",
+            )
+            .bind(&session)
+            .fetch_all(&pool().await)
+            .await
+            .unwrap_or_default();
+            if rows.len() >= sent.len() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        for (name, chars, tokens) in &sent {
+            let row = rows
+                .iter()
+                .find(|(t, _, _)| t == name)
+                .unwrap_or_else(|| panic!("{name} is logged: {rows:?}"));
+            assert_eq!(row.1, *chars as i64, "{name}: logged chars {rows:?}");
+            assert_eq!(row.2, *tokens as i64, "{name}: logged tokens {rows:?}");
+        }
     }
 }
 

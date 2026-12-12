@@ -10,7 +10,8 @@ import { useSessionLinks } from '../useSessionLinks';
 import Blade from '../ui/Blade';
 import { FormField, FormFooter, FormGrid } from '../ui/Form';
 import Icon from '../ui/Icon';
-import { ScrollEnd, useGrowing, useMorePages } from '../ui/InfiniteScroll';
+import { PlaceholderBar, RangeError, useRangeSource, useVirtualWindow, virtualAttrs } from '../ui/VirtualList';
+import { rangeOf } from '../virtualModel';
 import { PageCard, PageCardBody, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
 import '../styles/pages/intel.css';
 
@@ -29,20 +30,29 @@ export function ArtifactsPage({ pages }: { pages: readonly PageId[] }) {
   const [query, setQuery] = useState('');
   const [kind, setKind] = useState('');
   const [creating, setCreating] = useState(false);
-  const args = useMemo(() => ({ action: 'list', query: query.trim(), limit: PAGE }), [query]);
+  const args = useMemo(() => ({ action: 'list', query: query.trim(), kind, limit: PAGE }), [query, kind]);
   const first = useQuery('ax_artifact', args, { maxAgeMs: 10_000 });
   const page = parseArtifactPage(first.result?.structuredContent);
-  const more = useMorePages<Artifact, number>(`${query}`, page?.nextOffset ?? null, async (offset) => {
-    const result = await callTool(connection.id, 'ax_artifact', { ...args, offset });
-    const next = parseArtifactPage(result.structuredContent);
-    if (!next) throw new Error(result.text || 'The artifacts could not be read');
-    return { rows: next.artifacts, next: next.nextOffset };
+  // Every artifact that matches is one virtual list: only the window in view is read.
+  const listKey = JSON.stringify(args);
+  const seed = useMemo(() => (page ? { key: listKey, rows: page.artifacts, total: page.total } : null), [page, listKey]);
+  const source = useRangeSource<Artifact>({
+    key: listKey,
+    pageSize: PAGE,
+    seed,
+    enabled: page !== null,
+    load: async (offset, limit) => {
+      const result = await callTool(connection.id, 'ax_artifact', { ...args, limit, offset });
+      const next = parseArtifactPage(result.structuredContent);
+      if (result.isError || !next) throw new Error(result.text || 'The artifacts could not be read');
+      return { rows: next.artifacts, total: next.total };
+    },
   });
-  const all = useMemo(() => [...(page?.artifacts ?? []), ...more.rows], [page, more.rows]);
-  const shown = kind ? all.filter((a) => a.kind === kind) : all;
-  const grow = useGrowing(shown, 'artifacts');
+  const count = source.total ?? page?.total ?? 0;
+  const win = useVirtualWindow({ count, estimate: 62, measure: true, onRange: source.request, resetKey: listKey });
   const open = nav.item;
-  const refresh = useCallback(async () => { more.reset(); await first.refetch(); }, [first, more]);
+  const reload = source.reload;
+  const refresh = useCallback(async () => { await first.refetch(); reload(); }, [first, reload]);
 
   return (
     <PageShell className="intel-page">
@@ -69,14 +79,20 @@ export function ArtifactsPage({ pages }: { pages: readonly PageId[] }) {
         </form>
         {first.loading && !page ? <Skeleton lines={5} /> : first.error ? (
           <PageEmpty title="The artifacts could not be read">{first.error}</PageEmpty>
-        ) : shown.length === 0 ? (
+        ) : count === 0 ? (
           <PageEmpty title={query || kind ? 'No artifact matches' : 'No artifacts yet'}>
             {query || kind ? 'Try other words or every kind.' : 'An agent creates one with ax_artifact action=create, or start one here with New artifact.'}
           </PageEmpty>
         ) : (
-          <ul className="intel-list" data-testid="artifact-list">
-            {grow.grown.map((a) => (
-              <li key={a.slug} className={open === a.slug ? 'is-open' : ''}>
+          <>
+          <ul ref={win.scrollerRef as (el: HTMLUListElement | null) => void} className="intel-list vlist" data-testid="artifact-list" {...virtualAttrs(source, win)}>
+            <li ref={win.topRef} className="vlist-spacer" role="presentation" style={{ height: win.before }} />
+            {/* virtual-list: only the artifacts in view */}
+            {rangeOf(win.start, win.end).map((index) => {
+              const a = source.row(index);
+              if (!a) return <li key={`p${index}`} data-vindex={index} role="presentation"><PlaceholderBar width={50} /></li>;
+              return (
+              <li key={a.slug} data-vindex={index} className={open === a.slug ? 'is-open' : ''}>
                 <button type="button" className="intel-row" onClick={() => nav.setItem(a.slug)} aria-label={`Open ${a.title}`}>
                   <span className="intel-row-icon"><Icon name={kindIcon(a.kind)} /></span>
                   <span className="intel-row-main">
@@ -94,10 +110,13 @@ export function ArtifactsPage({ pages }: { pages: readonly PageId[] }) {
                   </button>
                 )}
               </li>
-            ))}
+              );
+            })}
+            <li className="vlist-spacer" role="presentation" style={{ height: win.after }} />
           </ul>
+          <RangeError source={source} what="artifacts" />
+          </>
         )}
-        {grow.more ? grow.end : <ScrollEnd what="artifacts" more={more.more} loading={more.loading} error={more.error} onMore={more.loadMore} />}
       </PageCardBody></PageCard>
       {open && <ArtifactBlade slug={open} pages={pages} onClose={() => nav.setItem(null)} onChanged={refresh} />}
       {creating && <CreateBlade onClose={() => setCreating(false)} onCreated={(slug) => { setCreating(false); void refresh(); nav.setItem(slug); }} />}
@@ -204,7 +223,7 @@ function ArtifactBlade({ slug, pages, onClose, onChanged }: { slug: string; page
   );
 
   return (
-    <Blade open title={artifact?.title ?? slug} subtitle={artifact ? `${artifact.kind}${artifact.topic ? ` · topic ${artifact.topic}` : ''} · ${artifact.latest} version(s) · .ax/artifacts/${artifact.slug}` : undefined} onClose={onClose} footer={footer} size="xl">
+    <Blade title={artifact?.title ?? slug} subtitle={artifact ? `${artifact.kind}${artifact.topic ? ` · topic ${artifact.topic}` : ''} · ${artifact.latest} version(s) · .ax/artifacts/${artifact.slug}` : `.ax/artifacts/${slug}`} onClose={onClose} footer={footer} width="lg">
       {!got ? (q.error ? <PageEmpty title="The artifact could not be read">{q.error}</PageEmpty> : <Skeleton lines={10} />) : editing ? (
         <form id="artifact-editor" className="edit-form drawer-editor" onSubmit={(e) => void save(e)}>
           <FormGrid cols={1}>
@@ -293,7 +312,7 @@ function CreateBlade({ onClose, onCreated }: { onClose: () => void; onCreated: (
     }
   };
   return (
-    <Blade open title="New artifact" subtitle="Version 1 of a plan, report or overview, in .ax/artifacts." onClose={onClose}
+    <Blade title="New artifact" subtitle="Version 1 of a plan, report or overview, in .ax/artifacts." onClose={onClose}
       footer={<FormFooter problem={error} problemRole="alert" busy={busy} onCancel={onClose} form="artifact-create" saveLabel="Create" />}>
       <form id="artifact-create" className="edit-form drawer-editor" onSubmit={(e) => void save(e)} noValidate>
         <FormGrid>

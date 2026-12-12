@@ -18,10 +18,18 @@ export interface GlobalRow {
   id: string;
   /** A rule's level or a skill's description. */
   summary: string;
+  /** Rules only: CRITICAL, WARNING or INFO as stored; empty for a skill. */
+  level: string;
+  /** What the item is for: a skill's description, or a rule's when it has one. */
+  description: string;
+  /** Given to agents on every turn. */
+  alwaysApply: boolean;
   enabled: boolean;
   version: number;
   /** How many projects hold a global copy of this name. */
   copies: number;
+  /** When it last changed, in ms since the epoch; 0 when not recorded. */
+  changedMs: number;
   /** Why the stored row does not read as a rule or skill; empty when it does. */
   problem: string;
 }
@@ -105,9 +113,13 @@ function parseRow(raw: unknown): GlobalRow | null {
     kind: raw.kind,
     id: text(raw.id),
     summary: raw.kind === 'rule' ? text(fm.level) : text(fm.description),
+    level: raw.kind === 'rule' ? text(fm.level) : '',
+    description: text(fm.description),
+    alwaysApply: fm.alwaysApply === true,
     enabled: fm.enabled !== false,
     version: whole(raw.version, 0),
     copies: whole(raw.copies, 1) || 1,
+    changedMs: whole(raw.changedMs, 0),
     problem: text(raw.problem),
   };
 }
@@ -173,6 +185,7 @@ export function draftProblem(draft: Draft, taken: readonly GlobalRow[], editing:
   if (draft.kind === 'rule' && !LEVELS.includes(draft.level as typeof LEVELS[number])) return 'Choose a level: CRITICAL, WARNING or INFO.';
   if (draft.kind === 'skill' && !draft.description.trim()) return 'Describe when agents should use this skill.';
   if (!draft.body.trim()) return `Write the text of the ${draft.kind}.`;
+  if (draft.kind === 'rule' && !draft.alwaysApply && split(draft.triggers).length === 0 && split(draft.globs).length === 0) return 'Give the rule a trigger or a file pattern, or turn on Always apply: otherwise no agent ever gets it.';
   return null;
 }
 
@@ -246,3 +259,62 @@ export function revokeAsk(environment: string, member: Person): Question {
     confirm: 'Revoke',
   };
 }
+
+// ---------- The list and the blade ----------
+
+/** Which kind the list shows. */
+export type KindFilter = 'all' | GlobalKind;
+
+export const KIND_FILTERS: readonly { id: KindFilter; label: string }[] = [
+  { id: 'all', label: 'All' },
+  { id: 'rule', label: 'Rules' },
+  { id: 'skill', label: 'Skills' },
+];
+
+/** How many rows each filter tab holds. */
+export function kindCounts(rows: readonly GlobalRow[]): Record<KindFilter, number> {
+  const rule = rows.filter((row) => row.kind === 'rule').length;
+  return { all: rows.length, rule, skill: rows.length - rule };
+}
+
+/**
+ * The rows of one kind whose name, level or description holds every word of
+ * `query`, case ignored. An empty query keeps every row of the kind.
+ */
+export function filterRows(rows: readonly GlobalRow[], kind: KindFilter, query: string): GlobalRow[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  return rows.filter((row) => {
+    if (kind !== 'all' && row.kind !== kind) return false;
+    if (words.length === 0) return true;
+    const hay = `${row.kind} ${row.id} ${row.level} ${row.description} ${row.problem}`.toLowerCase();
+    return words.every((word) => hay.includes(word));
+  });
+}
+
+/** What the list says when the filter leaves nothing. */
+export function emptyFilterText(kind: KindFilter, query: string): string {
+  const what = kind === 'rule' ? 'global rule' : kind === 'skill' ? 'global skill' : 'global rule or skill';
+  return query.trim() ? `No ${what} matches \u201c${query.trim()}\u201d.` : `No ${what} exists yet.`;
+}
+
+/** The badge tone of a rule level: critical in red, a warning in amber, info in blue. */
+export function levelTone(level: string): 'danger' | 'warn' | 'info' | undefined {
+  switch (level.toUpperCase()) {
+    case 'CRITICAL': return 'danger';
+    case 'WARNING': return 'warn';
+    case 'INFO': return 'info';
+    default: return undefined;
+  }
+}
+
+/** The version as the list shows it: v9, or "new" before the first save. */
+export function versionLabel(version: number): string {
+  return version > 0 ? `v${version}` : 'new';
+}
+
+/** True when the draft differs from what was opened (the stored item, or an empty one). */
+export function draftChanged(draft: Draft, item: GlobalItem | null): boolean {
+  const start = item ? draftOf(item) : emptyDraft(draft.kind);
+  return (Object.keys(start) as (keyof Draft)[]).some((key) => start[key] !== draft[key]);
+}
+

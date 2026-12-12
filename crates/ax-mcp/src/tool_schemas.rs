@@ -49,6 +49,17 @@ pub(crate) fn preflight_tool() -> Value {
                     "enum": ["auto", "off", "compact", "expanded"],
                     "description": "Opt in to deterministic source retrieval during preflight; no model is called"
                 },
+                "ctx": {
+                    "type": "string",
+                    "description": "The id of the <ax_ctx> marker your last preflight in this context window returned. With it, bodies you already hold come back as one-line references; without it (a subagent, after a compaction or /clear) every body is sent"
+                },
+                "used": {
+                    "anyOf": [
+                        { "type": "array", "items": { "type": "string" } },
+                        { "type": "string" }
+                    ],
+                    "description": "Blocks of the last preflight you used (names from its `blocks` list, such as rule:wcag-contrast or project_memory); ax weighs blocks per project by it"
+                },
                 "modelJob": { "type": "string" },
                 "choice": { "type": "string", "enum": ["wait", "skip"] },
                 "modelWaitMs": { "type": "integer" }
@@ -187,7 +198,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                 "required": ["name"]
             }
         }),
-        json!({ "name": "ax_search", "description": "FTS symbol search", "inputSchema": { "type": "object", "properties": { "query": { "type": "string" }, "limit": { "type": "number", "description": "Max results (default 20, maximum 100)" } }, "required": ["query"] } }),
+        json!({ "name": "ax_search", "description": "FTS symbol search. semantic=true also ranks symbols by meaning with the active search-by-meaning model (a `meaning` block; off without a model). CLI: ax query --meaning", "inputSchema": { "type": "object", "properties": { "query": { "type": "string" }, "limit": { "type": "number", "description": "Max results (default 20, maximum 100)" }, "semantic": { "type": "boolean", "description": "Also find symbols by meaning (natural-language queries, Dutch or English). Symbols are embedded in the background; the block says how many are indexed." } }, "required": ["query"] } }),
         json!({ "name": "ax_status", "description": "Index stats and staleness", "inputSchema": { "type": "object", "properties": {} } }),
         json!({
             "name": "ax_budget",
@@ -200,6 +211,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                     "monthly": { "type": "number", "description": "set: monthly budget, a positive amount in the budget currency" },
                     "currency": { "type": "string", "enum": ["USD", "EUR"], "description": "set: budget currency" },
                     "usdPerEur": { "type": "number", "description": "set: USD per 1 EUR; needed before a EUR budget is compared with spend" },
+                    "billing": { "type": "string", "enum": ["api", "subscription"], "description": "set: how model calls are paid. subscription: list prices are an API-equivalent value, not spend, and are not compared with the budget" },
                     "workingDays": { "type": "number", "description": "set: working days per month (1 to 23)" },
                     "enabled": { "type": "boolean", "description": "set: false switches the budget check off; saving switches it on otherwise" }
                 }
@@ -243,10 +255,21 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "limit": { "type": "number", "description": "Rows per page (default 100, maximum 500)" },
-                    "before": { "type": "number", "description": "Continue after an earlier page: pass its nextBefore" },
+                    "before": { "type": "number", "description": "Continue after an earlier page: pass its nextBefore. With offset: only calls older than this id (the list as it was first read)" },
+                    "offset": { "type": "number", "description": "A window of the list: skip this many calls (newest first). The answer then carries total, the number of calls that match" },
+                    "outcome": { "type": "string", "enum": ["all", "failed", "saving"], "description": "With offset: only failed calls, or only calls that saved tokens" },
                     "tool": { "type": "string", "description": "Only calls of this tool, for example ax_explore" },
                     "fromSession": { "type": "string", "description": "Only calls of this session: an id from ax_sessions or a row's sessionId" },
-                    "callId": { "type": "integer", "description": "One call by its id, with what the caller sent and what ax answered (secrets masked). A page of the log carries no bodies." }
+                    "callId": { "type": "integer", "description": "One call by its id, with what the caller sent and what ax answered (secrets masked). A page of the log carries no bodies." },
+                    "summary": {
+                        "type": "object",
+                        "description": "Totals instead of a page: tokens saved, sent and without ax, per tool, busiest tools and a timeline, over every call of the period. Internal calls are left out.",
+                        "properties": {
+                            "since": { "type": "number", "description": "Every call at or after this time (Unix milliseconds)" },
+                            "latest": { "type": "number", "description": "The latest this many calls" },
+                            "buckets": { "type": "number", "description": "Time slices of the timeline (default 24)" }
+                        }
+                    }
                 }
             }
         }),
@@ -424,6 +447,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                     "limit": { "type": "number", "description": "list: rows per page (default 50, maximum 100)" },
                     "offset": { "type": "number", "description": "list: rows to skip" },
                     "status": { "type": "string", "enum": ["active", "completed", "interrupted", "abandoned"], "description": "list: only sessions in this lifecycle state" },
+                    "text": { "type": "string", "description": "list: only sessions with every one of these words in their id, objective, title, agent or source" },
                     "agent": { "type": "string", "description": "list: only sessions of this agent" },
                     "source": { "type": "string", "description": "list: only sessions registered from cli, mcp, api, hook or recovered" },
                     "spec": { "type": "string", "description": "list: only sessions linked to this spec id" },
@@ -702,12 +726,18 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "query": { "type": "string", "description": "File path, symbol name, or topic" },
+                    "previous": { "type": "string", "description": "The chat's previous question: a follow-up without a topic of its own (\"ik bedoel hoe laat\") is answered as a refinement of it" },
                     "since": { "type": "string", "description": "YYYY-MM-DD or period (last week, gisteren)" },
+                    "period": { "type": "string", "description": "Same as since: today, yesterday, last week, gisteren" },
                     "until": { "type": "string" },
                     "conversations": { "type": "boolean" },
+                    "first": { "type": "boolean", "description": "Only when the history starts (firstMs): the first recorded turn or the first commit" },
                     "kind": { "type": "string", "description": "user, assistant" },
                     "limit": { "type": "number" },
-                    "id": { "type": "string", "description": "Turn id" },
+                    "id": { "type": "string", "description": "Turn id, or a commit hash: the commit with its message, files and diff" },
+                    "diffChars": { "type": "number", "description": "With a commit id: diff characters to return (default 60000)" },
+                    "ids": { "type": "array", "items": { "type": "string" }, "description": "Commit hashes: the changed files (status, lines added and removed) of each, read in one batch; with folder, from that repository" },
+                    "path": { "type": "string", "description": "With a commit id: only this file's diff" },
                     "depth": { "type": "string", "enum": ["hot", "archive", "backup"] },
                     "format": { "type": "string", "enum": ["text", "json"] },
                     "agent": { "type": "string" },

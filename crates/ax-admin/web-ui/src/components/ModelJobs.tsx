@@ -3,7 +3,7 @@ import { useActiveConnection } from '../activeConnection';
 import { callTool } from '../api';
 import { jobLine, parseJobs, runningJobs, type ModelJob } from '../answerModel';
 import Icon from '../ui/Icon';
-import { useGrowing } from '../ui/InfiniteScroll';
+import { useVirtualItems } from '../ui/VirtualList';
 import { ANSWER_TOOL } from './ModelAnswer';
 import '../styles/pages/model-jobs.css';
 
@@ -62,12 +62,12 @@ export default function ModelJobs() {
     }
   };
 
-  const grow = useGrowing(jobs, 'model jobs', 5);
+  const grow = useVirtualItems(jobs);
   if (jobs.length === 0) return null;
   return (
     <div className="model-jobs" role="status" aria-live="polite" data-testid="model-jobs">
-      <ul>
-        {grow.grown.map((j) => (
+      <ul {...grow.box}>
+        {grow.shown.map((j) => (
           <li key={j.job} className="model-job" data-kind={j.kind}>
             <Icon name="loading" className="model-job-spin" />
             <span className="model-job-text">{jobLine(j)} <span className="hint">{Math.floor(j.elapsedMs / 1000)}s</span></span>
@@ -84,7 +84,6 @@ export default function ModelJobs() {
           </li>
         ))}
       </ul>
-      {grow.more && grow.end}
     </div>
   );
 }

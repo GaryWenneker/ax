@@ -1,6 +1,8 @@
 // How an `ax_history` answer reads for the History page: what was done in a
 // period, day by day, or the turns, commits and chats about one topic.
 
+import { cleanMarkupTitle } from './taggedTextModel.ts';
+
 export interface HistoryTurn {
   atMs: number;
   turn: string;
@@ -22,6 +24,8 @@ export interface HistoryCommit {
   hash: string;
   subject: string;
   folder: string | null;
+  /** The git remote of the repository it was read from (no credentials), for its page on the forge. */
+  remote?: string | null;
 }
 
 /** One day of an overview: its chats (with the turns of that day) and commits. */
@@ -109,7 +113,7 @@ export function parseHistory(raw: unknown): HistoryAnswer | null {
   if (!isRecord(raw)) return null;
   if (Array.isArray(raw.chats) && ('sinceMs' in raw || Array.isArray(raw.commits)) && !Array.isArray(raw.entries)) {
     const chats = list(raw.chats).map(chatFrom).filter((c): c is HistoryChat => c !== null);
-    const commits = list(raw.commits).filter(isRecord).map((c) => ({ atMs: num(c.atMs), hash: str(c.hash), subject: str(c.subject), folder: strOrNull(c.folder) }));
+    const commits = list(raw.commits).filter(isRecord).map((c) => ({ atMs: num(c.atMs), hash: str(c.hash), subject: str(c.subject), folder: strOrNull(c.folder), remote: strOrNull(c.remote) ?? strOrNull(raw.remote) }));
     return { kind: 'overview', sinceMs: num(raw.sinceMs), untilMs: num(raw.untilMs), days: groupByDay(chats, commits) };
   }
   if (Array.isArray(raw.entries)) {
@@ -184,6 +188,19 @@ export function windowOf(start: string, end: string): { since: string; until: st
   return { since, until: end, next };
 }
 
+/** How many windows of `WINDOW_DAYS` days the period from `start` to `end` holds: the rows of its one scrollbar. */
+export function windowCount(start: string, end: string): number {
+  const days = Math.round((Date.parse(`${end}T12:00:00`) - Date.parse(`${start}T12:00:00`)) / DAY_MS) + 1;
+  return Math.max(1, Math.ceil(days / WINDOW_DAYS));
+}
+
+/** Window `index` of the period, counted from its end (0 is the newest), as since and until days. */
+export function windowAt(start: string, end: string, index: number): { since: string; until: string } {
+  const endMs = Date.parse(`${end}T12:00:00`) - index * WINDOW_DAYS * DAY_MS;
+  const startMs = Date.parse(`${start}T12:00:00`);
+  return { since: dayOf(Math.max(startMs, endMs - (WINDOW_DAYS - 1) * DAY_MS)), until: dayOf(endMs) };
+}
+
 /** The filters the page sends with every call, left out when empty. */
 export function filterArgs(f: { agent: string; folder: string; commit: string; session: string }): Record<string, string> {
   const out: Record<string, string> = {};
@@ -241,4 +258,109 @@ export function isQuestion(text: string): boolean {
   if (!t) return false;
   if (t.endsWith('?') || namesPeriod(t) || QUESTION_WORDS.test(t)) return true;
   return t.split(/\s+/).length >= 4;
+}
+
+// ---------- The timeline of one day ----------
+
+/** One row on a day's timeline: a chat, a single commit, or a burst of commits in a row. */
+export type TimelineItem =
+  | { kind: 'chat'; atMs: number; chat: HistoryChat }
+  | { kind: 'commit'; atMs: number; commit: HistoryCommit }
+  | { kind: 'burst'; atMs: number; firstMs: number; commits: HistoryCommit[] };
+
+/** Commits in a row, with no chat between them, that fold into one burst. */
+export const BURST_MIN = 3;
+
+/**
+ * A day's chats and commits on one timeline, newest first. A chat stands at its
+ * latest request. `BURST_MIN` or more commits in a row with no chat between
+ * them fold into one burst.
+ */
+export function timelineOf(day: HistoryDay, burstMin = BURST_MIN): TimelineItem[] {
+  const chats = day.chats.map((chat) => ({ kind: 'chat' as const, atMs: Math.max(0, ...chat.turns.map((t) => t.atMs)), chat }));
+  const commits = day.commits.map((commit) => ({ kind: 'commit' as const, atMs: commit.atMs, commit }));
+  // A chat sorts before a commit at the same moment: the work led to the commit.
+  const all = [...chats, ...commits].sort((a, b) => b.atMs - a.atMs || (a.kind === b.kind ? 0 : a.kind === 'chat' ? -1 : 1));
+  const out: TimelineItem[] = [];
+  let run: HistoryCommit[] = [];
+  const flush = () => {
+    if (run.length >= burstMin) out.push({ kind: 'burst', atMs: run[0]!.atMs, firstMs: run[run.length - 1]!.atMs, commits: run });
+    else for (const commit of run) out.push({ kind: 'commit', atMs: commit.atMs, commit });
+    run = [];
+  };
+  for (const item of all) {
+    if (item.kind === 'commit') { run.push(item.commit); continue; }
+    flush();
+    out.push(item);
+  }
+  flush();
+  return out;
+}
+
+/** The repositories a burst of commits went to, by folder name, most commits first. */
+export function burstRepos(commits: readonly HistoryCommit[]): string[] {
+  const counts = new Map<string, number>();
+  for (const c of commits) {
+    const name = folderName(c.folder);
+    if (name) counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([name]) => name);
+}
+
+/** Within this long after a chat's last request, a commit in its folder counts as following from it. */
+export const FOLLOW_MS = 3 * 3_600_000;
+
+/**
+ * The commits that followed a chat: made in the chat's folder (or with no folder
+ * known), from its first request until `FOLLOW_MS` after its last; newest first.
+ */
+export function commitsAfterChat(chat: HistoryChat, commits: readonly HistoryCommit[]): HistoryCommit[] {
+  if (chat.turns.length === 0) return [];
+  const times = chat.turns.map((t) => t.atMs);
+  const from = Math.min(...times);
+  const until = Math.max(...times) + FOLLOW_MS;
+  const folder = folderName(chat.sourceDir ?? chat.project);
+  return commits
+    .filter((c) => c.atMs >= from && c.atMs <= until && (!c.folder || !folder || folderName(c.folder) === folder))
+    .sort((a, b) => b.atMs - a.atMs);
+}
+
+/** True when a line the server sent was cut: it ends in an ellipsis or fills the line limit. */
+export function looksClipped(text: string | null, limit = 160): boolean {
+  if (!text) return false;
+  const t = text.trimEnd();
+  return t.endsWith('…') || t.endsWith('...') || t.length >= limit - 2;
+}
+
+/** "Today", "Yesterday", or null for an older day, relative to `now`. */
+export function relativeDay(day: string, now: number): string | null {
+  if (day === dayOf(now)) return 'Today';
+  if (day === dayOf(now - DAY_MS)) return 'Yesterday';
+  return null;
+}
+
+/**
+ * What a request row says. A request is shown as written; a request that is only
+ * a client wrapper (`<task-notification>`) gets a clean title. Without request
+ * text the answer's first sentence is the title, with "no request recorded"
+ * muted beside it, and the answer goes on from there.
+ */
+export function turnHeadline(turn: { request: string; answer: string | null }): { title: string; note: string | null; answer: string | null } {
+  const request = turn.request.trim();
+  const answer = turn.answer?.trim() || null;
+  if (request) {
+    const clean = cleanMarkupTitle(request);
+    return { title: clean ? clean.title : turn.request, note: null, answer };
+  }
+  if (!answer) return { title: 'No request recorded', note: null, answer: null };
+  const flat = answer.replace(/\s+/g, ' ');
+  const end = /[.!?](\s|$)/.exec(flat);
+  let title = end && end.index < 140 ? flat.slice(0, end.index + 1) : flat.slice(0, 120);
+  let rest = flat.slice(title.length).trim();
+  if (!end || end.index >= 140) {
+    // No sentence end close by: cut at a word and go on with "…".
+    const cut = title.lastIndexOf(' ');
+    if (flat.length > 120 && cut > 60) { title = `${title.slice(0, cut)}…`; rest = `…${flat.slice(cut + 1)}`; }
+  }
+  return { title, note: 'no request recorded', answer: rest || null };
 }

@@ -141,7 +141,13 @@ impl ToolHandler {
                     .await
                     .map_err(|e| e.to_string())?;
                 let text = format_search_results_text(&format!("Search: {query}"), &results);
-                Ok(json!({ "text": text, "results": results }))
+                let mut out = json!({ "text": text, "results": results });
+                // By meaning as well, when asked: an active embedding model ranks symbols.
+                if params.get("semantic").and_then(Value::as_bool) == Some(true) {
+                    let limit = capped_limit(&params, 20, MAX_SEARCH_LIMIT);
+                    crate::code_meaning::attach(ax, query, limit, &mut out).await;
+                }
+                Ok(out)
             }
             "ax_status" => status(ax).await,
             "ax_budget" => budget_tool(ax, params).await,
@@ -729,24 +735,95 @@ async fn logs_tool(ax: &Ax, params: Value) -> Result<Value, String> {
         _ => None,
     };
     let project = ax.project_root().display().to_string();
+    if let Some(summary) = params.get("summary").filter(|v| !v.is_null()) {
+        return logs_summary(&project, summary).await;
+    }
     if let Some(id) = params.get("callId").and_then(Value::as_i64) {
         let entry = ax_usage::mcp_call_entry(&project, id)
             .await?
             .ok_or_else(|| format!("call {id} is not in this project's call log"))?;
-        return Ok(json!({ "text": format!("Call {id}: {}", entry.tool), "call": entry }));
+        return Ok(json!({
+            "text": format!("Call {id}: {}", entry.tool),
+            "call": entry,
+            "previewMaxBytes": ax_usage::PREVIEW_MAX_BYTES,
+        }));
     }
-    let entries = ax_usage::recent_mcp_calls(&project, Some(limit), before, tool, session).await?;
+    // `offset`: a window of the list (virtual lists), with the total it scrolls over.
+    // Without it the page is read as before, by `before` alone.
+    let offset = match params.get("offset") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_i64()
+                .filter(|n| *n >= 0)
+                .ok_or("offset is a number of calls to skip: 0 or more")?,
+        ),
+    };
+    // `outcome`: only failed calls, or only calls that saved tokens.
+    let outcome = match params.get("outcome").and_then(Value::as_str).map(str::trim) {
+        None | Some("") | Some("all") => None,
+        Some(o @ ("failed" | "saving")) => Some(o),
+        Some(other) => return Err(format!("outcome {other:?} is not one of all, failed, saving")),
+    };
+    let entries = match offset {
+        Some(offset) => {
+            ax_usage::mcp_call_window(&project, Some(limit), offset, before, tool, session, outcome)
+                .await?
+        }
+        None => ax_usage::recent_mcp_calls(&project, Some(limit), before, tool, session).await?,
+    };
+    let total = match offset {
+        Some(_) => Some(ax_usage::mcp_call_count(&project, before, tool, session, outcome).await?),
+        None => None,
+    };
+    // Average noise of the preflight calls this filter covers; an unreadable
+    // figure leaves the page as it is. A window after the first needs none.
+    let noise = match offset {
+        Some(n) if n > 0 => None,
+        _ => ax_usage::mcp_call_noise(&project, tool, session).await.ok(),
+    };
     let text = ax_usage::format_mcp_call_log(&entries);
     // A full page may have older rows behind it; a short page is the end.
     let next_before = (entries.len() as i64 == limit)
         .then(|| entries.last().map(|entry| entry.id))
         .flatten();
-    Ok(json!({
+    let mut out = json!({
         "text": text,
         "entries": entries,
         "limit": limit,
         "nextBefore": next_before,
-    }))
+        "noise": noise,
+        "previewMaxBytes": ax_usage::PREVIEW_MAX_BYTES,
+    });
+    if let (Some(offset), Some(total)) = (offset, total) {
+        out["offset"] = json!(offset);
+        out["total"] = json!(total);
+    }
+    Ok(out)
+}
+
+/// `ax_logs` with `summary`: the Usage page's figures over every call of a
+/// period (`since`, Unix ms) or of the latest `latest` calls, computed here
+/// instead of from one page of the log.
+async fn logs_summary(project: &str, summary: &Value) -> Result<Value, String> {
+    use ax_usage::call_summary::{call_log_summary, CallScope};
+    let since = summary.get("since").and_then(Value::as_i64);
+    let latest = summary.get("latest").and_then(Value::as_i64);
+    let scope = match (since, latest) {
+        (Some(ms), None) => CallScope::Since(ms),
+        (None, Some(n)) if n > 0 => CallScope::Latest(n),
+        _ => {
+            return Err(
+                "summary needs exactly one of since (Unix ms) or latest (a number of calls)".into(),
+            )
+        }
+    };
+    let buckets = summary.get("buckets").and_then(Value::as_u64).unwrap_or(24) as usize;
+    let figures = call_log_summary(project, scope, buckets).await?;
+    let text = format!(
+        "{} calls, {} tokens saved of {} without ax, {} calls that count",
+        figures.calls, figures.saved, figures.without_ax, figures.counting_calls
+    );
+    Ok(json!({ "text": text, "summary": figures }))
 }
 
 /// `ax_budget` actions that change the stored budget.
@@ -788,6 +865,7 @@ fn budget_settings_json(settings: &ax_usage::BudgetSettings, root: &std::path::P
         "monthly": settings.monthly,
         "currency": currency,
         "usdPerEur": settings.usd_per_eur,
+        "billing": settings.billing.as_str(),
         "workingDays": settings.working_days,
         "warningPercent": settings.warning_percent,
         "criticalPercent": settings.critical_percent,
@@ -845,6 +923,11 @@ fn budget_set(root: &std::path::Path, params: &Value) -> Result<Value, String> {
         Some(Value::String(s)) => Some(s.trim().to_ascii_uppercase()),
         Some(_) => return Err("currency must be USD or EUR".into()),
     };
+    let billing = match params.get("billing") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.trim().to_ascii_lowercase()),
+        Some(_) => return Err("billing must be api or subscription".into()),
+    };
     let working_days = match number("workingDays")? {
         None => None,
         Some(d) if d.fract() == 0.0 && (0.0..=u32::MAX as f64).contains(&d) => Some(d as u32),
@@ -855,6 +938,7 @@ fn budget_set(root: &std::path::Path, params: &Value) -> Result<Value, String> {
         monthly: number("monthly")?,
         currency,
         usd_per_eur: number("usdPerEur")?,
+        billing,
         working_days,
         ..Default::default()
     };
@@ -862,10 +946,12 @@ fn budget_set(root: &std::path::Path, params: &Value) -> Result<Value, String> {
         && patch.monthly.is_none()
         && patch.currency.is_none()
         && patch.usd_per_eur.is_none()
+        && patch.billing.is_none()
         && patch.working_days.is_none()
     {
         return Err(
-            "set needs at least one of monthly, currency, usdPerEur, workingDays, enabled".into(),
+            "set needs at least one of monthly, currency, usdPerEur, billing, workingDays, enabled"
+                .into(),
         );
     }
     ax_usage::validate_budget_patch(&patch)?;
@@ -1024,11 +1110,26 @@ async fn status(ax: &mut Ax) -> Result<Value, String> {
     let last = ax.get_last_indexed_at().await.map_err(|e| e.to_string())?;
     let pending = ax.get_pending_files().await;
     let text = ax_core::stats_format::format_status_text(&stats, last, &pending);
+    // A time a person (or a model wording an answer) can read, and which program this is.
+    let text = text.replace(
+        &format!("Last indexed: {last}\n"),
+        &format!(
+            "Last indexed: {}\nProgram: {}\n",
+            if last > 0 {
+                crate::build_info::local_time(last)
+            } else {
+                "never".to_string()
+            },
+            crate::build_info::line("ax")
+        ),
+    );
     let (pending, pending_total) = ax_core::stats_format::listed_pending(&pending);
     let mut out = json!({
         "text": text,
         "stats": stats,
+        "build": crate::build_info::json("ax"),
         "lastIndexedAt": last,
+        "lastIndexedAtLocal": if last > 0 { crate::build_info::local_time(last) } else { String::new() },
         "pendingFiles": pending,
         "pendingFilesTotal": pending_total,
         "integrity": ax_core::database_incident_value(ax.project_root()),
@@ -1665,25 +1766,82 @@ async fn preflight_as(
             memories.clear();
         }
     }
+    // The relevance gate: an interactive preflight with a prompt sends only
+    // what concerns it. An agent run keeps what its agent names.
+    let gate_on = run.is_none()
+        && !prompt.trim().is_empty()
+        && crate::preflight_gate::gate_enabled(ax.project_root());
+    let feedback = if gate_on {
+        crate::preflight_gate::load_feedback(ax.project_root())
+    } else {
+        Default::default()
+    };
+    let mut gate = crate::preflight_gate::Gate::new(&prompt, &files, feedback, gate_on);
+    if gate_on && policy_rows.is_none() {
+        policy_rows = ax.policy_rows().await.ok();
+    }
+    if gate_on {
+        let before = memories.len();
+        memories.retain(|m| {
+            let mut labels: Vec<&str> = m.memory.tags.iter().map(String::as_str).collect();
+            labels.push(&m.memory.title);
+            gate.score(
+                &format!("memory:{}", m.memory.id),
+                &ax_policy::relevance::Item {
+                    labels,
+                    text: &m.memory.body,
+                    ..Default::default()
+                },
+            )
+            .related()
+        });
+        let dropped = before - memories.len();
+        if dropped > 0 {
+            gate.leave_out(format!("{dropped} memories"), "ax_recall");
+        }
+    }
+    let follow_up = params.get("modelJob").is_some();
+    let shown_once: Vec<String> = params
+        .get(crate::server::SESSION_ARG)
+        .and_then(|s| s.get("shownOnce"))
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+    let mut newly_shown: Vec<String> = Vec::new();
     stages.lap("links");
     let meta = ax_policy::build_preflight_meta(&status, &result);
     let session_delivered: Option<std::collections::HashMap<String, u64>> = params
         .get(crate::server::SESSION_ARG)
         .and_then(|s| s.get("delivered"))
         .and_then(|d| serde_json::from_value(d.clone()).ok());
-    let required_result = MatchResult {
-        rules: result
+    let selection = {
+        let (rule_rows, skill_rows) = policy_rows
+            .as_ref()
+            .map(|(r, k)| (r.as_slice(), k.as_slice()))
+            .unwrap_or((&[], &[]));
+        gate.select_policy(&result, rule_rows, skill_rows)
+    };
+    // Approved specs this prompt touches (shown in <ax_earlier> with their
+    // Vault decision); their decision memories are not listed twice.
+    let spec_hits = if gate.enabled {
+        let bodies: Vec<(String, String)> = selection
+            .required
             .rules
             .iter()
-            .filter(|r| r.always_apply || r.level.eq_ignore_ascii_case("CRITICAL"))
-            .cloned()
-            .collect(),
-        skills: result
-            .skills
+            .chain(selection.optional.rules.iter())
+            .map(|r| (format!("rule:{}", r.id), r.body.clone()))
+            .collect();
+        crate::preflight_gate::matching_specs(ax.project_root(), &gate, &bodies, 2)
+    } else {
+        Vec::new()
+    };
+    memories.retain(|m| {
+        !spec_hits
             .iter()
-            .filter(|s| s.always_apply)
-            .cloned()
-            .collect(),
+            .any(|h| m.memory.source == crate::spec_decisions::source_of(&h.id))
+    });
+    let required_result = MatchResult {
+        rules: selection.required.rules.clone(),
+        skills: selection.required.skills.clone(),
         inject: String::new(),
     };
     let session = params.get(crate::server::SESSION_ARG);
@@ -1691,15 +1849,81 @@ async fn preflight_as(
     if policy_error.is_some() {
         policy_inject.push_str(&result.inject);
     }
-    if let Ok(audits) = ax_skill_catalog::project_briefs(ax.project_root()) {
-        if !audits.is_empty() {
-            policy_inject.push_str(&audits);
+    gate.count("policy", policy_inject.len(), true);
+    if gate.enabled {
+        for r in &selection.required.rules {
+            gate.shown.insert(format!("rule:{}", r.id));
+        }
+        for k in &selection.required.skills {
+            gate.shown.insert(format!("skill:{}", k.name));
+        }
+        for p in &selection.pointers {
+            gate.shown.insert(format!("ref:{}", p.id));
+        }
+    }
+    let refs = crate::preflight_gate::Gate::pointer_block(&selection.pointers);
+    gate.count("policy_refs", refs.len(), false);
+    policy_inject.push_str(&refs);
+    // Audits: only those of the rules and skills this prompt matched, once per
+    // session, and never in a follow-up of a model job (same turn).
+    if !gate_on {
+        if let Ok(audits) = ax_skill_catalog::project_briefs(ax.project_root()) {
+            if !audits.is_empty() {
+                policy_inject.push_str(&audits);
+            }
+        }
+    } else if !follow_up {
+        let selected: Vec<String> = selection
+            .required
+            .rules
+            .iter()
+            .chain(selection.optional.rules.iter())
+            .map(|r| r.id.clone())
+            .chain(
+                selection
+                    .required
+                    .skills
+                    .iter()
+                    .chain(selection.optional.skills.iter())
+                    .map(|s| s.name.clone()),
+            )
+            .collect();
+        let open = ax_skill_catalog::open_audit_names(ax.project_root());
+        let (related, unrelated): (Vec<String>, Vec<String>) = open
+            .into_iter()
+            .partition(|name| selected.iter().any(|s| s.eq_ignore_ascii_case(name)));
+        let (earlier, fresh): (Vec<String>, Vec<String>) = related
+            .into_iter()
+            .partition(|name| shown_once.contains(&format!("audit:{name}")));
+        if !fresh.is_empty() {
+            if let Ok(audits) =
+                ax_skill_catalog::project_briefs_for(ax.project_root(), Some(&fresh))
+            {
+                gate.count("audits", audits.len(), true);
+                gate.shown
+                    .extend(fresh.iter().map(|n| format!("audit:{n}")));
+                policy_inject.push_str(&audits);
+                newly_shown.extend(fresh.iter().map(|n| format!("audit:{n}")));
+            }
+        }
+        if !earlier.is_empty() {
+            policy_inject.push_str(&format!(
+                "<ax_audits_note>{} open audit(s) shown earlier in this session: {}. `ax skill brief <name>` shows one again.</ax_audits_note>\n",
+                earlier.len(),
+                earlier.join(", ")
+            ));
+        }
+        if !unrelated.is_empty() {
+            gate.leave_out(
+                format!("open audits of {}", unrelated.join(", ")),
+                "ax skill brief <name>",
+            );
         }
     }
     if let Some(note) = ax_core::database_incident_notice(ax.project_root()) {
         policy_inject.push_str(&note);
     }
-    let policy_blocks = optional_policy_blocks(ax, session, &result, &mut delivered);
+    let policy_blocks = optional_policy_blocks(ax, session, &selection.optional, &mut delivered);
     crate::verbose::push_line(format!(
         "enrich policy matched_rules={} matched_skills={} inject_chars={} mode={}",
         meta.matched_rules,
@@ -1735,7 +1959,7 @@ async fn preflight_as(
     optional_blocks.extend(memory_blocks(ax, &prompt, &files, &memories, archive).await);
     stages.lap("memory_blocks");
     if run.is_none() {
-        optional_blocks.extend(turn_history_block(ax, &prompt, &files).await);
+        optional_blocks.extend(turn_history_block(ax, &prompt, &files, &gate).await);
         let (period, blocks) = chat_history_blocks(ax, &prompt, &params).await;
         // The overview of a named period is the answer itself: it is always sent.
         if let Some(period) = period {
@@ -1771,7 +1995,15 @@ async fn preflight_as(
             if !inject.is_empty() {
                 inject.push('\n');
             }
-            inject.push_str(&ax_core::review_language::review_language_line(language));
+            let line = ax_core::review_language::review_language_line(language);
+            if gate.keep(
+                "review_language",
+                &["pr", "pull request", "review", "comment", "github"],
+                &line,
+                "ax_status",
+            ) {
+                inject.push_str(&line);
+            }
         }
         Err(error) => {
             if !inject.is_empty() {
@@ -1792,6 +2024,7 @@ async fn preflight_as(
             &mut delivered,
             &mut inject,
             &mut optional_blocks,
+            &mut gate,
         )
         .await;
         stages.lap("session_context");
@@ -1801,7 +2034,12 @@ async fn preflight_as(
             params.get("prompt").and_then(Value::as_str).unwrap_or(""),
             ax_memory::project_notes::PREFLIGHT_BUDGET_CHARS,
         );
-        if !notes.is_empty() {
+        if gate.keep(
+            "project_memory",
+            &[notes.as_str()],
+            &notes,
+            "ax_project_memory / ax notes show",
+        ) {
             if !inject.is_empty() {
                 inject.push('\n');
             }
@@ -1819,23 +2057,89 @@ async fn preflight_as(
         .await;
         stages.lap("earlier_work");
 
+        let chat = chat_of(&params);
         let spec_text =
-            ax_usage::gated_preflight_block(ax.db_pool(), ax.project_root(), &chat_of(&params))
-                .await;
+            ax_usage::gated_preflight_block(ax.db_pool(), ax.project_root(), &chat).await;
         stages.lap("spec");
-        if !spec_text.is_empty() {
+        let spec_shown = !spec_text.is_empty()
+            && spec_text != "none"
+            && (!gate.enabled
+                || ax_usage::session_has_bound_spec(ax.db_pool(), &chat).await
+                || gate.keep("spec", &[spec_text.as_str()], &spec_text, "ax spec show"));
+        if spec_shown {
+            gate.shown.insert("spec".into());
+        }
+        if spec_shown || (!gate.enabled && !spec_text.is_empty()) {
             if !inject.is_empty() {
                 inject.push('\n');
             }
             inject.push_str(&ax_section("spec", &spec_text));
         }
 
-        if let Ok((decision, text)) = ax_usage::budget_check(Some(ax.project_root())).await {
-            if decision != "allow" && !text.is_empty() {
+        // Approved specs (docs/specs/<id>/SPEC.md) this prompt touches: the
+        // ones a sent rule names, and the closest by topic.
+        if gate.enabled {
+            let hits = spec_hits.as_slice();
+            let mut decisions = Vec::new();
+            for h in hits {
+                decisions.push(crate::spec_decisions::decision_of(ax.db_pool(), &h.id).await);
+            }
+            let block = crate::preflight_gate::earlier_block(hits, &decisions);
+            if !block.is_empty() {
+                gate.count("earlier", block.len(), true);
+                for (h, d) in hits.iter().zip(decisions.iter()) {
+                    if d.is_some() {
+                        gate.shown.insert(format!("decision:{}", h.id));
+                    }
+                    gate.shown.insert(format!("spec:{}", h.id));
+                    gate.reasons.push((format!("spec:{}", h.id), h.via.clone()));
+                }
                 if !inject.is_empty() {
                     inject.push('\n');
                 }
-                inject.push_str(&text);
+                inject.push_str(&block);
+            }
+        }
+
+        if let Ok((decision, text)) = ax_usage::budget_check(Some(ax.project_root())).await {
+            if decision != "allow" && !text.is_empty() {
+                // The budget notice is shown once per session and compact,
+                // unless the prompt is about budget or cost.
+                let about_budget = gate
+                    .score(
+                        "budget",
+                        &ax_policy::relevance::Item {
+                            labels: vec![
+                                "cost",
+                                "costs",
+                                "spend",
+                                "spending",
+                                "kosten",
+                                "euro",
+                                "overspend",
+                            ],
+                            ..Default::default()
+                        },
+                    )
+                    .related();
+                let first_time = !shown_once.iter().any(|n| n == "budget") && !follow_up;
+                if !gate.enabled {
+                    if !inject.is_empty() {
+                        inject.push('\n');
+                    }
+                    inject.push_str(&text);
+                } else if about_budget || first_time {
+                    let line = compact_budget_notice(&text);
+                    gate.count("budget", line.len(), about_budget);
+                    if !inject.is_empty() {
+                        inject.push('\n');
+                    }
+                    inject.push_str(&line);
+                    newly_shown.push("budget".into());
+                    gate.shown.insert("budget".into());
+                } else {
+                    gate.leave_out("budget notice (shown earlier)", "ax_status");
+                }
             }
         }
     }
@@ -1908,6 +2212,37 @@ async fn preflight_as(
     let reserve = settings
         .context_memory_tokens
         .unwrap_or(ax_usage::MEMORY_RESERVE_TOKENS);
+    if gate.enabled {
+        optional_blocks = optional_blocks
+            .into_iter()
+            .filter_map(|mut block| {
+                match block.id.as_str() {
+                    "history:chats" | "history:recent" => {
+                        let fetch = "ax_history";
+                        block.text = gate.filter_lines(&block.id, &block.text, fetch)?;
+                    }
+                    "metamemory" => {
+                        let text = block.text.clone();
+                        if !gate.keep(
+                            "archive cues",
+                            &[text.as_str()],
+                            &text,
+                            "ax_recall depth=archive",
+                        ) {
+                            return None;
+                        }
+                    }
+                    _ => gate.count(&block.id, block.text.len(), true),
+                }
+                Some(block)
+            })
+            .collect();
+        let line = gate.left_out_line();
+        if !line.is_empty() {
+            inject.push('\n');
+            inject.push_str(&line);
+        }
+    }
     let mut blocks = vec![ax_usage::ContextBlock {
         id: "required".into(),
         class: ax_usage::ContextClass::HardRequired,
@@ -2041,6 +2376,48 @@ async fn preflight_as(
         k if policy_blocks_id(k, &blocks) => kept(k),
         _ => true,
     });
+    let ctx_id = params
+        .get(crate::server::SESSION_ARG)
+        .and_then(|s| s.get("ctx"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    if let Some(ctx_id) = &ctx_id {
+        // The marker the caller passes back as `ctx`: only then are bodies it
+        // already holds sent as references.
+        let mut held: std::collections::BTreeSet<&str> = session_delivered
+            .as_ref()
+            .map(|m| m.keys().map(String::as_str).collect())
+            .unwrap_or_default();
+        held.extend(delivered.iter().map(|(k, _)| k.as_str()));
+        let marker = format!(
+            "\n<ax_ctx id=\"{ctx_id}\" held=\"{}\">Pass ctx=\"{ctx_id}\" (CLI --ctx {ctx_id}) on your next preflight in this context window to get references instead of bodies you hold. A subagent, or this agent after a compaction or /clear, leaves it out.</ax_ctx>",
+            held.len()
+        );
+        if let Some(text) = out.get("inject").and_then(Value::as_str) {
+            out["inject"] = json!(format!("{text}{marker}"));
+        }
+        out["ctx"] = json!({ "id": ctx_id, "held": held.len() });
+        out[crate::server::CTX_KEY] = json!(ctx_id);
+    }
+    if !newly_shown.is_empty() {
+        out[crate::server::SHOWN_ONCE_KEY] = json!(newly_shown);
+    }
+    if gate.enabled {
+        let total = out
+            .get("inject")
+            .and_then(Value::as_str)
+            .map_or(0, str::len);
+        out["noise"] = gate.noise(total);
+        let used = crate::preflight_gate::used_arg(&params);
+        let shown: Vec<String> = gate.shown.iter().cloned().collect();
+        crate::preflight_gate::record_feedback(ax.project_root(), &shown, &used);
+        out["blocks"] = json!(shown);
+        out["relevance"] = json!(gate
+            .reasons
+            .iter()
+            .map(|(k, v)| (k.clone(), json!(v)))
+            .collect::<serde_json::Map<_, _>>());
+    }
     if !delivered.is_empty() {
         out[crate::server::DELIVERED_KEY] = json!(delivered);
     }
@@ -2059,6 +2436,20 @@ async fn preflight_as(
         out["timings"] = timings;
     }
     Ok(out)
+}
+
+/// The budget notice on one line: `AX BUDGET … · 1078% of monthly budget consumed · …`.
+fn compact_budget_notice(text: &str) -> String {
+    let line = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    format!(
+        "<ax_budget>{}</ax_budget>",
+        ax_utils::truncate_chars(&line, 240, "…")
+    )
 }
 
 /// One bounded offline import for preflight. `None` when there is nothing
@@ -2107,11 +2498,7 @@ fn optional_policy_blocks(
     delivered: &mut Vec<(String, u64)>,
 ) -> Vec<ax_usage::ContextBlock> {
     let mut policy_blocks = Vec::new();
-    for r in result
-        .rules
-        .iter()
-        .filter(|r| !r.always_apply && !r.level.eq_ignore_ascii_case("CRITICAL"))
-    {
+    for r in result.rules.iter() {
         let item = MatchResult {
             rules: vec![r.clone()],
             skills: vec![],
@@ -2125,7 +2512,7 @@ fn optional_policy_blocks(
             text: crate::smart_output::policy_markdown(&text),
         });
     }
-    for s in result.skills.iter().filter(|s| !s.always_apply) {
+    for s in result.skills.iter() {
         let item = MatchResult {
             rules: vec![],
             skills: vec![s.clone()],
@@ -2370,11 +2757,36 @@ async fn turn_history_block(
     ax: &Ax,
     prompt: &str,
     files: &[String],
+    gate: &crate::preflight_gate::Gate,
 ) -> Option<ax_usage::ContextBlock> {
     let open_files = project_relative_files(ax.project_root(), files).await;
-    let turns = ax_memory::related_turns(ax.db_pool(), prompt, &open_files, 3)
+    let mut turns = ax_memory::related_turns(ax.db_pool(), prompt, &open_files, 3)
         .await
         .unwrap_or_default();
+    if gate.enabled {
+        // A turn is sent when it is about the prompt's topic and recent, or
+        // when it is very close to the prompt.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        turns.retain(|row| {
+            let touched_file = row.files.iter().any(|f| open_files.contains(f));
+            let mut labels: Vec<&str> = row.tags.iter().map(String::as_str).collect();
+            labels.push(&row.title);
+            let score = gate.score(
+                "history",
+                &ax_policy::relevance::Item {
+                    labels,
+                    text: &row.body,
+                    ..Default::default()
+                },
+            );
+            touched_file
+                || (score.related()
+                    && crate::preflight_gate::turn_is_current(row.created_at, score.score, now))
+        });
+    }
     let turn_block = ax_memory::format_turn_history_block(&turns, 1_200);
     if turn_block.is_empty() {
         return None;
@@ -2401,6 +2813,7 @@ async fn session_context(
     delivered: &mut Vec<(String, u64)>,
     inject: &mut String,
     optional_blocks: &mut Vec<ax_usage::ContextBlock>,
+    gate: &mut crate::preflight_gate::Gate,
 ) {
     if ax_usage::cache_enabled() {
         if !inject.is_empty() {
@@ -2471,7 +2884,14 @@ async fn session_context(
                 .lines()
                 .next()
                 .is_some_and(|header| header.contains("stale=true"));
-            if let Some(nudge) = ax_usage::session_nudge(turns, stale) {
+            if let Some(nudge) = ax_usage::session_nudge(turns, stale).filter(|nudge| {
+                gate.keep(
+                    "nudge",
+                    &["session", "notes", "working context", "compact"],
+                    nudge,
+                    "ax_session action=get",
+                )
+            }) {
                 inject.push('\n');
                 inject.push_str(&ax_section("nudge", &nudge));
             }
@@ -2904,12 +3324,45 @@ async fn specs_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 .and_then(Value::as_i64)
                 .ok_or("version is required")?;
             let revision = ax_usage::approve_revision(pool, &root, id, version, &[]).await?;
+            // The approval is also a decision in the Vault, so recall,
+            // history and preflight find it by topic.
+            let path = format!("docs/specs/{id}/SPEC.md");
+            let approval =
+                crate::spec_decisions::parse(id, &path, &revision.body).unwrap_or_else(|| {
+                    let mut spec = crate::spec_decisions::parse(
+                        id,
+                        &path,
+                        &format!(
+                            "Status: approved on {} (\"approved v{} with ax_specs\")\n{}",
+                            today_ymd(),
+                            revision.version,
+                            revision.body
+                        ),
+                    )
+                    .unwrap_or_default();
+                    spec.id = id.to_string();
+                    spec
+                });
+            let decision = crate::spec_decisions::sync(pool, &approval, true)
+                .await
+                .ok()
+                .and_then(|(_, memory)| memory);
             Ok(json!({
                 "text": format!("Approved {id} v{}.", revision.version),
                 "ok": true,
                 "version": revision.version,
                 "status": revision.status,
+                "decision": decision,
             }))
+        }
+        "decisions" => {
+            // Backfill or refresh the Vault decision of every approved spec
+            // under docs/specs. A dry run unless apply=true.
+            let apply = params
+                .get("apply")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            crate::spec_decisions::sync_all(pool, &root, apply).await
         }
         "import" => {
             // The project's own agent plan folders only (.claude/plans, .cursor/plans, …);
@@ -2922,7 +3375,7 @@ async fn specs_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             }))
         }
         other => Err(format!(
-            "unknown action: {other} (list, get, plan, save, approve, import)"
+            "unknown action: {other} (list, get, plan, save, approve, decisions, import)"
         )),
     }
 }
@@ -3309,11 +3762,138 @@ async fn recall(ax: &mut Ax, params: Value) -> Result<Value, String> {
 /// Count each recalled memory and turn as consulted (best effort).
 /// `ax_answer`: with no history or memories passed, ax finds them for the question first
 /// (the history search and recall agents use), then the answer model words them.
+/// Topic answers rerank by meaning with the semantic model that is on, for every
+/// caller and answer backend: the backend only words what ax found.
+pub fn register_topic_embedder() {
+    ax_usage::topic_search::set_embedder(std::sync::Arc::new(|query: &str, texts: &[String]| {
+        let spec = ax_neural::semantic::search_active()
+            .ok_or("no semantic model is on (ax model use), or this ax is built without it")?;
+        Ok(ax_usage::topic_search::Embedded {
+            model: spec.id.to_string(),
+            query: ax_neural::semantic::embed_query(spec, query)?,
+            passages: if texts.is_empty() {
+                Vec::new()
+            } else {
+                ax_neural::semantic::embed_passages(spec, texts)?
+            },
+        })
+    }));
+}
+
+/// A question about ax itself ("hoe laat is deze versie gebouwd?", "wanneer was de
+/// laatste index?"), answered from this program's own state: its build stamp,
+/// the index times, the models and the answer backend. Never a history search.
+async fn system_answer(
+    ax: &mut Ax,
+    kind: ax_usage::system_ask::SystemAsk,
+    question: &str,
+) -> Result<Value, String> {
+    use ax_usage::system_ask::SystemAsk;
+    let build = crate::build_info::json("ax");
+    let program = crate::build_info::line("ax");
+    let mut value = json!({
+        "system": kind.id(),
+        "question": question,
+        "build": build,
+        "entries": [],
+        "chats": [],
+        "findings": [],
+        "searched": ["ax's own state"],
+    });
+    let text = match kind {
+        SystemAsk::Build | SystemAsk::Server => {
+            let built = crate::build_info::built_at_ms();
+            let when = if built > 0 {
+                format!("was built on {}", crate::build_info::local_time(built))
+            } else {
+                "carries no build time".to_string()
+            };
+            let commit = if crate::build_info::COMMIT.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " from commit {}{}",
+                    crate::build_info::COMMIT,
+                    if crate::build_info::COMMIT_TIME.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" (committed {})", crate::build_info::COMMIT_TIME)
+                    }
+                )
+            };
+            format!(
+                "The ax program that answers here (this ax server, version {}) {when}{commit}.\n{program}",
+                crate::build_info::VERSION
+            )
+        }
+        SystemAsk::Index => {
+            let last = ax.get_last_indexed_at().await.map_err(|e| e.to_string())?;
+            let stats = ax.get_stats().await.map_err(|e| e.to_string())?;
+            let stats_value = serde_json::to_value(&stats).unwrap_or(Value::Null);
+            let at = |ms: Option<i64>| ms.filter(|ms| *ms > 0).map(crate::build_info::local_time);
+            let pending = ax.get_pending_files().await.len();
+            value["lastIndexedAt"] = json!(last);
+            value["stats"] = stats_value.clone();
+            let mut text = if last > 0 {
+                format!(
+                    "The index of {} was last indexed on {}.",
+                    ax.project_root().display(),
+                    crate::build_info::local_time(last)
+                )
+            } else {
+                format!("{} has not been indexed yet.", ax.project_root().display())
+            };
+            if let Some(checked) = at(stats.last_checked) {
+                text.push_str(&format!(" Last checked for changes: {checked}."));
+            }
+            if let Some(updated) = at(Some(stats.last_updated)) {
+                text.push_str(&format!(" Last change written: {updated}."));
+            }
+            text.push_str(&if pending == 0 {
+                " No files are waiting to be synced.".to_string()
+            } else {
+                format!(" {pending} file(s) are waiting to be synced.")
+            });
+            text
+        }
+        SystemAsk::Models | SystemAsk::Backend => {
+            let search = ax_neural::semantic::status_json();
+            let answer = crate::answer_tool::handle(&json!({"action": "status"}), |_| async {
+                crate::answer_tool::Found {
+                    history: None,
+                    memories: None,
+                }
+            })
+            .await
+            .unwrap_or(Value::Null);
+            let search_model = ax_neural::semantic::search_active()
+                .map(|m| m.id.to_string())
+                .unwrap_or_else(|| "none (word search, hash-v1)".to_string());
+            value["search"] = search;
+            value["answer"] = answer.clone();
+            format!(
+                "Search model: {search_model}. {}",
+                answer["text"].as_str().unwrap_or("No answer model is on.")
+            )
+        }
+        SystemAsk::Cache | SystemAsk::Usage => {
+            let status = status(ax).await?;
+            value["status"] = status.clone();
+            format!(
+                "{} For cache and token numbers, see ax_cache_status and ax_tool_economics.",
+                program
+            )
+        }
+    };
+    value["text"] = json!(text);
+    Ok(value)
+}
+
 async fn answer_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
     let needs_context = params.get("action").and_then(Value::as_str) == Some("start")
         && !params.get("history").is_some_and(Value::is_object)
         && !params.get("memories").is_some_and(Value::is_object)
-        && ax_neural::semantic::answer_model::available().is_some();
+        && ax_neural::semantic::answer_model::can_answer();
     let mut found = None;
     if needs_context {
         let question = params
@@ -3332,13 +3912,23 @@ async fn answer_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             .ok();
         found = Some(crate::answer_tool::Found { history, memories });
     }
-    crate::answer_tool::handle(&params, |_| async move {
+    // How ax found what the answer is written from, whichever backend writes it.
+    let retrieval = found
+        .as_ref()
+        .and_then(|f| f.history.as_ref())
+        .and_then(|h| h.get("retrieval"))
+        .cloned();
+    let mut value = crate::answer_tool::handle(&params, |_| async move {
         found.unwrap_or(crate::answer_tool::Found {
             history: None,
             memories: None,
         })
     })
-    .await
+    .await?;
+    if let (Some(retrieval), Some(map)) = (retrieval, value.as_object_mut()) {
+        map.insert("retrieval".into(), retrieval);
+    }
+    Ok(value)
 }
 
 /// `ax_history` actions for the claude.ai data export: `import` (a `path` on
@@ -3430,15 +4020,87 @@ async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
     if let Some(action) = params.get("action").and_then(Value::as_str) {
         return history_import_tool(ax, action, &params).await;
     }
+    // `ids`: the changed files of many commits at once (a period's file tree), two git
+    // calls in all instead of several per commit.
+    if let Some(ids) = params.get("ids").and_then(Value::as_array) {
+        let ids: Vec<String> = ids
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect();
+        let root = ax.project_root().to_path_buf();
+        let place = match params
+            .get("folder")
+            .and_then(Value::as_str)
+            .filter(|f| !f.trim().is_empty())
+            .map(std::path::PathBuf::from)
+        {
+            Some(folder) if folder != root && known_history_folder(&folder).await => folder,
+            _ => root,
+        };
+        let commits = tokio::task::spawn_blocking(move || {
+            ax_memory::commit_show::commits_changes(&place, &ids)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        let text = format!("{} commits with their changed files", commits.len());
+        return Ok(json!({ "text": text, "commits": commits }));
+    }
     if let Some(id) = params.get("id").and_then(|v| v.as_str()) {
         let entry = ax_memory::history_entry(ax.db_pool(), id)
             .await
             .map_err(|e| e.to_string())?;
-        let text = match entry {
-            Some(entry) => ax_memory::format_history(&[entry], usize::MAX),
-            None => format!("No turn memory with id {id}."),
+        if let Some(entry) = entry {
+            return Ok(json!({ "text": ax_memory::format_history(&[entry], usize::MAX) }));
+        }
+        // A commit hash: the commit in full (message, files, diff) from the project's
+        // repository, or from a folder History listed it in.
+        if ax_memory::commit_show::is_commit_hash(id) {
+            let diff_chars = params
+                .get("diffChars")
+                .and_then(Value::as_u64)
+                .map_or(ax_memory::commit_show::DEFAULT_DIFF_CHARS, |n| n as usize);
+            let root = ax.project_root().to_path_buf();
+            let folder = params
+                .get("folder")
+                .and_then(Value::as_str)
+                .filter(|f| !f.trim().is_empty())
+                .map(std::path::PathBuf::from);
+            let mut places = vec![root.clone()];
+            if let Some(folder) = folder {
+                if folder != root && known_history_folder(&folder).await {
+                    places.insert(0, folder);
+                }
+            }
+            let id = id.to_string();
+            let path = params
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let found = tokio::task::spawn_blocking(move || {
+                places.iter().find_map(|p| {
+                    ax_memory::commit_show::commit_detail_for(p, &id, diff_chars, path.as_deref())
+                })
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+            if let Some(detail) = found {
+                return Ok(json!({
+                    "text": ax_memory::commit_show::format_commit(&detail),
+                    "commit": detail,
+                }));
+            }
+        }
+        return Ok(json!({ "text": format!("No turn memory or commit with id {id}.") }));
+    }
+    // `first`: when the history starts, so a client can size one scrollbar over all of it.
+    if params.get("first").and_then(Value::as_bool) == Some(true) {
+        let first = ax_usage::work_overview::first_activity_ms(ax.project_root()).await;
+        let text = match first {
+            Some(ms) => format!("The history starts at {ms} (ms since 1970)."),
+            None => "There is no history yet.".to_string(),
         };
-        return Ok(json!({ "text": text }));
+        return Ok(json!({ "text": text, "firstMs": first }));
     }
     let text_param = |key: &str| {
         params
@@ -3447,6 +4109,17 @@ async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             .filter(|v| !v.trim().is_empty())
             .map(str::to_string)
     };
+    // A follow-up without a topic of its own refines the previous question.
+    let query = text_param("query")
+        .map(|q| ax_usage::system_ask::with_previous(&q, text_param("previous").as_deref()));
+    // Questions about ax itself are answered from its own state, not from history.
+    if params.get("id").is_none()
+        && params.get("conversations").and_then(Value::as_bool) != Some(true)
+    {
+        if let Some(kind) = query.as_deref().and_then(ax_usage::system_ask::system_ask) {
+            return system_answer(ax, kind, query.as_deref().unwrap_or("")).await;
+        }
+    }
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64);
@@ -3456,9 +4129,11 @@ async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
     if params.get("conversations").and_then(Value::as_bool) != Some(true) {
         let depth =
             ax_memory::Depth::parse(params.get("depth").and_then(Value::as_str).unwrap_or("hot"))?;
+        register_topic_embedder();
         let ask = ax_usage::work_overview::HistoryAsk {
-            query: text_param("query"),
-            since: text_param("since"),
+            query: query.clone(),
+            // `period` is what agents and models reach for ("today", "last week").
+            since: text_param("since").or_else(|| text_param("period")),
             until: text_param("until"),
             limit: params
                 .get("limit")
@@ -3486,7 +4161,9 @@ async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
     }
     let plan = ax_usage::work_overview::plan_history(
         text_param("query").as_deref(),
-        text_param("since").as_deref(),
+        text_param("since")
+            .or_else(|| text_param("period"))
+            .as_deref(),
         text_param("until").as_deref(),
         now,
     )?;
@@ -3531,6 +4208,22 @@ async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             "hits": hits,
         }))
     }
+}
+
+/// A folder History may read a commit from: one a recorded chat ran in during the
+/// last year. Any other path is refused, so a caller cannot read arbitrary repositories.
+async fn known_history_folder(folder: &Path) -> bool {
+    if !folder.is_absolute() || !folder.is_dir() {
+        return false;
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64);
+    let year = 366 * 86_400_000;
+    ax_usage::work_overview::chat_folders(now - year, now)
+        .await
+        .iter()
+        .any(|known| Path::new(known) == folder)
 }
 
 /// Preflight `files` as project-relative `/` paths, the form turn memories store.
@@ -3857,7 +4550,7 @@ async fn skill(ax: &mut Ax, params: Value) -> Result<Value, String> {
         .and_then(Value::as_u64);
     if seen == Some(hash) {
         let mut value = json!({
-            "text": format!("Skill '{name}' is unchanged since you loaded it earlier in this session; use the copy in your context."),
+            "text": format!("Skill '{name}' is unchanged since you loaded it earlier in this context window (ctx); use the copy in your context, or call again without ctx."),
             "name": name,
             "unchanged": true,
         });
@@ -3867,8 +4560,13 @@ async fn skill(ax: &mut Ax, params: Value) -> Result<Value, String> {
     let source_path = row.source_path.clone();
     let mut value = json!(row);
     attach_skill_audit(&mut value, ax, name, &source_path);
-    if session.is_some() {
+    if let Some(session) = session {
         value[crate::server::DELIVERED_KEY] = json!([[key, hash]]);
+        // The body went to the caller's context: recorded under its marker.
+        if let Some(ctx) = session.get("ctx").and_then(Value::as_str) {
+            value[crate::server::CTX_KEY] = json!(ctx);
+            value["ctx"] = json!(ctx);
+        }
     }
     Ok(value)
 }
@@ -4892,7 +5590,7 @@ pub fn project_memory_call(root: &Path, params: &Value) -> Result<Value, String>
             let block =
                 notes::preflight_block(&root, &text("prompt"), notes::PREFLIGHT_BUDGET_CHARS);
             Ok(
-                json!({ "text": if block.is_empty() { "No project memory yet.".to_string() } else { block.clone() }, "block": block, "budgetChars": notes::PREFLIGHT_BUDGET_CHARS }),
+                json!({ "text": if block.is_empty() { "No project memory yet.".to_string() } else { block.clone() }, "block": block, "budgetChars": notes::PREFLIGHT_BUDGET_CHARS, "picks": notes::preflight_picks(&root, &text("prompt"), notes::PREFLIGHT_BUDGET_CHARS) }),
             )
         }
         "set" => {
@@ -5651,6 +6349,37 @@ fn session_filter(params: &Value) -> Result<ax_usage::SessionFilter, String> {
     })
 }
 
+/// The lowercased words of `ax_sessions list` `text`; empty when it is not given.
+fn session_words(params: &Value) -> Vec<String> {
+    params
+        .get("text")
+        .and_then(Value::as_str)
+        .map(|t| t.split_whitespace().map(str::to_lowercase).collect())
+        .unwrap_or_default()
+}
+
+/// Whether every word is in the session's id, objective, title, agent or source.
+fn session_has_words(
+    words: &[String],
+    id: &str,
+    stored: Option<&ax_usage::StoredWorkingContext>,
+    record: &ax_usage::SessionRecord,
+) -> bool {
+    if words.is_empty() {
+        return true;
+    }
+    let hay = format!(
+        "{} {} {} {} {}",
+        id,
+        stored.map(|s| s.context.objective.as_str()).unwrap_or(""),
+        record.title.as_deref().unwrap_or(""),
+        record.agent.as_deref().unwrap_or(""),
+        record.source
+    )
+    .to_lowercase();
+    words.iter().all(|w| hay.contains(w.as_str()))
+}
+
 /// Specs and plans each session is linked to in the project database: explicit links,
 /// bindings, and revisions written in the session. Tables an older database lacks count
 /// as empty.
@@ -5964,6 +6693,8 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             // The registry holds every session from its creation on, completed ones too;
             // the older stores are merged in so nothing listed before disappears.
             let filter = session_filter(&params)?;
+            // `text`: every word must be in the session's id, objective, title, agent or source.
+            let words = session_words(&params);
             let registry =
                 ax_usage::list_sessions(&root, &ax_usage::SessionFilter::default()).await?;
             let records: std::collections::HashMap<&str, &ax_usage::SessionRecord> = registry
@@ -5992,6 +6723,7 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                     }
                 };
                 session_passes(record, &filter, links.get(&m.id))
+                    && session_has_words(&words, &m.id, m.stored, record)
             })
             .collect();
             let total = merged.len();
@@ -7055,6 +7787,25 @@ pub fn server_instructions(has_policy: bool) -> String {
          projectPath must identify this MCP server's project; connect a separate server for another monorepo project. Prefer ax over grep/read for code structure.",
     );
     s
+}
+
+/// Today as `YYYY-MM-DD` (UTC).
+fn today_ymd() -> String {
+    let days = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() / 86_400)
+        .unwrap_or(0) as i64;
+    // Civil from days (Howard Hinnant).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
 }
 
 #[cfg(test)]
@@ -9490,6 +10241,10 @@ mod tests {
         assert!(bad.unwrap_err().contains("YYYY-MM-DD"));
         let empty = ToolHandler::call_tool(&mut ax, "ax_history", json!({})).await;
         assert!(empty.unwrap_err().contains("period"));
+        // Agents and models ask with `period`; it means the same as `since`.
+        let today =
+            ToolHandler::call_tool(&mut ax, "ax_history", json!({ "period": "today" })).await;
+        assert!(today.is_ok(), "{today:?}");
     }
 
     #[tokio::test]

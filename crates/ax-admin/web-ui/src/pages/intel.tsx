@@ -10,7 +10,8 @@ import { useSessionLinks, type SessionLinks } from '../useSessionLinks';
 import Blade from '../ui/Blade';
 import { FormField, FormFooter, FormGrid } from '../ui/Form';
 import Icon from '../ui/Icon';
-import { ScrollEnd, useGrowing, useMorePages } from '../ui/InfiniteScroll';
+import { PlaceholderBar, RangeError, useRangeSource, useVirtualItems, useVirtualWindow, virtualAttrs } from '../ui/VirtualList';
+import { rangeOf } from '../virtualModel';
 import { PageCard, PageCardBody, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
 import '../styles/pages/intel.css';
 
@@ -30,8 +31,8 @@ export function IntelPage({ pages }: { pages: readonly PageId[] }) {
   const data = parseOverview(overview.result?.structuredContent);
   const proposalsQ = useQuery('ax_intel', { action: 'proposals', status: 'pending', limit: 200 }, { maxAgeMs: 10_000 });
   const proposals = parseProposals(proposalsQ.result?.structuredContent).proposals;
-  const topics = useGrowing(data?.topics ?? [], 'topics');
-  const pending = useGrowing(proposals, 'proposals');
+  const topics = useVirtualItems(data?.topics ?? [], 62);
+  const pending = useVirtualItems(proposals, 96);
   const [editing, setEditing] = useState<Proposal | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [prompt, setPrompt] = useState('');
@@ -80,8 +81,8 @@ export function IntelPage({ pages }: { pages: readonly PageId[] }) {
         {proposalsQ.loading && !proposalsQ.result ? <Skeleton lines={3} /> : proposals.length === 0 ? (
           <PageEmpty title="Nothing to review">New proposals appear here after turns, when the local answer model is on or an agent calls ax_intel action=propose.</PageEmpty>
         ) : (
-          <ul className="intel-proposals" data-testid="intel-proposals">
-            {pending.grown.map((p) => (
+          <ul className="intel-proposals" data-testid="intel-proposals" {...pending.box}>
+            {pending.shown.map((p) => (
               <li key={p.id}>
                 <span className={`intel-kind-badge kind-${p.kind}`}>{p.kind}</span>
                 <div className="intel-proposal-main">
@@ -103,15 +104,14 @@ export function IntelPage({ pages }: { pages: readonly PageId[] }) {
             ))}
           </ul>
         )}
-        {pending.end}
       </PageCardBody></PageCard>
 
       <PageCard title="Topics" description="Every topic with a project note, an artifact or a proposal. Open one to see and edit what agents get about it."><PageCardBody>
         {overview.loading && !data ? <Skeleton lines={4} /> : overview.error ? <PageEmpty title="Project intelligence could not be read">{overview.error}</PageEmpty> : !data || data.topics.length === 0 ? (
           <PageEmpty title="No topics yet">A topic starts with a project note (Project memory) or an artifact filed under it.</PageEmpty>
         ) : (
-          <ul className="intel-list" data-testid="intel-topics">
-            {topics.grown.map((t) => (
+          <ul className="intel-list" data-testid="intel-topics" {...topics.box}>
+            {topics.shown.map((t) => (
               <li key={t.topic} className={nav.item === t.topic ? 'is-open' : ''}>
                 <button type="button" className="intel-row intel-row--topic" onClick={() => nav.setItem(t.topic)} aria-label={`Open the topic ${t.topic}`}>
                   <span className="intel-row-icon"><Icon name="symbol-namespace" /></span>
@@ -125,7 +125,6 @@ export function IntelPage({ pages }: { pages: readonly PageId[] }) {
             ))}
           </ul>
         )}
-        {topics.end}
       </PageCardBody></PageCard>
 
       <RecentTurns links={links} />
@@ -191,13 +190,23 @@ function RecentTurns({ links }: { links: SessionLinks }) {
   const args = useMemo(() => ({ action: 'turns', query: query.trim(), limit: TURNS_PAGE }), [query]);
   const first = useQuery('ax_intel', args, { maxAgeMs: 15_000 });
   const page = parseTurns(first.result?.structuredContent);
-  const more = useMorePages<TurnDigest, number>(query, page.nextOffset, async (offset) => {
-    const result = await callTool(connection.id, 'ax_intel', { ...args, offset });
-    const next = parseTurns(result.structuredContent);
-    return { rows: next.turns, next: next.nextOffset };
+  // Every kept turn is one virtual list: only the window in view is read.
+  const listKey = JSON.stringify(args);
+  const seed = useMemo(() => (first.result && !first.result.isError ? { key: listKey, rows: page.turns, total: page.total } : null), [first.result, page, listKey]);
+  const source = useRangeSource<TurnDigest>({
+    key: listKey,
+    pageSize: TURNS_PAGE,
+    seed,
+    enabled: first.result !== null && !first.result.isError,
+    load: async (offset, limit) => {
+      const result = await callTool(connection.id, 'ax_intel', { ...args, limit, offset });
+      if (result.isError) throw new Error(result.text || 'The turns could not be read');
+      const next = parseTurns(result.structuredContent);
+      return { rows: next.turns, total: next.total };
+    },
   });
-  const turns = useMemo(() => [...page.turns, ...more.rows], [page.turns, more.rows]);
-  const grow = useGrowing(turns, 'turns');
+  const count = source.total ?? page.total;
+  const win = useVirtualWindow({ count, estimate: 64, measure: true, onRange: source.request, resetKey: listKey });
   return (
     <PageCard title="Kept turns" description={`Every finished turn with the summary ax wrote (the answer model's when it is on). ${page.total} kept.`}><PageCardBody>
       <form className="filter-row" onSubmit={(e) => e.preventDefault()}>
@@ -206,14 +215,23 @@ function RecentTurns({ links }: { links: SessionLinks }) {
           <input type="search" className="search-input" aria-label="Search turns" placeholder="Search requests and summaries" value={query} onChange={(e) => setQuery(e.target.value)} data-escape-clears />
         </div>
       </form>
-      {first.loading && !first.result ? <Skeleton lines={4} /> : turns.length === 0 ? (
+      {first.loading && !first.result ? <Skeleton lines={4} /> : count === 0 ? (
         <PageEmpty title={query ? 'No turn matches' : 'No turns kept yet'}>{query ? 'Try other words.' : 'ax keeps each turn when it finishes (IDE hooks, ax turn finish, or the next preflight).'}</PageEmpty>
       ) : (
-        <ul className="intel-turns" data-testid="intel-turns">
-          {grow.grown.map((t) => <li key={t.turnId}><TurnRow turn={t} links={links} /></li>)}
+        <>
+        <ul ref={win.scrollerRef as (el: HTMLUListElement | null) => void} className="intel-turns vlist" data-testid="intel-turns" {...virtualAttrs(source, win)}>
+          <li ref={win.topRef} className="vlist-spacer" role="presentation" style={{ height: win.before }} />
+          {/* virtual-list: only the kept turns in view */}
+          {rangeOf(win.start, win.end).map((index) => {
+            const t = source.row(index);
+            if (!t) return <li key={`p${index}`} data-vindex={index} role="presentation"><PlaceholderBar width={60} /></li>;
+            return <li key={t.turnId} data-vindex={index}><TurnRow turn={t} links={links} /></li>;
+          })}
+          <li className="vlist-spacer" role="presentation" style={{ height: win.after }} />
         </ul>
+        <RangeError source={source} what="turns" />
+        </>
       )}
-      {grow.more ? grow.end : <ScrollEnd what="turns" more={more.more} loading={more.loading} error={more.error} onMore={more.loadMore} />}
     </PageCardBody></PageCard>
   );
 }
@@ -259,7 +277,7 @@ function TopicBlade({ topic, links, pages, onClose, onChanged }: { topic: string
     );
 
   return (
-    <Blade open title={topic} subtitle={`Topic · .ax/memory/${topic}.md`} onClose={onClose} footer={footer} size="xl">
+    <Blade title={topic} subtitle={`Topic · .ax/memory/${topic}.md`} onClose={onClose} footer={footer} width="lg">
       {!view ? (q.error ? <PageEmpty title="The topic could not be read">{q.error}</PageEmpty> : <Skeleton lines={10} />) : draft ? (
         <form id="topic-note" className="edit-form drawer-editor" onSubmit={(e) => void save(e)}>
           <FormGrid cols={1}>
@@ -342,7 +360,7 @@ function ProposalBlade({ proposal, onClose, onSaved }: { proposal: Proposal; onC
     }
   };
   return (
-    <Blade open title="Edit proposal" subtitle={`${proposal.kind} · ${proposal.id}`} onClose={onClose}
+    <Blade title="Edit proposal" subtitle={`${proposal.kind} · ${proposal.id}`} onClose={onClose}
       footer={<FormFooter problem={error} problemRole="alert" busy={busy} onCancel={onClose} form="proposal-editor" saveLabel="Save" />}>
       <form id="proposal-editor" className="edit-form drawer-editor" onSubmit={(e) => void save(e)}>
         <FormGrid>

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import Code from '../components/Code';
 import type { BulkAction } from '../components/BulkBar';
 import DataTable, { type DataColumn } from '../components/DataTable';
 import { callTool } from '../api';
@@ -16,13 +17,19 @@ import { auditRows, budgetView, healthRows, LIMIT_PERIODS, LIMIT_SCOPES, limitBo
 import { useNavigation, useQuery, useStore, useToast, type Query } from '../store/hooks';
 import Dialog from '../ui/Dialog';
 import { returnWhenEnabled } from '../ui/focusKeeper';
-import { PageCard, Skeleton } from '../ui/Layout';
+import { EmptyState, HelpNote, PageCard, Skeleton, StatTile, StatTiles, Unknown } from '../ui/Layout';
+import Blade from '../ui/Blade';
+import Codicon from '../ui/Icon';
+import { FormField, FormGrid, FormSection } from '../ui/Form';
 import { useOnce } from '../useOnce';
 import { failureOf, staleNote, stateOf } from '../viewState';
 import { SAVE_WAIT, StartDialog, WorkflowEditor } from './orchestrationEditors';
 import { WorkflowRunView } from './workflowRunView';
 import { shownWorkflow, type Problem } from '../workflowDesign';
-import { Growing } from '../ui/InfiniteScroll';
+import { VirtualItems } from '../ui/VirtualList';
+import { useRangeSource } from '../ui/VirtualList';
+import { UI_LOCALE } from '../locale.ts';
+import '../styles/pages/orchestration.css';
 
 const TOOL = 'ax_orchestration';
 
@@ -66,7 +73,7 @@ interface Confirm {
  * is in flight) and, with `confirm`, asks first (SPEC-07 U3). `of` names the
  * row for screen readers.
  */
-export function Act({ label, of, run, confirm, disabled = false }: { label: string; of?: string | undefined; run: () => Promise<unknown>; confirm?: Confirm | undefined; disabled?: boolean }) {
+export function Act({ label, of, run, confirm, disabled = false, danger = false, icon }: { label: string; of?: string | undefined; run: () => Promise<unknown>; confirm?: Confirm | undefined; disabled?: boolean; danger?: boolean; icon?: string }) {
   const once = useOnce();
   const toast = useToast();
   const [asking, setAsking] = useState(false);
@@ -83,10 +90,10 @@ export function Act({ label, of, run, confirm, disabled = false }: { label: stri
   }, []);
   return (
     <>
-      <button type="button" className="btn btn-subtle btn-sm" disabled={disabled || once.busy} aria-busy={once.busy}
+      <button type="button" className={`btn ${danger ? 'btn-subtle--remove' : 'btn-subtle'} btn-sm`} disabled={disabled || once.busy} aria-busy={once.busy}
         aria-label={of ? `${label} ${of}` : undefined}
         onClick={() => (confirm ? setAsking(true) : void go())}>
-        {once.busy && !asking ? `${label}…` : label}
+        {icon && <Codicon name={icon} />}{once.busy && !asking ? `${label}…` : label}
       </button>
       {confirm && asking && (
         <ConfirmDialog title={confirm.title} message={confirm.message} confirmLabel={confirm.confirmLabel}
@@ -100,7 +107,8 @@ export function Act({ label, of, run, confirm, disabled = false }: { label: stri
 export function Listing({ query, what, empty, rows, degraded = null, keepLastRead = false, children }: {
   query: ReturnType<typeof useQuery>;
   what: string;
-  empty: string;
+  /** A string is said plainly; give an EmptyState for an icon and the action that fills the list. */
+  empty: ReactNode;
   rows: (data: unknown) => readonly unknown[];
   /** Keep the last good list while a later poll fails (review 10-R10 A1): an open drawer stays. */
   keepLastRead?: boolean;
@@ -132,7 +140,7 @@ export const time = (key: string) => (row: Row) => when(row[key] ?? null);
 function KillSwitch({ on }: { on: boolean }) {
   const act = useAction();
   return (
-    <Act label={on ? 'Turn kill switch off' : 'Stop everything'}
+    <Act label={on ? 'Turn kill switch off' : 'Stop everything'} danger={!on} icon={on ? 'debug-start' : 'debug-stop'}
       run={() => act({ action: 'killSwitch', state: on ? 'off' : 'on' })}
       confirm={on
         ? { title: 'Turn the kill switch off?', message: 'Queued and scheduled runs start again.', confirmLabel: 'Turn it off' }
@@ -164,7 +172,7 @@ export function UnplannedNote({ unplanned }: { unplanned: readonly Unplanned[] }
   return (
     <div className="orch-degraded" role="status" data-field="unplanned">
       <p>{unplanned.length === 1 ? 'One enabled schedule has no times listed here:' : `${unplanned.length} enabled schedules have no times listed here:`}</p>
-      <Growing items={unplanned} what="schedules">{(grown) => (<ul>{grown.map((u) => <li key={u.scheduleId}>{unplannedText(u)}</li>)}</ul>)}</Growing>
+      <VirtualItems items={unplanned} what="schedules">{(shown) => (<ul>{shown.map((u) => <li key={u.scheduleId}>{unplannedText(u)}</li>)}</ul>)}</VirtualItems>
     </div>
   );
 }
@@ -220,9 +228,10 @@ function NextRuns() {
   const zone = viewerZone();
   const shown = (data: unknown) => upcomingInWeek(upcomingOf(data).entries, now, zone);
   return (
-    <PageCard title="Next scheduled runs" description={`The next fire times of the enabled schedules in the coming seven days, in your zone (${zone}) and on each schedule's own clock.`}>
+    <PageCard title="Next scheduled runs" body description={`The next fire times of the enabled schedules in the coming seven days, in your zone (${zone}) and on each schedule's own clock.`}>
       <QueryView query={query} what="the next scheduled runs" lines={3} options={{ isEmpty: (data) => shown(data).length === 0 && upcomingOf(data).unplanned.length === 0 }}
-        empty={<p className="hint">No enabled schedule fires in the next seven days.</p>}>
+        empty={<EmptyState icon="calendar" title="Nothing scheduled this week" compact
+          action={<a className="btn btn-secondary btn-sm" href="#/agents/schedules">Open Schedules</a>}>No enabled schedule fires in the next seven days.</EmptyState>}>
         {(data) => (
           <>
             {/* Review 09-14: a schedule the server cannot plan is named; the listed times stay. */}
@@ -239,6 +248,13 @@ function NextRuns() {
   );
 }
 
+/** A figure as "1 (1 in workflows)" splits into the number and the words under it. */
+function FigureTile({ field, label, value, tone }: { field: string; label: string; value: string; tone?: 'ok' | 'warn' | 'danger' | undefined }) {
+  const split = /^(\S+) \((.+)\)$/.exec(value);
+  const main = split?.[1] ?? value;
+  return <StatTile field={field} label={label} tone={tone} value={main.length > 8 ? <span className="stat-tile-text">{main}</span> : main} sub={split?.[2]} />;
+}
+
 /** The dashboard (SPEC-07 U8, scenario 12): every figure names the server field it comes from. */
 export function OverviewPage() {
   const query = useQuery(TOOL, { action: 'overview' }, { refreshMs: 10_000 });
@@ -248,44 +264,43 @@ export function OverviewPage() {
         {(value) => {
           const view = overviewFacts(value);
           const health = healthRows(value);
+          const blocked = view.readiness.filter((item) => !item.ok);
           return (
             <>
-              <PageCard title="Can runs execute?" description="Runs execute only when the module is on, the orchestration service runs, a vendor runtime is found and the kill switch is off."
+              <PageCard title="Can runs execute?" body
+                description={blocked.length === 0 ? 'Yes: the module is on, the orchestration service runs, a vendor runtime is found and the kill switch is off.' : `Not now: ${blocked.map((item) => item.label.toLowerCase()).join(', ')} ${blocked.length === 1 ? 'needs' : 'need'} attention.`}
                 actions={<KillSwitch on={view.killSwitch} />}>
-                <ul className="orch-ready">
+                <StatTiles label="Readiness">
                   {/* fixed-list: the readiness checks, a fixed set */}
                   {view.readiness.map((item) => (
-                    <li key={item.field} data-field={item.field}>
-                      <Badge icon={item.ok ? 'check' : 'warning'} label={item.label} tone={item.ok ? 'ok' : 'warn'} />
-                      <span>{item.detail}</span>
-                    </li>
+                    <StatTile key={item.field} field={item.field} label={item.label} tone={item.ok ? 'ok' : 'warn'}
+                      icon={item.ok ? 'pass' : 'warning'} value={<span className="stat-tile-text">{item.detail}</span>} />
                   ))}
-                </ul>
+                </StatTiles>
               </PageCard>
-              {health && (
-                <PageCard title="Health" description="The health model (SPEC-11): the service lease and its heartbeats, the runtimes, the database and the queue, each from the server's own evidence.">
-                  <ul className="orch-ready" data-testid="orch-health">
-                    {/* fixed-list: the parts of the health model, a fixed set */}
-                    {health.map((row) => (
-                      <li key={row.field} data-field={row.field}>
-                        <Badge icon={row.ok ? 'check' : 'warning'} label={row.label} tone={row.ok ? 'ok' : 'warn'} />
-                        <span>{row.value}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </PageCard>
-              )}
-              <PageCard title="Runs" description={view.window ?? 'The environment did not say how many runs these figures count.'}>
-                <dl className="orch-figures">
+              <PageCard title="Runs" body description={view.window ?? 'The environment did not say how many runs these figures count.'}>
+                <div className="stat-tiles stat-tiles--figures" role="group" aria-label="Run figures">
                   {view.facts.map((fact) => (
-                    <div key={fact.field} data-field={fact.field} className={fact.tone ? `orch-figure orch-figure--${fact.tone}` : 'orch-figure'}>
-                      <dt>{fact.label}</dt>
-                      <dd>{fact.value}</dd>
-                    </div>
+                    <FigureTile key={fact.field} field={fact.field} label={fact.label} value={fact.value} tone={fact.tone} />
                   ))}
-                </dl>
+                </div>
               </PageCard>
-              <NextRuns />
+              <div className="orch-overview-grid">
+                {health && (
+                  <PageCard title="Health" body description="The service lease and its heartbeats, the runtimes, the database and the queue, each from the server's own evidence.">
+                    <dl className="kv-list orch-health" data-testid="orch-health">
+                      {/* fixed-list: the parts of the health model, a fixed set */}
+                      {health.map((row) => (
+                        <div key={row.field} data-field={row.field}>
+                          <dt><Codicon name={row.ok ? 'pass' : 'warning'} className={row.ok ? 'kv-ok' : 'kv-warn'} /> {row.label}</dt>
+                          <dd>{row.value}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </PageCard>
+                )}
+                <NextRuns />
+              </div>
             </>
           );
         }}
@@ -317,10 +332,10 @@ const RUN_COLUMNS: readonly DataColumn<Row>[] = [
   { key: 'state', label: 'State', render: (row) => <State value={row.state} /> },
   { key: 'trigger', label: 'Trigger' },
   { key: 'vendor', label: 'Vendor' },
-  { key: 'attempt', label: 'Attempt' },
-  { key: 'seconds', label: 'Seconds' },
-  { key: 'costUsd', label: 'Cost', render: (row) => cost(row.costUsd ?? null, row.costKind ?? null) },
-  { key: 'error', label: 'Reason' },
+  { key: 'attempt', label: 'Attempt', numeric: true },
+  { key: 'seconds', label: 'Seconds', numeric: true },
+  { key: 'costUsd', label: 'Cost', numeric: true, render: (row) => cost(row.costUsd ?? null, row.costKind ?? null) },
+  { key: 'error', label: 'Reason', wrap: true },
 ];
 
 export function RunDetail({ id }: { id: string }) {
@@ -376,30 +391,36 @@ export function RunDetail({ id }: { id: string }) {
   const facts = runDetailFacts(view.detail);
   const snapshot = (view.detail as { snapshot?: unknown } | null)?.snapshot ?? null;
   return (
-    <section aria-label={`Run ${short(id)}`}>
-      <p className="hint">The run's details, state changes and output. The output follows the run until it has finished.</p>
+    <section aria-label={`Run ${short(id)}`} className="orch-run">
       {view.error !== null ? (
         <ErrorState title="This run could not be read" message={view.error}
           onRetry={async () => { setView((old) => ({ ...old, error: null })); setAttempt((n) => n + 1); }} />
       ) : !view.loaded ? <Skeleton lines={4} /> : (
         <>
-          {view.stale && <p className="orch-degraded" role="alert" data-field="stale-read">{staleNote('the run', view.stale.message, new Date(view.stale.at).toLocaleTimeString())}</p>}
-          <p className="hint" data-field="run.state">State: <State value={view.state} /></p>
-          <dl className="orch-facts" aria-label="Run details">
+          {view.stale && <p className="orch-degraded" role="alert" data-field="stale-read">{staleNote('the run', view.stale.message, new Date(view.stale.at).toLocaleTimeString(UI_LOCALE))}</p>}
+          <div className="orch-run-head">
+            <span data-field="run.state"><span className="sr-only">State: </span><State value={view.state} /></span>
+            {replayable(view.state, snapshot) && (
+              <Act label="Replay" of={`run ${short(id)}`} run={() => act({ action: 'runReplay', id })}
+                confirm={{ title: `Replay run ${short(id)}?`, message: 'A new run starts with the context this run had, without push or deployment permission. A model may still answer differently.', confirmLabel: 'Replay' }} />
+            )}
+          </div>
+          <dl className="kv-list" aria-label="Run details">
             {facts.map((fact) => (
               <div key={fact.field} data-field={fact.field}><dt>{fact.label}</dt><dd>{fact.value}</dd></div>
             ))}
           </dl>
-          {replayable(view.state, snapshot) && (
-            <p className="orch-actions">
-              <Act label="Replay" of={`run ${short(id)}`} run={() => act({ action: 'runReplay', id })}
-                confirm={{ title: `Replay run ${short(id)}?`, message: 'A new run starts with the context this run had, without push or deployment permission. A model may still answer differently.', confirmLabel: 'Replay' }} />
-            </p>
-          )}
-          <Growing items={view.events} what="events">{(grown) => (<ol className="orch-times">
-            {grown.map((event) => <li key={String(event.seq)}>{when(typeof event.at === 'number' ? event.at : null)}: {String(event.to).replace(/_/g, ' ')}{event.message ? ` (${String(event.message)})` : ''}</li>)}
-          </ol>)}</Growing>
-          <pre className="orch-log" aria-label="Output">{view.lines.length === 0 ? 'No output.' : view.lines.map((line) => line.text).join('\n')}</pre>
+          <h3 className="orch-section-title">Timeline</h3>
+          <VirtualItems items={view.events} what="events">{(shown) => (<ol className="orch-timeline" aria-label="State changes">
+            {shown.map((event) => (
+              <li key={String(event.seq)}>
+                <span className="orch-timeline-time">{when(typeof event.at === 'number' ? event.at : null)}</span>
+                <span className="orch-timeline-what">{String(event.to).replace(/_/g, ' ')}{event.message ? <span className="hint">{String(event.message)}</span> : null}</span>
+              </li>
+            ))}
+          </ol>)}</VirtualItems>
+          <h3 className="orch-section-title">Output</h3>
+          <Code className="orch-log" aria-label="Output" text={view.lines.length === 0 ? 'No output.' : view.lines.map((line) => line.text).join('\n')} />
         </>
       )}
     </section>
@@ -413,17 +434,17 @@ function RunsFilters({ value, onApply }: { value: RunsFilter; onApply: (filter: 
   const [draft, setDraft] = useState<RunsFilter>(value);
   useEffect(() => setDraft(value), [value]);
   const problem = runsFilterProblem(draft);
-  const field = (key: keyof RunsFilter, label: string, type = 'text') => (
-    <label className="orch-filter-field">
+  const field = (key: keyof RunsFilter, label: string, type = 'text', wide = false) => (
+    <label className={`orch-filter-field${wide ? ' orch-filter-field--wide' : ''}`}>
       <span>{label}</span>
-      <input className="stg-input" type={type} value={draft[key]} onChange={(event) => setDraft({ ...draft, [key]: event.target.value })} />
+      <input className="settings-input" type={type} value={draft[key]} onChange={(event) => { const next = event.target.value; setDraft((old) => ({ ...old, [key]: next })); }} />
     </label>
   );
   return (
     <form className="orch-filters" aria-label="Run filters" onSubmit={(event) => { event.preventDefault(); if (!problem) onApply(draft); }}>
       <label className="orch-filter-field">
         <span>State</span>
-        <select className="stg-input" value={draft.state} onChange={(event) => setDraft({ ...draft, state: event.target.value })}>
+        <select className="settings-input" value={draft.state} onChange={(event) => { const next = event.target.value; setDraft((old) => ({ ...old, state: next })); }}>
           <option value="">any</option>
           {RUN_STATES.map((state) => <option key={state} value={state}>{state.replace(/_/g, ' ')}</option>)}
         </select>
@@ -433,48 +454,60 @@ function RunsFilters({ value, onApply }: { value: RunsFilter; onApply: (filter: 
       {field('vendor', 'Vendor')}
       {field('from', 'From (UTC date)', 'date')}
       {field('to', 'To (UTC date)', 'date')}
-      {field('query', 'Search id, agent or reason', 'search')}
+      {field('query', 'Search id, agent or reason', 'search', true)}
       <span className="orch-filter-buttons">
-        <button type="submit" className="btn btn-primary btn-sm" disabled={problem !== null}>Apply filters</button>
-        <button type="button" className="btn btn-subtle btn-sm" onClick={() => onApply(NO_RUNS_FILTER)}>Clear filters</button>
+        <button type="button" className="btn btn-subtle" onClick={() => { setDraft(NO_RUNS_FILTER); onApply(NO_RUNS_FILTER); }}>Clear filters</button>
+        <button type="submit" className="btn btn-secondary" disabled={problem !== null}><Codicon name="filter" /> Apply filters</button>
       </span>
       {problem && <p className="orch-degraded" role="alert">{problem}</p>}
     </form>
   );
 }
 
-/** Older pages of runs, read with the cursor of the page before (SPEC-11 U6). */
-type Older = { key: string; rows: Row[]; cursor: string | null; loading: boolean; error: string | null };
+/**
+ * Every run that matches `args`, as one virtual list: the first page comes from `query` (read again
+ * every few seconds), the rest a window at a time (offset and limit). The list is pinned to the
+ * newest run of the first page, so runs that start later do not move the rows in view.
+ */
+export function useRunsSource(base: Record<string, unknown>) {
+  const connection = useActiveConnection();
+  // An environment from before windows refuses `offset`: it then gets the first page alone, as before.
+  const [legacy, setLegacy] = useState(false);
+  const args = legacy ? base : { ...base, offset: 0 };
+  const query = useQuery(TOOL, args, { refreshMs: 5_000 });
+  const refused = query.result?.isError === true && /\boffset\b/.test(query.result.text);
+  useEffect(() => { if (refused) setLegacy(true); }, [refused]);
+  const first = runsPageOf(query.result && !query.result.isError ? query.result.structuredContent : null);
+  const newest = first.rows.reduce((top, row) => Math.max(top, Number(row.created ?? 0)), 0);
+  const userTo = typeof base.to === 'number' ? base.to : null;
+  const pinTo = newest > 0 ? (userTo === null ? newest + 1 : Math.min(userTo, newest + 1)) : userTo;
+  const key = `${JSON.stringify(base)}|${pinTo ?? ''}`;
+  const seed = useMemo(() => (first.total !== null ? { key, rows: first.rows, total: first.total } : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [query.result, key]);
+  const source = useRangeSource<Row>({
+    key,
+    pageSize: RUN_LIMIT,
+    seed,
+    enabled: first.total !== null,
+    load: async (offset, limit) => {
+      const result = await callTool(connection.id, TOOL, { ...base, limit, offset, ...(pinTo !== null ? { to: pinTo } : {}) });
+      if (result.isError) throw new Error(result.text || 'The environment refused the call');
+      const page = runsPageOf(result.structuredContent);
+      return { rows: page.rows, total: page.total ?? offset + page.rows.length };
+    },
+  });
+  return { query, source };
+}
 
+/** Whether a first page of runs carries a total, so the table can read the rest a window at a time. */
+export const windowed = (data: unknown) => runsPageOf(data).total !== null;
 export function RunsPage() {
   // SPEC-09 U5: the address can name a run to open, or an event or correlation to filter by.
   const nav = useNavigation();
-  const connection = useActiveConnection();
   const filter = runsFilterOf(nav.item);
   const [server, setServer] = useState<RunsFilter>(NO_RUNS_FILTER);
-  const args = { action: 'runs', limit: RUN_LIMIT, ...filter.args, ...runsQueryArgs(server) };
-  const key = JSON.stringify(args);
-  const query = useQuery(TOOL, args, { refreshMs: 5_000 });
-  const first = runsPageOf(query.result && !query.result.isError ? query.result.structuredContent : null);
-  const [older, setOlder] = useState<Older>({ key, rows: [], cursor: null, loading: false, error: null });
-  // Other filters: the older pages of the filters before are dropped.
-  if (older.key !== key) setOlder({ key, rows: [], cursor: null, loading: false, error: null });
-  const nextCursor = older.key === key && (older.rows.length > 0 || older.error !== null) ? older.cursor : first.nextCursor;
-  const loadOlder = () => {
-    if (!nextCursor || (older.key === key && older.loading)) return;
-    const shown = first.rows;
-    setOlder((old) => ({ ...old, loading: true, error: null }));
-    void callTool(connection.id, TOOL, { ...args, cursor: nextCursor }).then((result) => {
-      if (result.isError) throw new Error(result.text || 'The environment refused the call');
-      const page = runsPageOf(result.structuredContent);
-      // The first page as it was read is kept with the older pages, so a newer run arriving on the
-      // next poll cannot push a run out between the first page and the older ones.
-      setOlder((old) => (old.key !== key ? old : { key, rows: [...(old.rows.length === 0 ? shown : old.rows), ...page.rows], cursor: page.nextCursor, loading: false, error: null }));
-    }).catch((e: unknown) => {
-      // A failed page is said, never shown as the end of the list.
-      setOlder((old) => (old.key !== key ? old : { ...old, cursor: nextCursor, loading: false, error: e instanceof Error ? e.message : 'The environment could not be reached' }));
-    });
-  };
+  const { query, source } = useRunsSource({ action: 'runs', limit: RUN_LIMIT, ...filter.args, ...runsQueryArgs(server) });
   const filtered = filter.label !== null || Object.keys(runsQueryArgs(server)).length > 0;
   const degraded = useHostDegraded();
   const act = useAction();
@@ -493,33 +526,29 @@ export function RunsPage() {
       onRun: () => setCancelling({ rows: active, clear }),
     }];
   };
-  const loaded = (data: unknown): Row[] => {
-    const seen = new Set<string>();
-    return [...runRows(data), ...(older.key === key ? older.rows : [])].filter((row) => !seen.has(row.id) && Boolean(seen.add(row.id)));
-  };
   return (
     <Frame title="Runs" about="Every run of every agent, newest first, filtered by the server. A cost that the runtime did not report is shown as unknown.">
-      <PageCard title={filter.label ?? 'Runs'} actions={filter.label ? <button type="button" className="btn btn-subtle btn-sm" onClick={() => nav.setItem(null)}>Show all runs</button> : undefined}>
+      <PageCard title={filter.label ?? 'Runs'} body actions={filter.label ? <button type="button" className="btn btn-subtle btn-sm" onClick={() => nav.setItem(null)}>Show all runs</button> : undefined}>
         <RunsFilters value={server} onApply={setServer} />
-        <Listing query={query} what="the runs" degraded={degraded} rows={runRows} keepLastRead empty={filtered ? 'No runs match.' : 'No runs yet.'}>
+        <Listing query={query} what="the runs" degraded={degraded} rows={runRows} keepLastRead
+          empty={filtered
+            ? <EmptyState variant="nomatch" title="Nothing matches" compact action={<button type="button" className="btn btn-secondary btn-sm" onClick={() => { setServer(NO_RUNS_FILTER); if (filter.label) nav.setItem(null); }}>Show all runs</button>}>No runs match these filters.</EmptyState>
+            : <EmptyState icon="play" title="No runs yet" action={<a className="btn btn-sm" href="#/shared/agents">Run an agent</a>}>A run is recorded here when an agent runs by hand, on a schedule or in a workflow.</EmptyState>}>
           {(data) => (
             <>
-              <DataTable label="Runs" what="runs" rows={loaded(data)} columns={RUN_COLUMNS} initialSort="created" initialDescending
+              <DataTable label="Runs" what="runs" rows={runRows(data)} columns={RUN_COLUMNS} initialSort="created" initialDescending
                 rowName={(row) => `run ${short(row.id)} of ${String(row.agent)}`} bulk={bulk}
-                more={{ more: Boolean(nextCursor), loading: older.key === key && older.loading, error: older.key === key ? older.error : null, onMore: loadOlder }}
+                {...(windowed(data) ? { source } : {})}
                 detail={(row) => <RunDetail id={row.id} />}
                 actions={(row) => (
                   <>
                     {row.state === 'waiting_for_approval' && <Act label="Approve" of={`run ${short(row.id)}`} run={() => act({ action: 'runApprove', id: row.id })}
                       confirm={{ title: `Approve the run of ${String(row.agent)}?`, message: 'The run starts with the permissions and budget of its agent.', confirmLabel: 'Approve' }} />}
-                    {CANCELLABLE_RUN_STATES.includes(String(row.state)) && <Act label="Cancel" of={`run ${short(row.id)}`} run={() => act({ action: 'runCancel', id: row.id })}
+                    {CANCELLABLE_RUN_STATES.includes(String(row.state)) && <Act label="Cancel" danger of={`run ${short(row.id)}`} run={() => act({ action: 'runCancel', id: row.id })}
                       confirm={{ title: `Cancel the run of ${String(row.agent)}?`, message: 'A running run is stopped; what it already did stays.', confirmLabel: 'Cancel the run' }} />}
                     {['failed', 'timed_out', 'interrupted'].includes(String(row.state)) && <Act label="Retry" of={`run ${short(row.id)}`} run={() => act({ action: 'runRetry', id: row.id })} />}
                   </>
                 )} />
-              {older.key === key && older.error !== null && (
-                <p className="orch-degraded" role="alert" data-field="older-runs-error">Older runs could not be read: {older.error}</p>
-              )}
             </>
           )}
         </Listing>
@@ -527,7 +556,7 @@ export function RunsPage() {
       {/* Only while this page shows: a dialog is portaled over the whole app. */}
       {filter.run && nav.active && (
         <Dialog title={`Run ${short(filter.run)}`} variant="drawer" onClose={() => nav.setItem(null)}>
-          <RunDetail id={filter.run} />
+          <div className="drawer-view"><RunDetail id={filter.run} /></div>
         </Dialog>
       )}
       {cancelling && (
@@ -543,8 +572,8 @@ export function RunsPage() {
 const WORKFLOW_COLUMNS: readonly DataColumn<Row>[] = [
   { key: 'id', label: 'Workflow', search: true },
   { key: 'name', label: 'Name', search: true },
-  { key: 'nodes', label: 'Nodes' },
-  { key: 'version', label: 'Version', render: (row) => `v${row.version ?? '?'}` },
+  { key: 'nodes', label: 'Nodes', numeric: true },
+  { key: 'version', label: 'Version', render: (row) => <Badge icon="versions" label={`v${row.version ?? '?'}`} tone="muted" /> },
 ];
 
 const WORKFLOW_RUN_COLUMNS: readonly DataColumn<Row>[] = [
@@ -650,15 +679,16 @@ export function WorkflowsPage() {
   }));
   return (
     <Frame title="Workflows" about="Several agents in a graph that ax checks before it stores it. Design it on a canvas, or edit its JSON or YAML source.">
-      <PageCard title="Workflows" actions={<button type="button" className="btn btn-sm" disabled={saving} onClick={openNew}>New workflow</button>}>
-        <Listing query={flows} what="the workflows" degraded={degraded} rows={workflowRows} empty="No workflows yet. Create one with `ax workflow create`.">
+      <PageCard title="Workflows" body actions={<button type="button" className="btn btn-sm" disabled={saving} onClick={openNew}><Codicon name="add" /> New workflow</button>}>
+        <Listing query={flows} what="the workflows" degraded={degraded} rows={workflowRows}
+          empty={<EmptyState icon="type-hierarchy-sub" title="No workflows yet" action={<button type="button" className="btn btn-sm" disabled={saving} onClick={openNew}><Codicon name="add" /> Create the first workflow</button>}>A workflow runs several agents in a graph that ax checks before it stores it.</EmptyState>}>
           {(data) => (
             <DataTable label="Workflows" what="workflows" rows={workflowRows(data)} columns={WORKFLOW_COLUMNS} initialSort="id" rowName={(row) => row.id}
               actions={(row) => (
                 <>
                   <Act label="Edit" of={row.id} run={() => edit(row.id)} disabled={saving} />
                   <button type="button" className="btn btn-subtle btn-sm" aria-label={`Start ${row.id}`} onClick={() => setStarting(row.id)}>Start</button>
-                  <Act label="Delete" of={row.id} run={() => act({ action: 'workflowDelete', id: row.id })}
+                  <Act label="Delete" danger of={row.id} run={() => act({ action: 'workflowDelete', id: row.id })}
                     confirm={{ title: `Delete ${row.id}?`, message: 'The workflow and its versions are removed. It is refused while a run of it is active; its finished runs stay.', confirmLabel: 'Delete' }} />
                 </>
               )} />
@@ -685,17 +715,18 @@ export function WorkflowsPage() {
       {item.run && nav.active && (
         <Dialog title={`Workflow run ${short(item.run)}`} variant="drawer" onClose={() => nav.setItem(null)}>
           {/* Review 10-R9 A2: keyed by the run, so a question opened on one run never stays open on another. */}
-          <WorkflowRunView key={item.run} id={item.run} />
+          <div className="drawer-view"><WorkflowRunView key={item.run} id={item.run} /></div>
         </Dialog>
       )}
-      <PageCard title="Workflow runs" description="Open a run to see it on its graph: each node with its live state, read again while the run goes on. Cancel, Approve, Reject and Retry are on the run.">
-        <Listing query={runs} what="the workflow runs" degraded={degraded} rows={workflowRunRows} keepLastRead empty="No workflow runs yet.">
+      <PageCard title="Workflow runs" body description="Open a run to see it on its graph: each node with its live state, read again while the run goes on. Cancel, Approve, Reject and Retry are on the run.">
+        <Listing query={runs} what="the workflow runs" degraded={degraded} rows={workflowRunRows} keepLastRead
+          empty={<EmptyState icon="play-circle" title="No workflow runs yet" compact>Start a workflow above; its run shows here on its graph.</EmptyState>}>
           {(data) => (
             <DataTable label="Workflow runs" what="workflow runs" rows={runTable(data)} columns={WORKFLOW_RUN_COLUMNS} initialSort="created" initialDescending limit={30}
               rowName={(row) => `${String(row.workflow)} run ${short(row.id)}`}
               detail={(row) => <WorkflowRunView key={row.id} id={row.id} />}
               actions={(row) => row.state === 'running' ? (
-                <Act label="Cancel" of={`${String(row.workflow)} run ${short(row.id)}`} run={() => act({ action: 'workflowCancel', id: row.id })}
+                <Act label="Cancel" danger of={`${String(row.workflow)} run ${short(row.id)}`} run={() => act({ action: 'workflowCancel', id: row.id })}
                   confirm={{ title: `Cancel this run of ${String(row.workflow)}?`, message: 'Its running nodes are stopped and no further node starts.', confirmLabel: 'Cancel the run' }} />
               ) : null} />
           )}
@@ -707,12 +738,23 @@ export function WorkflowsPage() {
 
 const AUDIT_LIMIT = 200;
 
+/** An icon for an audit action by its verb: start, save, delete, grant, setting. */
+function auditIcon(action: string): string {
+  if (/start|run\b|fire/.test(action)) return 'play';
+  if (/delete|remove/.test(action)) return 'trash';
+  if (/grant/.test(action)) return 'shield';
+  if (/setting|budget/.test(action)) return 'settings-gear';
+  if (/create|save/.test(action)) return 'save';
+  if (/cancel|stop|kill/.test(action)) return 'debug-stop';
+  return 'circle-small';
+}
+
 const AUDIT_COLUMNS: readonly DataColumn<Row>[] = [
   { key: 'at', label: 'At', render: time('at') },
   { key: 'actor', label: 'Who', filter: true, search: true },
-  { key: 'action', label: 'Action', filter: true, search: true },
-  { key: 'subject', label: 'Subject', search: true },
-  { key: 'detail', label: 'Detail', search: true },
+  { key: 'action', label: 'Action', filter: true, search: true, render: (row) => <Badge icon={auditIcon(String(row.action))} label={String(row.action)} tone={/refus|fail|denied|kill/.test(String(row.action)) ? 'danger' : 'muted'} /> },
+  { key: 'subject', label: 'Subject', search: true, render: (row) => <span className="mono">{String(row.subject ?? '')}</span> },
+  { key: 'detail', label: 'Detail', search: true, wrap: true },
 ];
 
 /** The audit trail (SPEC-07 U11): who changed, started or stopped what. */
@@ -720,8 +762,9 @@ export function AuditPage() {
   const query = useQuery(TOOL, { action: 'audit', limit: AUDIT_LIMIT }, { refreshMs: 15_000 });
   return (
     <Frame title="Audit trail" about="Every change, start, stop and refusal, newest first, with who did it. Details were redacted when they were written.">
-      <PageCard title="Audit trail">
-        <Listing query={query} what="the audit trail" rows={auditRows} empty="The audit trail is empty.">
+      <PageCard title="Audit trail" body description={`The latest ${AUDIT_LIMIT} entries, newest first.`}>
+        <Listing query={query} what="the audit trail" rows={auditRows}
+          empty={<EmptyState icon="history" title="Nothing recorded yet">Each change, start, stop and refusal is written here with who did it.</EmptyState>}>
           {(data) => (
             <DataTable label="Audit trail" what="entries" rows={auditRows(data)} columns={AUDIT_COLUMNS} initialSort="at" initialDescending limit={AUDIT_LIMIT}
               rowName={(row) => `${String(row.action)} ${String(row.subject)}`} />
@@ -747,157 +790,182 @@ const SCOPE_HINTS: Record<string, string> = {
   installation: 'Every run on this machine, set in its ~/.ax/config.json.',
 };
 
-const USAGE_COLUMNS: readonly DataColumn<BudgetUsageRow>[] = [
-  { key: 'limit', label: 'Limit' },
-  { key: 'kind', label: 'Kind', render: (row) => <Badge icon={row.kind === 'hard' ? 'lock' : 'info'} label={row.kind} tone={row.kind === 'hard' ? 'ok' : 'warn'} /> },
-  { key: 'used', label: 'Used' },
-  { key: 'remaining', label: 'Remaining' },
-];
-
 const AGENT_COST_COLUMNS: readonly DataColumn<Row>[] = [
   { key: 'id', label: 'Agent', search: true },
   { key: 'cost', label: 'Cost, every attempt' },
 ];
 
-/** What each limit can promise and how much of it is used, and the cost per agent (SPEC-11 U2, U3, U4). */
-function BudgetUse({ value }: { value: unknown }) {
-  const view = budgetView(value);
-  const agents = agentRows({ agents: view.agents });
+const PERIOD_WORDS: Record<string, string> = { day: 'per UTC day', week: 'per ISO week', month: 'per calendar month' };
+
+/** "Project", "Agent e2e-writer": who a limit binds, from its label before the colon. */
+function limitWho(row: BudgetUsageRow): string {
+  const head = row.limit.split(':')[0] ?? row.limit;
+  return head.charAt(0).toUpperCase() + head.slice(1);
+}
+
+function KindBadge({ kind }: { kind: string }) {
+  return <Badge icon={kind === 'hard' ? 'lock' : 'info'} label={kind} tone={kind === 'hard' ? 'ok' : 'warn'} />;
+}
+
+/** One limit as a tile: what it binds, used of its limit with a bar, what is left in the period, and its kind. */
+function LimitTile({ row }: { row: BudgetUsageRow }) {
+  const usd = row.unit === 'usd';
+  const metric = usd ? 'Cost' : 'Runs';
+  if (row.limitValue === null) {
+    // The per-run cap of each agent: no amount of its own, checked after the run.
+    return (
+      <StatTile label={row.limit} value={<>Per agent</>} badge={<KindBadge kind={row.kind} />} field={`limit:${row.id}`}
+        sub={<>Each agent's own cap, checked after the run<span className="sr-only"> ({row.limit})</span></>} title={row.used} />
+    );
+  }
+  const used = row.usedValue === null ? <Unknown why="The server did not report it" /> : usd ? `$${row.usedValue.toFixed(2)}` : String(row.usedValue);
+  const of = usd ? `$${row.limitValue.toFixed(2)}` : String(row.limitValue);
+  const share = row.usedValue === null ? 0 : row.usedValue / row.limitValue;
   return (
-    <div className="orch-budget-use" data-field="budget-use">
-      {view.errors.length > 0 && (
-        <div className="orch-degraded" role="alert" data-field="budget-unreadable">
-          {view.errors.map((error) => (
-            <p key={error.file + error.raw}>
-              The limits in {error.file} cannot be read ({error.error}); stored value: <code>{error.raw}</code>.
-            </p>
-          ))}
-          <p>Every run needs approval and none can be approved until they are saved again or removed below.</p>
-        </div>
-      )}
-      <DataTable label="Limit use" what="limits" rows={view.usage} columns={USAGE_COLUMNS} initialSort="limit" rowName={(row) => row.limit} />
-      <p className="admin-field-hint">Hard: checked before each run starts, with a reservation for money. Estimate: checked after the run, against the cost the runtime reported. Periods are calendar periods in UTC.</p>
-      <DataTable label="Cost per agent" what="agents" rows={agents} columns={AGENT_COST_COLUMNS} initialSort="id" rowName={(row) => row.id} />
-    </div>
+    <StatTile label={`${limitWho(row)} · ${metric}`} title={row.limit} field={`limit:${row.id}`}
+      value={<>{used} <small>of {of}</small></>}
+      tone={share >= 1 ? 'danger' : share >= 0.8 ? 'warn' : undefined}
+      meter={row.usedValue === null ? undefined : { used: row.usedValue, limit: row.limitValue }}
+      badge={<KindBadge kind={row.kind} />}
+      sub={<><span className="sr-only">{row.limit}: </span>{row.remaining} left {PERIOD_WORDS[row.period] ?? ''}{row.reservedUsd !== null && row.reservedUsd > 0 ? ` · $${row.reservedUsd.toFixed(2)} reserved` : ''}</>} />
   );
 }
 
-const amountText = (value: number | null, usd: boolean): string => (value === null ? '-' : usd ? '$' + value.toFixed(2) : String(value));
+/** What the limits do, folded: most readers know it. */
+function HowLimitsWork() {
+  return (
+    <HelpNote summary="How limits work">
+      <dl>
+        <dt>Hard</dt><dd>Checked before each run starts. Money is reserved for a running run until it reports its cost.</dd>
+        <dt>Estimate</dt><dd>Checked after the run, against the cost the runtime reported. A run is not stopped when it passes it.</dd>
+        <dt>Scope</dt><dd>A limit binds the project, one agent, schedule, workflow or vendor, or every run on this machine. Every limit that applies to a run binds it; the narrowest one that refuses a run is named.</dd>
+        <dt>Period</dt><dd>Calendar periods in UTC: a day, an ISO week from Monday, or a calendar month.</dd>
+        <dt>Who</dt><dd>Changing limits needs the operator role. An unknown cost is never shown as $0.00.</dd>
+      </dl>
+    </HelpNote>
+  );
+}
 
-/** The form that adds a limit, or changes one (`editing`: its scope, target and period stay). */
+const amountText = (value: number | null, usd: boolean): string => (value === null ? '—' : usd ? '$' + value.toFixed(2) : String(value));
+
+const LIMIT_FORM_ID = 'budget-limit-form';
+
+/** The blade that adds a limit, or changes one (`editing`: its scope, target and period stay). */
 function LimitEditor({ editing, onDone }: { editing: ScopedLimit | null; onDone: () => void }) {
   const act = useAction();
   const once = useOnce();
-  const [form, setForm] = useState<LimitForm>(() => limitForm(editing));
+  const start = limitForm(editing);
+  const [form, setForm] = useState<LimitForm>(() => start);
   const [asking, setAsking] = useState(false);
   const { body, problems } = limitBody(form);
   const set = (patch: Partial<LimitForm>) => setForm((old) => ({ ...old, ...patch }));
   const name = limitName({ scope: form.scope, target: form.target.trim() || null, period: form.period });
   const amounts = body === null ? '' : AMOUNT_FIELDS.map((field) => `${field.label}: ${body[field.key] ?? 'none'}`).join('; ');
+  const dirty = JSON.stringify(form) !== JSON.stringify(start);
+  const touched = AMOUNT_FIELDS.some((field) => form[field.key] !== '') || form.target !== '';
   return (
-    <form className="orch-limits" data-field="budget-limit-editor" onSubmit={(event) => { event.preventDefault(); if (body) setAsking(true); }}>
-      <label className="admin-field">
-        <span className="admin-field-label">Scope</span>
-        <select className="settings-input" aria-label="Scope" value={form.scope} disabled={editing !== null}
-          onChange={(event) => set({ scope: event.target.value, target: scopeNeedsTarget(event.target.value) ? form.target : '' })}>
-          {LIMIT_SCOPES.map((scope) => <option key={scope} value={scope}>{scope}</option>)}
-        </select>
-        <span className="admin-field-hint">{SCOPE_HINTS[form.scope] ?? ''}</span>
-      </label>
-      {scopeNeedsTarget(form.scope) && (
-        <label className="admin-field">
-          <span className="admin-field-label">Target</span>
-          <input className="settings-input" aria-label="Target" value={form.target} disabled={editing !== null} placeholder={`${form.scope} id`}
-            onChange={(event) => set({ target: event.target.value })} />
-          <span className="admin-field-hint">The id of the {form.scope}.</span>
-        </label>
-      )}
-      <label className="admin-field">
-        <span className="admin-field-label">Period</span>
-        <select className="settings-input" aria-label="Period" value={form.period} disabled={editing !== null} onChange={(event) => set({ period: event.target.value })}>
-          {LIMIT_PERIODS.map((period) => <option key={period} value={period}>{period === 'week' ? 'week (ISO, from Monday)' : period === 'month' ? 'month (calendar)' : 'day'}</option>)}
-        </select>
-        <span className="admin-field-hint">Calendar periods in UTC.</span>
-      </label>
-      {AMOUNT_FIELDS.map((field) => (
-        <label key={field.key} className="admin-field">
-          <span className="admin-field-label">{field.label}</span>
-          <input className="settings-input" aria-label={field.label} inputMode="decimal" value={form[field.key]} placeholder="none"
-            onChange={(event) => set({ [field.key]: event.target.value })} />
-          <span className="admin-field-hint">{field.hint}</span>
-        </label>
-      ))}
-      {/* fixed-list: the problems of the form being filled in */}
-      {problems.length > 0 && <ul className="orch-problems" role="alert">{problems.map((problem) => <li key={problem}>{problem}</li>)}</ul>}
-      <div className="admin-actions">
-        <button type="submit" className="btn btn-sm" disabled={!body || once.busy}>{editing ? 'Save limit' : 'Add limit'}</button>
-        <button type="button" className="btn btn-subtle btn-sm" disabled={once.busy} onClick={onDone}>Cancel</button>
-      </div>
+    <Blade title={editing ? `Change the limit ${limitName(editing)}` : 'Add a limit'}
+      subtitle={editing ? 'The scope, target and period stay; change the amounts.' : 'How many runs, or how much money, may be spent per period.'}
+      dirty={dirty} busy={once.busy} what={editing ? `the limit ${limitName(editing)}` : 'the new limit'} onClose={onDone} testId="budget-limit-blade"
+      footer={(close) => (
+        <div className="form-footer">
+          <div className="form-footer-state">{body ? <span className="hint">{name}</span> : null}</div>
+          <div className="form-footer-actions">
+            <button type="button" className="btn btn-secondary" disabled={once.busy} onClick={close}>Cancel</button>
+            <button type="submit" form={LIMIT_FORM_ID} className="btn" disabled={!body || once.busy}>{editing ? 'Save limit' : 'Add limit'}</button>
+          </div>
+        </div>
+      )}>
+      <form id={LIMIT_FORM_ID} className="orch-limit-form" data-field="budget-limit-editor" noValidate
+        onSubmit={(event) => { event.preventDefault(); if (body) setAsking(true); }}>
+        <FormSection title="What it binds">
+          <FormGrid cols={2}>
+            <FormField id="limit-scope" label="Scope" help={SCOPE_HINTS[form.scope] ?? ''}>
+              <select id="limit-scope" className="stg-input" aria-label="Scope" value={form.scope} disabled={editing !== null}
+                onChange={(event) => set({ scope: event.target.value, target: scopeNeedsTarget(event.target.value) ? form.target : '' })}>
+                {LIMIT_SCOPES.map((scope) => <option key={scope} value={scope}>{scope}</option>)}
+              </select>
+            </FormField>
+            <FormField id="limit-period" label="Period" help="Calendar periods in UTC.">
+              <select id="limit-period" className="stg-input" aria-label="Period" value={form.period} disabled={editing !== null} onChange={(event) => set({ period: event.target.value })}>
+                {LIMIT_PERIODS.map((period) => <option key={period} value={period}>{period === 'week' ? 'week (ISO, from Monday)' : period === 'month' ? 'month (calendar)' : 'day'}</option>)}
+              </select>
+            </FormField>
+            {scopeNeedsTarget(form.scope) && (
+              <FormField id="limit-target" label="Target" help={`The id of the ${form.scope}.`} wide>
+                <input id="limit-target" className="stg-input stg-input--mono" aria-label="Target" value={form.target} disabled={editing !== null} placeholder={`${form.scope} id`}
+                  onChange={(event) => set({ target: event.target.value })} />
+              </FormField>
+            )}
+          </FormGrid>
+        </FormSection>
+        <FormSection title="Amounts" description="Leave an amount empty for no limit on it. At least one is needed.">
+          <FormGrid cols={3}>
+            {AMOUNT_FIELDS.map((field) => (
+              <FormField key={field.key} id={`limit-${field.key}`} label={field.label} help={field.hint}>
+                <input id={`limit-${field.key}`} className="stg-input" aria-label={field.label} inputMode="decimal" value={form[field.key]} placeholder="none"
+                  onChange={(event) => set({ [field.key]: event.target.value })} />
+              </FormField>
+            ))}
+          </FormGrid>
+        </FormSection>
+        {/* fixed-list: the problems of the form being filled in */}
+        {problems.length > 0 && touched && <ul className="orch-problems" role="alert">{problems.map((problem) => <li key={problem}>{problem}</li>)}</ul>}
+      </form>
       {asking && body && (
         <ConfirmDialog title={editing ? `Change the limit ${name}?` : `Add the limit ${name}?`} message={`${amounts}. A run that would exceed it is not started.`}
           confirmLabel={editing ? 'Save limit' : 'Add limit'} busy={once.busy}
           onConfirm={() => void once.run(async () => { const done = await act({ action: 'limitsSet', body }); setAsking(false); if (done) onDone(); })}
           onCancel={() => setAsking(false)} />
       )}
-    </form>
+    </Blade>
   );
 }
 
 type LimitRow = { id: string; name: string; runs: string; cost: string; perRun: string; source: string };
 
-/** The limits per scope and period (SPEC-11 U3): listed, added, changed and removed. */
-function LimitsList({ value }: { value: unknown }) {
+/** The limits per scope and period (SPEC-11 U3): listed, changed and removed; added from the page head. */
+function LimitsList({ value, onAdd, onEdit }: { value: unknown; onAdd: () => void; onEdit: (limit: ScopedLimit) => void }) {
   const act = useAction();
   const once = useOnce();
   const view = budgetView(value);
-  const [editing, setEditing] = useState<ScopedLimit | 'new' | null>(null);
   const [removing, setRemoving] = useState<ScopedLimit | null>(null);
   const rows: LimitRow[] = view.limits.map((limit) => ({
     id: `${limit.scope}/${limit.target ?? ''}/${limit.period}`, name: limitName(limit), runs: amountText(limit.maxRuns, false),
     cost: amountText(limit.maxCostUsd, true), perRun: amountText(limit.perRunDefaultUsd, true), source: limit.source,
   }));
   const byId = new Map(view.limits.map((limit) => [`${limit.scope}/${limit.target ?? ''}/${limit.period}`, limit]));
+  const dash = (text: string) => (text === '—' ? <Unknown why="No limit on this" /> : text);
   const columns: DataColumn<LimitRow>[] = [
     { key: 'name', label: 'Limit', search: true },
-    { key: 'runs', label: 'Runs' },
-    { key: 'cost', label: 'Cost' },
-    { key: 'perRun', label: 'Per-run default' },
-    { key: 'source', label: 'Stored in' },
-    {
-      key: 'actions', label: 'Actions', render: (row) => {
-        const limit = byId.get(row.id);
-        if (!limit) return null;
-        // A limit of before 11-B is moved into the settings by the next read; it is changed there.
-        const stored = limit.source === 'ax.json' || limit.source === 'config.json';
-        return stored ? (
-          <span className="admin-actions">
-            <button type="button" className="btn btn-subtle btn-sm" aria-label={`Change ${row.name}`} disabled={once.busy} onClick={() => setEditing(limit)}>Change</button>
-            <button type="button" className="btn btn-subtle btn-sm" aria-label={`Remove ${row.name}`} disabled={once.busy} onClick={() => setRemoving(limit)}>Remove</button>
-          </span>
-        ) : <span className="admin-field-hint">moved into the settings on the next read</span>;
-      },
-    },
+    { key: 'runs', label: 'Runs', numeric: true, render: (row) => dash(row.runs) },
+    { key: 'cost', label: 'Cost', numeric: true, render: (row) => dash(row.cost) },
+    { key: 'perRun', label: 'Per-run default', numeric: true, render: (row) => dash(row.perRun) },
+    { key: 'source', label: 'Stored in', render: (row) => <span className="mono">{row.source}</span> },
   ];
   return (
-    <div data-field="budget-limits">
-      {rows.length === 0
-        ? <p className="admin-field-hint">No limits are set. Runs are not limited per period.</p>
-        : <DataTable label="Limits" what="limits" rows={rows} columns={columns} initialSort="name" rowName={(row) => row.name} />}
-      {editing === null && (
-        <div className="admin-actions">
-          <button type="button" className="btn btn-sm" onClick={() => setEditing('new')}>Add a limit</button>
-        </div>
-      )}
-      {editing !== null && (
-        <LimitEditor key={editing === 'new' ? 'new' : `${editing.scope}/${editing.target ?? ''}/${editing.period}`}
-          editing={editing === 'new' ? null : editing} onDone={() => setEditing(null)} />
-      )}
+    <div data-field="budget-limits" className="orch-limits-list">
+      <DataTable label="Limits" what="limits" rows={rows} columns={columns} initialSort="name" rowName={(row) => row.name}
+        empty={{ icon: 'credit-card', title: 'No limits yet', text: 'Runs are not limited per period. Add a limit for the project, an agent, a schedule, a workflow or a vendor.',
+          action: <button type="button" className="btn btn-sm" onClick={onAdd}><Codicon name="add" /> Add your first limit</button> }}
+        actions={(row) => {
+          const limit = byId.get(row.id);
+          if (!limit) return null;
+          // A limit of before 11-B is moved into the settings by the next read; it is changed there.
+          const stored = limit.source === 'ax.json' || limit.source === 'config.json';
+          return stored ? (
+            <>
+              <button type="button" className="btn btn-subtle btn-sm" aria-label={`Change ${row.name}`} disabled={once.busy} onClick={() => onEdit(limit)}><Codicon name="edit" /> Change</button>
+              <button type="button" className="btn btn-subtle--remove btn-sm" aria-label={`Remove ${row.name}`} disabled={once.busy} onClick={() => setRemoving(limit)}><Codicon name="trash" /> Remove</button>
+            </>
+          ) : <span className="hint">Moved into the settings on the next read</span>;
+        }} />
       {view.errors.length > 0 && (
-        <div className="admin-actions">
+        <div className="admin-actions orch-limits-clear">
           {[...new Set(view.errors.map((error) => error.file))].map((file) => {
             const scope = file === 'config.json' ? 'installation' : 'project';
             return (
-              <button key={file} type="button" className="btn btn-subtle btn-sm" disabled={once.busy}
+              <button key={file} type="button" className="btn btn-danger-subtle btn-sm" disabled={once.busy}
                 onClick={() => void once.run(async () => { await act({ action: 'limitsSet', body: { scope, clear: true } }); })}>
                 Clear the {scope} limits and what cannot be read in {file}
               </button>
@@ -914,21 +982,60 @@ function LimitsList({ value }: { value: unknown }) {
   );
 }
 
-/** The limits per scope and period (SPEC-07 U11, SPEC-11 U3) with their use (SPEC-11 U4). */
+/** Limits that cannot be read: the file, the stored text and the error (SPEC-11 U2). */
+function UnreadableLimits({ value }: { value: unknown }) {
+  const view = budgetView(value);
+  if (view.errors.length === 0) return null;
+  return (
+    <div className="orch-error" role="alert" data-field="budget-unreadable">
+      <strong>Some limits cannot be read</strong>
+      {view.errors.map((error) => (
+        <p key={error.file + error.raw}>
+          The limits in {error.file} cannot be read ({error.error}); stored value: <code>{error.raw}</code>.
+        </p>
+      ))}
+      <p>Every run needs approval and none can be approved until they are saved again or removed under Limits.</p>
+    </div>
+  );
+}
+
+/** The limits per scope and period (SPEC-07 U11, SPEC-11 U3) with their use (SPEC-11 U4) and the cost per agent. */
 export function BudgetsPage() {
   const query = useQuery(TOOL, { action: 'limits' });
+  const [editing, setEditing] = useState<ScopedLimit | 'new' | null>(null);
+  const nav = useNavigation();
+  const ok = query.result && !query.result.isError;
   return (
-    <Frame title="Budgets" about="How many runs, and how much money, may be spent per calendar period in UTC: for the project, an agent, a schedule, a workflow, a vendor or the whole machine. Every limit that applies to a run binds it.">
-      <PageCard title="Use" description="What each limit can promise, how much of it is used now, and what each agent cost. An unknown cost is never shown as $0.00.">
-        <QueryView query={query} what="the budget use" empty="" lines={3}>
-          {(value) => <BudgetUse value={value} />}
-        </QueryView>
-      </PageCard>
-      <PageCard title="Limits" description="Changing them needs the operator role. The environment checks them before each run starts; the narrowest limit that refuses a run is named.">
-        <QueryView query={query} what="the limits" empty="" lines={3}>
-          {(value) => <LimitsList value={value} />}
-        </QueryView>
-      </PageCard>
+    <Frame title="Budgets" about="How many runs, and how much money, may be spent per period: for the project, an agent, a schedule, a workflow, a vendor or this machine."
+      actions={ok ? <button type="button" className="btn" onClick={() => setEditing('new')}><Codicon name="add" /> Add a limit</button> : undefined}>
+      <QueryView query={query} what="the budgets" empty="" lines={4}>
+        {(value) => {
+          const view = budgetView(value);
+          const agents = agentRows({ agents: view.agents });
+          return (
+            <>
+              <UnreadableLimits value={value} />
+              {view.usage.some((row) => row.limitValue !== null) && (
+                <StatTiles label="Limit use">
+                  {view.usage.map((row) => <LimitTile key={row.id} row={row} />)}
+                </StatTiles>
+              )}
+              <HowLimitsWork />
+              <PageCard title="Limits" description="Each limit with what it allows per period and where it is stored.">
+                <LimitsList value={value} onAdd={() => setEditing('new')} onEdit={setEditing} />
+              </PageCard>
+              <PageCard title="Cost per agent" description="What each agent's runs cost, every attempt counted. A cost the runtime did not report is said as unknown.">
+                <DataTable label="Cost per agent" what="agents" rows={agents} columns={AGENT_COST_COLUMNS} initialSort="id" rowName={(row) => row.id}
+                  empty={{ icon: 'hubot', title: 'No agent has run yet', text: 'The cost of each agent shows here after its first run.' }} />
+              </PageCard>
+            </>
+          );
+        }}
+      </QueryView>
+      {editing !== null && nav.active && (
+        <LimitEditor key={editing === 'new' ? 'new' : `${editing.scope}/${editing.target ?? ''}/${editing.period}`}
+          editing={editing === 'new' ? null : editing} onDone={() => setEditing(null)} />
+      )}
     </Frame>
   );
 }
@@ -937,8 +1044,8 @@ const WORKER_COLUMNS: readonly DataColumn<Row>[] = [
   { key: 'id', label: 'Worker', search: true },
   { key: 'system', label: 'System' },
   { key: 'orchestration', label: 'Orchestration', render: (row) => <Badge icon={row.orchestration === 'on' ? 'check' : 'circle-slash'} label={String(row.orchestration)} tone={row.orchestration === 'on' ? 'ok' : 'warn'} /> },
-  { key: 'runtimes', label: 'Runtimes' },
-  { key: 'isolation', label: 'Isolation' },
+  { key: 'runtimes', label: 'Runtimes', wrap: true },
+  { key: 'isolation', label: 'Isolation', wrap: true },
 ];
 
 export function WorkersPage() {
@@ -958,22 +1065,29 @@ export function WorkersPage() {
   };
   return (
     <Frame title="Workers" about="What can execute runs. Today that is the orchestration service of this environment; remote workers are not available yet.">
-      <PageCard title="Workers">
-        <QueryView query={query} what="the workers" lines={3} empty="">
-          {(value) => {
-            const isolation = ((value ?? null) as { isolation?: { text?: unknown } } | null)?.isolation;
-            const host = workerHost(value);
-            const rows = workersOf(value);
-            return (
-              <>
-                <p className="hint" data-field="host">Host: {host}{host === 'absent' ? '. Runs are recorded but not executed until the orchestration service runs.' : ''}</p>
-                <p className="hint" data-field="isolation">{typeof isolation?.text === 'string' ? `Isolation: ${isolation.text}` : 'Isolation: not reported'}</p>
-                {rows.length > 0 && <DataTable label="Workers" what="workers" rows={rows} columns={WORKER_COLUMNS} initialSort="id" rowName={(row) => row.id} />}
-              </>
-            );
-          }}
-        </QueryView>
-      </PageCard>
+      <QueryView query={query} what="the workers" lines={3} empty="">
+        {(value) => {
+          const isolation = ((value ?? null) as { isolation?: { text?: unknown } } | null)?.isolation;
+          const host = workerHost(value);
+          const rows = workersOf(value);
+          const runtimes = rows.filter((row) => row.runtimes !== 'none found').length;
+          return (
+            <>
+              <StatTiles label="Execution">
+                <StatTile label="Host" icon="server-process" tone={host === 'running' ? 'ok' : 'warn'}
+                  value={<span className="stat-tile-text" data-field="host"><span className="sr-only">Host: </span>{host}</span>}
+                  sub={host === 'absent' ? 'Runs are recorded but not executed until the orchestration service runs.' : 'The orchestration service of this environment executes runs.'} />
+                <StatTile label="Workers" icon="server" value={rows.length} sub={`${runtimes} with a vendor runtime`} />
+                <StatTile label="Isolation" icon="shield" value={<span className="stat-tile-text" data-field="isolation"><span className="sr-only">Isolation: </span>{typeof isolation?.text === 'string' ? isolation.text : 'not reported'}</span>} />
+              </StatTiles>
+              <PageCard title="Workers" description="Each machine that can execute runs, with its system, runtimes and isolation.">
+                <DataTable label="Workers" what="workers" rows={rows} columns={WORKER_COLUMNS} initialSort="id" rowName={(row) => row.id}
+                  empty={{ icon: 'server', title: 'No worker reports in', text: 'Start the orchestration service (ax schedule serve) on this machine; it shows here once it holds the lease.' }} />
+              </PageCard>
+            </>
+          );
+        }}
+      </QueryView>
     </Frame>
   );
 }
@@ -996,10 +1110,11 @@ export function VendorsPage() {
   const query = useQuery(TOOL, { action: 'vendors' });
   return (
     <Frame title="Vendors" about="What ax can do with each vendor. A cell says supported only when there is a named source for it; everything else is not yet verified.">
-      <PageCard title="Vendors">
-        <Listing query={query} what="the vendor matrix" rows={(data) => vendorRows(data).vendors} empty="No vendor matrix.">
+      <Listing query={query} what="the vendor matrix" rows={(data) => vendorRows(data).vendors}
+        empty={<EmptyState icon="plug" title="No vendor matrix">This environment sent no vendors. An older ax may not know them yet.</EmptyState>}>
           {(data) => {
             const { capabilities, vendors } = vendorRows(data);
+            const supported = (vendor: (typeof vendors)[number]) => Object.values(vendor.capabilities).filter((state) => state === 'supported').length;
             const rows: Row[] = vendors.map((vendor) => ({
               id: vendor.id, name: vendor.name, configuration: vendor.configuration, runtime: vendor.runtime,
               adapter: vendor.adapter ? 'yes' : 'no', installed: vendor.installed ?? (vendor.adapter ? 'not found' : 'not probed'),
@@ -1012,6 +1127,14 @@ export function VendorsPage() {
               { key: 'installed', label: 'On this machine' },
             ];
             return (
+              <>
+              <StatTiles label="Vendor summary">
+                <StatTile label="Vendors" icon="plug" value={vendors.length} sub="Known to this ax" />
+                <StatTile label="With an adapter" icon="debug-start" value={vendors.filter((vendor) => vendor.adapter).length} sub="ax can run their agents" tone="ok" />
+                <StatTile label="On this machine" icon="device-desktop" value={vendors.filter((vendor) => vendor.installed && vendor.installed !== 'not found' && vendor.installed !== 'not probed').length} sub="A runtime was found" />
+                <StatTile label="Verified capabilities" icon="verified" value={vendors.reduce((sum, vendor) => sum + supported(vendor), 0)} sub="Supported with a named source" />
+              </StatTiles>
+              <PageCard title="Vendors" description="Open a vendor for each capability with its source.">
               <DataTable label="Vendors" what="vendors" rows={rows} columns={columns} initialSort="name" rowName={(row) => String(row.name)}
                 detail={(row) => {
                   const vendor = vendors.find((entry) => entry.id === row.id);
@@ -1031,10 +1154,11 @@ export function VendorsPage() {
                     </section>
                   );
                 }} />
+              </PageCard>
+              </>
             );
           }}
-        </Listing>
-      </PageCard>
+      </Listing>
     </Frame>
   );
 }

@@ -5,6 +5,7 @@ import { PageCard, PageLoading } from './ui/Layout';
 import { disconnectConnection, listConnections, remoteInfo, type Connection, type RemoteInfo } from './api';
 import ConnectionForm from './components/ConnectionForm';
 import QuickStart from './components/QuickStart';
+import { CONNECTIONS_CHANGED, EnvironmentsView } from './pages/environments';
 import ConnectionsPanel from './components/ConnectionsPanel';
 import GridBackdrop from './components/GridBackdrop';
 import SavedConnections from './components/SavedConnections';
@@ -76,6 +77,12 @@ export default function App() {
   }, [reload]);
 
   const reloadSoon = useCallback(() => { void reload(); }, [reload]);
+  // The Environments page switched or added the active connection.
+  useEffect(() => {
+    const changed = () => { setPanel(false); void reload(); };
+    window.addEventListener(CONNECTIONS_CHANGED, changed);
+    return () => window.removeEventListener(CONNECTIONS_CHANGED, changed);
+  }, [reload]);
   const [disconnecting, setDisconnecting] = useState(false);
   const disconnect = useCallback(async () => {
     setDisconnecting(true);
@@ -154,6 +161,9 @@ export default function App() {
               </PageCard>
             </ErrorBoundary>
           )}
+          <ErrorBoundary fallbackTitle="The environments failed to render">
+            <EnvironmentsView compact />
+          </ErrorBoundary>
           <ErrorBoundary fallbackTitle="The quick start failed to render">
             <QuickStart />
           </ErrorBoundary>

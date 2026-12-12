@@ -1498,6 +1498,13 @@ pub async fn capture_graph_episodes(pool: &SqlitePool) -> Result<usize, AxError>
     Ok(written)
 }
 
+/// Episodes already written under one base id: the base itself and its
+/// `base-N` copies. A range on the primary key, not `LIKE 'base-%'`: `LIKE`
+/// cannot use the BINARY index, so it scanned every memory once per changed
+/// symbol and made a large sync take minutes (`-` is 0x2D, `.` is 0x2E).
+const EARLIER_EPISODES_SQL: &str =
+    "SELECT COUNT(*) FROM memories WHERE id = ?1 OR (id >= ?2 AND id < ?3)";
+
 async fn write_graph_episode(
     conn: &mut sqlx::SqliteConnection,
     symbol_id: &str,
@@ -1512,13 +1519,13 @@ async fn write_graph_episode(
         "graph-{}",
         stable_id(&format!("{symbol_id}|{change}|{fingerprint}"))
     );
-    let earlier: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM memories WHERE id = ? OR id LIKE ?")
-            .bind(&base)
-            .bind(format!("{base}-%"))
-            .fetch_one(&mut *conn)
-            .await
-            .map_err(|e| db_err_at(db_path.as_deref(), e))?;
+    let earlier: i64 = sqlx::query_scalar(EARLIER_EPISODES_SQL)
+        .bind(&base)
+        .bind(format!("{base}-"))
+        .bind(format!("{base}."))
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(|e| db_err_at(db_path.as_deref(), e))?;
     let memory_id = if earlier == 0 {
         base
     } else {
@@ -1938,4 +1945,96 @@ pub fn files_overlap(open: &[String], memory_files: &[String]) -> bool {
             .iter()
             .any(|stored| stored == file || stored.ends_with(file) || file.ends_with(stored))
     })
+}
+
+#[cfg(test)]
+mod episode_id_tests {
+    use super::*;
+
+    async fn open_db(dir: &std::path::Path) -> ax_db::Database {
+        ax_db::Database::open(&dir.join("ax.db")).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn earlier_episode_count_searches_the_primary_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open_db(dir.path()).await;
+        let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "EXPLAIN QUERY PLAN {EARLIER_EPISODES_SQL}"
+        )))
+        .bind("graph-0123456789abcdef")
+        .bind("graph-0123456789abcdef-")
+        .bind("graph-0123456789abcdef.")
+        .fetch_all(db.pool())
+        .await
+        .unwrap();
+        let detail = plan
+            .iter()
+            .map(|row| row.3.as_str())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(
+            detail.contains("SEARCH") && !detail.contains("SCAN"),
+            "the count must use the primary key, not scan every memory: {detail}"
+        );
+    }
+
+    /// Each graph episode replaces its cues by memory id; on a key of
+    /// (cue, memory_id) that scanned every cue without its own index.
+    #[tokio::test]
+    async fn replacing_a_memorys_cues_searches_by_memory_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open_db(dir.path()).await;
+        let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(
+            "EXPLAIN QUERY PLAN DELETE FROM memory_cues WHERE memory_id = ? AND source != 'trigger'",
+        )
+        .bind("graph-0123456789abcdef")
+        .fetch_all(db.pool())
+        .await
+        .unwrap();
+        let detail = plan
+            .iter()
+            .map(|row| row.3.as_str())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(
+            detail.contains("idx_memory_cues_memory"),
+            "uses the memory_id index: {detail}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_repeated_episode_gets_the_next_suffix() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open_db(dir.path()).await;
+        ensure_vec_table(db.pool()).await.unwrap();
+        let mut conn = db.pool().acquire().await.unwrap();
+        for _ in 0..3 {
+            write_graph_episode(
+                &mut conn, "sym-1", "changed", "save", "function", "src/a.rs", "fp",
+            )
+            .await
+            .unwrap();
+        }
+        // Another base that shares the prefix must not be counted.
+        write_graph_episode(
+            &mut conn, "sym-10", "changed", "save", "function", "src/a.rs", "fp",
+        )
+        .await
+        .unwrap();
+        let base = format!("graph-{}", stable_id("sym-1|changed|fp"));
+        let mut ids: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM memories WHERE kind = 'graph_diff' AND id >= ? AND id < ?",
+        )
+        .bind(&base)
+        .bind(format!("{base}/"))
+        .fetch_all(&mut *conn)
+        .await
+        .unwrap();
+        ids.sort();
+        assert_eq!(
+            ids,
+            vec![base.clone(), format!("{base}-2"), format!("{base}-3")]
+        );
+    }
 }

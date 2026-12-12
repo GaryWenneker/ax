@@ -169,6 +169,8 @@ pub struct App {
     ui: Ui,
     /// The release check and the one-click update.
     pub updater: Arc<crate::update::Updater>,
+    /// The local environments (see `environments`).
+    pub environments: crate::environments::Manager,
 }
 
 /// The interface an `App` serves unless it is given one: the embedded
@@ -270,6 +272,12 @@ impl App {
             ),
             port,
             runtime_dir: ax_utils::paths::remote_runtime_dir(),
+            environments: crate::environments::Manager::new(
+                std::env::var_os("AX_ADMIN_ENVIRONMENTS_FILE")
+                    .filter(|v| !v.is_empty())
+                    .map(PathBuf::from)
+                    .or_else(crate::environments::default_file),
+            ),
         }))
     }
 
@@ -434,6 +442,17 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/discover/{server}/start", post(start_local))
         .route("/discover/{server}/restart", post(restart_local))
         .route("/update", get(update_status).post(start_update))
+        .route("/host", get(host_info))
+        .route(
+            "/environments",
+            get(list_environments).post(create_environment),
+        )
+        .route("/environments/free-port", get(environment_free_port))
+        .route(
+            "/environments/{id}",
+            put(update_environment).delete(remove_environment),
+        )
+        .route("/environments/{id}/{action}", post(control_environment))
         .route("/remote/info", get(remote_info))
         .route("/remote/tools/{name}", post(call_tool))
         .fallback(|| async {
@@ -745,8 +764,16 @@ fn info_json(info: &RemoteInfo) -> Value {
     json!({
         "serverName": info.server_name,
         "serverVersion": info.server_version,
+        // "When was this version built?": the server's stamp and this program's own.
+        "serverBuild": { "program": "ax", "version": info.server_version, "commit": info.server_commit, "builtAt": info.server_built_at },
         "protocolVersion": info.protocol_version,
         "adminVersion": env!("CARGO_PKG_VERSION"),
+        "adminBuild": {
+            "program": "ax-admin",
+            "version": env!("CARGO_PKG_VERSION"),
+            "commit": env!("AX_ADMIN_BUILD_COMMIT"),
+            "builtAtMs": env!("AX_ADMIN_BUILD_EPOCH").parse::<i64>().unwrap_or(0) * 1000,
+        },
         "tools": info.tools,
     })
 }
@@ -1403,4 +1430,302 @@ async fn call_tool(
         "structuredContent": result.get("structuredContent").cloned().unwrap_or(Value::Null),
         "isError": result.get("isError").and_then(Value::as_bool).unwrap_or(false),
     }))
+}
+
+// ------------------------------------------------------- environments ----
+
+/// This computer, so the page writes commands for its shell.
+async fn host_info(State(app): State<Arc<App>>) -> Api {
+    let mut host = serde_json::to_value(crate::environments::host()).unwrap_or(Value::Null);
+    host["adminPort"] = json!(app.port);
+    ok(host)
+}
+
+fn url_port(url: &str) -> Option<u16> {
+    let url = url::Url::parse(url).ok()?;
+    let loopback = match url.host()? {
+        url::Host::Domain(d) => d.eq_ignore_ascii_case("localhost"),
+        url::Host::Ipv4(ip) => ip.is_loopback(),
+        url::Host::Ipv6(ip) => ip.is_loopback(),
+    };
+    loopback.then(|| url.port_or_known_default()).flatten()
+}
+
+fn env_error(e: crate::environments::ControlError) -> ApiError {
+    use crate::environments::ControlError as E;
+    let message = e.message().to_owned();
+    match e {
+        E::Managed(_) => ApiError(StatusCode::CONFLICT, "managed", message),
+        E::NeedsConfirm(_) => ApiError(StatusCode::CONFLICT, "needs_confirm", message),
+        E::Refused(_) => ApiError(StatusCode::CONFLICT, "refused", message),
+        E::Failed(_) => ApiError(StatusCode::BAD_GATEWAY, "failed", message),
+    }
+}
+
+/// The saved environments with what runs on their ports, the other ax servers
+/// that announce themselves on this computer, and a free port to suggest.
+async fn list_environments(State(app): State<Arc<App>>) -> Api {
+    use crate::environments as envs;
+    let list = app.environments.list().await.map_err(internal)?;
+    let (connections, active) = app
+        .store(|store| (store.list().to_vec(), store.active_id().map(str::to_owned)))
+        .await?;
+    let active = app.shown_active(active);
+    let found = crate::discover::discover_in(app.runtime_dir.as_deref()).await;
+    let links = |port: u16| {
+        let conns: Vec<Value> = connections
+            .iter()
+            .filter(|c| url_port(&c.url) == Some(port))
+            .map(|c| json!({"id": c.id, "name": c.name, "url": c.url, "active": active.as_deref() == Some(c.id.as_str())}))
+            .collect();
+        let projects: Vec<Value> = found
+            .iter()
+            .filter(|d| url_port(&d.url) == Some(port))
+            .map(|d| json!({"name": d.name, "url": d.url, "projectId": d.project_id}))
+            .collect();
+        (conns, projects)
+    };
+    let statuses = futures_join(list.iter().map(|e| {
+        let env = e.clone();
+        let app = app.clone();
+        async move { envs::status(env.port, Some(&env), &app.environments.versions).await }
+    }))
+    .await;
+    let mut rows = Vec::new();
+    for (env, status) in list.iter().zip(statuses) {
+        let (conns, projects) = links(env.port);
+        rows.push(json!({
+            "id": env.id,
+            "name": env.name,
+            "folder": env.folder,
+            "port": env.port,
+            "config": env.config,
+            "configExists": env.config.is_file(),
+            "folderExists": env.folder.is_dir(),
+            "status": status,
+            "connections": conns,
+            "projects": projects,
+        }));
+    }
+    // Servers that announce themselves and are not in the list.
+    let mut other_ports: Vec<u16> = found
+        .iter()
+        .filter_map(|d| url_port(&d.url))
+        .filter(|p| !list.iter().any(|e| e.port == *p))
+        .collect();
+    other_ports.sort_unstable();
+    other_ports.dedup();
+    let other_status = futures_join(other_ports.iter().map(|port| {
+        let (app, port) = (app.clone(), *port);
+        async move { envs::status(port, None, &app.environments.versions).await }
+    }))
+    .await;
+    let mut others = Vec::new();
+    for (port, status) in other_ports.into_iter().zip(other_status) {
+        let (conns, projects) = links(port);
+        let name = found
+            .iter()
+            .find(|d| url_port(&d.url) == Some(port))
+            .map(|d| d.name.clone())
+            .unwrap_or_default();
+        others.push(json!({
+            "port": port,
+            "name": name,
+            "folder": status.cwd,
+            "config": status.config,
+            "status": status,
+            "connections": conns,
+            "projects": projects,
+        }));
+    }
+    let taken: Vec<u16> = list.iter().map(|e| e.port).chain([app.port]).collect();
+    ok(json!({
+        "host": crate::environments::host(),
+        "file": app.environments.file(),
+        "environments": rows,
+        "found": others,
+        "suggestedPort": envs::free_port(7200, &taken),
+    }))
+}
+
+/// Runs the futures at the same time, keeping their order.
+async fn futures_join<F: std::future::Future + Send + 'static>(
+    items: impl Iterator<Item = F>,
+) -> Vec<F::Output>
+where
+    F::Output: Send + Default + 'static,
+{
+    let handles: Vec<_> = items.map(tokio::spawn).collect();
+    let mut out = Vec::with_capacity(handles.len());
+    for h in handles {
+        out.push(h.await.unwrap_or_default());
+    }
+    out
+}
+
+async fn environment_free_port(State(app): State<Arc<App>>) -> Api {
+    let list = app.environments.list().await.map_err(internal)?;
+    let taken: Vec<u16> = list.iter().map(|e| e.port).chain([app.port]).collect();
+    ok(json!({ "port": crate::environments::free_port(7200, &taken) }))
+}
+
+async fn create_environment(State(app): State<Arc<App>>, body: axum::body::Bytes) -> Api {
+    let input: crate::environments::Input = parse(&body)?;
+    let admin_port = app.port;
+    let env = app
+        .environments
+        .update(move |list| {
+            let (name, folder, port, config) =
+                crate::environments::validate(&input, list, admin_port)?;
+            let env = crate::environments::Environment {
+                id: uuid::Uuid::new_v4().simple().to_string(),
+                name,
+                folder,
+                port,
+                config,
+                started: None,
+            };
+            list.push(env.clone());
+            Ok(env)
+        })
+        .await
+        .map_err(bad_request)?;
+    ok(json!({ "id": env.id }))
+}
+
+async fn update_environment(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    body: axum::body::Bytes,
+) -> Api {
+    let input: crate::environments::Input = parse(&body)?;
+    let admin_port = app.port;
+    app.environments
+        .update(move |list| {
+            let at = list
+                .iter()
+                .position(|e| e.id == id)
+                .ok_or_else(|| "Unknown environment".to_string())?;
+            let others: Vec<_> = list.iter().filter(|e| e.id != id).cloned().collect();
+            let (name, folder, port, config) =
+                crate::environments::validate(&input, &others, admin_port)?;
+            let e = &mut list[at];
+            if e.port != port || e.folder != folder || e.config != config {
+                // What runs now keeps its record only for the old address.
+                if e.port != port {
+                    e.started = None;
+                }
+            }
+            e.name = name;
+            e.folder = folder;
+            e.port = port;
+            e.config = config;
+            Ok(())
+        })
+        .await
+        .map_err(bad_request)?;
+    ok(json!({}))
+}
+
+/// Removes an environment from the list. What runs keeps running.
+async fn remove_environment(State(app): State<Arc<App>>, Path(id): Path<String>) -> Api {
+    app.environments
+        .update(move |list| {
+            let before = list.len();
+            list.retain(|e| e.id != id);
+            if list.len() == before {
+                return Err("Unknown environment".to_string());
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| ApiError(StatusCode::NOT_FOUND, "unknown_environment", e))?;
+    ok(json!({}))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct ControlInput {
+    /// The user confirmed stopping a process AX Admin did not start.
+    #[serde(default)]
+    confirm: bool,
+}
+
+/// Starts, stops or restarts an environment. Loopback and the request token
+/// only (see `guard`), like every other change.
+async fn control_environment(
+    State(app): State<Arc<App>>,
+    Path((id, action)): Path<(String, String)>,
+    body: axum::body::Bytes,
+) -> Api {
+    use crate::environments as envs;
+    let input: ControlInput = if body.is_empty() {
+        ControlInput::default()
+    } else {
+        parse(&body)?
+    };
+    let lock = app.environments.lock_of(&id);
+    let _one = lock.lock().await;
+    let env = app
+        .environments
+        .list()
+        .await
+        .map_err(internal)?
+        .into_iter()
+        .find(|e| e.id == id)
+        .ok_or_else(|| {
+            ApiError(
+                StatusCode::NOT_FOUND,
+                "unknown_environment",
+                "Unknown environment".into(),
+            )
+        })?;
+    let record = |started: Option<envs::Started>| {
+        let id = id.clone();
+        let app = app.clone();
+        async move {
+            app.environments
+                .update(move |list| {
+                    if let Some(e) = list.iter_mut().find(|e| e.id == id) {
+                        e.started = started;
+                    }
+                    Ok(())
+                })
+                .await
+                .map_err(internal)
+        }
+    };
+    match action.as_str() {
+        "start" => {
+            if let Some(started) = envs::start(&env, &app.log_dir).await.map_err(env_error)? {
+                record(Some(started)).await?;
+            }
+        }
+        "stop" => {
+            envs::stop(&env, input.confirm).await.map_err(env_error)?;
+            record(None).await?;
+        }
+        "restart" => {
+            envs::stop(&env, input.confirm).await.map_err(env_error)?;
+            record(None).await?;
+            let mut stopped = env.clone();
+            stopped.started = None;
+            if let Some(started) = envs::start(&stopped, &app.log_dir)
+                .await
+                .map_err(env_error)?
+            {
+                record(Some(started)).await?;
+            }
+        }
+        _ => {
+            return Err(ApiError(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "Unknown API route".into(),
+            ))
+        }
+    }
+    // Clients of this address talk to a new process now.
+    app.remotes.lock().await.clients.clear();
+    ok(json!({}))
 }

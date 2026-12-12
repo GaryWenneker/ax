@@ -90,6 +90,12 @@ pub fn artifact_call(root: &Path, params: &Value) -> Result<Value, String> {
             } else {
                 artifacts::list(root)
             };
+            let kind = text(params, "kind");
+            let all: Vec<artifacts::ArtifactMeta> = if kind.trim().is_empty() {
+                all
+            } else {
+                all.into_iter().filter(|m| m.kind == kind.trim()).collect()
+            };
             let (limit, offset) = page(params);
             let total = all.len();
             let rows: Vec<&artifacts::ArtifactMeta> = all.iter().skip(offset).take(limit).collect();

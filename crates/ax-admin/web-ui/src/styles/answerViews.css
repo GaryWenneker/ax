@@ -1,0 +1,106 @@
+/* The structured part of an answer (components/answer): threads, commits, pull request
+   chips, a sortable table, a tree per day, and hover cards. AX Admin's outline badges. */
+
+.av { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
+.av-badge, .av-state, .av-kind {
+  display: inline-flex; align-items: center; gap: 4px; padding: 0 7px; height: 20px; border-radius: 999px;
+  border: 1px solid var(--border-hi); color: var(--text); font-size: var(--fs-xs); white-space: nowrap;
+}
+.av-badge .codicon, .av-kind .codicon, .av-state .codicon { font-size: 12px !important; }
+.av-kind { border-color: var(--border); color: var(--text-dim); }
+.av-state--merged, .av-pr--merged { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); color: var(--accent-text); }
+
+/* Pull requests */
+.av-prs { display: flex; flex-wrap: wrap; gap: 6px 12px; }
+.av-pr-group > summary { cursor: pointer; display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-sm); color: var(--text); list-style: none; }
+.av-pr-group > summary::-webkit-details-marker { display: none; }
+.av-pr-group > summary::before {
+  content: ''; width: 5px; height: 5px; margin: 0 3px 0 1px; border-right: 1.5px solid var(--text-dim); border-bottom: 1.5px solid var(--text-dim);
+  transform: rotate(-45deg); transition: transform var(--t-fast) var(--ease-out);
+}
+.av-pr-group[open] > summary::before { transform: rotate(45deg); }
+.av-pr-group > summary:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; border-radius: 4px; }
+.av-pr-list { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.av-pr {
+  display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 7px; border-radius: 999px;
+  border: 1px solid var(--border-hi); font-size: var(--fs-xs); color: var(--text); white-space: nowrap;
+}
+.av-pr .codicon { font-size: 12px !important; }
+.av-pr a { color: inherit; }
+
+/* Threads and commits as rows, with a connector to their children */
+.av-list { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.av-thread { display: flex; gap: 10px; padding: 8px 6px; border-radius: 8px; }
+.av-thread:hover { background: color-mix(in srgb, var(--bg-raised) 60%, transparent); }
+.av-thread-icon {
+  flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 7px;
+  border: 1px solid var(--border); color: var(--text-dim); background: var(--bg-raised);
+}
+.av-thread--commit .av-thread-icon { color: var(--info, var(--text-dim)); }
+.av-thread-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.av-thread-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; }
+.av-thread-meta { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: var(--fs-xs); color: var(--text-dim); }
+.av-thread-meta time { font-variant-numeric: tabular-nums; }
+.av-thread-sub { margin: 0; font-size: var(--fs-sm); color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.av-children { position: relative; margin: 4px 0 0; padding: 0 0 0 14px; list-style: none; display: flex; flex-direction: column; gap: 3px; }
+.av-children::before { content: ''; position: absolute; left: 4px; top: 2px; bottom: 8px; width: 1px; background: var(--border-hi); }
+.av-child { position: relative; font-size: var(--fs-sm); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.av-child::before { content: ''; position: absolute; left: -10px; top: 50%; width: 7px; height: 1px; background: var(--border-hi); }
+.av-child time { color: var(--text-dim); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; margin-right: 4px; }
+.av-child--more { color: var(--text-dim); font-style: italic; }
+.av-commit-title { display: inline-flex; align-items: baseline; gap: 8px; min-width: 0; }
+.av-subject { color: var(--text-hi); overflow-wrap: anywhere; }
+.av-session { font-weight: 500; }
+
+/* Table */
+/* The chat is the one scroll area: a table grows with its rows (no scroll of its own up and down)
+   and only scrolls sideways when its columns do not fit. */
+.av-table-wrap { overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; border: 1px solid var(--border); border-radius: 8px; }
+.av-table-wrap:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+.av-table { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
+.av-table th, .av-table td { padding: 7px 12px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--border); overflow-wrap: break-word; }
+.av-table th { background: var(--bg-raised); color: var(--text-dim); font-weight: 600; white-space: nowrap; }
+.av-table tbody tr:nth-child(even) td { background: color-mix(in srgb, var(--bg-raised) 45%, transparent); }
+.av-table tbody tr:last-child td { border-bottom: 0; }
+.av-when { white-space: nowrap; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+.av-sort { display: inline-flex; align-items: center; gap: 4px; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.av-sort:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; border-radius: 3px; }
+.av-details { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+
+/* Tree */
+.av-tree { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
+.av-tree-day > details > summary, .av-tree-commits > details > summary {
+  cursor: pointer; display: flex; align-items: center; gap: 6px; padding: 4px 2px; color: var(--text-hi); font-weight: 600;
+}
+.av-tree-day > details > .av-list { position: relative; margin-left: 9px; padding-left: 12px; border-left: 1px solid var(--border-hi); }
+.av-tree-commits > details > summary { font-weight: 500; color: var(--text); font-size: var(--fs-sm); }
+.av-count { font-weight: 400; color: var(--text-dim); font-size: var(--fs-xs); }
+.av-more { align-self: flex-start; }
+.av-lines .av-add { color: var(--ok, #3fb950); }
+.av-lines .av-del { color: var(--danger); }
+
+/* Hover cards */
+.hcard-anchor { position: relative; display: inline-flex; align-items: center; max-width: 100%; }
+.hcard {
+  position: absolute; top: calc(100% + 6px); left: 0; z-index: 20; width: max-content; max-width: min(420px, 80vw);
+  padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border-hi); background: var(--bg-panel);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 0.38); color: var(--text); font-size: var(--fs-sm); white-space: normal;
+}
+.hcard-body { display: flex; flex-direction: column; gap: 6px; }
+.hcard-title { color: var(--text-hi); font-weight: 600; overflow-wrap: anywhere; }
+.hcard-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; color: var(--text); font-size: var(--fs-xs); }
+.hcard-meta .mono { font-family: var(--font-mono); }
+.av-focus { border-radius: 4px; }
+.av-focus:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+
+/* Files and code answers */
+.av-intro { margin: 0; color: var(--text); }
+.av-file-commits { display: flex; flex-direction: column; gap: 18px; }
+.av-file-commit-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0 0 8px; font-size: var(--fs-sm); font-weight: 500; }
+.av-code .code-block, .av-code pre { max-height: min(60vh, 640px); overflow: auto; }
+
+/* A period's own answer: its work as closed disclosures in one row; an open one takes the full width. */
+.av-prs-inline { display: contents; }
+.av-folds { align-items: flex-start; }
+.av-folds > details[open], .av-prs-inline > details[open] { flex-basis: 100%; }
+.av-fold > .av-list { margin-top: 8px; }

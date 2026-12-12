@@ -6,12 +6,15 @@ mod background;
 mod budget;
 pub mod budget_limits;
 mod cache_status;
+pub mod call_links;
+pub mod call_summary;
 pub mod claude_ai_import;
 pub mod cli_session;
 pub mod context_authority;
 mod context_cache;
 mod context_export;
 mod context_plan;
+pub mod context_reset;
 mod continuity;
 mod cost;
 mod cost_report;
@@ -67,12 +70,13 @@ pub use background::{track_background_writes, wait_for_background_writes};
 pub use budget::{
     banner, budget_month_json, budget_reset_message, budget_reset_now_ms, cycle_stats, daily_plan,
     display_amount, effective_reset, format_money, fx_known, global_config_path, level_for,
-    load_settings, load_settings_with_diagnostics, monthly_budget_usd, parse_mode, parse_settings,
-    parse_settings_with_diagnostics, price_band, project_budget, project_budget_since,
-    save_global_budget, save_global_budget_reset, save_project_budget, save_project_budget_reset,
-    save_project_context_budget, simulate, validate_budget_patch, working_schedule, BudgetDecision,
-    BudgetLevel, BudgetMode, BudgetSectionPatch, BudgetSettings, BudgetSnapshot, Currency,
-    CycleStats, DailyPlan, DaySpend, PriceBand, Simulation,
+    load_settings, load_settings_with_diagnostics, monthly_budget_usd, parse_billing, parse_mode,
+    parse_settings, parse_settings_with_diagnostics, price_band, project_budget,
+    project_budget_since, save_global_budget, save_global_budget_reset, save_project_budget,
+    save_project_budget_reset, save_project_context_budget, simulate, validate_budget_patch,
+    working_schedule, Billing, BudgetDecision, BudgetLevel, BudgetMode, BudgetSectionPatch,
+    BudgetSettings, BudgetSnapshot, Currency, CycleStats, DailyPlan, DaySpend, PriceBand,
+    Simulation,
 };
 pub use cache_status::{
     cache_group_key, format_cache_status_lines, format_context_store_line, load_cache_status,
@@ -171,12 +175,12 @@ pub use reuse_cache::{
 pub use savings::{
     cli_mcp_tool, current_assumptions, estimate_savings, flush_cli_call, format_mcp_call_log,
     import_agent_logs, is_internal_tool, is_savings_eligible_tool, mcp_call_entry,
-    mcp_call_log_limit, parse_cursor_hook_model, parse_cursor_hook_session_id,
-    query_call_token_detail, query_savings_summary, recent_mcp_calls, record_mcp_call,
-    record_session_model_tag, request_preview_of, spawn_record_mcp_call, stash_cli_output,
-    stash_cli_result, CallTokenDetail, ImportResult, McpCallLogEntry, McpCallRecord,
-    SavingsAssumptions, SavingsEstimate, SavingsQuery, SavingsSummary, TranscriptSource,
-    MCP_CALL_LOG_DEFAULT_LIMIT, MCP_CALL_LOG_MAX_LIMIT, PREVIEW_MAX_BYTES,
+    mcp_call_log_limit, mcp_call_noise, parse_cursor_hook_model, parse_cursor_hook_session_id,
+    query_call_token_detail, query_savings_summary, recent_mcp_calls, mcp_call_window, mcp_call_count, record_mcp_call,
+    record_session_model_tag, request_preview_of, spawn_record_mcp_call, stash_cli_call_links,
+    stash_cli_output, stash_cli_result, CallTokenDetail, ImportResult, McpCallLogEntry,
+    McpCallNoise, McpCallRecord, SavingsAssumptions, SavingsEstimate, SavingsQuery, SavingsSummary,
+    TranscriptSource, MCP_CALL_LOG_DEFAULT_LIMIT, MCP_CALL_LOG_MAX_LIMIT, PREVIEW_MAX_BYTES,
 };
 pub use session_recovery::{
     session_doctor, session_repair, RecoveryAction, RecoveryFinding, RecoveryReport, REPAIR_VERSION,
@@ -211,11 +215,13 @@ pub use spec_registry::{
     approve_revision, approved_revision, capture_finished_plan, check_linked_files,
     delivered_version, ensure_spec_schema, import_plan_mode_files, import_workspace_plans,
     is_plan_request, list_revisions, list_specs, on_turn_finished, record_delivery, revision,
-    save_revision, show_spec, spec_context_block, spec_pointer_for, sync_markdown, SpecHistoryRow,
-    SpecListItem, SpecPointer, SpecRevision,
+    save_revision, session_has_bound_spec, show_spec, spec_context_block, spec_pointer_for,
+    sync_markdown, SpecHistoryRow, SpecListItem, SpecPointer, SpecRevision,
 };
 pub use store::{open_pool, usage_db_path};
 pub mod chat_import;
+pub mod system_ask;
+pub mod topic_search;
 pub mod work_overview;
 pub use tokenizer::{
     count_file_tokens, count_tokens, token_cache_status, tokenize_text, tokenizer_available,

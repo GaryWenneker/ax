@@ -5,14 +5,14 @@ import { useActiveConnection } from '../activeConnection';
 import Badge from '../components/Badge';
 import ConfirmDialog from '../components/ConfirmDialog';
 import {
-  SAVINGS_PERIODS, axisTicks, bestSavingCall, compact, cumulativeSaved, logPageFrom, logStats, periodLabel, savedBy, savingsOverTime, savingsWindow, toolSavings,
+  SAVINGS_PERIODS, axisTicks, compact, cumulativeSaved, periodLabel,
   type SavingsBucket, type SavingsPeriod,
 } from '../logModel';
 import { AdviceItem, BudgetReset, ImportNow, MonthSavingsFacts, MonthUsageBlock, NoSavingsNote, TranscriptSources } from '../components/usageCards';
 import {
-  adviceFrom, budgetDraftFrom, budgetDraftProblem, budgetFrom, budgetSetArgs, economicsFrom, hasMonthUsage, hasSessionUse, importFrom, meterReading, money,
-  monthSavingsFrom, monthUsageFrom, overBudgetUsd,
-  type Budget, type BudgetCurrency, type BudgetDraft, type Economics,
+  adviceFrom, budgetDraftFrom, budgetDraftProblem, budgetFrom, budgetMoney, budgetSetArgs, callSummaryFrom, economicsFrom, hasMonthUsage, hasSessionUse, importFrom,
+  meterReading, money, monthSavingsFrom, monthUsageFrom, overBudgetUsd, percentOf, summaryArgs,
+  type Billing, type Budget, type BudgetCurrency, type BudgetDraft, type Economics,
 } from '../usageModel';
 import { useModeAllows, useNavigation, usePersistentState, useQuery, useStore, useToast } from '../store/hooks';
 import { Segmented, Switch } from '../ui/Controls';
@@ -21,11 +21,33 @@ import Dialog from '../ui/Dialog';
 import Icon from '../ui/Icon';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
 import '../styles/pages/environment.css';
-import { Growing } from '../ui/InfiniteScroll';
+import { VirtualItems } from '../ui/VirtualList';
+import { UI_LOCALE } from '../locale.ts';
 
 const NO_ARGS = {};
-const LOG_ARGS = { limit: 500 };
 const CURRENCIES: readonly BudgetCurrency[] = ['USD', 'EUR'];
+const BILLINGS: readonly Billing[] = ['subscription', 'api'];
+
+/**
+ * How each figure on the page is calculated, shown under "How these figures
+ * are calculated". Every figure comes from ax's own data: the call log
+ * (mcp_call_log), the imported agent transcripts (agent_usage_event) and the
+ * synced price catalog (model_price_daily).
+ */
+export const HOW_CALCULATED: readonly (readonly [figure: string, formula: string])[] = [
+  ['Calls in the period', 'Every call in the call log of this project in the period, totalled by ax over the whole period. Calls an ax part made itself (internal) are left out of every figure.'],
+  ['Tokens saved', 'Per graph answer (explore, node, search, callers, callees and the like): the tokens of the files the answer points to, read whole, minus the tokens the answer sent; never below 0. Summed over the period.'],
+  ['Without ax', 'The tokens of those files read whole, summed. Share saved = tokens saved / without ax.'],
+  ['Actually sent', 'The tokens the counting graph answers sent (answer characters / 4).'],
+  ['Saved per call', 'Tokens saved / calls that count. The median is over the calls that saved more than 0.'],
+  ['File reads avoided', 'The files the counting answers pointed to, summed.'],
+  ['Calls that save', 'Calls that saved more than 0 tokens, of all calls in the period.'],
+  ['Model calls and tokens', 'One model call is one API response in a Claude Code (chat and subagent), Cursor or Copilot transcript on this machine, counted once by its message id. Tokens are what the response reported: input, output, cache read and cache write.'],
+  ['Cost at API list prices', 'Per call: input × input price + output × output price + cache read × cache-read price + cache write × cache-write price, with the model\'s price from the synced catalog (USD per million tokens). On a subscription this is what the calls would cost through the API, not what you pay.'],
+  ['Currency', 'Prices are in USD. A euro budget converts every amount with its own rate: euros = dollars / USD per EUR. Without a rate, amounts stay in USD.'],
+  ['Budget', 'Month-to-date cost at list prices against the monthly budget; projected = spend so far / working days passed × working days in the month. On a subscription nothing is compared with the budget.'],
+  ['Savings worth', 'Tokens saved this month × the input price of the reference model.'],
+];
 
 /** The budget ring: it fills up to the budget, and far above it shows the multiple. */
 function Meter({ percent }: { percent: number }) {
@@ -45,8 +67,8 @@ function Meter({ percent }: { percent: number }) {
 function Bars({ rows, unit }: { rows: { label: string; value: number; hint?: string }[]; unit: string }) {
   const max = Math.max(1, ...rows.map((r) => r.value));
   return (
-    <Growing items={rows} what="rows">{(grown) => (<ul className="tool-bars usage-bars">
-      {grown.map((row, index) => (
+    <VirtualItems items={rows} what="rows">{(shown) => (<ul className="tool-bars usage-bars">
+      {shown.map((row, index) => (
         <li key={row.label} style={{ animationDelay: `${index * 30}ms` }}>
           <span className="tool-bar">
             <span className="tool-bar-name mono">{row.label}</span>
@@ -56,7 +78,7 @@ function Bars({ rows, unit }: { rows: { label: string; value: number; hint?: str
           </span>
         </li>
       ))}
-    </ul>)}</Growing>
+    </ul>)}</VirtualItems>
   );
 }
 
@@ -76,11 +98,13 @@ function when(ms: number): string {
   const d = new Date(ms);
   const sameDay = d.toDateString() === new Date().toDateString();
   return sameDay
-    ? d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
-    : d.toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+    ? d.toLocaleTimeString(UI_LOCALE, { hour: '2-digit', minute: '2-digit' })
+    : d.toLocaleString(UI_LOCALE, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 }
 
-const pct = (part: number, whole: number) => (whole > 0 ? Math.round((part / whole) * 100) : 0);
+const pct = percentOf;
+/** A share as a whole percentage, "<1%" for a share above 0 that rounds to 0. */
+const shareLabel = (part: number, whole: number) => (part > 0 && percentOf(part, whole) === 0 ? '<1%' : `${percentOf(part, whole)}%`);
 
 /**
  * Budget, token savings, token use, the busiest tools and savings advice, as
@@ -93,9 +117,11 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
   const budgetQ = useQuery('ax_budget', has('ax_budget') ? NO_ARGS : null, { refreshMs: 60_000 });
   const costQ = useQuery(has('ax_cost') ? 'ax_cost' : 'ax_tool_economics', has('ax_cost') || has('ax_tool_economics') ? NO_ARGS : null, { refreshMs: 60_000 });
   const adviceQ = useQuery('ax_optimization_advice', has('ax_optimization_advice') ? NO_ARGS : null, { refreshMs: 120_000 });
-  const logsQ = useQuery('ax_logs', has('ax_logs') ? LOG_ARGS : null, { refreshMs: 30_000 });
   const [storedPeriod, setPeriod] = usePersistentState<SavingsPeriod>('usage:savings-period', 'latest-500');
   const period: SavingsPeriod = SAVINGS_PERIODS.includes(storedPeriod) ? storedPeriod : 'latest-500';
+  // ax totals the period over every call; the page no longer adds up one page of the log.
+  const logArgs = useMemo(() => summaryArgs(period, Date.now()), [period]);
+  const logsQ = useQuery('ax_logs', has('ax_logs') ? logArgs : null, { refreshMs: 30_000 });
   const [editing, setEditing] = useState(false);
   const [resetting, setResetting] = useState<'reset' | 'undo' | null>(null);
 
@@ -114,23 +140,20 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
   }, [importRunning, refetchCost, costQ.result]);
   const budgetReading = budget?.percentUsed != null ? meterReading(budget.percentUsed) : null;
   const advice = adviceQ.result ? adviceFrom(adviceQ.result.structuredContent) : null;
-  const page = useMemo(() => logPageFrom(logsQ.result?.structuredContent), [logsQ.result]);
-  const entries = useMemo(() => page?.entries ?? [], [page]);
-  const scope = useMemo(() => savingsWindow(entries, period, Date.now(), page?.nextBefore != null), [entries, period, page]);
-  const saving = useMemo(() => logStats(scope.entries), [scope]);
-  const perTool = useMemo(() => toolSavings(scope.entries), [scope]);
-  const best = useMemo(() => bestSavingCall(scope.entries), [scope]);
-  const timeline = useMemo(() => savingsOverTime(scope.entries, 24), [scope]);
-  const savers = useMemo(() => scope.entries.filter((e) => savedBy(e) > 0).map(savedBy).sort((a, b) => a - b), [scope]);
+  const summary = useMemo(() => callSummaryFrom(logsQ.result?.structuredContent), [logsQ.result]);
   // ax_budget is offered to admin keys only; an older server cannot store a budget.
   const canEditBudget = proMode && has('ax_budget') && budget?.settings != null;
   const logs = has('ax_logs');
+  const subscription = budget?.settings?.billing === 'subscription';
+  const latest = period === 'latest-100' || period === 'latest-500';
 
-  const span = scope.from !== null && scope.to !== null
-    ? `${period === 'latest-100' || period === 'latest-500' ? `Latest ${scope.entries.length.toLocaleString()} calls` : `${periodLabel(period)}: ${scope.entries.length.toLocaleString()} calls`}, from ${when(scope.from)} to ${when(scope.to)}`
-    : 'No calls in this period';
-  const avgPerCall = saving.eligibleCalls > 0 ? Math.round(saving.saved / saving.eligibleCalls) : 0;
-  const median = savers.length ? savers[Math.floor(savers.length / 2)] ?? 0 : 0;
+  const span = summary && summary.from !== null && summary.to !== null
+    ? `${latest ? `Latest ${summary.calls.toLocaleString(UI_LOCALE)} calls` : `${periodLabel(period)}: all ${summary.calls.toLocaleString(UI_LOCALE)} calls`}, from ${when(summary.from)} to ${when(summary.to)}`
+    : logsQ.result && !summary ? 'This ax answers no period totals; update ax to see them' : 'No calls in this period';
+  const s = summary;
+  const budgetTile = subscription
+    ? { value: budget?.month ? budgetMoney(budget.month.spentUsd, budget.settings) : '–', label: 'API value', hint: 'this month at list prices; you pay a subscription' }
+    : { value: budgetReading ? budgetReading.value : '–', label: budgetReading && budgetReading.label !== 'used' ? budgetReading.label : 'budget used', hint: budget?.amount ? `${budget.percentUsed != null ? `${Math.round(budget.percentUsed)}% ` : ''}of ${budget.amount} this month at list prices` : 'no monthly budget set' };
 
   return (
     <PageShell className="page--wide page--fill usage-dash">
@@ -149,25 +172,26 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
       {logs && (
         <>
           <div className="env-hero usage-hero" role="group" aria-label="Savings in numbers">
-            <Tile index={0} icon="pass" tone="ok" value={compact(saving.saved)} label="tokens saved" hint={`${pct(saving.saved, saving.withoutAx)}% of ${compact(saving.withoutAx)} without ax`} />
-            <Tile index={1} icon="output" value={compact(saving.eligibleTokens)} label="actually sent" hint={`by ${saving.eligibleCalls.toLocaleString()} calls that count`} />
-            <Tile index={2} icon="graph" value={compact(avgPerCall)} label="saved per call" hint={`median ${compact(median)} of the calls that saved`} />
-            <Tile index={3} icon="files" value={compact(saving.filesAvoided)} label="file reads avoided" hint="files an agent would have opened" />
-            <Tile index={4} icon="pie-chart" value={`${pct(savers.length, scope.entries.length)}%`} label="calls that save" hint={`${savers.length.toLocaleString()} of ${scope.entries.length.toLocaleString()} calls`} />
+            <Tile index={0} icon="pass" tone="ok" value={compact(s?.saved ?? 0)} label="tokens saved" hint={`${pct(s?.saved ?? 0, s?.withoutAx ?? 0)}% of ${compact(s?.withoutAx ?? 0)} without ax`} />
+            <Tile index={1} icon="output" value={compact(s?.sent ?? 0)} label="actually sent" hint={`by ${(s?.countingCalls ?? 0).toLocaleString(UI_LOCALE)} graph ${s?.countingCalls === 1 ? 'answer that counts' : 'answers that count'}`} />
+            <Tile index={2} icon="graph" value={compact(s?.savedPerCall ?? 0)} label="saved per call" hint={`median ${compact(s?.medianSaved ?? 0)} of the calls that saved`} />
+            <Tile index={3} icon="files" value={compact(s?.filesAvoided ?? 0)} label="file reads avoided" hint="files the graph answers pointed to" />
+            <Tile index={4} icon="pie-chart" value={shareLabel(s?.savingCalls ?? 0, s?.calls ?? 0)} label="calls that save" hint={`${(s?.savingCalls ?? 0).toLocaleString(UI_LOCALE)} of ${(s?.calls ?? 0).toLocaleString(UI_LOCALE)} calls`} />
             <Tile
               index={5}
               icon="credit-card"
-              tone={budgetReading && budgetReading.tone !== 'ok' ? budgetReading.tone : undefined}
-              value={budgetReading ? budgetReading.value : '–'}
-              label={budgetReading && budgetReading.label !== 'used' ? budgetReading.label : 'budget used'}
-              hint={budget?.amount ? `${budget.percentUsed != null ? `${Math.round(budget.percentUsed)}% ` : ''}of ${budget.amount} this month` : 'no monthly budget set'}
+              tone={!subscription && budgetReading && budgetReading.tone !== 'ok' ? budgetReading.tone : undefined}
+              value={budgetTile.value}
+              label={budgetTile.label}
+              hint={budgetTile.hint}
             />
           </div>
           <p className="usage-span">
             <Icon name="clock" /> {span}.
-            {scope.truncated && <span className="usage-warn"> Only the latest {entries.length.toLocaleString()} calls are loaded, so older calls in this period are missing.</span>}
-            <span className="hint"> A saving is what reading the files would have cost minus what the graph answer sent; each period counts from its first call, nothing is reset.</span>
+            {s && s.internalCalls > 0 && <span className="hint"> {s.internalCalls.toLocaleString(UI_LOCALE)} internal {s.internalCalls === 1 ? 'call' : 'calls'} of ax itself left out.</span>}
+            <span className="hint"> A saving is what reading the files would have cost minus what the graph answer sent. Only graph answers (explore, node, search and the like) can save; other calls count as calls.</span>
           </p>
+          <HowCalculated />
           {monthSavings && <NoSavingsNote savings={monthSavings} />}
         </>
       )}
@@ -176,7 +200,7 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
         {logs && (
           <PageCard title="Tokens over time" description="Saved and sent per time slice, and the running total of saved tokens." className="usage-a-chart">
             <div className="card-body usage-chart-body">
-              {logsQ.loading ? <Skeleton lines={5} /> : scope.entries.length === 0 ? <PageEmpty title="No calls in this period" /> : <SavingsChart buckets={timeline} />}
+              {logsQ.loading ? <Skeleton lines={5} /> : !s || s.calls === 0 ? <PageEmpty title="No calls in this period" /> : <SavingsChart buckets={s.timeline} />}
             </div>
           </PageCard>
         )}
@@ -184,18 +208,18 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
         {logs && (
           <PageCard title="Savings per tool" description="Only calls that count toward savings." className="usage-a-tools">
             <div className="card-body usage-scroll">
-              {logsQ.loading ? <Skeleton lines={5} /> : perTool.length === 0 ? (
+              {logsQ.loading ? <Skeleton lines={5} /> : !s || s.perTool.length === 0 ? (
                 <PageEmpty title="No savings measured in this period"><span className="hint">Savings are counted for graph answers that replace reading files, such as explore, node and search.</span></PageEmpty>
               ) : (
-                <Growing items={perTool} what="tools">{(grown) => (<table className="usage-table">
+                <VirtualItems items={s.perTool} what="tools">{(shown) => (<table className="usage-table">
                   <thead>
                     <tr><th scope="col">Tool</th><th scope="col">Calls</th><th scope="col">Sent</th><th scope="col">Without ax</th><th scope="col">Saved</th><th scope="col">% saved</th></tr>
                   </thead>
                   <tbody>
-                    {grown.map((t) => (
+                    {shown.map((t) => (
                       <tr key={t.tool}>
                         <th scope="row" className="mono">{t.tool}</th>
-                        <td className="num">{t.calls.toLocaleString()}</td>
+                        <td className="num">{t.calls.toLocaleString(UI_LOCALE)}</td>
                         <td className="num">{compact(t.sent)}</td>
                         <td className="num">{compact(t.withoutAx)}</td>
                         <td className="num ok-text">{compact(t.saved)}</td>
@@ -206,14 +230,14 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
                   <tfoot>
                     <tr>
                       <th scope="row">All</th>
-                      <td className="num">{saving.eligibleCalls.toLocaleString()}</td>
-                      <td className="num">{compact(saving.eligibleTokens)}</td>
-                      <td className="num">{compact(saving.withoutAx)}</td>
-                      <td className="num ok-text">{compact(saving.saved)}</td>
-                      <td className="num">{pct(saving.saved, saving.withoutAx)}%</td>
+                      <td className="num">{s.countingCalls.toLocaleString(UI_LOCALE)}</td>
+                      <td className="num">{compact(s.sent)}</td>
+                      <td className="num">{compact(s.withoutAx)}</td>
+                      <td className="num ok-text">{compact(s.saved)}</td>
+                      <td className="num">{pct(s.saved, s.withoutAx)}%</td>
                     </tr>
                   </tfoot>
-                </table>)}</Growing>
+                </table>)}</VirtualItems>
               )}
             </div>
           </PageCard>
@@ -222,14 +246,14 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
         {logs && (
           <PageCard title="Savings detail" description="The calls behind the figures." className="usage-a-detail">
             <div className="card-body usage-scroll">
-              {monthSavings && <MonthSavingsFacts savings={monthSavings} />}
-              {logsQ.loading ? <Skeleton lines={4} /> : !best ? (monthSavings ? null : <PageEmpty title="Nothing saved in this period" />) : (
+              {monthSavings && <MonthSavingsFacts savings={monthSavings} settings={budget?.settings ?? null} />}
+              {logsQ.loading ? <Skeleton lines={4} /> : !s?.best ? (monthSavings ? null : <PageEmpty title="Nothing saved in this period" />) : (
                 <dl className="usage-facts">
-                  <div><dt>Best single call</dt><dd><span className="mono">{best.entry.tool}</span> saved <strong className="num">{best.saved.toLocaleString()}</strong> tokens at {when(best.entry.at)}{best.entry.counterfactualFiles ? `, ${best.entry.counterfactualFiles.toLocaleString()} files not read` : ''}</dd></div>
-                  <div><dt>Saved per call</dt><dd><strong className="num">{avgPerCall.toLocaleString()}</strong> on average, <strong className="num">{median.toLocaleString()}</strong> median</dd></div>
-                  <div><dt>Most saved by</dt><dd><span className="mono">{perTool[0]?.tool ?? '–'}</span>, {pct(perTool[0]?.saved ?? 0, saving.saved)}% of all savings</dd></div>
-                  <div><dt>Share saved</dt><dd><strong className="num">{pct(saving.saved, saving.withoutAx)}%</strong> of {compact(saving.withoutAx)} tokens an agent would have read</dd></div>
-                  <div><dt>Errors</dt><dd>{saving.errors.toLocaleString()} of {saving.calls.toLocaleString()} calls failed</dd></div>
+                  <div><dt>Best single call</dt><dd><span className="mono">{s.best.tool}</span> saved <strong className="num">{s.best.saved.toLocaleString(UI_LOCALE)}</strong> tokens at {when(s.best.at)}{s.best.files ? `, ${s.best.files.toLocaleString(UI_LOCALE)} files not read` : ''}</dd></div>
+                  <div><dt>Saved per call</dt><dd><strong className="num">{s.savedPerCall.toLocaleString(UI_LOCALE)}</strong> on average, <strong className="num">{s.medianSaved.toLocaleString(UI_LOCALE)}</strong> median</dd></div>
+                  <div><dt>Most saved by</dt><dd><span className="mono">{s.perTool[0]?.tool ?? '–'}</span>, {pct(s.perTool[0]?.saved ?? 0, s.saved)}% of all savings</dd></div>
+                  <div><dt>Share saved</dt><dd><strong className="num">{pct(s.saved, s.withoutAx)}%</strong> of {compact(s.withoutAx)} tokens an agent would have read</dd></div>
+                  <div><dt>Errors</dt><dd>{s.errors.toLocaleString(UI_LOCALE)} of {s.calls.toLocaleString(UI_LOCALE)} calls failed</dd></div>
                 </dl>
               )}
             </div>
@@ -239,7 +263,9 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
         {has('ax_budget') && (
           <PageCard
             title="Budget"
-            description="This month's model spend recorded on this machine, against this project's budget."
+            description={subscription
+              ? 'You pay a subscription: this month\'s model calls at API list prices, for reference. Nothing is compared with the budget.'
+              : 'This month\'s model calls at API list prices, against this project\'s budget.'}
             className="usage-a-budget"
             actions={canEditBudget ? (
               <>
@@ -253,18 +279,19 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
             <div className="card-body usage-scroll">
               {budgetQ.loading ? <Skeleton lines={4} /> : !budget ? <PageEmpty title="No budget information" /> : (
                 <div className="usage-budget-body">
-                  {budget.percentUsed !== null ? <Meter percent={budget.percentUsed} /> : <Icon name="credit-card" className="budget-icon" />}
+                  {budget.percentUsed !== null && !subscription ? <Meter percent={budget.percentUsed} /> : <Icon name="credit-card" className="budget-icon" />}
                   <div className="budget-text">
                     <div className="detail-badges">
                       <Badge icon={budget.decision === 'allow' ? 'pass' : budget.decision === 'deny' ? 'error' : 'warning'} label={budget.decision} tone={budget.decision === 'allow' ? 'ok' : budget.decision === 'deny' ? 'danger' : 'warn'} />
                       <Badge icon={budget.enforced ? 'lock' : 'unlock'} label={budget.enforced ? 'enforced' : 'advice only'} />
                       {budget.settings && !budget.settings.enabled && <Badge icon="info" label="no budget set" />}
+                      {budget.settings && <Badge icon="info" label={subscription ? 'subscription' : 'API billing'} />}
                     </div>
                     {budget.amount && <p className="budget-amount">Budget <strong>{budget.amount}</strong> per month</p>}
                     <BudgetMonthFigures budget={budget} />
                     {budget.month && budget.month.resetAt !== null && (
                       <p className="hint usage-reset">
-                        <Icon name="history" /> Counting since {when(budget.month.resetAt)}. {money(budget.month.spentBeforeResetUsd, 'USD')} spent before that this month is not counted.
+                        <Icon name="history" /> Counting since {when(budget.month.resetAt)}. {budgetMoney(budget.month.spentBeforeResetUsd, budget.settings)} before that this month is not counted.
                         {canEditBudget && <button type="button" className="btn btn-subtle btn-sm" onClick={() => setResetting('undo')}>Undo reset</button>}
                       </p>
                     )}
@@ -279,7 +306,9 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
         {(has('ax_cost') || has('ax_tool_economics')) && (
           <PageCard
             title="Tokens and cost"
-            description="Model calls this month, on this machine."
+            description={subscription
+              ? 'Model calls this month on this machine, at API list prices. You pay a subscription, so this is what they would cost through the API.'
+              : 'Model calls this month on this machine, at API list prices.'}
             className="usage-a-cost"
             actions={transcripts ? <ImportNow tool={has('ax_cost') ? 'ax_cost' : 'ax_tool_economics'} running={importRunning} /> : undefined}
           >
@@ -300,10 +329,10 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
         )}
 
         {logs && (
-          <PageCard title="Busiest tools" description={`Calls in this period, of the latest ${entries.length.toLocaleString()} loaded.`} className="usage-a-busy">
+          <PageCard title="Busiest tools" description={`All ${(s?.calls ?? 0).toLocaleString(UI_LOCALE)} calls in this period, by tool, with the tokens their answers sent.`} className="usage-a-busy">
             <div className="card-body usage-scroll">
-              {logsQ.loading ? <Skeleton lines={5} /> : saving.tools.length === 0 ? <PageEmpty title="No calls yet" /> : (
-                <Bars rows={saving.tools.slice(0, 12).map((t) => ({ label: t.tool, value: t.calls, hint: `${compact(t.tokens)} tok` }))} unit="calls" />
+              {logsQ.loading ? <Skeleton lines={5} /> : !s || s.busiest.length === 0 ? <PageEmpty title="No calls yet" /> : (
+                <Bars rows={s.busiest.map((t) => ({ label: t.tool, value: t.calls, hint: `${compact(t.tokens)} tok` }))} unit="calls" />
               )}
             </div>
           </PageCard>
@@ -327,21 +356,35 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
   );
 }
 
-/** Month-to-date spend next to the budget, in USD as the prices are. */
+/** Month-to-date list-price cost next to the budget, in the budget's currency. */
 function BudgetMonthFigures({ budget }: { budget: Budget }) {
   const m = budget.month;
   if (!m) return null;
-  const over = overBudgetUsd(m.remainingUsd);
+  const settings = budget.settings;
+  const subscription = settings?.billing === 'subscription';
+  const over = subscription ? null : overBudgetUsd(m.remainingUsd);
   return (
     <dl className="usage-facts usage-facts--grid">
-      <div><dt>Spent</dt><dd className="num">{money(m.spentUsd, 'USD')}</dd></div>
-      <div><dt>Projected</dt><dd className="num">{money(m.projectedUsd, 'USD')}</dd></div>
-      {over !== null
-        ? <div><dt>Over by</dt><dd className="num danger-text">{money(over, 'USD')}</dd></div>
-        : m.remainingUsd !== null && <div><dt>Left</dt><dd className="num">{money(m.remainingUsd, 'USD')}</dd></div>}
+      <div><dt>{subscription ? 'API value so far' : 'Spent (list prices)'}</dt><dd className="num">{budgetMoney(m.spentUsd, settings)}</dd></div>
+      <div><dt>{subscription ? 'API value, month' : 'Projected'}</dt><dd className="num">{budgetMoney(m.projectedUsd, settings)}</dd></div>
+      {subscription ? null : over !== null
+        ? <div><dt>Over by</dt><dd className="num danger-text">{budgetMoney(over, settings)}</dd></div>
+        : m.remainingUsd !== null && <div><dt>Left</dt><dd className="num">{budgetMoney(m.remainingUsd, settings)}</dd></div>}
       <div><dt>Working days</dt><dd className="num">{m.elapsedWorkingDays} of {m.workingDays}</dd></div>
       {!m.fxKnown && <div className="usage-facts-wide"><dt>Note</dt><dd>The budget is in EUR without a dollar rate, so spend is not compared with it.</dd></div>}
     </dl>
+  );
+}
+
+/** Every figure's formula, folded away under the period line. */
+function HowCalculated() {
+  return (
+    <details className="usage-how">
+      <summary>How these figures are calculated</summary>
+      <dl className="usage-facts">
+        {HOW_CALCULATED.map(([figure, formula]) => <div key={figure}><dt>{figure}</dt><dd>{formula}</dd></div>)}
+      </dl>
+    </details>
   );
 }
 
@@ -352,14 +395,14 @@ function SessionBlock({ economics }: { economics: Economics }) {
     <div className="economics">
       <h3 className="usage-subhead">Latest Pi session{economics.sessionId ? <span className="mono hint"> {economics.sessionId.slice(0, 12)}…</span> : null}</h3>
       <dl className="usage-facts usage-facts--grid">
-        <div><dt>Turns</dt><dd className="num">{economics.turns.toLocaleString()}</dd></div>
+        <div><dt>Turns</dt><dd className="num">{economics.turns.toLocaleString(UI_LOCALE)}</dd></div>
         <div><dt>Tokens</dt><dd className="num">{compact(totalTokens)}</dd></div>
         <div><dt>Estimated cost</dt><dd className="num">{money(economics.estimatedCost, economics.currency)}</dd></div>
         {economics.potentialSaving !== null && <div><dt>Could be saved</dt><dd className="num">{money(economics.potentialSaving, economics.currency)}</dd></div>}
       </dl>
       <div className="token-split" aria-label="Token split">
         {[['input', economics.inputTokens], ['output', economics.outputTokens], ['cached', economics.cachedTokens]].map(([label, value]) => (
-          <span key={label as string} className={`token-seg token-seg--${label as string}`} style={{ flexGrow: Math.max(Number(value), 0.0001) }} title={`${label as string}: ${(value as number).toLocaleString()}`} />
+          <span key={label as string} className={`token-seg token-seg--${label as string}`} style={{ flexGrow: Math.max(Number(value), 0.0001) }} title={`${label as string}: ${(value as number).toLocaleString(UI_LOCALE)}`} />
         ))}
       </div>
       <p className="hint token-legend"><span className="dot dot--input" /> input {compact(economics.inputTokens)} <span className="dot dot--output" /> output {compact(economics.outputTokens)} <span className="dot dot--cached" /> cached {compact(economics.cachedTokens)}</p>
@@ -423,6 +466,9 @@ function BudgetEditor({ budget, onClose }: { budget: Budget; onClose: () => void
             <FormField id="budget-monthly" label="Monthly amount">
               <UnitInput id="budget-monthly" unit={draft.currency} inputMode="decimal" value={draft.monthly} disabled={!draft.enabled} autoFocus onChange={(e) => setDraft({ ...draft, monthly: e.target.value })} placeholder="100" />
             </FormField>
+            <FormGroup label="How you pay for model calls">
+              <Segmented label="Billing" value={draft.billing} options={BILLINGS} render={(b) => (b === 'subscription' ? 'Subscription' : 'API, per token')} onChange={(billing) => setDraft({ ...draft, billing })} />
+            </FormGroup>
             <FormGroup label="Currency">
               <Segmented label="Currency" value={draft.currency} options={CURRENCIES} onChange={(currency) => setDraft({ ...draft, currency })} />
             </FormGroup>
@@ -487,8 +533,8 @@ function SavingsChart({ buckets }: { buckets: readonly SavingsBucket[] }) {
   const last = buckets[buckets.length - 1];
   const multiDay = first && last ? new Date(first.start).toDateString() !== new Date(last.end - 1).toDateString() : false;
   const label = (ms: number) => (multiDay
-    ? new Date(ms).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
-    : new Date(ms).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }));
+    ? new Date(ms).toLocaleString(UI_LOCALE, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+    : new Date(ms).toLocaleTimeString(UI_LOCALE, { hour: '2-digit', minute: '2-digit' }));
   const xCount = Math.max(2, Math.min(6, Math.floor(plotW / 130)));
   const xTicks = [...new Set(Array.from({ length: xCount }, (_, k) => Math.round((k * (buckets.length - 1)) / (xCount - 1))))];
   const line = running.map((v, i) => `${i === 0 ? 'M' : 'L'}${(PAD.left + i * slot + slot / 2).toFixed(1)},${y(v, rightMax).toFixed(1)}`).join(' ');
@@ -531,7 +577,7 @@ function SavingsChart({ buckets }: { buckets: readonly SavingsBucket[] }) {
                   y={PAD.top}
                   height={plotH}
                   tabIndex={0}
-                  aria-label={`${label(b.start)} to ${label(b.end)}: ${b.saved.toLocaleString()} saved, ${b.sent.toLocaleString()} sent, ${b.calls} calls`}
+                  aria-label={`${label(b.start)} to ${label(b.end)}: ${b.saved.toLocaleString(UI_LOCALE)} saved, ${b.sent.toLocaleString(UI_LOCALE)} sent, ${b.calls} calls`}
                   onMouseEnter={() => setHover(i)}
                   onFocus={() => setHover(i)}
                   onBlur={() => setHover(null)}
@@ -551,10 +597,10 @@ function SavingsChart({ buckets }: { buckets: readonly SavingsBucket[] }) {
         {shown && hover !== null && (
           <div className={`usage-tip${tipLeft > W * 0.66 ? ' usage-tip--left' : ''}`} style={{ left: tipLeft }} role="status">
             <strong>{label(shown.start)} – {label(shown.end)}</strong>
-            <span><span className="usage-swatch usage-swatch--saved" /> {shown.saved.toLocaleString()} saved</span>
-            <span><span className="usage-swatch usage-swatch--sent" /> {shown.sent.toLocaleString()} sent</span>
-            <span>{shown.calls.toLocaleString()} {shown.calls === 1 ? 'call' : 'calls'}</span>
-            <span className="hint">{(running[hover] ?? 0).toLocaleString()} saved so far</span>
+            <span><span className="usage-swatch usage-swatch--saved" /> {shown.saved.toLocaleString(UI_LOCALE)} saved</span>
+            <span><span className="usage-swatch usage-swatch--sent" /> {shown.sent.toLocaleString(UI_LOCALE)} sent</span>
+            <span>{shown.calls.toLocaleString(UI_LOCALE)} {shown.calls === 1 ? 'call' : 'calls'}</span>
+            <span className="hint">{(running[hover] ?? 0).toLocaleString(UI_LOCALE)} saved so far</span>
           </div>
         )}
       </div>

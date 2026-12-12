@@ -719,11 +719,14 @@ fn uninstall_claude_mcp(project_root: &Path) -> Result<TargetReport, String> {
 
 /// Claude Code hooks installed by `ax install`: `(event, ax subcommand)`. `stop-hook` runs the
 /// turn-end policy guard and writes the turn memory; skippable via AX_NO_STOP_HOOK=1 at hook-run time.
-const CLAUDE_HOOKS: [(&str, &str); 4] = [
+const CLAUDE_HOOKS: [(&str, &str); 6] = [
     ("UserPromptSubmit", "prompt-hook"),
     ("UserPromptSubmit", "turn-hook start"),
     ("Stop", "stop-hook"),
     ("SubagentStop", "stop-hook"),
+    // A compacted, cleared or resumed context gets the policy bodies again.
+    ("PreCompact", "context-hook"),
+    ("SessionStart", "context-hook"),
 ];
 
 /// Register `ax <hook_subcommand>` under `hooks.<event>` in Claude's `settings.json`.

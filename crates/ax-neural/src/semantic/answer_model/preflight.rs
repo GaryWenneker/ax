@@ -5,6 +5,11 @@
 //! runs it (the MCP server, or a worker the CLI starts) and the ones that wait for it or
 //! stop it (a later `ax preflight --model-job`, AX Admin) need not be the same.
 //!
+//! The record holds the user's prompt, so it lives only as long as it is needed: it is
+//! removed as soon as the step is skipped or cancelled, or its result is delivered to the
+//! preflight that waits for it. A finished step nobody collected, and any record older
+//! than an hour, is pruned by the next job call or worker start. `worker.info` stays.
+//!
 //! Preflight waits a short budget (default 250 ms). When the step is not done by then,
 //! preflight answers with a pending reply; the agent asks the user to wait or skip.
 
@@ -141,13 +146,36 @@ fn update(job: &str, f: impl FnOnce(&mut Record)) -> Option<Record> {
     Some(record)
 }
 
-/// Finished records are kept this long, so a slow user still gets the result.
-const KEEP_MS: i64 = 30 * 60 * 1000;
+/// No record outlives this: it holds the user's prompt. A finished step that was never
+/// collected is removed this long after it started.
+const KEEP_MS: i64 = 60 * 60 * 1000;
 /// A running record this old is from a process that died.
 const STALE_MS: i64 = 10 * 60 * 1000;
 
-/// All model steps on this computer, newest first. Old ones are removed.
-pub fn list() -> Vec<Record> {
+/// Removes a step's record: it was delivered, skipped or cancelled. A missing record is
+/// fine (another process removed it first).
+pub fn remove(job: &str) {
+    if let Ok(path) = record_path(job) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// The preflight that waited for this step has its result: the record goes.
+pub fn delivered(job: &str) {
+    remove(job);
+}
+
+/// Whether a record is past its keep time at `now`.
+fn expired(record: &Record, now: i64) -> bool {
+    now - record.started_ms > KEEP_MS
+        || match record.finished_ms {
+            Some(f) => now - f > KEEP_MS,
+            None => now - record.started_ms > STALE_MS,
+        }
+}
+
+/// Reads every record, removing expired ones and files that are not a record.
+fn sweep() -> Vec<Record> {
     let Ok(dir) = jobs_dir() else {
         return Vec::new();
     };
@@ -158,43 +186,63 @@ pub fn list() -> Vec<Record> {
         if path.extension().and_then(|e| e.to_str()) != Some("json") {
             continue;
         }
-        let Some(record) = std::fs::read(&path)
+        let record = std::fs::read(&path)
             .ok()
-            .and_then(|raw| serde_json::from_slice::<Record>(&raw).ok())
-        else {
-            continue;
-        };
-        let old = match record.finished_ms {
-            Some(f) => now - f > KEEP_MS,
-            None => now - record.started_ms > STALE_MS,
-        };
-        if old {
-            let _ = std::fs::remove_file(&path);
-            continue;
+            .and_then(|raw| serde_json::from_slice::<Record>(&raw).ok());
+        match record {
+            Some(record) if !expired(&record, now) => out.push(record),
+            // An unreadable record may be mid-write by another process: leave young ones.
+            None if !file_older_than(&path, KEEP_MS) => {}
+            _ => {
+                let _ = std::fs::remove_file(&path);
+            }
         }
-        out.push(record);
     }
+    out
+}
+
+fn file_older_than(path: &std::path::Path, ms: i64) -> bool {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age.as_millis() as i64 > ms)
+}
+
+/// Removes stale records (older than an hour, or running without a live process).
+pub fn prune() {
+    sweep();
+}
+
+/// All model steps on this computer, newest first. Old ones are removed.
+pub fn list() -> Vec<Record> {
+    let mut out = sweep();
     out.sort_by_key(|r| -r.started_ms);
     out
 }
 
-/// Records the user's choice. `skip` stops the step; `wait` lets it go on.
+/// Records the user's choice. `skip` stops the step and removes its record (the
+/// returned copy is the last state); `wait` lets it go on.
 pub fn choose(job: &str, choice: &str) -> Result<Record, String> {
     if !matches!(choice, "wait" | "skip") {
         return Err(format!("choice must be wait or skip, not '{choice}'"));
     }
-    let record = read(job).ok_or_else(|| format!("no model job '{job}'"))?;
+    let mut record = read(job).ok_or_else(|| format!("no model job '{job}'"))?;
+    if choice == "skip" {
+        if record.state == State::Running {
+            record.choice = Some("skip".into());
+            record.state = State::Cancelled;
+            record.finished_ms = Some(now_ms());
+        }
+        // A running step sees its record gone and stops within a few tokens.
+        remove(job);
+        return Ok(record);
+    }
     if record.state != State::Running {
         return Ok(record);
     }
-    update(job, |r| {
-        r.choice = Some(choice.to_string());
-        if choice == "skip" {
-            r.state = State::Cancelled;
-            r.finished_ms = Some(now_ms());
-        }
-    })
-    .ok_or_else(|| format!("cannot write model job '{job}'"))
+    update(job, |r| r.choice = Some(choice.to_string()))
+        .ok_or_else(|| format!("cannot write model job '{job}'"))
 }
 
 /// Stops the running steps of a chat: a new prompt there makes them stale.
@@ -368,6 +416,7 @@ pub fn serve_worker(idle: Duration) -> Result<(), String> {
         })
     };
     beat(None)?;
+    prune();
     // Heartbeats while the model loads (a load can take seconds).
     let loading = std::sync::Arc::new(AtomicBool::new(true));
     let flag = loading.clone();
@@ -456,6 +505,7 @@ pub fn start(
     params: Value,
     runner: Runner,
 ) -> Result<String, String> {
+    prune();
     let record = Record {
         job: new_job(),
         prompt: prompt.chars().take(300).collect(),
@@ -602,16 +652,56 @@ mod tests {
             assert_eq!(choose("pf_a", "wait").unwrap().state, State::Running);
             assert_eq!(read("pf_a").unwrap().choice.as_deref(), Some("wait"));
             assert_eq!(cancel_session("s1"), vec!["pf_a".to_string()]);
-            assert_eq!(read("pf_a").unwrap().state, State::Cancelled);
+            assert!(read("pf_a").is_none(), "a cancelled step keeps no prompt");
             assert_eq!(read("pf_b").unwrap().state, State::Running);
             let skipped = choose("pf_b", "skip").unwrap();
             assert_eq!(skipped.state, State::Cancelled);
-            // A late writer does not undo the skip.
+            // A late writer does not bring the skipped step back.
             update("pf_b", |r| r.state = State::Done);
-            assert_eq!(read("pf_b").unwrap().state, State::Cancelled);
+            assert!(read("pf_b").is_none());
             assert!(choose("pf_b", "later").is_err());
             assert!(record_path("../x").is_err());
-            assert_eq!(list().len(), 2);
+            assert!(
+                list().is_empty(),
+                "skipped and cancelled records are removed"
+            );
+        });
+    }
+
+    #[test]
+    fn delivered_and_stale_records_are_removed_and_worker_info_stays() {
+        with_dir(|| {
+            fake("pf_d", "s");
+            update("pf_d", |r| {
+                r.state = State::Done;
+                r.finished_ms = Some(now_ms());
+            });
+            assert_eq!(read("pf_d").unwrap().state, State::Done);
+            delivered("pf_d");
+            assert!(read("pf_d").is_none());
+
+            let mut old = fake("pf_old", "s");
+            old.state = State::Done;
+            old.started_ms = now_ms() - KEEP_MS - 1_000;
+            old.finished_ms = Some(now_ms() - 1_000);
+            write(&old).unwrap();
+            let mut dead = fake("pf_dead", "s");
+            dead.started_ms = now_ms() - STALE_MS - 1_000;
+            write(&dead).unwrap();
+            fake("pf_live", "s");
+            write_worker(&WorkerInfo {
+                pid: 1,
+                model: Some("m".into()),
+                heartbeat_ms: now_ms(),
+                started_ms: now_ms(),
+            })
+            .unwrap();
+            prune();
+            assert!(read("pf_old").is_none(), "older than an hour");
+            assert!(read("pf_dead").is_none(), "running without a process");
+            assert!(read("pf_live").is_some());
+            assert!(worker_info().is_some(), "worker.info is not a job record");
+            assert_eq!(list().len(), 1);
         });
     }
 

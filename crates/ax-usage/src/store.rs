@@ -284,6 +284,17 @@ CREATE TABLE IF NOT EXISTS ax_project_store (
   first_opened_ms INTEGER NOT NULL,
   last_opened_ms INTEGER NOT NULL
 );
+
+-- File-token cache counters of every ax process, added up. Each process
+-- keeps its cache in memory, so without this a server that never counts tokens
+-- itself (the one AX Admin asks) always reported 0 hits and 0 misses.
+CREATE TABLE IF NOT EXISTS file_token_cache_counters (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  hits INTEGER NOT NULL DEFAULT 0,
+  misses INTEGER NOT NULL DEFAULT 0,
+  evictions INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL
+);
 ";
 
 const MIGRATION_DROP_TOKEN_USAGE: &str = "DROP TABLE IF EXISTS token_usage";
@@ -316,7 +327,16 @@ const MIGRATION_ADD_COLUMNS: &[&str] = &[
     "ALTER TABLE mcp_call_log ADD COLUMN internal INTEGER NOT NULL DEFAULT 0",
     // What the caller sent with the call (arguments or command line), redacted and cut.
     "ALTER TABLE mcp_call_log ADD COLUMN request_preview TEXT",
+    // The user prompt a call carries (preflight `prompt`, answer `question`, turn begin).
+    "ALTER TABLE mcp_call_log ADD COLUMN prompt TEXT",
+    // The earlier call a follow-up continues (a model-job preflight, an expand).
+    "ALTER TABLE mcp_call_log ADD COLUMN origin_call_id INTEGER",
+    "CREATE INDEX IF NOT EXISTS idx_mcp_call_log_origin ON mcp_call_log(origin_call_id)",
+    // Share (0..1) of a preflight reply with no relation to the prompt.
+    "ALTER TABLE mcp_call_log ADD COLUMN noise_ratio REAL",
     "ALTER TABLE ax_session_turn ADD COLUMN source_dir TEXT",
+    // The call log is read a window at a time (offset and limit) and counted per project.
+    "CREATE INDEX IF NOT EXISTS idx_mcp_call_log_project_id ON mcp_call_log(project, id)",
 ];
 
 const PRICING_SCHEMA: &str = "
@@ -710,6 +730,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_older_call_log_gains_the_prompt_origin_and_noise_columns() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("usage.db");
+        {
+            let options = SqliteConnectOptions::new()
+                .filename(&path)
+                .create_if_missing(true);
+            let old = SqlitePool::connect_with(options).await.unwrap();
+            sqlx::query(
+                "CREATE TABLE mcp_call_log (id INTEGER PRIMARY KEY AUTOINCREMENT, tool TEXT NOT NULL,
+                 project TEXT, response_chars INTEGER NOT NULL, response_tokens_est INTEGER NOT NULL,
+                 ok INTEGER NOT NULL, created_at INTEGER NOT NULL)",
+            )
+            .execute(&old)
+            .await
+            .unwrap();
+            sqlx::query("INSERT INTO mcp_call_log(tool,response_chars,response_tokens_est,ok,created_at) VALUES ('ax_preflight',1,1,1,1)")
+                .execute(&old)
+                .await
+                .unwrap();
+            old.close().await;
+        }
+        let pool = open_pool_at(&path).await.unwrap();
+        let columns: Vec<(String,)> =
+            sqlx::query_as("SELECT name FROM pragma_table_info('mcp_call_log')")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        let names: Vec<&str> = columns.iter().map(|c| c.0.as_str()).collect();
+        for column in ["prompt", "origin_call_id", "noise_ratio", "request_preview"] {
+            assert!(names.contains(&column), "{column} missing in {names:?}");
+        }
+        assert!(index_exists(&pool, "idx_mcp_call_log_origin").await);
+        // The old row stays, with the new columns empty.
+        let row: (Option<String>, Option<i64>, Option<f64>) =
+            sqlx::query_as("SELECT prompt, origin_call_id, noise_ratio FROM mcp_call_log")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(row, (None, None, None));
+        pool.close().await;
+    }
+
+    #[tokio::test]
     async fn a_database_at_the_current_schema_is_opened_without_rerunning_the_schema() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("usage.db");
@@ -919,5 +983,34 @@ mod tests {
         // Every additive column already exists: the rerun must still succeed.
         let pool = open_pool_at(&path).await.unwrap();
         pool.close().await;
+    }
+}
+
+#[cfg(test)]
+mod schema_split_tests {
+    use super::*;
+
+    /// The schema runner splits on `;`. A `;` inside a `--` comment cuts a
+    /// statement in two and every usage database open fails.
+    #[test]
+    fn no_schema_comment_holds_a_semicolon() {
+        for schema in [SCHEMA, PRICING_SCHEMA] {
+            for line in schema.lines() {
+                if let Some(comment) = line.trim_start().strip_prefix("--") {
+                    assert!(!comment.contains(';'), "`;` in schema comment: {line}");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_fresh_usage_database_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = open_pool_at(&dir.path().join("usage.db")).await.unwrap();
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM file_token_cache_counters")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(n, 0);
     }
 }

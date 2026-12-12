@@ -83,7 +83,9 @@ test('D1-D4: an owner creates, changes and deletes a global rule, and appoints a
 
   // D2: a new rule. The form says what is missing; the question names the whole machine.
   await panel.getByRole('button', { name: 'New global rule' }).click();
-  const editor = panel.getByTestId('global-policy-editor');
+  // The editor is a blade over the list: a dialog of its own.
+  const editor = page.getByTestId('global-policy-editor');
+  await expect(editor).toHaveAttribute('role', 'dialog');
   await editor.getByLabel('Id').fill(RULE);
   await editor.getByRole('button', { name: 'Create' }).click();
   await expect(editor.getByRole('alert')).toContainText('Write the text of the rule.');
@@ -96,7 +98,7 @@ test('D1-D4: an owner creates, changes and deletes a global rule, and appoints a
   await create.getByRole('button', { name: 'Create', exact: true }).click();
   const row = panel.getByRole('row', { name: new RegExp(RULE) });
   await expect(row).toContainText('INFO');
-  await expect(row).toContainText('active');
+  await expect(row).toContainText('Active');
 
   // The server holds it: another caller reads the same text.
   const got = await call('ax_global_policy', { action: 'get', kind: 'rule', id: RULE });
@@ -104,6 +106,7 @@ test('D1-D4: an owner creates, changes and deletes a global rule, and appoints a
 
   // D2: an edit shows what is stored and saves on the version that was opened.
   await row.getByRole('button', { name: `Edit the global rule ${RULE}` }).click();
+  await expect(editor).toHaveAccessibleName(`Edit global rule ${RULE}`);
   await expect(editor.getByLabel('Id')).toHaveValue(RULE);
   await expect(editor.getByLabel('Id')).toHaveAttribute('readonly', '');
   await expect(editor.getByLabel('Text')).toHaveValue(/Say juniper in every project\./);
@@ -114,19 +117,40 @@ test('D1-D4: an owner creates, changes and deletes a global rule, and appoints a
     item: { frontmatter: { id: RULE, level: 'INFO', alwaysApply: true }, body: 'Say cedar in every project.' },
   });
   expect(other.result.isError ?? false).toBe(false);
-  await editor.getByLabel('Level').selectOption('WARNING');
+  await editor.getByRole('radio', { name: 'Warning' }).click();
   await editor.getByRole('button', { name: 'Save' }).click();
   const save = page.getByRole('dialog', { name: `Save the global rule ${RULE}?` });
   await save.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect(panel.getByRole('alert')).toContainText('changed since it was read');
+  await expect(editor.getByRole('alert')).toContainText('changed since it was read');
+  // Closing with unsaved changes asks first; Keep editing stays, Discard closes.
+  await page.keyboard.press('Escape');
+  const discard = page.getByRole('dialog', { name: 'Discard unsaved changes?' });
+  await discard.getByRole('button', { name: 'Keep editing' }).click();
+  await expect(editor).toBeVisible();
+  await editor.getByRole('button', { name: 'Cancel' }).click();
+  await discard.getByRole('button', { name: 'Discard', exact: true }).click();
+  await expect(editor).toBeHidden();
   // Opened again, the change goes through.
-  await editor.getByRole('button', { name: 'Back to the list' }).click();
   await row.getByRole('button', { name: `Edit the global rule ${RULE}` }).click();
   await expect(editor.getByLabel('Text')).toHaveValue(/Say cedar in every project\./);
-  await editor.getByLabel('Level').selectOption('WARNING');
+  await editor.getByRole('radio', { name: 'Warning' }).click();
   await editor.getByRole('button', { name: 'Save' }).click();
   await save.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(editor).toBeHidden();
   await expect(row).toContainText('WARNING');
+  // The filter narrows the list by kind and by text.
+  await panel.getByRole('button', { name: /^Skills/ }).click();
+  await expect(row).toHaveCount(0);
+  await panel.getByRole('button', { name: /^All/ }).click();
+  await panel.getByLabel('Filter global rules and skills').fill('juniper-nowhere');
+  await expect(panel.getByTestId('global-policy-empty')).toContainText('No global rule or skill matches');
+  await panel.getByLabel('Filter global rules and skills').fill(RULE);
+  await expect(row).toBeVisible();
+  // A click anywhere on the row opens it.
+  await row.locator('td').nth(2).click();
+  await expect(editor).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(editor).toBeHidden();
 
   // D3: the owner appoints the member, and takes it back.
   await expect(panel.getByTestId('global-policy-no-managers')).toBeVisible();

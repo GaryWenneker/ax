@@ -111,3 +111,33 @@ async fn coverage_counts_only_files_that_can_own_a_snippet() {
     drop(db);
     cleanup(&path);
 }
+
+/// Manifests (`Cargo.toml`, `package.json`) have stored source but language
+/// `unknown`, so they are outside `expected`. Counting every stored row put
+/// stored above expected ("103%, 2,110 of 2,041 files").
+#[tokio::test]
+async fn stored_source_of_manifests_never_exceeds_expected() {
+    let path = scratch_db("manifests");
+    let db = Database::open(&path).await.expect("open db");
+    let queries = QueryBuilder::new(db.pool().clone());
+
+    insert_file(&db, "src/a.rs", "rust", 100).await;
+    insert_file(&db, "Cargo.toml", "unknown", 100).await;
+    insert_file(&db, "package.json", "unknown", 100).await;
+    for (p, body) in [
+        ("src/a.rs", "fn a() {}\n"),
+        ("Cargo.toml", "[package]\n"),
+        ("package.json", "{}\n"),
+    ] {
+        queries
+            .upsert_file_content(p, "h-", body)
+            .await
+            .expect("store source");
+    }
+
+    let (stored, expected) = queries.source_store_coverage().await.expect("coverage");
+    assert_eq!((stored, expected), (1, 1));
+
+    drop(db);
+    cleanup(&path);
+}

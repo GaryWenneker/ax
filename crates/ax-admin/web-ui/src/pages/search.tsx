@@ -1,9 +1,16 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import Badge from '../components/Badge';
 import {
-  NO_HIT_FILTER, baseName, facetsOf, filterHits, groupHits, isCodeKind, kindIcon, kindLabel, matchParts, pushRecent, searchFrom, toggled,
-  type Facet, type GroupBy, type HitFilter, type SymbolHit,
+  NO_HIT_FILTER, answerSymbols, baseName, citedNumbers, codeEvidence, coverageLine, finishedLines, facetsOf, filterHits, groupHits, isCodeKind, kindIcon, kindLabel, looksNatural, matchParts, mergeHits, modelShortName, pushRecent, searchFrom, toggled,
+  type Facet, type GroupBy, type HitFilter, type MeaningAnswer, type SymbolHit,
 } from '../searchModel';
+import { useMeaningSearch, useSearchModels, useTermHits, type SearchModels } from '../searchAssist';
+import AnswerChat, { AnswerText } from '../components/chat/AnswerChat';
+import AskAxAnswer from '../components/AskAxAnswer';
+import { classify, isHistoryQuestion } from '../askAx';
+import type { ContextTurn } from '../components/chat/chatModel';
+import { checkAnswer } from '../groundedAnswer';
+import { languageOf } from '../historyAnswer';
 import { isQuestion } from '../historyModel';
 import { useNavigation, usePersistentState, useQuery } from '../store/hooks';
 import { Segmented } from '../ui/Controls';
@@ -12,9 +19,10 @@ import Icon from '../ui/Icon';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
 import '../styles/pages/code.css';
 import Code from '../components/Code';
-import { Growing } from '../ui/InfiniteScroll';
+import { VirtualItems } from '../ui/VirtualList';
 
 const DEBOUNCE_MS = 320;
+const NO_HITS: SymbolHit[] = [];
 const MIN_CHARS = 2;
 const GROUPS: readonly GroupBy[] = ['none', 'kind', 'file'];
 
@@ -71,7 +79,36 @@ export function SearchPage() {
 
   const query = useQuery('ax_search', term ? { query: term } : null, { maxAgeMs: 60_000 });
   const answer = useMemo(() => (query.result ? searchFrom(query.result.structuredContent, query.result.text) : null), [query.result]);
-  const hits = useMemo(() => answer?.hits ?? [], [answer]);
+  const wordHits = useMemo(() => answer?.hits ?? [], [answer]);
+  // Active models add to the name search; without them nothing below changes the hits.
+  const models = useSearchModels();
+  const natural = looksNatural(term);
+  const meaning = useMeaningSearch(term, models.meaning !== null);
+  const termHits = useTermHits(term, models.answer !== null && natural);
+  const meaningHits = meaning.answer?.available ? meaning.answer.hits : NO_HITS;
+  const hits = useMemo(() => mergeHits(wordHits, meaningHits, term, termHits.hits), [wordHits, meaningHits, term, termHits.hits]);
+  const bestByName = wordHits[0]?.score ?? null;
+  // While symbols are still being embedded the hits keep changing: the answer waits for them.
+  const indexing = meaning.answer?.indexing === true;
+  const settled = !query.loading && !meaning.loading && !termHits.busy && !indexing;
+  // The answer is a chat with ax's model over the top hits: a follow-up gets the same symbols as
+  // evidence, and every answer is checked against them (rule model-answers-grounded).
+  const asking = models.answer !== null && natural;
+  const sources = useMemo(() => hits.slice(0, 6), [hits]);
+  const symbols = useMemo(() => answerSymbols(sources), [sources]);
+  const requestFor = (question: string, conversation: ContextTurn[]) => ({ action: 'code', question, symbols, earlierTurns: conversation });
+  // A question that is not about code (history, rules, calls, status, specs, notes) goes to Ask ax's router.
+  const ownAnswer = (question: string, first: boolean) => {
+    const intents = first ? [] : classify(question);
+    return intents.length > 0 && !intents.includes('code') ? { text: question, reaction: '🧭', view: 'ask' } : null;
+  };
+  const ground = (text: string, done: boolean) => {
+    const evidence = codeEvidence(symbols);
+    const lang = languageOf(term);
+    const lines = finishedLines(text, done);
+    const checked = lines.trim() ? checkAnswer(lines, evidence, term, lang) : null;
+    return checked && (!checked.empty || done) ? checked.text : done ? checkAnswer('', evidence, term, lang).text : '';
+  };
   const facets = useMemo(() => facetsOf(hits), [hits]);
   // A remembered filter only counts for values these results have.
   const effective = useMemo<HitFilter>(() => ({
@@ -127,6 +164,9 @@ export function SearchPage() {
   const noMatchText = answer && hits.length === 0 && !answer.structured && query.result && !/\(no matches\)/.test(query.result.text) && !/^\[ax (cache hit|context cache)\]/.test(query.result.text.trimStart()) ? query.result.text.trim() : '';
   // A question in plain words is about history, not a symbol name.
   const asksHistory = isQuestion(term);
+  // "Welke bestanden zijn als laatste aangepast?": ax answers it from history itself; symbols
+  // whose names share a word are no answer to it, so they are not shown as one.
+  const historyFirst = useMemo(() => isHistoryQuestion(term), [term]);
   const toHistory = () => nav.go('memory-history', term);
 
   return (
@@ -177,7 +217,41 @@ export function SearchPage() {
         </div>
       )}
 
-      {term && asksHistory && hits.length > 0 && (
+      {term && (models.meaning || models.answer) && (
+        <ModelsUsed models={models} meaning={meaning.answer} natural={natural} terms={termHits.terms} busy={meaning.loading || termHits.busy} onTerm={run} />
+      )}
+
+      {term && historyFirst && (
+        <PageCard className="code-history-answer" title="Answer from history" description="This asks what happened, not where code is: ax answers it from chats, commits and changed files.">
+          <div className="card-body" data-testid="search-history-answer">
+            <AskAxAnswer question={term} />
+            <button type="button" className="btn btn-subtle btn-sm" onClick={toHistory}><Icon name="history" /> Open in History</button>
+          </div>
+        </PageCard>
+      )}
+
+      {term && asking && settled && hits.length > 0 && !historyFirst && (
+        <AnswerChat
+          chatKey="search"
+          seed={term}
+          ready
+          title="Answer"
+          about="over the top results"
+          scope={[`Top ${sources.length} results`]}
+          placeholder="Ask a follow-up about this code…"
+          requestFor={requestFor}
+          ownAnswer={ownAnswer}
+          ground={ground}
+          renderAnswer={(m, _first, shown) => m.view === 'ask' ? <AskAxAnswer question={m.text} /> : (
+            <div data-testid="search-answer">
+              <AnswerText message={m} shown={shown} />
+              {shown && m.state !== 'streaming' && <AnswerSources text={shown} sources={sources} onOpen={open} />}
+            </div>
+          )}
+        />
+      )}
+
+      {term && asksHistory && !historyFirst && hits.length > 0 && (
         <div className="callout callout--info code-history-hint" role="note">
           <Icon name="history" /> <span>Asking what was done? History searches all chats, commits and memories.</span>
           <button type="button" className="btn btn-subtle btn-sm" onClick={toHistory}>Search in History</button>
@@ -186,7 +260,7 @@ export function SearchPage() {
 
       {!term ? (
         <Idle recent={recent} onPick={run} />
-      ) : (
+      ) : historyFirst ? null : (
         <div className="master-detail code-results-layout">
           <PageCard
             className="master"
@@ -195,7 +269,7 @@ export function SearchPage() {
             actions={<Segmented label="Group" value={group} options={GROUPS} onChange={setGroup} render={(v) => (v === 'none' ? 'Ranked' : v === 'kind' ? 'By kind' : 'By file')} />}
           >
             <div className="log-body code-results" aria-busy={query.loading || query.refreshing}>
-              {query.loading ? (
+              {query.loading || (meaning.loading && hits.length === 0) ? (
                 <ResultSkeleton />
               ) : failed ? (
                 <div data-testid="tool-result" data-outcome="error">
@@ -254,6 +328,8 @@ export function SearchPage() {
                                   {hit.snippet && <span className="code-hit-snippet mono">{hit.snippet}</span>}
                                 </span>
                                 <span className="code-hit-badges">
+                                  {(hit.found === 'meaning' || hit.found === 'both') && <span className="code-hit-how" data-testid="by-meaning" title={hit.found === 'both' ? 'Found by name and by meaning' : 'Found by meaning'}><Icon name="sparkle" /> by meaning</span>}
+                                  {hit.found === 'term' && <span className="code-hit-how code-hit-how--term" title="Found by a search term the answer model suggested"><Icon name="lightbulb" /> via terms</span>}
                                   <Badge icon={kindIcon(hit.kind)} label={kindLabel(hit.kind)} />
                                   {hit.language !== 'unknown' && <Badge icon="code" label={hit.language} />}
                                 </span>
@@ -271,7 +347,7 @@ export function SearchPage() {
           </PageCard>
 
           <div className="detail">
-            {current && <Preview key={current.id} hit={current} best={hits[0]?.score ?? null} onOpen={() => open(current)} />}
+            {current && <Preview key={current.id} hit={current} best={bestByName} onOpen={() => open(current)} />}
             {hits.length > 0 && (
               <PageCard title="Refine" description="Show only some kinds or languages.">
                 <div className="card-body code-facets">
@@ -318,8 +394,8 @@ function FacetGroup({ label, facets, chosen, icon, render, onToggle }: {
   return (
     <div className="code-facet" role="group" aria-label={label}>
       <span className="code-facet-label">{label}</span>
-      <Growing items={facets} what="values">{(grown) => (<ul className="code-facet-list">
-        {grown.map((f, i) => {
+      <VirtualItems items={facets} what="values">{(shown) => (<ul className="code-facet-list">
+        {shown.map((f, i) => {
           const on = chosen.includes(f.value);
           return (
             <li key={f.value} style={{ animationDelay: `${i * 30}ms` }}>
@@ -332,7 +408,7 @@ function FacetGroup({ label, facets, chosen, icon, render, onToggle }: {
             </li>
           );
         })}
-      </ul>)}</Growing>
+      </ul>)}</VirtualItems>
     </div>
   );
 }
@@ -340,7 +416,9 @@ function FacetGroup({ label, facets, chosen, icon, render, onToggle }: {
 function Preview({ hit, best, onOpen }: { hit: SymbolHit; best: number | null; onOpen: () => void }) {
   const folders = hit.file.split(/[\\/]/).slice(0, -1);
   const lines = hit.endLine >= hit.startLine && hit.startLine > 0 ? hit.endLine - hit.startLine + 1 : null;
-  const relevance = hit.score !== null && best ? Math.max(4, Math.round((hit.score / best) * 100)) : null;
+  const byMeaning = hit.found === 'meaning';
+  // A cosine (by meaning) and a name score are not on one scale: each shows its own.
+  const relevance = hit.score === null ? null : byMeaning ? Math.max(4, Math.round(hit.score * 100)) : best ? Math.max(4, Math.round((hit.score / best) * 100)) : null;
   return (
     <PageCard className="detail-card code-preview">
       <div className="detail-head">
@@ -363,7 +441,7 @@ function Preview({ hit, best, onOpen }: { hit: SymbolHit; best: number | null; o
           <dd className="mono">{baseName(hit.file)}:{hit.startLine}{hit.endLine > hit.startLine ? `–${hit.endLine}` : ''}</dd>
           {relevance !== null && (
             <>
-              <dt>Match</dt>
+              <dt>{byMeaning ? 'Meaning' : 'Match'}</dt>
               <dd className="code-relevance"><span className="code-relevance-track"><span style={{ width: `${relevance}%` }} /></span><span className="num hint">{hit.score?.toFixed(2)}</span></dd>
             </>
           )}
@@ -379,6 +457,67 @@ function Preview({ hit, best, onOpen }: { hit: SymbolHit; best: number | null; o
         </div>
       </div>
     </PageCard>
+  );
+}
+
+/** Which models this search used: names always, meaning and terms when their model is on. */
+function ModelsUsed({ models, meaning, natural, terms, busy, onTerm }: {
+  models: SearchModels;
+  meaning: MeaningAnswer | null;
+  natural: boolean;
+  terms: readonly string[];
+  busy: boolean;
+  onTerm: (term: string) => void;
+}) {
+  const coverage = meaning ? coverageLine(meaning) : '';
+  return (
+    <div className="code-models" role="note" aria-label="Models used" data-testid="search-models">
+      <span className="code-models-label">Searched</span>
+      <span className="code-model-chip"><Icon name="symbol-key" /> by name</span>
+      {models.meaning && (
+        <span className="code-model-chip code-model-chip--on" title={meaning?.reason ?? undefined} data-testid="search-model-meaning">
+          <Icon name="sparkle" /> by meaning · {modelShortName(models.meaning.name)}
+          {coverage && <span className="code-model-note">{coverage}{meaning?.indexing ? ', indexing…' : ''}</span>}
+        </span>
+      )}
+      {models.answer && (
+        <span className={`code-model-chip${natural ? ' code-model-chip--on' : ''}`} data-testid="search-model-answer" title={natural ? 'Search terms and a short answer' : 'Used for questions in plain words'}>
+          <Icon name="lightbulb" /> terms and answer · {modelShortName(models.answer.name)}
+        </span>
+      )}
+      {busy && <span className="spinner" aria-label="Searching" />}
+      {terms.length > 0 && (
+        <span className="code-model-terms">
+          <span className="hint">Also searched</span>
+          {terms.map((t) => <button key={t} type="button" className="chip chip--button mono" onClick={() => onTerm(t)}>{t}</button>)}
+        </span>
+      )}
+    </div>
+  );
+}
+
+/** The symbols the answer cites, as links; the ones it did not cite stay listed below them. */
+function AnswerSources({ text, sources, onOpen }: { text: string; sources: readonly SymbolHit[]; onOpen: (hit: SymbolHit) => void }) {
+  if (sources.length === 0) return null;
+  const cited = citedNumbers(text).filter((n) => n <= sources.length);
+  const order = [...cited, ...sources.map((_, i) => i + 1).filter((n) => !cited.includes(n))];
+  return (
+    <ol className="code-answer-sources" aria-label="Sources">
+      {/* fixed-list: at most six symbols the answer read */}
+      {order.map((n) => {
+        const hit = sources[n - 1]!;
+        return (
+          <li key={hit.id} className={cited.includes(n) ? 'code-answer-source--cited' : undefined}>
+            <button type="button" className="code-answer-source" onClick={() => onOpen(hit)}>
+              <span className="code-answer-n num">[{n}]</span>
+              <KindTile kind={hit.kind} />
+              <span className="mono">{hit.name}</span>
+              <span className="hint mono">{baseName(hit.file)}:{hit.startLine}</span>
+            </button>
+          </li>
+        );
+      })}
+    </ol>
   );
 }
 

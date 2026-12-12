@@ -1,16 +1,18 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { Tool } from '../api';
+import { callTool, type Tool } from '../api';
+import { useActiveConnection } from '../activeConnection';
 import Badge from '../components/Badge';
 import { compact } from '../logModel';
 import { ago } from '../memoryModel';
-import { bytes, cacheStatusFrom, freshness, indexStatsFrom, percent, topRows, type Freshness, type Row } from '../statsModel';
+import { bytes, cacheStatusFrom, freshness, indexStatsFrom, lastKnownCurrent, outcomeLine, percent, runOutcomeFrom, topRows, type Freshness, type IndexStats, type Row } from '../statsModel';
 import { languageSlot } from '../filesModel';
-import { useNavigation, useQuery } from '../store/hooks';
+import { useNavigation, useQuery, useToast } from '../store/hooks';
 import CountUp from '../ui/CountUp';
 import Icon from '../ui/Icon';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
 import '../styles/pages/environment.css';
-import { Growing, useGrowing } from '../ui/InfiniteScroll';
+import { useVirtualItems, VirtualItems } from '../ui/VirtualList';
+import { UI_LOCALE } from '../locale.ts';
 
 const NO_ARGS = {};
 
@@ -26,13 +28,23 @@ export function useNow(everyMs = 30_000): number {
 
 const FRESH_LABEL: Readonly<Record<Freshness, string>> = { fresh: 'up to date', recent: 'today', stale: 'stale', unknown: 'never indexed' };
 
-/** A pulsing dot and "updated 3 min ago". */
-export function FreshnessPill({ at, now }: { at: number | null; now: number }) {
+/**
+ * A pulsing dot and "checked 3 min ago". Freshness goes by when a sync last
+ * confirmed the index, not by the last change: an index of files nobody edited
+ * is current, however old its newest write.
+ */
+export function FreshnessPill({ stats, now }: { stats: Pick<IndexStats, 'lastUpdated' | 'lastChecked'>; now: number }) {
+  const at = lastKnownCurrent(stats);
   const state = freshness(at, now);
+  const checked = stats.lastChecked !== null && stats.lastChecked > 0 && stats.lastChecked >= (stats.lastUpdated ?? 0);
+  const title = [
+    stats.lastChecked ? `Last checked against the files: ${new Date(stats.lastChecked).toLocaleString(UI_LOCALE)}` : null,
+    stats.lastUpdated ? `Last change in the index: ${new Date(stats.lastUpdated).toLocaleString(UI_LOCALE)}` : null,
+  ].filter(Boolean).join('\n');
   return (
-    <span className={`env-fresh env-fresh--${state}`} title={at ? new Date(at).toLocaleString() : undefined}>
+    <span className={`env-fresh env-fresh--${state}`} title={title || undefined}>
       <span className="env-fresh-dot" aria-hidden="true" />
-      <span>{at ? `Updated ${ago(at, now)}` : 'Not indexed yet'}</span>
+      <span>{at ? `${checked ? 'Checked' : 'Updated'} ${ago(at, now)}` : 'Not indexed yet'}</span>
       <span className="env-fresh-state">{FRESH_LABEL[state]}</span>
     </span>
   );
@@ -74,24 +86,23 @@ export function Donut({ rows, total, label, slotOf }: { rows: readonly Row[]; to
 
 /** Horizontal bars that grow in, one per row. */
 export function KindBars({ rows, unit, limit = 12 }: { rows: readonly Row[]; unit: string; limit?: number }) {
-  const grow = useGrowing(rows, 'kinds', limit);
-  const max = Math.max(1, ...grow.grown.map((row) => row.value));
+  const grow = useVirtualItems(rows);
+  const max = Math.max(1, ...rows.map((row) => row.value));
   const total = rows.reduce((sum, row) => sum + row.value, 0);
   return (
     <>
-      <ul className="env-bars">
-        {grow.grown.map((row, index) => (
+      <ul className="env-bars" {...grow.box}>
+        {grow.shown.map((row, index) => (
           <li key={row.label} className="env-bar-row" style={{ animationDelay: `${(index % limit) * 35}ms` }}>
             <span className="env-bar-label mono">{row.label}</span>
             <span className="env-bar-track" aria-hidden="true">
               <span className="env-bar-fill" style={{ width: `${Math.max(1.5, (row.value / max) * 100)}%`, animationDelay: `${120 + (index % limit) * 35}ms` }} />
             </span>
-            <span className="env-bar-value num" title={`${row.value.toLocaleString()} ${unit}`}>{compact(row.value)}</span>
+            <span className="env-bar-value num" title={`${row.value.toLocaleString(UI_LOCALE)} ${unit}`}>{compact(row.value)}</span>
             <span className="env-bar-share num">{Math.round(percent(row.value, total))}%</span>
           </li>
         ))}
       </ul>
-      {grow.end}
     </>
   );
 }
@@ -134,9 +145,30 @@ export function StatsPage({ tools }: { tools: readonly Tool[] }) {
   const languages = useMemo(() => topRows(stats?.languages ?? [], 9), [stats]);
   const languageTotal = languages.reduce((sum, row) => sum + row.value, 0);
   const edgeTotal = (stats?.edgeKinds ?? []).reduce((sum, row) => sum + row.value, 0);
-  const refreshing = statusQ.refreshing || cacheQ.refreshing;
+  const connection = useActiveConnection();
+  const toast = useToast();
+  const canSync = has('ax_sync');
+  const [syncing, setSyncing] = useState(false);
+  const refreshing = syncing || statusQ.refreshing || cacheQ.refreshing;
 
-  const refresh = () => {
+  // With `ax_sync` allowed, "Refresh now" first checks the index against the
+  // files (a sync only re-reads what changed), then reloads the numbers.
+  // Reloading alone showed the same numbers and looked like it did nothing.
+  const refresh = async () => {
+    if (syncing) return;
+    if (canSync) {
+      setSyncing(true);
+      try {
+        const result = await callTool(connection.id, 'ax_sync', {});
+        const outcome = runOutcomeFrom(result.structuredContent, result.text);
+        if (result.isError) toast('err', `Sync failed: ${result.text.slice(0, 200)}`);
+        else toast('ok', outcome.filesIndexed === 0 ? 'Index checked: no files changed.' : `Index synced: ${outcomeLine(outcome)}.`);
+      } catch (e) {
+        toast('err', e instanceof Error ? `Sync failed: ${e.message}` : 'Sync failed');
+      } finally {
+        setSyncing(false);
+      }
+    }
     void statusQ.refetch();
     void cacheQ.refetch();
   };
@@ -149,9 +181,10 @@ export function StatsPage({ tools }: { tools: readonly Tool[] }) {
         subtitle="Files, symbols and links in the index, their languages, freshness and caches. Refreshes every 30 seconds."
         actions={
           <>
-            {stats && <FreshnessPill at={stats.lastUpdated} now={now} />}
-            <button type="button" className="btn btn-secondary btn-sm" onClick={refresh} aria-busy={refreshing}>
-              <Icon name="refresh" className={refreshing ? 'env-spin' : ''} /> Refresh now
+            {stats && <FreshnessPill stats={stats} now={now} />}
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => void refresh()} aria-busy={refreshing}
+              title={canSync ? 'Sync the files that changed, then reload these numbers' : 'Reload these numbers'}>
+              <Icon name="refresh" className={refreshing ? 'env-spin' : ''} /> {syncing ? 'Syncing…' : 'Refresh now'}
             </button>
           </>
         }
@@ -168,7 +201,7 @@ export function StatsPage({ tools }: { tools: readonly Tool[] }) {
       ) : (
         <>
           <div className="env-hero" aria-label="The index in numbers" role="group">
-            <HeroTile index={0} icon="files" value={stats.files} label="files" hint={stats.source ? `${stats.source.stored.toLocaleString()} with stored source` : undefined} />
+            <HeroTile index={0} icon="files" value={stats.files} label="files" hint={stats.source ? `${stats.source.stored.toLocaleString(UI_LOCALE)} with stored source` : undefined} />
             <HeroTile index={1} icon="symbol-class" value={stats.nodes} label="symbols" hint={`${stats.nodeKinds.length} kinds`} />
             <HeroTile index={2} icon="git-merge" value={stats.edges} label="links" hint={`${stats.edgeKinds.length} kinds`} />
             <HeroTile index={3} icon="database" value={stats.dbSizeBytes ?? 0} text={bytes(stats.dbSizeBytes)} label="database" hint={stats.policy ? `${stats.policy.rules} rules · ${stats.policy.skills} skills` : undefined} />
@@ -203,7 +236,7 @@ export function StatsPage({ tools }: { tools: readonly Tool[] }) {
                       <li key={row.label} style={{ animationDelay: `${index * 40}ms` }}>
                         <span className={`env-swatch ${slotClass(row.label === 'other' ? -1 : languageSlot(row.label))}`} aria-hidden="true" />
                         <span className="env-legend-name">{row.label}</span>
-                        <span className="env-legend-value num">{row.value.toLocaleString()}</span>
+                        <span className="env-legend-value num">{row.value.toLocaleString(UI_LOCALE)}</span>
                         <span className="env-legend-share num">{percent(row.value, languageTotal).toFixed(1)}%</span>
                       </li>
                     ))}
@@ -217,37 +250,37 @@ export function StatsPage({ tools }: { tools: readonly Tool[] }) {
                 {stats.resolution ? (
                   <div className="env-ring-item">
                     <Ring value={percent(stats.resolution.resolved, stats.resolution.total)} label="References resolved" tone={percent(stats.resolution.resolved, stats.resolution.total) >= 80 ? 'ok' : 'warn'} />
-                    <span className="env-ring-text"><strong>References resolved</strong><span className="hint">{stats.resolution.resolved.toLocaleString()} of {stats.resolution.total.toLocaleString()}</span></span>
+                    <span className="env-ring-text"><strong>References resolved</strong><span className="hint">{stats.resolution.resolved.toLocaleString(UI_LOCALE)} of {stats.resolution.total.toLocaleString(UI_LOCALE)}</span></span>
                   </div>
                 ) : null}
                 {stats.source ? (
                   <div className="env-ring-item">
                     <Ring value={percent(stats.source.stored, stats.source.expected)} label="Source stored" tone={stats.source.stored >= stats.source.expected ? 'ok' : 'info'} />
-                    <span className="env-ring-text"><strong>Source stored</strong><span className="hint">{stats.source.stored.toLocaleString()} of {stats.source.expected.toLocaleString()} files; snippets need it</span></span>
+                    <span className="env-ring-text"><strong>Source stored</strong><span className="hint">{stats.source.stored.toLocaleString(UI_LOCALE)} of {stats.source.expected.toLocaleString(UI_LOCALE)} files; snippets need it</span></span>
                   </div>
                 ) : null}
                 {!stats.resolution && !stats.source && <PageEmpty title="No coverage figures from this server" />}
                 {stats.docs.length > 0 && (
                   <div className="env-docs">
                     <span className="env-subtitle">Documents by type</span>
-                    <Growing items={stats.docs} what="types" step={12}>{(grown) => (<ul className="chip-list">
-                      {grown.map((row) => <li key={row.label}><span className="chip mono">.{row.label} <span className="num env-chip-count">{row.value}</span></span></li>)}
-                    </ul>)}</Growing>
+                    <VirtualItems items={stats.docs} what="types">{(shown) => (<ul className="chip-list">
+                      {shown.map((row) => <li key={row.label}><span className="chip mono">.{row.label} <span className="num env-chip-count">{row.value}</span></span></li>)}
+                    </ul>)}</VirtualItems>
                   </div>
                 )}
               </div>
             </PageCard>
 
-            <PageCard className="env-a-kinds" title="Symbols by kind" description={`${stats.nodes.toLocaleString()} symbols in ${stats.nodeKinds.length} kinds.`}>
+            <PageCard className="env-a-kinds" title="Symbols by kind" description={`${stats.nodes.toLocaleString(UI_LOCALE)} symbols in ${stats.nodeKinds.length} kinds.`}>
               {stats.nodeKinds.length === 0 ? <PageEmpty title="No symbols yet" /> : <div className="card-body"><KindBars rows={stats.nodeKinds} unit="symbols" /></div>}
             </PageCard>
 
-            <PageCard className="env-a-links" title="Links by kind" description={`${stats.edges.toLocaleString()} links between symbols, files and documents.`}>
+            <PageCard className="env-a-links" title="Links by kind" description={`${stats.edges.toLocaleString(UI_LOCALE)} links between symbols, files and documents.`}>
               {stats.edgeKinds.length === 0 ? <PageEmpty title="No links yet" /> : (
                 <div className="card-body">
                   <div className="env-stack" aria-hidden="true">
                     {stats.edgeKinds.map((row, index) => (
-                      <span key={row.label} className={`env-stack-seg ${slotClass(index)}`} style={{ flexGrow: row.value, animationDelay: `${index * 60}ms` }} title={`${row.label}: ${row.value.toLocaleString()}`} />
+                      <span key={row.label} className={`env-stack-seg ${slotClass(index)}`} style={{ flexGrow: row.value, animationDelay: `${index * 60}ms` }} title={`${row.label}: ${row.value.toLocaleString(UI_LOCALE)}`} />
                     ))}
                   </div>
                   <ul className="env-legend env-legend--compact">
@@ -256,7 +289,7 @@ export function StatsPage({ tools }: { tools: readonly Tool[] }) {
                       <li key={row.label}>
                         <span className={`env-swatch ${slotClass(index)}`} aria-hidden="true" />
                         <span className="env-legend-name mono">{row.label}</span>
-                        <span className="env-legend-value num">{row.value.toLocaleString()}</span>
+                        <span className="env-legend-value num">{row.value.toLocaleString(UI_LOCALE)}</span>
                         <span className="env-legend-share num">{percent(row.value, edgeTotal).toFixed(1)}%</span>
                       </li>
                     ))}
@@ -316,15 +349,15 @@ export function StatsPage({ tools }: { tools: readonly Tool[] }) {
 
             {stats.pending.length > 0 && (
               <PageCard className="env-span-2" title="Waiting to be indexed" description="Files the watcher saw change and has not indexed yet.">
-                <Growing items={stats.pending} what="files">{(grown) => (<ul className="env-pending">
-                  {grown.map((p) => (
+                <VirtualItems items={stats.pending} what="files">{(shown) => (<ul className="env-pending">
+                  {shown.map((p) => (
                     <li key={p.path}>
                       <span className={`env-pending-dot${p.indexing ? ' env-pending-dot--on' : ''}`} aria-hidden="true" />
                       <span className="mono env-pending-path">{p.path}</span>
                       <span className="hint">{p.indexing ? 'indexing' : p.lastSeenMs ? `changed ${ago(p.lastSeenMs, now)}` : 'waiting'}</span>
                     </li>
                   ))}
-                </ul>)}</Growing>
+                </ul>)}</VirtualItems>
               </PageCard>
             )}
           </div>

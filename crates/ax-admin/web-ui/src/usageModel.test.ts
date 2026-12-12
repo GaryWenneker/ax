@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import {
   adviceFrom, budgetDraftFrom, budgetDraftProblem, budgetFrom, budgetResetArgs, budgetSetArgs, economicsFrom, hasMonthUsage, hasSessionUse, meterReading, money,
   IMPORT_NOW_ARGS, agentName, importFrom, monthSavingsFrom, monthUsageFrom, noSavingsReason, overBudgetUsd, sourceFinding,
+  budgetMoney, callSummaryFrom, inBudgetCurrency, percentOf, summaryArgs,
 } from './usageModel.ts';
 
 test('the budget takes its numbers from the report text', () => {
@@ -63,10 +64,10 @@ test('the budget form checks its input and builds the set call', () => {
   assert.match(budgetDraftProblem({ ...draft, monthly: '50', currency: 'EUR' }) ?? '', /USD per 1 EUR/);
   assert.match(budgetDraftProblem({ ...draft, monthly: '50', workingDays: '30' }) ?? '', /Working days/);
   assert.equal(budgetDraftProblem({ ...draft, monthly: '49,5', currency: 'EUR', usdPerEur: '1.08' }), null);
-  assert.deepEqual(budgetSetArgs({ ...draft, monthly: '49,5', currency: 'EUR', usdPerEur: '1.08' }), { action: 'set', enabled: true, monthly: 49.5, currency: 'EUR', workingDays: 22, usdPerEur: 1.08 });
+  assert.deepEqual(budgetSetArgs({ ...draft, monthly: '49,5', currency: 'EUR', usdPerEur: '1.08' }), { action: 'set', enabled: true, monthly: 49.5, currency: 'EUR', billing: 'api', workingDays: 22, usdPerEur: 1.08 });
   assert.equal(budgetDraftProblem({ ...draft, enabled: false }), null, 'switching off needs no amount');
-  assert.deepEqual(budgetSetArgs({ ...draft, enabled: false }), { action: 'set', enabled: false });
-  const back = budgetDraftFrom({ enabled: true, monthly: 75, currency: 'USD', usdPerEur: null, workingDays: 20 });
+  assert.deepEqual(budgetSetArgs({ ...draft, enabled: false }), { action: 'set', enabled: false, billing: 'api' });
+  const back = budgetDraftFrom({ enabled: true, monthly: 75, currency: 'USD', usdPerEur: null, billing: 'api', workingDays: 20 });
   assert.equal(back.monthly, '75');
   assert.equal(back.workingDays, '20');
 });
@@ -263,4 +264,60 @@ test('this month\'s savings are read, and zero savings get a reason', () => {
   const saved = monthSavingsFrom({ savings: { calls: 5, graphCalls: 2, tokensSaved: 1000, costSavedUsd: 0.003 } });
   assert.equal(noSavingsReason(saved), null);
   assert.equal(saved?.costSavedUsd, 0.003);
+});
+
+test('a euro budget converts every USD amount with its own rate; without one it stays in USD', () => {
+  const eur = { enabled: true, monthly: 180, currency: 'EUR' as const, usdPerEur: 1.08, billing: 'api' as const, workingDays: 22 };
+  assert.deepEqual(inBudgetCurrency(108, eur), { value: 100, currency: 'EUR' });
+  assert.deepEqual(inBudgetCurrency(108, { ...eur, usdPerEur: null }), { value: 108, currency: 'USD' });
+  assert.deepEqual(inBudgetCurrency(5, null), { value: 5, currency: 'USD' });
+  assert.equal(budgetMoney(null, eur), money(null, 'USD'));
+  assert.equal(budgetMoney(216, eur), money(200, 'EUR'));
+});
+
+test('on a subscription the budget has no share used, and billing round-trips through the editor', () => {
+  const structured = {
+    decision: 'allow',
+    settings: { enabled: true, monthly: 180, currency: 'EUR', usdPerEur: 1.08, billing: 'subscription', workingDays: 22 },
+    month: { spentUsd: 892.11, projectedUsd: 1900, budgetUsd: 194.4, remainingUsd: -697.71, usagePercent: 459, workingDays: 22, elapsedWorkingDays: 9, fxKnown: true, resetAt: null, spentBeforeResetUsd: 0 },
+  };
+  const b = budgetFrom(structured, '');
+  assert.equal(b?.settings?.billing, 'subscription');
+  assert.equal(b?.percentUsed, null);
+  const api = budgetFrom({ ...structured, settings: { ...structured.settings, billing: undefined } }, '');
+  assert.equal(api?.settings?.billing, 'api');
+  assert.equal(api?.percentUsed, 459);
+  const draft = budgetDraftFrom(b?.settings ?? null);
+  assert.equal(draft.billing, 'subscription');
+  assert.equal(budgetSetArgs(draft).billing, 'subscription');
+  assert.equal(budgetSetArgs({ ...draft, enabled: false }).billing, 'subscription');
+});
+
+test('the period summary is read as ax totalled it, with percent per tool', () => {
+  const s = callSummaryFrom({
+    summary: {
+      calls: 5, errors: 1, internalCalls: 2, from: 1000, to: 5000, tokens: 8636, saved: 175154, withoutAx: 182882, sent: 7736,
+      countingCalls: 4, savingCalls: 3, filesAvoided: 21, savedPerCall: 43789, medianSaved: 61951,
+      best: { id: 1, tool: 'ax_explore', at: 1000, saved: 86421, files: 8 },
+      perTool: [{ tool: 'ax_explore', calls: 2, sent: 5555, withoutAx: 118758, saved: 113203 }, { tool: 'ax_search', calls: 1, sent: 8, withoutAx: 0, saved: 0 }],
+      busiest: [{ tool: 'ax_explore', calls: 2, errors: 0, tokens: 5555, saved: 113203 }],
+      timeline: [{ start: 1000, end: 3001, saved: 113203, sent: 5555, calls: 2 }],
+    },
+  });
+  assert.ok(s);
+  assert.equal(s.saved, 175154);
+  assert.equal(s.best?.tool, 'ax_explore');
+  assert.equal(Math.round(s.perTool[0]?.percent ?? 0), 95);
+  assert.equal(s.perTool[1]?.percent, 0);
+  assert.equal(percentOf(s.savingCalls, s.calls), 60);
+  assert.equal(percentOf(1, 0), 0);
+  // An older ax answers a page of the log, not a summary.
+  assert.equal(callSummaryFrom({ entries: [] }), null);
+});
+
+test('periods ask ax for every call since a time, or for the latest calls', () => {
+  const now = new Date(2026, 11, 12, 12, 30).getTime();
+  assert.deepEqual(summaryArgs('latest-500', now), { summary: { latest: 500, buckets: 24 } });
+  assert.deepEqual(summaryArgs('today', now), { summary: { since: new Date(2026, 11, 12).getTime(), buckets: 24 } });
+  assert.deepEqual(summaryArgs('week', now), { summary: { since: now - 7 * 24 * 3600_000, buckets: 28 } });
 });

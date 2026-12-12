@@ -1,0 +1,32 @@
+---
+id: model-answers-grounded
+level: CRITICAL
+alwaysApply: false
+globs: ["crates/ax-neural/src/semantic/**","crates/ax-admin/web-ui/src/historyAnswer*","crates/ax-admin/web-ui/src/components/chat/**","crates/ax-admin/web-ui/src/pages/history.tsx","crates/ax-admin/web-ui/src/pages/search.tsx"]
+triggers: ["answer model","local model","language model","ax_answer","history answer","ask ax","hallucinate","verzinnen","grounded","search answer"]
+tags: ["ai","answers","captured"]
+priority: 92
+enabled: true
+status: approved
+scope: project
+---
+
+# ax's local models never make things up
+
+Captured from the owner on 2026-12-12, after the History answer listed made-up "files": "zorg dat het model stikt bij wat er echt is en nooit mag verzinnen."
+
+Applies to every answer a local model writes in ax: History, Code Search, Ask ax in Jump to, `ax_answer`, preflight model steps and turn summaries.
+
+## Required
+
+1. ax first gathers the evidence (turns, commits, changed files, memories, notes, symbols) and gives the model only that.
+2. Facts that can be computed are computed by ax, not by the model: file lists, counts, time spent, dates, commit hashes, session names. The model may only phrase them.
+3. Every item in a model answer cites the evidence it rests on. ax checks the answer: an item whose names, paths, numbers or dates are not in the evidence is dropped.
+4. When nothing survives the check, or the evidence is empty, the answer says so plainly ("Nothing found for …") or shows ax's own computed answer. It never fills the gap.
+5. A period, file or topic named in the question wins over the page's filters, and the answer shows which one it used.
+6. Tests cover a question whose evidence is empty and a model reply that invents an item.
+
+## Forbidden
+
+1. Showing model text that names a file, symbol, commit, number or date that the evidence does not hold.
+2. Asking the model for facts it cannot see.

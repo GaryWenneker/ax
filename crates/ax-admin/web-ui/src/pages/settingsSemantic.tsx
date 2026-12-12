@@ -6,7 +6,7 @@ import Code from '../components/Code';
 import ConfirmDialog from '../components/ConfirmDialog';
 import {
   activated, answerLine, CAPABILITY_LABEL, modelState, clampBudget, parsePreflight, PREFLIGHT_DEFAULT, PREFLIGHT_MAX_MS, PREFLIGHT_MODES, DEFAULT_AGENT_NOTE, factsLine, megabytes, ofKind, parseCatalog, parseCheck, parseProgress, parseStatus, percent,
-  reachabilityLines, recommendedOf, running, stateLine,
+  reachabilityParts, recommendedOf, running, stateLine,
   type Catalog, type Download, type ModelKind, type PreflightMode, type PreflightSetting, type Reachability, type SemanticModel, type SemanticStatus,
 } from '../semanticModel';
 import { useToast } from '../store/hooks';
@@ -240,7 +240,9 @@ export function SemanticPanel() {
   const getButton = (m: SemanticModel | null) => m && !m.installed && (
     <>
       <p className="sem-reach" data-testid="semantic-reach">
-        {checking ? 'Checking whether GitHub can be reached…' : check ? reachabilityLines(check).join(' · ') : 'Reachability unknown.'}
+        {checking ? 'Checking whether GitHub can be reached…' : check ? reachabilityParts(check).map((l, i) => (
+          <span key={l.text} className={`sem-reach-part sem-reach-part--${l.tone}`} data-tone={l.tone}>{i > 0 && <span className="sem-reach-sep" aria-hidden="true"> · </span>}{l.text}</span>
+        )) : 'Reachability unknown.'}
       </p>
       <button type="button" className="stg-btn stg-btn--primary sem-go" disabled={busy || downloading} onClick={() => void pull(m.id)}>
         <Icon name="cloud-download" /> Download and turn on{m.recommended ? '' : ` (${m.name})`} · {megabytes(m.sizeBytes)}

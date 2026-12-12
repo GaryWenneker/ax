@@ -67,3 +67,10 @@ test('yaml, shell, markdown and diff each load their grammar', async () => {
   for (const language of ['yaml', 'bash', 'markdown', 'diff', 'toml']) assert.equal(await loadLanguage(language), true, language);
   assert.match(highlightBlock('name: reviewer\n', 'yaml') ?? '', /hljs-attr/);
 });
+
+test('TOML, YAML and Markdown are recognised without a language', () => {
+  assert.equal(guessLanguage('[package]\nname = "ax"\nversion = "1.0"'), 'toml');
+  assert.equal(guessLanguage('name: reviewer\nmodel: fast\ntools:\n  - read'), 'yaml');
+  assert.equal(guessLanguage('## Steps\n\nDo this.'), 'markdown');
+  assert.equal(guessLanguage('Just a sentence: with a colon.'), '');
+});

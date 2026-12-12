@@ -1,23 +1,32 @@
-import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import Code from '../components/Code';
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useActiveConnection } from '../activeConnection';
 import { callTool } from '../api';
 import ContextBreakdown from '../components/ContextBreakdown';
 import JsonTree from '../components/JsonTree';
+import CallText from '../components/CallText';
+import Badge from '../components/Badge';
+import { followUpsLabel, keptNote, noiseLabel, noiseTone, percentOf, promptLine, shownPrompt } from '../callLinkModel';
+import SessionLink from '../components/SessionLink';
 import { arrivedIds, compact, duration, logPageFrom, logStats, savedBy, type LogEntry } from '../logModel';
 import { ago, contextBreakdown, sessionContextFrom } from '../memoryModel';
 import type { PageId } from '../pages';
-import { callsOfSession, clipLabel, sessionsUnknown } from '../sessionLinkModel';
+import { callsOfSession, sessionsUnknown } from '../sessionLinkModel';
 import { useSessionLinks, type SessionLinks } from '../useSessionLinks';
 import { useModeAllows, useNavigation, usePersistentState, useQuery, useStore } from '../store/hooks';
 import { Segmented } from '../ui/Controls';
 import CountUp from '../ui/CountUp';
-import { ScrollEnd, useMorePages, Growing } from '../ui/InfiniteScroll';
+import { VirtualItems } from '../ui/VirtualList';
+import { PlaceholderBar, placeholderWidth, RangeError, useRangeSource, useVirtualWindow, virtualAttrs } from '../ui/VirtualList';
+import { rangeOf } from '../virtualModel';
 import Icon from '../ui/Icon';
 import { useFirstRow } from '../useFirstRow';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
+import { UI_LOCALE } from '../locale.ts';
 
-const LIMIT = 200;
+/** Calls per read: the window of the list fetched at a time. */
+const PAGE = 100;
+/** The height of one call's row, before it is measured. */
+const ROW_PX = 41;
 /** How long a row that just arrived keeps its mark; the sweep in shell.css fits inside it. */
 const ARRIVED_MS = 1800;
 const NONE_ARRIVED: ReadonlySet<number> = new Set();
@@ -44,43 +53,55 @@ export function LogsPage({ pages }: { pages: readonly PageId[] }) {
   const [byToolOpen, setByToolOpen] = usePersistentState('logs:by-tool', false);
   const connection = useActiveConnection();
 
-  // The newest calls are read again every few seconds; older ones are added below them as the list is scrolled.
-  const args = useMemo(() => ({ limit: LIMIT, ...(tool ? { tool } : {}), ...(session ? { fromSession: session } : {}) }), [tool, session]);
+  // The newest calls are read again every few seconds (the head of the list); the rest of the list is a
+  // virtual list over every call that matches: its scrollbar spans them all, and only the window in
+  // view is read (offset and limit), pinned to the newest call of the head so new calls do not move it.
+  const outcome = state === 'errors' ? 'failed' : state === 'saving' ? 'saving' : 'all';
+  const filterArgs = useMemo(() => ({ ...(tool ? { tool } : {}), ...(session ? { fromSession: session } : {}), ...(outcome !== 'all' ? { outcome } : {}) }), [tool, session, outcome]);
+  const args = useMemo(() => ({ limit: PAGE, offset: 0, ...filterArgs }), [filterArgs]);
   const query = useQuery('ax_logs', args, { maxAgeMs: 10_000, refreshMs: 15_000 });
   const page = useMemo(() => logPageFrom(query.result?.structuredContent), [query.result]);
-  const list = `${tool}|${session ?? ''}`;
-  const older = useMorePages<LogEntry, number>(list, page?.nextBefore ?? null, async (before) => {
-    const result = await callTool(connection.id, 'ax_logs', { ...args, before });
-    const next = result.isError ? null : logPageFrom(result.structuredContent);
-    if (!next) throw new Error(result.text || 'The environment refused the call');
-    return { rows: next.entries, next: next.nextBefore };
+  const list = `${tool}|${session ?? ''}|${outcome}`;
+  const pin = page && page.entries.length > 0 ? page.entries[0]!.id + 1 : 0;
+  const total = page ? page.total ?? page.entries.length : null;
+  const key = `${list}|${pin}`;
+  const seed = useMemo(() => (page && total !== null ? { key, rows: page.entries, total } : null), [page, total, key]);
+  const source = useRangeSource<LogEntry>({
+    key,
+    pageSize: PAGE,
+    seed,
+    enabled: page !== null && page.total !== null,
+    load: async (offset, limit) => {
+      const result = await callTool(connection.id, 'ax_logs', { ...filterArgs, limit, offset, ...(pin ? { before: pin } : {}) });
+      const next = result.isError ? null : logPageFrom(result.structuredContent);
+      if (!next) throw new Error(result.text || 'The environment refused the call');
+      return { rows: next.entries, total: next.total ?? offset + next.entries.length };
+    },
   });
-  // Once older calls are shown, every newest call read since is kept: new calls arriving on a
-  // refresh then cannot push a call out between the newest ones and the older ones.
-  const kept = useRef<{ list: string; calls: Map<number, LogEntry> }>({ list, calls: new Map() });
-  const loaded = useMemo(() => {
-    if (kept.current.list !== list || older.rows.length === 0) kept.current = { list, calls: new Map() };
-    if (older.rows.length === 0) return page?.entries ?? [];
-    for (const e of page?.entries ?? []) kept.current.calls.set(e.id, e);
-    const all = new Map(kept.current.calls);
-    for (const e of older.rows) if (!all.has(e.id)) all.set(e.id, e);
-    return [...all.values()].sort((a, b) => b.at - a.at || b.id - a.id);
-  }, [page, older.rows, list]);
-  // An environment that does not know the session filter answers with every call: the rows are checked here too.
-  const scoped = useMemo(() => (session ? callsOfSession(loaded, session) : loaded), [loaded, session]);
-  const entries = useMemo(
-    () => scoped.filter((e) => (state === 'all' ? true : state === 'errors' ? !e.ok : savedBy(e) > 0)),
-    [scoped, state],
-  );
+  const count = source.total ?? 0;
+  const win = useVirtualWindow({ count, estimate: ROW_PX, measure: true, onRange: source.request, resetKey: list });
+  // New calls arrived on a refresh while the list is scrolled down: the rows in view stay where they are.
+  const shifted = useRef<{ list: string; total: number }>({ list, total: 0 });
+  useLayoutEffect(() => {
+    if (total === null) return;
+    const before = shifted.current;
+    shifted.current = { list, total };
+    const added = total - before.total;
+    const el = win.scroller;
+    if (before.list !== list || added <= 0 || !el || el.scrollTop < ROW_PX) return;
+    el.scrollTop += added * ROW_PX;
+  }, [total, list, win.scroller]);
+  /** The newest calls: what the numbers above the list and the first open call are read from. */
+  const head = useMemo(() => (session ? callsOfSession(page?.entries ?? [], session) : page?.entries ?? []), [page, session]);
   /** The environment records no session per call, so a session cannot be followed here. */
   const noSessions = session !== null && sessionsUnknown(page?.entries ?? []);
-  const showSession = scoped.some((e) => e.sessionId !== null);
+  const showSession = head.some((e) => e.sessionId !== null) || Boolean(session);
   const columns = showSession ? 11 : 10;
   // Arriving with no call open shows the newest one, and the page then follows the newest call until
   // the user opens or closes one. The open call is this page's own state, not the address.
-  const first = useFirstRow(useMemo(() => entries.map((e) => String(e.id)), [entries]), page !== null && !query.loading && !query.refreshing, open === null ? null : String(open), (id) => setOpen(Number(id)), { follow: true });
-  const stats = useMemo(() => logStats(scoped), [scoped]);
-  const maxMs = useMemo(() => Math.max(1, ...entries.map((e) => e.durationMs ?? 0)), [entries]);
+  const first = useFirstRow(useMemo(() => head.map((e) => String(e.id)), [head]), page !== null && !query.loading && !query.refreshing, open === null ? null : String(open), (id) => setOpen(Number(id)), { follow: true });
+  const stats = useMemo(() => logStats(head), [head]);
+  const maxMs = useMemo(() => Math.max(1, ...head.map((e) => e.durationMs ?? 0)), [head]);
   const maxCalls = Math.max(1, ...stats.tools.map((t) => t.calls));
 
   // A call that was not in the previous answer for this same list has arrived:
@@ -104,13 +125,20 @@ export function LogsPage({ pages }: { pages: readonly PageId[] }) {
     first.refollow();
     setOpen(null);
     // Asking always shows the newest calls, also when a cached answer for this filter is still fresh.
-    void store.fetch('ax_logs', { limit: LIMIT, ...(next ? { tool: next } : {}), ...(session ? { fromSession: session } : {}) }, { force: true }).catch(() => {});
+    void store.fetch('ax_logs', { limit: PAGE, offset: 0, ...(next ? { tool: next } : {}), ...(session ? { fromSession: session } : {}), ...(outcome !== 'all' ? { outcome } : {}) }, { force: true }).catch(() => {});
   };
   // Another session starts at its newest calls, with no call open.
   const scope = (next: string | null) => {
     first.refollow();
     setOpen(null);
     nav.setItem(next);
+  };
+  /** Open another call of the list (a follow-up's origin, an origin's follow-up) and bring it into view. */
+  const goTo = (id: number) => {
+    setOpen(id);
+    const at = source.loaded().find((r) => r.row.id === id);
+    if (at) win.scrollToIndex(at.index);
+    window.requestAnimationFrame(() => document.getElementById(`call-${id}`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
   };
   const arrivedWith = useRef(session);
   useEffect(() => {
@@ -128,12 +156,17 @@ export function LogsPage({ pages }: { pages: readonly PageId[] }) {
       <PageHero eyebrow="Environment" title="Call log" subtitle="Every MCP call this environment handled for the project: what was called, when, how long it took, how big the answer was and what it saved. Open a call to see what was sent and answered, secrets masked." />
 
       <div className="stat-strip" aria-label="Call log in numbers">
-        <span className="stat"><span className="stat-value num"><CountUp value={stats.calls} /></span><span className="stat-label">{older.rows.length === 0 ? 'latest calls' : 'calls loaded'}</span></span>
-        <span className={`stat${stats.errors ? ' stat--danger' : ''}`}><span className="stat-value num">{stats.errors}</span><span className="stat-label">failed</span></span>
+        <span className="stat"><span className="stat-value num"><CountUp value={count} /></span><span className="stat-label">{state === 'errors' ? 'failed calls' : state === 'saving' ? 'saving calls' : 'calls'}</span></span>
+        <span className={`stat${stats.errors ? ' stat--danger' : ''}`} title={`Of the latest ${head.length.toLocaleString(UI_LOCALE)} calls`}><span className="stat-value num">{stats.errors}</span><span className="stat-label">failed of the latest</span></span>
         <span className="stat"><span className="stat-value num">{duration(stats.avgMs)}</span><span className="stat-label">average</span></span>
         <span className="stat"><span className="stat-value num">{duration(stats.p95Ms)}</span><span className="stat-label">95% within</span></span>
         <span className="stat"><span className="stat-value num">{compact(stats.tokens)}</span><span className="stat-label">tokens sent</span></span>
         <span className="stat stat--ok" title="Compared with reading the files themselves"><span className="stat-value num">{compact(stats.saved)}</span><span className="stat-label">tokens saved</span></span>
+        {page?.noise && page.noise.average !== null && page.noise.calls > 0 && (
+          <span className="stat" data-testid="call-log-noise" title={`Average share of a preflight reply with no relation to the prompt, over ${page.noise.calls.toLocaleString(UI_LOCALE)} measured preflight ${page.noise.calls === 1 ? 'call' : 'calls'} in this filter`}>
+            <span className="stat-value num">{percentOf(page.noise.average)}%</span><span className="stat-label">preflight noise</span>
+          </span>
+        )}
         {query.refreshing && <span className="stat-refresh"><span className="spinner" /> refreshing</span>}
       </div>
 
@@ -160,7 +193,7 @@ export function LogsPage({ pages }: { pages: readonly PageId[] }) {
           {session && (
             <div className="filter-row log-scope" data-testid="call-log-session">
               <span className="chip log-scope-chip" title={session}>
-                <Icon name="comment-discussion" /> <span className="log-scope-name">{links.label(session)}</span>
+                <SessionLink id={session} className="log-scope-name" />
                 <button type="button" className="log-scope-clear" aria-label="Show the calls of every session" onClick={() => scope(null)}><Icon name="close" /></button>
               </span>
               {links.canSession && <button type="button" className="btn btn-subtle btn-sm" onClick={() => links.toSession(session)}>Open session <Icon name="arrow-right" /></button>}
@@ -172,7 +205,7 @@ export function LogsPage({ pages }: { pages: readonly PageId[] }) {
         {byToolOpen && (
           <div className="log-bytool" id="log-bytool">
             {stats.tools.length === 0 ? <p className="hint">Nothing yet.</p> : (
-              <Growing items={stats.tools} what="tools">{(grown) => (<table className="log-tools">
+              <VirtualItems items={stats.tools} what="tools">{(shown) => (<table className="log-tools">
                 <thead>
                   <tr>
                     <th scope="col">Tool</th>
@@ -184,7 +217,7 @@ export function LogsPage({ pages }: { pages: readonly PageId[] }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {grown.map((t) => (
+                  {shown.map((t) => (
                     <tr key={t.tool} className={tool === t.tool ? 'is-on' : ''}>
                       <td>
                         <button type="button" className="log-tools-name mono" onClick={() => apply(tool === t.tool ? '' : t.tool)} aria-pressed={tool === t.tool} title={tool === t.tool ? 'Show all tools' : `Show only ${t.tool}`}>
@@ -200,7 +233,7 @@ export function LogsPage({ pages }: { pages: readonly PageId[] }) {
                     </tr>
                   ))}
                 </tbody>
-              </table>)}</Growing>
+              </table>)}</VirtualItems>
             )}
           </div>
         )}
@@ -213,15 +246,13 @@ export function LogsPage({ pages }: { pages: readonly PageId[] }) {
               <span className="hint">A newer ax keeps the session with every call. Calls made before that stay unlinked.</span>
               <button type="button" className="btn btn-secondary btn-sm" onClick={() => scope(null)}>Show every call</button>
             </PageEmpty>
-          ) : entries.length === 0 ? (
-            <PageEmpty title={state === 'errors' ? 'No failed calls here.' : state === 'saving' ? 'No loaded call saved tokens.' : session ? 'No calls recorded for this session.' : 'No calls recorded'}>
+          ) : count === 0 ? (
+            <PageEmpty title={state === 'errors' ? 'No failed calls here.' : state === 'saving' ? 'No call saved tokens.' : session ? 'No calls recorded for this session.' : 'No calls recorded'}>
               {session && state === 'all' && <span className="hint">Calls made before ax kept the session with a call are not linked to it.</span>}
-              {/* Older calls may match: they are read on request here, not by themselves, as nothing shows how far to go. */}
-              <ScrollEnd auto={false} what="calls" more={older.more} loading={older.loading} error={older.error} onMore={older.loadMore} />
             </PageEmpty>
           ) : (
-            <div className={`log-scroll${query.refreshing ? ' log-list--stale' : ''}`}>
-              <table className="log-table" data-testid="call-log">
+            <div ref={win.scrollerRef} className={`log-scroll vlist${query.refreshing ? ' log-list--stale' : ''}`} {...virtualAttrs(source, win)}>
+              <table className="log-table" data-testid="call-log" aria-rowcount={count + 1}>
                 <thead>
                   <tr>
                     <th scope="col" className="log-c-state"><span className="sr-only">Result</span></th>
@@ -238,30 +269,67 @@ export function LogsPage({ pages }: { pages: readonly PageId[] }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {entries.map((e, index) => {
+                  <tr ref={win.topRef} className="vlist-spacer" aria-hidden="true" style={{ height: win.before }} />
+                  {/* virtual-list: only the rows in view of every call that matches */}
+                  {rangeOf(win.start, win.end).map((index) => {
+                    const e = source.row(index);
+                    if (!e) {
+                      return (
+                        <tr key={`p${index}`} data-vindex={index} className="log-row log-row--placeholder" aria-rowindex={index + 2} aria-busy="true">
+                          <td colSpan={columns}><PlaceholderBar width={placeholderWidth(index)} /></td>
+                        </tr>
+                      );
+                    }
                     const isOpen = open === e.id;
                     const saved = savedBy(e);
+                    const prompt = shownPrompt(e);
+                    const follows = followUpsLabel(e.followUps);
+                    const noise = noiseLabel(e.noiseRatio);
                     return (
                       <Fragment key={e.id}>
                         <tr
+                          id={`call-${e.id}`}
+                          data-vindex={index}
+                          aria-rowindex={index + 2}
                           className={`log-row${isOpen ? ' is-open' : ''}${e.ok ? '' : ' is-failed'}${arrived.has(e.id) ? ' is-arrived' : ''}`}
-                          style={{ animationDelay: `${Math.min(index, 16) * 10}ms` }}
                           onClick={() => setOpen(isOpen ? null : e.id)}
                         >
                           <td className="log-c-state"><span className="log-dot" data-ok={e.ok} aria-label={e.ok ? 'ok' : 'failed'} /></td>
-                          <td className="log-c-time mono" title={new Date(e.at).toLocaleString()}>{clock(e.at)} <span className="hint">{ago(e.at)}</span></td>
+                          <td className="log-c-time mono" title={new Date(e.at).toLocaleString(UI_LOCALE)}>{clock(e.at)} <span className="hint">{ago(e.at)}</span></td>
                           <td className="log-c-tool mono">
                             {e.tool}
                             {!e.ok && <span className="log-flag log-flag--err">failed</span>}
                             {e.replicaOrigin && <span className="log-flag" title={`Copied from ${e.replicaOrigin}`}>replica</span>}
                             {e.internal && <span className="log-flag" title="Made by an ax part itself; counts in no total">internal</span>}
+                            {noise && e.noiseRatio !== null && <span className="log-noise" title="Share of this preflight reply with no relation to the prompt"><Badge icon="pulse" label={noise} tone={noiseTone(e.noiseRatio)} /></span>}
+                            {prompt && !prompt.fromOrigin && (
+                              <span className="log-prompt" data-testid="call-log-prompt" title={prompt.text}>
+                                <Icon name="comment" className="log-prompt-icon" title="Carries the user prompt" />
+                                <span className="log-prompt-text">{promptLine(prompt.text)}</span>
+                              </span>
+                            )}
+                            {(e.originCallId !== null || follows) && (
+                              <span className="log-links">
+                                {e.originCallId !== null && (
+                                  <button type="button" className="log-link" data-testid="call-log-origin" title={prompt?.fromOrigin ? `Prompt: ${prompt.text}` : `Open call #${e.originCallId}`} onClick={(ev) => { ev.stopPropagation(); goTo(e.originCallId as number); }}>
+                                    <Icon name="reply" /> follow-up of #{e.originCallId}
+                                  </button>
+                                )}
+                                {follows && (
+                                  <span className="log-link-group" data-testid="call-log-follow-ups">
+                                    {e.followUps.length === 1 ? 'follow-up:' : 'follow-ups:'}
+                                    {e.followUps.map((id) => (
+                                      <button key={id} type="button" className="log-link" title={`Open call #${id}`} onClick={(ev) => { ev.stopPropagation(); goTo(id); }}>#{id}</button>
+                                    ))}
+                                  </span>
+                                )}
+                              </span>
+                            )}
                           </td>
                           {showSession && (
                             <td className="log-c-session">
-                              {e.sessionId === null ? <span className="hint">–</span> : e.sessionId === session ? <span className="hint" title={e.sessionId}>{clipLabel(links.label(e.sessionId))}</span> : (
-                                <button type="button" className="log-session" title={`Only the calls of this session (${e.sessionId})`} onClick={(ev) => { ev.stopPropagation(); scope(e.sessionId); }}>
-                                  {clipLabel(links.label(e.sessionId))}
-                                </button>
+                              {e.sessionId === null ? <span className="hint">–</span> : e.sessionId === session ? <SessionLink id={e.sessionId} max={28} className="hint" /> : (
+                                <SessionLink id={e.sessionId} max={28} className="log-session" action="Only the calls of session" onOpen={() => scope(e.sessionId)} />
                               )}
                             </td>
                           )}
@@ -289,18 +357,19 @@ export function LogsPage({ pages }: { pages: readonly PageId[] }) {
                           </td>
                         </tr>
                         {isOpen && (
-                          <tr className="log-detail-row">
+                          <tr className="log-detail-row" data-vindex={index}>
                             <td colSpan={columns}>
-                              <CallDetail entry={e} showRaw={showRaw} onTool={() => apply(e.tool)} links={links} scoped={e.sessionId === session} onSession={() => scope(e.sessionId)} />
+                              <CallDetail entry={e} showRaw={showRaw} onTool={() => apply(e.tool)} links={links} scoped={e.sessionId === session} onSession={() => scope(e.sessionId)} onCall={goTo} />
                             </td>
                           </tr>
                         )}
                       </Fragment>
                     );
                   })}
+                  <tr className="vlist-spacer" aria-hidden="true" style={{ height: win.after }} />
                 </tbody>
               </table>
-              <ScrollEnd what="calls" more={older.more} loading={older.loading} error={older.error} onMore={older.loadMore} />
+              <RangeError source={source} what="calls" />
             </div>
           )}
         </div>
@@ -309,7 +378,7 @@ export function LogsPage({ pages }: { pages: readonly PageId[] }) {
   );
 }
 
-function CallDetail({ entry, showRaw, onTool, links, scoped, onSession }: {
+function CallDetail({ entry, showRaw, onTool, links, scoped, onSession, onCall }: {
   entry: LogEntry;
   showRaw: boolean;
   onTool: () => void;
@@ -317,22 +386,27 @@ function CallDetail({ entry, showRaw, onTool, links, scoped, onSession }: {
   /** The list already shows only this call's session. */
   scoped: boolean;
   onSession: () => void;
+  /** Open another call of the list. */
+  onCall: (id: number) => void;
 }) {
   const session = entry.sessionId;
   return (
     <div className="log-detail">
       <dl className="detail-meta log-detail-meta">
         <dt>Call</dt><dd className="mono">#{entry.id}</dd>
-        <dt>When</dt><dd>{new Date(entry.at).toLocaleString()} ({ago(entry.at)})</dd>
+        <dt>When</dt><dd>{new Date(entry.at).toLocaleString(UI_LOCALE)} ({ago(entry.at)})</dd>
         <dt>Result</dt><dd className={entry.ok ? 'ok-text' : 'danger-text'}>{entry.ok ? 'ok' : 'failed'}</dd>
         <dt>Duration</dt><dd>{duration(entry.durationMs)}</dd>
-        <dt>Sent</dt><dd>{entry.responseTokens.toLocaleString()} tokens · {entry.responseChars.toLocaleString()} characters</dd>
+        <dt>Sent</dt><dd>{entry.responseTokens.toLocaleString(UI_LOCALE)} tokens · {entry.responseChars.toLocaleString(UI_LOCALE)} characters</dd>
         <dt>Transport</dt><dd>{entry.transport || 'mcp'}</dd>
         {entry.replicaOrigin && <><dt>From</dt><dd className="mono">{entry.replicaOrigin}</dd></>}
-        {session && <><dt>Session</dt><dd title={session}>{links.label(session)}</dd></>}
+        {session && <><dt>Session</dt><dd><SessionLink id={session} onOpen={links.canSession ? () => links.toSession(session) : null} /></dd></>}
+        {entry.originCallId !== null && <><dt>Follow-up of</dt><dd><button type="button" className="log-link" onClick={() => onCall(entry.originCallId as number)}>#{entry.originCallId}</button></dd></>}
+        {entry.followUps.length > 0 && <><dt>{entry.followUps.length === 1 ? 'Follow-up' : 'Follow-ups'}</dt><dd className="log-link-group">{entry.followUps.map((id) => <button key={id} type="button" className="log-link" onClick={() => onCall(id)}>#{id}</button>)}</dd></>}
+        {entry.noiseRatio !== null && <><dt>Noise</dt><dd>{percentOf(entry.noiseRatio)}% of this preflight reply had no relation to the prompt</dd></>}
       </dl>
       {entry.internal && <p className="hint">An ax part made this call itself, so it counts in no token, cost or savings total.</p>}
-      <CallExchange id={entry.id} />
+      <CallExchange entry={entry} />
       {!entry.internal && <Savings entry={entry} />}
       {session && <CallContext entry={entry} session={session} />}
       <div className="log-detail-actions">
@@ -341,7 +415,7 @@ function CallDetail({ entry, showRaw, onTool, links, scoped, onSession }: {
         {session && links.canSession && <button type="button" className="btn btn-subtle btn-sm" onClick={() => links.toSession(session)}><Icon name="comment-discussion" /> Open session</button>}
         {session && links.canVault && <button type="button" className="btn btn-subtle btn-sm" onClick={() => links.toVault(session)}><Icon name="database" /> Memories of this session</button>}
       </div>
-      {showRaw && <details className="admin-json detail-raw"><summary>Raw data</summary><JsonTree value={entry} /></details>}
+      {showRaw && <details className="admin-json detail-raw"><summary>Raw data</summary><JsonTree value={entry} label="Raw data of the call" /></details>}
     </div>
   );
 }
@@ -351,16 +425,31 @@ function CallDetail({ entry, showRaw, onTool, links, scoped, onSession }: {
  * to and including it, by part, with the part and tool of this call marked.
  */
 /** What the caller sent and what ax answered, secrets masked: fetched for the one open call. */
-function CallExchange({ id }: { id: number }) {
+function CallExchange({ entry }: { entry: LogEntry }) {
+  const id = entry.id;
   const args = useMemo(() => ({ callId: id }), [id]);
   const query = useQuery('ax_logs', args, { maxAgeMs: 60_000 });
   const call = useMemo(() => (query.result?.isError ? null : logPageFrom({ entries: [fields(query.result?.structuredContent).call] })?.entries[0] ?? null), [query.result]);
   if (query.loading) return <Skeleton lines={2} />;
-  if (!call || (!call.requestPreview && !call.responsePreview)) return null;
+  const shown = call ?? entry;
+  const prompt = shownPrompt(shown);
+  if (!prompt && (!call || (!call.requestPreview && !call.responsePreview))) return null;
+  const kept = call?.responsePreview ? keptNote(call.responseKeptChars ?? call.responsePreview.length, entry.responseChars, UI_LOCALE) : null;
   return (
     <>
-      {call.requestPreview && <section className="log-exchange"><h4>Sent to ax</h4><Code className="log-exchange-code" text={call.requestPreview} aria-label="What the caller sent" /></section>}
-      {call.responsePreview && <section className="log-exchange"><h4>ax answered</h4><Code className="log-exchange-code" text={call.responsePreview} aria-label="What ax answered" /></section>}
+      {prompt && (
+        <section className="log-exchange" data-testid="call-log-detail-prompt">
+          <h4><Icon name="comment" /> Prompt{prompt.fromOrigin && shown.originCallId !== null ? <span className="hint"> · from call #{shown.originCallId}, which this call follows up</span> : null}</h4>
+          <CallText className="log-exchange-code" text={prompt.text} label="The user prompt" />
+        </section>
+      )}
+      {call?.requestPreview && <section className="log-exchange"><h4>Sent to ax</h4><CallText className="log-exchange-code" text={call.requestPreview} label="What the caller sent" /></section>}
+      {call?.responsePreview && (
+        <section className="log-exchange">
+          <h4>ax answered{kept ? <span className="hint"> · {kept}</span> : <span className="hint"> · {entry.responseChars.toLocaleString(UI_LOCALE)} chars the agent got</span>}</h4>
+          <CallText className="log-exchange-code" text={call.responsePreview} label="What ax answered" />
+        </section>
+      )}
     </>
   );
 }
@@ -401,8 +490,8 @@ function Savings({ entry }: { entry: LogEntry }) {
         <span className="log-savings-saved" style={{ flexGrow: Math.max(saved, 0.0001) }} />
       </div>
       <dl className="detail-meta">
-        <dt>Saved</dt><dd className="ok-text">{saved.toLocaleString()} tokens{share !== null ? ` (${share}%)` : ''}</dd>
-        {without !== null && <><dt>Without ax</dt><dd>{without.toLocaleString()} tokens to read the files</dd></>}
+        <dt>Saved</dt><dd className="ok-text">{saved.toLocaleString(UI_LOCALE)} tokens{share !== null ? ` (${share}%)` : ''}</dd>
+        {without !== null && <><dt>Without ax</dt><dd>{without.toLocaleString(UI_LOCALE)} tokens to read the files</dd></>}
         {entry.counterfactualFiles !== null && <><dt>Files avoided</dt><dd>{entry.counterfactualFiles}{entry.counterfactualExactFiles !== null ? ` (${entry.counterfactualExactFiles} named exactly)` : ''}</dd></>}
       </dl>
     </div>
@@ -411,5 +500,5 @@ function Savings({ entry }: { entry: LogEntry }) {
 
 /** "14:03:27" in local time. */
 function clock(at: number): string {
-  return new Date(at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  return new Date(at).toLocaleTimeString(UI_LOCALE, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }

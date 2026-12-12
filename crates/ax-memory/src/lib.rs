@@ -13,6 +13,7 @@ pub mod bench;
 pub mod bm25f;
 pub mod brain;
 pub mod capture;
+pub mod commit_show;
 pub mod embed;
 pub mod episodes;
 pub mod extract;
@@ -97,8 +98,8 @@ pub use turns::{
     commit_revs, compress_hunk, conversation_from_body, conversation_key, file_changes_from_body,
     git_web_file_url, insert_conversation_line, link_turn_conversations, parse_git_name_status,
     parse_unified_diff, prune_turns, redact_secrets, request_id_from_body, safe_diff_path,
-    save_file_change_with_hunk, save_file_changes, save_turn, turn_outcome, DiffFile, DiffHunk,
-    DiffLine, DiffLineKind, FileChangeKind, ParsedDiff, TurnRecord, CONVERSATION_PREFIX,
+    save_file_change_with_hunk, save_file_changes, save_turn, save_turn_of, turn_outcome, DiffFile,
+    DiffHunk, DiffLine, DiffLineKind, FileChangeKind, ParsedDiff, TurnRecord, CONVERSATION_PREFIX,
     DIFF_LINE_CAP, FILE_CHANGE_KIND, HUNK_CAP_BYTES, OUTCOME_MARKER, TURN_KIND,
     TURN_RETENTION_DAYS, TURN_SOURCE,
 };

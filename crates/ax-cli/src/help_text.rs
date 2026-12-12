@@ -143,10 +143,13 @@ Returns matching nodes by name and kind. For natural-language questions use `ax 
 Options:
   --kind <kind>    Filter by node kind (function, class, file, ...)
   --limit <n>      Max results (default from query layer)
+  --meaning        Also find symbols by meaning (needs a search-by-meaning model:
+                   ax model pull multilingual-e5-small --use); Dutch or English
   --json           JSON array output
 
 Examples:
   ax query auth              Search symbols matching \"auth\"
+  ax query \"where is the password checked\" --meaning
   ax query User --kind class --limit 20
   ax query handler --json";
 

@@ -381,6 +381,7 @@ pub async fn run_history(
     if plan.is_some() && !range.conversations {
         // The same answer as MCP ax_history gives, with the same filters.
         let ax = ax_core::Ax::open(&root).await.map_err(|e| e.to_string())?;
+        ax_mcp::tools::register_topic_embedder();
         let ask = ax_usage::work_overview::HistoryAsk {
             query: query.clone(),
             since: range.since.clone(),
@@ -452,7 +453,23 @@ pub async fn run_history(
             .await
             .map_err(|e| e.to_string())?;
         let Some(entry) = entry else {
-            return Err(format!("No turn memory with id {id}."));
+            // A commit hash: the commit in full, as MCP ax_history id=<hash> gives it.
+            if ax_memory::commit_show::is_commit_hash(&id) {
+                let detail = ax_memory::commit_show::commit_detail(
+                    ax.project_root(),
+                    &id,
+                    ax_memory::commit_show::DEFAULT_DIFF_CHARS,
+                );
+                if let Some(detail) = detail {
+                    if json {
+                        println!("{}", serde_json::json!({ "commit": detail }));
+                    } else {
+                        println!("{}", ax_memory::commit_show::format_commit(&detail));
+                    }
+                    return Ok(());
+                }
+            }
+            return Err(format!("No turn memory or commit with id {id}."));
         };
         vec![entry]
     } else {

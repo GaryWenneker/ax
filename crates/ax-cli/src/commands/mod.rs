@@ -14,6 +14,7 @@ pub mod callees;
 pub mod callers;
 pub(crate) mod cli_engine;
 pub mod context;
+pub mod context_hook;
 pub mod costs;
 pub mod cursor;
 pub mod cycles;

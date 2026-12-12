@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
-import { ApiError, callTool, discoverLocal, restartLocal, updateStatus, type Connection, type LocalServer, type RemoteInfo } from './api';
+import { ADMIN_RESTARTED, ApiError, callTool, discoverLocal, restartLocal, updateStatus, type Connection, type LocalServer, type RemoteInfo } from './api';
 import UpdateBanner from './components/UpdateBanner';
 import { footerBadge, type UpdateStatus } from './updateModel';
 import { useAccent } from './accent';
 import { ACCENTS } from './accentModel';
-import { ActiveConnectionContext, type ActiveConnection } from './activeConnection';
+import { ActiveConnectionContext, useActiveConnection, type ActiveConnection } from './activeConnection';
+import { answerStatus } from './components/ModelAnswer';
 import GridBackdrop from './components/GridBackdrop';
 import SettingsDialog from './components/SettingsDialog';
 import { holdNavigation } from './leaveGuard';
@@ -397,6 +398,7 @@ export default function Shell(props: Props) {
 
               <main ref={main} className="content" id="main-content" tabIndex={-1}>
                 <UpdateBanner status={update} serverVersion={serverVersion} onStatus={setUpdate} focus={updateFocus} />
+                <RestartedBar />
                 {outdated && (
                   <div className="update-bar" role="status">
                     <Icon name="sync" />
@@ -572,5 +574,36 @@ function Palette({ store, pages, go, mode, setMode, onClose, onSettings }: {
     if (pages.some((p) => p.id === 'shared-rules')) void store.fetch('ax_rules', {}).catch(() => {});
     if (pages.some((p) => p.id === 'shared-skills')) void store.fetch('ax_skill', {}).catch(() => {});
   }, [store, pages]);
-  return <CommandPalette commands={commands} onClose={onClose} />;
+  // With an answer model on, the palette also asks ax: the text opens a new chat on History.
+  const { id: connectionId } = useActiveConnection();
+  const [modelOn, setModelOn] = useState(false);
+  useEffect(() => {
+    let live = true;
+    if (pages.some((p) => p.id === 'memory-history')) void answerStatus(connectionId).then((st) => { if (live) setModelOn(st?.available === true); });
+    return () => { live = false; };
+  }, [connectionId, pages]);
+  const onAsk = useCallback((text: string) => {
+    // A new chat: what History kept from an earlier one goes.
+    try { window.sessionStorage.removeItem('ax-admin.chat.history'); } catch { /* blocked storage: History starts a chat anyway */ }
+    go('memory-history', text);
+  }, [go]);
+  return <CommandPalette commands={commands} onClose={onClose} onAsk={modelOn ? onAsk : null} />;
+}
+
+/** ax-admin restarted under this page and a fresh request token did not help: say so, with a reload. */
+function RestartedBar() {
+  const [restarted, setRestarted] = useState(false);
+  useEffect(() => {
+    const on = () => setRestarted(true);
+    window.addEventListener(ADMIN_RESTARTED, on);
+    return () => window.removeEventListener(ADMIN_RESTARTED, on);
+  }, []);
+  if (!restarted) return null;
+  return (
+    <div className="update-bar" role="alert" data-testid="admin-restarted">
+      <Icon name="refresh" />
+      <span><strong>AX Admin restarted.</strong> Reload the page to go on; what you changed here is kept where it was saved.</span>
+      <button type="button" className="btn btn-sm" onClick={() => window.location.reload()}>Reload</button>
+    </div>
+  );
 }

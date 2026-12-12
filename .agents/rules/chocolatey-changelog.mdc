@@ -1,0 +1,24 @@
+---
+id: chocolatey-changelog
+level: CRITICAL
+alwaysApply: false
+globs: ["packaging/chocolatey/**",".github/workflows/chocolatey.yml",".github/workflows/release.yml","scripts/chocolatey_prepare.py","scripts/release_notes.py"]
+triggers: ["chocolatey","choco","release","nuspec","releasenotes","changelog","cut release","publish release"]
+tags: ["ops","release","captured"]
+priority: 90
+enabled: true
+status: approved
+scope: project
+---
+
+# Every Chocolatey package carries the changelog of its version
+
+Captured from the owner on 2026-12-12: "met betrekking tot het deployen van binaries voor choco lati wil ik dat jij ook als agent bij elke versie ervoor zorgt dat een changelog meekomt van de wijzigingen per versie, zodat het makkelijker is voor de reviewer van choco lati om dat te kunnen beoordelen."
+
+## Required
+
+1. Every ax-agent and ax-admin package that is packed for a release has the changes of that version in `<releaseNotes>` of its nuspec, as readable text (sections New and changed, Fixes, Documentation), not only a link.
+2. The changelog comes from `scripts/release_notes.py`: the commit subjects between the previous release tag and this one, without release chores. The Chocolatey workflow writes it to the run summary and passes it to `scripts/chocolatey_prepare.py --notes-file`.
+3. `chocolatey_prepare.py` refuses to build a package with empty release notes. Do not work around that.
+4. Write commit subjects that a reviewer can read as a change, because they become the changelog.
+5. When a release is checked, check that the packed nuspec shows the changelog of that version.

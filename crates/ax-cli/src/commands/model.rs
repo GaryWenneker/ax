@@ -121,6 +121,10 @@ pub async fn run(action: Option<ModelCommands>, json: bool) -> Result<(), String
             if let Some(dir) = value["modelsDir"].as_str() {
                 println!("Folder: {dir}");
             }
+            println!(
+                "Source: GitHub release models-1 ({}); Hugging Face only as a fallback",
+                semantic::GITHUB_RELEASE_BASE
+            );
             if value["embedderBuilt"] != true {
                 println!("Note: this ax is built without the semantic feature.");
             }
@@ -145,19 +149,8 @@ pub async fn run(action: Option<ModelCommands>, json: bool) -> Result<(), String
                 return print_json(&value);
             }
             println!("Reachability for {}", value["model"].as_str().unwrap_or(""));
-            for s in value["sources"].as_array().into_iter().flatten() {
-                let name = match s["source"].as_str() {
-                    Some("github") => "GitHub      ",
-                    _ => "Hugging Face",
-                };
-                if s["reachable"] == true {
-                    println!("  {name}  reachable ({} ms)", s["millis"]);
-                } else {
-                    println!(
-                        "  {name}  blocked: {}",
-                        s["error"].as_str().unwrap_or("unknown error")
-                    );
-                }
+            for line in reachability_lines(&value) {
+                println!("  {line}");
             }
             if value["reachable"] != true {
                 println!();
@@ -373,4 +366,63 @@ fn print_json(value: &Value) -> Result<(), String> {
         serde_json::to_string_pretty(value).unwrap_or_else(|_| json!({}).to_string())
     );
     Ok(())
+}
+
+/// One line per source of `ax model check`: GitHub is the source; Hugging Face is a
+/// fallback that is only asked (and only a problem) when GitHub does not answer.
+pub(crate) fn reachability_lines(value: &serde_json::Value) -> Vec<String> {
+    let mut out = Vec::new();
+    for s in value["sources"].as_array().into_iter().flatten() {
+        let github = s["source"].as_str() == Some("github");
+        let name = if github {
+            "GitHub      "
+        } else {
+            "Hugging Face"
+        };
+        let error = s["error"].as_str().unwrap_or("unknown error");
+        out.push(if s["needed"] == false {
+            format!("{name}  fallback, not needed")
+        } else if s["reachable"] == true && github {
+            format!("{name}  reachable ({} ms), the source", s["millis"])
+        } else if s["reachable"] == true {
+            format!("{name}  reachable ({} ms), used as fallback", s["millis"])
+        } else if github {
+            format!("{name}  blocked: {error}")
+        } else {
+            format!("{name}  fallback also blocked: {error}")
+        });
+    }
+    out
+}
+
+#[cfg(test)]
+mod reachability_tests {
+    use super::reachability_lines;
+    use serde_json::json;
+
+    #[test]
+    fn a_blocked_hugging_face_is_no_problem_when_github_answers() {
+        let ok = json!({"sources": [
+            {"source": "github", "reachable": true, "needed": true, "millis": 120},
+            {"source": "huggingface", "reachable": null, "needed": false},
+        ]});
+        assert_eq!(
+            reachability_lines(&ok),
+            [
+                "GitHub        reachable (120 ms), the source",
+                "Hugging Face  fallback, not needed"
+            ]
+        );
+        let down = json!({"sources": [
+            {"source": "github", "reachable": false, "needed": true, "error": "dns error"},
+            {"source": "huggingface", "reachable": false, "needed": true, "error": "blocked"},
+        ]});
+        assert_eq!(
+            reachability_lines(&down),
+            [
+                "GitHub        blocked: dns error",
+                "Hugging Face  fallback also blocked: blocked"
+            ]
+        );
+    }
 }

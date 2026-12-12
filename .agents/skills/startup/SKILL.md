@@ -1,6 +1,6 @@
 ---
 name: startup
-description: Runs the mandatory ax session-start sequence (ax_preflight with matched rules and skills). Use at the start of every new chat or user message when .ax/policy/ is indexed.
+description: Runs the mandatory ax session-start sequence (ax_preflight with matched rules and skills). Use at the start of every new chat or user message when the project's policy (`.agents/rules`, `.agents/skills`) is indexed.
 triggers: ["session start", "new message", "preflight", "startup", "turn start"]
 tags: ["workflow", "preflight"]
 priority: 100
@@ -29,7 +29,8 @@ printf '%s' "$PROMPT" | ax preflight --prompt-stdin --session <id> --json
 ```
 
 - Apply all **CRITICAL** rules from `inject` before editing files.
-- If a skill matched (including this one), follow its workflow from `inject` — do not re-read `.ax/policy/` on disk.
+- If a skill matched (including this one), follow its workflow from `inject` — do not re-read `.agents/rules/` or `.agents/skills/` on disk.
+- Preflight ends with `<ax_ctx id=…>`. Pass that id back as `ctx` (CLI `--ctx`) on the next preflight in the same context window: bodies you already have then come back as one-line references. After a compaction or `/clear`, and in every subagent, leave `ctx` out so the bodies come again.
 - **Fallback:** If `inject` lacks `<ax_policy>` (some MCP clients filter it), this skill delivers the startup workflow — follow it.
 - `ax_rules` / `ax_skill` are for on-demand loads — preflight already returns full bodies in `inject` on turn start.
 
@@ -60,6 +61,16 @@ Save writes to **ax.db** in database mode — not a disk-only file. Never auto-s
 From the second turn on, read `<ax_session_context>` in the preflight inject before exploring: it lists graph calls already answered in this conversation whose cited files are unchanged. A repeated graph call in this conversation returns a short `[ax cache hit]` reference; the answer is already in your context, or `ax_expand` with its id returns it. Pass `fresh: true` only when you need a new query.
 
 Record a durable fact, file, symbol, decision, or open question with `ax_session` (actions `add`, `update`, `compact`, `clear`, `fork`, `handoff`). Preflight shows `<ax_working_context>`; pass its hash as `known_context` and an unchanged snapshot comes back as one line. Pass the `session` id from `<ax_chat>` to every ax call in this chat; a preflight without it starts a new chat. A changed index marks it stale; `compact` confirms the notes against the current index. fork copies these notes to a new session. handoff starts a new session from the note you send. The old session stays readable, and the graph cache is not copied. `ax_durable` stores this chat's transcript, documents, and checkpointed tasks.
+
+## SS-01c — Ask ax about the past before feature or UI work
+
+Before you design or build a feature, a page, a control or a text box, find out what was decided and done before on that topic. Preflight brings the closest part by itself in `<ax_earlier>` (approved specs with their approval, as Vault decisions) and `<ax_turn_history>`; it is a start, not all of it. For the topic in a few words:
+
+- `ax_specs` (`action: "list"`, then `get`) and `docs/specs/*/SPEC.md`: an approved spec is the agreement — follow it;
+- `ax_recall` with the topic words (decisions, conventions, fixes);
+- `ax_history` with the topic words: earlier requests from the user, with date and session.
+
+Read what you find before writing code, build on it instead of designing from scratch, and ask the user when something is unclear or seems to conflict. A rule that names the topic is the safety net, not the source.
 
 ## SS-01 — Code context (after preflight)
 

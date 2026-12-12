@@ -4,7 +4,7 @@ import { cleanupFrom, DEFAULT_IDLE, forgetMessage, IDLE_CHOICES, idleLine, weigh
 import { useQuery } from '../store/hooks';
 import { Segmented } from '../ui/Controls';
 import Icon from '../ui/Icon';
-import { Growing } from '../ui/InfiniteScroll';
+import { VirtualItems } from '../ui/VirtualList';
 import { PageCard, Skeleton } from '../ui/Layout';
 
 /**
@@ -35,9 +35,9 @@ export function CleanupCard({ canForget, onOpen, onForget }: {
       ) : page.suggestions.length === 0 ? (
         <p className="hint" data-testid="cleanup-empty">Every kept memory was used in the last {idle} days.</p>
       ) : (
-        <Growing items={page.suggestions} what="suggestions">{(grown) => (
+        <VirtualItems items={page.suggestions} what="suggestions">{(shown) => (
           <ul className="calm-list cleanup-list" aria-label="Memories to clean up" data-testid="cleanup-list">
-            {grown.map((s) => (
+            {shown.map((s) => (
               <li key={s.id} className="cleanup-row">
                 <button type="button" className="btn btn-subtle btn-sm cleanup-title" onClick={() => onOpen(s.id)} title="Open this memory">
                   <Icon name="database" /> {s.title}
@@ -51,7 +51,7 @@ export function CleanupCard({ canForget, onOpen, onForget }: {
               </li>
             ))}
           </ul>
-        )}</Growing>
+        )}</VirtualItems>
       )}
       {asking && (
         <ConfirmDialog

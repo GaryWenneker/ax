@@ -89,3 +89,5 @@ button.intel-stat:hover { border-color: var(--border-hi); transform: translateY(
 .intel-turns .intel-session { max-width: 240px; justify-self: end; }
 .intel-session-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .intel-session { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+/* Virtual lists with their own scrollbar inside the card. */
+.intel-list.vlist, .intel-turns.vlist { max-height: 68vh; overflow-y: auto; overscroll-behavior: contain; }

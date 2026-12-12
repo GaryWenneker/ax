@@ -133,7 +133,7 @@ export default function NodeDetailPanel({
             {node.docstring && (
               <div>
                 <div className="detail-section-title">Docstring</div>
-                <pre className="detail-code">{node.docstring}</pre>
+                <Code className="detail-code" text={node.docstring} language="markdown" />
               </div>
             )}
 

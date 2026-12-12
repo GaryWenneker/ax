@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { answerLine, CAPABILITY_LABEL, DEFAULT_AGENT_NOTE, factsLine, ofKind, parseCatalog, parseCheck, parseModels, parseProgress, parseStatus, percent, reachabilityLines, recommendedOf, running, stateLine, megabytes } from './semanticModel.ts';
+import { answerLine, CAPABILITY_LABEL, DEFAULT_AGENT_NOTE, factsLine, ofKind, parseCatalog, parseCheck, parseModels, parseProgress, parseStatus, percent, reachabilityLines, reachabilityParts, recommendedOf, running, stateLine, megabytes } from './semanticModel.ts';
 
 const LIST = {
   models: [
@@ -52,8 +52,29 @@ test('reachability names each source as reachable or blocked', () => {
   ] });
   assert.ok(check);
   assert.equal(check.reachable, true);
-  assert.deepEqual(reachabilityLines(check), ['GitHub blocked: dns error', 'Hugging Face reachable']);
+  assert.deepEqual(reachabilityLines(check), ['GitHub blocked: dns error', 'Hugging Face reachable · used as fallback']);
+  assert.equal(check.source, 'huggingface');
   assert.equal(parseCheck({}), null);
+});
+
+test('a blocked Hugging Face is no problem when GitHub answers', () => {
+  // The server asks Hugging Face only when GitHub does not answer.
+  const check = parseCheck({ source: 'github', sources: [
+    { source: 'github', role: 'primary', needed: true, reachable: true },
+    { source: 'huggingface', role: 'fallback', needed: false, reachable: null },
+  ] });
+  assert.ok(check);
+  assert.equal(check.source, 'github');
+  assert.deepEqual(reachabilityParts(check), [
+    { text: 'GitHub reachable · the source', tone: 'ok' },
+    { text: 'Hugging Face: fallback, not needed', tone: 'muted' },
+  ]);
+  // An older server probes both: a blocked Hugging Face still reads as not needed.
+  const old = parseCheck({ sources: [{ source: 'github', reachable: true }, { source: 'huggingface', reachable: false, error: 'dns error' }] });
+  assert.deepEqual(reachabilityParts(old!).map((l) => l.tone), ['ok', 'muted']);
+  // Both blocked: both are a problem.
+  const down = parseCheck({ sources: [{ source: 'github', reachable: false, error: 'x' }, { source: 'huggingface', reachable: false, error: 'y' }] });
+  assert.deepEqual(reachabilityParts(down!).map((l) => l.tone), ['bad', 'bad']);
 });
 
 test('embedding and answer models are told apart, with what each can do', () => {

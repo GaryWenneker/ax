@@ -9,7 +9,7 @@ import { useToast } from '../store/hooks';
 import Icon from '../ui/Icon';
 import { Head, Problem, useAccess, type Ask } from './settingsAccess';
 import Code from '../components/Code';
-import { Growing } from '../ui/InfiniteScroll';
+import { VirtualItems } from '../ui/VirtualList';
 
 export const REVIEW_SECTION = 'policy-review';
 
@@ -62,10 +62,10 @@ export function ReviewPanel() {
         <>
           <p className="stg-panel-about" data-testid="review-summary">{queueSummary(rows)}</p>
           {rows.length > 0 && (
-            <Growing items={rows} what="items">{(grown) => (<table className="stg-table" data-testid="review-queue">
+            <VirtualItems items={rows} what="items">{(shown) => (<table className="stg-table" data-testid="review-queue">
               <thead><tr><th scope="col">Item</th><th scope="col">From</th><th scope="col">Effect</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
               <tbody>
-                {grown.map((row) => {
+                {shown.map((row) => {
                   const effect = effectLabel(row.effect);
                   return (
                     <tr key={`${row.kind}:${row.id}`}>
@@ -77,7 +77,7 @@ export function ReviewPanel() {
                   );
                 })}
               </tbody>
-            </table>)}</Growing>
+            </table>)}</VirtualItems>
           )}
           {invalid.length > 0 && (
             <div className="stg-banner stg-banner--warn" role="alert" data-testid="review-invalid">

@@ -28,7 +28,8 @@ import Dialog from '../ui/Dialog';
 import { Skeleton } from '../ui/Layout';
 import { failureOf } from '../viewState';
 import Code from '../components/Code';
-import { Growing } from '../ui/InfiniteScroll';
+import { VirtualItems } from '../ui/VirtualList';
+import { UI_LOCALE } from '../locale.ts';
 
 type Answer = { structuredContent: unknown };
 type Refusal = ReturnType<typeof saveRefusal>;
@@ -248,8 +249,8 @@ function AgentScheduleList({ name, value, onOpen }: { name: string; value: unkno
   const mine = truthful(read);
   if (mine.length === 0) return <p className="hint">No schedule runs this agent.</p>;
   return (
-    <Growing items={mine} what="schedules">{(grown) => (<ul className="agent-schedules" aria-label={`Schedules of ${name}`}>
-      {grown.map((schedule) => (
+    <VirtualItems items={mine} what="schedules">{(shown) => (<ul className="agent-schedules" aria-label={`Schedules of ${name}`}>
+      {shown.map((schedule) => (
         <li key={schedule.id} data-schedule={schedule.id}>
           <div className="agent-schedule-head">
             <span className="mono">{schedule.id}</span> <ScheduleStatus row={schedule} />
@@ -259,7 +260,7 @@ function AgentScheduleList({ name, value, onOpen }: { name: string; value: unkno
           <NextFire row={schedule} />
         </li>
       ))}
-    </ul>)}</Growing>
+    </ul>)}</VirtualItems>
   );
 }
 
@@ -306,14 +307,14 @@ function History({ name, live, opened, onRestored }: { name: string | null; live
                 {/conflict/i.test(refusal) && <p>Close the editor and open the agent again to restore from the newest version.</p>}
               </div>
             )}
-            <Growing items={revisions} what="versions">{(grown) => (<table className="admin-table" aria-label={`Versions of ${name}`}>
+            <VirtualItems items={revisions} what="versions">{(shown) => (<table className="admin-table" aria-label={`Versions of ${name}`}>
               <thead><tr><th scope="col">Version</th><th scope="col">By</th><th scope="col">When</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
               <tbody>
-                {grown.map((revision) => (
+                {shown.map((revision) => (
                   <tr key={revision.version}>
                     <th scope="row" className="num">v{revision.version}{revision === newest ? ' (stored now)' : ''}</th>
                     <td>{revision.actor}</td>
-                    <td>{revision.createdAt ? new Date(revision.createdAt).toLocaleString() : 'not recorded'}</td>
+                    <td>{revision.createdAt ? new Date(revision.createdAt).toLocaleString(UI_LOCALE) : 'not recorded'}</td>
                     <td className="orch-facts">
                       {revision !== newest && (
                         <>
@@ -325,7 +326,7 @@ function History({ name, live, opened, onRestored }: { name: string | null; live
                   </tr>
                 ))}
               </tbody>
-            </table>)}</Growing>
+            </table>)}</VirtualItems>
             {other && newest && (
               <section className="agent-compare" aria-label="Compare versions">
                 <div><h4>v{other.version}</h4><Code className="orch-log" tabIndex={0} aria-label={`v${other.version} of ${name}`} text={toSource(other.definition as Record<string, unknown>, 'yaml')} language="yaml" /></div>

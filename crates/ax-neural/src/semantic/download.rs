@@ -120,46 +120,76 @@ fn describe(error: &reqwest::Error) -> String {
     text
 }
 
-/// Whether the GitHub asset and the Hugging Face fallback of a model can be reached.
+/// Whether the model can be downloaded from here. GitHub (Gary's release `models-1`) is the
+/// source; Hugging Face is only asked when GitHub does not answer, so a network that blocks
+/// Hugging Face (Gary's Windows laptop) never shows as a problem. Each source says its `role`
+/// (`primary` or `fallback`) and whether it was `needed`.
 pub async fn check(id: &str) -> Result<Value, String> {
     let spec = spec(id)?;
     let client = http_client(Some(CHECK_TIMEOUT))?;
     let file = spec.main_file();
-    let mut sources = vec![("github", file.github_url())];
-    if let Some(url) = file.fallback_url {
-        sources.push(("huggingface", url.to_string()));
-    }
     let mut out = Vec::new();
-    for (name, url) in sources {
-        let started = std::time::Instant::now();
-        let answer = client
-            .get(&url)
-            .header(reqwest::header::RANGE, "bytes=0-0")
-            .send()
-            .await;
-        let (reachable, status, error) = match answer {
-            Ok(response) => {
-                let status = response.status();
-                let ok = status.is_success();
-                (
-                    ok,
-                    Some(status.as_u16()),
-                    (!ok).then(|| format!("the server answered {status}")),
-                )
-            }
-            Err(e) => (false, None, Some(describe(&e))),
-        };
-        out.push(json!({
-            "source": name,
-            "url": url,
-            "reachable": reachable,
-            "status": status,
-            "error": error,
-            "millis": started.elapsed().as_millis() as u64,
-        }));
+    let github = probe(&client, "github", "primary", &file.github_url()).await;
+    let github_ok = github["reachable"] == true;
+    out.push(github);
+    if let Some(url) = file.fallback_url {
+        if github_ok {
+            out.push(json!({
+                "source": "huggingface",
+                "role": "fallback",
+                "needed": false,
+                "url": url,
+                "reachable": Value::Null,
+                "status": Value::Null,
+                "error": Value::Null,
+                "millis": 0,
+            }));
+        } else {
+            out.push(probe(&client, "huggingface", "fallback", url).await);
+        }
     }
-    let any = out.iter().any(|s| s["reachable"] == true);
-    Ok(json!({ "model": spec.id, "reachable": any, "sources": out }))
+    let used = out
+        .iter()
+        .find(|s| s["reachable"] == true)
+        .and_then(|s| s["source"].as_str())
+        .map(str::to_string);
+    Ok(json!({
+        "model": spec.id,
+        "reachable": used.is_some(),
+        "source": used,
+        "sources": out,
+    }))
+}
+
+async fn probe(client: &reqwest::Client, name: &str, role: &str, url: &str) -> Value {
+    let started = std::time::Instant::now();
+    let answer = client
+        .get(url)
+        .header(reqwest::header::RANGE, "bytes=0-0")
+        .send()
+        .await;
+    let (reachable, status, error) = match answer {
+        Ok(response) => {
+            let status = response.status();
+            let ok = status.is_success();
+            (
+                ok,
+                Some(status.as_u16()),
+                (!ok).then(|| format!("the server answered {status}")),
+            )
+        }
+        Err(e) => (false, None, Some(describe(&e))),
+    };
+    json!({
+        "source": name,
+        "role": role,
+        "needed": true,
+        "url": url,
+        "reachable": reachable,
+        "status": status,
+        "error": error,
+        "millis": started.elapsed().as_millis() as u64,
+    })
 }
 
 /// Starts a background pull and returns at once; with `use_after` the model is turned on

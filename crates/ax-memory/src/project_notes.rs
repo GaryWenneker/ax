@@ -372,6 +372,80 @@ fn relevance(note: &ProjectNote, prompt_words: &[String]) -> usize {
         .sum()
 }
 
+/// Why a note is or is not in a preflight's block.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotePick {
+    pub topic: String,
+    /// How much of the prompt the note is about (topic words count double).
+    pub score: usize,
+    /// The prompt's words found in the note's topic or description.
+    pub matched: Vec<String>,
+    /// Its body is in the block.
+    pub shown: bool,
+    /// `match` (shown), `no_match` (only its index line) or `over_budget` (named, not shown).
+    pub reason: &'static str,
+    /// Characters its body adds to the block.
+    pub chars: usize,
+}
+
+/// For each note, why the preflight block for `prompt` shows it or not; the
+/// same choice `preflight_block` makes, most relevant first.
+pub fn preflight_picks(root: &Path, prompt: &str, budget: usize) -> Vec<NotePick> {
+    let notes = list(root);
+    let prompt_words = words(prompt);
+    let mut used: usize = notes
+        .iter()
+        .map(|n| {
+            format!("- {}: {}\n", n.topic, n.description)
+                .chars()
+                .count()
+        })
+        .sum();
+    let mut ranked: Vec<(usize, &ProjectNote)> = notes
+        .iter()
+        .map(|n| (relevance(n, &prompt_words), n))
+        .collect();
+    ranked.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.topic.cmp(&b.1.topic)));
+    ranked
+        .into_iter()
+        .map(|(score, note)| {
+            let topic = words(&note.topic.replace('-', " "));
+            let description = words(&note.description);
+            let mut matched: Vec<String> = prompt_words
+                .iter()
+                .filter(|w| {
+                    topic
+                        .iter()
+                        .any(|t| t.starts_with(w.as_str()) || w.starts_with(t.as_str()))
+                        || description.iter().any(|d| d == *w)
+                })
+                .cloned()
+                .collect();
+            matched.dedup();
+            let chars = format!("\n## {}\n{}\n", note.topic, note.body)
+                .chars()
+                .count();
+            let (shown, reason) = if score == 0 {
+                (false, "no_match")
+            } else if used + chars <= budget {
+                used += chars;
+                (true, "match")
+            } else {
+                (false, "over_budget")
+            };
+            NotePick {
+                topic: note.topic.clone(),
+                score,
+                matched,
+                shown,
+                reason,
+                chars,
+            }
+        })
+        .collect()
+}
+
 /// The preflight block: the index, then the notes the prompt is about, most
 /// relevant first, within `budget` characters. Notes that do not fit are named
 /// with the call that reads them. Empty when the project has no notes.
@@ -429,6 +503,30 @@ pub fn preflight_block(root: &Path, prompt: &str, budget: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picks_say_why_a_note_is_shown_or_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        set(
+            root,
+            "release-flow",
+            "Run the Release workflow by hand.",
+            "How ax is released",
+        )
+        .unwrap();
+        set(root, "database", &"x".repeat(400), "Database locks").unwrap();
+        set(root, "admin-ui", "Blades.", "AX Admin conventions").unwrap();
+        let picks = preflight_picks(root, "release the database fix", 300);
+        let by = |t: &str| picks.iter().find(|p| p.topic == t).unwrap().clone();
+        assert_eq!(by("release-flow").reason, "match");
+        assert_eq!(by("release-flow").matched, vec!["release"]);
+        assert_eq!(by("database").reason, "over_budget");
+        assert_eq!(by("admin-ui").reason, "no_match");
+        let block = preflight_block(root, "release the database fix", 300);
+        assert!(block.contains("## release-flow") && !block.contains("## database"));
+        assert!(block.contains("not shown for size: database"));
+    }
 
     #[test]
     fn set_get_list_and_index() {
