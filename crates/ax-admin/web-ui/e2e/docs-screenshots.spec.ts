@@ -392,6 +392,22 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
     },
   },
   {
+    // History: "which files changed?" is worked out from the period's commits (the period in
+    // the question wins over the All time chip), as a tree with status, lines and commits.
+    name: 'ax-admin-detail-history-files', route: '/#/memory/history',
+    ready: async (page) => {
+      const frame = page.locator('.page-frame:not([hidden])');
+      await frame.getByRole('radio', { name: 'All time' }).click();
+      await frame.getByRole('searchbox', { name: 'Search all history' }).fill('welke bestanden zijn gisteren aangepast');
+      await frame.getByRole('button', { name: 'Search', exact: true }).click();
+      await expect(frame.getByTestId('files-answer')).toBeVisible({ timeout: 30_000 });
+      await expect(frame.getByTestId('history-period-note')).toContainText('Yesterday');
+      await expect(frame.getByTestId('files-answer').getByRole('treeitem').first()).toBeVisible();
+      await page.setViewportSize({ width: 1440, height: 1200 });
+      await page.waitForTimeout(800);
+    },
+  },
+  {
     // History: a commit from an answer in a blade, like a git UI: hash linked to GitHub, the
     // pull request and issue it names, its co-author, a diffstat and the files as a tree;
     // a file shows its coloured diff.

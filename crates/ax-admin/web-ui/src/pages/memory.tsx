@@ -11,6 +11,7 @@ import { QueryCard } from '../components/cards';
 import ConfirmDialog from '../components/ConfirmDialog';
 import JsonTree from '../components/JsonTree';
 import Markdown from '../components/Markdown';
+import ChangedFileTree from '../components/ChangedFileTree';
 import { MemoryCommit } from '../components/CommitView';
 import { isCommitMemory, parseCommitMemory } from '../commitModel';
 import ContextBreakdown from '../components/ContextBreakdown';
@@ -490,6 +491,7 @@ function MemoryDetail({ id, canEdit, canToggle, showRaw, links, scoped, onSessio
   onClose: () => void;
 }) {
   const query = useQuery('ax_memory_manage', { action: 'get', id }, { maxAgeMs: 20_000 });
+  const nav = useNavigation();
   const memory = memoryOf(query.result?.structuredContent);
   const tokens = memoryTokensFrom(query.result?.structuredContent);
   if (query.loading) return <PageCard className="detail-card"><Skeleton lines={8} /></PageCard>;
@@ -520,7 +522,7 @@ function MemoryDetail({ id, canEdit, canToggle, showRaw, links, scoped, onSessio
         </div>
         <dl className="detail-meta">
           {memory.tags.length > 0 && <><dt>Tags</dt><dd>{memory.tags.map((t) => <span key={t} className="chip">{t}</span>)}</dd></>}
-          {memory.files.length > 0 && !commit && <><dt>Files</dt><dd>{memory.files.map((f) => <span key={f} className="chip mono">{f}</span>)}</dd></>}
+          {memory.files.length > 0 && !commit && <><dt>Files</dt><dd className="memory-files"><ChangedFileTree stateKey={`memory:${memory.id}`} files={memory.files.map((path) => ({ path, memoryId: memory.id }))} onOpen={(f) => nav.go('code-files', f.path)} /></dd></>}
           {memory.updatedAt && <><dt>Updated</dt><dd className="hint">{new Date(memory.updatedAt).toLocaleString(UI_LOCALE)}</dd></>}
           {memory.sessionId && (
             <>

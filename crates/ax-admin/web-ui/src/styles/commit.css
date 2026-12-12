@@ -46,3 +46,6 @@ span.cm-hash { cursor: default; color: var(--text-dim); }
 .cm-diff .hljs-addition { color: var(--ok); background: color-mix(in srgb, var(--ok) 10%, transparent); display: inline-block; width: 100%; }
 .cm-diff .hljs-deletion { color: var(--danger); background: color-mix(in srgb, var(--danger) 10%, transparent); display: inline-block; width: 100%; }
 .cm-diff .hljs-meta { color: var(--accent-text); }
+
+/* In a blade the commit keeps the blade header's inset. */
+.blade .dialog-body > .cm, .blade .dialog-body > .hint, .blade .dialog-body > .ga-blade { padding: 16px 24px 24px; }

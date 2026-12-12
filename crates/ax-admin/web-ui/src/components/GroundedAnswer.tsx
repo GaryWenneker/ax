@@ -1,9 +1,14 @@
-import { useMemo, useState, type ReactNode } from 'react';
-import { answerIntro, answerItems, gatherEvidence, parseModelAnswer, remoteOf, searchTerms, topicOf, type AnswerItem, type Evidence, type Lang, type Topic } from '../historyEvidence';
-import { parseHistory, parseRecall, type HistoryAnswer, type MemoryHit } from '../historyModel';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useActiveConnection } from '../activeConnection';
+import { callTool } from '../api';
+import { commitTreeRows, diffStat, parseCommitDetail, statusName } from '../commitModel';
+import { filesHeadline, filesOfPeriod, type PeriodCommit } from '../historyFiles';
+import { checkAnswer } from '../groundedAnswer';
+import { answerIntro, answerItems, evidenceText, gatherEvidence, parseModelAnswer, validModelLines, remoteOf, searchTerms, topicOf, type AnswerItem, type Evidence, type Lang, type Topic } from '../historyEvidence';
+import { parseHistory, parseRecall, type ChatHit, type HistoryAnswer, type HistoryEntry, type MemoryHit } from '../historyModel';
 import { UI_LOCALE } from '../locale';
 import { memoryOf, sessionDetailFrom } from '../memoryModel';
-import { remoteToWeb, type RepoWeb } from '../refLinks';
+import { fileAtCommitUrl, remoteToWeb, type RepoWeb } from '../refLinks';
 import { duration, timeAnswer, timeSpent } from '../historyTime';
 import { useNavigation, useQuery } from '../store/hooks';
 import type { SessionLinks } from '../useSessionLinks';
@@ -16,6 +21,8 @@ import type { ModelReply } from './ModelAnswer';
 import SessionLink from './SessionLink';
 
 const SEARCHES = 4;
+/** The newest commits of a period whose files a files question reads. */
+const FILE_COMMITS = 60;
 const AS_JSON = { format: 'json' } as const;
 
 function readHistory(result: { isError: boolean; structuredContent: unknown } | null): HistoryAnswer | null {
@@ -50,7 +57,20 @@ export function useEvidence(question: string, bounds: Record<string, string>, fi
     return gatherEvidence(topic, answers, mems, remote);
   }, [waiting, stamp, topic, remote]); // eslint-disable-line react-hooks/exhaustive-deps
   const repo = useMemo(() => remoteToWeb(remote), [remote]);
-  return { topic, evidence, waiting, remote, repo };
+  // Every search's turns, commits and chats in one list each, for the cards under the answer.
+  const merged = useMemo(() => {
+    const entries: HistoryEntry[] = [];
+    const chats: ChatHit[] = [];
+    const seen = new Set<string>();
+    for (const a of results.map(readHistory)) {
+      if (a?.kind !== 'search') continue;
+      for (const e of a.entries) if (!seen.has(`e|${e.kind}|${e.id}`)) { seen.add(`e|${e.kind}|${e.id}`); entries.push(e); }
+      for (const c of a.chats) if (!seen.has(`c|${c.session}|${c.atMs}`)) { seen.add(`c|${c.session}|${c.atMs}`); chats.push(c); }
+    }
+    entries.sort((a, b) => b.atMs - a.atMs);
+    return { entries, chats };
+  }, [stamp]); // eslint-disable-line react-hooks/exhaustive-deps
+  return { topic, evidence, waiting, remote, repo, entries: merged.entries, chats: merged.chats };
 }
 
 const KIND_ICON: Record<Evidence['kind'], string> = { turn: 'comment', commit: 'git-commit', chat: 'comment-discussion', memory: 'lightbulb' };
@@ -161,7 +181,9 @@ export function GroundedAnswer({ topic, evidence, lang, model, repo, links }: { 
   const [open, setOpen] = useState<Open>(null);
   const [flash, setFlash] = useState<number | null>(null);
   const own: AnswerItem[] = useMemo(() => answerItems(evidence), [evidence]);
-  const modelLines = useMemo(() => (model && model.text ? parseModelAnswer(model.text, evidence.length) : null), [model, evidence.length]);
+  // The model may only word what the sources hold: a line without a citation is dropped, and with none left the page's own answer stays.
+  const modelLines = useMemo(() => (model && model.text ? validModelLines(parseModelAnswer(checkAnswer(model.text, evidenceText(evidence), topic.words.join(' '), lang).text, evidence.length)) : null), [model, evidence, topic, lang]);
+  const rejected = model !== null && model.phase === 'done' && modelLines === null;
   const cite = (n: number) => {
     setFlash(n);
     document.getElementById(`ga-source-${n}`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
@@ -191,11 +213,12 @@ export function GroundedAnswer({ topic, evidence, lang, model, repo, links }: { 
             {own.map((item, i) => <li key={i}><span className="ga-item-text">{item.text}</span><Cites cites={item.cites} onCite={cite} /></li>)}
           </ul>
         )}
+        {rejected && <p className="hint ga-method" data-testid="model-rejected"><Icon name="info" /> The model's answer did not cite these sources, so ax shows its own.</p>}
       </>
     );
   }
   return (
-    <div className="ga" data-testid="grounded-answer" data-done={!model || model.phase === 'done'}>
+    <div className="ga" data-testid="grounded-answer" data-done={!model || model.phase === 'done' || modelLines === null}>
       {body}
       {evidence.length > 0 && (
         <details className="ga-sources" open>
@@ -245,6 +268,91 @@ export function TimeSpentAnswer({ since, until, periodName, lang, filters, links
           {t.chats.length > 12 && <li className="hint">and {t.chats.length - 12} shorter chats</li>}
         </ol>
       )}
+      <SourceBlade open={open} links={links} onClose={() => setOpen(null)} />
+    </div>
+  );
+}
+
+/**
+ * "Which files changed today?": the files of the period's commits as a tree, each
+ * with its status, line counts, the commits that touched it (a commit opens in a
+ * blade) and links to the Files page and the forge. Worked out, never written
+ * by the model.
+ */
+export function FilesChangedAnswer({ since, until, periodName, lang, filters, links }: { since: string | null; until: string | null; periodName: string; lang: Lang; filters: Record<string, string>; links: SessionLinks }) {
+  const { id: connectionId } = useActiveConnection();
+  const nav = useNavigation();
+  const now = new Date();
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const args = useMemo(() => ({ since: since ?? '2000-01-01', until: until ?? today, limit: 2000, ...AS_JSON, ...filters }), [since, until, today, JSON.stringify(filters)]); // eslint-disable-line react-hooks/exhaustive-deps
+  const q = useQuery('ax_history', args, { maxAgeMs: 30_000 });
+  const answer = readHistory(q.result);
+  const remote = q.result && !q.result.isError ? remoteOf([q.result.structuredContent]) : null;
+  const repo = useMemo(() => remoteToWeb(remote), [remote]);
+  const list = useMemo(() => (answer?.kind === 'overview' ? answer.days.flatMap((d) => d.commits).sort((a, b) => b.atMs - a.atMs).slice(0, FILE_COMMITS) : []), [answer]);
+  const [read, setRead] = useState<{ key: string; commits: PeriodCommit[] } | null>(null);
+  const key = list.map((c) => c.hash).join(',');
+  useEffect(() => {
+    if (!answer) return undefined;
+    let live = true;
+    void Promise.all(list.map(async (c) => {
+      try {
+        const r = await callTool(connectionId, 'ax_history', { id: c.hash, diffChars: 1, ...(c.folder ? { folder: c.folder } : {}) });
+        const detail = r.isError ? null : parseCommitDetail(r.structuredContent);
+        return { hash: c.hash, atMs: c.atMs, subject: c.subject, folder: c.folder, files: detail?.files ?? [] };
+      } catch {
+        return { hash: c.hash, atMs: c.atMs, subject: c.subject, folder: c.folder, files: [] };
+      }
+    })).then((commits) => { if (live) setRead({ key, commits }); });
+    return () => { live = false; };
+  }, [connectionId, key, answer !== null]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [open, setOpen] = useState<Open>(null);
+  const [closed, setClosed] = useState<ReadonlySet<string>>(new Set());
+  const files = useMemo(() => (read && read.key === key ? filesOfPeriod(read.commits) : null), [read, key]);
+  const byPath = useMemo(() => new Map((files ?? []).map((f) => [f.path, f])), [files]);
+  const rows = useMemo(() => commitTreeRows(files ?? [], closed), [files, closed]);
+  if ((q.loading && !answer) || (answer && files === null)) return <Thinking label="Reading the changed files" />;
+  if (!answer || answer.kind !== 'overview' || files === null) return <p className="hint">The history of that period could not be read.</p>;
+  const total = diffStat(files);
+  return (
+    <div className="ga ga-files" data-testid="files-answer" data-done="true">
+      <p className="ga-intro"><strong>{filesHeadline(files, new Set(files.flatMap((f) => f.commits.map((c) => c.hash))).size, periodName, lang)}</strong>{files.length > 0 && <span className="hint"> +{total.added} / −{total.removed}</span>}</p>
+      {files.length > 0 && (
+        <ul className="cm-rows ga-file-tree" role="tree" aria-label="Changed files">
+          {/* fixed-list: the files of one period's commits, at most 60 commits */}
+          {rows.map((r) => {
+            const pad = { paddingLeft: `${r.depth * 16 + (r.kind === 'folder' ? 6 : 24)}px` };
+            if (r.kind === 'folder') {
+              return (
+                <li key={r.key} role="none">
+                  <button type="button" role="treeitem" aria-expanded={r.open} className="cm-row cm-folder" style={pad} onClick={() => setClosed((c) => { const n = new Set(c); if (n.has(r.path)) n.delete(r.path); else n.add(r.path); return n; })}>
+                    <Icon name={r.open ? 'chevron-down' : 'chevron-right'} className="cm-chev" />
+                    <Icon name={r.open ? 'folder-opened' : 'folder'} />
+                    <span className="cm-name mono">{r.label}</span>
+                    <span className="cm-nums">{r.files} · <span className="cm-add">+{r.added}</span> <span className="cm-del">−{r.removed}</span></span>
+                  </button>
+                </li>
+              );
+            }
+            const f = byPath.get(r.file.path)!;
+            const latest = f.commits[0]!;
+            const web = fileAtCommitUrl(repo, latest.hash, f.path);
+            return (
+              <li key={r.key} role="none" className="ga-file-row">
+                <span className="cm-row cm-file" style={pad} role="treeitem">
+                  <span className={`cm-status cm-status--${f.status ?? 'x'}`} title={statusName(f.status)} aria-label={statusName(f.status)}>{f.status ?? '•'}</span>
+                  <button type="button" className="ga-link cm-name mono" title={`Open ${f.path} on the Files page`} onClick={() => nav.go('code-files', f.path)}>{r.name}</button>
+                  {f.binary ? <span className="cm-binary">binary</span> : <span className="cm-nums"><span className="cm-add">+{f.added}</span> <span className="cm-del">−{f.removed}</span></span>}
+                  {f.commits.slice(0, 3).map((c) => <HashChip key={c.hash} hash={c.hash} onOpen={() => setOpen({ kind: 'commit', hash: c.hash })} />)}
+                  {f.commits.length > 3 && <span className="hint">+{f.commits.length - 3}</span>}
+                </span>
+                {web && <OutLink href={web} className="cm-file-out" title={`Open ${f.path} on ${new URL(web).host}`}><Icon name="link-external" /></OutLink>}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <p className="hint ga-method"><Icon name="info" /> {lang === 'nl' ? 'Uit de commits van die periode (git), in de mappen waarin je chats liepen.' : 'From the commits of that period (git), in the folders your chats ran in.'}</p>
       <SourceBlade open={open} links={links} onClose={() => setOpen(null)} />
     </div>
   );

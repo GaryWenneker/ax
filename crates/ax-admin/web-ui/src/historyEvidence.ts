@@ -2,7 +2,7 @@
 // answer built from that evidence: one item per piece of work, said as what was
 // done, each citing its sources. Pure, so it is tested with node.
 
-import type { ChatHit, HistoryAnswer, HistoryEntry, MemoryHit } from './historyModel.ts';
+import type { ChatHit, HistoryAnswer, HistoryChat, HistoryDay, HistoryEntry, HistoryTurn, MemoryHit } from './historyModel.ts';
 import { findRefs, remoteToWeb, type Ref, type RepoWeb } from './refLinks.ts';
 
 export type Lang = 'nl' | 'en';
@@ -404,4 +404,66 @@ export function rankChats(chats: readonly ChatHit[], topic: Topic, sinceMs: numb
     .sort((a, b) => b.hits - a.hits || a.i - b.i);
   for (const { c } of ranked) if (!kept.some((k) => nearDuplicate(k.snippet, c.snippet))) kept.push(c);
   return kept;
+}
+
+/**
+ * The evidence of a period without a topic ("what did I do yesterday?"): its
+ * chats (title, latest answer) and commits, the busiest chats and newest commits
+ * first, near-identical ones once, numbered for citations.
+ */
+export function overviewEvidence(days: readonly HistoryDay[], remote: string | null, max = 12): Evidence[] {
+  const repo = remoteToWeb(remote);
+  const chats = new Map<string, { chat: HistoryChat; turns: HistoryTurn[] }>();
+  const out: (Omit<Evidence, 'n'> & { rank: number })[] = [];
+  for (const d of days) {
+    for (const c of d.chats) {
+      const key = `${c.project}|${c.session}`;
+      const old = chats.get(key);
+      if (old) old.turns.push(...c.turns);
+      else chats.set(key, { chat: c, turns: [...c.turns] });
+    }
+    for (const c of d.commits) {
+      out.push({ kind: 'commit', id: c.hash, atMs: c.atMs, title: c.subject, outcome: null, session: null, project: c.folder, files: [], commits: [], refs: findRefs(c.subject, repo), score: 0, memoryKind: null, rank: 1 + c.atMs / 1e13 });
+    }
+  }
+  for (const { chat, turns } of chats.values()) {
+    const sorted = [...turns].sort((a, b) => b.atMs - a.atMs);
+    const last = sorted[0];
+    if (!last) continue;
+    const request = cleanTitle(sorted.find((t) => t.request.trim())?.request ?? '') ?? '';
+    const title = chat.title?.trim() || shorten(request, 120) || 'Chat';
+    const answer = sorted.find((t) => t.answer?.trim())?.answer ?? null;
+    out.push({
+      kind: 'chat', id: `${chat.session}|${last.atMs}`, atMs: last.atMs, title, outcome: answer ? shorten(answer, 220) : null,
+      session: chat.session || null, project: chat.sourceDir ?? chat.project, files: [], commits: [], refs: findRefs(`${title} ${answer ?? ''}`, repo),
+      score: 0, memoryKind: null, rank: 1.2 + Math.min(turns.length, 10) / 10 + last.atMs / 1e13,
+    });
+  }
+  out.sort((a, b) => b.rank - a.rank);
+  const kept: typeof out = [];
+  for (const e of out) {
+    if (kept.some((k) => nearDuplicate(k.title, e.title))) continue;
+    kept.push(e);
+    if (kept.length >= max) break;
+  }
+  return kept.map(({ rank: _rank, ...e }, i) => ({ ...e, n: i + 1 }));
+}
+
+/**
+ * The model's lines that may be shown: bullets that cite at least one source;
+ * other lines only beside such bullets. Null when no bullet survives, so the
+ * page shows its own answer instead.
+ */
+export function validModelLines(lines: readonly ModelLine[] | null): ModelLine[] | null {
+  if (!lines) return null;
+  const bullets = lines.filter((l) => l.bullet && l.cites.length > 0);
+  if (bullets.length === 0) return null;
+  const firstPara = lines.find((l) => !l.bullet && !/\d/.test(l.text));
+  return firstPara ? [firstPara, ...bullets] : bullets;
+}
+
+/** The evidence as the text a model answer is checked against: every number, name, file, hash and ref it holds. */
+export function evidenceText(evidence: readonly Evidence[]): string {
+  const day = (ms: number) => (ms ? new Date(ms).toISOString().slice(0, 10) : '');
+  return evidence.map((e) => `[${e.n}] ${day(e.atMs)} ${e.kind} ${e.title} ${e.outcome ?? ''} ${e.id} ${e.files.join(' ')} ${e.commits.join(' ')} ${e.refs.map((r) => r.label).join(' ')}`).join('\n');
 }

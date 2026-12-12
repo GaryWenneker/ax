@@ -106,3 +106,19 @@ test('result lists: period, clean titles, candidates last, relevance', async () 
   ], topic, day('2026-12-11') - 36e6, null);
   assert.deepEqual(chats.map((c) => c.snippet), ['Put the memory in the vault', 'Words here']);
 });
+
+test('model lines without a citation are dropped; numbers in prose are not trusted', async () => {
+  const { validModelLines, overviewEvidence } = await import('./historyEvidence.ts');
+  const lines = parseModelAnswer('Vandaag is er 10.5 uur gewerkt.\n- documentatie\n- PHP code\n- Vault opgeslagen [2]', 3);
+  assert.deepEqual(validModelLines(lines), [{ bullet: true, text: 'Vault opgeslagen', cites: [2] }]);
+  assert.equal(validModelLines(parseModelAnswer('- documentatie\n- PHP code', 3)), null);
+  const ok = validModelLines(parseModelAnswer('Dit is gedaan:\n- a [1]', 1))!;
+  assert.equal(ok[0]!.text, 'Dit is gedaan:');
+
+  const days = [{ day: '2026-12-11', requests: 2, commits: [{ atMs: day('2026-12-11'), hash: 'abc1234', subject: 'Vault: keep engrams (#7)', folder: '/p' }], chats: [
+    { project: '/p', session: 's1', title: null, agent: 'claude', sourceDir: null, turns: [{ atMs: day('2026-12-11'), turn: 't', request: '<relay from="x">Fix the vault</relay>', answer: 'Fixed the vault.' }] },
+  ] }];
+  const ev = overviewEvidence(days, 'git@github.com:a/b.git');
+  assert.deepEqual(ev.map((e) => [e.n, e.kind, e.title]), [[1, 'chat', 'Fix the vault'], [2, 'commit', 'Vault: keep engrams (#7)']]);
+  assert.equal(ev[1]!.refs[0]!.url, 'https://github.com/a/b/issues/7');
+});

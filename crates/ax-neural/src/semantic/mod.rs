@@ -13,6 +13,7 @@ pub mod download;
 #[cfg(feature = "neural-tract")]
 mod embed;
 pub mod memory;
+pub mod grounded;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};

@@ -740,6 +740,27 @@ impl JobView {
     /// The answer as the Admin and `ax_answer` show it: reaction apart, text without it.
     pub fn answer_json(&self) -> Value {
         let (reaction, text) = split_reaction(&self.raw);
+        // An answer is checked against its evidence: what the evidence does not hold is
+        // never shown (see `grounded`).
+        let mut dropped = 0;
+        let text = match (self.kind, self.data.get("evidence").and_then(Value::as_str)) {
+            (JobKind::Answer, Some(evidence)) => {
+                let question = self
+                    .data
+                    .get("question")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let checked =
+                    super::grounded::check_answer(&text, evidence, question, is_dutch(question));
+                dropped = checked.dropped;
+                if checked.empty && !self.done {
+                    String::new()
+                } else {
+                    checked.text
+                }
+            }
+            _ => text,
+        };
         json!({
             "job": self.job,
             "text": text,
@@ -957,7 +978,8 @@ pub fn start_answer(
             answer_user_turn(question, &context)
         )),
         400,
-        Value::Null,
+        // The evidence goes with the job: every poll checks the answer against it.
+        json!({ "evidence": context, "question": question }),
     )
 }
 

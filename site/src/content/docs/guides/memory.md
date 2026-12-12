@@ -582,6 +582,12 @@ A **period in the question** ("gisteren", "vorige week", "in het verleden") wins
 
 **How much time?** A question such as "hoeveel tijd is er gisteren besteed?" is worked out from the request times, never guessed: per chat, the time between requests less than 15 minutes apart counts, a request on its own counts 2 minutes, and time when chats ran side by side counts once. The answer shows the total, how it was worked out, the time per agent, and each chat with its time, requests and span, linked to the chat. The answer model does not write this answer.
 
+**Which files changed?** A question such as "welke bestanden zijn vandaag aangepast" is answered from the real commits of the period (in the folders your chats ran in), never by the model: the files as a tree, each with its status (**A**dded, **M**odified, **D**eleted, **R**enamed), its added and removed lines, the commits that touched it (a hash opens the commit) and links to the Files page and the forge.
+
+![AX Admin History: the files changed yesterday as a tree with status, lines and commits](/screenshots/ax-admin-detail-history-files.png)
+
+**The model never makes things up.** ax gathers the evidence and computes what can be computed (file lists, counts, time spent, dates, hashes, session names); the model only words it. Every answer it writes is checked against its evidence before you see it, in ax (`ax_answer`) and again in AX Admin: a line that names a file, code name, commit, number or date the evidence does not hold is dropped, and with numbered evidence every bullet must cite a source. When nothing survives, or nothing was found, the answer says *Nothing found for …* or shows ax's own answer.
+
 The **Chats** and **Memories** lists under the answer keep to the period, put the closest matches first, give a relayed or wrapped message its readable title (or leave it out when it has none), and list unconfirmed *Candidate* memories after the confirmed ones. Their sessions are shown by name and open the chat in a blade; their commits open the commit.
 
 ![AX Admin History: an answer as a list of what was done, each line citing its numbered sources](/screenshots/ax-admin-detail-history-answer.png)

@@ -176,3 +176,15 @@ export function timeAnswer(t: TimeSpent, periodName: string, lang: 'nl' | 'en'):
       method: 'Worked out from the request times: per chat, the time between requests less than 15 minutes apart counts, a lone request counts 2 minutes, and time when chats ran side by side counts once.',
     };
 }
+
+const NL_PERIOD: Record<string, string> = {
+  'All time': 'In totaal', Today: 'Vandaag', Yesterday: 'Gisteren', 'This week': 'Deze week', 'Last week': 'Vorige week',
+  'Last 30 days': 'De afgelopen 30 dagen', 'This month': 'Deze maand', 'Last month': 'Vorige maand', Dates: 'In die periode',
+  'The day before yesterday': 'Eergisteren',
+};
+
+/** A period's label as the first words of a sentence in the answer's language. */
+export function periodWords(label: string, lang: 'nl' | 'en'): string {
+  if (lang === 'nl') return NL_PERIOD[label] ?? label;
+  return label === 'All time' ? 'In all history' : label === 'Dates' ? 'In that period' : label;
+}
