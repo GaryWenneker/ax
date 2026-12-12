@@ -594,6 +594,17 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
     },
   },
   {
+    // Settings → Answer model: ax's local model and the vendor CLIs of this machine, with their state,
+    // a Test button and, for a CLI that is missing, the official install and sign-in commands for this OS.
+    name: 'ax-admin-detail-answer-model', route: '/#/system/settings/answer-model',
+    ready: async (page) => {
+      await expect(page.getByTestId('answer-model')).toBeVisible();
+      await expect(page.getByTestId('backend-claude')).toBeVisible({ timeout: 30_000 });
+      await page.getByTestId('backend-local').scrollIntoViewIfNeeded();
+      await page.waitForTimeout(800);
+    },
+  },
+  {
     // History with an answer model on: the model's reaction on the question and its Markdown answer.
     // Needs an answer model installed in the e2e sandbox (AX_MODELS_DIR); it waits for the whole answer.
     name: 'ax-admin-detail-history-model-answer', route: '/#/memory/history',
