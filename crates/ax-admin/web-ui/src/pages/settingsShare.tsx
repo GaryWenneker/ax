@@ -8,6 +8,7 @@ import {
 import { useToast } from '../store/hooks';
 import Icon from '../ui/Icon';
 import { Head, Problem, useAccess, type Ask } from './settingsAccess';
+import { UI_LOCALE } from '../locale.ts';
 
 export const SHARE_SECTION = 'policy-share';
 
@@ -161,7 +162,7 @@ export function SharePanel() {
 
           <h3 className="stg-sub">Sync now</h3>
           <dl className="stg-server" data-testid="share-status">
-            <div><dt>Last sync</dt><dd>{share.lastSyncAt ? new Date(share.lastSyncAt).toLocaleString() : 'never'}</dd></div>
+            <div><dt>Last sync</dt><dd>{share.lastSyncAt ? new Date(share.lastSyncAt).toLocaleString(UI_LOCALE) : 'never'}</dd></div>
             {share.lastError && <div><dt>Last problem</dt><dd><Badge icon="warning" label="failed" tone="warn" /> {share.lastError}</dd></div>}
           </dl>
           <div className="acc-actions">

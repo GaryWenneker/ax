@@ -29,6 +29,7 @@ import { Skeleton } from '../ui/Layout';
 import { failureOf } from '../viewState';
 import Code from '../components/Code';
 import { Growing } from '../ui/InfiniteScroll';
+import { UI_LOCALE } from '../locale.ts';
 
 type Answer = { structuredContent: unknown };
 type Refusal = ReturnType<typeof saveRefusal>;
@@ -313,7 +314,7 @@ function History({ name, live, opened, onRestored }: { name: string | null; live
                   <tr key={revision.version}>
                     <th scope="row" className="num">v{revision.version}{revision === newest ? ' (stored now)' : ''}</th>
                     <td>{revision.actor}</td>
-                    <td>{revision.createdAt ? new Date(revision.createdAt).toLocaleString() : 'not recorded'}</td>
+                    <td>{revision.createdAt ? new Date(revision.createdAt).toLocaleString(UI_LOCALE) : 'not recorded'}</td>
                     <td className="orch-facts">
                       {revision !== newest && (
                         <>

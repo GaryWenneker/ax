@@ -53,6 +53,7 @@ import SettingsSelect from './SettingsSelect';
 import { AS_OF_COMMIT_MS, acceptsLiveMerge, asOfFromSlider, graphSource, sliderFromAsOf } from './graphAsOf';
 import { exposeGraphNodes, markGraphSettled, screenNodes } from './graphProbe';
 import { FrameGovernor, motionEdgeLimit, type MotionLevel } from './frameGovernor';
+import { UI_LOCALE } from '../locale.ts';
 
 interface SimNode extends GraphNode {
   x: number;
@@ -1757,7 +1758,7 @@ export default function GraphView({ toolbarStart }: { toolbarStart?: ReactNode }
               className="graph-meta"
               title={`${meta.truncated ? 'The best-connected nodes, up to the density limit.' : 'Every node.'}${meta.palette === 'project' ? ' Colour = project.' : ''}`}
             >
-              {nodesShown.toLocaleString()} of {totalNodes.toLocaleString()} nodes · {edgeCount.toLocaleString()} edges
+              {nodesShown.toLocaleString(UI_LOCALE)} of {totalNodes.toLocaleString(UI_LOCALE)} nodes · {edgeCount.toLocaleString(UI_LOCALE)} edges
             </span>
           )}
         </div>
@@ -1834,7 +1835,7 @@ export default function GraphView({ toolbarStart }: { toolbarStart?: ReactNode }
               onChange={(e) => setAsOfDraft(asOfFromSlider(Number(e.target.value), Date.now()))}
             />
             <span className="graph-density-value">
-              {!asOfSupported || asOfDraft == null ? 'now' : new Date(asOfDraft).toLocaleDateString()}
+              {!asOfSupported || asOfDraft == null ? 'now' : new Date(asOfDraft).toLocaleDateString(UI_LOCALE)}
             </span>
           </label>
           {stepIndex >= 5 && (

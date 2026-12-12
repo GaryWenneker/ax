@@ -70,3 +70,62 @@ export function takeVaultSession(storage: Storage | null): string {
     return '';
   }
 }
+
+// ---------- A session's name, wherever its id is shown ----------
+
+/** A first line cut to one readable label. */
+function oneLine(text: string, max = 90): string {
+  const line = text.replace(/\s+/g, ' ').trim();
+  return line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line;
+}
+
+/**
+ * The real name of a session: its objective, its title, else its first request.
+ * Null when it has none of those (a generated "claude session" label is no name).
+ * A title that is a client wrapper (`<command-name>…`) names nothing.
+ */
+export function realSessionName(s: { objective?: string | null; title?: string | null; firstRequest?: string | null }): string | null {
+  for (const candidate of [s.objective, s.title, s.firstRequest]) {
+    const line = oneLine(candidate ?? '');
+    if (line && !line.startsWith('<')) return line;
+  }
+  return null;
+}
+
+/** The real names of the listed sessions, by id; a session without one is left out. */
+export function listedSessionNames(sessions: readonly { id: string; objective?: string | null; title?: string | null }[]): ReadonlyMap<string, string> {
+  const names = new Map<string, string>();
+  for (const s of sessions) {
+    const name = realSessionName(s);
+    if (name) names.set(s.id, name);
+  }
+  return names;
+}
+
+export interface ResolvedSessionName {
+  /** What the link says. */
+  name: string;
+  /** False while the link shows the short id because no name is known (yet). */
+  named: boolean;
+}
+
+/**
+ * The name a session link shows, best first: the session list's name, a name the
+ * page already holds (`hint`, such as a History chat's title), the name looked up
+ * for this id, else the short id.
+ */
+export function resolveSessionName(id: string, sources: { listed?: ReadonlyMap<string, string>; hint?: string | null | undefined; fetched?: string | null | undefined }): ResolvedSessionName {
+  const listed = sources.listed?.get(id);
+  if (listed) return { name: listed, named: true };
+  const hint = realSessionName({ title: sources.hint ?? null });
+  if (hint) return { name: hint, named: true };
+  const fetched = realSessionName({ title: sources.fetched ?? null });
+  if (fetched) return { name: fetched, named: true };
+  return { name: shortSessionId(id), named: false };
+}
+
+/** True when the id still needs a lookup: no list name and no hint, and not looked up yet. */
+export function needsSessionLookup(id: string, sources: { listed?: ReadonlyMap<string, string>; hint?: string | null | undefined }, looked: ReadonlySet<string>): boolean {
+  if (!id || looked.has(id)) return false;
+  return !sources.listed?.get(id) && !realSessionName({ title: sources.hint ?? null });
+}

@@ -131,6 +131,9 @@ if [[ "$AX_E2E_SEEDED" == 1 ]]; then
   seed_ax notes set release-flow --description "How this project is released" --body "Run the Release workflow by hand after CI is green."
   seed_ax notes append release-flow "Publish the site after each release"
   seed_ax notes set billing --description "Money rules for invoices" --body "Amounts are integer cents; never floats."
+  # Memories that History finds by a question in plain words.
+  seed_ax remember --kind decision --title "Invoices round to whole cents" "Invoice totals are rounded to whole cents before they are stored, so the ledger and the invoice agree."
+  seed_ax remember --kind bug_fix --title "Ledger total was off by one cent" "The ledger summed floats; it now sums integer cents."
   cat > "$WORK/seed-writer.yaml" <<'YAML'
 id: e2e-writer
 name: e2e-writer

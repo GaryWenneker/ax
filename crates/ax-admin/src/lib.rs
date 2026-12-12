@@ -9,6 +9,8 @@ pub mod discover;
 pub mod keep_awake;
 pub mod login;
 pub mod mcp;
+pub mod processes;
 pub mod secrets;
 pub mod server;
 pub mod store;
+pub mod update;

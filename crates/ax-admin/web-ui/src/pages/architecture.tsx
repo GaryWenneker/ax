@@ -31,6 +31,7 @@ import { PageCard, PageEmpty, PageShell, Skeleton } from '../ui/Layout';
 import '../styles/pages/insight.css';
 import '../styles/pages/architecture-graph.css';
 import { Growing } from '../ui/InfiniteScroll';
+import { UI_LOCALE } from '../locale.ts';
 
 type Tab = 'map' | 'insights' | 'report';
 type Selection = string | null;
@@ -216,7 +217,7 @@ function InsightsView({ insights, refreshing, onOpen, onAsk }: { insights: Insig
       <div className="arch-layout">
         <div className="arch-side">
           <Detail map={map} selected={selected} godById={godById} communityById={communityById} insights={insights} onSelect={select} onOpen={onOpen} onAsk={onAsk} onClose={() => setSelected(null)} />
-          <PageCard title="Communities" description={`${insights.numCommunities.toLocaleString()} found${insights.numCommunities > insights.communities.length ? `; the ${insights.communities.length.toLocaleString()} largest are listed` : ''}${map.hiddenCommunities ? `, ${map.hiddenCommunities.toLocaleString()} of them not on the map` : ''}.`} className="arch-communities">
+          <PageCard title="Communities" description={`${insights.numCommunities.toLocaleString(UI_LOCALE)} found${insights.numCommunities > insights.communities.length ? `; the ${insights.communities.length.toLocaleString(UI_LOCALE)} largest are listed` : ''}${map.hiddenCommunities ? `, ${map.hiddenCommunities.toLocaleString(UI_LOCALE)} of them not on the map` : ''}.`} className="arch-communities">
             <CommunityList communities={insights.communities} hueOf={hueOf} open={openCommunity} onToggle={toggleCommunity} onOpen={onOpen} />
           </PageCard>
         </div>
@@ -446,11 +447,11 @@ function CommunityDetail({ node, c, map, insights, communityById, onSelect, onOp
           {close}
         </div>
         <div className="detail-badges">
-          <Badge icon="organization" label={`${c.size.toLocaleString()} members`} />
+          <Badge icon="organization" label={`${c.size.toLocaleString(UI_LOCALE)} members`} />
           {links.length > 0 && <Badge icon="git-compare" label={`${links.length} surprising`} tone="warn" />}
         </div>
         <dl className="detail-meta">
-          <dt>Size</dt><dd>#{rank.toLocaleString()} of {insights.communities.length.toLocaleString()} communities</dd>
+          <dt>Size</dt><dd>#{rank.toLocaleString(UI_LOCALE)} of {insights.communities.length.toLocaleString(UI_LOCALE)} communities</dd>
           {share !== null && <><dt>Share</dt><dd>{share < 0.1 ? '< 0.1' : share.toFixed(1)}% of all symbols</dd></>}
           <dt>Id</dt><dd className="mono">{c.id}</dd>
         </dl>
@@ -544,7 +545,7 @@ const CommunityList = memo(function CommunityList({ communities, hueOf, open, on
       {matching.length > shown.length && (
         <div className="arch-more">
           <button type="button" className="btn btn-subtle btn-sm" onClick={() => setLimit((l) => l + COMMUNITY_PAGE * 4)}>
-            Show {Math.min(COMMUNITY_PAGE * 4, matching.length - shown.length).toLocaleString()} more <span className="hint">of {(matching.length - shown.length).toLocaleString()}</span>
+            Show {Math.min(COMMUNITY_PAGE * 4, matching.length - shown.length).toLocaleString(UI_LOCALE)} more <span className="hint">of {(matching.length - shown.length).toLocaleString(UI_LOCALE)}</span>
           </button>
         </div>
       )}

@@ -123,10 +123,21 @@ export function parseHistory(raw: unknown): HistoryAnswer | null {
 }
 
 /** The periods the page offers, with the words ax reads (English and Dutch work alike). */
-export const PERIODS = ['today', 'yesterday', 'this week', 'last week', 'last 30 days', 'this month', 'last month', 'custom'] as const;
+export const PERIODS = ['all', 'today', 'yesterday', 'this week', 'last week', 'last 30 days', 'this month', 'last month', 'custom'] as const;
 export type Period = typeof PERIODS[number];
 
 const DAY_MS = 86_400_000;
+
+/** The first day "All time" covers: before any ax history. */
+export const ALL_START = '2000-01-01';
+
+/** Empty windows in a row after which "All time" stops reading older weeks. */
+export const EMPTY_WINDOWS_TO_STOP = 12;
+
+/** The since/until a call sends for a period; nothing for "All time". */
+export function periodArgs(period: Period, start: string, end: string): Record<string, string> {
+  return period === 'all' ? {} : { since: start, until: end };
+}
 
 /** The first local day a period covers, for paging it in windows. */
 export function periodStart(period: Period, now: number, from: string): string {
@@ -134,6 +145,7 @@ export function periodStart(period: Period, now: number, from: string): string {
   const midnight = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
   const monday = midnight - ((d.getDay() + 6) % 7) * DAY_MS;
   switch (period) {
+    case 'all': return ALL_START;
     case 'today': return dayOf(midnight);
     case 'yesterday': return dayOf(midnight - DAY_MS);
     case 'this week': return dayOf(monday);
@@ -187,4 +199,125 @@ export function folderName(path: string | null): string {
   if (!path) return '';
   const parts = path.split(/[\\/]/).filter(Boolean);
   return parts[parts.length - 1] ?? path;
+}
+
+/** One memory a free-text search found: a decision, fix, lesson, or an agent turn. */
+export interface MemoryHit {
+  id: string;
+  kind: string;
+  title: string;
+  excerpt: string;
+  createdAt: number | null;
+  /** Found by meaning (semantic search), not only by its words. */
+  byMeaning: boolean;
+}
+
+/** The matches of an `ax_recall` answer. */
+export function parseRecall(raw: unknown): MemoryHit[] {
+  if (!isRecord(raw)) return [];
+  return list(raw.matches).filter(isRecord).map((m) => {
+    const why = isRecord(m.why) ? m.why : null;
+    const signals = why ? strings(why.signals) : strings(m.signals);
+    const created = typeof m.createdAt === 'number' ? m.createdAt : null;
+    return {
+      id: str(m.id), kind: str(m.kind), title: str(m.title) || str(m.id), excerpt: str(m.excerpt),
+      createdAt: created === null ? null : created < 1e12 ? created * 1000 : created,
+      byMeaning: signals.includes('semantic'),
+    };
+  }).filter((m) => m.id !== '');
+}
+
+const PERIOD_WORDS = /\b(vandaag|gisteren|eergisteren|deze week|vorige week|afgelopen week|deze maand|vorige maand|afgelopen maand|afgelopen \d+ dagen|laatste \d+ dagen|today|yesterday|this week|last week|past week|this month|last month|past month|(last|past) \d+ days)\b/i;
+const QUESTION_WORDS = /^(wat|wie|wanneer|waarom|hoe|welke|waar|heb|hebben|is|zijn|kun|kan|what|who|when|why|how|which|where|did|do|does|have|has|is|are|can)\b/i;
+
+/** The text names a period ("gisteren", "last week"); the server reads the period from it. */
+export function namesPeriod(text: string): boolean {
+  return PERIOD_WORDS.test(text);
+}
+
+/** The text reads as a question or a sentence, not a name to look up. */
+export function isQuestion(text: string): boolean {
+  const t = text.trim();
+  if (!t) return false;
+  if (t.endsWith('?') || namesPeriod(t) || QUESTION_WORDS.test(t)) return true;
+  return t.split(/\s+/).length >= 4;
+}
+
+// ---------- The timeline of one day ----------
+
+/** One row on a day's timeline: a chat, a single commit, or a burst of commits in a row. */
+export type TimelineItem =
+  | { kind: 'chat'; atMs: number; chat: HistoryChat }
+  | { kind: 'commit'; atMs: number; commit: HistoryCommit }
+  | { kind: 'burst'; atMs: number; firstMs: number; commits: HistoryCommit[] };
+
+/** Commits in a row, with no chat between them, that fold into one burst. */
+export const BURST_MIN = 3;
+
+/**
+ * A day's chats and commits on one timeline, newest first. A chat stands at its
+ * latest request. `BURST_MIN` or more commits in a row with no chat between
+ * them fold into one burst.
+ */
+export function timelineOf(day: HistoryDay, burstMin = BURST_MIN): TimelineItem[] {
+  const chats = day.chats.map((chat) => ({ kind: 'chat' as const, atMs: Math.max(0, ...chat.turns.map((t) => t.atMs)), chat }));
+  const commits = day.commits.map((commit) => ({ kind: 'commit' as const, atMs: commit.atMs, commit }));
+  // A chat sorts before a commit at the same moment: the work led to the commit.
+  const all = [...chats, ...commits].sort((a, b) => b.atMs - a.atMs || (a.kind === b.kind ? 0 : a.kind === 'chat' ? -1 : 1));
+  const out: TimelineItem[] = [];
+  let run: HistoryCommit[] = [];
+  const flush = () => {
+    if (run.length >= burstMin) out.push({ kind: 'burst', atMs: run[0]!.atMs, firstMs: run[run.length - 1]!.atMs, commits: run });
+    else for (const commit of run) out.push({ kind: 'commit', atMs: commit.atMs, commit });
+    run = [];
+  };
+  for (const item of all) {
+    if (item.kind === 'commit') { run.push(item.commit); continue; }
+    flush();
+    out.push(item);
+  }
+  flush();
+  return out;
+}
+
+/** The repositories a burst of commits went to, by folder name, most commits first. */
+export function burstRepos(commits: readonly HistoryCommit[]): string[] {
+  const counts = new Map<string, number>();
+  for (const c of commits) {
+    const name = folderName(c.folder);
+    if (name) counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([name]) => name);
+}
+
+/** Within this long after a chat's last request, a commit in its folder counts as following from it. */
+export const FOLLOW_MS = 3 * 3_600_000;
+
+/**
+ * The commits that followed a chat: made in the chat's folder (or with no folder
+ * known), from its first request until `FOLLOW_MS` after its last; newest first.
+ */
+export function commitsAfterChat(chat: HistoryChat, commits: readonly HistoryCommit[]): HistoryCommit[] {
+  if (chat.turns.length === 0) return [];
+  const times = chat.turns.map((t) => t.atMs);
+  const from = Math.min(...times);
+  const until = Math.max(...times) + FOLLOW_MS;
+  const folder = folderName(chat.sourceDir ?? chat.project);
+  return commits
+    .filter((c) => c.atMs >= from && c.atMs <= until && (!c.folder || !folder || folderName(c.folder) === folder))
+    .sort((a, b) => b.atMs - a.atMs);
+}
+
+/** True when a line the server sent was cut: it ends in an ellipsis or fills the line limit. */
+export function looksClipped(text: string | null, limit = 160): boolean {
+  if (!text) return false;
+  const t = text.trimEnd();
+  return t.endsWith('…') || t.endsWith('...') || t.length >= limit - 2;
+}
+
+/** "Today", "Yesterday", or null for an older day, relative to `now`. */
+export function relativeDay(day: string, now: number): string | null {
+  if (day === dayOf(now)) return 'Today';
+  if (day === dayOf(now - DAY_MS)) return 'Yesterday';
+  return null;
 }

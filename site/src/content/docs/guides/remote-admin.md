@@ -263,10 +263,10 @@ The sidebar follows the Command Center (`ax web`): first what you manage (policy
 | | Architecture | `ax_graph`, `ax_insights`, `ax_report` | Map: the code graph as a live force layout (hover, select, filter, density, as-of, domain overlay, export); Insights: subsystems, the most connected symbols and surprising links; Report: the architecture report |
 | | Files | `ax_files` (admin) | The indexed files as a tree, with language, size, symbols and parse problems per file |
 | Reference | Vault | `ax_memory_manage`, `ax_recall`, `ax_history`, `ax_remember` | The memories kept on purpose, newest first, each with the icon and name of its kind. **Scope** switches to the records ax writes by itself (turns, graph changes, file changes) or to everything; the kind menu lists every kind with its count, next to filters by text and on/off, and a memory opens with its full text; a memory names the session it was stored in, with jumps to that session, to its other memories and to its calls; with write access switch off, edit, forget and add; **Ask by meaning** finds memories that answer a question; an open memory shows "Context per recall": its tokens split into title, text, tags and files |
-| | History | `ax_history`, `ax_recall` | What was done when, per day: period buttons (Today, Yesterday, This week, Last week, Last 30 days, This month, Last month, Dates), a field for a topic, file or symbol, and filters for agent, folder or project, commit and session. Each day shows the chats with their requests and answers, and the commits; older weeks load while scrolling. **Memories from this period** searches the memories of the chosen period. See [What did I do when?](/guides/memory/#what-did-i-do-when) |
-| | Project memory | `ax_project_memory` | The [project memory](/guides/project-memory/) of `.agents/memory/`: the index, open, edit and delete a note, **New note**, and **What an agent gets** to preview the preflight block for a prompt. Changes need write access |
+| | History | `ax_history`, `ax_recall` | What was done when: one search box for a question in your own words, a topic, file, symbol or commit; period buttons (All time, Today, Yesterday, This week, Last week, Last 30 days, This month, Last month, Dates) and filters for agent, folder or project, commit and session. With an empty box a timeline per day, its header sticky with the day's counts: chats with agent, folder and requests, commits with short hash, subject and repository, and three or more commits in a row folded into a burst; an open chat shows its requests and answers, the files it touched, the commits that followed, its memories and its session by name; older weeks load while scrolling. A question gets a written answer above the chats, commits and memories it found. See [What did I do when?](/guides/memory/#what-did-i-do-when) |
+| | Project memory | `ax_project_memory` | The [project memory](/guides/project-memory/) of `.ax/memory/`: the index, open, edit and delete a note, **New note**, and **What an agent gets** to preview the preflight block for a prompt. Changes need write access |
 | | Sessions | `ax_sessions` (admin), else `ax_session`, `ax_durable` | With the admin grant: every agent session of the project with its objective, agent, model, decisions, open questions, files and the memories it left behind. A session opens with "Context from ax": the tokens ax put into the agent's context, as a total, one stacked bar and a row per part (policy, code graph, memory, session notes, cache reads, specs, other) that opens to its tools; turns and list rows carry the same count as a badge. A session also shows its own rows of the call log, with a jump to the Call log and to its memories in the Vault. Without it: this connection's own working context |
-| Activity | Call log | `ax_logs` (admin) | MCP calls handled for this project: time, tool, result, duration, tokens and characters sent, tokens saved and file reads avoided; filter by tool, session or failures, a compact table per tool; a call of a known session opens with "Context at this call": what ax had put into that session's context up to and including the call, split the way a session's "Context from ax" is, with the part and the tool of the call marked and opened; a call opens with what was sent to ax and what ax answered (colour-highlighted: JSON, YAML front matter and XML, also XML tags around plain text such as a wrapped prompt; secrets masked), its savings and jumps to its session and to that session's memories; a call an ax part made itself (ax-admin, `ax_sync`, `ax_offline` and the other upkeep tools) carries the tag **internal** and counts in no total |
+| Activity | Call log | `ax_logs` (admin) | MCP calls handled for this project: time, tool, result, duration, tokens and characters sent, tokens saved and file reads avoided; filter by tool, session or failures, a compact table per tool; a call of a known session opens with "Context at this call": what ax had put into that session's context up to and including the call, split the way a session's "Context from ax" is, with the part and the tool of the call marked and opened; a call opens with what was sent to ax and what ax answered, secrets masked and shown as what it is: JSON pretty-printed and coloured, also a piece of a larger JSON that does not parse on its own (an `ax_expand` page, a clipped preview), XML coloured (a long line of it put on lines, also a piece of a document, and XML tags around plain text such as a wrapped prompt), YAML front matter coloured, and Markdown formatted with headings, lists, coloured code blocks and links that open in a new tab; its savings and jumps to its session and to that session's memories; every session shows by its name (its title or first request) with its short id beside it, never as a bare id; in Hardcore mode **Raw data** shows the whole record as a tree that scrolls both ways inside its frame; a call an ax part made itself (ax-admin, `ax_sync`, `ax_offline` and the other upkeep tools) carries the tag **internal** and counts in no total |
 | | Stats | `ax_status`, `ax_cache_status` | Index size, languages, symbol and link kinds, freshness, unresolved references and cache counts, on one screen |
 | | Usage | `ax_logs`, `ax_cost`, `ax_tool_economics`, `ax_budget`, `ax_optimization_advice` (admin) | Dashboard (one screen on a tall window, a scrolling page on a laptop): savings figures for a chosen period (last 100 or 500 calls, today, 7 days) with the exact time span; a chart of saved and sent tokens per time slice with axes, a tooltip per bar and the running total; savings per tool (calls, sent, without ax, saved, % saved); the best call, average and median saving; the budget with month-to-date spend (from twice the budget the ring shows the multiple, such as 12x, and the amount over), and in Pro mode an Edit budget form (amount, currency, dollar rate, working days, on or off) that calls `ax_budget` `action: "set"` after a confirmation, plus Reset and Undo reset, which restart or restore budget counting with `action: "reset"` after a confirmation and delete nothing; what this project saved this month in tokens and in money (at the input price of the reference model), with the number of graph calls, and a sentence that says why when it is 0; tokens and cost for this month (model calls, tokens split by input, output, cache read and cache write, and cost per model) with the latest Pi session below it when there is one, the transcript folders that use was read from (agent, path, found or not, transcripts in it) and an **Import now** button; the busiest tools; and savings advice that names the tool called, what to use instead, one sentence of advice and the avoidable tokens |
 | System | Index & sync | `ax_sync`, `ax_index`, `ax_policy_index`, `ax_files` with `action: "exclusions"` (admin) | Sync, rebuild the index, reload policy, with the outcome of each run. Each one asks first and names the environment. The card Excluded from the index shows the folders that are always skipped, your `exclude` patterns with the file that sets them (`ax.json` or `~/.ax/config.json`), whether git ignore applies and which ignore files it reads, and the dot folders that are indexed anyway |
@@ -382,11 +382,13 @@ Sessions:
 
 History:
 
-![ax-admin History: per day the chats and commits of a period, with filters](/screenshots/ax-admin-page-memory-history.png)
+![ax-admin History: one search box over all history, with the period buttons](/screenshots/ax-admin-page-memory-history.png)
+
+![ax-admin History: a question in plain words, answered from chats, commits and memories](/screenshots/ax-admin-detail-history-question.png)
 
 Project memory:
 
-![ax-admin Project memory: the notes of .agents/memory with a preview of what an agent gets](/screenshots/ax-admin-page-memory-notes.png)
+![ax-admin Project memory: the notes of .ax/memory with a preview of what an agent gets](/screenshots/ax-admin-page-memory-notes.png)
 
 **Activity**
 
@@ -395,6 +397,10 @@ Call log:
 ![ax-admin Call log with an open call](/screenshots/ax-admin-page-activity-logs.png)
 
 ![An open call: what was sent to ax and what it answered, secrets masked](/screenshots/ax-admin-detail-call-exchange.png)
+
+A JSON answer that is a slice of a larger one is indented and coloured all the same; the raw data of the call follows below it:
+
+![An open call: a JSON answer pretty-printed and coloured, and the raw data of the call](/screenshots/ax-admin-detail-call-json.png)
 
 Stats:
 
@@ -752,6 +758,48 @@ For an external OAuth provider, list the subject under `admin_subjects` of the p
 
 The first admin key is made this way. Once you are connected with it, further keys are made, changed and removed on the **Settings** page under [API keys](#api-keys), without a restart.
 
+## Updating
+
+AX Admin checks once every six hours whether a newer ax release exists. It asks the same places as the installers: `getax.wenneker.io/releases/latest.txt`, then the latest release on GitHub. Proxies come from `HTTPS_PROXY` and `HTTP_PROXY`, as for other ax downloads. Offline, or behind a firewall that blocks both, it shows nothing and tries again after an hour. Pre-releases are never offered. `AX_NO_UPDATE_CHECK=1` turns the check off.
+
+When a release is newer than what runs here, a bar at the top of every page says so, and the footer shows a badge next to the AX Admin version. Click the badge to bring the bar back after **Later**.
+
+![AX Admin: the update bar with the new version, the version you have, the update button and the release notes link](/screenshots/ax-admin-detail-update-banner.png)
+
+**Update ax and AX Admin** first shows which ax processes on this computer will be stopped, and waits for **Stop, update and restart**. It then updates everything on the computer where AX Admin runs, in one go, and shows each step:
+
+1. **Stop**: every process of your user that runs one of the programs being replaced is recorded (program, arguments, folder) and handled by what it is:
+   - servers (`ax mcp remote serve`, `ax server run`, `ax serve --mcp --daemon`, `ax watch`, another `ax admin` or `ax-admin`) are stopped, and started again in step 4 with the same command line;
+   - MCP servers that an editor or agent started (`ax serve --mcp`) are stopped. They cannot be started from here: reload the editor or agent, and its next call starts the new ax;
+   - short calls (hooks, turns, CLI commands) are waited for, up to five seconds;
+   - processes of other users, and ax programs in other folders, are never touched.
+2. **ax**: runs the headless installer (`install-slim.sh`, or `install-slim.ps1` on Windows) into the folder of the ax that runs now, pinned to the new version. Every download is checked against the release's `SHA256SUMS`, as when you install by hand.
+3. **AX Admin**: under `ax admin`, the new ax downloads and checks the interface of its own version (`ax admin prepare`). The separate `ax-admin` program runs its own installer (`install-admin.sh` or `install-admin.ps1`).
+4. **Start again**: the stopped servers start with the command lines they had, in their own folders: remote MCP servers first, then `ax server`, then other AX Admins. The step lists what started and what did not. When `ax-stack` is installed, its status is written to the installer output. When ax itself was already current but the local Ax server of the active connection is older, only that server is restarted (macOS and Linux).
+5. **AX Admin itself** starts again on the same port, in the background. The page waits and reloads by itself. Its output goes to `~/.ax-admin/logs/ax-admin-restart.log`.
+
+When the update fails after the stop, the old programs are still in place and the stopped servers are started again.
+
+On Windows it works without administrator rights: the installers install per user under `%LOCALAPPDATA%` (`ax-slim\bin\ax.exe`, `ax-admin\bin\ax-admin.exe`) and run with PowerShell for this process only. A running program cannot be overwritten there, so it is moved aside (`ax-admin.exe.old-…`) and the new one is put in its place; AX Admin removes the moved file on its next start. Processes are stopped with `taskkill`.
+
+The update is a local action: only this page can start it (loopback address and request token). It never changes a server on another computer. When the connected Ax server is older and runs elsewhere, the bar shows the command to run there, then restart `ax mcp remote serve`:
+
+```bash
+curl -fsSL https://getax.wenneker.io/install-slim.sh | sh
+```
+
+```powershell
+irm https://getax.wenneker.io/install-slim.ps1 | iex
+```
+
+From a terminal, `ax upgrade --check --json` gives the same answer for scripts:
+
+```bash
+ax upgrade --check --json
+```
+
+The button is not offered for a local build (a program in a Cargo `target` folder: build it again) or for the full ax (run `ax upgrade` in a terminal).
+
 ## Limits
 
 - `ax-admin` cannot change server settings, edit rules or skills in an editor, edit specifications, show the graph canvas, or run ship, LSP or a shell command on the server. The remote MCP server offers no tools for those.
@@ -777,3 +825,9 @@ The first admin key is made this way. Once you are connected with it, further ke
 | The environment is re-indexing this project. | An index operation has the project to itself. Try again when it is done |
 | Enter the key again to use another address. | A saved key is not sent to a different address. Type the key for the new address |
 | … is the active environment now. Reload to continue. | Another window switched environments. The page reloads for the active one |
+| No update bar although a release is out | The check runs every six hours and waits an hour after a failure. Check that `getax.wenneker.io` or `github.com` is reachable (proxy: `HTTPS_PROXY`), and that `AX_NO_UPDATE_CHECK` is not set |
+| The update stopped: install-slim.sh failed … | The installer's own message follows. **Installer output** under the steps shows all of it. Run the installer by hand to see more |
+| This is a local build … Build it again to update it. | The program runs from a Cargo `target` folder. Build it again, or install the released ax |
+| Started again: … not started: … | A stopped server did not start again. Its output is in `~/.ax-admin/logs/restart-<pid>.log`; start it by hand with the command shown |
+| Reload your editor or agent | Its MCP server (`ax serve --mcp`) was stopped for the update. The next call after the reload starts the new ax |
+| AX Admin has not come back yet. | The restart did not answer within 90 seconds. Start `ax admin` (or `ax-admin`) again; `~/.ax-admin/logs/ax-admin-restart.log` says why |

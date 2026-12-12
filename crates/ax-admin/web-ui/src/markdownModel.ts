@@ -8,11 +8,43 @@ export type Inline =
   | { kind: 'text' | 'code'; text: string }
   /** `inline` is set when the bold text holds a link. */
   | { kind: 'strong'; text: string; inline?: Inline[] }
-  | { kind: 'link'; link: WikiLink };
+  | { kind: 'link'; link: WikiLink }
+  /** A web link: `[label](https://…)` or a bare `https://…`, only with `urls` on and a safe scheme. */
+  | { kind: 'url'; text: string; href: string };
 
 export interface ParseOptions {
   /** Read `[[name]]` in plain text as a link. Off for tool output, on for rule and skill text. */
   wikilinks?: boolean;
+  /**
+   * Read `[label](url)` and bare `https://…` addresses as web links. Only http, https and
+   * mailto addresses become links; any other scheme (`javascript:`, `data:`) stays text.
+   */
+  urls?: boolean;
+}
+
+/** `href` when it is a web address a link may open: http, https or mailto. Else null. */
+export function safeHref(href: string): string | null {
+  const trimmed = href.trim();
+  return /^(https?:\/\/[^\s<>"]+|mailto:[^\s<>"]+)$/i.test(trimmed) ? trimmed : null;
+}
+
+// `[label](url)` or a bare address. A bare address leaves trailing punctuation out.
+const URL_PATTERN = /\[([^\]\n]+)\]\(([^()\s]+)\)|\b(https?:\/\/[^\s<>"'`]+[^\s<>"'`.,;:!?)\]])/g;
+
+/** Plain text with its web links split out. */
+function splitUrls(text: string): Inline[] {
+  const parts: Inline[] = [];
+  let last = 0;
+  URL_PATTERN.lastIndex = 0;
+  for (let match = URL_PATTERN.exec(text); match; match = URL_PATTERN.exec(text)) {
+    const href = safeHref(match[2] ?? match[3] ?? '');
+    if (href === null) continue;
+    if (match.index > last) parts.push({ kind: 'text', text: text.slice(last, match.index) });
+    parts.push({ kind: 'url', text: match[1] ?? href, href });
+    last = URL_PATTERN.lastIndex;
+  }
+  if (last < text.length) parts.push({ kind: 'text', text: text.slice(last) });
+  return parts;
 }
 
 export type Block =
@@ -26,6 +58,7 @@ export function parseInline(source: string, options: ParseOptions = {}): Inline[
   const parts: Inline[] = [];
   const plain = (text: string) => {
     if (options.wikilinks) parts.push(...splitWikiLinks(text));
+    else if (options.urls) parts.push(...splitUrls(text));
     else parts.push({ kind: 'text', text });
   };
   const pattern = /`([^`\n]+)`|\*\*([^*\n]+)\*\*/g;

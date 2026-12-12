@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { expandedPart, jsonObjectIn, stubId, withJsonText } from './api.ts';
+import { expandedPart, isReuseHit, jsonObjectIn, stubId, withJsonText } from './api.ts';
 
 test('a JSON text answer becomes the structured content', () => {
   const r = withJsonText({ text: '{"files":[{"path":"a.rs"}]}', structuredContent: null, isError: false });
@@ -36,4 +36,11 @@ test('the JSON object is found behind a staleness warning and before a footer', 
   assert.deepEqual(jsonObjectIn('{"a":1}'), { a: 1 });
   assert.equal(jsonObjectIn('# Report\n\nNo JSON here.'), null);
   assert.equal(jsonObjectIn('text then {broken'), null);
+});
+
+test('a reuse-cache note is recognised, so the page asks again with fresh: true', () => {
+  const hit = '[ax cache hit] tool=ax_search id=cc_8a8a2c0a6475fdd1 turn=0 original_tokens=730\nSame call already answered in this conversation.';
+  assert.equal(isReuseHit({ text: hit, structuredContent: null, isError: false }), true);
+  assert.equal(isReuseHit({ text: '{"results":[]}', structuredContent: { results: [] }, isError: false }), false);
+  assert.equal(isReuseHit({ text: hit, structuredContent: null, isError: true }), false);
 });

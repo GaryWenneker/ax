@@ -2,6 +2,7 @@
 // Fields are checked one by one; some numbers only exist in the report text.
 
 type Fields = Record<string, unknown>;
+import { UI_LOCALE } from './locale.ts';
 const fields = (v: unknown): Fields => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Fields) : {});
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
@@ -238,7 +239,7 @@ export function adviceFrom(structured: unknown): { items: Advice[]; avoidableTok
 export function money(value: number | null, currency: string): string {
   if (value === null) return '–';
   try {
-    return new Intl.NumberFormat(undefined, { style: 'currency', currency }).format(value);
+    return new Intl.NumberFormat(UI_LOCALE, { style: 'currency', currency }).format(value);
   } catch {
     return `${value.toFixed(2)} ${currency}`;
   }

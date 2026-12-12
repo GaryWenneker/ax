@@ -25,6 +25,7 @@ function inline(parts: Inline[], links: MarkdownLinks | undefined): ReactNode {
       }
       return <a key={i} className="md-link" href={href} {...(links?.newTab ? { target: '_blank', rel: 'noopener' } : {})}>{label}</a>;
     }
+    if (part.kind === 'url') return <a key={i} className="md-link" href={part.href} target="_blank" rel="noopener noreferrer">{part.text}</a>;
     if (part.kind === 'code') return <code key={i}>{part.text}</code>;
     if (part.kind === 'strong') return <strong key={i}>{part.inline ? inline(part.inline, links) : part.text}</strong>;
     return <Fragment key={i}>{part.text}</Fragment>;
@@ -71,11 +72,13 @@ function BlockView({ block, links }: { block: Block; links: MarkdownLinks | unde
 
 /**
  * Renders tool text. Everything is a React text node; nothing is injected as
- * HTML. With `links`, `[[name]]` becomes a link to that rule or skill.
+ * HTML. With `links`, `[[name]]` becomes a link to that rule or skill. With
+ * `urls`, `[label](https://…)` and bare web addresses open in a new tab
+ * (http, https and mailto only).
  */
-function Markdown({ text, links }: { text: string; links?: MarkdownLinks | undefined }) {
-  const blocks = useMemo(() => parseMarkdown(text, { wikilinks: links !== undefined }), [text, links !== undefined]);
-  return <div className="admin-md">{blocks.map((block, i) => <BlockView key={i} block={block} links={links} />)}</div>;
+function Markdown({ text, links, urls = false, className }: { text: string; links?: MarkdownLinks | undefined; urls?: boolean; className?: string }) {
+  const blocks = useMemo(() => parseMarkdown(text, { wikilinks: links !== undefined, urls: urls && links === undefined }), [text, links !== undefined, urls]);
+  return <div className={`admin-md${className ? ` ${className}` : ''}`}>{blocks.map((block, i) => <BlockView key={i} block={block} links={links} />)}</div>;
 }
 
 export default memo(Markdown);

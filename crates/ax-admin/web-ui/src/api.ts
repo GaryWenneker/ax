@@ -3,6 +3,7 @@
 import { createLimiter, retryWhenBusy } from './callQueue.ts';
 import { toolsFrom, type Tool } from './remoteData.ts';
 import type { SignInStatus } from './signIn';
+import { jobFrom, updateStatusFrom, type UpdateJob, type UpdateStatus } from './updateModel.ts';
 
 export type { Tool } from './remoteData';
 
@@ -328,8 +329,35 @@ export function jsonObjectIn(text: string): Record<string, unknown> | null {
   return end > start ? tryParse(body.slice(start, end + 1)) : null;
 }
 
+/**
+ * A repeated graph call in one chat answers with a short "[ax cache hit]" note that
+ * points an agent at its earlier answer. A page has no earlier answer to look at.
+ */
+export function isReuseHit(result: ToolResult): boolean {
+  return !result.isError && result.text.trimStart().startsWith('[ax cache hit]');
+}
+
 export async function callTool(connectionId: string, name: string, args: Record<string, unknown>): Promise<ToolResult> {
-  const result = withJsonText(await callToolOnce(connectionId, name, args));
+  let raw = await callToolOnce(connectionId, name, args);
+  // The page asks again with fresh: true, which skips that cache.
+  if (isReuseHit(raw)) raw = await callToolOnce(connectionId, name, { ...args, fresh: true });
+  const result = withJsonText(raw);
   const id = name === 'ax_expand' ? null : stubId(result);
   return id ? expandStub(connectionId, id, result) : result;
+}
+
+/** Whether a newer release exists and how a running update goes. Never fails: null when unknown. */
+export async function updateStatus(refresh = false, processes = false): Promise<UpdateStatus | null> {
+  const query = [refresh && 'refresh=1', processes && 'processes=1'].filter(Boolean).join('&');
+  try {
+    return updateStatusFrom(await request('GET', query ? `/update?${query}` : '/update'));
+  } catch {
+    return null;
+  }
+}
+
+/** Starts the update of ax and AX Admin on this computer. */
+export async function startUpdate(serverVersion: string): Promise<UpdateJob> {
+  const data = await request('POST', '/update', serverVersion ? { serverVersion } : {});
+  return jobFrom(data.job);
 }

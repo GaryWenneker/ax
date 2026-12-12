@@ -15,6 +15,7 @@ import { useFirstRow } from '../useFirstRow';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
 import '../styles/pages/environment.css';
 import { Growing } from '../ui/InfiniteScroll';
+import { UI_LOCALE } from '../locale.ts';
 
 /** The height of one tree row until the first one is measured (its CSS min-height). */
 const ROW_HEIGHT = 30;
@@ -179,7 +180,7 @@ export function FilesPage() {
         <PageCard
           className="master"
           title="Indexed files"
-          description={filtering ? `${matches.length.toLocaleString()} of ${(files?.length ?? 0).toLocaleString()} files match.` : 'Folders first; the number is the files inside.'}
+          description={filtering ? `${matches.length.toLocaleString(UI_LOCALE)} of ${(files?.length ?? 0).toLocaleString(UI_LOCALE)} files match.` : 'Folders first; the number is the files inside.'}
           footer={
             <div className="admin-actions">
               <button type="button" className="btn btn-secondary btn-sm" disabled={allOpen || !files} onClick={expandAll}>Expand all</button>
@@ -245,7 +246,7 @@ export function FilesPage() {
                           <Icon name={row.open ? 'folder-opened' : 'folder'} className="env-tree-folder" />
                           <span className="env-tree-name">{node.name}</span>
                           {node.issueCount > 0 && <Icon name="warning" className="env-tree-warn" title={`${node.issueCount} with problems`} />}
-                          <span className="env-tree-count num" title={`${node.fileCount} files`}>{node.fileCount.toLocaleString()}</span>
+                          <span className="env-tree-count num" title={`${node.fileCount} files`}>{node.fileCount.toLocaleString(UI_LOCALE)}</span>
                         </>
                       ) : (
                         <>
@@ -288,7 +289,7 @@ export function FilesPage() {
                         <LanguageDot language={l.language} />
                         <span className="env-lang-name mono">{l.language}</span>
                         <span className="env-bar-track" aria-hidden="true"><span className={`env-bar-fill ${slotClass(l.language)}`} style={{ width: `${Math.max(2, (l.files / max) * 100)}%` }} /></span>
-                        <span className="num env-lang-num">{l.files.toLocaleString()}</span>
+                        <span className="num env-lang-num">{l.files.toLocaleString(UI_LOCALE)}</span>
                       </button>
                     </li>
                   );
@@ -329,8 +330,8 @@ function FileDetail({ file, onClose, onFolder }: { file: IndexedFile; onClose: (
         </div>
         <dl className="detail-meta env-file-meta">
           <dt>Path</dt><dd className="mono env-break">{file.path}</dd>
-          <dt>Changed</dt><dd>{file.modifiedAt ? <span title={new Date(file.modifiedAt).toLocaleString()}>{ago(file.modifiedAt)}</span> : '–'}</dd>
-          <dt>Indexed</dt><dd>{file.indexedAt ? <span title={new Date(file.indexedAt).toLocaleString()}>{ago(file.indexedAt)}</span> : '–'}</dd>
+          <dt>Changed</dt><dd>{file.modifiedAt ? <span title={new Date(file.modifiedAt).toLocaleString(UI_LOCALE)}>{ago(file.modifiedAt)}</span> : '–'}</dd>
+          <dt>Indexed</dt><dd>{file.indexedAt ? <span title={new Date(file.indexedAt).toLocaleString(UI_LOCALE)}>{ago(file.indexedAt)}</span> : '–'}</dd>
           {file.contentHash && <><dt>Hash</dt><dd className="mono" title={file.contentHash}>{file.contentHash.slice(0, 16)}{file.contentHash.length > 16 ? '…' : ''}</dd></>}
         </dl>
       </div>

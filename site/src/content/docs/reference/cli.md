@@ -55,7 +55,7 @@ A command given a `path` uses that path. Without one, a command that reads or up
 | `AX_NO_POLICY=1` | Skip policy injection in prompt-hook |
 | `AX_NO_POLICY_CAPTURE=1` | Skip directive capture hints in prompt-hook |
 | `AX_READ_GUARD=off` | Disable the read-guard hook (every Read/Grep passes) |
-| `AX_READ_GUARD_STATE` | Path of the read-guard state file (default `~/.ax/read-guard.json`) |
+| `AX_READ_GUARD_STATE` | Path of the read-guard state file (default `<project>/.ax/read-guard.json`; `~/.ax/read-guard.json` outside an ax project) |
 | `AX_POLICY_MAX_CHARS` | Cap contextual policy inject (default `16000`). Always-apply rules are never hard-truncated. |
 | `AX_DAEMON_EXE_CHECK_MS` | How often the MCP daemon checks whether its binary was replaced, in milliseconds (default `30000`; `0` turns the check off). See [`ax daemon`](#ax-daemon-path-statusstoprestart) |
 | `AX_TELEMETRY=0` / `DO_NOT_TRACK=1` | Disable anonymous telemetry |
@@ -673,17 +673,18 @@ ax recall --file src/ledger.rs --json
 ax recall f9ab242fa34f66d9a0ccc1bc0b5eb203112671ba
 ```
 
-### `ax model list|check|pull|use|off|remove|status`
+### `ax model list|check|pull|use|off|remove|status|preflight`
 
-The local embedding model for [semantic search](/guides/semantic-search/). Same code as the MCP tool `ax_neural_model` and the Semantic search section of AX Admin. Every subcommand takes `--json`.
+The [local models](/guides/semantic-search/): embedding models for search by meaning (they cannot write text) and answer models that write short answers. Same code as the MCP tool `ax_neural_model` and **Settings → Local models** in AX Admin. Every subcommand takes `--json`. An answer model never replaces the agent in your IDE; it only helps ax find and present information.
 
 | Command | Description |
 |---|---|
-| `ax model list` | The models ax knows: size, languages, license, recommended, installed, on |
+| `ax model list` | The models ax knows, by what they can do (Search by meaning, Writes answers): size, speed, license, languages, installed, on |
 | `ax model check [id]` | Whether the GitHub release and the Hugging Face fallback can be reached, or the error |
 | `ax model pull [id] [--from <folder>] [--use]` | Download (GitHub, Hugging Face as fallback) or copy from a folder; SHA-256 checked. `--use` turns semantic search on |
-| `ax model use <id>` | Turn semantic search on with an installed model |
-| `ax model off` | Turn semantic search off; the files stay |
+| `ax model use <id>` | Turn semantic search on with an installed embedding model, or use an installed answer model for answers |
+| `ax model off [--answers]` | Turn semantic search off (or answers, with `--answers`); the files stay |
+| `ax model preflight [off\|mcp\|all] [--budget <ms>]` | Where the answer model helps preflight and how long preflight waits for it (default `all`, 250 ms) |
 | `ax model remove <id>` | Delete a model |
 | `ax model status` | What semantic search does now |
 
@@ -696,6 +697,17 @@ ax model check
 ax model pull --use
 ax model pull multilingual-e5-small --from ~/Downloads/ax-models --use
 ax recall "wanneer onderzochten we database vergrendeling"
+ax model pull qwen2.5-1.5b-instruct --use
+ax model preflight all --budget 250
+```
+
+### `ax answer <question>`
+
+A short Markdown answer from the [answer model](/guides/semantic-search/#answers), streamed to the terminal. ax finds the history and memories for the question first; the model only words them, in the language of the question, starting with one reaction emoji. Prints tokens and tokens per second at the end. `--json` prints `{text, reaction, done, tokens, tokensPerSec}` at the end instead. Without an answer model it says how to get one.
+
+```bash
+ax answer "wat heb ik gisteren gedaan?"
+ax answer --json "which decision did we make about pull requests?"
 ```
 
 ### `ax history [query]`
@@ -784,7 +796,7 @@ ax capture-git --limit 1 --quiet    # same as the post-commit hook
 
 ### `ax notes`
 
-The [project memory](/guides/project-memory/): a short index and one Markdown note per topic in `.agents/memory/` of the project, shared through git. `ax_preflight` shows the index and the notes a prompt is about.
+The [project memory](/guides/project-memory/): a short index and one Markdown note per topic in `.ax/memory/` of the project, kept outside git for one person. `ax_preflight` shows the index and the notes a prompt is about.
 
 | Command | Does |
 |---|---|
@@ -970,6 +982,13 @@ ax preflight --prompt "How does auth refresh work?"
 printf '%s' "$PROMPT" | ax preflight --prompt-stdin --json
 ```
 
+With an answer model on (and `ax model preflight all`, the default), preflight asks a warm worker for search terms. The first `ax preflight` starts that worker and runs without the model; it stays loaded for 15 minutes after its last step. When it needs longer than the quick wait (`--model-wait-ms`, default 250), it prints only `<ax_model_pending job="pf_…">` and no rules. Then poll until the preflight comes, or skip:
+
+```bash
+ax preflight --model-job pf_1a2b3c4d5e6f --wait   # up to 7 s per call; prints the preflight when the model is done
+ax preflight --model-job pf_1a2b3c4d5e6f --skip   # the standard preflight now
+```
+
 ### `ax session`
 
 Working-context notes for a conversation (`add`, `get`, `update`, `compact`, `clear`, `fork`, `handoff`) and the session's lifecycle (`start`, `end`, `resume`).
@@ -1106,7 +1125,7 @@ ax doctor --mode all --json
 
 `ax doctor` also runs a quick integrity check of `.ax/ax.db` and names `ax db repair` when that check finds a problem. When an older MCP build is registered, it names that process and its version and says to restart that MCP server in the agent you run (Cursor, VS Code with Copilot, Claude Code or Codex). It does not stop the server. A registered MCP process that has exited is removed first, so only servers that still run are named.
 
-The `turn_hooks` check tells whether agent turns are still recorded. When turn hooks are installed (Claude Code, Copilot or Cursor) and this project has no recorded turn for three days, it reports `degraded` and points to `~/.ax/hook-errors.log`. A hook never fails the agent's turn: when it cannot record a turn it writes one line there and exits 0.
+The `turn_hooks` check tells whether agent turns are still recorded. When turn hooks are installed (Claude Code, Copilot or Cursor) and this project has no recorded turn for three days, it reports `degraded`, points to the hook error log (the project's `.ax/hook-errors.log` first, then `~/.ax/hook-errors.log`, the log of hooks outside an ax project and of older ax versions) and quotes its latest line. A hook never fails the agent's turn: when it cannot record a turn it writes one line there and exits 0.
 
 ![ax doctor with the turn_hooks and mcp_builds checks](/screenshots/cli-doctor.png)
 
@@ -1323,7 +1342,7 @@ Pre-tool hook target, wired automatically by `ax install` and not meant to be ru
 - The **first search for a bare symbol name** that the graph knows (`Grep`, `rg`, `grep`, `git grep`) is denied. The reply lists the matches with file and line and points to `ax_node`, `ax_callers`, and `ax_impact`.
 - **Repeating the identical call is allowed**, so an agent that really needs the raw file (for example right before an edit) is never stuck.
 
-Partial reads (`offset`/`limit`, `head`, `sed -n`, a piped `cat`) pass where the IDE sends the range to the hook. Cursor's `preToolUse` payload carries only `file_path`, so in Cursor a partial Read of an indexed file is denied once too, and the identical retry passes. Non-source files, regex or free-text searches, symbols the graph does not know, and anything outside an indexed project always pass. Shell commands are only inspected for their first simple command. Every error allows the call. Memory of denied calls is kept per conversation for 4 hours in `~/.ax/read-guard.json`.
+Partial reads (`offset`/`limit`, `head`, `sed -n`, a piped `cat`) pass where the IDE sends the range to the hook. Cursor's `preToolUse` payload carries only `file_path`, so in Cursor a partial Read of an indexed file is denied once too, and the identical retry passes. Non-source files, regex or free-text searches, symbols the graph does not know, and anything outside an indexed project always pass. Shell commands are only inspected for their first simple command. Every error allows the call. Memory of denied calls is kept per conversation for 4 hours in the project's `.ax/read-guard.json` (per person, not shared); outside an ax project in `~/.ax/read-guard.json`. The guard never creates `.ax/` in a folder that is not an ax project.
 
 | `--ide` | Hooks file | Event (matcher) |
 |---|---|---|
@@ -1339,7 +1358,7 @@ Zed, Continue, Kiro, opencode, Antigravity, and Hermes have no blocking tool hoo
 
 `ax install` also wires the turn hooks that record every agent turn: `ax turn-hook start` when a prompt is sent and `ax stop-hook` / `ax turn-hook end` when the agent stops. Claude Code and Copilot in VS Code read them from `~/.claude/settings.json`; the GitHub Copilot CLI reads `~/.copilot/hooks/ax.json` (`$COPILOT_HOME/hooks/ax.json` when set), which `ax install --ide vscode` writes with `userPromptSubmitted` and `agentStop`. Copilot's camelCase payload (`sessionId`, `cwd`, `prompt`) is read as it comes, and the session is registered with agent `copilot`. After `ax upgrade` the hooks that were installed are written again for the new binary, so they keep to the hook contract of that version.
 
-A hook script of your own that runs `ax turn begin --session <chat id> --agent <name>` gets that chat's session started when it is new. Without `--agent`, a `--session` the project does not hold is still refused, so a mistyped id is reported. A hook that cannot record a turn writes one line to `~/.ax/hook-errors.log` and exits 0; `ax doctor` reports it under `turn_hooks`.
+A hook script of your own that runs `ax turn begin --session <chat id> --agent <name>` gets that chat's session started when it is new. Without `--agent`, a `--session` the project does not hold is still refused, so a mistyped id is reported. A hook that cannot record a turn writes one line to the project's `.ax/hook-errors.log` (outside an ax project to `~/.ax/hook-errors.log`) and exits 0; `ax doctor` reports it under `turn_hooks`.
 
 | Env var | Effect |
 |---|---|
@@ -1405,12 +1424,14 @@ Every downloaded archive is checked against the release's `SHA256SUMS` (fetched 
 |---|---|---|
 | `version` | optional | Pin a release tag (e.g. `v3.0.0`) |
 | `--check` | flag | Check for updates without installing |
+| `--json` | flag | With `--check`: print `current`, `latest`, `updateAvailable` and `releaseNotes` as JSON. Works in headless ax too; offline gives `"latest": null` |
 | `--local [archive]` | flag / path | Install from local `dist/ax-<platform>.zip` (maintainers); optional explicit archive path |
 
 ```bash
 ax upgrade
 ax upgrade v3.0.0
 ax upgrade --check
+ax upgrade --check --json
 ax upgrade --local
 ax upgrade --local dist/ax-win32-x64.zip
 ```
@@ -2787,6 +2808,7 @@ ax admin connections
 
 ```bash
 ax admin version
+ax admin prepare
 ```
 
 ![ax admin in a terminal: the version, the saved connections and the options](/screenshots/cli-admin.png)
@@ -2799,6 +2821,7 @@ ax admin version
 | `--verbose` | Log the interface's own debug diagnostics to standard error (default: warnings and errors). `AX_ADMIN_LOG` takes a full filter |
 | `ax admin connections` | List saved connections: name, address and kind of credential. Never keys |
 | `ax admin version` | Print the version of the interface in this `ax`, and the SHA-256 of the interface archive it was built for |
+| `ax admin prepare` | Download and check the interface of this `ax`, then stop. The update in AX Admin runs it on the new `ax` before it restarts. In `ax-admin` it only says the interface is built in |
 
 `AX_ADMIN_HOME` selects the folder that holds `connections.json` (default `~/.ax-admin`).
 

@@ -10,7 +10,7 @@ import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout
 import '../styles/pages/history.css';
 
 /**
- * Project memory: the short index and one note per topic in `.agents/memory/`,
+ * Project memory: the short index and one note per topic in `.ax/memory/`,
  * which every preflight shows (the notes the prompt is about, within a budget).
  * Read, write and remove notes; decisions stored with a topic add a dated line.
  */
@@ -56,7 +56,7 @@ export function ProjectMemoryPage() {
   };
 
   const remove = async (topic: string) => {
-    if (!window.confirm(`Delete the project memory note "${topic}"? It is removed from .agents/memory.`)) return;
+    if (!window.confirm(`Delete the project memory note "${topic}"? It is removed from .ax/memory.`)) return;
     await run({ action: 'delete', topic });
     if (open === topic) setOpen(null);
   };
@@ -68,7 +68,7 @@ export function ProjectMemoryPage() {
 
   const budget = parsed?.budgetChars ?? 0;
   // The folder relative to the project: the full path says little and runs long.
-  const folder = '.agents/memory';
+  const folder = '.ax/memory';
   const total = useMemo(() => notes.reduce((n, note) => n + note.chars, 0), [notes]);
 
   return (

@@ -48,7 +48,10 @@ pub(crate) fn preflight_tool() -> Value {
                     "type": "string",
                     "enum": ["auto", "off", "compact", "expanded"],
                     "description": "Opt in to deterministic source retrieval during preflight; no model is called"
-                }
+                },
+                "modelJob": { "type": "string" },
+                "choice": { "type": "string", "enum": ["wait", "skip"] },
+                "modelWaitMs": { "type": "integer" }
             }
         }
     })
@@ -308,7 +311,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_project_memory",
-            "description": "Project memory: a short index and one Markdown note per topic in .agents/memory/ of the project, shared through git. Every ax_preflight shows the index and the notes the prompt is about, within a budget, and names the notes left out. list: the index. get: one note. preflight: what a prompt would get. set: write a note (topic, body, description). append: add a dated line (decisions land here). delete: remove a note. CLI: ax notes",
+            "description": "Project memory: a short index and one Markdown note per topic in .ax/memory/ (outside git, per user) of the project, shared through git. Every ax_preflight shows the index and the notes the prompt is about, within a budget, and names the notes left out. list: the index. get: one note. preflight: what a prompt would get. set: write a note (topic, body, description). append: add a dated line (decisions land here). delete: remove a note. CLI: ax notes",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -658,11 +661,11 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                     "since": { "type": "string", "description": "YYYY-MM-DD or period (last week, gisteren)" },
                     "until": { "type": "string" },
                     "conversations": { "type": "boolean" },
-                    "fromSession": { "type": "string" },
                     "kind": { "type": "string", "description": "user, assistant" },
                     "limit": { "type": "number" },
                     "id": { "type": "string", "description": "Turn id" },
                     "depth": { "type": "string", "enum": ["hot", "archive", "backup"] },
+                    "format": { "type": "string", "enum": ["text", "json"] },
                     "agent": { "type": "string" },
                     "fromSession": { "type": "string" },
                     "folder": { "type": "string", "description": "Path text" },
@@ -766,6 +769,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
             "inputSchema": { "type": "object", "properties": { "modelId": { "type": "string" } } }
         }),
         crate::model_tool::schema(),
+        crate::answer_tool::schema(),
         json!({
             "name": "ax_neural_register",
             "description": "Register a model artifact by checksum. Registering does not promote. CLI: ax neural register",

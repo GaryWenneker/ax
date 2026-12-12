@@ -795,7 +795,7 @@ Do not duplicate team rules in `.cursor/rules/` — delivery is MCP-only.
 
 ## Preserve customized rules and skills
 
-Install, `ax init`, and `ax policy sync --fix` create a bundled rule or skill only when this project has never had it. A file you deleted stays deleted. The removal is kept in `.ax/policy-history.jsonl` (and `policy_history` in the project database) and, for machine-wide policy, in `~/.ax/global_policy/history.jsonl`. Hand-edited files that are still on disk are left alone. `ax policy history` lists those events. `ax policy restore-item <id>` or `ax policy sync --fix --force` writes one item back and records `restored`. A template added in a later ax version, which the history has never seen, is still created once. The graph, memories, and other rows in `.ax/ax.db` are not replaced by an upgrade.
+Install, `ax init`, and `ax policy sync --fix` create a bundled rule or skill only when this project has never had it. A file you deleted stays deleted. The removal is kept in `.ax/policy-history.jsonl` (and `policy_history` in the project database), also when `policy.agentsDir` names another folder: the history is per person and never goes into the shared agents folder and, for machine-wide policy, in `~/.ax/global_policy/history.jsonl`. Hand-edited files that are still on disk are left alone. `ax policy history` lists those events. `ax policy restore-item <id>` or `ax policy sync --fix --force` writes one item back and records `restored`. A template added in a later ax version, which the history has never seen, is still created once. The graph, memories, and other rows in `.ax/ax.db` are not replaced by an upgrade.
 
 ## Related
 

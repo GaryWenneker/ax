@@ -1,0 +1,10 @@
+/* Running jobs of ax's local model, on every page. */
+.model-jobs { margin: 0 0 12px; border: 1px solid var(--border, #333); border-left: 3px solid var(--accent, #4c8dff); border-radius: 8px; padding: 6px 12px; background: var(--surface-2, transparent); }
+.model-jobs ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.model-job { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.model-job-text { flex: 1 1 280px; min-width: 0; }
+.model-job-spin { color: var(--accent, #4c8dff); animation: model-job-spin 1s linear infinite; }
+@keyframes model-job-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .model-job-spin { animation: none; }
+}

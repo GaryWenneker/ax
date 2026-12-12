@@ -714,15 +714,36 @@ fn history_for_skills(skills_root: &Path) -> PathBuf {
             return crate::history::global_history_path(&home.join(".ax").join("global_policy"));
         }
     }
-    if let Some(parent) = skills_root.parent() {
-        let name = parent.file_name().and_then(|s| s.to_str());
-        if name == Some(".agents") || name == Some(".cursor") {
-            if let Some(project) = parent.parent() {
-                return crate::history::project_history_path(project);
-            }
+    crate::history::project_history_path(&project_for_skills(skills_root))
+}
+
+/// The project a skills folder belongs to. Skill history is per person, so it
+/// always lives in `<project>/.ax/policy-history.jsonl`, also when
+/// `policy.agentsDir` names another folder, and never in the (shared) agents
+/// folder itself.
+fn project_for_skills(skills_root: &Path) -> PathBuf {
+    let home = crate::paths::home_dir();
+    let agents = skills_root.parent();
+    if let (Some(agents), Some(project)) = (agents, agents.and_then(Path::parent)) {
+        let name = agents.file_name().and_then(|s| s.to_str());
+        if name == Some(".agents")
+            || name == Some(".cursor")
+            || name == Some(crate::config::agents_dir_name(project).as_str())
+        {
+            return project.to_path_buf();
         }
     }
-    skills_root.join(".history.jsonl")
+    // The nearest ax project above the folder (never the home folder, whose
+    // `.ax/` is the machine's).
+    if let Some(project) = skills_root
+        .ancestors()
+        .skip(1)
+        .filter(|a| Some(*a) != home.as_deref())
+        .find(|a| a.join(".ax").is_dir())
+    {
+        return project.to_path_buf();
+    }
+    agents.unwrap_or(skills_root).to_path_buf()
 }
 
 /// An empty directory, or a history file from an earlier run, is an existing install.
@@ -1400,6 +1421,31 @@ mod tests {
     }
 
     #[test]
+    fn skill_history_stays_in_the_project_ax_folder() {
+        let dir = tempdir().unwrap();
+        let project = dir.path();
+        std::fs::create_dir_all(project.join(".ax")).unwrap();
+        std::fs::write(
+            project.join("ax.json"),
+            r#"{"policy":{"agentsDir":"team-policy"}}"#,
+        )
+        .unwrap();
+        let history = project.join(".ax/policy-history.jsonl");
+        for skills in [
+            project.join("team-policy/skills"),
+            project.join(".agents/skills"),
+            project.join(".cursor/skills"),
+            project.join("elsewhere/nested/skills"),
+        ] {
+            assert_eq!(history_for_skills(&skills), history, "{}", skills.display());
+        }
+        seed_skill_bundles(&project.join("team-policy/skills"), "t", false).unwrap();
+        assert!(history.is_file());
+        assert!(!project.join("team-policy/skills/.history.jsonl").exists());
+        assert!(!project.join("team-policy/.history.jsonl").exists());
+    }
+
+    #[test]
     fn global_skill_bundles_include_references() {
         let dir = tempdir().unwrap();
         let skills = dir.path().join("skills");
@@ -1541,10 +1587,16 @@ mod tests {
     #[test]
     fn global_seed_writes_review_loop_everywhere() {
         let dir = tempdir().unwrap();
-        seed_skill_bundles(&dir.path().join("global"), "g", false).unwrap();
-        seed_cursor_skills(&dir.path().join("cursor")).unwrap();
-        assert!(dir.path().join("global/review-loop/SKILL.md").is_file());
-        assert!(dir.path().join("cursor/review-loop/SKILL.md").is_file());
+        seed_skill_bundles(&dir.path().join("machine/global"), "g", false).unwrap();
+        seed_cursor_skills(&dir.path().join("editor/cursor")).unwrap();
+        assert!(dir
+            .path()
+            .join("machine/global/review-loop/SKILL.md")
+            .is_file());
+        assert!(dir
+            .path()
+            .join("editor/cursor/review-loop/SKILL.md")
+            .is_file());
     }
 
     #[test]
@@ -1733,10 +1785,13 @@ mod tests {
     #[test]
     fn global_seed_writes_pr_review_comments() {
         let dir = tempdir().unwrap();
-        seed_skill_bundles(&dir.path().join("global"), "g", false).unwrap();
-        seed_cursor_skills(&dir.path().join("cursor")).unwrap();
-        let review =
-            std::fs::read_to_string(dir.path().join("global/pr-review-comments/SKILL.md")).unwrap();
+        seed_skill_bundles(&dir.path().join("machine/global"), "g", false).unwrap();
+        seed_cursor_skills(&dir.path().join("editor/cursor")).unwrap();
+        let review = std::fs::read_to_string(
+            dir.path()
+                .join("machine/global/pr-review-comments/SKILL.md"),
+        )
+        .unwrap();
         assert!(
             review.contains("az repos pr work-item add"),
             "a PR review must try to link the work item"
@@ -1747,7 +1802,7 @@ mod tests {
         );
         assert!(dir
             .path()
-            .join("cursor/pr-review-comments/SKILL.md")
+            .join("editor/cursor/pr-review-comments/SKILL.md")
             .is_file());
     }
 

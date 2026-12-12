@@ -224,11 +224,11 @@ enum Commands {
         json: bool,
         #[arg(
             long,
-            help = "Also add the title as a dated line to this project memory note (.agents/memory/<topic>.md). Same as ax_remember topic."
+            help = "Also add the title as a dated line to this project memory note (.ax/memory/<topic>.md). Same as ax_remember topic."
         )]
         topic: Option<String>,
     },
-    /// Project memory: the index and topic notes every preflight reads (.agents/memory)
+    /// Project memory: the index and topic notes every preflight reads (.ax/memory)
     Notes {
         #[command(subcommand)]
         command: Option<NotesCommands>,
@@ -463,6 +463,27 @@ enum Commands {
         context_reset: bool,
         #[arg(long)]
         json: bool,
+        /// Follow up an <ax_model_pending> reply: the job id it named.
+        #[arg(long = "model-job", value_name = "JOB")]
+        model_job: Option<String>,
+        /// With --model-job: wait for ax's answer model (up to 7 s per call).
+        #[arg(long, conflicts_with = "skip")]
+        wait: bool,
+        /// With --model-job: go on without the model (the standard preflight now).
+        #[arg(long)]
+        skip: bool,
+        /// How long preflight waits for ax's answer model, 0-7000 ms (default 250).
+        #[arg(long = "model-wait-ms", value_name = "MS")]
+        model_wait_ms: Option<u64>,
+    },
+    /// Runs one preflight model step (started by `ax preflight`; not for direct use).
+    #[command(hide = true, name = "model-job")]
+    ModelJob {
+        /// Run this one step and exit.
+        job: Option<String>,
+        /// Stay loaded and run the CLI's preflight steps until 15 minutes without one.
+        #[arg(long)]
+        serve: bool,
     },
     /// Call any ax MCP tool through the MCP server's own pipeline (`ax tool --list`)
     Tool(commands::tool_cmd::ToolCli),
@@ -708,6 +729,8 @@ enum Commands {
         check: bool,
         #[arg(long, value_name = "ARCHIVE", num_args = 0..=1, default_missing_value = "", help = "Install from local dist/ archive (dev); optional path to zip/tar.gz")]
         local: Option<String>,
+        #[arg(long, action = clap::ArgAction::SetTrue, requires = "check", help = "With --check: print the answer as JSON")]
+        json: bool,
     },
     /// Anonymous usage telemetry (on|off|status)
     #[command(long_about = help_text::TELEMETRY_LONG)]
@@ -857,7 +880,16 @@ enum Commands {
         #[command(subcommand)]
         action: Option<OffloadCommands>,
     },
-    /// The local embedding model for semantic search: list, check, pull, use, remove, status.
+    /// A short written answer from ax's local answer model over your history and memories.
+    Answer {
+        /// The question, in Dutch or English.
+        question: Vec<String>,
+        #[arg(long, help = "Project root. Defaults to the current directory")]
+        path: Option<String>,
+        #[arg(long, help = "Print JSON at the end instead of streaming text")]
+        json: bool,
+    },
+    /// The local models: search by meaning (embedding) and answers: list, check, pull, use, remove, status.
     Model {
         #[arg(long, global = true, help = "Print JSON")]
         json: bool,
@@ -3230,6 +3262,10 @@ async fn async_main() {
             known_context,
             context_reset,
             json,
+            model_job,
+            wait: _,
+            skip,
+            model_wait_ms,
         }) => {
             commands::preflight::run(commands::preflight::PreflightArgs {
                 path,
@@ -3241,8 +3277,22 @@ async fn async_main() {
                 known_context,
                 context_reset,
                 json,
+                model_job,
+                skip,
+                model_wait_ms,
             })
             .await
+        }
+        Some(Commands::ModelJob { job, serve }) => {
+            use ax_neural::semantic::answer_model::preflight;
+            match (job, serve) {
+                (_, true) => preflight::serve_worker(preflight::WORKER_IDLE),
+                (Some(job), false) => {
+                    preflight::run(&job);
+                    Ok(())
+                }
+                (None, false) => Err("give a job id or --serve".to_string()),
+            }
         }
         Some(Commands::Tool(tool)) => commands::tool_cmd::run(tool.into()).await,
         Some(Commands::Session { action }) => commands::session_cmd::run(action.into()).await,
@@ -3712,7 +3762,14 @@ async fn async_main() {
             version,
             check,
             local,
-        }) => commands::upgrade::run(version, check, local).await,
+            json,
+        }) => {
+            if json {
+                crate::version_check::run_check_json().await
+            } else {
+                commands::upgrade::run(version, check, local).await
+            }
+        }
         Some(Commands::Telemetry { action }) => commands::telemetry::run(action).await,
         Some(Commands::Savings {
             action,
@@ -3967,6 +4024,11 @@ async fn async_main() {
             None => commands::offload::run(Some("status".into()), None, None),
         },
         Some(Commands::Model { json, action }) => commands::model::run(action, json).await,
+        Some(Commands::Answer {
+            question,
+            path,
+            json,
+        }) => commands::answer::run(&question.join(" "), path.as_deref(), json).await,
         Some(Commands::Neural { path, action }) => match commands::neural::project_root(path) {
             Err(error) => Err(error),
             Ok(root) => match action {
@@ -4367,6 +4429,8 @@ fn cli_command_name(cmd: &Option<Commands>) -> Option<String> {
         Some(Commands::Mcp { .. }) => Some("mcp".into()),
         Some(Commands::Offload { .. }) => Some("offload".into()),
         Some(Commands::Model { .. }) => Some("model".into()),
+        Some(Commands::Answer { .. }) => Some("answer".into()),
+        Some(Commands::ModelJob { .. }) => None,
         Some(Commands::Neural { .. }) => Some("neural".into()),
         Some(Commands::Web { .. }) => Some("web".into()),
         #[cfg(feature = "admin")]
@@ -4829,7 +4893,7 @@ mod busy_tests {
     }
 }
 
-/// `ax notes`: the project memory (`.agents/memory/`), as `ax_project_memory`.
+/// `ax notes`: the project memory (`.ax/memory/`), as `ax_project_memory`.
 #[derive(Subcommand, Debug, Clone)]
 pub enum NotesCommands {
     /// The index: one line per topic note

@@ -13,7 +13,7 @@ Current vault behavior (schema 44+): FTS ranks over normalized `search_text` wit
 
 There are five tiers. Forgetting moves a memory down. It does not erase it.
 
-For what the whole team should know, such as how the project is released, use [project memory](/guides/project-memory/): Markdown notes in `.agents/memory/`, shared through git and shown in every preflight.
+For notes every turn should see, such as how the project is released, use [project memory](/guides/project-memory/): Markdown notes in `.ax/memory/`, kept outside git for you and shown in every preflight. What the whole team must follow belongs in a rule or skill.
 
 **Working notes** are this chat only. `ax session` and `ax_session` hold the objective, the facts, and the open questions. They do not enter the vault.
 
@@ -541,16 +541,49 @@ To find memories by meaning instead of by their words, see [Semantic search](/gu
 
 #### History in AX Admin
 
-**Persistent Memory → History** (`/memory/history`) shows the same overview in the browser:
+**Persistent Memory → History** (`/memory/history`) shows the same in the browser, with one search box at the top:
 
-- period buttons: **Today**, **Yesterday**, **This week**, **Last week**, **Last 30 days**, **This month**, **Last month** and **Dates** for a range of your own;
-- a field for a topic, a file or a symbol;
-- filters for agent, folder or project, commit and session;
-- per day, the chats with their requests and answers, and the commits;
-- older weeks load while you scroll;
-- **Memories from this period**: a search in the memories written in the chosen period.
+- Ask in your own words, in English or Dutch: "what did I do yesterday?", "why was the ledger total wrong?", a topic, a file, a symbol or a commit.
+- The box searches all history at once: agent turns, commits, chats from every folder, and the memories (decisions, fixes, lessons). Memories are found by their words and, with [semantic search](/guides/semantic-search/) on, by meaning; such a hit says **found by meaning**.
+- A period in the question ("gisteren", "vorige week", "last 3 days") is understood and shows those days.
+- The period buttons narrow the search: **All time** (the default), **Today**, **Yesterday**, **This week**, **Last week**, **Last 30 days**, **This month**, **Last month** and **Dates** for a range of your own.
+- With an empty box, the page shows every chat and commit on a timeline, newest first; older weeks load while you scroll.
+- **Filters** opens fields for agent, folder or project, commit and session.
 
-![AX Admin History: per day the chats and commits of a period, with filters](/screenshots/ax-admin-page-memory-history.png)
+The timeline has one section per day. Its header stays at the top while you scroll the day and counts its chats, requests and commits. Down the left runs a rail with the time of each row:
+
+- A **chat** (speech bubble, accent colour) shows its title, the agent, the folder it ran in and its number of requests.
+- A **commit** (commit icon, blue) shows its short hash, its subject and its repository.
+- Three or more commits in a row, with no chat between them, fold into one **burst**: the number of commits, their time span and repositories. Open it for the list.
+
+![AX Admin History: one search box over all history, and the timeline of a day](/screenshots/ax-admin-page-memory-history.png)
+
+Open a chat to see:
+
+- its requests as a small timeline, each with its time and the answer;
+- **Show more** where a request or answer is longer than the row, and **Read the full chat** where the history kept only its first line;
+- the files the session touched, the commits that followed in its folder, and the memories it stored;
+- the session by its name with its short id beside it, and **Open session**, **Its memories** and **Its calls**.
+
+![AX Admin History: an open chat with its requests, answers and the commits that followed](/screenshots/ax-admin-detail-history-chat.png)
+
+On top comes a short written answer in the language of the question, built from what was found (the chats, commits and memories below it); it appears word by word. While the answer is on its way, the page shows the CLI's spinner with its changing words:
+
+![AX Admin History: the spinner and its words while a question is answered](/screenshots/ax-admin-detail-history-thinking.png)
+
+With an [answer model](/guides/semantic-search/#answers) on, the answer on top is written by that model instead: it streams in as Markdown, with code, JSON and XML in coloured blocks (JSON and XML pretty-printed), and the model's reaction emoji pops up on your question like a chat reaction. Without an answer model the page writes the summary itself and adds a simple reaction: 🔍 when it found something, 🤔 when it found nothing, 🎉 for many commits. Animations stop when the system asks for reduced motion. The answer model never replaces your agent; it only words what ax found.
+
+![AX Admin History: the answer model's streamed answer with its reaction on the question](/screenshots/ax-admin-detail-history-model-answer.png)
+
+A question, answered from all history and the memories:
+
+![AX Admin History: a question in plain words, with the memories that answer it](/screenshots/ax-admin-detail-history-question.png)
+
+**Code → Search** finds names in the code. A question typed there ("wat is er eergisteren gedaan?") is recognised, and **Search in History** asks it on the History page:
+
+![AX Admin Search: a question is sent to History](/screenshots/ax-admin-detail-search-question.png)
+
+Over MCP, `ax_history` with `format: "json"` returns the answer's JSON as its text, so a long answer kept in the context cache reads back as data through `ax_expand`.
 
 ### Chats from every folder
 

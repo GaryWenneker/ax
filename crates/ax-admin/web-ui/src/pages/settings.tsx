@@ -621,7 +621,7 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
   ];
   const navItems: { id: string; label: string; icon: string; count: number; group?: string }[] = [
     ...sections.map((s) => ({ id: s.section.id, label: s.section.label, icon: s.section.icon, count: countIn(s.defs) })),
-    ...(hasSemantic ? [{ id: SEMANTIC_SECTION, label: 'Semantic search', icon: 'search-fuzzy', count: 0 }] : []),
+    ...(hasSemantic ? [{ id: SEMANTIC_SECTION, label: 'Local models', icon: 'chip', count: 0 }] : []),
     ...(hasReview ? [{ id: REVIEW_SECTION, label: 'Review', icon: 'checklist', count: 0 }] : []),
     ...(hasGlobalPolicy ? [{ id: GLOBAL_POLICY_SECTION, label: 'Global policy', icon: 'globe', count: 0 }] : []),
     ...(hasPack ? [{ id: PACK_SECTION, label: 'Policy pack', icon: 'package', count: 0 }] : []),

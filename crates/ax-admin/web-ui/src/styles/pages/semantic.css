@@ -25,6 +25,13 @@
   border: 1px solid var(--border-hi, #454545); color: var(--text-dim, #9d9d9d);
 }
 .sem-tag--on { border-color: var(--ok, #3fb950); color: var(--ok, #3fb950); }
+/* The active model of a group: green badge, check, tinted row. */
+.sem-model--active { border-color: var(--ok, #3fb950); background: color-mix(in srgb, var(--ok, #3fb950) 10%, transparent); box-shadow: inset 3px 0 0 var(--ok, #3fb950); }
+.sem-model-check { color: var(--ok, #3fb950); font-size: 16px; }
+.sem-tag--active { display: inline-flex; align-items: center; gap: 4px; border-color: var(--ok, #3fb950); background: var(--ok, #3fb950); color: #0b0b0b; font-weight: 600; }
+.sem-spin { animation: sem-spin 1s linear infinite; }
+@keyframes sem-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .sem-spin { animation: none; } }
 
 .sem-reach { margin-top: 16px; color: var(--text-dim, #9d9d9d); }
 .sem-go { margin-top: 8px; }
@@ -34,3 +41,17 @@
 
 .sem-hint { display: flex; align-items: center; gap: 6px; margin: 0 0 8px; color: var(--text-dim, #9d9d9d); font-size: 12px; }
 .sem-hint a { color: var(--accent-text, #3ee4b2); }
+
+/* Local models: what each model can do, and the note that it never replaces the agent. */
+.sem-agent-note { margin-top: 12px; }
+.sem-agent-note strong { color: var(--text-hi, #ffffff); }
+.sem-cap {
+  display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600;
+  border: 1px solid var(--border-hi, #454545); color: var(--text-hi, #ffffff);
+}
+.sem-cap .codicon { font-size: 12px; }
+.sem-cap--answers { border-color: var(--accent, #3ee4b2); color: var(--accent-text, #3ee4b2); }
+.stg-sub .codicon { margin-right: 4px; }
+.sem-preflight { margin-top: 16px; padding: 10px 14px; border: 1px solid var(--border, #2b2b2b); border-radius: var(--radius-sm, 6px); }
+.sem-preflight-title { margin: 0 0 4px; color: var(--text-hi, #ffffff); font-size: 13px; }
+.sem-preflight-fields { display: grid; grid-template-columns: max-content minmax(140px, 260px); gap: 8px 12px; align-items: center; margin-top: 8px; }

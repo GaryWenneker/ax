@@ -18,6 +18,7 @@ import Icon from '../ui/Icon';
 import { useFirstRow } from '../useFirstRow';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
 import { Growing } from '../ui/InfiniteScroll';
+import { UI_LOCALE } from '../locale.ts';
 
 const LIST_ARGS = { action: 'list' };
 
@@ -382,7 +383,7 @@ function Timeline({ revisions, approvedVersion, onRead, onApprove }: {
           <span className="spec-tick-dot" aria-hidden="true" />
           <span className="spec-tick-main">
             <span className="spec-tick-title">v{r.version} <span className="hint">{r.status}{r.source ? ` · ${r.source}` : ''}{r.basedOn !== null ? ` · from v${r.basedOn}` : ''}</span></span>
-            <span className="hint">{r.createdAt ? new Date(toMs(r.createdAt)).toLocaleString() : ''}{r.hash ? ` · ${r.hash.slice(0, 10)}` : ''}</span>
+            <span className="hint">{r.createdAt ? new Date(toMs(r.createdAt)).toLocaleString(UI_LOCALE) : ''}{r.hash ? ` · ${r.hash.slice(0, 10)}` : ''}</span>
           </span>
           <span className="spec-tick-actions">
             <button type="button" className="btn btn-subtle btn-sm" onClick={() => onRead(r)}>Read</button>

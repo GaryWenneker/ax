@@ -293,3 +293,4 @@ button.code-trail-item:hover { border-color: var(--border-hi); background: var(-
   .code-skeleton-row, .code-facet-list > li, .code-hit, .code-views [role='tabpanel'] { animation: none; }
   .code-search::after, .code-hit-go { transition: none; }
 }
+.code-history-hint { display: flex; gap: 8px; align-items: center; padding: 8px 12px; border: 1px solid var(--border, #333); border-radius: 8px; background: var(--surface-2, transparent); margin-bottom: 12px; }

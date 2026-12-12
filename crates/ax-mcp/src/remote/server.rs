@@ -63,6 +63,8 @@ const CONTEXT_TOOLS: &[&str] = &[
     "ax_status",
     "ax_recall",
     "ax_history",
+    // The answer model's jobs: a read grant is enough (docs/guides/semantic-search).
+    "ax_answer",
     "ax_expand",
     "ax_stash",
     "ax_cache_status",
@@ -1805,6 +1807,7 @@ const READ_TOOLS: &[&str] = &[
     "ax_report",
     "ax_recall",
     "ax_history",
+    "ax_answer",
     "ax_expand",
     "ax_cache_status",
     "ax_files",
@@ -1988,7 +1991,7 @@ fn client_tool_permitted(
         // Decided by `server_stop_allowed`: the admin grant.
         "ax_login" => return true,
         "ax_preflight" => "preflight:read",
-        "ax_recall" | "ax_history" => "memory:read",
+        "ax_recall" | "ax_history" | "ax_answer" => "memory:read",
         "ax_remember" => "memory:write",
         "ax_offline" => "memory:write",
         "ax_memory_manage" if memory_manage_writes(args) => "memory:write",
@@ -3198,6 +3201,7 @@ fn rewrite_tool_list(
             "ax_project_memory",
             "ax_agents",
             "ax_graph",
+            "ax_answer",
         ] {
             if tool_permitted(name, &Value::Null, write)
                 && client_tool_permitted(client, name, &Value::Null)
@@ -3497,6 +3501,7 @@ pub async fn serve_on(
     port: u16,
     socket: Option<PathBuf>,
 ) -> Result<(), String> {
+    ax_neural::semantic::answer_model::warm();
     serve_with_launch(config, host, port, socket, None).await
 }
 

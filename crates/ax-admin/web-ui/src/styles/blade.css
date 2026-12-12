@@ -1,0 +1,19 @@
+/* ui/Blade.tsx: the slide-over editor. It is a drawer dialog (shell.css); these
+   rules give it its widths, a quiet header with chips and a footer with Delete
+   on the left. The slide comes from shell.css and stops with reduced motion. */
+.dialog.blade { display: flex; flex-direction: column; box-shadow: -24px 0 48px rgb(0 0 0 / 0.35); }
+.dialog.blade--md { width: min(980px, 96vw); }
+.dialog.blade--lg { width: min(1180px, 96vw); }
+.blade .dialog-head { align-items: flex-start; }
+.blade .dialog-head-text { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.blade .dialog-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dialog-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 4px; }
+.blade .dialog-body { flex: 1; min-height: 0; }
+.blade .dialog-foot { display: flex; align-items: center; gap: 12px; padding: 12px 24px; border-top: 1px solid var(--border); background: var(--bg-panel); }
+.blade-foot { display: flex; align-items: center; gap: 12px; width: 100%; min-width: 0; }
+.blade-foot > .form-footer { flex: 1; }
+.dialog-overlay--drawer:has(> .blade) { animation: blade-fade var(--t-med, 160ms) var(--ease-out, ease-out); }
+@keyframes blade-fade { from { background: transparent; } }
+@media (prefers-reduced-motion: reduce) {
+  .dialog.blade, .dialog-overlay--drawer:has(> .blade) { animation: none; }
+}

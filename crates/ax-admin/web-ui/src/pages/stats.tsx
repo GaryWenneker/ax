@@ -11,6 +11,7 @@ import Icon from '../ui/Icon';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
 import '../styles/pages/environment.css';
 import { Growing, useGrowing } from '../ui/InfiniteScroll';
+import { UI_LOCALE } from '../locale.ts';
 
 const NO_ARGS = {};
 
@@ -30,7 +31,7 @@ const FRESH_LABEL: Readonly<Record<Freshness, string>> = { fresh: 'up to date', 
 export function FreshnessPill({ at, now }: { at: number | null; now: number }) {
   const state = freshness(at, now);
   return (
-    <span className={`env-fresh env-fresh--${state}`} title={at ? new Date(at).toLocaleString() : undefined}>
+    <span className={`env-fresh env-fresh--${state}`} title={at ? new Date(at).toLocaleString(UI_LOCALE) : undefined}>
       <span className="env-fresh-dot" aria-hidden="true" />
       <span>{at ? `Updated ${ago(at, now)}` : 'Not indexed yet'}</span>
       <span className="env-fresh-state">{FRESH_LABEL[state]}</span>
@@ -86,7 +87,7 @@ export function KindBars({ rows, unit, limit = 12 }: { rows: readonly Row[]; uni
             <span className="env-bar-track" aria-hidden="true">
               <span className="env-bar-fill" style={{ width: `${Math.max(1.5, (row.value / max) * 100)}%`, animationDelay: `${120 + (index % limit) * 35}ms` }} />
             </span>
-            <span className="env-bar-value num" title={`${row.value.toLocaleString()} ${unit}`}>{compact(row.value)}</span>
+            <span className="env-bar-value num" title={`${row.value.toLocaleString(UI_LOCALE)} ${unit}`}>{compact(row.value)}</span>
             <span className="env-bar-share num">{Math.round(percent(row.value, total))}%</span>
           </li>
         ))}
@@ -168,7 +169,7 @@ export function StatsPage({ tools }: { tools: readonly Tool[] }) {
       ) : (
         <>
           <div className="env-hero" aria-label="The index in numbers" role="group">
-            <HeroTile index={0} icon="files" value={stats.files} label="files" hint={stats.source ? `${stats.source.stored.toLocaleString()} with stored source` : undefined} />
+            <HeroTile index={0} icon="files" value={stats.files} label="files" hint={stats.source ? `${stats.source.stored.toLocaleString(UI_LOCALE)} with stored source` : undefined} />
             <HeroTile index={1} icon="symbol-class" value={stats.nodes} label="symbols" hint={`${stats.nodeKinds.length} kinds`} />
             <HeroTile index={2} icon="git-merge" value={stats.edges} label="links" hint={`${stats.edgeKinds.length} kinds`} />
             <HeroTile index={3} icon="database" value={stats.dbSizeBytes ?? 0} text={bytes(stats.dbSizeBytes)} label="database" hint={stats.policy ? `${stats.policy.rules} rules · ${stats.policy.skills} skills` : undefined} />
@@ -203,7 +204,7 @@ export function StatsPage({ tools }: { tools: readonly Tool[] }) {
                       <li key={row.label} style={{ animationDelay: `${index * 40}ms` }}>
                         <span className={`env-swatch ${slotClass(row.label === 'other' ? -1 : languageSlot(row.label))}`} aria-hidden="true" />
                         <span className="env-legend-name">{row.label}</span>
-                        <span className="env-legend-value num">{row.value.toLocaleString()}</span>
+                        <span className="env-legend-value num">{row.value.toLocaleString(UI_LOCALE)}</span>
                         <span className="env-legend-share num">{percent(row.value, languageTotal).toFixed(1)}%</span>
                       </li>
                     ))}
@@ -217,13 +218,13 @@ export function StatsPage({ tools }: { tools: readonly Tool[] }) {
                 {stats.resolution ? (
                   <div className="env-ring-item">
                     <Ring value={percent(stats.resolution.resolved, stats.resolution.total)} label="References resolved" tone={percent(stats.resolution.resolved, stats.resolution.total) >= 80 ? 'ok' : 'warn'} />
-                    <span className="env-ring-text"><strong>References resolved</strong><span className="hint">{stats.resolution.resolved.toLocaleString()} of {stats.resolution.total.toLocaleString()}</span></span>
+                    <span className="env-ring-text"><strong>References resolved</strong><span className="hint">{stats.resolution.resolved.toLocaleString(UI_LOCALE)} of {stats.resolution.total.toLocaleString(UI_LOCALE)}</span></span>
                   </div>
                 ) : null}
                 {stats.source ? (
                   <div className="env-ring-item">
                     <Ring value={percent(stats.source.stored, stats.source.expected)} label="Source stored" tone={stats.source.stored >= stats.source.expected ? 'ok' : 'info'} />
-                    <span className="env-ring-text"><strong>Source stored</strong><span className="hint">{stats.source.stored.toLocaleString()} of {stats.source.expected.toLocaleString()} files; snippets need it</span></span>
+                    <span className="env-ring-text"><strong>Source stored</strong><span className="hint">{stats.source.stored.toLocaleString(UI_LOCALE)} of {stats.source.expected.toLocaleString(UI_LOCALE)} files; snippets need it</span></span>
                   </div>
                 ) : null}
                 {!stats.resolution && !stats.source && <PageEmpty title="No coverage figures from this server" />}
@@ -238,16 +239,16 @@ export function StatsPage({ tools }: { tools: readonly Tool[] }) {
               </div>
             </PageCard>
 
-            <PageCard className="env-a-kinds" title="Symbols by kind" description={`${stats.nodes.toLocaleString()} symbols in ${stats.nodeKinds.length} kinds.`}>
+            <PageCard className="env-a-kinds" title="Symbols by kind" description={`${stats.nodes.toLocaleString(UI_LOCALE)} symbols in ${stats.nodeKinds.length} kinds.`}>
               {stats.nodeKinds.length === 0 ? <PageEmpty title="No symbols yet" /> : <div className="card-body"><KindBars rows={stats.nodeKinds} unit="symbols" /></div>}
             </PageCard>
 
-            <PageCard className="env-a-links" title="Links by kind" description={`${stats.edges.toLocaleString()} links between symbols, files and documents.`}>
+            <PageCard className="env-a-links" title="Links by kind" description={`${stats.edges.toLocaleString(UI_LOCALE)} links between symbols, files and documents.`}>
               {stats.edgeKinds.length === 0 ? <PageEmpty title="No links yet" /> : (
                 <div className="card-body">
                   <div className="env-stack" aria-hidden="true">
                     {stats.edgeKinds.map((row, index) => (
-                      <span key={row.label} className={`env-stack-seg ${slotClass(index)}`} style={{ flexGrow: row.value, animationDelay: `${index * 60}ms` }} title={`${row.label}: ${row.value.toLocaleString()}`} />
+                      <span key={row.label} className={`env-stack-seg ${slotClass(index)}`} style={{ flexGrow: row.value, animationDelay: `${index * 60}ms` }} title={`${row.label}: ${row.value.toLocaleString(UI_LOCALE)}`} />
                     ))}
                   </div>
                   <ul className="env-legend env-legend--compact">
@@ -256,7 +257,7 @@ export function StatsPage({ tools }: { tools: readonly Tool[] }) {
                       <li key={row.label}>
                         <span className={`env-swatch ${slotClass(index)}`} aria-hidden="true" />
                         <span className="env-legend-name mono">{row.label}</span>
-                        <span className="env-legend-value num">{row.value.toLocaleString()}</span>
+                        <span className="env-legend-value num">{row.value.toLocaleString(UI_LOCALE)}</span>
                         <span className="env-legend-share num">{percent(row.value, edgeTotal).toFixed(1)}%</span>
                       </li>
                     ))}

@@ -17,6 +17,7 @@ import { CHANGING_TOOLS } from './management';
 import { FreshnessPill, useNow } from './stats';
 import '../styles/pages/environment.css';
 import { Growing } from '../ui/InfiniteScroll';
+import { UI_LOCALE } from '../locale.ts';
 
 // ---------- Runs of this browser session ----------
 
@@ -172,7 +173,7 @@ function Operation({ tool, title, about, icon, args = NO_ARGS, button, runs, onF
         {last ? (
           <>
             <span className={`env-op-last-dot${last.ok ? '' : ' env-op-last-dot--failed'}`} aria-hidden="true" />
-            Last run <span title={new Date(last.endedAt).toLocaleString()}>{ago(last.endedAt) || 'just now'}</span>: {last.line}
+            Last run <span title={new Date(last.endedAt).toLocaleString(UI_LOCALE)}>{ago(last.endedAt) || 'just now'}</span>: {last.line}
           </>
         ) : 'Not run from this browser session.'}
       </p>
@@ -365,7 +366,7 @@ function RemovedPolicyCard({ onRestored }: { onRestored: () => void }) {
             <li key={`${item.kind}:${item.id}`} className="env-removed-row">
               <Badge icon={item.kind === 'rule' ? 'law' : 'mortar-board'} label={item.kind} />
               <span className="env-removed-name mono">{item.name}</span>
-              <span className="hint" title={item.at ? new Date(item.at).toLocaleString() : undefined}>{item.at ? `removed ${ago(item.at, now)}` : 'removed'}</span>
+              <span className="hint" title={item.at ? new Date(item.at).toLocaleString(UI_LOCALE) : undefined}>{item.at ? `removed ${ago(item.at, now)}` : 'removed'}</span>
               <button type="button" className="btn btn-subtle" disabled={busy !== null} aria-label={`Restore the ${item.kind} ${item.name}`} onClick={() => setAsk(item)}>{busy === item.id ? 'Restoring…' : 'Restore'}</button>
             </li>
           ))}
@@ -430,7 +431,7 @@ export function OperationsPage({ tools }: { tools: readonly Tool[] }) {
                     <span className="figure"><span className="figure-value num"><CountUp value={stats.edges} /></span><span className="figure-label">links</span></span>
                   </div>
                   <dl className="env-status-list">
-                    <dt>Last write</dt><dd title={stats.lastUpdated ? new Date(stats.lastUpdated).toLocaleString() : undefined}>{stats.lastUpdated ? ago(stats.lastUpdated, now) : 'never'}</dd>
+                    <dt>Last write</dt><dd title={stats.lastUpdated ? new Date(stats.lastUpdated).toLocaleString(UI_LOCALE) : undefined}>{stats.lastUpdated ? ago(stats.lastUpdated, now) : 'never'}</dd>
                     <dt>Waiting</dt><dd>{stats.pending.length === 0 ? 'nothing' : `${stats.pending.length} ${stats.pending.length === 1 ? 'file' : 'files'}${stats.pending.some((p) => p.indexing) ? ', indexing' : ''}`}</dd>
                     <dt>Database</dt><dd>{bytes(stats.dbSizeBytes)}</dd>
                     {stats.policy && <><dt>Policy</dt><dd>{stats.policy.rules} rules · {stats.policy.skills} skills{stats.policy.indexed ? '' : ' (not indexed)'}</dd></>}
@@ -457,7 +458,7 @@ export function OperationsPage({ tools }: { tools: readonly Tool[] }) {
                       <span className="env-run-title">{r.title}</span>
                       <span className="env-run-line">{r.line}</span>
                     </span>
-                    <span className="env-run-when mono" title={new Date(r.startedAt).toLocaleString()}>
+                    <span className="env-run-when mono" title={new Date(r.startedAt).toLocaleString(UI_LOCALE)}>
                       {ago(r.endedAt, now) || 'just now'}
                       <span className="hint">{elapsed(r.endedAt - r.startedAt)}</span>
                     </span>
