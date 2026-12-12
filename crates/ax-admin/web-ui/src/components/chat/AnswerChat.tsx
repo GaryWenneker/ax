@@ -38,9 +38,9 @@ export interface AnswerChatProps {
    * shown and copied of it, given the same evidence the model got. Every answer in
    * the chat goes through it: the first, follow-ups, regenerated and resent ones.
    */
-  ground?: ((modelText: string) => string) | undefined;
+  ground?: ((modelText: string, done: boolean) => string) | undefined;
   /** A richer view of an answer (citations, sources); `null` shows its Markdown. */
-  renderAnswer?: ((message: ChatMessage, first: boolean) => ReactNode | null) | undefined;
+  renderAnswer?: ((message: ChatMessage, first: boolean, shown: string) => ReactNode | null) | undefined;
   title?: string;
   placeholder?: string;
 }
@@ -68,7 +68,7 @@ function UserText({ text }: { text: string }) {
 }
 
 /** A model answer: its Markdown with coloured code, a caret while it is written. */
-function AnswerText({ message, shown }: { message: ChatMessage; shown: string }) {
+export function AnswerText({ message, shown }: { message: ChatMessage; shown: string }) {
   const text = useMemo(() => prettyFences(shown), [shown]);
   const live = message.state === 'streaming';
   // A page-written answer types itself out once, when it is new.
@@ -170,7 +170,7 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
     try {
       // Earlier answers go along only as far as they passed the grounding check.
       const g = groundRef.current;
-      const earlier = contextFor(chatRef.current, replyId).map((t) => (t.role === 'assistant' && g ? { ...t, text: g(t.text) } : t));
+      const earlier = contextFor(chatRef.current, replyId).map((t) => (t.role === 'assistant' && g ? { ...t, text: g(t.text, true) } : t));
       const args = requestRef.current(question.text, earlier);
       const result = await callTool(connectionId, ANSWER_TOOL, args);
       state.job = result.isError ? null : parseStart(result.structuredContent);
@@ -285,7 +285,7 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
     : `Answers by ax's local model${latestRate > 0 ? ` · ${Math.round(latestRate)} tokens/s` : ''}. Follow-ups keep the earlier turns.`;
   const firstQuestion = chat.messages[0]?.id;
   // A model answer is shown and copied only as far as it passes the grounding check.
-  const shownText = (m: ChatMessage) => (m.role === 'assistant' && !m.byPage && ground ? ground(m.text) : m.text);
+  const shownText = (m: ChatMessage) => (m.role === 'assistant' && !m.byPage && ground ? ground(m.text, m.state !== 'streaming') : m.text);
 
   return (
     <section className="card chat-card" aria-label={title} data-testid="answer-chat">
@@ -329,7 +329,7 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
                 commit(remove(chatRef.current, m.id));
               },
             };
-            const rich = !mine && (m.state === 'done' || m.state === 'streaming' || m.state === 'stopped') ? renderAnswer?.(m, m.replyTo === firstQuestion) ?? null : null;
+            const rich = !mine && (m.state === 'done' || m.state === 'streaming' || m.state === 'stopped') ? renderAnswer?.(m, m.replyTo === firstQuestion, shownText(m)) ?? null : null;
             return (
               <article key={m.id} className={`chat-msg chat-msg--${m.role}${editing === m.id ? ' is-editing' : ''}`} data-testid={`chat-msg-${m.role}`} aria-label={mine ? 'Your message' : 'ax\'s answer'} tabIndex={-1}>
                 <div className="chat-avatar" aria-hidden="true">{mine ? <Icon name="account" /> : <AxMark />}</div>

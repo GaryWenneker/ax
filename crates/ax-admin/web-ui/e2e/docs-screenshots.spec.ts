@@ -503,6 +503,21 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
       await expect(picker.getByRole('option').first()).toHaveAccessibleName('party popper');
       await picker.getByRole('textbox', { name: 'Search emoji' }).press('Enter');
       await expect(question.getByTestId('chat-reaction')).toHaveCount(2);
+      // More: Edit & resend on your messages, Regenerate on answers.
+      await question.hover();
+      await question.getByRole('button', { name: 'More actions' }).click();
+      await expect(page.getByTestId('chat-more-menu').getByRole('menuitem')).toHaveText(['Copy as Markdown', 'Edit & resend', 'Delete from this chat']);
+      await page.keyboard.press('Escape');
+      const firstAnswer = chat.getByTestId('chat-msg-assistant').first();
+      await firstAnswer.hover();
+      await firstAnswer.getByRole('button', { name: 'More actions' }).click();
+      await expect(page.getByTestId('chat-more-menu').getByRole('menuitem')).toHaveText(['Copy as Markdown', 'Regenerate', 'Delete from this chat']);
+      await page.keyboard.press('Escape');
+      // Reply quotes the message in the composer.
+      await firstAnswer.getByRole('button', { name: 'Reply with a quote' }).click();
+      await expect(chat.getByTestId('chat-composer')).toHaveValue(/^> /);
+      await expect(chat.getByTestId('chat-composer')).toBeFocused();
+      await chat.getByTestId('chat-composer').fill('');
       await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
       // The whole chat in view, from its first question.
       await page.setViewportSize({ width: 1440, height: 1500 });
