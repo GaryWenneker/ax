@@ -53,7 +53,7 @@ ax budget reset --project --undo
 A reset restarts the comparison with the budget from that moment. Spend from earlier in the month is no longer counted against the budget, so the percentage, the amount left, the projection and the allow, warn or deny decision start again from zero. Use it when the month's figure no longer says anything, for example after raising the budget or after a one-off expensive job.
 
 - Nothing is deleted. `ax costs`, the savings figures and every usage row stay as they are; only the budget lines of `ax costs` follow the reset.
-- The moment is stored as `budget.resetAt` (Unix milliseconds) in `~/.ax/config.json`, or in the project's `ax.json` with `--project`. No other key changes.
+- The moment is stored as `budget.resetAt` (Unix milliseconds) in `~/.ax/config.json`, or with `--project` in the project's own `.ax/settings.json` (in `ax.json` when the project has no `.ax`). No other key changes. The budget is personal: see [Personal settings](/getting-started/configuration/#personal-settings-axsettingsjson).
 - `--undo` removes it, and the whole month counts again.
 - A reset lasts until the end of its month. From the first day of the next month it has no effect.
 - The projection uses the working days since the reset, not the whole month.
@@ -75,7 +75,7 @@ Cycles are fully priced turns. The monthly figure is average cycle cost times cy
 - Sync prices (`ax pricing sync`) so known models stop showing as unknown.
 - Import sessions (`ax savings import --all`) before reading `ax costs`.
 - Prefer a cheaper input-price band with `agent.budgetMode` (`cheap`, `balanced`, `quality`). Bands use configured dollars per million input tokens, not a model name list.
-- Set `context.budgetTokens` to drop optional context blocks whole. Always-apply rules stay. Once that budget is spent, preflight omits the context catalog and the memory-title list.
+- Set `context.budgetTokens` (kept in `.ax/settings.json` in a project) to drop optional context blocks whole. Always-apply rules stay. Once that budget is spent, preflight omits the context catalog and the memory-title list.
 - Ask `ax_budget` before a long run. Treat warn as a reason to shorten the turn, and deny as a reason for the integration to stop. Ax will not stop the provider for you.
 
 ## Limits for orchestrated runs
