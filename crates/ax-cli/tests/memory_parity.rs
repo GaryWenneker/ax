@@ -627,6 +627,27 @@ async fn chat_import_counts_match_on_cli_and_mcp() {
         assert!(tool.get(key).is_some(), "MCP lacks {key}: {tool}");
     }
 
+    // A dry run is a job: its preview rows are read a range at a time.
+    let dry = mcp(
+        &root,
+        "ax_history",
+        serde_json::json!({ "action": "import", "vendor": "codex", "dryRun": true, "project": project }),
+    )
+    .await;
+    assert_eq!(dry["status"], "done", "{dry}");
+    assert_eq!(codex(&dry)["newTurns"], 2, "{dry}");
+    let page = mcp(
+        &root,
+        "ax_history",
+        serde_json::json!({ "action": "import_status", "jobId": dry["jobId"], "offset": 0, "limit": 10 }),
+    )
+    .await;
+    assert_eq!(page["preview"]["total"], 1, "{page}");
+    let row = &page["preview"]["rows"][0];
+    assert_eq!(row["vendor"], "codex", "{page}");
+    assert_eq!(row["newTurns"], 2, "{page}");
+    assert!(row["sessionId"].as_str().unwrap().starts_with("cx_"), "{page}");
+
     let done = run_ax(
         &root,
         &[

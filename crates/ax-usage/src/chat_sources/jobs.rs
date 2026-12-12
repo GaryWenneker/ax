@@ -107,8 +107,13 @@ pub fn start_import_job(
     id
 }
 
+/// Most preview rows one `import_status` call returns.
+pub const PREVIEW_PAGE_MAX: usize = 500;
+
 /// The state of a job: `running` with its progress, or `done` with the report.
-pub fn job_status(id: &str) -> Option<Value> {
+/// With `range` (offset, limit) a finished job also gives that range of its
+/// preview rows (`preview: {offset, total, rows}`): the chats with new turns.
+pub fn job_status(id: &str, range: Option<(usize, usize)>) -> Option<Value> {
     let all = jobs().lock().ok()?;
     let job = all.get(id)?;
     let mut out = json!({
@@ -121,6 +126,16 @@ pub fn job_status(id: &str) -> Option<Value> {
         Some(Ok(report)) => {
             out["status"] = json!("done");
             out["report"] = serde_json::to_value(report).unwrap_or(Value::Null);
+            if let Some((offset, limit)) = range {
+                let total = report.sessions.len();
+                let from = offset.min(total);
+                let to = from.saturating_add(limit.min(PREVIEW_PAGE_MAX)).min(total);
+                out["preview"] = json!({
+                    "offset": from,
+                    "total": total,
+                    "rows": report.sessions[from..to],
+                });
+            }
         }
         Some(Err(e)) => {
             out["status"] = json!("failed");

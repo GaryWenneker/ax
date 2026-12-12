@@ -705,6 +705,10 @@
           "limit": {
             "type": "number"
           },
+          "offset": {
+            "description": "import_status: preview rows from here (with limit)",
+            "type": "number"
+          },
           "path": {
             "description": "Commit id: only this file's diff; import: the export file",
             "type": "string"
@@ -732,7 +736,7 @@
             "type": "string"
           },
           "vendor": {
-            "description": "import: agent chats of all, claude, codex, cursor-cli, copilot-cli",
+            "description": "all, claude, codex, cursor-cli, copilot-cli, cursor-ide, vscode-copilot, gemini (comma list)",
             "type": "string"
           }
         },

@@ -4313,7 +4313,13 @@ async fn history_chat_import_tool(action: &str, params: &Value) -> Result<Value,
     };
     if action == "import_status" {
         let id = text("jobId").ok_or("import_status needs jobId")?;
-        let mut status = cs::job_status(&id).ok_or_else(|| format!("no import job {id}"))?;
+        let number = |key: &str| params.get(key).and_then(Value::as_u64).map(|n| n as usize);
+        let range = match (number("offset"), number("limit")) {
+            (None, None) => None,
+            (offset, limit) => Some((offset.unwrap_or(0), limit.unwrap_or(100))),
+        };
+        let mut status =
+            cs::job_status(&id, range).ok_or_else(|| format!("no import job {id}"))?;
         status["text"] = json!(chat_job_text(&status));
         return Ok(status);
     }
@@ -4328,17 +4334,19 @@ async fn history_chat_import_tool(action: &str, params: &Value) -> Result<Value,
         now,
     )?;
     let home = cs::SourceHome::detect().ok_or("no home folder to find agent chats in")?;
-    if options.dry_run {
+    if action == "sources" {
         let report = cs::import_chats(&home, &options, &ax_context::directory::chat_place).await?;
         let mut out = serde_json::to_value(&report).map_err(|e| e.to_string())?;
         out["text"] = json!(cs::format_report(&report));
         return Ok(out);
     }
+    // An import, or its dry run, runs as a job: its preview rows are read a
+    // range at a time with import_status (jobId, offset, limit).
     let id = cs::start_import_job(home, options, &ax_context::directory::chat_place);
     // A short run answers at once; a long one is followed with import_status.
     let wait_until = std::time::Instant::now() + CHAT_IMPORT_WAIT;
     loop {
-        let status = cs::job_status(&id).ok_or("the import job went missing")?;
+        let status = cs::job_status(&id, None).ok_or("the import job went missing")?;
         if status["status"] != "running" || std::time::Instant::now() >= wait_until {
             let mut out = match status.get("report") {
                 Some(report) if report.is_object() => {

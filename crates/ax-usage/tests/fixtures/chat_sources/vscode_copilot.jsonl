@@ -1,0 +1,6 @@
+{"kind":0,"v":{"version":3,"creationDate":1796120000000,"sessionId":"vsc-1","customTitle":"Speed up the build","requests":[{"requestId":"request_a","timestamp":1796120001000,"message":{"text":"Why is the build slow?","parts":[]},"response":[{"kind":"thinking","value":"THINKING_TEXT"},{"kind":"toolInvocationSerialized","invocationMessage":"TOOL_CALL_TEXT"},{"value":"Incremental builds are off.","supportThemeIcons":false}],"responseTimestamp":1796120005000}],"inputState":{"inputText":"STATUS_TEXT"}}}
+{"kind":1,"k":["inputState","inputText"],"v":"STATUS_TEXT draft"}
+{"kind":2,"k":["requests"],"v":[{"requestId":"request_b","timestamp":1796120060000,"message":{"text":"Turn them on","parts":[]},"response":[]}]}
+{"kind":2,"k":["requests",1,"response"],"v":[{"kind":"progressMessage","content":{"value":"TOOL_OUTPUT_TEXT"}},{"value":"Done: incremental builds are on."}]}
+{"kind":1,"k":["requests",1,"responseTimestamp"],"v":1796120070000}
+{"kind":1,"k":["requests",1,"result"],"v":{"metadata":{"toolCallRounds":"TOOL_RESULT_TEXT"}}}
