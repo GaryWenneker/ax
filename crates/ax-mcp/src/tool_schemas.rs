@@ -515,7 +515,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": {"type":"string", "enum":["index","audit","history","restore"], "description":"audit compares hashes. history lists removal events. restore writes one removed rule or skill back; pass id."},
+                    "action": {"type":"string", "enum":["index","audit","history","restore","shared"], "description":"audit compares hashes. history lists removal events. restore writes one removed rule or skill back; pass id. shared lists agents, skills and rules in the clients' folders (Claude Code, Copilot, Cursor, Codex, ax) with git author and conflicts."},
                     "id": {"type":"string", "description":"Rule id or template path for action=restore"},
                     "force": { "type": "boolean", "description": "Force re-import from filesystem into database mode" }
                 }

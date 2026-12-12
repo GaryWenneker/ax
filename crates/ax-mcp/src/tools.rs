@@ -1363,6 +1363,9 @@ async fn policy_index_tool(ax: &mut Ax, params: Value) -> Result<Value, String> 
                 "count": events.len(),
             }));
         }
+        Some("shared") => {
+            return Ok(ax_policy::shared::catalog(ax.db_pool(), ax.project_root()).await);
+        }
         Some("restore") => {
             let id = params
                 .get("id")
@@ -5711,6 +5714,23 @@ fn memory_list_row(row: &ax_memory::MemoryRow, session: Option<&String>) -> Valu
     if let Some(session) = known_session(session) {
         item["sessionId"] = json!(session);
     }
+    // A turn kept from a wrapped message (a relay, a wake, a task notification) is
+    // titled and summarised by its human text, at read time: the row is not changed.
+    if row.kind == "turn" {
+        let opened = ax_usage::envelope::unwrap(&row.body);
+        if let Some(kind) = opened.kind {
+            item["envelope"] = json!(kind.label());
+            if !opened.text.is_empty() {
+                item["summary"] = json!(memory_summary(&opened.text));
+            }
+        }
+        let title = ax_usage::envelope::clean_title(&row.body, 120)
+            .or_else(|| ax_usage::envelope::clean_title(&row.title, 120))
+            .or_else(|| opened.kind.map(|k| format!("{} message", k.label())));
+        if let Some(title) = title.filter(|t| *t != row.title) {
+            item["title"] = json!(title);
+        }
+    }
     item
 }
 
@@ -6140,7 +6160,7 @@ fn session_turns_json(
                 item["endedAt"] = json!(turn.last_at_ms);
             }
             if let Some(title) = &turn.title {
-                item["summary"] = json!(title);
+                put_turn_summary(&mut item, title);
             }
             if turn.context_tokens > 0 {
                 item["contextTokens"] = json!(turn.context_tokens);
@@ -6272,7 +6292,7 @@ fn cli_turns_json(turns: &[ax_usage::CliTurn]) -> Vec<Value> {
                 item["failed"] = json!(true);
             }
             if !turn.summary.is_empty() {
-                item["summary"] = json!(turn.summary);
+                put_turn_summary(&mut item, &turn.summary);
             }
             item
         })
@@ -6502,7 +6522,7 @@ fn registry_turns_json(turns: &[ax_usage::TurnRecord]) -> Vec<Value> {
                 item["failed"] = json!(true);
             }
             if !turn.prompt_summary.is_empty() {
-                item["summary"] = json!(turn.prompt_summary);
+                put_turn_summary(&mut item, &turn.prompt_summary);
             }
             if let Some(memory) = &turn.memory_id {
                 item["memoryId"] = json!(memory);
@@ -6515,6 +6535,26 @@ fn registry_turns_json(turns: &[ax_usage::TurnRecord]) -> Vec<Value> {
             item
         })
         .collect()
+}
+
+/// A title, objective or request as people read it: the human text without
+/// envelopes (`<relay>`, `<wake>`, `<task-notification>`, …), one line, cut at a word.
+/// Empty when it holds no words of its own (also an old row that stored only a tag).
+fn readable_line(text: &str) -> String {
+    ax_usage::envelope::clean_title(text, 160).unwrap_or_default()
+}
+
+/// A turn's `summary` as clean text, its envelope as `envelope` ("Coordinator",
+/// "Task update", …) and the stored form as `raw` when the two differ.
+fn put_turn_summary(item: &mut Value, stored: &str) {
+    let clean = ax_usage::clean_summary(stored);
+    if let Some(kind) = ax_usage::envelope::unwrap(stored).kind {
+        item["envelope"] = json!(kind.label());
+    }
+    if clean != stored.trim() {
+        item["raw"] = json!(stored);
+    }
+    item["summary"] = json!(clean);
 }
 
 /// Registry fields shared by a list row and `get`.
@@ -6535,7 +6575,7 @@ fn put_registry_fields(
     if let Some(done) = record.completed_at_ms {
         item["completedAt"] = json!(done);
     }
-    if let Some(title) = &record.title {
+    if let Some(title) = record.title.as_deref().map(readable_line).filter(|t| !t.is_empty()) {
         item["title"] = json!(title);
     }
     if let Some(chat) = &record.external_chat_id {
@@ -6775,7 +6815,7 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 let memories = memory_counts.get(&entry.id).copied().unwrap_or(0);
                 let mut item = json!({
                     "id": entry.id,
-                    "objective": ctx.objective,
+                    "objective": readable_line(&ctx.objective),
                     "updatedAt": entry.last_ms,
                     "notes": entry.stored.is_some(),
                     "counts": {
@@ -6845,8 +6885,9 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 if !warnings.is_empty() {
                     item["warnings"] = json!(warnings);
                 }
-                let objective = if !ctx.objective.is_empty() {
-                    ctx.objective.as_str()
+                let clean_objective = readable_line(&ctx.objective);
+                let objective = if !clean_objective.is_empty() {
+                    clean_objective.as_str()
                 } else {
                     item.get("title")
                         .and_then(Value::as_str)
@@ -6930,7 +6971,7 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 .max(newest_memory);
             let mut session = json!({
                 "id": id,
-                "objective": ctx.objective,
+                "objective": readable_line(&ctx.objective),
                 "facts": ctx.facts,
                 "files": ctx.files,
                 "symbols": ctx.symbols,
@@ -6964,10 +7005,9 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 .collect();
             let mut text = format!(
                 "Session {id}\nObjective: {}\n",
-                if ctx.objective.is_empty() {
-                    "(none)"
-                } else {
-                    ctx.objective.as_str()
+                {
+                    let clean = readable_line(&ctx.objective);
+                    if clean.is_empty() { "(none)".to_string() } else { clean }
                 }
             );
             for (label, items) in [
@@ -7822,6 +7862,26 @@ fn today_ymd() -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_wrapped_turn_summary_reads_clean_with_its_envelope_and_raw_form() {
+        let mut item = json!({});
+        put_turn_summary(&mut item, "<task-notification>\n<summary>Background command \"Run e2e\" completed</summary>\n</task-notification>");
+        assert_eq!(item["summary"], "Background command \"Run e2e\" completed");
+        assert_eq!(item["envelope"], "Task update");
+        assert!(item["raw"].as_str().unwrap().starts_with("<task-notification>"));
+        let mut tag_only = json!({});
+        put_turn_summary(&mut tag_only, "<relay from=\"coordinator\" session=\"[redacted]\" current-time=\"2026-12-12T14:08:15Z\">");
+        assert_eq!(tag_only["summary"], "Coordinator message");
+        assert_eq!(tag_only["envelope"], "Coordinator");
+        let mut plain = json!({});
+        put_turn_summary(&mut plain, "Fix the login");
+        assert_eq!(plain["summary"], "Fix the login");
+        assert!(plain.get("raw").is_none() && plain.get("envelope").is_none());
+        assert_eq!(readable_line("<wake reason=\"x\"><message from=\"human\">Status</message></wake>"), "Status");
+        assert_eq!(readable_line("https://example.org/a"), "");
+    }
+
     use super::*;
 
     #[test]

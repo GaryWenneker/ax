@@ -297,6 +297,8 @@ impl Ax {
         let _ = self.file_lock.release();
         if result.is_ok() {
             let _ = ax_policy::index_policy(self.db.pool(), &self.project_root, false).await;
+            // A pull or checkout moved HEAD: import what colleagues committed.
+            let _ = ax_policy::shared::after_sync(self.db.pool(), &self.project_root).await;
             self.dedup_policy(true).await;
         }
         result
@@ -359,6 +361,8 @@ impl Ax {
         let _ = self.file_lock.release();
         if result.is_ok() {
             let _ = ax_policy::index_policy(self.db.pool(), &self.project_root, false).await;
+            // A pull or checkout moved HEAD: import what colleagues committed.
+            let _ = ax_policy::shared::after_sync(self.db.pool(), &self.project_root).await;
             self.dedup_policy(true).await;
         }
         result

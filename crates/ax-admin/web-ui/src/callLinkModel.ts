@@ -3,6 +3,8 @@
 // and how much of a preflight reply was noise. The server sends these; for an
 // environment that does not, they are read from the request the call kept.
 
+import { readableLine, unwrapMessage, WRAPPER_TAG } from './envelopeModel.ts';
+
 type Fields = Record<string, unknown>;
 
 /** The call-log fields these helpers read. */
@@ -116,7 +118,8 @@ export function shownPrompt(call: LinkedCall): { text: string; fromOrigin: boole
 
 /** One line of a prompt for a list row: whitespace folded, cut at `max` characters with an ellipsis. */
 export function promptLine(prompt: string, max = 140): string {
-  const line = prompt.replace(/\s+/g, ' ').trim();
+  // A wrapped prompt (relay, wake, task notification) shows its human text, never the tag.
+  const line = (WRAPPER_TAG.test(prompt) ? unwrapMessage(prompt).text || readableLine(prompt) : prompt).replace(/\s+/g, ' ').trim();
   return line.length <= max ? line : `${line.slice(0, Math.max(1, max - 1)).trimEnd()}…`;
 }
 

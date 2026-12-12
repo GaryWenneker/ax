@@ -103,7 +103,7 @@ pub fn request_text(text: &str) -> String {
 }
 
 fn first_line(text: &str) -> String {
-    let spoken = crate::session_registry::spoken_text(&request_text(text));
+    let spoken = crate::envelope::unwrap(text).text;
     let line = spoken
         .lines()
         .map(str::trim)

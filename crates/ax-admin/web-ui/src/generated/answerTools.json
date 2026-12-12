@@ -1498,12 +1498,13 @@
       "inputSchema": {
         "properties": {
           "action": {
-            "description": "audit compares hashes. history lists removal events. restore writes one removed rule or skill back; pass id.",
+            "description": "audit compares hashes. history lists removal events. restore writes one removed rule or skill back; pass id. shared lists agents, skills and rules in the clients' folders (Claude Code, Copilot, Cursor, Codex, ax) with git author and conflicts.",
             "enum": [
               "index",
               "audit",
               "history",
-              "restore"
+              "restore",
+              "shared"
             ],
             "type": "string"
           },

@@ -200,7 +200,19 @@ pub fn checked_session_id(raw: &str) -> Result<&str, String> {
 
 /// A request as the turn registry keeps it.
 pub(crate) fn summary_line(prompt: &str) -> String {
-    clip_line(&crate::redact::redact_text(prompt), SUMMARY_MAX_CHARS)
+    clean_summary(prompt)
+}
+
+/// A request's readable line: its human text without envelopes, cut at a word;
+/// a message with no words of its own is named by its envelope ("Task update").
+pub fn clean_summary(prompt: &str) -> String {
+    let redacted = crate::redact::redact_text(prompt);
+    crate::envelope::clean_title(&redacted, SUMMARY_MAX_CHARS).unwrap_or_else(|| {
+        crate::envelope::unwrap(&redacted)
+            .kind
+            .map(|k| format!("{} message", k.label()))
+            .unwrap_or_default()
+    })
 }
 
 fn clip_line(text: &str, max: usize) -> String {
@@ -221,10 +233,9 @@ fn clip_line(text: &str, max: usize) -> String {
 
 /// A provisional session title from a prompt: its first non-empty line, redacted and clipped.
 pub fn provisional_title(prompt: &str) -> Option<String> {
-    // A request a project or coordinator wrapped is titled by what the person asked.
-    let spoken = spoken_text(&crate::work_overview::request_text(prompt));
-    let title = clip_line(&crate::redact::redact_text(&spoken), TITLE_MAX_CHARS);
-    (!title.is_empty()).then_some(title)
+    // A request a project or coordinator wrapped is titled by what the person asked;
+    // a message with no words of its own (a notification, a bare link) is no title.
+    crate::envelope::clean_title(&crate::redact::redact_text(prompt), TITLE_MAX_CHARS)
 }
 
 /// Tags whose content is what the person typed: kept, the tags dropped.
@@ -573,10 +584,7 @@ pub(crate) async fn record_turn_start_with(
     .bind(project)
     .bind(&session)
     .bind(&turn)
-    .bind(clip_line(
-        &crate::redact::redact_text(&start.prompt),
-        SUMMARY_MAX_CHARS,
-    ))
+    .bind(clean_summary(&start.prompt))
     .bind(non_empty(start.agent_turn_id))
     .bind(non_empty(Some(start.source)).unwrap_or_else(|| "cli".into()))
     .bind(&origin)

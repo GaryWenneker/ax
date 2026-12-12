@@ -21,6 +21,7 @@ import Markdown from './Markdown';
 import type { ModelReply } from './ModelAnswer';
 import SessionLink from './SessionLink';
 import TurnBlade from './TurnBlade';
+import TurnMemoryView from './TurnMemoryView';
 
 const SEARCHES = 4;
 /** The newest commits of a period whose files a files question reads. */
@@ -141,7 +142,7 @@ function ChatBlade({ session, snippet, links, onClose }: { session: string; snip
           {turns.map((t) => (
             <li key={t.id} className="ga-turn">
               <p className="ga-turn-q"><Icon name="account" />{t.title}</p>
-              {t.body && <div className="ga-turn-a"><Markdown text={t.body} /></div>}
+              {t.body && <TurnMemoryView body={t.body} />}
             </li>
           ))}
         </ol>

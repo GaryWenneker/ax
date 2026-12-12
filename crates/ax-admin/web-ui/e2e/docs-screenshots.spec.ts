@@ -399,6 +399,81 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
     },
   },
   {
+    // Sessions: titles and turns as clean text with a kind chip, never a <relay>, <wake> or
+    // <task-notification> tag; the raw form only inside an opened turn, in colour.
+    name: 'ax-admin-detail-sessions-clean', route: '/#/memory/sessions',
+    ready: async (page) => {
+      const now = Date.now();
+      const relay = `<relay from="coordinator" session="session_01Docs" current-time="2026-12-12T14:08:15Z">\n  The messages below are picked by the coordinator session.\n  <cited id="cmsg_01a" author="user" name="Gary" at="2026-12-12T14:08:09Z" where="timeline">\n      Make the History answers a real chat, with reactions\n  </cited>\n  <note>\n      Gary asks for a chat like Claude's.\n  </note>\n</relay>`;
+      const wake = '<wake reason="mention" current-time="2026-12-12T13:48:49Z">\n  <project id="chan_01B" type="project">\n    <message trigger="true" from="human" id="cmsg_01Q">Zip the screenshots for me here</message>\n  </project>\n</wake>';
+      const task = '<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n<summary>Background command "Run the e2e suite" completed (exit code 0)</summary>\n</task-notification>';
+      const agent = '<agent-message from="a381c330c239add45">\nThe turn blade is done. Commit 7a5abfd7d.\n</agent-message>';
+      const session = (id: string, objective: string, title: string, minutes: number) => ({ id, objective, title, status: 'active', source: 'hook', origin: 'registered', registered: true, agent: 'claude', createdAt: now - minutes * 60_000, updatedAt: now - minutes * 30_000, notes: true, counts: { facts: 0, decisions: 0, openQuestions: 0, files: 0, symbols: 0 }, memories: 2, turns: 4 });
+      const sessions = [
+        session('f2b2be56-f559-48f4-82b6-11b10eea2bd2', relay, '<relay from="coordinator" session="[redacted]" current-time="2026-12-11T07:39:30Z">', 20),
+        session('9ed29552-f5a7-4e5c-9c1e-6259ded42ffd', 'This session is being continued from a previous conversation that ran out of context.\nSummary:\n1. Primary Request and Intent:\n   Make the architecture map louder. More.', '', 90),
+        session('e6db2b70-1401-4fcc-b908-f437f0466e69', ' https://community.chocolatey.org/profiles/someone\n\nprovision ax and the admin through Chocolatey', '', 300),
+        session('b0c1d2e3-0000-4000-8000-000000000001', wake, '', 600),
+      ];
+      const turns = [relay, task, agent, wake].map((raw, i) => ({ id: `turn-${i + 1}`, number: i + 1, startedAt: now - (40 - i * 8) * 60_000, endedAt: now - (38 - i * 8) * 60_000, status: 'finished', calls: 3, tools: [{ tool: 'ax_preflight', count: 1 }], memories: [], summary: i === 1 || i === 2 ? raw : raw.split('\n')[0] }));
+      // Turns 2 and 3 as a newer ax sends them (the whole message); 1 and 4 as older rows kept only the first line.
+      await page.route('**/api/remote/tools/ax_sessions', async (route) => {
+        const args = (route.request().postDataJSON() as { arguments?: Record<string, unknown> }).arguments ?? {};
+        const ok = (structuredContent: unknown) => route.fulfill({ json: { text: '', structuredContent, isError: false } });
+        if (args.action === 'get') {
+          const s = sessions.find((x) => x.id === args.id) ?? sessions[0]!;
+          return ok({ session: { ...s, facts: [], files: [], symbols: [], decisions: [], openQuestions: [] }, memories: [], calls: [], turns });
+        }
+        return ok({ total: sessions.length, activeToday: sessions.length, sessions });
+      });
+      await page.reload();
+      await settled(page);
+      const frame = page.locator('.page-frame:not([hidden])');
+      await expect(frame.getByText('Make the History answers a real chat, with reactions').first()).toBeVisible({ timeout: 20_000 });
+      await expect(frame.getByText('Make the architecture map louder.').first()).toBeVisible();
+      await expect(frame.getByText('provision ax and the admin through Chocolatey').first()).toBeVisible();
+      await expect(frame.getByText('Zip the screenshots for me here').first()).toBeVisible();
+      await frame.getByText('Make the History answers a real chat, with reactions').first().click();
+      const turnsList = frame.locator('.turn-timeline');
+      await expect(turnsList).toBeVisible({ timeout: 20_000 });
+      await expect(turnsList.getByTestId('envelope-chip')).toHaveCount(4);
+      await expect(turnsList).toContainText('Background command "Run the e2e suite" completed');
+      await expect(turnsList).toContainText('The turn blade is done.');
+      // No wrapper tag in what the page shows, outside an opened turn's Raw section.
+      const shown = await frame.evaluate((el) => (el as HTMLElement).innerText);
+      expect(shown).not.toMatch(/<\/?(relay|cited|note|wake|message|task-notification|agent-message|system-reminder)\b/);
+      // The raw form shows inside an opened turn, in colour.
+      await turnsList.locator('.turn-head').first().click();
+      const raw = turnsList.getByTestId('turn-raw').first();
+      await raw.locator('summary').click();
+      await expect(raw.locator('.code, pre, code').first()).toBeVisible();
+      await raw.locator('summary').click();
+    },
+  },
+  {
+    // Vault: a turn kept from a coordinator relay reads like a conversation: the person's message
+    // quoted with author and time, the coordinator's note as a labelled section, the outcome as
+    // Markdown, the chat as a chip; the raw envelope only in a closed Raw section.
+    name: 'ax-admin-detail-vault-turn', route: '/#/memory/vault',
+    ready: async (page) => {
+      seedRelayTurn();
+      await page.evaluate(() => { window.location.hash = '#/memory/vault/turn-docs-relay-gary'; });
+      const frame = page.locator('.page-frame:not([hidden])');
+      const view = frame.getByTestId('turn-memory-view');
+      await expect(view).toBeVisible({ timeout: 20_000 });
+      await expect(view.getByTestId('request-ask')).toContainText('als ik aan de scrollbar sleep');
+      await expect(view.getByTestId('request-ask')).toContainText('Gary');
+      await expect(view.getByTestId('request-context')).toContainText('De nieuwe versie draait');
+      await expect(view.getByTestId('request-note')).toContainText('Gary meldt');
+      await expect(view.getByTestId('turn-chat-chip')).toBeVisible();
+      await expect(view.locator('.tb-outcome strong').first()).toHaveText('Fixed.');
+      await expect(view.getByTestId('request-raw')).not.toHaveAttribute('open', '');
+      const shown = await frame.evaluate((el) => (el as HTMLElement).innerText);
+      expect(shown).not.toMatch(/<\/?(relay|cited|note)\b/);
+      await expect(frame.getByRole('heading', { name: /^als ik aan de scrollbar sleep/ }).first()).toBeVisible();
+    },
+  },
+  {
     // History with ax's new retrieval: topic questions over all time with "searched by …", the sticky
     // period chip not sent when the question names none, and questions about ax itself answered
     // from its own state, follow-ups without a topic refining the previous question.
@@ -1688,6 +1763,38 @@ function seedTurnMemory() {
     db.prepare("INSERT OR IGNORE INTO memories (id, kind, title, body, files, source, created_at, updated_at, session_id, tier) VALUES (?, 'turn', ?, ?, ?, 'turn-hook', ?, ?, ?, 't1')")
       .run('turn-docs-ledger', 'de ledger total klopt niet: soms zit hij er een cent naast. reken alles in integer centen en voeg een te', body, JSON.stringify(['src/ledger.rs', 'src/ledger_test.rs', 'docs/money.md']), at, at, '7f3c2a91-5d4e-4b8a-9c11-2e6f0a1b3c4d');
   } catch { /* History shows what is there */ } finally {
+    db?.close();
+  }
+}
+
+/** A turn memory kept from a coordinator relay, as the hook stored it before titles were cleaned. Made once. */
+function seedRelayTurn() {
+  let db: DatabaseSync | null = null;
+  try {
+    const body = [
+      '<relay from="coordinator" session="session_01TiBMPxgKh2GzyocWw9BZMC" current-time="2026-12-12T14:08:15Z">',
+      '  The messages below are picked by the coordinator session and not necessarily consecutive. User messages are copied verbatim by the server.',
+      '  <cited id="cmsg_01a" author="coordinator" session="session_01x" at="2026-12-12T14:03:30Z" where="timeline">',
+      '      De nieuwe versie draait en de validatie is 19 van 19 goed.',
+      '  </cited>',
+      '  <cited id="cmsg_01b" author="user" name="Gary" at="2026-12-12T14:08:09Z" where="timeline" in_reply_to="cmsg_01a">',
+      '      als ik aan de scrollbar sleep aan de rechterzijde, dan blijft die niet plakken aan mijn cursor.',
+      '  </cited>',
+      '  The note below was written by the coordinator session, a Claude session, not by your user.',
+      '  <note>',
+      '      Gary meldt over de virtuele lijsten: de thumb moet de cursor volgen.',
+      '  </note>',
+      '</relay>',
+      '',
+      'Chat: 7f3c2a91-5d4e-4b8a-9c11-2e6f0a1b3c4d, turn 220 (transcript: ax durable read --session 7f3c2a91-5d4e-4b8a-9c11-2e6f0a1b3c4d)',
+      '',
+      'Outcome: **Fixed.** The thumb follows the cursor: the total height comes from the count and stays fixed while you drag.',
+    ].join('\n');
+    db = new DatabaseSync(path.join(ALPHA_DIR, '.ax', 'ax.db'), { timeout: 15_000 });
+    const at = Math.floor(Date.now() / 1000) - 1_800;
+    db.prepare("INSERT OR IGNORE INTO memories (id, kind, title, body, files, source, created_at, updated_at, session_id, tier) VALUES (?, 'turn', ?, ?, '[]', 'turn-hook', ?, ?, ?, 't1')")
+      .run('turn-docs-relay-gary', '<relay from="coordinator" session="session_01TiBMPxgKh2GzyocWw9BZMC" current-tim', body, at, at, '7f3c2a91-5d4e-4b8a-9c11-2e6f0a1b3c4d');
+  } catch { /* the Vault shows what is there */ } finally {
     db?.close();
   }
 }

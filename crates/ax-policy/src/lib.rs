@@ -29,6 +29,7 @@ pub mod review;
 pub mod revisions;
 pub mod seed;
 pub mod seeding;
+pub mod shared;
 pub mod skill_groups;
 pub mod stack_catalog;
 pub mod stacks;

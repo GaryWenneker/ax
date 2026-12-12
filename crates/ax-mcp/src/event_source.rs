@@ -123,7 +123,7 @@ pub fn read_only_call(name: &str, args: &Value) -> bool {
                 || (action == Some("import")
                     && args.get("dryRun").and_then(Value::as_bool) == Some(true))
         }
-        "ax_policy_index" => action == Some("history"),
+        "ax_policy_index" => matches!(action, Some("history" | "shared")),
         "ax_policy_capture" => matches!(action, None | Some("propose")),
         "ax_lsp" => matches!(action, None | Some("status")),
         _ => false,
