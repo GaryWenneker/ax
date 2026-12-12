@@ -11,6 +11,7 @@ import Typewriter from '../../ui/Typewriter';
 import Markdown from '../Markdown';
 import { ANSWER_TOOL, answerStatus } from '../ModelAnswer';
 import ScopePicker from './ScopePicker';
+import { composerWheel } from './wheelModel';
 import { addScope, KIND_ICON, KIND_LABEL, removeScope, scopeOptions, slashAt, withoutSlash, type Scope, type ScopeCatalog, type ScopeOption } from './scopeModel';
 import {
   ask, asMarkdown, busy, contextFor, editAndResend, emptyChat, loadChat, questionOf, quote, reactionCount, regenerate, remove, saveChat,
@@ -240,7 +241,16 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
     ro?.observe(t);
     window.addEventListener('scroll', fit, true);
     window.addEventListener('resize', fit);
-    return () => { ro?.disconnect(); window.removeEventListener('scroll', fit, true); window.removeEventListener('resize', fit); };
+    // The wheel over the composer scrolls the chat too (one scroll area), unless its text box can scroll.
+    const wheel = (e: WheelEvent) => {
+      const box = composer.current && composer.current.contains(e.target as Node) ? composer.current : null;
+      if (composerWheel(e.deltaY, box) === 'composer') return;
+      if (e.target instanceof Element && e.target.closest('.scope-picker, .chat-menu')) return;
+      e.preventDefault();
+      t.scrollBy({ top: e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY });
+    };
+    f.addEventListener('wheel', wheel, { passive: false });
+    return () => { ro?.disconnect(); window.removeEventListener('scroll', fit, true); window.removeEventListener('resize', fit); f.removeEventListener('wheel', wheel); };
   }, []);
   const jobs = useRef(new Map<string, { job: string | null; timer: number | null; live: boolean }>());
   const requestRef = useRef(requestFor);

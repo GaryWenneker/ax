@@ -814,6 +814,12 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
         return last.bottom - form.top;
       });
       expect(hidden).toBeLessThanOrEqual(1);
+      // The wheel over the composer scrolls the chat as well.
+      await thread.evaluate((el) => { el.scrollTop = 0; });
+      const cbox = (await chat.locator('.chat-compose-row').boundingBox())!;
+      await page.mouse.move(cbox.x + cbox.width / 2, cbox.y + cbox.height / 2);
+      for (let i = 0; i < 12; i++) await page.mouse.wheel(0, 400);
+      await expect.poll(() => thread.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(2);
       // The composer's focus: the focus lap runs, and no static ring is left after it.
       await page.emulateMedia({ reducedMotion: 'no-preference' });
       await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
