@@ -179,11 +179,44 @@ pub(crate) async fn end_from_input(value: &serde_json::Value) {
     let answer = input.reply.clone().or_else(|| {
         read_snapshot(&root, &input.conversation).and_then(|snapshot| snapshot.outcome)
     });
+    let turn = read_snapshot(&root, &input.conversation).map(|snapshot| snapshot.turn);
+    if let Some(violation) = answer
+        .as_deref()
+        .and_then(|answer| emoji_violation(&root, &input, turn.as_deref(), answer))
+    {
+        if let Err(error) = ax_usage::rule_violations::record(&violation).await {
+            ax_usage::log_cli(Some(&root), format!("emoji check not stored ({error})"));
+        }
+    }
     let memory = end_turn(&root, &input.conversation, input.reply, now_ms()).await;
     register_hook_turn_end(&root, &input.conversation, memory.as_deref()).await;
     if let Some(answer) = answer {
         append_to_conversation(&root, &input.conversation, "assistant", &answer).await;
     }
+}
+
+/// The answer's emoji outside the moments `chat.emoji` allows, as a row for
+/// usage.db; `None` when it kept the rule. A few microseconds: two small
+/// config reads and one pass over the text.
+pub(crate) fn emoji_violation(
+    root: &Path,
+    input: &HookInput,
+    turn: Option<&str>,
+    answer: &str,
+) -> Option<ax_usage::rule_violations::Violation> {
+    let style = ax_policy::emoji::EmojiStyle::load(root);
+    let scan = ax_policy::emoji::scan(answer, &style);
+    (scan.violations > 0).then(|| ax_usage::rule_violations::Violation {
+        project: root.display().to_string(),
+        rule: ax_policy::emoji::RULE_ID.into(),
+        agent: hook_agent(input).unwrap_or_default(),
+        session_id: input.conversation.clone(),
+        turn_id: turn.unwrap_or_default().to_string(),
+        hits: i64::from(scan.emoji),
+        violations: i64::from(scan.violations),
+        sample: scan.sample,
+        created_at: now_ms(),
+    })
 }
 
 /// The place of the folder the hook names, or of the current folder.
@@ -1292,6 +1325,37 @@ mod tests {
                 .unwrap();
         assert_eq!(session, "chat-9ed29552");
         assert_eq!(turn, "1");
+    }
+
+    #[test]
+    fn emoji_outside_the_moments_is_a_violation_and_the_check_is_fast() {
+        let dir = tempfile::tempdir().unwrap();
+        let hook = input("fix it", Some("g"));
+        let ok = "Fixed.\n\n```\nlet x = \"\u{1F680}\";\n```\n\u{2705} Done";
+        assert!(emoji_violation(dir.path(), &hook, Some("t1"), ok).is_none());
+        // The hook budget is a few ms: the best of five runs (a busy test machine
+        // stalls single runs) must stay under it, config reads included.
+        let fastest = (0..5)
+            .map(|_| {
+                let started = std::time::Instant::now();
+                let _ = emoji_violation(dir.path(), &hook, Some("t1"), "Great \u{1F680}");
+                started.elapsed()
+            })
+            .min()
+            .unwrap();
+        assert!(fastest < std::time::Duration::from_millis(5), "{fastest:?}");
+        let bad = emoji_violation(
+            dir.path(),
+            &hook,
+            Some("t1"),
+            "Great \u{1F680} news \u{1F389}",
+        )
+        .unwrap();
+        assert_eq!((bad.hits, bad.violations), (2, 2));
+        assert_eq!(bad.agent, "cursor");
+        assert_eq!(bad.turn_id, "t1");
+        std::fs::write(dir.path().join("ax.json"), r#"{"chat":{"emoji":"free"}}"#).unwrap();
+        assert!(emoji_violation(dir.path(), &hook, None, "Great \u{1F680}").is_none());
     }
 
     #[test]

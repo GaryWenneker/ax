@@ -223,6 +223,20 @@ CREATE TABLE IF NOT EXISTS ax_session (
 CREATE INDEX IF NOT EXISTS idx_ax_session_updated
   ON ax_session(project_id, updated_at_ms DESC);
 
+CREATE TABLE IF NOT EXISTS rule_violation (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project TEXT NOT NULL,
+  rule TEXT NOT NULL,
+  agent TEXT NOT NULL DEFAULT '',
+  session_id TEXT NOT NULL DEFAULT '',
+  turn_id TEXT NOT NULL DEFAULT '',
+  hits INTEGER NOT NULL DEFAULT 0,
+  violations INTEGER NOT NULL,
+  sample TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_rule_violation_project ON rule_violation(project, rule, created_at);
+
 CREATE TABLE IF NOT EXISTS ax_session_turn (
   project_id TEXT NOT NULL,
   session_id TEXT NOT NULL,

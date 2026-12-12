@@ -46,3 +46,8 @@
 .pq-tile { display: flex; flex-direction: column; gap: 6px; }
 .pq-spark { display: block; width: 100%; height: 36px; }
 .pq-spark path { fill: none; stroke: var(--accent); stroke-width: 1.5; }
+
+/* Rule violations: emoji */
+.pq-violation-agents { margin-bottom: 8px; }
+.pq-violations-card .vitems { max-height: 260px; overflow: auto; }
+.pq-c-session { white-space: nowrap; max-width: 280px; overflow: hidden; text-overflow: ellipsis; }

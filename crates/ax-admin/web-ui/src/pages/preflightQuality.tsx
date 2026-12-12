@@ -9,7 +9,7 @@ import { axisTicks, compact, duration, logPageFrom } from '../logModel';
 import { ago } from '../memoryModel';
 import type { PageId } from '../pages';
 import {
-  DAY_MS, METRICS, PERIODS, kindLabel, linePath, metricHint, metricLabel, pct, qualityDetailFrom, qualityPageFrom,
+  DAY_MS, METRICS, emojiViolationsFrom, PERIODS, kindLabel, linePath, metricHint, metricLabel, pct, qualityDetailFrom, qualityPageFrom,
   qualityTrendFrom, rowMetric, seriesOf, sortItems, tone, type Metric, type Period, type QualityRow, type QualityTrend,
 } from '../preflightQualityModel';
 import { useNavigation, usePersistentState, useQuery } from '../store/hooks';
@@ -118,6 +118,8 @@ export function PreflightQualityPage({ pages }: { pages: readonly PageId[] }) {
         ) : <TrendChart trend={trend} metric={metric} />}
       </PageCard>
 
+      <EmojiViolationsCard since={since} pages={pages} />
+
       <PageCard className="pq-list-card" title="Preflight calls" description="Newest first. Open a call to see each injected item marked used or unused, and what the agent fetched later that preflight did not give.">
         <div className="pq-body" data-testid="pq-body">
           {first.loading && !page ? <Skeleton lines={8} /> : !page ? (
@@ -173,6 +175,56 @@ export function PreflightQualityPage({ pages }: { pages: readonly PageId[] }) {
       </PageCard>
       {open !== null && Number.isFinite(open) && <CallBlade id={open} pages={pages} onClose={() => nav.setItem(null)} />}
     </PageShell>
+  );
+}
+
+/** Answers that broke the emoji rule (Settings › Chat style) in the period: per agent, then the latest. */
+function EmojiViolationsCard({ since, pages }: { since: number; pages: readonly PageId[] }) {
+  const links = useSessionLinks(pages);
+  const args = useMemo(() => ({ quality: { violations: 'emoji', since, limit: 50 } }), [since]);
+  const q = useQuery('ax_logs', args, { maxAgeMs: 30_000, refreshMs: 60_000 });
+  const data = useMemo(() => (q.result?.isError ? null : emojiViolationsFrom(q.result?.structuredContent)), [q.result]);
+  return (
+    <PageCard className="pq-violations-card" title="Rule violations: emoji" description="Answers with an emoji the chat style does not allow. Per agent: turns with a violation, and the violations counted." >
+      <div data-testid="pq-violations">
+        {q.loading && !q.result ? <Skeleton lines={3} /> : !data ? (
+          <p className="hint" data-testid="pq-violations-unavailable">Emoji violations could not be read from this environment.</p>
+        ) : data.total === 0 && data.entries.length === 0 ? (
+          <p className="hint" data-testid="pq-violations-empty">No emoji violations in this period.</p>
+        ) : (
+          <>
+            <div className="stat-strip pq-violation-agents" aria-label="Emoji violations per agent">
+              {/* fixed-list: one stat per agent */}
+              {data.agents.map((a) => (
+                <span key={a.agent} className="stat stat--danger" data-testid="pq-violation-agent">
+                  <span className="stat-value num">{a.violations.toLocaleString(UI_LOCALE)}</span>
+                  <span className="stat-label"><span className="chip">{a.agent}</span> {a.violations === 1 ? 'violation' : 'violations'} in {a.turns.toLocaleString(UI_LOCALE)} {a.turns === 1 ? 'turn' : 'turns'}</span>
+                </span>
+              ))}
+            </div>
+            <VirtualItems items={data.entries} what="violations">{(shown) => (
+              <table className="log-table pq-violations">
+                <thead><tr><th scope="col">Time</th><th scope="col">Agent</th><th scope="col" className="num">Violations</th><th scope="col">Sample</th><th scope="col">Session / turn</th></tr></thead>
+                <tbody>
+                  {shown.map((e) => (
+                    <tr key={e.id} className="log-row" data-testid="pq-violation">
+                      <td className="mono pq-c-time" title={new Date(e.at).toLocaleString(UI_LOCALE)}>{new Date(e.at).toLocaleString(UI_LOCALE, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</td>
+                      <td><span className="chip">{e.agent}</span></td>
+                      <td className="num" title={`${e.emoji} emoji in the answer`}>{e.violations}</td>
+                      <td className="pq-c-prompt" title={e.sample}>{e.sample ? promptLine(e.sample, 90) : <span className="hint">no sample kept</span>}</td>
+                      <td className="pq-c-session">
+                        {e.sessionId ? <SessionLink id={e.sessionId} onOpen={links.canSession ? () => links.toSession(e.sessionId as string) : null} /> : <span className="hint">no session</span>}
+                        {e.turnId && <span className="hint mono" title={e.turnId}> · turn {e.turnId}</span>}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}</VirtualItems>
+          </>
+        )}
+      </div>
+    </PageCard>
   );
 }
 

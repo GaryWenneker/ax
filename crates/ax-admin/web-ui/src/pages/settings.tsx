@@ -31,6 +31,7 @@ import { SHARE_SECTION, SharePanel } from './settingsShare';
 import { LOGIN_SECTION, LoginPanel } from './settingsLogin';
 import { SEMANTIC_SECTION, SemanticPanel } from './settingsSemantic';
 import { ANSWER_MODEL_SECTION, AnswerModelPanel } from './settingsAnswerModel';
+import { CHAT_STYLE_SECTION, ChatStylePanel } from './settingsChatStyle';
 import { parseNeural, type NeuralFacts } from '../neuralModel';
 import { parseServer, stopAsk, stopped, type ServerFacts } from '../serverModel';
 import '../styles/pages/settings.css';
@@ -335,7 +336,7 @@ function ConnectPanel({ url }: { url: string }) {
   );
 }
 
-const NO_SETTINGS: SettingsData = { settings: {}, schema: [], embeddings: null, remote: null, warnings: [], modules: { orchestration: null }, sources: {} };
+const NO_SETTINGS: SettingsData = { settings: {}, schema: [], embeddings: null, remote: null, warnings: [], modules: { orchestration: null }, sources: {}, chat: null };
 
 /** The state the server enforces for Agent orchestration, above its rows. */
 function ModuleState({ facts }: { facts: ModuleFacts | null }) {
@@ -626,6 +627,7 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
   ];
   const navItems: { id: string; label: string; icon: string; count: number; group?: string }[] = [
     ...sections.map((s) => ({ id: s.section.id, label: s.section.label, icon: s.section.icon, count: countIn(s.defs) })),
+    ...(data.chat ? [{ id: CHAT_STYLE_SECTION, label: 'Chat style', icon: 'smiley', count: 0 }] : []),
     ...(hasSemantic ? [{ id: SEMANTIC_SECTION, label: 'Local models', icon: 'chip', count: 0 }] : []),
     ...(hasAnswer ? [{ id: ANSWER_MODEL_SECTION, label: 'Answer model', icon: 'comment-discussion', count: 0 }] : []),
     ...(hasReview ? [{ id: REVIEW_SECTION, label: 'Review', icon: 'checklist', count: 0 }] : []),
@@ -699,6 +701,8 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
                 <div className="stg-rows">{rows(s.defs)}</div>
               </section>
             ))
+          ) : shownSection === CHAT_STYLE_SECTION && data.chat ? (
+            <ChatStylePanel style={data.chat} onSaved={(chat) => setLoad({ state: 'ready', data: { ...data, chat } })} />
           ) : shownSection === REVIEW_SECTION ? (
             <ReviewPanel />
           ) : shownSection === GLOBAL_POLICY_SECTION ? (

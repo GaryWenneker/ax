@@ -283,6 +283,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                             "before": { "type": "number", "description": "Only calls older than this id" },
                             "trend": { "type": "string", "enum": ["day", "week"], "description": "Averages per day or week instead of rows" },
                             "byAgent": { "type": "boolean", "description": "With trend: one series per agent or client" },
+                            "violations": { "type": "string", "enum": ["emoji"], "description": "Rule violations per agent and turn instead" },
                             "callId": { "type": "integer", "description": "One preflight call with each item used or unused and the missing fetches" }
                         }
                     }

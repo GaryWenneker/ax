@@ -170,6 +170,7 @@ export default defineConfig({
 						{ label: 'Policy Engine', slug: 'guides/policy-engine' },
 						{ label: 'Optional skills and rules', slug: 'guides/skills-and-rules' },
 						{ label: 'Global rules and skills', slug: 'guides/global-policy' },
+						{ label: 'Emoji in agent answers', slug: 'guides/emoji-moments' },
 						{ label: 'Remote Policy Share', slug: 'guides/policy-sharing' },
 						{ label: 'Shared by Colleagues', slug: 'guides/shared-by-colleagues' },
 						{ label: 'CLI-only mode', slug: 'guides/cli-only' },

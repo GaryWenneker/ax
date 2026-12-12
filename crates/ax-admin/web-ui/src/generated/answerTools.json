@@ -965,6 +965,13 @@
                   "week"
                 ],
                 "type": "string"
+              },
+              "violations": {
+                "description": "Rule violations per agent and turn instead",
+                "enum": [
+                  "emoji"
+                ],
+                "type": "string"
               }
             },
             "type": "object"

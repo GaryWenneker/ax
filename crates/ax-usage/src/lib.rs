@@ -42,6 +42,7 @@ mod redact {
 }
 pub mod replay_validation;
 pub mod replication;
+pub mod rule_violations;
 mod retention;
 mod reuse_cache;
 mod savings;

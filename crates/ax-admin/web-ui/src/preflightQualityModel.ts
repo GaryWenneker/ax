@@ -257,3 +257,41 @@ export function worstCalls(rows: readonly QualityRow[], n = 3): QualityRow[] {
 export const PERIODS = [7, 30, 90] as const;
 export type Period = (typeof PERIODS)[number];
 export const DAY_MS = 86_400_000;
+
+/** Per agent: turns with at least one emoji violation, and the violations summed. */
+export interface ViolationAgent { agent: string; turns: number; violations: number }
+export interface ViolationEntry {
+  id: number;
+  at: number;
+  agent: string;
+  sessionId: string | null;
+  turnId: string | null;
+  /** Emoji counted in the answer. */
+  emoji: number;
+  violations: number;
+  sample: string;
+}
+export interface EmojiViolations { rule: string; since: number; total: number; agents: ViolationAgent[]; entries: ViolationEntry[] }
+
+function violationEntryFrom(v: unknown): ViolationEntry | null {
+  const f = fields(v);
+  const id = num(f.id);
+  const at = num(f.at);
+  if (id === null || at === null) return null;
+  return { id, at, agent: str(f.agent) ?? 'unknown', sessionId: str(f.sessionId), turnId: str(f.turnId), emoji: int(f.emoji), violations: int(f.violations), sample: typeof f.sample === 'string' ? f.sample : '' };
+}
+
+/**
+ * What `ax_logs` with `quality: { violations: 'emoji' }` returns. `null` when
+ * the answer is not one (an older Ax, or an error text); agents most violations first.
+ */
+export function emojiViolationsFrom(structured: unknown): EmojiViolations | null {
+  const f = fields(structured);
+  if (num(f.total) === null || !Array.isArray(f.agents) || !Array.isArray(f.entries)) return null;
+  const agents = f.agents
+    .map((a) => { const g = fields(a); const agent = str(g.agent); return agent ? { agent, turns: int(g.turns), violations: int(g.violations) } : null; })
+    .filter((a): a is ViolationAgent => a !== null)
+    .sort((a, b) => b.violations - a.violations || b.turns - a.turns || a.agent.localeCompare(b.agent));
+  const entries = f.entries.map(violationEntryFrom).filter((e): e is ViolationEntry => e !== null).sort((a, b) => b.at - a.at || b.id - a.id);
+  return { rule: str(f.rule) ?? 'emoji-moments', since: int(f.since), total: int(f.total), agents, entries };
+}

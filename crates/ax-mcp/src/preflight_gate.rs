@@ -245,13 +245,28 @@ impl Gate {
             let row = rule_rows.iter().find(|r| r.id == m.id);
             let s = rule_score(self, row, &m.id, &m.body);
             let glob_hit = m.reason.contains("glob:");
-            if s.related() || glob_hit {
+            // The emoji rule is about the answer itself, whatever the prompt.
+            let every_answer = m.id == ax_policy::emoji::RULE_ID;
+            if s.related() || glob_hit || every_answer {
                 self.reasons.push((
                     format!("rule:{}", m.id),
-                    if glob_hit { "glob".into() } else { s.reason() },
+                    if glob_hit {
+                        "glob".into()
+                    } else if every_answer {
+                        "every answer".into()
+                    } else {
+                        s.reason()
+                    },
                 ));
             }
-            scored.push((if glob_hit { 1.0 } else { s.score }, m.clone()));
+            scored.push((
+                if glob_hit || every_answer {
+                    1.0
+                } else {
+                    s.score
+                },
+                m.clone(),
+            ));
         }
         // Rules no trigger matched but the prompt is about.
         let mut added: Vec<(f32, MatchedRule)> = Vec::new();
@@ -832,6 +847,26 @@ mod tests {
             block.contains("utf8-no-bom (CRITICAL): utf8-no-bom title"),
             "{block}"
         );
+    }
+
+    #[test]
+    fn the_emoji_rule_keeps_its_body_for_any_prompt() {
+        let rows = vec![rule_row(
+            ax_policy::emoji::RULE_ID,
+            "WARNING",
+            true,
+            &["emoji"],
+            &[],
+        )];
+        let result = MatchResult {
+            rules: vec![matched(&rows[0])],
+            skills: vec![],
+            inject: String::new(),
+        };
+        let mut gate = Gate::new("fix the ledger rounding", &[], Feedback::default(), true);
+        let sel = gate.select_policy(&result, &rows, &[]);
+        assert_eq!(sel.required.rules.len(), 1);
+        assert!(sel.pointers.is_empty());
     }
 
     #[test]

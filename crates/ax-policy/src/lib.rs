@@ -7,6 +7,7 @@ pub mod bootstrap;
 pub mod builtin_packs;
 pub mod capture;
 pub mod config;
+pub mod emoji;
 pub mod format;
 pub mod freshness;
 pub mod global_level;
