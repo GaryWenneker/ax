@@ -7,13 +7,18 @@ const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), selec
 
 export interface DialogProps {
   title: string;
-  subtitle?: string;
+  subtitle?: string | undefined;
   onClose: () => void;
   children: ReactNode;
-  footer?: ReactNode;
+  footer?: ReactNode | undefined;
   size?: 'md' | 'lg' | 'xl';
   /** `drawer`: a full-height panel that slides in from the right, for editors. */
   variant?: 'modal' | 'drawer';
+  /** More class names on the panel, such as the width of a blade. */
+  className?: string | undefined;
+  /** Shown under the title and subtitle: chips that describe what is open. */
+  meta?: ReactNode | undefined;
+  testId?: string | undefined;
 }
 
 /**
@@ -45,7 +50,7 @@ function clearsField(target: EventTarget | null): boolean {
  * the focus goes back to where it was when it closes. With dialogs over each
  * other, Escape closes the topmost one only.
  */
-export default function Dialog({ title, subtitle, onClose, children, footer, size = 'md', variant = 'modal' }: DialogProps) {
+export default function Dialog({ title, subtitle, onClose, children, footer, size = 'md', variant = 'modal', className, meta, testId }: DialogProps) {
   const panel = useRef<HTMLDivElement>(null);
   const close = useRef(onClose);
   useEffect(() => { close.current = onClose; }, [onClose]);
@@ -124,11 +129,12 @@ export default function Dialog({ title, subtitle, onClose, children, footer, siz
 
   return createPortal(
     <div className={`dialog-overlay${variant === 'drawer' ? ' dialog-overlay--drawer' : ''}`} role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div ref={panel} className={variant === 'drawer' ? 'dialog dialog--drawer' : `dialog dialog--${size}`} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1}>
+      <div ref={panel} className={`${variant === 'drawer' ? 'dialog dialog--drawer' : `dialog dialog--${size}`}${className ? ` ${className}` : ''}`} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} data-testid={testId}>
         <div className="dialog-head">
-          <div>
+          <div className="dialog-head-text">
             <h2 className="dialog-title">{title}</h2>
             {subtitle && <p className="dialog-sub">{subtitle}</p>}
+            {meta && <div className="dialog-meta">{meta}</div>}
           </div>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Close">
             <Icon name="close" />

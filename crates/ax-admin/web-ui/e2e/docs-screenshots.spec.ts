@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { expect, test, type Page } from '@playwright/test';
 import { PAGES } from '../src/pages';
 
@@ -66,7 +67,89 @@ test.beforeAll(() => {
     turn('m2', 'claude-sonnet', 9_200, 3_400, 121_000),
     turn('m3', 'claude-haiku', 6_100, 900, 14_000),
   ].join('\n')}\n`);
+  seedHistory();
 });
+
+/**
+ * Something for History to show: three chats with requests and answers, today and yesterday,
+ * and commits around them (one burst), in the throwaway project. The chats go into the usage
+ * database of the harness (AX_USAGE_DB, its temp directory) under the project id a real
+ * `ax preflight` registers; the commits are empty commits dated back. Made once.
+ */
+function seedHistory() {
+  const usage = process.env.AX_USAGE_DB ?? '';
+  if (!usage || fs.existsSync(path.join(ALPHA_DIR, '.ax-docs-history'))) return;
+  fs.writeFileSync(path.join(ALPHA_DIR, '.ax-docs-history'), '');
+  try { ax('preflight', '--prompt', 'Where are invoice totals rounded?'); } catch { /* the chats are left out */ }
+  const now = Date.now();
+  const min = 60_000;
+  const yesterday = (h: number, m: number) => { const d = new Date(now - 86_400_000); d.setHours(h, m, 0, 0); return d.getTime(); };
+  // Today's items stay within the last few hours, so they are today and never in the future.
+  const ago = (minutes: number) => now - minutes * min;
+  const commits: [number, string][] = [
+    [yesterday(15, 48), 'Ledger: sum integer cents instead of floats'],
+    [yesterday(17, 5), 'Invoices round to whole cents before they are stored'],
+    [ago(118), 'Call log: raw data scrolls both ways inside its frame'],
+    [ago(112), 'Call log: JSON answers are pretty-printed and coloured'],
+    [ago(105), 'Call log: a slice of JSON is indented by a tolerant tokenizer'],
+    [ago(101), 'Call log: Markdown answers render with links and lists'],
+    [ago(24), 'Docs: History timeline and call details'],
+  ];
+  for (const [at, subject] of commits) {
+    const date = new Date(at).toISOString();
+    try {
+      execFileSync('git', ['commit', '--allow-empty', '-qm', subject], { cwd: ALPHA_DIR, stdio: 'pipe', env: { ...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } });
+    } catch { /* shown without it */ }
+  }
+  let db: DatabaseSync | null = null;
+  try {
+    db = new DatabaseSync(usage, { timeout: 15_000 });
+    const row = db.prepare('SELECT project_id FROM ax_session_turn ORDER BY started_at_ms DESC LIMIT 1').get() as { project_id: string } | undefined;
+    if (!row) return;
+    const project = row.project_id;
+    const chats: { session: string; agent: string; title: string | null; dir: string; turns: [number, string, string][] }[] = [
+      {
+        session: '7f3c2a91-5d4e-4b8a-9c11-2e6f0a1b3c4d', agent: 'claude', title: 'Make the call log details readable', dir: ALPHA_DIR,
+        turns: [
+          [ago(150), 'The raw data panel in the call log is cut off and does not scroll. Make it scroll both ways with a sensible height.', 'The panel now scrolls inside its frame, up to 28 rem high; the table no longer grows wider than the page.'],
+          [ago(134), 'An ax_expand answer is a slice of a larger JSON, so it shows as one long uncoloured line. Pretty-print it anyway, with colours, and do the same for XML pieces; Markdown answers should render as Markdown with links, lists and code blocks.', 'A tolerant tokenizer indents the slice and colours keys, strings, numbers and literals; XML pieces go on lines; Markdown renders with safe links.'],
+          [ago(121), 'Add unit tests for the fragment formatter.', 'Ten tests cover whole JSON, slices that start inside a string, cut-off strings, escaping, XML and Markdown detection.'],
+        ],
+      },
+      {
+        session: '0b8e6d24-93a7-4f15-8e2c-5a4d1c7e9f60', agent: 'copilot', title: null, dir: path.join(ALPHA_DIR, 'site'),
+        turns: [[ago(40), 'Why was the ledger total off by one cent last week?', 'The ledger summed floats; since the fix it sums integer cents, see the bug fix memory.']],
+      },
+      {
+        session: 'c41d97e2-6a0b-4e3f-b5d8-19f2a7c6e084', agent: 'cursor', title: 'Round invoice totals to whole cents', dir: ALPHA_DIR,
+        turns: [
+          [yesterday(15, 2), 'Invoice totals and the ledger disagree by a cent on some invoices. Find out why.', 'Totals were rounded after summing floats; rounding each line to cents first makes them agree.'],
+          [yesterday(15, 31), 'Round each invoice line to whole cents before it is stored, and add a test.', 'Done: lines are stored in cents and a test covers an invoice of three lines.'],
+        ],
+      },
+    ];
+    const session = db.prepare("INSERT OR IGNORE INTO ax_session (project_id, session_id, status, source, agent, title, created_at_ms, updated_at_ms) VALUES (?, ?, 'completed', 'hook', ?, ?, ?, ?)");
+    const turn = db.prepare("INSERT OR IGNORE INTO ax_session_turn (project_id, session_id, turn_id, seq, state, prompt_summary, source, started_at_ms, ended_at_ms, updated_at_ms, source_dir) VALUES (?, ?, ?, ?, 'finished', ?, 'hook', ?, ?, ?, ?)");
+    const scope = db.prepare('INSERT OR IGNORE INTO ax_durable_scope (project, session, conversation) VALUES (?, ?, ?)');
+    const conversation = db.prepare('INSERT OR IGNORE INTO ax_durable_conversation (id, created_at) VALUES (?, ?)');
+    const entry = db.prepare('INSERT INTO ax_durable_entry (conversation_id, kind, body, created_at) VALUES (?, ?, ?, ?)');
+    for (const chat of chats) {
+      const first = chat.turns[0]![0];
+      const last = chat.turns[chat.turns.length - 1]![0];
+      session.run(project, chat.session, chat.agent, chat.title, first, last);
+      const conv = `docs-${chat.session}`;
+      conversation.run(conv, Math.floor(first / 1000));
+      scope.run(project, chat.session, conv);
+      chat.turns.forEach(([at, request, answer], i) => {
+        turn.run(project, chat.session, `${chat.session}-t${i}`, i + 1, request.slice(0, 120), at, at + 90_000, at + 90_000, chat.dir);
+        entry.run(conv, 'user', request, Math.floor(at / 1000));
+        entry.run(conv, 'assistant', answer, Math.floor(at / 1000) + 60);
+      });
+    }
+  } catch { /* History shows what is there */ } finally {
+    db?.close();
+  }
+}
 
 test.beforeEach(async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -76,6 +159,41 @@ test.beforeEach(async ({ page }) => {
     window.localStorage.setItem('ax-admin:accent', 'cursor');
   });
 });
+
+// A few global rules and skills, so that the list and the blade have something to show.
+const GLOBAL_ITEMS: { kind: 'rule' | 'skill'; id: string; level?: string; description?: string; always?: boolean; triggers?: string[]; body: string }[] = [
+  {
+    kind: 'rule', id: 'money-in-cents', level: 'CRITICAL', always: true, triggers: ['invoice', 'amount', 'price'],
+    body: '## Money in cents\n\nStore and compute every amount as an **integer number of cents**, never as a floating point number of euros.\n\n- Columns are `BIGINT` and named `*_cents`.\n- Convert only at the edge: parsing input and formatting output.\n- Round with `round_half_even` when a rate is applied.\n\n```rust\nlet total_cents: i64 = lines.iter().map(|l| l.amount_cents).sum();\n```\n',
+  },
+  { kind: 'rule', id: 'ledger-append-only', level: 'WARNING', triggers: ['ledger', 'correction'], body: 'The ledger is append-only. A correction is a new row that reverses the old one; rows are never updated or deleted.\n' },
+  { kind: 'rule', id: 'english-comments-in-code-only', level: 'INFO', triggers: ['comment'], body: 'Comments and identifiers in code are in English, whatever language the conversation is in.\n' },
+  { kind: 'skill', id: 'release-checklist', description: 'Prepare a release: version bump, changelog, tag and the checks that must pass first. Use when the user asks to cut, prepare or ship a release.', triggers: ['release', 'changelog'], body: '1. Run the full test suite.\n2. Bump the version.\n3. Write the changelog entry.\n4. Tag and push.\n' },
+  { kind: 'skill', id: 'pr-review-comments', description: 'Review a colleague\'s pull request without changing their code: one question per comment, with a proposed text, before anything is posted.', triggers: ['review', 'pull request'], body: 'Read the diff first. Propose each comment and ask before posting it.\n' },
+];
+
+async function seedGlobalPolicy(page: Page) {
+  const panel = page.getByRole('region', { name: 'Global policy' });
+  for (const item of GLOBAL_ITEMS) {
+    if (await panel.getByRole('row', { name: new RegExp(item.id) }).count()) continue;
+    await panel.getByRole('button', { name: item.kind === 'rule' ? 'New global rule' : 'New global skill' }).click();
+    const blade = page.getByTestId('global-policy-editor');
+    await blade.getByLabel(item.kind === 'rule' ? 'Id' : 'Name').fill(item.id);
+    if (item.level) await blade.getByRole('radio', { name: item.level.charAt(0) + item.level.slice(1).toLowerCase() }).click();
+    if (item.description) await blade.getByLabel('Description').fill(item.description);
+    for (const trigger of item.triggers ?? []) {
+      await blade.getByLabel('Triggers').fill(trigger);
+      await blade.getByLabel('Triggers').press('Enter');
+    }
+    await blade.getByLabel('Text').fill(item.body);
+    if (item.always) await blade.getByLabel('Always apply, whatever the prompt or file').check();
+    await blade.getByRole('button', { name: 'Create' }).click();
+    await page.getByRole('dialog', { name: `Create the global ${item.kind} ${item.id}?` }).getByRole('button', { name: 'Create', exact: true }).click();
+    await expect(blade).toBeHidden();
+    await expect(panel.getByRole('row', { name: new RegExp(item.id) })).toBeVisible();
+  }
+  await expect(page.locator('.toast, [role=status]').filter({ hasText: 'Created the global' })).toHaveCount(0, { timeout: 15_000 }).catch(() => undefined);
+}
 
 async function connect(page: Page) {
   await page.goto('/');
@@ -200,6 +318,22 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
     },
   },
   {
+    // History: the timeline of a day with one chat open: its requests and answers, the commits
+    // that followed, and the link to its session by name.
+    name: 'ax-admin-detail-history-chat', route: '/#/memory/history',
+    ready: async (page) => {
+      const frame = page.locator('.page-frame:not([hidden])');
+      await frame.getByRole('radio', { name: 'All time' }).click();
+      const chat = frame.locator('.hx-chat').filter({ hasText: 'Make the call log details readable' }).first();
+      await expect(chat).toBeVisible({ timeout: 30_000 });
+      if (!(await chat.evaluate((el) => (el as HTMLDetailsElement).open))) await chat.locator('summary').click();
+      await expect(chat.locator('.hx-chat-foot')).toBeVisible();
+      await page.waitForTimeout(800);
+      // The open chat near the top, under the day's sticky header.
+      await chat.evaluate((el) => { el.scrollIntoView({ block: 'start' }); el.closest('.content')?.scrollBy(0, -64); });
+    },
+  },
+  {
     // Settings → Local models, scrolled to the answer models: what each model can do, and the note that it never replaces the agent.
     name: 'ax-admin-detail-local-models', route: '/#/system/settings',
     ready: async (page) => {
@@ -271,10 +405,36 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
     name: 'ax-admin-detail-call-exchange', route: '/#/activity/logs',
     ready: async (page) => {
       const frame = page.locator('.page-frame:not([hidden])');
-      await frame.getByRole('button', { name: /^Show details of call/ }).first().click();
+      // An explore call: its answer is Markdown, shown formatted with headings, lists and code.
+      const log = frame.getByTestId('call-log');
+      const row = log.getByRole('row').filter({ hasText: 'ax_explore' }).first();
+      await (await row.count() ? row : log).getByRole('button', { name: /^Show details of call/ }).first().click();
       const sent = frame.getByRole('heading', { name: 'Sent to ax' });
       await expect(sent).toBeVisible({ timeout: 30_000 });
-      await sent.evaluate((el) => el.closest('tr')?.previousElementSibling?.scrollIntoView({ block: 'start' }));
+      await sent.evaluate((el) => { el.scrollIntoView({ block: 'start' }); el.closest('.log-scroll')?.scrollBy(0, -52); });
+    },
+  },
+  {
+    // Call log with a JSON answer that is a slice of a larger one (a clipped preview): indented and
+    // coloured all the same, and the raw data of the call open below it, scrolling inside its frame.
+    name: 'ax-admin-detail-call-json', route: '/#/activity/logs',
+    ready: async (page) => {
+      const day = (offset: number) => new Date(Date.now() - offset * 86_400_000).toISOString().slice(0, 10);
+      try { ax('tool', 'ax_history', '--args', JSON.stringify({ format: 'json', limit: 200, since: day(7), until: day(0) })); } catch { /* shown as it is */ }
+      await page.reload();
+      await settled(page);
+      const frame = page.locator('.page-frame:not([hidden])');
+      const row = frame.getByTestId('call-log').getByRole('row').filter({ hasText: 'ax_history' }).first();
+      await expect(row).toBeVisible({ timeout: 30_000 });
+      const answered = frame.getByRole('heading', { name: 'ax answered' });
+      if (!(await answered.count())) await row.getByRole('button', { name: /details of call/ }).first().click();
+      await expect(answered).toBeVisible({ timeout: 30_000 });
+      const raw = frame.locator('.detail-raw').first();
+      if (await raw.count() && !(await raw.evaluate((el) => (el as HTMLDetailsElement).open))) await raw.locator(':scope > summary').click();
+      // A taller window, so the answer and the raw data below it both fit in the picture.
+      await page.setViewportSize({ width: 1440, height: 1400 });
+      await answered.evaluate((el) => { el.scrollIntoView({ block: 'start' }); el.closest('.log-scroll')?.scrollBy(0, -52); });
+      await page.waitForTimeout(600);
     },
   },
   {
@@ -327,16 +487,22 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
       // Show the section from its heading: creating the rule leaves the page scrolled down.
       const top = () => panel.evaluate((el) => el.scrollIntoView({ block: 'start' }));
       if (await panel.getByRole('row', { name: /money-in-cents/ }).count()) return top();
-      await panel.getByRole('button', { name: 'New global rule' }).click();
-      const editor = panel.getByTestId('global-policy-editor');
-      await editor.getByLabel('Id').fill('money-in-cents');
-      await editor.getByLabel('Text').fill('Store money in cents, never in floating point euros.');
-      await editor.getByLabel('Always apply, whatever the prompt or file').check();
-      await editor.getByRole('button', { name: 'Create' }).click();
-      await page.getByRole('dialog', { name: 'Create the global rule money-in-cents?' }).getByRole('button', { name: 'Create', exact: true }).click();
-      await expect(panel.getByRole('row', { name: /money-in-cents/ })).toBeVisible();
-      await expect(page.locator('.toast, [role=status]').filter({ hasText: 'Created the global rule' })).toHaveCount(0, { timeout: 15_000 }).catch(() => undefined);
+      await seedGlobalPolicy(page);
       await top();
+    },
+  },
+  {
+    // Settings → Global policy, one rule open in the blade: settings, the text in colour and its preview.
+    name: 'ax-admin-detail-global-policy-blade', route: '/#/system/settings',
+    ready: async (page) => {
+      await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Global policy', exact: true }).click();
+      const panel = page.getByRole('region', { name: 'Global policy' });
+      await expect(panel.getByTestId('global-policy-summary')).toBeVisible();
+      await seedGlobalPolicy(page);
+      await panel.getByRole('button', { name: 'Edit the global rule money-in-cents' }).click();
+      const blade = page.getByTestId('global-policy-editor');
+      await expect(blade.getByLabel('Text')).toHaveValue(/cents/);
+      await expect(blade.locator('.gp-preview h2, .gp-preview p').first()).toBeVisible();
     },
   },
   {

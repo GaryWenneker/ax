@@ -24,11 +24,18 @@ Nothing changes for a machine with one user: the person at the computer is the o
 
 Connect [ax-admin](/guides/remote-admin/) to the environment and open **Settings → Global policy**. The section appears when the server offers the `ax_global_policy` tool.
 
-- The list shows every global rule and skill. **New global rule** and **New global skill** open an editor; **Edit** and **Delete** act on one row. Every change asks first and says that it reaches every project on that machine.
-- A connection that administers something else on the machine (a client token with `admin:team`, `admin:clients` or `admin:nodes`) sees the same list and can open an item to read it. The buttons that change something are disabled and the page says why.
+- The list shows every global rule and skill in one compact row each: the kind, the name, a rule's level (critical, warning or info), a skill's description, whether it is active, its version and when it last changed. Type in the filter box to narrow it by name, level or description, and choose **All**, **Rules** or **Skills** to show one kind.
+- Click a row to open it in a blade, a panel that slides in from the right over the list. The blade shows the settings (id or name, level or description, triggers, file patterns, Always apply), the text in colour beside its preview, and the kind, level, version, state and last change at the top. **Save** and **Cancel** are at the bottom, and **Delete** on the left. **New global rule** and **New global skill** open an empty blade. The pencil and bin icons at the end of a row, shown when you point at it or tab to it, open and delete as well.
+- Escape, the close button, a click beside the blade and **Cancel** all close it. With unsaved changes, it asks first: **Keep editing** or **Discard**.
+- Every change asks first and says that it reaches every project on that machine. A rule needs a trigger, a file pattern or Always apply; otherwise no agent would ever get it.
+- A connection that administers something else on the machine (a client token with `admin:team`, `admin:clients` or `admin:nodes`) sees the same list and can open an item to read it: the blade is then read-only and has a **Close** button only. The buttons that change something are disabled and the page says why.
 - A connection without any of these has no Global policy section. It reads global rules and skills on the Rules and Skills pages, as before.
-- A save names the version you opened. When somebody else changed the item in the meantime, the save is refused and nothing is overwritten.
+- A save names the version you opened. When somebody else changed the item in the meantime, the save is refused, the blade says so and keeps your text, and nothing is overwritten.
 - **Who can change global policy** lists the owners and the appointed managers. An owner sees **Appoint as manager** and **Revoke**; everybody else sees the list only.
+
+![Settings, Global policy in ax-admin: the list of global rules and skills, with the filter, the kind tabs and one row per item](/screenshots/ax-admin-detail-global-policy.png)
+
+![A global rule open in the blade: its settings, the Markdown text in colour beside the preview, and Delete, Cancel and Save](/screenshots/ax-admin-detail-global-policy-blade.png)
 
 ![Settings, Global policy in ax-admin: who may change global rules and skills, with Appoint and Revoke for an owner](/screenshots/ax-admin-detail-global-policy-managers.png)
 
