@@ -759,14 +759,58 @@ pub async fn recent_mcp_calls(
     tool: Option<&str>,
     session: Option<&str>,
 ) -> Result<Vec<McpCallLogEntry>, String> {
-    query_mcp_calls(project, limit, before, tool, session, None).await
+    query_mcp_calls(project, limit, before, tool, session, None, 0).await
+}
+
+/// A window of the call log, newest first: `limit` calls from `offset` on, of
+/// the calls older than `before` (the list as it stood when it was first read,
+/// so new calls do not move the window). Used by virtual lists.
+pub async fn mcp_call_window(
+    project: &str,
+    limit: Option<i64>,
+    offset: i64,
+    before: Option<i64>,
+    tool: Option<&str>,
+    session: Option<&str>,
+    outcome: Option<&str>,
+) -> Result<Vec<McpCallLogEntry>, String> {
+    query_mcp_calls_where(project, limit, before, tool, session, None, offset.max(0), outcome).await
+}
+
+/// How many calls of the call log match: the total a virtual list scrolls over.
+/// `outcome` is `failed` (only failed calls) or `saving` (only calls that saved tokens).
+pub async fn mcp_call_count(
+    project: &str,
+    before: Option<i64>,
+    tool: Option<&str>,
+    session: Option<&str>,
+    outcome: Option<&str>,
+) -> Result<i64, String> {
+    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let (count,): (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM mcp_call_log
+         WHERE project = ?1 AND (?2 IS NULL OR id < ?2) AND (?3 IS NULL OR tool = ?3)
+               AND (?4 IS NULL OR session_id = ?4)
+               AND (?5 IS NULL OR (?5 = 'failed' AND ok = 0)
+                    OR (?5 = 'saving' AND (CASE WHEN tokens_saved_est IS NOT NULL THEN tokens_saved_est
+                        ELSE COALESCE(counterfactual_tokens_est, 0) - COALESCE(response_tokens_est, 0) END) > 0))",
+    )
+    .bind(project)
+    .bind(before)
+    .bind(tool)
+    .bind(session)
+    .bind(outcome)
+    .fetch_one(&pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(count)
 }
 
 /// One call of the call log with what the caller sent and what ax answered,
 /// secrets masked. A page of the log never carries these bodies; one call does.
 pub async fn mcp_call_entry(project: &str, id: i64) -> Result<Option<McpCallLogEntry>, String> {
     Ok(
-        query_mcp_calls(project, Some(1), None, None, None, Some(id))
+        query_mcp_calls(project, Some(1), None, None, None, Some(id), 0)
             .await?
             .into_iter()
             .next(),
@@ -780,6 +824,21 @@ async fn query_mcp_calls(
     tool: Option<&str>,
     session: Option<&str>,
     id: Option<i64>,
+    offset: i64,
+) -> Result<Vec<McpCallLogEntry>, String> {
+    query_mcp_calls_where(project, limit, before, tool, session, id, offset, None).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn query_mcp_calls_where(
+    project: &str,
+    limit: Option<i64>,
+    before: Option<i64>,
+    tool: Option<&str>,
+    session: Option<&str>,
+    id: Option<i64>,
+    offset: i64,
+    outcome: Option<&str>,
 ) -> Result<Vec<McpCallLogEntry>, String> {
     use sqlx::Row as _;
     let pool = open_pool().await.map_err(|e| e.to_string())?;
@@ -791,7 +850,10 @@ async fn query_mcp_calls(
          FROM mcp_call_log
          WHERE project = ?1 AND (?2 IS NULL OR id < ?2) AND (?3 IS NULL OR tool = ?3)
                AND (?5 IS NULL OR session_id = ?5) AND (?6 IS NULL OR id = ?6)
-         ORDER BY id DESC LIMIT ?4",
+               AND (?8 IS NULL OR (?8 = 'failed' AND ok = 0)
+                    OR (?8 = 'saving' AND (CASE WHEN tokens_saved_est IS NOT NULL THEN tokens_saved_est
+                        ELSE COALESCE(counterfactual_tokens_est, 0) - COALESCE(response_tokens_est, 0) END) > 0))
+         ORDER BY id DESC LIMIT ?4 OFFSET ?7",
     )
     .bind(project)
     .bind(before)
@@ -799,6 +861,8 @@ async fn query_mcp_calls(
     .bind(mcp_call_log_limit(limit))
     .bind(session)
     .bind(id)
+    .bind(offset)
+    .bind(outcome)
     .fetch_all(&pool)
     .await
     .map_err(|e| e.to_string())?;

@@ -169,7 +169,7 @@ pub use savings::{
     cli_mcp_tool, current_assumptions, estimate_savings, flush_cli_call, format_mcp_call_log,
     import_agent_logs, is_internal_tool, is_savings_eligible_tool, mcp_call_entry,
     mcp_call_log_limit, mcp_call_noise, parse_cursor_hook_model, parse_cursor_hook_session_id,
-    query_call_token_detail, query_savings_summary, recent_mcp_calls, record_mcp_call,
+    query_call_token_detail, query_savings_summary, recent_mcp_calls, mcp_call_window, mcp_call_count, record_mcp_call,
     record_session_model_tag, request_preview_of, spawn_record_mcp_call, stash_cli_call_links,
     stash_cli_output, stash_cli_result, CallTokenDetail, ImportResult, McpCallLogEntry,
     McpCallNoise, McpCallRecord, SavingsAssumptions, SavingsEstimate, SavingsQuery, SavingsSummary,

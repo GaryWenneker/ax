@@ -255,7 +255,9 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "limit": { "type": "number", "description": "Rows per page (default 100, maximum 500)" },
-                    "before": { "type": "number", "description": "Continue after an earlier page: pass its nextBefore" },
+                    "before": { "type": "number", "description": "Continue after an earlier page: pass its nextBefore. With offset: only calls older than this id (the list as it was first read)" },
+                    "offset": { "type": "number", "description": "A window of the list: skip this many calls (newest first). The answer then carries total, the number of calls that match" },
+                    "outcome": { "type": "string", "enum": ["all", "failed", "saving"], "description": "With offset: only failed calls, or only calls that saved tokens" },
                     "tool": { "type": "string", "description": "Only calls of this tool, for example ax_explore" },
                     "fromSession": { "type": "string", "description": "Only calls of this session: an id from ax_sessions or a row's sessionId" },
                     "callId": { "type": "integer", "description": "One call by its id, with what the caller sent and what ax answered (secrets masked). A page of the log carries no bodies." },
@@ -401,6 +403,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                     "limit": { "type": "number", "description": "list: rows per page (default 50, maximum 100)" },
                     "offset": { "type": "number", "description": "list: rows to skip" },
                     "status": { "type": "string", "enum": ["active", "completed", "interrupted", "abandoned"], "description": "list: only sessions in this lifecycle state" },
+                    "text": { "type": "string", "description": "list: only sessions with every one of these words in their id, objective, title, agent or source" },
                     "agent": { "type": "string", "description": "list: only sessions of this agent" },
                     "source": { "type": "string", "description": "list: only sessions registered from cli, mcp, api, hook or recovered" },
                     "spec": { "type": "string", "description": "list: only sessions linked to this spec id" },

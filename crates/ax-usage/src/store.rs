@@ -304,6 +304,8 @@ const MIGRATION_ADD_COLUMNS: &[&str] = &[
     // Share (0..1) of a preflight reply with no relation to the prompt.
     "ALTER TABLE mcp_call_log ADD COLUMN noise_ratio REAL",
     "ALTER TABLE ax_session_turn ADD COLUMN source_dir TEXT",
+    // The call log is read a window at a time (offset and limit) and counted per project.
+    "CREATE INDEX IF NOT EXISTS idx_mcp_call_log_project_id ON mcp_call_log(project, id)",
 ];
 
 const PRICING_SCHEMA: &str = "
