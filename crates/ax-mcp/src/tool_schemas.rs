@@ -272,6 +272,19 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                             "latest": { "type": "number", "description": "The latest this many calls" },
                             "buckets": { "type": "number", "description": "Time slices of the timeline (default 24)" }
                         }
+                    },
+                    "quality": {
+                        "type": "object",
+                        "description": "Preflight quality instead of a page: per ax_preflight call the share of injected items the turn used, unused and duplicate characters, fetches it missed, tokens and ms",
+                        "properties": {
+                            "since": { "type": "number", "description": "Calls at or after this time (Unix ms; default 30 days)" },
+                            "offset": { "type": "number" },
+                            "limit": { "type": "number" },
+                            "before": { "type": "number", "description": "Only calls older than this id" },
+                            "trend": { "type": "string", "enum": ["day", "week"], "description": "Averages per day or week instead of rows" },
+                            "byAgent": { "type": "boolean", "description": "With trend: one series per agent or client" },
+                            "callId": { "type": "integer", "description": "One preflight call with each item used or unused and the missing fetches" }
+                        }
                     }
                 }
             }

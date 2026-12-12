@@ -1,0 +1,72 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { kindLabel, linePath, pct, qualityDetailFrom, qualityPageFrom, qualityTrendFrom, seriesOf, sortItems, tone, worstCalls, type QualityRow } from './preflightQualityModel.ts';
+
+const row = { id: 7, at: 1000, sessionId: 's1', agent: 'claude', transport: 'cli', tokens: 900, chars: 3600, durationMs: 80, partial: false, relevance: 0.25, noise: 0.7, missingRatio: 0.5, items: 8, usedItems: 2, injectedChars: 3600, noiseChars: 2520, duplicateChars: 0, missing: 2, missingTokens: 400, turnCalls: 6 };
+
+test('a page of preflight calls is read, and a broken one is not', () => {
+  const page = qualityPageFrom({ entries: [row, { nope: true }], total: 41, offset: 0, since: 5 });
+  assert.equal(page?.entries.length, 1);
+  assert.equal(page?.total, 41);
+  assert.equal(page?.entries[0]?.relevance, 0.25);
+  assert.equal(page?.entries[0]?.prompt, null);
+  assert.equal(qualityPageFrom({ entries: [] }), null, 'no total: not a quality page');
+  assert.equal(qualityPageFrom(null), null);
+});
+
+test('the trend is sorted by time and agent', () => {
+  const t = qualityTrendFrom({ bucket: 'week', agents: ['claude', 'cursor'], overall: { calls: 3, relevance: 0.5 }, trend: [
+    { start: 200, agent: 'cursor', calls: 1, relevance: 0.1 },
+    { start: 100, agent: 'claude', calls: 2, relevance: 0.9 },
+  ] });
+  assert.equal(t?.bucket, 'week');
+  assert.deepEqual(t?.trend.map((b) => b.start), [100, 200]);
+  assert.equal(t?.overall.relevance, 0.5);
+  assert.equal(t?.overall.noise, null);
+});
+
+test('series break where an agent made no calls', () => {
+  const { starts, series } = seriesOf([
+    { start: 1, agent: 'a', calls: 1, relevance: 0.2, noise: null, missing: null, tokens: null, durationMs: null, partialCalls: 0 },
+    { start: 2, agent: 'b', calls: 1, relevance: 0.4, noise: null, missing: null, tokens: null, durationMs: null, partialCalls: 0 },
+    { start: 3, agent: 'a', calls: 2, relevance: 0.6, noise: null, missing: null, tokens: null, durationMs: null, partialCalls: 0 },
+  ], 'relevance');
+  assert.deepEqual(starts, [1, 2, 3]);
+  assert.deepEqual(series.map((s) => s.name), ['a', 'b']);
+  assert.deepEqual(series[0]?.points.map((p) => p.value), [0.2, null, 0.6]);
+  const path = linePath(series[0]!.points.map((p) => p.value), (i) => i * 10, (v) => v * 100);
+  assert.equal(path, 'M0.0,20.0 M20.0,60.0', 'a gap lifts the pen');
+});
+
+test('a call opens with its items, missing fetches and turn', () => {
+  const d = qualityDetailFrom({ call: { ...row, injected: [
+    { kind: 'rule', id: 'build-gate', chars: 900, scored: true, used: false, duplicate: true },
+    { kind: 'ctx', id: 'c_1', chars: 80, scored: true, used: true, how: 'expanded', byCall: 9, files: ['a.rs'] },
+    { kind: 'meta', id: 'ax_chat', chars: 60, scored: false, used: false, duplicate: false },
+  ], missingFetches: [{ callId: 10, tool: 'ax_explore', target: 'retention', tokens: 300 }], turn: { turnId: 't1', seq: 3, prompt: 'fix', startedAt: 900 }, nextPreflight: 12 } });
+  assert.equal(d?.injected.length, 3);
+  assert.equal(d?.injected[1]?.how, 'expanded');
+  assert.equal(d?.missingFetches[0]?.tool, 'ax_explore');
+  assert.equal(d?.turn?.seq, 3);
+  assert.equal(d?.turn?.memoryId, null);
+  assert.equal(d?.nextPreflight, 12);
+  assert.deepEqual(sortItems(d!.injected).map((i) => i.id), ['build-gate', 'c_1', 'ax_chat'], 'unused scored first, protocol last');
+  assert.equal(qualityDetailFrom({ call: {} }), null);
+});
+
+test('tones: relevance is good high, noise and missing good low', () => {
+  assert.equal(tone('relevance', 0.8), 'ok');
+  assert.equal(tone('relevance', 0.1), 'danger');
+  assert.equal(tone('noise', 0.1), 'ok');
+  assert.equal(tone('missing', 0.5), 'warn');
+  assert.equal(tone('noise', null), 'none');
+  assert.equal(pct(0.625), '63%');
+  assert.equal(pct(null), '–');
+  assert.equal(kindLabel('ctx'), 'Cached answer');
+});
+
+test('the worst calls come first', () => {
+  const r = (id: number, relevance: number | null, missingRatio: number | null, noise: number | null): QualityRow => ({ ...qualityPageFrom({ entries: [row], total: 1 })!.entries[0]!, id, relevance, missingRatio, noise });
+  const worst = worstCalls([r(1, 0.9, 0, 0.1), r(2, 0, 1, 1), r(3, 0.5, 0.5, 0.5), r(4, null, null, null)], 2);
+  assert.deepEqual(worst.map((w) => w.id), [2, 3]);
+});

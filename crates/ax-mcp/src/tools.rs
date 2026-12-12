@@ -775,6 +775,9 @@ async fn logs_tool(ax: &Ax, params: Value) -> Result<Value, String> {
     if let Some(summary) = params.get("summary").filter(|v| !v.is_null()) {
         return logs_summary(&project, summary).await;
     }
+    if let Some(quality) = params.get("quality").filter(|v| !v.is_null()) {
+        return logs_quality(&project, quality).await;
+    }
     if let Some(id) = params.get("callId").and_then(Value::as_i64) {
         let entry = ax_usage::mcp_call_entry(&project, id)
             .await?
@@ -873,6 +876,77 @@ async fn logs_summary(project: &str, summary: &Value) -> Result<Value, String> {
         figures.calls, figures.saved, figures.without_ax, figures.counting_calls
     );
     Ok(json!({ "text": text, "summary": figures }))
+}
+
+/// `ax_logs` with `quality`: how good the context of each preflight call was
+/// (relevance, noise, missing context, size and latency; see
+/// `ax_usage::preflight_quality`). One call by `callId` with every item; the
+/// trend (`trend`: day or week, `byAgent`) with averages; or a window of the
+/// list (`offset`, `limit`, `before`) with the total it scrolls over.
+async fn logs_quality(project: &str, quality: &Value) -> Result<Value, String> {
+    use ax_usage::preflight_quality as pq;
+    let num = |key: &str| quality.get(key).and_then(Value::as_i64);
+    if let Some(id) = num("callId") {
+        let call = pq::quality_call(project, id)
+            .await?
+            .ok_or_else(|| format!("call {id} is not a preflight call of this project"))?;
+        let text = format!(
+            "Preflight call {id}: {} of {} items used, {} missing fetches",
+            call.row.quality.used_items, call.row.quality.items, call.row.quality.missing
+        );
+        return Ok(json!({ "text": text, "call": call }));
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let since = num("since").unwrap_or(now - 30 * 86_400_000).max(0);
+    if let Some(trend) = quality.get("trend").and_then(Value::as_str) {
+        let week = match trend {
+            "day" => false,
+            "week" => true,
+            other => return Err(format!("trend {other:?} is not one of day, week")),
+        };
+        let by_agent = quality.get("byAgent").and_then(Value::as_bool).unwrap_or(false);
+        let rows = pq::quality_rows_since(project, since, 5_000).await?;
+        let refs: Vec<&pq::QualityRow> = rows.iter().collect();
+        let overall = pq::averages(&refs);
+        let mut agents: Vec<String> = rows.iter().map(|r| r.agent.clone()).collect();
+        agents.sort();
+        agents.dedup();
+        let text = format!(
+            "{} preflight calls: relevance {}, noise {}, missing {}",
+            overall.calls,
+            share(overall.relevance),
+            share(overall.noise),
+            share(overall.missing)
+        );
+        return Ok(json!({
+            "text": text,
+            "since": since,
+            "bucket": trend,
+            "overall": overall,
+            "agents": agents,
+            "trend": pq::trend(&rows, week, by_agent),
+        }));
+    }
+    let offset = num("offset").unwrap_or(0).max(0);
+    let limit = num("limit").unwrap_or(100).clamp(1, 500);
+    let before = num("before");
+    let total = pq::quality_count(project, since, before).await?;
+    let entries = pq::quality_window(project, since, before, offset, limit).await?;
+    Ok(json!({
+        "text": format!("{} of {total} preflight calls from {offset}", entries.len()),
+        "since": since,
+        "offset": offset,
+        "total": total,
+        "entries": entries,
+    }))
+}
+
+/// "62%" or "–".
+fn share(v: Option<f64>) -> String {
+    v.map_or("–".into(), |v| format!("{}%", (v * 100.0).round()))
 }
 
 /// `ax_budget` actions that change the stored budget.

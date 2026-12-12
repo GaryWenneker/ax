@@ -933,6 +933,42 @@
             ],
             "type": "string"
           },
+          "quality": {
+            "description": "Preflight quality instead of a page: per ax_preflight call the share of injected items the turn used, unused and duplicate characters, fetches it missed, tokens and ms",
+            "properties": {
+              "before": {
+                "description": "Only calls older than this id",
+                "type": "number"
+              },
+              "byAgent": {
+                "description": "With trend: one series per agent or client",
+                "type": "boolean"
+              },
+              "callId": {
+                "description": "One preflight call with each item used or unused and the missing fetches",
+                "type": "integer"
+              },
+              "limit": {
+                "type": "number"
+              },
+              "offset": {
+                "type": "number"
+              },
+              "since": {
+                "description": "Calls at or after this time (Unix ms; default 30 days)",
+                "type": "number"
+              },
+              "trend": {
+                "description": "Averages per day or week instead of rows",
+                "enum": [
+                  "day",
+                  "week"
+                ],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
           "summary": {
             "description": "Totals instead of a page: tokens saved, sent and without ax, per tool, busiest tools and a timeline, over every call of the period. Internal calls are left out.",
             "properties": {

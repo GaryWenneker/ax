@@ -353,6 +353,8 @@ const MIGRATION_ADD_COLUMNS: &[&str] = &[
     "ALTER TABLE ax_session_turn ADD COLUMN source_dir TEXT",
     // The call log is read a window at a time (offset and limit) and counted per project.
     "CREATE INDEX IF NOT EXISTS idx_mcp_call_log_project_id ON mcp_call_log(project, id)",
+    // What a preflight reply injected, item by item: the Preflight quality page scores it.
+    "ALTER TABLE mcp_call_log ADD COLUMN inject_items TEXT",
 ];
 
 const PRICING_SCHEMA: &str = "

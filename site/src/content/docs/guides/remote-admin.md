@@ -244,6 +244,48 @@ A preflight reply measures its **noise**: the share of the reply with no relatio
 
 The prompt, the origin call and the noise are stored with every new call (`prompt`, `origin_call_id` and `noise_ratio` in the call log of the usage database). For calls logged before ax stored them, the prompt and the follow-up link are read from the request the call kept (`preflight --prompt …`, `--model-job pf_…`, the JSON arguments), so older rows show them too; nothing is written back. Older calls have no noise figure.
 
+#### Preflight quality
+
+**Activity › Preflight quality** (next to the Call log, and as a tile on the Overview) scores every `ax_preflight` call by what the agent did with it in the same turn. The turn is the session's later calls up to its next preflight, at most two hours.
+
+![Preflight quality: the trend per agent and every preflight call of the period](/screenshots/ax-admin-preflight-quality.png)
+
+The Overview tile shows the 14-day averages and a relevance sparkline; its link opens the page.
+
+![The Overview tile: relevance, noise and missing over 14 days](/screenshots/ax-admin-detail-preflight-quality-tile.png)
+
+ax splits each preflight reply into items: rules and skills with their bodies, rules named without a body, memories, indexed source snippets, cached answers listed in `<ax_session_context>`, and other blocks. Protocol lines (`<ax_chat>`, `<ax_ctx>`, `<ax_left_out>`, `<ax_budget>`) count in the size but are not scored. A later call **uses** an item when it:
+
+- expands it (`ax_expand` with a cached answer's id);
+- opens it (`ax_rules` or `ax_skill` with its id or name, `ax_recall` with a memory id);
+- touches its file (a graph call, `ax_files`, or `ax_guard` before an edit, naming the path of a snippet or of a cached answer);
+- cites its id in its arguments;
+- or the next preflight lists it in `used` (`ax turn finish --used rule:…,skill:…` does the same).
+
+| Score | Definition | Good |
+|---|---|---|
+| Relevance | used items / scored items | high |
+| Noise | (characters of unused items + characters of duplicates) / characters injected. A duplicate is an item sent twice in one reply, or a body of 200 characters or more that the previous preflight of the session (within four hours) already sent | low |
+| Missing | fetches of the turn that matched no injected item (`ax_recall`, `ax_explore`, `ax_node`, `ax_search`, `ax_context`, `ax_callers`, `ax_callees`, `ax_impact`, `ax_path`, `ax_history`, `ax_rules`, `ax_skill`, `ax_project_memory`, `ax_files`), each target once / (those + used items) | low |
+| Size and latency | tokens and characters the agent got, milliseconds | |
+
+The page shows the averages of the period (7, 30 or 90 days), a trend of one score per day or week, per agent or client or for all, and every preflight call of the period as one virtual list. A row opens the call in a blade: each injected item marked used (and how, by which call) or unused, duplicates flagged, the fetches that were missing with their tokens, the first 4 KB of what preflight sent, and links to the session, its calls and the turn.
+
+![A preflight call: what was injected, used or unused, and what the agent fetched later](/screenshots/ax-admin-detail-preflight-quality-blade.png)
+
+What it can and cannot see:
+
+- Since this version ax stores the list of items with every preflight call (`inject_items` in the call log of the usage database: kind, id and characters per item, a few hundred bytes). Calls logged before that are scored from the first 4 KB of the reply the log kept, and are marked **partial**.
+- Reads and edits an agent makes with its own tools (Read, Edit, Grep) are not in the call log. An item counts as used through them only when the agent also called `ax_guard`, a graph tool, or reported it in `used`. Relevance is therefore a lower bound.
+
+The same figures come from `ax_logs` with `quality`:
+
+```bash
+ax tool ax_logs --args '{"quality": {"trend": "week", "byAgent": true}}'
+ax tool ax_logs --args '{"quality": {"offset": 0, "limit": 50}}'
+ax tool ax_logs --args '{"quality": {"callId": 48211}}'
+```
+
 **Disconnect**, next to Connections, stops using the current environment without removing anything. The connect screen then only lists the saved connections: select one and choose **Connect** (or press Enter). To add, test, edit or remove one, use **Connections** at the top right, the same panel as in the title bar; its **Add connection** also lists the Ax servers found on this computer.
 
 Saved connections stay saved across restarts: names and addresses in `~/.ax-admin/connections.json`, keys in the OS credential store. After a restart, `ax-admin` opens the environment that was active last, also after a Disconnect: Disconnect only lasts until `ax-admin` stops.
@@ -366,6 +408,7 @@ The sidebar follows the Command Center (`ax web`): first what you manage (policy
 | | Project memory | `ax_project_memory` | The [project memory](/guides/project-memory/) of `.ax/memory/`: the index, open, edit and delete a note, **New note**, and **What an agent gets** to preview the preflight block for a prompt. Changes need write access |
 | | Sessions | `ax_sessions` (admin), else `ax_session`, `ax_durable` | With the admin grant: every agent session of the project with its objective, agent, model, decisions, open questions, files and the memories it left behind. A session opens with "Context from ax": the tokens ax put into the agent's context, as a total, one stacked bar and a row per part (policy, code graph, memory, session notes, cache reads, specs, other) that opens to its tools; turns and list rows carry the same count as a badge. A session also shows its own rows of the call log, with a jump to the Call log and to its memories in the Vault. Without it: this connection's own working context |
 | Activity | Call log | `ax_logs` (admin) | MCP calls handled for this project: time, tool, result, duration, tokens and characters sent, tokens saved and file reads avoided; filter by tool, session or failures, a compact table per tool; a call of a known session opens with "Context at this call": what ax had put into that session's context up to and including the call, split the way a session's "Context from ax" is, with the part and the tool of the call marked and opened; a call opens with what was sent to ax and what ax answered, secrets masked and shown as what it is: JSON pretty-printed and coloured, also a piece of a larger JSON that does not parse on its own (an `ax_expand` page, a clipped preview), XML coloured (a long line of it put on lines, also a piece of a document, and XML tags around plain text such as a wrapped prompt), YAML front matter coloured, and Markdown formatted with headings, lists, coloured code blocks and links that open in a new tab; its savings and jumps to its session and to that session's memories; every session shows by its name (its title or first request) with its short id beside it, never as a bare id; in Hardcore mode **Raw data** shows the whole record as a tree that scrolls both ways inside its frame; a call an ax part made itself (ax-admin, `ax_sync`, `ax_offline` and the other upkeep tools) carries the tag **internal** and counts in no total |
+| | Preflight quality | `ax_logs` (admin) | Per `ax_preflight` call: relevance (share of injected items the agent used in the same turn), noise (unused and duplicate characters), missing context (fetches preflight could have given), tokens and time; a trend per day or week by agent, every call as a virtual list, a call in a blade with each item used or unused. See [Preflight quality](#preflight-quality) |
 | | Stats | `ax_status`, `ax_cache_status` | Index size, languages, symbol and link kinds, freshness, unresolved references and cache counts, on one screen |
 | | Usage | `ax_logs`, `ax_cost`, `ax_tool_economics`, `ax_budget`, `ax_optimization_advice` (admin) | Dashboard (one screen on a tall window, a scrolling page on a laptop): on top, **Plan limits (according to Claude)** with each window Claude Code reported to `ax statusline` (percentage, reset time, a 7/30/90-day sparkline with reset markers), **Claude vs ax** (according to Claude next to according to ax) (Claude's week percentage next to ax's tokens in the same week with and without cache reads, and why they differ) and **Top threads** (Claude Code sessions by token share, with their own titles; see [Plan limits](/guides/token-savings/#plan-limits-according-to-claude)); then savings figures for a chosen period (last 100 or 500 calls, today, 7 days) with the exact time span, totalled by ax over every call of the period (`ax_logs` with `summary`), internal calls left out; a **How these figures are calculated** list with the formula behind each figure; a chart of saved and sent tokens per time slice with axes, a tooltip per bar and the running total; savings per tool (calls, sent, without ax, saved, % saved); the best call, average and median saving; the budget with month-to-date cost at API list prices in the budget's currency (from twice the budget the ring shows the multiple, such as 12x, and the amount over; on a subscription it shows the API value and compares nothing), and in Pro mode an Edit budget form (how you pay: subscription or API, amount, currency, dollar rate, working days, on or off) that calls `ax_budget` `action: "set"` after a confirmation, plus Reset and Undo reset, which restart or restore budget counting with `action: "reset"` after a confirmation and delete nothing; what this project saved this month in tokens and in money (at the input price of the reference model), with the number of graph calls, and a sentence that says why when it is 0; tokens and cost for this month (model calls, tokens split by input, output, cache read and cache write, and cost per model) with the latest Pi session below it when there is one, the transcript folders that use was read from (agent, path, found or not, transcripts in it) and an **Import now** button; the busiest tools; and savings advice that names the tool called, what to use instead, one sentence of advice and the avoidable tokens |
 | System | Index & sync | `ax_sync`, `ax_index`, `ax_policy_index`, `ax_files` with `action: "exclusions"` (admin) | Sync, rebuild the index, reload policy, with the outcome of each run. Each one asks first and names the environment. The card Excluded from the index shows the folders that are always skipped, your `exclude` patterns with the file that sets them (`ax.json` or `~/.ax/config.json`), whether git ignore applies and which ignore files it reads, and the dot folders that are indexed anyway |
@@ -694,7 +737,7 @@ How much of all this you see is your choice, under the gear icon (top right), th
 | Mode | | Shows |
 |---|---|---|
 | Novice | *Training wheels on.* | Overview, Rules and Skills (read, switch on and off), Specs & plans (read), Search, Explore and Vault |
-| Pro (default) | *The good stuff, no clutter.* | Adds editing and approving, Capture, Symbol, Architecture, Files, Sessions, Call log, Stats, Usage, Index & sync and Settings |
+| Pro (default) | *The good stuff, no clutter.* | Adds editing and approving, Capture, Symbol, Architecture, Files, Sessions, Call log, Preflight quality, Stats, Usage, Index & sync and Settings |
 | Hardcore | *Every switch, every wire. You asked for it.* | Everything: Tools and the raw data of every answer |
 
 A mode only hides things; what a connection is allowed to do is decided by the server. The mode is remembered in this browser.

@@ -726,6 +726,7 @@ async fn call_tool_and_wrap_as(
                     prompt: links.prompt.clone(),
                     follow_up: links.follow_up.clone(),
                     noise_ratio: None,
+                    inject_items: None,
                 });
             }
             return Ok(wrapped);
@@ -945,6 +946,7 @@ async fn call_tool_and_wrap_as(
                     prompt: links.prompt.clone(),
                     follow_up: links.follow_up.clone(),
                     noise_ratio: ax_usage::call_links::noise_ratio_of(value),
+                    inject_items: ax_usage::preflight_quality::manifest_json(name, &sent),
                 });
             }
             Ok(wrapped)
@@ -982,6 +984,7 @@ async fn call_tool_and_wrap_as(
                     prompt: links.prompt.clone(),
                     follow_up: links.follow_up.clone(),
                     noise_ratio: None,
+                    inject_items: None,
                 });
             }
             Ok(reply)

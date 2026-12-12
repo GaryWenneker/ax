@@ -1,0 +1,259 @@
+// Preflight quality: what `ax_logs` with `quality` returns, read into typed
+// rows, and the small pure helpers the page draws with. The scores are
+// defined in ax-usage (src/preflight_quality.rs) and on the Remote admin page
+// of the docs:
+//   relevance = used items / injected items
+//   noise     = (unused + duplicate characters) / injected characters
+//   missing   = fetches that matched nothing injected / (those + used items)
+
+type Fields = Record<string, unknown>;
+const fields = (v: unknown): Fields => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Fields) : {});
+const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+const int = (v: unknown): number => num(v) ?? 0;
+const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v : null);
+
+export interface QualityRow {
+  id: number;
+  at: number;
+  sessionId: string | null;
+  agent: string;
+  transport: string;
+  prompt: string | null;
+  tokens: number;
+  chars: number;
+  durationMs: number | null;
+  /** The relevance gate's own figure: share of the reply unrelated to the prompt. */
+  gateNoise: number | null;
+  /** The items were read from the first 4 KB the log kept, not from a stored manifest. */
+  partial: boolean;
+  relevance: number | null;
+  noise: number | null;
+  missingRatio: number | null;
+  items: number;
+  usedItems: number;
+  injectedChars: number;
+  noiseChars: number;
+  duplicateChars: number;
+  missing: number;
+  missingTokens: number;
+  turnCalls: number;
+}
+
+export function qualityRowFrom(v: unknown): QualityRow | null {
+  const f = fields(v);
+  const id = num(f.id);
+  const at = num(f.at);
+  if (id === null || at === null) return null;
+  return {
+    id,
+    at,
+    sessionId: str(f.sessionId),
+    agent: str(f.agent) ?? 'unknown',
+    transport: str(f.transport) ?? 'mcp',
+    prompt: str(f.prompt),
+    tokens: int(f.tokens),
+    chars: int(f.chars),
+    durationMs: num(f.durationMs),
+    gateNoise: num(f.gateNoise),
+    partial: f.partial === true,
+    relevance: num(f.relevance),
+    noise: num(f.noise),
+    missingRatio: num(f.missingRatio),
+    items: int(f.items),
+    usedItems: int(f.usedItems),
+    injectedChars: int(f.injectedChars),
+    noiseChars: int(f.noiseChars),
+    duplicateChars: int(f.duplicateChars),
+    missing: int(f.missing),
+    missingTokens: int(f.missingTokens),
+    turnCalls: int(f.turnCalls),
+  };
+}
+
+export interface QualityPage { entries: QualityRow[]; total: number; offset: number; since: number }
+
+export function qualityPageFrom(structured: unknown): QualityPage | null {
+  const f = fields(structured);
+  if (!Array.isArray(f.entries) || num(f.total) === null) return null;
+  return {
+    entries: f.entries.map(qualityRowFrom).filter((r): r is QualityRow => r !== null),
+    total: int(f.total),
+    offset: int(f.offset),
+    since: int(f.since),
+  };
+}
+
+export interface Averages {
+  calls: number;
+  relevance: number | null;
+  noise: number | null;
+  missing: number | null;
+  tokens: number | null;
+  durationMs: number | null;
+  partialCalls: number;
+}
+
+function averagesFrom(v: unknown): Averages {
+  const f = fields(v);
+  return { calls: int(f.calls), relevance: num(f.relevance), noise: num(f.noise), missing: num(f.missing), tokens: num(f.tokens), durationMs: num(f.durationMs), partialCalls: int(f.partialCalls) };
+}
+
+export interface TrendBucket extends Averages { start: number; agent: string }
+export interface QualityTrend { overall: Averages; agents: string[]; trend: TrendBucket[]; bucket: 'day' | 'week' }
+
+export function qualityTrendFrom(structured: unknown): QualityTrend | null {
+  const f = fields(structured);
+  if (!Array.isArray(f.trend)) return null;
+  return {
+    overall: averagesFrom(f.overall),
+    agents: Array.isArray(f.agents) ? f.agents.filter((a): a is string => typeof a === 'string') : [],
+    trend: f.trend
+      .map((b) => ({ ...averagesFrom(b), start: int(fields(b).start), agent: str(fields(b).agent) ?? 'all' }))
+      .sort((a, b) => a.start - b.start || a.agent.localeCompare(b.agent)),
+    bucket: f.bucket === 'week' ? 'week' : 'day',
+  };
+}
+
+export interface ItemVerdict {
+  kind: string;
+  id: string;
+  chars: number;
+  scored: boolean;
+  used: boolean;
+  how: string | null;
+  byCall: number | null;
+  duplicate: boolean;
+  files: string[];
+}
+
+export interface MissingFetch { callId: number; tool: string; target: string; tokens: number }
+export interface TurnRef { turnId: string; seq: number; prompt: string; memoryId: string | null; startedAt: number; endedAt: number | null }
+
+export interface QualityDetail extends QualityRow {
+  injected: ItemVerdict[];
+  missingFetches: MissingFetch[];
+  turn: TurnRef | null;
+  nextPreflight: number | null;
+}
+
+export function qualityDetailFrom(structured: unknown): QualityDetail | null {
+  const call = fields(fields(structured).call);
+  const row = qualityRowFrom(call);
+  if (!row) return null;
+  const injected = (Array.isArray(call.injected) ? call.injected : []).map((v): ItemVerdict => {
+    const f = fields(v);
+    return {
+      kind: str(f.kind) ?? 'block',
+      id: str(f.id) ?? '',
+      chars: int(f.chars),
+      scored: f.scored !== false,
+      used: f.used === true,
+      how: str(f.how),
+      byCall: num(f.byCall),
+      duplicate: f.duplicate === true,
+      files: Array.isArray(f.files) ? f.files.filter((x): x is string => typeof x === 'string') : [],
+    };
+  });
+  const missingFetches = (Array.isArray(call.missingFetches) ? call.missingFetches : []).map((v): MissingFetch => {
+    const f = fields(v);
+    return { callId: int(f.callId), tool: str(f.tool) ?? '', target: str(f.target) ?? '', tokens: int(f.tokens) };
+  });
+  const t = fields(call.turn);
+  const turn = str(t.turnId) ? { turnId: str(t.turnId) as string, seq: int(t.seq), prompt: str(t.prompt) ?? '', memoryId: str(t.memoryId), startedAt: int(t.startedAt), endedAt: num(t.endedAt) } : null;
+  return { ...row, injected, missingFetches, turn, nextPreflight: num(call.nextPreflight) };
+}
+
+/** "62%", or "–" when there is no figure. */
+export function pct(ratio: number | null): string {
+  return ratio === null ? '–' : `${Math.round(ratio * 100)}%`;
+}
+
+export type Metric = 'relevance' | 'noise' | 'missing';
+export const METRICS: readonly Metric[] = ['relevance', 'noise', 'missing'];
+
+export function metricLabel(m: Metric): string {
+  return m === 'relevance' ? 'Relevance' : m === 'noise' ? 'Noise' : 'Missing';
+}
+
+/** What a metric means, one line, for titles and the legend. */
+export function metricHint(m: Metric): string {
+  if (m === 'relevance') return 'Share of injected items the agent used later in the same turn. Higher is better.';
+  if (m === 'noise') return 'Share of injected characters that went unused or were sent twice. Lower is better.';
+  return 'Share of the context the agent needed that it had to fetch itself. Lower is better.';
+}
+
+/** ok, warn or danger: relevance is good high, noise and missing are good low. */
+export function tone(metric: Metric, ratio: number | null): 'ok' | 'warn' | 'danger' | 'none' {
+  if (ratio === null) return 'none';
+  const good = metric === 'relevance' ? ratio : 1 - ratio;
+  return good >= 0.6 ? 'ok' : good >= 0.3 ? 'warn' : 'danger';
+}
+
+export function rowMetric(row: QualityRow, m: Metric): number | null {
+  return m === 'relevance' ? row.relevance : m === 'noise' ? row.noise : row.missingRatio;
+}
+
+export function bucketMetric(b: Averages, m: Metric): number | null {
+  return m === 'relevance' ? b.relevance : m === 'noise' ? b.noise : b.missing;
+}
+
+export interface Series { name: string; points: { start: number; value: number | null; calls: number }[] }
+
+/**
+ * One line per agent (or one for all) of one metric, over the same slices:
+ * a slice an agent made no calls in has no value, so its line breaks there.
+ */
+export function seriesOf(trend: readonly TrendBucket[], metric: Metric): { starts: number[]; series: Series[] } {
+  const starts = [...new Set(trend.map((b) => b.start))].sort((a, b) => a - b);
+  const names = [...new Set(trend.map((b) => b.agent))].sort();
+  const series = names.map((name) => ({
+    name,
+    points: starts.map((start) => {
+      const b = trend.find((x) => x.start === start && x.agent === name);
+      return { start, value: b ? bucketMetric(b, metric) : null, calls: b?.calls ?? 0 };
+    }),
+  }));
+  return { starts, series };
+}
+
+/** An SVG path through the points that have a value; a gap starts a new piece. */
+export function linePath(values: readonly (number | null)[], x: (i: number) => number, y: (v: number) => number): string {
+  let out = '';
+  let pen = false;
+  values.forEach((v, i) => {
+    if (v === null) { pen = false; return; }
+    out += `${pen ? 'L' : 'M'}${x(i).toFixed(1)},${y(v).toFixed(1)} `;
+    pen = true;
+  });
+  return out.trim();
+}
+
+/** The label of an item kind in the blade. */
+export function kindLabel(kind: string): string {
+  switch (kind) {
+    case 'rule': return 'Rule';
+    case 'skill': return 'Skill';
+    case 'ref': return 'Rule named';
+    case 'memory': return 'Memory';
+    case 'source': return 'Source';
+    case 'ctx': return 'Cached answer';
+    case 'meta': return 'Protocol';
+    default: return 'Block';
+  }
+}
+
+/** Injected items in the order the blade shows them: scored first, unused before used, biggest first. */
+export function sortItems(items: readonly ItemVerdict[]): ItemVerdict[] {
+  return [...items].sort((a, b) => Number(b.scored) - Number(a.scored) || Number(a.used) - Number(b.used) || b.chars - a.chars);
+}
+
+/** The worst calls of a list: lowest relevance, then most missing, then most noise. */
+export function worstCalls(rows: readonly QualityRow[], n = 3): QualityRow[] {
+  const badness = (r: QualityRow) => (1 - (r.relevance ?? 1)) + (r.missingRatio ?? 0) + (r.noise ?? 0);
+  return [...rows].sort((a, b) => badness(b) - badness(a) || b.id - a.id).slice(0, n);
+}
+
+/** Period choices of the page, in days. */
+export const PERIODS = [7, 30, 90] as const;
+export type Period = (typeof PERIODS)[number];
+export const DAY_MS = 86_400_000;

@@ -477,6 +477,10 @@ pub struct McpCallRecord {
     pub follow_up: Option<crate::call_links::FollowUp>,
     /// Share (0..1) of a preflight reply with no relation to the prompt.
     pub noise_ratio: Option<f64>,
+    /// What a preflight reply injected, item by item (kind, id, characters):
+    /// the compact manifest [`crate::preflight_quality::manifest_json`] builds
+    /// from the full reply. `None` for every other tool.
+    pub inject_items: Option<String>,
 }
 
 /// Upkeep tools: their answer tells an agent only that the work ran, so the call
@@ -546,8 +550,8 @@ async fn record_mcp_call_once(record: &McpCallRecord) -> Result<(), String> {
           counterfactual_exact_files, counterfactual_tokens_est, tokens_saved_est,
           duration_ms, ok, savings_eligible, response_preview, counterfactual_preview,
           created_at, transport, session_id, internal, request_preview,
-          prompt, origin_call_id, noise_ratio)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          prompt, origin_call_id, noise_ratio, inject_items)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&record.tool)
     .bind(&record.project)
@@ -586,6 +590,7 @@ async fn record_mcp_call_once(record: &McpCallRecord) -> Result<(), String> {
             .filter(|r| r.is_finite())
             .map(|r| r.clamp(0.0, 1.0)),
     )
+    .bind(record.inject_items.as_deref())
     .execute(&pool)
     .await
     .map_err(|e| e.to_string())?;
@@ -1163,6 +1168,7 @@ pub async fn flush_cli_call(
     let links =
         take_cli_links().unwrap_or_else(|| crate::call_links::links_from_argv(&tool, &argv));
     let noise_ratio = crate::call_links::noise_ratio_of(&structured);
+    let inject_items = crate::preflight_quality::manifest_json(&tool, &text);
     record_mcp_call(McpCallRecord {
         tool,
         project: project.map(|p| p.display().to_string()),
@@ -1184,6 +1190,7 @@ pub async fn flush_cli_call(
         prompt: links.prompt,
         follow_up: links.follow_up,
         noise_ratio,
+        inject_items,
     })
     .await
 }
@@ -4084,6 +4091,7 @@ mod tests {
             prompt: None,
             follow_up: None,
             noise_ratio: None,
+            inject_items: None,
         })
         .await
         .expect("mcp insert");
@@ -4139,6 +4147,7 @@ mod tests {
                 prompt: None,
                 follow_up: None,
                 noise_ratio: None,
+                inject_items: None,
             })
             .await
             .expect("insert");
@@ -4245,6 +4254,7 @@ mod tests {
             prompt: None,
             follow_up: None,
             noise_ratio: None,
+            inject_items: None,
         }
     }
 
@@ -4351,6 +4361,7 @@ mod tests {
             prompt: links.prompt,
             follow_up: links.follow_up,
             noise_ratio: crate::call_links::noise_ratio_of(&result),
+            inject_items: None,
             ..sample_record()
         })
         .await
