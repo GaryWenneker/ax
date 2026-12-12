@@ -102,6 +102,14 @@
             ],
             "type": "string"
           },
+          "billing": {
+            "description": "set: how model calls are paid. subscription: list prices are an API-equivalent value, not spend, and are not compared with the budget",
+            "enum": [
+              "api",
+              "subscription"
+            ],
+            "type": "string"
+          },
           "currency": {
             "description": "set: budget currency",
             "enum": [
@@ -678,6 +686,24 @@
           "limit": {
             "description": "Rows per page (default 100, maximum 500)",
             "type": "number"
+          },
+          "summary": {
+            "description": "Totals instead of a page: tokens saved, sent and without ax, per tool, busiest tools and a timeline, over every call of the period. Internal calls are left out.",
+            "properties": {
+              "buckets": {
+                "description": "Time slices of the timeline (default 24)",
+                "type": "number"
+              },
+              "latest": {
+                "description": "The latest this many calls",
+                "type": "number"
+              },
+              "since": {
+                "description": "Every call at or after this time (Unix milliseconds)",
+                "type": "number"
+              }
+            },
+            "type": "object"
           },
           "tool": {
             "description": "Only calls of this tool, for example ax_explore",

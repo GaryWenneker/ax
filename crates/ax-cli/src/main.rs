@@ -3926,6 +3926,7 @@ async fn async_main() {
                     monthly,
                     currency,
                     usd_per_eur,
+                    billing: None,
                     working_days,
                     hours_per_day: hours,
                     warning_percent: warning,

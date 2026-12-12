@@ -452,6 +452,10 @@ Usage:
 
 ![ax-admin Usage: savings, budget, tokens and cost](/screenshots/ax-admin-page-activity-usage.png)
 
+Every figure of a period is totalled by ax over all calls of that period. **How these figures are calculated** opens the formula behind each one:
+
+![ax-admin Usage: the formula behind each figure](/screenshots/ax-admin-detail-usage-formulas.png)
+
 Tokens and cost come from the transcripts of Claude Code and Cursor on the machine that runs Ax. The page reads them by itself, at most once per 5 minutes; no `ax costs` run is needed. Under the figures the card lists every folder it looked in and what it found there, so an empty card says why: the folder is missing, it holds no transcripts, or the agent in use is one Ax does not read. **Import now** reads the folders at once. Set `CLAUDE_CONFIG_DIR` for the server when Claude Code keeps its files somewhere other than `~/.claude`.
 
 ![ax-admin Usage: tokens and cost with the transcript folders they were read from, and this month's savings](/screenshots/ax-admin-detail-usage-cost.png)

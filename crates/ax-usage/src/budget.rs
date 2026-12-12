@@ -12,6 +12,36 @@ pub enum Currency {
     Eur,
 }
 
+/// How the model calls are paid. Costs are always API list prices; on a
+/// subscription they are what the calls would have cost through the API, not
+/// money spent, so they are not compared with the budget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Billing {
+    /// Pay per token through the API: list prices are spend.
+    #[default]
+    Api,
+    /// A plan with a fixed price (Claude Max, Cursor Pro): list prices are an
+    /// API-equivalent value only.
+    Subscription,
+}
+
+impl Billing {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Billing::Api => "api",
+            Billing::Subscription => "subscription",
+        }
+    }
+}
+
+pub fn parse_billing(raw: &str) -> Option<Billing> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "api" => Some(Billing::Api),
+        "subscription" => Some(Billing::Subscription),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BudgetMode {
     Cheap,
@@ -26,6 +56,8 @@ pub struct BudgetSettings {
     pub currency: Currency,
     /// USD per 1 EUR. Required before euro amounts are compared with catalog USD.
     pub usd_per_eur: Option<f64>,
+    /// `budget.billing`: api (default) or subscription.
+    pub billing: Billing,
     pub warning_percent: f64,
     pub critical_percent: f64,
     pub hard_limit_percent: f64,
@@ -55,6 +87,7 @@ impl Default for BudgetSettings {
             monthly: 0.0,
             currency: Currency::Usd,
             usd_per_eur: None,
+            billing: Billing::Api,
             warning_percent: 75.0,
             critical_percent: 90.0,
             hard_limit_percent: 100.0,
@@ -376,6 +409,14 @@ fn apply_json(
         if let Some(v) = ranged_field(budget, "usdPerEur", p, POSITIVE, diags) {
             settings.usd_per_eur = Some(v);
         }
+        if let Some(v) = string_field(budget, "billing", p, diags) {
+            match parse_billing(&v) {
+                Some(billing) => settings.billing = billing,
+                None => diags.push(format!(
+                    "budget.billing = {v:?} is not api or subscription; ignored"
+                )),
+            }
+        }
         if let Some(v) = ranged_field(budget, "warningPercent", p, PERCENT, diags) {
             settings.warning_percent = v;
             explicit.warning = true;
@@ -540,6 +581,11 @@ pub fn validate_budget_patch(patch: &BudgetSectionPatch) -> Result<(), String> {
             return Err(format!("unknown currency {raw:?}: use USD or EUR"));
         }
     }
+    if let Some(raw) = patch.billing.as_deref() {
+        if parse_billing(raw).is_none() {
+            return Err(format!("unknown billing {raw:?}: use api or subscription"));
+        }
+    }
     if patch.working_days.is_some_and(|d| d == 0 || d > 23) {
         return Err("workingDays must be between 1 and 23".into());
     }
@@ -653,6 +699,9 @@ fn apply_budget_patch(
         if let Some(v) = patch.usd_per_eur {
             budget.insert("usdPerEur".into(), serde_json::json!(v));
         }
+        if let Some(v) = patch.billing.as_deref().and_then(parse_billing) {
+            budget.insert("billing".into(), Value::String(v.as_str().into()));
+        }
         if let Some(v) = patch.working_days {
             budget.insert("workingDays".into(), serde_json::json!(v));
         }
@@ -739,6 +788,8 @@ pub struct BudgetSectionPatch {
     pub monthly: Option<f64>,
     pub currency: Option<String>,
     pub usd_per_eur: Option<f64>,
+    /// `api` or `subscription`.
+    pub billing: Option<String>,
     pub working_days: Option<u32>,
     pub hours_per_day: Option<f64>,
     pub warning_percent: Option<f64>,
@@ -921,7 +972,8 @@ pub fn level_for(percent: Option<f64>, settings: &BudgetSettings) -> (BudgetLeve
     let Some(percent) = percent else {
         return (BudgetLevel::Ok, BudgetDecision::Allow);
     };
-    if !settings.enabled {
+    // On a subscription the list-price value is not spend: nothing to warn about.
+    if !settings.enabled || settings.billing == Billing::Subscription {
         return (BudgetLevel::Ok, BudgetDecision::Allow);
     }
     if percent >= settings.hard_limit_percent {
@@ -1820,5 +1872,68 @@ mod tests {
         let settings = parse_settings(None, Some(&text));
         assert!(!settings.enabled);
         assert_eq!(settings.monthly, 120.0);
+    }
+}
+
+#[cfg(test)]
+mod billing_tests {
+    use super::*;
+
+    #[test]
+    fn billing_is_read_from_the_project_file_and_defaults_to_api() {
+        let plain = parse_settings(None, Some(r#"{"budget":{"monthly":180}}"#));
+        assert_eq!(plain.billing, Billing::Api);
+        let sub = parse_settings(
+            None,
+            Some(r#"{"budget":{"monthly":180,"billing":"Subscription"}}"#),
+        );
+        assert_eq!(sub.billing, Billing::Subscription);
+        let (bad, diags) = parse_settings_with_diagnostics(
+            None,
+            Some(r#"{"budget":{"monthly":180,"billing":"flat"}}"#),
+        );
+        assert_eq!(bad.billing, Billing::Api);
+        assert!(diags.iter().any(|d| d.contains("budget.billing")));
+    }
+
+    #[test]
+    fn on_a_subscription_list_prices_are_never_over_budget() {
+        let settings = BudgetSettings {
+            enabled: true,
+            monthly: 180.0,
+            billing: Billing::Subscription,
+            ..BudgetSettings::default()
+        };
+        assert_eq!(
+            level_for(Some(1134.0), &settings),
+            (BudgetLevel::Ok, BudgetDecision::Allow)
+        );
+        let api = BudgetSettings {
+            billing: Billing::Api,
+            ..settings
+        };
+        assert_eq!(level_for(Some(1134.0), &api).1, BudgetDecision::Deny);
+    }
+
+    #[test]
+    fn a_billing_patch_is_validated_and_stored() {
+        let bad = BudgetSectionPatch {
+            billing: Some("flat".into()),
+            ..Default::default()
+        };
+        assert!(validate_budget_patch(&bad).is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let ok = BudgetSectionPatch {
+            billing: Some("subscription".into()),
+            ..Default::default()
+        };
+        validate_budget_patch(&ok).unwrap();
+        save_project_budget(dir.path(), &ok).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("ax.json")).unwrap();
+        assert!(text.contains("\"billing\": \"subscription\""), "{text}");
+        assert_eq!(
+            load_settings(Some(dir.path())).billing,
+            Billing::Subscription
+        );
     }
 }

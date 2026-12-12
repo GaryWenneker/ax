@@ -4,8 +4,8 @@ import { useActiveConnection } from '../activeConnection';
 import { compact } from '../logModel';
 import { useStore, useToast } from '../store/hooks';
 import {
-  IMPORT_NOW_ARGS, agentName, budgetResetArgs, money, noSavingsReason, sourceFinding,
-  type Advice, type Budget, type ImportStatus, type MonthSavings, type MonthUsage,
+  IMPORT_NOW_ARGS, agentName, budgetMoney, budgetResetArgs, money, noSavingsReason, sourceFinding,
+  type Advice, type Budget, type BudgetSettings, type ImportStatus, type MonthSavings, type MonthUsage,
 } from '../usageModel';
 import Icon from '../ui/Icon';
 import ConfirmDialog from './ConfirmDialog';
@@ -21,8 +21,8 @@ export function BudgetReset({ budget, undo, onClose }: { budget: Budget; undo: b
   const toast = useToast();
   const [busy, setBusy] = useState(false);
   const month = budget.month;
-  const spent = money(month?.spentUsd ?? 0, 'USD');
-  const before = money(month?.spentBeforeResetUsd ?? 0, 'USD');
+  const spent = budgetMoney(month?.spentUsd ?? 0, budget.settings);
+  const before = budgetMoney(month?.spentBeforeResetUsd ?? 0, budget.settings);
 
   const run = async () => {
     if (busy) return;
@@ -73,7 +73,7 @@ export function MonthUsageBlock({ usage }: { usage: MonthUsage }) {
       <dl className="usage-facts usage-facts--grid">
         <div><dt>Model calls</dt><dd className="num">{usage.events.toLocaleString(UI_LOCALE)}</dd></div>
         <div><dt>Tokens</dt><dd className="num">{compact(usage.totalTokens)}</dd></div>
-        <div><dt>Estimated cost</dt><dd className="num">{money(usage.cost, usage.currency)}</dd></div>
+        <div><dt>At API list prices</dt><dd className="num">{money(usage.cost, usage.currency)}</dd></div>
         {usage.unpricedEvents > 0 && <div><dt>Without a price</dt><dd className="num">{usage.unpricedEvents.toLocaleString(UI_LOCALE)} {usage.unpricedEvents === 1 ? 'call' : 'calls'}</dd></div>}
       </dl>
       {usage.totalTokens > 0 && (
@@ -205,14 +205,14 @@ export function NoSavingsNote({ savings }: { savings: MonthSavings }) {
 }
 
 /** What the graph saved this project this month, in tokens and in money. */
-export function MonthSavingsFacts({ savings }: { savings: MonthSavings }) {
+export function MonthSavingsFacts({ savings, settings }: { savings: MonthSavings; settings: BudgetSettings | null }) {
   return (
     <dl className="usage-facts">
       <div>
         <dt>This month, this project</dt>
         <dd>
           <strong className="num ok-text">{compact(savings.tokensSaved)}</strong> tokens saved, worth{' '}
-          <strong className="num" title={savings.referenceModel ? `At the input price of ${savings.referenceModel}` : undefined}>{money(savings.costSavedUsd, 'USD')}</strong>
+          <strong className="num" title={savings.referenceModel ? `At the input price of ${savings.referenceModel}` : undefined}>{budgetMoney(savings.costSavedUsd, settings)}</strong>
           {savings.referenceModel ? ` at the input price of ${savings.referenceModel}` : ''}
         </dd>
       </div>

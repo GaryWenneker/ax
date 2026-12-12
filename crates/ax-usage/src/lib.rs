@@ -7,6 +7,7 @@ mod budget;
 pub mod budget_limits;
 mod cache_status;
 pub mod call_links;
+pub mod call_summary;
 pub mod cli_session;
 pub mod context_authority;
 mod context_cache;
@@ -66,12 +67,13 @@ pub use background::{track_background_writes, wait_for_background_writes};
 pub use budget::{
     banner, budget_month_json, budget_reset_message, budget_reset_now_ms, cycle_stats, daily_plan,
     display_amount, effective_reset, format_money, fx_known, global_config_path, level_for,
-    load_settings, load_settings_with_diagnostics, monthly_budget_usd, parse_mode, parse_settings,
-    parse_settings_with_diagnostics, price_band, project_budget, project_budget_since,
-    save_global_budget, save_global_budget_reset, save_project_budget, save_project_budget_reset,
-    save_project_context_budget, simulate, validate_budget_patch, working_schedule, BudgetDecision,
-    BudgetLevel, BudgetMode, BudgetSectionPatch, BudgetSettings, BudgetSnapshot, Currency,
-    CycleStats, DailyPlan, DaySpend, PriceBand, Simulation,
+    load_settings, load_settings_with_diagnostics, monthly_budget_usd, parse_billing, parse_mode,
+    parse_settings, parse_settings_with_diagnostics, price_band, project_budget,
+    project_budget_since, save_global_budget, save_global_budget_reset, save_project_budget,
+    save_project_budget_reset, save_project_context_budget, simulate, validate_budget_patch,
+    working_schedule, Billing, BudgetDecision, BudgetLevel, BudgetMode, BudgetSectionPatch,
+    BudgetSettings, BudgetSnapshot, Currency, CycleStats, DailyPlan, DaySpend, PriceBand,
+    Simulation,
 };
 pub use cache_status::{
     cache_group_key, format_cache_status_lines, format_context_store_line, load_cache_status,
