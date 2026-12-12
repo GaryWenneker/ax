@@ -205,8 +205,13 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
     ready: async (page) => {
       await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Local models', exact: true }).click();
       await expect(page.getByTestId('model-agent-note')).toBeVisible();
-      await expect(page.getByTestId('answer-models')).toBeVisible();
-      await page.getByTestId('answer-models').scrollIntoViewIfNeeded();
+      const answers = page.getByTestId('answer-models');
+      await expect(answers).toBeVisible();
+      // One active answer model (listed first, green) and one installed with its Activate button.
+      await expect(answers.locator('li').first()).toHaveAttribute('data-state', 'active');
+      await expect(answers.getByTestId('model-active')).toBeVisible();
+      await expect(answers.getByTestId('model-activate')).toBeVisible();
+      await answers.scrollIntoViewIfNeeded();
       await page.waitForTimeout(800);
     },
   },

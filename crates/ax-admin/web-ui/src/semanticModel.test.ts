@@ -100,7 +100,7 @@ test('the preflight setting is read and the wait kept within 0–7000 ms', async
   const { parsePreflight, clampBudget, PREFLIGHT_DEFAULT, PREFLIGHT_MODES } = await import('./semanticModel.ts');
   assert.deepEqual(parsePreflight({ mode: 'all', budgetMs: 500 }), { mode: 'all', budgetMs: 500 });
   assert.deepEqual(parsePreflight({ mode: 'off' }), { mode: 'off', budgetMs: 250 });
-  assert.equal(parsePreflight({ mode: 'weird', budgetMs: 99999 })?.mode, 'mcp');
+  assert.equal(parsePreflight({ mode: 'weird', budgetMs: 99999 })?.mode, 'all');
   assert.equal(parsePreflight({ mode: 'mcp', budgetMs: 99999 })?.budgetMs, 7000);
   assert.equal(parsePreflight({ mode: 'mcp', budgetMs: -5 })?.budgetMs, 0);
   assert.equal(parsePreflight({}), null);
@@ -109,6 +109,26 @@ test('the preflight setting is read and the wait kept within 0–7000 ms', async
   assert.equal(clampBudget(''), 250);
   assert.equal(clampBudget('abc'), 250);
   assert.equal(clampBudget(12.6), 13);
-  assert.deepEqual(PREFLIGHT_DEFAULT, { mode: 'mcp', budgetMs: 250 });
+  assert.deepEqual(PREFLIGHT_DEFAULT, { mode: 'all', budgetMs: 250 });
   assert.deepEqual(PREFLIGHT_MODES.map((m) => m.value), ['off', 'mcp', 'all']);
+});
+
+test('one active model per group: listed first, Activate switches it at once', async () => {
+  const { activated, modelState, ofKind } = await import('./semanticModel.ts');
+  const base = { capabilities: [], speed: '', sizeBytes: 1, languages: '', license: '', recommended: false };
+  const models = [
+    { ...base, id: 'e1', name: 'E1', kind: 'embedding' as const, installed: true, active: false },
+    { ...base, id: 'e2', name: 'E2', kind: 'embedding' as const, installed: false, active: false },
+    { ...base, id: 'e3', name: 'E3', kind: 'embedding' as const, installed: true, active: true },
+    { ...base, id: 'g1', name: 'G1', kind: 'generative' as const, installed: true, active: true },
+    { ...base, id: 'g2', name: 'G2', kind: 'generative' as const, installed: true, active: false },
+  ];
+  assert.deepEqual(ofKind(models, 'embedding').map((m) => m.id), ['e3', 'e1', 'e2']);
+  assert.deepEqual(models.map(modelState), ['installed', 'available', 'active', 'active', 'installed']);
+  assert.equal(modelState({ installed: false, active: true }), 'available', 'a removed model is not active');
+  const next = activated(models, 'g2');
+  assert.deepEqual(next.filter((m) => m.active).map((m) => m.id), ['e3', 'g2'], 'the other group keeps its model');
+  assert.deepEqual(ofKind(next, 'generative').map((m) => m.id), ['g2', 'g1']);
+  assert.deepEqual(activated(models, 'e2').filter((m) => m.kind === 'embedding' && m.active), [], 'not installed: nothing active');
+  assert.deepEqual(activated(models, 'nope'), models);
 });

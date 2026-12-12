@@ -96,9 +96,9 @@ pub async fn run(action: Option<ModelCommands>, json: bool) -> Result<(), String
                     last_kind = kind;
                 }
                 let state = if m["active"] == true {
-                    "on"
+                    "ACTIVE"
                 } else if m["installed"] == true {
-                    "installed"
+                    "installed (activate: ax model use <id>)"
                 } else {
                     "not installed"
                 };

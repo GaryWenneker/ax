@@ -114,8 +114,29 @@ export function parseCatalog(raw: unknown): Catalog | null {
 }
 
 /** The models of one kind, in catalogue order. */
+/** The models of one group, the active one first, then the installed ones, then the rest (catalogue order kept). */
 export function ofKind(models: readonly SemanticModel[], kind: ModelKind): SemanticModel[] {
-  return models.filter((m) => m.kind === kind);
+  const rank = (m: SemanticModel) => (m.active ? 0 : m.installed ? 1 : 2);
+  return models
+    .map((m, i) => ({ m, i }))
+    .filter(({ m }) => m.kind === kind)
+    .sort((a, b) => rank(a.m) - rank(b.m) || a.i - b.i)
+    .map(({ m }) => m);
+}
+
+/** What a model row shows: Active (in use), Installed (with an Activate button) or Available (download). */
+export type ModelState = 'active' | 'installed' | 'available';
+
+export function modelState(m: Pick<SemanticModel, 'active' | 'installed'>): ModelState {
+  if (m.active && m.installed) return 'active';
+  return m.installed ? 'installed' : 'available';
+}
+
+/** The catalogue after activating `id` in its group: it is the one active model there, the rest of that group not. */
+export function activated(models: readonly SemanticModel[], id: string): SemanticModel[] {
+  const kind = models.find((m) => m.id === id)?.kind;
+  if (!kind) return [...models];
+  return models.map((m) => (m.kind !== kind ? m : { ...m, active: m.id === id && m.installed }));
 }
 
 export const CAPABILITY_LABEL: Readonly<Record<Capability, string>> = { search: 'Search by meaning', answers: 'Writes answers' };
@@ -224,13 +245,13 @@ export interface PreflightSetting {
   budgetMs: number;
 }
 
-export const PREFLIGHT_DEFAULT: PreflightSetting = { mode: 'mcp', budgetMs: 250 };
+export const PREFLIGHT_DEFAULT: PreflightSetting = { mode: 'all', budgetMs: 250 };
 export const PREFLIGHT_MAX_MS = 7000;
 
 export const PREFLIGHT_MODES: readonly { value: PreflightMode; label: string }[] = [
   { value: 'off', label: 'Off' },
-  { value: 'mcp', label: 'In the MCP server' },
-  { value: 'all', label: 'Also on the command line' },
+  { value: 'mcp', label: 'MCP server only' },
+  { value: 'all', label: 'MCP server and CLI' },
 ];
 
 /** A wait in whole ms, kept within 0–7000; anything that is not a number is the default. */
@@ -243,6 +264,6 @@ export function clampBudget(value: unknown): number {
 /** `action=preflight`. `null` when it is not one (an older server). */
 export function parsePreflight(raw: unknown): PreflightSetting | null {
   if (!isRecord(raw) || typeof raw.mode !== 'string') return null;
-  const mode: PreflightMode = raw.mode === 'off' || raw.mode === 'all' ? raw.mode : 'mcp';
+  const mode: PreflightMode = raw.mode === 'off' || raw.mode === 'mcp' ? raw.mode : 'all';
   return { mode, budgetMs: clampBudget(raw.budgetMs) };
 }

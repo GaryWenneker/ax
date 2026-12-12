@@ -25,6 +25,13 @@
   border: 1px solid var(--border-hi, #454545); color: var(--text-dim, #9d9d9d);
 }
 .sem-tag--on { border-color: var(--ok, #3fb950); color: var(--ok, #3fb950); }
+/* The active model of a group: green badge, check, tinted row. */
+.sem-model--active { border-color: var(--ok, #3fb950); background: color-mix(in srgb, var(--ok, #3fb950) 10%, transparent); box-shadow: inset 3px 0 0 var(--ok, #3fb950); }
+.sem-model-check { color: var(--ok, #3fb950); font-size: 16px; }
+.sem-tag--active { display: inline-flex; align-items: center; gap: 4px; border-color: var(--ok, #3fb950); background: var(--ok, #3fb950); color: #0b0b0b; font-weight: 600; }
+.sem-spin { animation: sem-spin 1s linear infinite; }
+@keyframes sem-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .sem-spin { animation: none; } }
 
 .sem-reach { margin-top: 16px; color: var(--text-dim, #9d9d9d); }
 .sem-go { margin-top: 8px; }

@@ -5,7 +5,7 @@ import { hashFor } from '../pages';
 import Code from '../components/Code';
 import ConfirmDialog from '../components/ConfirmDialog';
 import {
-  answerLine, CAPABILITY_LABEL, clampBudget, parsePreflight, PREFLIGHT_DEFAULT, PREFLIGHT_MAX_MS, PREFLIGHT_MODES, DEFAULT_AGENT_NOTE, factsLine, megabytes, ofKind, parseCatalog, parseCheck, parseProgress, parseStatus, percent,
+  activated, answerLine, CAPABILITY_LABEL, modelState, clampBudget, parsePreflight, PREFLIGHT_DEFAULT, PREFLIGHT_MAX_MS, PREFLIGHT_MODES, DEFAULT_AGENT_NOTE, factsLine, megabytes, ofKind, parseCatalog, parseCheck, parseProgress, parseStatus, percent,
   reachabilityLines, recommendedOf, running, stateLine,
   type Catalog, type Download, type ModelKind, type PreflightMode, type PreflightSetting, type Reachability, type SemanticModel, type SemanticStatus,
 } from '../semanticModel';
@@ -19,24 +19,32 @@ const TOOL = 'ax_neural_model';
 const POLL_MS = 1000;
 
 /** One model of the catalogue: what it can do, its facts, and its buttons. */
-function ModelRow({ m, chosen, group, disabled, busy, onChoose, onUse, onRemove, useLabel }: {
-  m: SemanticModel; chosen: boolean; group: string; disabled: boolean; busy: boolean;
-  onChoose: () => void; onUse: () => void; onRemove: () => void; useLabel: string;
+function ModelRow({ m, chosen, group, disabled, busy, activating, onChoose, onUse, onRemove }: {
+  m: SemanticModel; chosen: boolean; group: string; disabled: boolean; busy: boolean; activating: boolean;
+  onChoose: () => void; onUse: () => void; onRemove: () => void;
 }) {
+  const state = modelState(m);
   return (
-    <li className={`sem-model${chosen ? ' sem-model--chosen' : ''}`} data-kind={m.kind}>
+    <li className={`sem-model sem-model--${state}${chosen && state !== 'active' ? ' sem-model--chosen' : ''}`} data-kind={m.kind} data-state={state} data-testid={`model-${m.id}`}>
       <label>
-        <input type="radio" name={group} value={m.id} checked={chosen} onChange={onChoose} disabled={disabled} />
+        {state === 'active'
+          ? <Icon name="pass-filled" className="sem-model-check" />
+          : <input type="radio" name={group} value={m.id} checked={chosen} onChange={onChoose} disabled={disabled} />}
         <span className="sem-model-name">{m.name}</span>
         {/* fixed-list: the one or two things a model can do */}
         {m.capabilities.map((c) => <span key={c} className={`sem-cap sem-cap--${c}`}><Icon name={c === 'answers' ? 'comment-discussion' : 'search-fuzzy'} /> {CAPABILITY_LABEL[c]}</span>)}
         {m.recommended && <span className="sem-tag">Recommended</span>}
-        {m.active ? <span className="sem-tag sem-tag--on">On</span> : m.installed ? <span className="sem-tag">Installed</span> : null}
+        {state === 'active' && <span className="sem-tag sem-tag--active" data-testid="model-active"><Icon name="check" /> Active</span>}
+        {state === 'installed' && <span className="sem-tag">Installed</span>}
       </label>
       <div className="sem-model-facts">{factsLine(m)}</div>
       {m.installed && (
         <div className="sem-model-actions">
-          {!m.active && <button type="button" className="stg-btn" disabled={busy} onClick={onUse}>{useLabel}</button>}
+          {state === 'installed' && (
+            <button type="button" className="stg-btn stg-btn--primary" disabled={busy || activating} onClick={onUse} data-testid="model-activate">
+              {activating ? <><Icon name="loading" className="sem-spin" /> Activating…</> : <><Icon name="play" /> Activate</>}
+            </button>
+          )}
           <button type="button" className="stg-btn stg-btn--danger" disabled={busy || disabled} onClick={onRemove}><Icon name="trash" /> Remove</button>
         </div>
       )}
@@ -117,6 +125,7 @@ export function SemanticPanel() {
   const [focus, setFocus] = useState<ModelKind>('embedding');
   const [folder, setFolder] = useState('');
   const [removing, setRemoving] = useState<SemanticModel | null>(null);
+  const [activating, setActivating] = useState<string | null>(null);
   const timer = useRef<number | null>(null);
   const models = catalog?.models ?? null;
 
@@ -188,9 +197,20 @@ export function SemanticPanel() {
       void refresh();
     }
   };
+  // Activating switches at once: the row turns active before the server answers, and
+  // back if it refuses. The server loads the model in the background.
   const use = async (id: string) => {
-    if (await call({ action: 'use', id })) {
-      toast('ok', kindOf(id) === 'generative' ? 'ax now writes answers with this model.' : 'Semantic search is on.');
+    const before = catalog;
+    setActivating(id);
+    if (catalog) setCatalog({ ...catalog, models: activated(catalog.models, id) });
+    try {
+      if (await call({ action: 'use', id })) {
+        toast('ok', kindOf(id) === 'generative' ? 'ax now writes answers with this model.' : 'Semantic search now uses this model.');
+      } else if (before) {
+        setCatalog(before);
+      }
+    } finally {
+      setActivating(null);
       void refresh();
     }
   };
@@ -265,8 +285,8 @@ export function SemanticPanel() {
         <ul className="sem-models" data-testid="semantic-models">
           {/* fixed-list: the few embedding models of the catalogue */}
           {embedding.map((m) => (
-            <ModelRow key={m.id} m={m} group="semantic-model" chosen={m.id === embedChosen?.id} disabled={downloading} busy={busy}
-              onChoose={() => { setEmbedChoice(m.id); setFocus('embedding'); }} onUse={() => void use(m.id)} onRemove={() => setRemoving(m)} useLabel="Use this model" />
+            <ModelRow key={m.id} m={m} group="semantic-model" chosen={m.id === embedChosen?.id} disabled={downloading} busy={busy} activating={activating === m.id}
+              onChoose={() => { setEmbedChoice(m.id); setFocus('embedding'); }} onUse={() => void use(m.id)} onRemove={() => setRemoving(m)} />
           ))}
         </ul>
       )}
@@ -287,8 +307,8 @@ export function SemanticPanel() {
           <ul className="sem-models" data-testid="answer-models">
             {/* fixed-list: the few answer models of the catalogue */}
             {answers.map((m) => (
-              <ModelRow key={m.id} m={m} group="answer-model" chosen={m.id === answerChosen?.id} disabled={downloading} busy={busy}
-                onChoose={() => { setAnswerChoice(m.id); setFocus('generative'); }} onUse={() => void use(m.id)} onRemove={() => setRemoving(m)} useLabel="Use for answers" />
+              <ModelRow key={m.id} m={m} group="answer-model" chosen={m.id === answerChosen?.id} disabled={downloading} busy={busy} activating={activating === m.id}
+                onChoose={() => { setAnswerChoice(m.id); setFocus('generative'); }} onUse={() => void use(m.id)} onRemove={() => setRemoving(m)} />
             ))}
           </ul>
           {focus === 'generative' && getButton(answerChosen)}
