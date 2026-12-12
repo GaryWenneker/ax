@@ -186,6 +186,21 @@ const DETAILS: readonly { name: string; route: string; ready?: (page: Page) => P
       await expect(frame.getByTestId('history-answer')).toBeVisible();
       await expect(frame.locator('.skeleton')).toHaveCount(0, { timeout: 30_000 });
       await expect(frame.getByTestId('history-memories')).toContainText('Ledger total was off by one cent');
+      await expect(frame.getByTestId('history-reply').locator('[data-done=true]')).toBeVisible({ timeout: 15_000 });
+    },
+  },
+  {
+    // History while a question is answered: the CLI's spinner and words, animated.
+    name: 'ax-admin-detail-history-thinking', route: '/#/memory/history',
+    ready: async (page) => {
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
+      await page.route('**/api/remote/tools/ax_history', async (route) => { await new Promise((r) => setTimeout(r, 4_000)); await route.continue(); });
+      const frame = page.locator('.page-frame:not([hidden])');
+      await frame.getByRole('radio', { name: 'All time' }).click();
+      await frame.getByRole('searchbox', { name: 'Search all history' }).fill('wat heb ik vorige week gedaan?');
+      await frame.getByRole('button', { name: 'Search', exact: true }).click();
+      await expect(frame.getByTestId('thinking')).toBeVisible();
+      await page.waitForTimeout(1_200);
     },
   },
   {

@@ -552,6 +552,10 @@ To find memories by meaning instead of by their words, see [Semantic search](/gu
 
 ![AX Admin History: one search box over all history, with the period buttons](/screenshots/ax-admin-page-memory-history.png)
 
+On top comes a short written answer in the language of the question, built from what was found (the chats, commits and memories below it); it appears word by word. While the answer is on its way, the page shows the CLI's spinner with its changing words:
+
+![AX Admin History: the spinner and its words while a question is answered](/screenshots/ax-admin-detail-history-thinking.png)
+
 A question, answered from all history and the memories:
 
 ![AX Admin History: a question in plain words, with the memories that answer it](/screenshots/ax-admin-detail-history-question.png)

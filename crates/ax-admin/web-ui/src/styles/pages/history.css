@@ -39,3 +39,24 @@
 .history-periods .hint { margin-left: 8px; }
 .history-more-filters > summary { cursor: pointer; color: var(--text-secondary, #9aa); font-size: 0.9em; }
 .history-more-filters[open] > summary { margin-bottom: 8px; }
+.history-reply .typewriter p { margin: 0 0 8px; line-height: 1.6; font-size: 1.02em; }
+.history-reply .typewriter p:last-child { margin-bottom: 0; }
+.typewriter-caret { display: inline-block; width: 0.5em; height: 1em; margin-left: 2px; vertical-align: -0.12em; background: var(--accent, #4c8dff); animation: typewriter-blink 0.9s steps(1) infinite; }
+@keyframes typewriter-blink { 50% { opacity: 0; } }
+.thinking { display: flex; align-items: center; gap: 10px; min-height: 28px; }
+.thinking-tick { font-family: var(--font-mono, monospace); font-size: 1.25em; color: var(--accent, #4c8dff); width: 1em; text-align: center; }
+.thinking-verb {
+  font-weight: 600;
+  background: linear-gradient(90deg, var(--text-secondary, #9aa) 0%, var(--text-secondary, #9aa) 35%, var(--accent, #4c8dff) 50%, var(--text-secondary, #9aa) 65%, var(--text-secondary, #9aa) 100%);
+  background-size: 250% 100%;
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+  animation: thinking-shimmer 1.6s linear infinite, thinking-in 0.35s ease-out;
+}
+.thinking-time { color: var(--text-muted, #778); font-size: 0.9em; }
+.thinking-label { color: var(--text-muted, #778); font-size: 0.9em; }
+@keyframes thinking-shimmer { from { background-position: 100% 0; } to { background-position: -150% 0; } }
+@keyframes thinking-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .thinking-verb, .typewriter-caret { animation: none; }
+  .thinking-verb { color: var(--text-secondary, #9aa); background: none; }
+}

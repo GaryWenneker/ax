@@ -11,6 +11,9 @@ import { useEffect } from 'react';
 import { useNavigation, usePersistentState, useQuery } from '../store/hooks';
 import { Growing, ScrollEnd, useGrowing, useMorePages } from '../ui/InfiniteScroll';
 import Icon from '../ui/Icon';
+import Thinking from '../ui/Thinking';
+import Typewriter from '../ui/Typewriter';
+import { composeAnswer } from '../historyAnswer';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
 import '../styles/pages/history.css';
 
@@ -209,20 +212,24 @@ function Answer({ text, period, start, end, filters }: { text: string; period: P
   const growEntries = useGrowing(entries, 'turns and commits');
   const growChats = useGrowing(chats, 'chats');
   const growMemories = useGrowing(memories, 'memories');
+  const waiting = history.loading || recall.loading;
+  const written = useMemo(() => (waiting ? [] : composeAnswer(text, answer, memories)), [waiting, text, answer, memories]);
   return (
     <div className="history-days" data-testid="history-answer">
-      {history.loading ? <PageCard><Skeleton lines={6} /></PageCard>
+      <PageCard className="history-reply" title="Answer">
+        <div className="card-body">{waiting ? <Thinking /> : <div data-testid="history-reply"><Typewriter paragraphs={written} /></div>}</div>
+      </PageCard>
+      {waiting ? null
         : history.error || !answer ? <PageCard><PageEmpty title="The history could not be read">{history.error ? history.error.split('\n')[0] : 'The answer was not in the expected form.'} <button type="button" className="btn btn-subtle btn-sm" onClick={() => void history.refetch()}>Try again</button></PageEmpty></PageCard>
         : answer.kind === 'overview' ? (
           <>
-            {days.length === 0 && <PageCard><PageEmpty title="Nothing in that period">No chat or commit matches. Only chats that ax recorded or imported are kept.</PageEmpty></PageCard>}
             {growDays.grown.map((d) => <DayCard key={d.day} day={d} />)}
             {growDays.end}
           </>
         ) : (
           <>
-            <PageCard title="Turns and commits" description="Agent turns that worked on it and the commits that changed it, newest first.">
-              {entries.length === 0 ? <PageEmpty title="No turn or commit matches" /> : (
+            {entries.length > 0 && <PageCard title="Turns and commits" description="Agent turns that worked on it and the commits that changed it, newest first.">
+              {(
                 <ul className="history-hits" data-testid="history-entries">
                   {growEntries.grown.map((e) => (
                     <li key={`${e.kind}|${e.id}`}>
@@ -238,9 +245,9 @@ function Answer({ text, period, start, end, filters }: { text: string; period: P
                 </ul>
               )}
               {growEntries.end}
-            </PageCard>
-            <PageCard title="Chats" description="Requests and answers in any folder that hold these words.">
-              {chats.length === 0 ? <PageEmpty title="No chat matches" /> : (
+            </PageCard>}
+            {chats.length > 0 && <PageCard title="Chats" description="Requests and answers in any folder that hold these words.">
+              {(
                 <ul className="history-hits" data-testid="history-chats">
                   {growChats.grown.map((c, i) => (
                     <li key={`${c.session}|${c.atMs}|${i}`}>
@@ -255,11 +262,11 @@ function Answer({ text, period, start, end, filters }: { text: string; period: P
                 </ul>
               )}
               {growChats.end}
-            </PageCard>
+            </PageCard>}
           </>
         )}
-      <PageCard title="Memories" description="Decisions, fixes, lessons and agent turns that match, by their words and, with semantic search on, by meaning.">
-        {recall.loading ? <Skeleton lines={3} /> : recall.error ? <PageEmpty title="The memories could not be searched">{recall.error.split('\n')[0]}</PageEmpty> : memories.length === 0 ? <PageEmpty title="No memory matches" /> : (
+      {!waiting && (memories.length > 0 || recall.error) && <PageCard title="Memories" description="Decisions, fixes, lessons and agent turns that match, by their words and, with semantic search on, by meaning.">
+        {recall.error ? <PageEmpty title="The memories could not be searched">{recall.error.split('\n')[0]}</PageEmpty> : (
           <ul className="history-hits" data-testid="history-memories">
             {growMemories.grown.map((m) => (
               <li key={m.id}>
@@ -275,7 +282,7 @@ function Answer({ text, period, start, end, filters }: { text: string; period: P
           </ul>
         )}
         {growMemories.end}
-      </PageCard>
+      </PageCard>}
     </div>
   );
 }
