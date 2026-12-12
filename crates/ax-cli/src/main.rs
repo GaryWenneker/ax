@@ -3785,9 +3785,9 @@ async fn async_main() {
                 println!("{} {version}", ui::accent("ax"));
             }
             // The commit and build time: "hoe laat is deze versie gebouwd?".
-            let build = ax_mcp::build_info::line("ax");
-            if let Some(rest) = build.split_once(" (").map(|(_, r)| r.trim_end_matches(')')) {
-                println!("{rest}");
+            let build = ax_mcp::build_info::details();
+            if !build.is_empty() {
+                println!("{build}");
             }
             Ok(())
         }

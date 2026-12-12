@@ -640,13 +640,16 @@ pub(crate) async fn end_turn(
         return None;
     }
     let end = end?;
+    let turn = end.turn.clone();
     let record = match end.record {
         Some(record) => record,
         // A turn that changed no file is still a turn: its request and answer.
         None => chat_record(root, conversation, &end, reply.as_deref())?,
     };
     let ax = ax_core::Ax::open(root).await.ok()?;
-    ax_memory::save_turn(ax.db_pool(), &record, now_ms)
+    // Filed under this chat and its own turn, never under the chat that started
+    // a turn last in the project (turns/current.json).
+    ax_memory::save_turn_of(ax.db_pool(), &record, conversation, &turn, now_ms)
         .await
         .ok()?;
     // A failed prune only delays retention by one turn; the memory itself is saved.
@@ -1200,6 +1203,39 @@ mod tests {
             .unwrap()
             .expect("the chat is a registered session");
         assert_eq!(session.source, "hook");
+    }
+
+    /// Gary, 2026-12-12: a turn of chat 9ed29552 was filed under e6db2b70,
+    /// the chat that started a turn last in the same project.
+    #[tokio::test]
+    async fn a_turn_is_filed_under_its_own_chat_when_another_chat_started_later() {
+        let usage = tempfile::tempdir().unwrap();
+        let db = usage.path().join("usage.db");
+        let _env = crate::test_env::scoped_env(&[("AX_USAGE_DB", db.as_os_str())]).await;
+        let dir = repo();
+        let root = dir.path();
+        drop(ax_core::Ax::init(root).await.unwrap());
+        let mut first = input("de animatie werkt, maar ik zou het leuker vinden", None);
+        first.conversation = "chat-9ed29552".into();
+        start_turn(root, &first).unwrap();
+        // Another chat in the same project starts a turn before the first ends.
+        let mut other = input("Chocolatey provisioning", Some("gen-7"));
+        other.conversation = "chat-e6db2b70".into();
+        start_turn(root, &other).unwrap();
+
+        write(root, "src/a.rs", "fn a() { opzichtiger() }\n");
+        let memory = end_turn(root, "chat-9ed29552", None, NOW)
+            .await
+            .expect("the turn changed a file");
+        let ax = ax_core::Ax::open(root).await.unwrap();
+        let (session, turn): (String, String) =
+            sqlx::query_as("SELECT session_id, turn_id FROM memories WHERE id = ?")
+                .bind(&memory)
+                .fetch_one(ax.db_pool())
+                .await
+                .unwrap();
+        assert_eq!(session, "chat-9ed29552");
+        assert_eq!(turn, "1");
     }
 
     #[test]

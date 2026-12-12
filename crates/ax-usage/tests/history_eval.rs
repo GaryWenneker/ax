@@ -214,7 +214,23 @@ async fn history_questions_find_what_they_ask_about() {
             })
             .collect();
         let b = hits(&expect, &before_top);
-        let a = hits(&expect, &after_top);
+        let mut a = hits(&expect, &after_top);
+        // The ask itself must come first, not a line that matches spread-out words.
+        if let Some(first) = case["expect_first"].as_str() {
+            let top = after_top
+                .first()
+                .map(|(i, t)| format!("{i} {t}"))
+                .unwrap_or_default();
+            let ok = top.to_lowercase().contains(&first.to_lowercase());
+            println!(
+                "  first finding holds {first:?}: {}",
+                if ok { "PASS" } else { "FAIL" }
+            );
+            if !ok {
+                misses.push(format!("{id}: the first finding is not {first:?}: {top}"));
+            }
+            a = a && ok;
+        }
         before_hits += usize::from(b);
         after_hits += usize::from(a);
         if !a {

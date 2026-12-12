@@ -318,12 +318,18 @@ const MAX_CONCEPTS: usize = 6;
 const WINDOW_WORDS: usize = 30;
 /// A text of more words than this must hold its concepts within the window.
 const LONG_TEXT_WORDS: usize = 120;
+/// Score added when the topic's core stands as a phrase in the question's own words.
+const CORE_BONUS: f64 = 0.35;
+/// Score taken from an ask a summary restates, so the person's own words lead.
+const RESTATED_PENALTY: f64 = 0.05;
 
 /// One content term of a topic and the word forms that stand for it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Concept {
     pub term: String,
+    /// The question's own word, stemmed: a synonym is a weaker match than it.
+    pub own: String,
     pub forms: Vec<String>,
     pub weak: bool,
 }
@@ -418,7 +424,12 @@ pub fn clean_topic(question: &str) -> Topic {
         }
         let weak = WEAK_TERMS.contains(&term.as_str());
         words.push(word);
-        concepts.push(Concept { term, forms, weak });
+        concepts.push(Concept {
+            term,
+            own: root,
+            forms,
+            weak,
+        });
         if concepts.len() == MAX_CONCEPTS {
             break;
         }
@@ -436,8 +447,10 @@ fn form_matches(form: &str, word: &str) -> bool {
 /// How well a text holds a topic, when it passes the threshold.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Relevance {
-    /// 0..1.25: the share of the topic's weight found together, plus a bonus
-    /// when the concepts stand next to each other.
+    /// About 0..1.6: the share of the topic's weight found together, plus a
+    /// bonus when concepts stand next to each other and a larger one when the
+    /// question's own strong words do (the core of the topic), less a little
+    /// for each concept held only through a synonym (0.2).
     pub score: f64,
     /// The concepts found together.
     pub found: Vec<String>,
@@ -455,16 +468,29 @@ pub fn relevance(topic: &Topic, text: &str) -> Option<Relevance> {
     }
     let words = words_of(text);
     let mut hits: Vec<(usize, usize)> = Vec::new();
+    // Hits by the question's own word, not by a synonym ("borders", not "edges").
+    let mut own_hits: Vec<(usize, usize)> = Vec::new();
     for (i, word) in words.iter().enumerate() {
         for (c, concept) in topic.concepts.iter().enumerate() {
             if concept.forms.iter().any(|f| form_matches(f, word)) {
                 hits.push((i, c));
+                if !concept.own.is_empty() && form_matches(&concept.own, word) {
+                    own_hits.push((i, c));
+                }
             }
         }
     }
     if hits.is_empty() {
         return None;
     }
+    // The core of the topic as a phrase: two strong concepts in the question's
+    // own words within three words ("de animatie rondom de borders").
+    let core = own_hits.iter().enumerate().any(|(n, &(p, c))| {
+        !topic.concepts[c].weak
+            && own_hits[n + 1..]
+                .iter()
+                .any(|&(q, d)| q - p <= 3 && d != c && !topic.concepts[d].weak)
+    });
     let needed = topic.needed();
     let long = words.len() > LONG_TEXT_WORDS;
     let window = if long { WINDOW_WORDS } else { usize::MAX };
@@ -498,6 +524,12 @@ pub fn relevance(topic: &Topic, text: &str) -> Option<Relevance> {
         if phrase {
             score += 0.25;
         }
+        // Held only through synonyms: weaker than the question's own words.
+        let by_synonym = held
+            .iter()
+            .filter(|&&c| !topic.concepts[c].weak && !own_hits.iter().any(|&(_, oc)| oc == c))
+            .count();
+        score -= 0.2 * by_synonym as f64;
         if best
             .as_ref()
             .is_none_or(|(s, sp, _, _)| score > *s || (score == *s && span < *sp))
@@ -506,6 +538,7 @@ pub fn relevance(topic: &Topic, text: &str) -> Option<Relevance> {
         }
     }
     let (score, _, held, at_word) = best?;
+    let score = if core { score + CORE_BONUS } else { score };
     let complete = held.iter().filter(|&&c| !topic.concepts[c].weak).count() == topic.strong();
     Some(Relevance {
         complete,
@@ -1142,7 +1175,9 @@ async fn chat_findings(
         };
         // An item in a list of the person's asks is an ask, also when a summary
         // or brief restates it ("Gary's asks, in this order: … 5. …").
-        let ask = ask || (kind == "user" && item.as_ref().is_some_and(|i| i.asked));
+        // The person's own words come before a summary's restatement of them.
+        let restated = !ask && kind == "user" && item.as_ref().is_some_and(|i| i.asked);
+        let ask = ask || restated;
         out.push(Finding {
             kind: if ask {
                 FindingKind::Ask
@@ -1155,7 +1190,11 @@ async fn chat_findings(
             at_ms: at * 1000,
             project: Some(project),
             path: None,
-            score: rel.score,
+            score: if restated {
+                rel.score - RESTATED_PENALTY
+            } else {
+                rel.score
+            },
             complete: rel.complete,
             semantic: None,
             why: rel.found.join(" + "),
@@ -1915,6 +1954,25 @@ mod tests {
 5. Laat de icons in de sidebar animeren als je op een navigatie-item klikt, één keer, en respecteer reduced motion.\n\
 6. The Global policy page and the memory view get the same professional forms, with a rich view of a memory and its links.\n\
 7. Neural intelligence: make the features work end to end and show in the overview which model is active and how fresh the index is.";
+
+    /// Gary, 2026-12-12: a line that matched "animations" and "edges" outranked
+    /// his own ask "de animatie rondom de borders".
+    #[test]
+    fn the_core_pair_in_own_words_outranks_spread_out_synonyms() {
+        let topic = clean_topic("kan je mij informatie geven over de animatie van de border met betrekking tot de styling van de hele ax admin applicatie?");
+        let ask = relevance(
+            &topic,
+            "de animatie rondom de borders van de tekstboxen moeten veel subtieler.",
+        )
+        .unwrap();
+        let noise = relevance(&topic, "Historical research. Git history, the original components, rendering, layout algorithm, nodes/edges/clusters, animations, interactions and styling.").unwrap();
+        assert!(
+            ask.score > noise.score + 0.3,
+            "ask {} noise {}",
+            ask.score,
+            noise.score
+        );
+    }
 
     #[test]
     fn a_long_message_splits_into_its_items() {

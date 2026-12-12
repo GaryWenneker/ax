@@ -20,8 +20,9 @@ pub fn local_time(ms: i64) -> String {
     ax_usage::work_overview::local_time(ms, "%Y-%m-%d %H:%M (UTC%:z)")
 }
 
-/// One line: `ax 2026.11.0 (commit a1b2c3d4e, built 2026-12-12 15:40 (UTC+01:00))`.
-pub fn line(program: &str) -> String {
+/// The stamp alone: `commit a1b2c3d4e, built 2026-12-12 15:40 (UTC+01:00)`;
+/// empty when the program carries none.
+pub fn details() -> String {
     let mut parts = Vec::new();
     if !COMMIT.is_empty() {
         parts.push(format!("commit {COMMIT}"));
@@ -29,10 +30,14 @@ pub fn line(program: &str) -> String {
     if built_at_ms() > 0 {
         parts.push(format!("built {}", local_time(built_at_ms())));
     }
-    if parts.is_empty() {
-        format!("{program} {VERSION}")
-    } else {
-        format!("{program} {VERSION} ({})", parts.join(", "))
+    parts.join(", ")
+}
+
+/// One line: `ax 2026.11.0 (commit a1b2c3d4e, built 2026-12-12 15:40 (UTC+01:00))`.
+pub fn line(program: &str) -> String {
+    match details() {
+        d if d.is_empty() => format!("{program} {VERSION}"),
+        d => format!("{program} {VERSION} ({d})"),
     }
 }
 
@@ -46,4 +51,24 @@ pub fn json(program: &str) -> Value {
         "builtAtMs": built_at_ms(),
         "builtAt": local_time(built_at_ms()),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_version_line_closes_every_parenthesis() {
+        let line = super::line("ax");
+        assert_eq!(
+            line.matches('(').count(),
+            line.matches(')').count(),
+            "{line}"
+        );
+        let details = super::details();
+        assert_eq!(
+            details.matches('(').count(),
+            details.matches(')').count(),
+            "{details}"
+        );
+        assert!(!details.starts_with('('));
+    }
 }

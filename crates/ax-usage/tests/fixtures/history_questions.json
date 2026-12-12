@@ -1,5 +1,5 @@
 {
-  "about": "Questions Gary asked AX Admin's History and Code Search that got bad answers, with what a good answer holds. A topic case passes when one of `expect` (case-insensitive) is in the id or title of the top 3 findings. A plan case passes when ax reads the question as `expect_plan` (overview = the period's own overview, search = a topic search). A system case passes when ax answers it from its own state as `expect_system` (build, index, models, backend, server, cache, usage; `no topic` for praise without an earlier question), with `previous` as the chat's earlier question. Every bad-answer question Gary reports is added here.",
+  "about": "Questions Gary asked AX Admin's History and Code Search that got bad answers, with what a good answer holds. A topic case passes when one of `expect` (case-insensitive) is in the id or title of the top 3 findings, and `expect_first`, when given, is in the first finding. A plan case passes when ax reads the question as `expect_plan` (overview = the period's own overview, search = a topic search). A system case passes when ax answers it from its own state as `expect_system` (build, index, models, backend, server, cache, usage; `no topic` for praise without an earlier question), with `previous` as the chat's earlier question. Every bad-answer question Gary reports is added here.",
   "now": "2026-12-12T14:00:00+01:00",
   "cases": [
     {
@@ -11,7 +11,8 @@
         "1f29bd471",
         "animaties rond de balkjes",
         "animatie rondom de borders"
-      ]
+      ],
+      "expect_first": "animatie rondom de borders"
     },
     {
       "id": "sidebar-icon-animation",
