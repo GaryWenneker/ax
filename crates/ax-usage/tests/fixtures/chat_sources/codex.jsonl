@@ -1,0 +1,15 @@
+{"timestamp":"2026-12-01T10:00:00.000Z","type":"session_meta","payload":{"id":"0199-codex-1","timestamp":"2026-12-01T10:00:00.000Z","cwd":"/work/app","originator":"codex_vscode","cli_version":"0.99.0","source":"vscode","base_instructions":{"text":"BASE_INSTRUCTIONS_TEXT"}}}
+{"timestamp":"2026-12-01T10:00:01.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>ENVIRONMENT_TEXT</environment_context>"}]}}
+{"timestamp":"2026-12-01T10:00:02.000Z","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-a","started_at":1796119202}}
+{"timestamp":"2026-12-01T10:00:02.100Z","type":"event_msg","payload":{"type":"user_message","message":"Add a dark mode toggle","local_images":[],"text_elements":[]}}
+{"timestamp":"2026-12-01T10:00:02.200Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Add a dark mode toggle"}]}}
+{"timestamp":"2026-12-01T10:00:03.000Z","type":"response_item","payload":{"type":"reasoning","summary":[{"type":"summary_text","text":"REASONING_TEXT"}]}}
+{"timestamp":"2026-12-01T10:00:04.000Z","type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{\"command\":[\"TOOL_CALL_TEXT\"]}"}}
+{"timestamp":"2026-12-01T10:00:05.000Z","type":"response_item","payload":{"type":"function_call_output","output":"TOOL_OUTPUT_TEXT"}}
+{"timestamp":"2026-12-01T10:00:06.000Z","type":"event_msg","payload":{"type":"agent_message","message":"The toggle is in the header."}}
+{"timestamp":"2026-12-01T10:00:06.100Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"The toggle is in the header."}]}}
+{"timestamp":"2026-12-01T10:00:07.000Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-a","last_agent_message":"The toggle is in the header."}}
+{"timestamp":"2026-12-01T10:00:08.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":123}}}}
+{"timestamp":"2026-12-01T10:05:00.000Z","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-b","started_at":1796119500}}
+{"timestamp":"2026-12-01T10:05:00.100Z","type":"event_msg","payload":{"type":"user_message","message":"<timestamp>Tue, Dec 1, 2026, 11:05 AM (UTC+1)</timestamp>\nNow make it remember the choice"}}
+{"timestamp":"2026-12-01T10:05:09.000Z","type":"event_msg","payload":{"type":"agent_message","message":"It is kept in localStorage now."}}

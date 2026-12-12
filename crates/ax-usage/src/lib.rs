@@ -31,8 +31,8 @@ pub mod offline;
 mod output_format;
 mod period;
 pub mod plan_limits;
-mod pricing;
 pub mod preflight_quality;
+mod pricing;
 mod pricing_fetch;
 mod pricing_sync;
 pub mod project_store;
@@ -40,13 +40,13 @@ pub mod project_store;
 mod redact {
     pub(crate) use ax_utils::redact::{redact_json, redact_text};
 }
+pub mod envelope;
 pub mod replay_validation;
 pub mod replication;
 mod retention;
 mod reuse_cache;
 mod savings;
 mod session_recovery;
-pub mod envelope;
 mod session_registry;
 pub use session_registry::{clean_summary, delete_session, first_asks, last_turn_started};
 mod session_turns;
@@ -178,13 +178,14 @@ pub use reuse_cache::{
 };
 pub use savings::{
     cli_mcp_tool, current_assumptions, estimate_savings, flush_cli_call, format_mcp_call_log,
-    import_agent_logs, is_internal_tool, is_savings_eligible_tool, mcp_call_entry,
-    mcp_call_log_limit, mcp_call_noise, parse_cursor_hook_model, parse_cursor_hook_session_id,
-    query_call_token_detail, query_savings_summary, recent_mcp_calls, mcp_call_window, mcp_call_count, record_mcp_call,
-    record_session_model_tag, request_preview_of, spawn_record_mcp_call, stash_cli_call_links,
-    stash_cli_output, stash_cli_result, CallTokenDetail, ImportResult, McpCallLogEntry,
-    McpCallNoise, McpCallRecord, SavingsAssumptions, SavingsEstimate, SavingsQuery, SavingsSummary,
-    TranscriptSource, MCP_CALL_LOG_DEFAULT_LIMIT, MCP_CALL_LOG_MAX_LIMIT, PREVIEW_MAX_BYTES,
+    import_agent_logs, is_internal_tool, is_savings_eligible_tool, mcp_call_count, mcp_call_entry,
+    mcp_call_log_limit, mcp_call_noise, mcp_call_window, parse_cursor_hook_model,
+    parse_cursor_hook_session_id, query_call_token_detail, query_savings_summary, recent_mcp_calls,
+    record_mcp_call, record_session_model_tag, request_preview_of, spawn_record_mcp_call,
+    stash_cli_call_links, stash_cli_output, stash_cli_result, CallTokenDetail, ImportResult,
+    McpCallLogEntry, McpCallNoise, McpCallRecord, SavingsAssumptions, SavingsEstimate,
+    SavingsQuery, SavingsSummary, TranscriptSource, MCP_CALL_LOG_DEFAULT_LIMIT,
+    MCP_CALL_LOG_MAX_LIMIT, PREVIEW_MAX_BYTES,
 };
 pub use session_recovery::{
     session_doctor, session_repair, RecoveryAction, RecoveryFinding, RecoveryReport, REPAIR_VERSION,
@@ -224,6 +225,7 @@ pub use spec_registry::{
 };
 pub use store::{open_pool, usage_db_path};
 pub mod chat_import;
+pub mod chat_sources;
 pub mod system_ask;
 pub mod topic_search;
 pub mod work_overview;

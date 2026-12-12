@@ -1,0 +1,548 @@
+use std::path::{Path, PathBuf};
+
+use super::*;
+
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/chat_sources");
+
+/// Text that is in the fixtures but never conversation text.
+const NOT_CHAT: &[&str] = &[
+    "SECRET_TOOL_INPUT",
+    "TOOL_RESULT_TEXT",
+    "THINKING_TEXT",
+    "SUBAGENT_PROMPT",
+    "SUMMARY_TEXT",
+    "BASE_INSTRUCTIONS_TEXT",
+    "ENVIRONMENT_TEXT",
+    "REASONING_TEXT",
+    "TOOL_CALL_TEXT",
+    "TOOL_OUTPUT_TEXT",
+    "STATUS_TEXT",
+    "SUBAGENT_LIST_TEXT",
+    "CHECKPOINT_TEXT",
+];
+
+fn fixture(name: &str) -> String {
+    std::fs::read_to_string(Path::new(FIXTURES).join(name)).unwrap()
+}
+
+struct World {
+    _dir: tempfile::TempDir,
+    home: SourceHome,
+    root: PathBuf,
+    pool: SqlitePool,
+}
+
+impl World {
+    fn codex_file(&self) -> PathBuf {
+        self.home
+            .home
+            .join(".codex/sessions/2026/12/01/rollout-2026-12-01T10-00-00-0199-codex-1.jsonl")
+    }
+
+    fn cursor_file(&self) -> PathBuf {
+        let folder = self.root.display().to_string().replace('/', "-");
+        self.home.home.join(format!(
+            ".cursor/projects/{}/agent-transcripts/cur-1/cur-1.jsonl",
+            folder.trim_start_matches('-')
+        ))
+    }
+
+    fn place(&self) -> impl Fn(&Path) -> (PathBuf, Option<String>) + Send + Sync + '_ {
+        move |dir: &Path| {
+            if dir.starts_with(&self.root) {
+                (self.root.clone(), Some(dir.display().to_string()))
+            } else {
+                (dir.to_path_buf(), None)
+            }
+        }
+    }
+
+    async fn import(&self, dry_run: bool) -> ChatImportReport {
+        let place = self.place();
+        import_chats_into(
+            &self.pool,
+            &self.home,
+            &ImportOptions {
+                vendors: Vendor::supported_all(),
+                dry_run,
+                ..ImportOptions::default()
+            },
+            &place,
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn count(&self, sql: &str) -> i64 {
+        sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql.to_string()))
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
+}
+
+fn write(path: &Path, text: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+/// A home folder with one chat of every vendor, all in the project `repo`.
+async fn world() -> World {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let root = base.join("repo");
+    std::fs::create_dir_all(root.join(".ax")).unwrap();
+    let home = SourceHome::at(&base.join("home"));
+    let root_text = root.display().to_string();
+    let at_root = move |name: &str| fixture(name).replace("/work/app", &root_text);
+    write(
+        &home.claude_projects.join("-work-app/s-1.jsonl"),
+        &at_root("claude.jsonl"),
+    );
+    let pool = crate::store::open_pool_at(&base.join("usage.db"))
+        .await
+        .unwrap();
+    let world = World {
+        _dir: dir,
+        home,
+        root,
+        pool,
+    };
+    write(&world.codex_file(), &at_root("codex.jsonl"));
+    write(
+        &world
+            .home
+            .home
+            .join(".codex/sessions/2026/12/01/rollout-2026-12-01T11-00-00-0199-codex-sub.jsonl"),
+        &at_root("codex-subagent.jsonl"),
+    );
+    // Never read: a credential file next to the chats.
+    write(
+        &world.home.home.join(".codex/auth.json"),
+        r#"{"OPENAI_API_KEY":"sk-test"}"#,
+    );
+    write(&world.cursor_file(), &fixture("cursor_cli.jsonl"));
+    write(
+        &world
+            .home
+            .home
+            .join(".copilot/session-state/cp-1/events.jsonl"),
+        &at_root("copilot_events.jsonl"),
+    );
+    let store = copilot_cli::store_db(&world.home);
+    std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+    let db = crate::store::open_pool_at(&store).await;
+    // open_pool_at adds ax's own schema; the vendor tables are what count.
+    let db = db.unwrap();
+    let sql = at_root("copilot_store.sql");
+    for statement in sql.split(";\n") {
+        if !statement.trim().is_empty() {
+            sqlx::query(sqlx::AssertSqlSafe(statement.to_string()))
+                .execute(&db)
+                .await
+                .unwrap();
+        }
+    }
+    db.close().await;
+    world
+}
+
+#[test]
+fn each_parser_keeps_requests_and_answers_only() {
+    let claude = claude::turns_of(&fixture("claude.jsonl"));
+    assert_eq!(claude.len(), 1);
+    assert_eq!(claude[0].turn_key, "import-u1");
+    assert_eq!(claude[0].session.as_deref(), Some("s-1"));
+    assert_eq!(claude[0].answer, "The footer now shows both versions.");
+
+    let codex = codex::parse_rollout(&fixture("codex.jsonl"));
+    let keys: Vec<&str> = codex.iter().map(|t| t.turn_key.as_str()).collect();
+    assert_eq!(keys, ["turn-a", "turn-b"]);
+    assert_eq!(codex[0].prompt, "Add a dark mode toggle");
+    assert_eq!(codex[0].answer, "The toggle is in the header.");
+    assert_eq!(codex[1].prompt, "Now make it remember the choice");
+
+    let cursor = cursor_cli::parse_transcript(&fixture("cursor_cli.jsonl"), 0);
+    assert_eq!(cursor.len(), 2);
+    assert_eq!(cursor[0].prompt, "Fix the flaky login test");
+    assert_eq!(
+        cursor[0].answer,
+        "Looking at the test.\n\nThe wait was missing; it passes now."
+    );
+    // 10:12 PM at UTC+1 is 21:12 UTC.
+    assert_eq!(cursor[0].at_ms, rfc3339_ms("2026-12-07T21:12:00Z").unwrap());
+
+    let copilot = copilot_cli::parse_events(&fixture("copilot_events.jsonl"), 0);
+    assert_eq!(copilot.len(), 1);
+    assert_eq!(copilot[0].turn_key, "e1");
+    assert_eq!(copilot[0].answer, "Renamed in 3 files.");
+
+    for turn in claude.iter().chain(&codex).chain(&cursor).chain(&copilot) {
+        for marker in NOT_CHAT {
+            assert!(!turn.prompt.contains(marker), "{marker} in {turn:?}");
+            assert!(!turn.answer.contains(marker), "{marker} in {turn:?}");
+        }
+    }
+}
+
+#[test]
+fn a_cursor_project_folder_is_read_back_as_a_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let deep = base.join("io").join("ax-wt").join("chat.import");
+    std::fs::create_dir_all(&deep).unwrap();
+    let name = deep.display().to_string().replace(['/', '.'], "-");
+    assert_eq!(
+        cursor_cli::folder_of(name.trim_start_matches('-')).as_deref(),
+        Some(deep.to_str().unwrap())
+    );
+    assert_eq!(cursor_cli::folder_of("1787813251772"), None);
+}
+
+#[tokio::test]
+async fn importing_twice_adds_nothing_the_second_time() {
+    let w = world().await;
+    let first = w.import(false).await;
+    let by = |r: &ChatImportReport, v: &str| {
+        r.vendors
+            .iter()
+            .find(|x| x.vendor == v)
+            .map(|x| (x.sessions_found, x.new_turns))
+            .unwrap()
+    };
+    assert_eq!(by(&first, "claude"), (1, 1), "{first:?}");
+    assert_eq!(by(&first, "codex"), (1, 2), "{first:?}");
+    assert_eq!(by(&first, "cursor-cli"), (1, 2), "{first:?}");
+    assert_eq!(by(&first, "copilot-cli"), (2, 3), "{first:?}");
+    assert_eq!(first.new_turns, 8);
+    assert_eq!(w.count("SELECT COUNT(*) FROM ax_session_turn").await, 8);
+
+    let again = w.import(false).await;
+    assert_eq!(again.new_turns, 0, "{again:?}");
+    assert_eq!(again.already_indexed, 8, "{again:?}");
+    assert_eq!(w.count("SELECT COUNT(*) FROM ax_session_turn").await, 8);
+    let unchanged: usize = again.vendors.iter().map(|v| v.unchanged_sessions).sum();
+    assert_eq!(
+        unchanged, 5,
+        "the ledger skips every unchanged session: {again:?}"
+    );
+
+    // Session ids carry the vendor prefix; Claude keeps its own.
+    let sessions: Vec<String> =
+        sqlx::query_scalar("SELECT DISTINCT session_id FROM ax_session_turn ORDER BY 1")
+            .fetch_all(&w.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        sessions,
+        [
+            "cpl_cp-1",
+            "cpl_shim-1",
+            "cur_cur-1",
+            "cx_0199-codex-1",
+            "s-1"
+        ]
+    );
+    let (agent, source, origin): (String, String, String) = sqlx::query_as(
+        "SELECT agent, t.source, t.origin FROM ax_session_turn t
+         JOIN ax_session s USING (project_id, session_id) WHERE session_id = 'cur_cur-1' LIMIT 1",
+    )
+    .fetch_one(&w.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (agent.as_str(), source.as_str(), origin.as_str()),
+        ("cursor", "import:cursor-cli", "recovered")
+    );
+    let title: Option<String> =
+        sqlx::query_scalar("SELECT title FROM ax_session WHERE session_id = 'cpl_shim-1'")
+            .fetch_one(&w.pool)
+            .await
+            .unwrap();
+    assert_eq!(title.as_deref(), Some("Explain the cache"));
+}
+
+#[tokio::test]
+async fn non_chat_items_are_never_imported() {
+    let w = world().await;
+    w.import(false).await;
+    let bodies: Vec<String> = sqlx::query_scalar(
+        "SELECT body FROM ax_durable_entry
+         UNION ALL SELECT prompt_summary FROM ax_session_turn
+         UNION ALL SELECT COALESCE(title, '') FROM ax_session",
+    )
+    .fetch_all(&w.pool)
+    .await
+    .unwrap();
+    assert!(bodies.len() >= 16, "{bodies:?}");
+    for body in &bodies {
+        for marker in NOT_CHAT {
+            assert!(!body.contains(marker), "{marker} in {body}");
+        }
+        assert!(!body.contains("sk-test"), "{body}");
+    }
+}
+
+#[tokio::test]
+async fn an_appended_turn_is_imported_alone() {
+    let w = world().await;
+    w.import(false).await;
+    let mut text = std::fs::read_to_string(w.codex_file()).unwrap();
+    text.push_str(concat!(
+        r#"{"timestamp":"2026-12-01T10:20:00.000Z","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-c"}}"#, "\n",
+        r#"{"timestamp":"2026-12-01T10:20:00.100Z","type":"event_msg","payload":{"type":"user_message","message":"Add a test for it"}}"#, "\n",
+        r#"{"timestamp":"2026-12-01T10:20:09.000Z","type":"event_msg","payload":{"type":"agent_message","message":"Added."}}"#, "\n",
+    ));
+    std::fs::write(w.codex_file(), text).unwrap();
+    let report = w.import(false).await;
+    let codex = report.vendors.iter().find(|v| v.vendor == "codex").unwrap();
+    assert_eq!(
+        (codex.new_turns, codex.updated_sessions, codex.new_sessions),
+        (1, 1, 0),
+        "{codex:?}"
+    );
+    assert_eq!(codex.already_indexed, 2, "{codex:?}");
+    assert_eq!(report.new_turns, 1, "{report:?}");
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT turn_id FROM ax_session_turn WHERE session_id = 'cx_0199-codex-1' ORDER BY seq",
+    )
+    .fetch_all(&w.pool)
+    .await
+    .unwrap();
+    assert_eq!(ids, ["cx_turn-a", "cx_turn-b", "cx_turn-c"]);
+}
+
+#[tokio::test]
+async fn a_rewritten_file_is_caught_by_the_hash() {
+    let w = world().await;
+    w.import(false).await;
+    // An earlier request changes; the last turn the ledger points at stays the same,
+    // so resuming after it would miss the change.
+    let text = std::fs::read_to_string(w.cursor_file())
+        .unwrap()
+        .replace("Fix the flaky login test", "Fix the flaky signup test");
+    std::fs::write(w.cursor_file(), text).unwrap();
+    let report = w.import(false).await;
+    let cursor = report
+        .vendors
+        .iter()
+        .find(|v| v.vendor == "cursor-cli")
+        .unwrap();
+    assert_eq!(cursor.new_turns, 1, "{cursor:?}");
+    assert_eq!(cursor.already_indexed, 1, "{cursor:?}");
+}
+
+#[tokio::test]
+async fn a_dry_run_writes_nothing() {
+    let w = world().await;
+    let dry = w.import(true).await;
+    assert!(dry.dry_run);
+    assert_eq!(dry.new_turns, 8, "{dry:?}");
+    for table in [
+        "ax_session_turn",
+        "ax_session",
+        "ax_durable_entry",
+        "ax_chat_import_ledger",
+        "ax_chat_import_run",
+        "ax_import_unassigned",
+    ] {
+        assert_eq!(
+            w.count(&format!("SELECT COUNT(*) FROM {table}")).await,
+            0,
+            "{table}"
+        );
+    }
+    // And a real run afterwards finds the same.
+    assert_eq!(w.import(false).await.new_turns, 8);
+}
+
+#[tokio::test]
+async fn a_chat_in_no_project_waits_unassigned_and_can_be_assigned() {
+    let w = world().await;
+    let lost = w
+        .home
+        .home
+        .join(".cursor/projects/nowhere-at-all/agent-transcripts/cur-2/cur-2.jsonl");
+    write(&lost, &fixture("cursor_cli.jsonl"));
+    let report = w.import(false).await;
+    let cursor = report
+        .vendors
+        .iter()
+        .find(|v| v.vendor == "cursor-cli")
+        .unwrap();
+    assert_eq!(cursor.unassigned_sessions, 1, "{cursor:?}");
+    let (source, turns, body): (String, i64, String) = sqlx::query_as(
+        "SELECT source, turns, body_json FROM ax_import_unassigned WHERE conversation_uuid = 'cur_cur-2'",
+    )
+    .fetch_one(&w.pool)
+    .await
+    .unwrap();
+    assert_eq!((source.as_str(), turns), ("import:cursor-cli", 2));
+    // Parked once: a second run adds nothing.
+    let again = w.import(false).await;
+    assert_eq!(again.new_turns, 0, "{again:?}");
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(write_parked(&w.pool, &w.root, &body).await.unwrap(), 2);
+    assert_eq!(
+        w.count("SELECT COUNT(*) FROM ax_session_turn WHERE session_id = 'cur_cur-2'")
+            .await,
+        2
+    );
+}
+
+#[tokio::test]
+async fn claude_turns_the_hooks_kept_are_not_imported_again() {
+    let w = world().await;
+    let project = crate::context_cache::project_scope(&w.root);
+    // The hook logged the request under its own id, half a minute later.
+    record_turn_start_with(
+        &w.pool,
+        &project,
+        TurnStart {
+            session_id: "s-1".into(),
+            turn_id: "hook-turn".into(),
+            prompt: "Put the ax and AX Admin versions in the footer".into(),
+            agent: Some("claude".into()),
+            agent_turn_id: None,
+            source: "hook".into(),
+            started_at_ms: rfc3339_ms("2026-12-10T21:00:30Z").unwrap(),
+            origin: None,
+            source_dir: None,
+        },
+    )
+    .await
+    .unwrap();
+    let report = w.import(false).await;
+    let claude = report
+        .vendors
+        .iter()
+        .find(|v| v.vendor == "claude")
+        .unwrap();
+    assert_eq!(
+        (claude.new_turns, claude.already_indexed),
+        (0, 1),
+        "{claude:?}"
+    );
+    // A turn an earlier import kept (import-<uuid>) is known by its id.
+    let w2 = world().await;
+    let project2 = crate::context_cache::project_scope(&w2.root);
+    record_turn_start_with(
+        &w2.pool,
+        &project2,
+        TurnStart {
+            session_id: "s-1".into(),
+            turn_id: "import-u1".into(),
+            prompt: "an older summary".into(),
+            agent: Some("claude".into()),
+            agent_turn_id: None,
+            source: "import".into(),
+            started_at_ms: 1,
+            origin: Some("recovered".into()),
+            source_dir: None,
+        },
+    )
+    .await
+    .unwrap();
+    let report = w2.import(false).await;
+    let claude = report
+        .vendors
+        .iter()
+        .find(|v| v.vendor == "claude")
+        .unwrap();
+    assert_eq!(claude.new_turns, 0, "{claude:?}");
+}
+
+#[tokio::test]
+async fn one_vendor_and_since_narrow_the_run() {
+    let w = world().await;
+    let place = w.place();
+    let report = import_chats_into(
+        &w.pool,
+        &w.home,
+        &ImportOptions {
+            vendors: parse_vendors(Some("codex")).unwrap(),
+            since_ms: rfc3339_ms("2026-12-01T10:01:00Z"),
+            ..ImportOptions::default()
+        },
+        &place,
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.vendors.len(), 1);
+    assert_eq!(
+        report.new_turns, 1,
+        "only turn-b is that recent: {report:?}"
+    );
+    assert!(parse_vendors(Some("nope")).is_err());
+    assert_eq!(parse_vendors(Some("all")).unwrap(), Vendor::supported_all());
+}
+
+#[test]
+fn a_cursor_timestamp_reads_with_its_zone() {
+    assert_eq!(
+        wrapper_time_ms("<timestamp>Sat, Dec 12, 2026, 6:05 AM (UTC-05:30)</timestamp>"),
+        rfc3339_ms("2026-12-12T11:35:00Z")
+    );
+    assert_eq!(wrapper_time_ms("no stamp"), None);
+}
+
+#[test]
+fn codex_copies_of_other_tools_chats_are_left_out() {
+    let text = concat!(
+        r#"{"timestamp":"2026-10-11T14:20:39Z","type":"session_meta","payload":{"id":"x","cwd":"/w","source":"vscode"}}"#,
+        "\n",
+        r#"{"timestamp":"2026-10-11T14:20:39Z","type":"event_msg","payload":{"type":"task_started","turn_id":"external-import-turn-1"}}"#,
+        "\n",
+        r#"{"timestamp":"2026-10-11T14:20:39Z","type":"event_msg","payload":{"type":"user_message","message":"COPIED_PROMPT"}}"#,
+        "\n",
+        r#"{"timestamp":"2026-10-11T14:20:39Z","type":"event_msg","payload":{"type":"agent_message","message":"COPIED_ANSWER"}}"#,
+        "\n",
+        r#"{"timestamp":"2026-10-11T15:00:00Z","type":"event_msg","payload":{"type":"task_started","turn_id":"own-1"}}"#,
+        "\n",
+        r#"{"timestamp":"2026-10-11T15:00:01Z","type":"event_msg","payload":{"type":"user_message","message":"A real request"}}"#,
+        "\n",
+        r#"{"timestamp":"2026-10-11T15:00:09Z","type":"event_msg","payload":{"type":"agent_message","message":"A real answer"}}"#,
+        "\n",
+    );
+    let turns = codex::parse_rollout(text);
+    assert_eq!(turns.len(), 1, "{turns:?}");
+    assert_eq!(
+        (turns[0].prompt.as_str(), turns[0].answer.as_str()),
+        ("A real request", "A real answer")
+    );
+}
+
+#[tokio::test]
+async fn a_request_logged_twice_is_one_turn_in_a_dry_run_and_a_real_one() {
+    let w = world().await;
+    let doubled = format!(
+        "{}{}",
+        fixture("cursor_cli.jsonl"),
+        concat!(
+            r#"{"role":"user","message":{"content":[{"type":"text","text":"<timestamp>Mon, Dec 7, 2026, 10:30 PM (UTC+1)</timestamp>\n<user_query>\nCommit it\n</user_query>"}]}}"#,
+            "\n",
+            r#"{"role":"assistant","message":{"content":[{"type":"text","text":"Pushed too."}]}}"#,
+            "\n",
+        )
+    );
+    std::fs::write(w.cursor_file(), doubled).unwrap();
+    let cursor = |r: &ChatImportReport| {
+        r.vendors
+            .iter()
+            .find(|v| v.vendor == "cursor-cli")
+            .unwrap()
+            .new_turns
+    };
+    assert_eq!(cursor(&w.import(true).await), 2);
+    assert_eq!(cursor(&w.import(false).await), 2);
+    let answers: Vec<String> = sqlx::query_scalar(
+        "SELECT body FROM ax_durable_entry WHERE kind = 'assistant' ORDER BY id",
+    )
+    .fetch_all(&w.pool)
+    .await
+    .unwrap();
+    assert!(
+        answers.iter().any(|a| a == "Committed.\n\nPushed too."),
+        "{answers:?}"
+    );
+}

@@ -1399,6 +1399,7 @@ dependencies = [
  "tracing",
  "walkdir",
  "zip",
+ "zstd 0.14.5",
 ]
 
 [[package]]

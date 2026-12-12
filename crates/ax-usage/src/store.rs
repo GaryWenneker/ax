@@ -292,6 +292,28 @@ CREATE TABLE IF NOT EXISTS ax_import_unassigned (
   imported_at_ms INTEGER NOT NULL
 );
 
+-- In the home store: one row per vendor chat session the chat import read
+-- (chat_sources/ledger.rs), so a second run adds only new chats and turns.
+CREATE TABLE IF NOT EXISTS ax_chat_import_ledger (
+  source TEXT NOT NULL,
+  external_session_id TEXT NOT NULL,
+  source_path TEXT NOT NULL DEFAULT '',
+  project_id TEXT,
+  last_turn_key TEXT,
+  last_turn_at_ms INTEGER,
+  turn_count INTEGER NOT NULL DEFAULT 0,
+  content_hash TEXT,
+  file_mtime INTEGER,
+  file_size INTEGER,
+  imported_at_ms INTEGER NOT NULL,
+  PRIMARY KEY (source, external_session_id)
+);
+-- When each vendor's chats were last imported. The row `*auto` throttles automatic runs.
+CREATE TABLE IF NOT EXISTS ax_chat_import_run (
+  vendor TEXT PRIMARY KEY,
+  last_run_ms INTEGER NOT NULL
+);
+
 -- In the home store: projects whose history lives in their own `.ax/history.db`,
 -- so features that span projects can find them.
 CREATE TABLE IF NOT EXISTS ax_project_store (

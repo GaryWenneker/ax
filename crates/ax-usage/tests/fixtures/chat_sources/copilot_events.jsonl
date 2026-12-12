@@ -1,0 +1,7 @@
+{"type":"session.start","data":{"sessionId":"cp-1","version":1,"producer":"copilot-agent","startTime":"2026-12-02T09:00:00.000Z","context":{"cwd":"/work/app"}},"id":"e0","timestamp":"2026-12-02T09:00:00.000Z"}
+{"type":"user.message","data":{"content":"Rename the helper to formatDate","attachments":[]},"id":"e1","timestamp":"2026-12-02T09:00:01.000Z"}
+{"type":"assistant.turn_start","data":{"turnId":"0"},"id":"e2","timestamp":"2026-12-02T09:00:02.000Z"}
+{"type":"assistant.message","data":{"messageId":"m1","content":"","toolRequests":[{"name":"edit","arguments":{"path":"TOOL_CALL_TEXT"}}]},"id":"e3","timestamp":"2026-12-02T09:00:03.000Z"}
+{"type":"tool.execution_complete","data":{"result":{"content":"TOOL_OUTPUT_TEXT"}},"id":"e4","timestamp":"2026-12-02T09:00:04.000Z"}
+{"type":"assistant.message","data":{"messageId":"m2","content":"Renamed in 3 files."},"id":"e5","timestamp":"2026-12-02T09:00:05.000Z"}
+{"type":"assistant.turn_end","data":{"turnId":"0"},"id":"e6","timestamp":"2026-12-02T09:00:06.000Z"}

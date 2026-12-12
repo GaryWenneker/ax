@@ -747,7 +747,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_history",
-            "description": "When did I change X, or what was done in a period? Dated turns, chats and commits, newest first. depth=archive adds old graph changes and logs. id: one turn in full. conversations=true: every session's requests and answers. action: claude.ai export (assign/drop by id).",
+            "description": "When did I change X, or what was done in a period? Dated turns, chats and commits, newest first. depth=archive adds old graph changes and logs. id: one turn in full. conversations=true: every session's requests and answers. action=sources/import(vendor)/import_status: agent chats on this machine; import(path) and assign/drop: claude.ai export.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -770,7 +770,9 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                     "folder": { "type": "string", "description": "Path text" },
                     "commit": { "type": "string", "description": "Hash or subject text" },
                     "allProjects": { "type": "boolean" },
-                    "action": { "type": "string", "enum": ["import", "unassigned", "assign", "drop"] },
+                    "action": { "type": "string", "enum": ["sources", "import", "import_status", "unassigned", "assign", "drop"] },
+                    "vendor": { "type": "string", "description": "import: agent chats of all, claude, codex, cursor-cli, copilot-cli" },
+                    "jobId": { "type": "string" },
                     "path": { "type": "string", "description": "Commit id: only this file's diff; import: the export file" },
                     "dataBase64": { "type": "string" },
                     "project": { "type": "string" },
