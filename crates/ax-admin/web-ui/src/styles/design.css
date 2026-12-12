@@ -422,8 +422,8 @@ input[type='checkbox'], input[type='radio'] { accent-color: var(--accent); }
 :root { --focus-lap-time: 900ms cubic-bezier(0.45, 0, 0.25, 1); }
 @property --focus-lap { syntax: '<angle>'; inherits: false; initial-value: 0deg; }
 @property --focus-lap-fill { syntax: '<percentage>'; inherits: false; initial-value: 0%; }
-:is(input:not([type='checkbox'], [type='radio'], [type='range'], [type='file'], [type='color'], [type='button'], [type='submit'], [type='reset'], [type='hidden'], [type='image']), textarea):focus:not(:is(.search-field, .stg-filter, .pillar-ask, .code-search, .code-open, .ex-ask-form, .palette) *),
-:is(.search-field, .stg-filter, .pillar-ask, .code-search, .code-open, .ex-ask-form, .palette):focus-within {
+:is(input:not([type='checkbox'], [type='radio'], [type='range'], [type='file'], [type='color'], [type='button'], [type='submit'], [type='reset'], [type='hidden'], [type='image']), textarea):focus:not(:is(.search-field, .stg-filter, .pillar-ask, .code-search, .code-open, .ex-ask-form, .palette, .chat-compose-row, .emoji-search, .tag-input, .unit-input) *),
+:is(.search-field, .stg-filter, .pillar-ask, .code-search, .code-open, .ex-ask-form, .palette, .chat-compose-row, .emoji-search, .tag-input, .unit-input):focus-within {
   animation: focus-lap var(--focus-lap-time) 1;
 }
 @keyframes focus-lap {
@@ -453,7 +453,7 @@ input[type='checkbox'], input[type='radio'] { accent-color: var(--accent); }
 .palette:focus-within { animation: dialog-in var(--t-med) var(--ease-out), focus-lap var(--focus-lap-time) 1; }
 /* Reduced motion: no lap at all, not a 1 ms one. */
 @media (prefers-reduced-motion: reduce) {
-  :is(input, textarea):focus, :is(.search-field, .stg-filter, .pillar-ask, .code-search, .code-open, .ex-ask-form, .palette):focus-within { animation: none !important; }
+  :is(input, textarea):focus, :is(.search-field, .stg-filter, .pillar-ask, .code-search, .code-open, .ex-ask-form, .palette, .chat-compose-row, .emoji-search, .tag-input, .unit-input):focus-within { animation: none !important; }
 }
 
 /* ---------- Accent picker (Settings > This browser, gear dialog) ---------- */

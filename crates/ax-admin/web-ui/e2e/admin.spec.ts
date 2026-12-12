@@ -968,7 +968,7 @@ test('accent: the color is chosen under This browser, colors the dot grid, and s
 
 test('focus lap: a light laps the border of every text box on every page, once per focus', async ({ page }) => {
   // docs/specs/admin-focus-lap/SPEC.md, scenarios F1-F8.
-  const routes = ['/overview', '/shared/rules', '/shared/skills', '/shared/agents', '/policy/specs', '/shared/capture', '/code/search', '/code/symbol', '/code/explore', '/code/architecture', '/code/files', '/memory/vault', '/memory/sessions', '/activity/logs', '/activity/stats', '/activity/usage', '/system/operations', '/system/settings', '/tools'];
+  const routes = ['/overview', '/shared/rules', '/shared/skills', '/shared/agents', '/policy/specs', '/shared/capture', '/code/search', '/code/symbol', '/code/explore', '/code/architecture', '/code/files', '/memory/vault', '/memory/notes', '/history', '/memory/sessions', '/activity/logs', '/activity/stats', '/activity/usage', '/system/operations', '/system/settings', '/tools'];
   // These pages have a text box for certain; the sweep waits for it, so a page that is still loading does not pass empty.
   const withBoxes = ['/overview', '/shared/rules', '/shared/agents', '/shared/capture', '/code/search', '/code/symbol', '/code/explore', '/memory/vault', '/activity/logs', '/system/settings'];
   // F3: every text box on every page.
