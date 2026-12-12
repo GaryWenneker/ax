@@ -976,6 +976,7 @@ mod tests {
 
     #[tokio::test]
     async fn managed_control_routes_read_the_peer_address_over_tcp() {
+        let _usage = crate::test_env::own_usage_db().await;
         let (shutdown, _receiver) = tokio::sync::watch::channel(false);
         let state = Arc::new(StateData {
             config: ServerConfig {
@@ -1031,6 +1032,7 @@ mod tests {
 
     #[tokio::test]
     async fn managed_control_requires_its_own_secret_and_is_disabled_for_cli_servers() {
+        let _usage = crate::test_env::own_usage_db().await;
         let (shutdown, mut receiver) = tokio::sync::watch::channel(false);
         let mut state = StateData {
             config: ServerConfig {
@@ -1347,6 +1349,7 @@ mod tests {
 
     #[tokio::test]
     async fn exchange_bodies_are_capped_and_must_parse() {
+        let _usage = crate::test_env::own_usage_db().await;
         let oversized = axum::body::Body::from(vec![b' '; EXCHANGE_BODY_LIMIT + 1]);
         assert_eq!(
             read_snapshot_body(oversized).await.unwrap_err(),
@@ -1362,6 +1365,7 @@ mod tests {
 
     #[tokio::test]
     async fn exchange_rejects_unauthenticated_requests_before_reading_the_body() {
+        let _usage = crate::test_env::own_usage_db().await;
         use crate::server_config::ProjectRegistration;
         let dir = tempfile::tempdir().unwrap();
         let db = ax_global_db::open_and_init(&dir.path().join("access.db"))
@@ -1429,6 +1433,7 @@ mod tests {
 
     #[tokio::test]
     async fn exchange_binds_authenticated_node_and_project_before_retaining_data() {
+        let _usage = crate::test_env::own_usage_db().await;
         use crate::server_config::ProjectRegistration;
         let dir = tempfile::tempdir().unwrap();
         let ax = ax_core::Ax::init(dir.path()).await.unwrap();
