@@ -495,6 +495,7 @@ mod tests {
             prompt: None,
             follow_up: None,
             noise_ratio: None,
+            inject_items: None,
         };
         // One old saving call behind 600 newer calls that save nothing.
         record_mcp_call(record("ax_explore", Some(5_000), false))

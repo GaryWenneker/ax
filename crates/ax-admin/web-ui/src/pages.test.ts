@@ -53,9 +53,12 @@ test('the sidebar follows the Command Center: policy, agents, code, reference, a
 });
 
 test('every management tool belongs to one page at most', () => {
+  // The call log feeds two read-only views of the same log: every call, and the preflight calls scored.
+  const shared: Record<string, readonly string[]> = { ax_logs: ['activity-logs', 'activity-preflight'] };
   for (const name of MANAGEMENT_TOOLS) {
-    const owners = PAGES.filter((p) => p.tools.includes(name));
-    assert.ok(owners.length <= 1, name);
+    const owners = PAGES.filter((p) => p.tools.includes(name)).map((p) => p.id);
+    if (shared[name]) assert.deepEqual(owners, shared[name], name);
+    else assert.ok(owners.length <= 1, name);
   }
 });
 

@@ -4,8 +4,11 @@ import { lastSeen, memoryPageFrom, sessionListFrom } from '../memoryModel';
 import { countItems, rulesFrom, skillsFrom } from '../policyModel';
 import { specState, specsFrom } from '../specModel';
 import { SECTIONS, type PageId, type SectionId } from '../pages';
+import { DAY_MS, linePath, pct, qualityTrendFrom, tone } from '../preflightQualityModel';
+import '../styles/pages/preflightQuality.css';
 import { useNavigation, useQuery } from '../store/hooks';
 import CountUp from '../ui/CountUp';
+import { UI_LOCALE } from '../locale';
 import Icon from '../ui/Icon';
 import { PageHero, PageShell } from '../ui/Layout';
 
@@ -87,6 +90,11 @@ export function OverviewPage({ tools, pages }: { tools: readonly Tool[]; pages: 
   const skillCount = skillItems.length > 0 ? skillItems.length : num(policy.skills);
   const calls = Array.isArray(fields(logs.result?.structuredContent).entries) ? (fields(logs.result?.structuredContent).entries as unknown[]) : [];
   const failed = calls.filter((c) => fields(c).ok === false).length;
+
+  // Preflight quality: the last 14 days, one point per day, as a small trend tile.
+  const qualitySince = Math.floor(Date.now() / DAY_MS) * DAY_MS - 13 * DAY_MS;
+  const quality = useQuery('ax_logs', has('ax_logs') && shows('activity-preflight') ? { quality: { since: qualitySince, trend: 'day', byAgent: false } } : null, { refreshMs: 120_000 });
+  const qualityTrend = useMemo(() => qualityTrendFrom(quality.result?.structuredContent), [quality.result]);
 
   const [question, setQuestion] = useState('');
   const ask = (event: FormEvent) => {
@@ -170,7 +178,34 @@ export function OverviewPage({ tools, pages }: { tools: readonly Tool[]; pages: 
             {has('ax_logs') && failed > 0 && <Figure value={failed} label="failed" tone="danger" />}
           </div>
         </PillarCard>
+
+        {qualityTrend && qualityTrend.overall.calls > 0 && (
+          <PillarCard section="environment" index={index++} action="Preflight quality" onAction={() => nav.go('activity-preflight')}>
+            <QualityTile trend={qualityTrend} />
+          </PillarCard>
+        )}
       </div>
     </PageShell>
+  );
+}
+
+/** Average relevance, noise and missing of the last 14 days, with relevance per day as a sparkline. */
+function QualityTile({ trend }: { trend: NonNullable<ReturnType<typeof qualityTrendFrom>> }) {
+  const points = trend.trend.map((b) => b.relevance);
+  const W = 200;
+  const H = 36;
+  const step = W / Math.max(1, points.length - 1);
+  const path = linePath(points, (i) => (points.length === 1 ? W / 2 : i * step), (v) => H - 2 - v * (H - 4));
+  const o = trend.overall;
+  return (
+    <div className="pq-tile" data-testid="overview-preflight-quality">
+      <div className="figures">
+        <span className={`figure${tone('relevance', o.relevance) === 'danger' ? ' figure--danger' : ''}`}><span className="figure-value num">{pct(o.relevance)}</span><span className="figure-label">relevance</span></span>
+        <span className="figure"><span className="figure-value num">{pct(o.noise)}</span><span className="figure-label">noise</span></span>
+        <span className="figure"><span className="figure-value num">{pct(o.missing)}</span><span className="figure-label">missing</span></span>
+      </div>
+      <svg className="pq-spark" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" role="img" aria-label={`Preflight relevance per day over ${o.calls} calls`}><path d={path} /></svg>
+      <p className="pillar-note">{o.calls.toLocaleString(UI_LOCALE)} preflight calls in 14 days</p>
+    </div>
   );
 }

@@ -16,6 +16,7 @@ import { OfflinePage } from './offline';
 import { OperationsPage } from './operations';
 import { StatsPage } from './stats';
 import { LogsPage } from './logs';
+import { PreflightQualityPage } from './preflightQuality';
 import { UsagePage } from './usage';
 import { OverviewPage } from './overview';
 import { PolicyPage } from './policy';
@@ -51,6 +52,7 @@ export function PageView({ page, tools, pages }: { page: PageId; tools: readonly
     case 'code-files': return <FilesPage />;
     case 'activity-usage': return <UsagePage tools={tools} />;
     case 'activity-logs': return <LogsPage pages={pages} />;
+    case 'activity-preflight': return <PreflightQualityPage pages={pages} />;
     case 'system-environments': return <EnvironmentsPage />;
     case 'tools': return <ToolsPage tools={tools} />;
     case 'agent-overview': return <AgentOverviewPage />;

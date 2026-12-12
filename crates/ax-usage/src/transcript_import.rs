@@ -398,6 +398,7 @@ mod tests {
             prompt: None,
             follow_up: None,
             noise_ratio: None,
+            inject_items: None,
         }
     }
 

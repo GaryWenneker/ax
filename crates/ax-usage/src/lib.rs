@@ -32,6 +32,7 @@ mod output_format;
 mod period;
 pub mod plan_limits;
 mod pricing;
+pub mod preflight_quality;
 mod pricing_fetch;
 mod pricing_sync;
 pub mod project_store;
