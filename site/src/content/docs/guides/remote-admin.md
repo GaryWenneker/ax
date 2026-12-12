@@ -178,9 +178,15 @@ A server that was started with `ax mcp remote serve --config <file>` and has sto
 
 How it finds them: while it runs, `ax mcp remote serve` keeps a small file per server in `~/.ax/remote-mcp/runtime/` (`AX_REMOTE_RUNTIME_DIR` overrides the folder). It holds the local address, the project addresses and, for a later start, the paths above. It holds no key, token or project path. A server only counts as running when it answers its `/health` check, so a file left by a server that crashed shows it as stopped. Only `http://` addresses on this computer are offered. A server bound to a specific network address other than loopback, or running in a container, is not listed; enter its address by hand.
 
-Below the form and below the list of saved connections, the connect screen shows a **Quick start** card with the commands for a computer where Ax is already set up: start the Ax server (`ax mcp remote serve`), create an admin key (`ax mcp remote key`) and start `ax-admin` again on the port it runs on now. Each has a copy button, and the program name and its flags are shown in colour.
+Below the form and below the list of saved connections, the connect screen shows **Ax on this computer** (the [Environments](#environments-every-ax-on-this-computer) list) and a **Quick start** card with the commands for a computer where Ax is already set up: start the Ax server (`ax mcp remote serve`), create an admin key (`ax mcp remote key`) and start `ax-admin` again on the port it runs on now. Each has a copy button, and the program name and its flags are shown in colour.
 
-The **information** button next to **On this computer**, and **First time? All set-up steps** in the Quick start card, show the steps to set up, configure and start such a server, each with a copy button: index the project, create the configuration and an API key with `ax mcp remote init`, start the server on a fixed port, and connect with that key. In Windows PowerShell the commands use `"$HOME\.ax\remote-mcp.json"`.
+The commands are written for the computer AX Admin runs on, which AX Admin detects itself: on macOS and Linux for a POSIX shell (`ax`, `~/.ax/…`), on Windows for PowerShell (`ax.exe`, `"$env:USERPROFILE\.ax\remote-mcp.json"`). A command that has to run in the project folder starts with `cd "<folder>"`, quoted for that shell. The card names the folder it is for, the port, and that it is on this computer; it takes a saved environment (a running one first), else a server that announces itself, else a placeholder folder to replace.
+
+![Ax on this computer on the connect screen: a started environment with its pid, version, uptime and health](/screenshots/ax-admin-environments.png)
+
+![The Quick start card: the folder, the port and commands that start with cd into it](/screenshots/ax-admin-environments-quick-start.png)
+
+The **information** button next to **On this computer**, and **First time? All set-up steps** in the Quick start card, show the steps to set up, configure and start such a server, each with a copy button and each starting in the project folder: index the project, create the configuration and an API key with `ax mcp remote init`, start the server on a fixed port, and connect with that key.
 
 ### API key
 
@@ -248,6 +254,34 @@ List the saved connections from a terminal (names and addresses only):
 ax admin connections
 ```
 
+## Environments: every ax on this computer
+
+**System > Environments** (also on the connect screen as **Ax on this computer**) lists every `ax mcp remote serve` on this computer, one per folder and port, and lets you control several at the same time. For each it shows:
+
+- **Folder** where ax runs, marked **This computer**, and the **port** it listens on (loopback only).
+- **Status**: Running (its `/health` answers 200), Not healthy (it listens but health is not 200), Stopped, or Port in use (another program holds the port).
+- **PID**, **version** (from `ax version` of the program that runs), **uptime** and the **health** answer or the reason there was none.
+- **Started here** when AX Admin started that very process, and **Managed by launchd / systemd / windows-service / ax-stack** when a service manager keeps it alive.
+
+![Environments: folder, port, status, pid, version, uptime and health, with Restart, Stop and In use](/screenshots/ax-admin-environments-page.png)
+
+**Add environment** opens a blade with the folder (a text box with the folders AX Admin already knows as suggestions), the port with a free port suggested, an optional name and an optional configuration (by default `.ax/remote-mcp.json` in the folder). The list is kept in `~/.ax/admin-environments.json`, in your ax configuration and never in a project or in git. Servers that announce themselves but are not in the list are shown under **Other ax on this computer**, with **Add to list**.
+
+![Add environment: folder, port with a free one suggested, name and configuration](/screenshots/ax-admin-environments-add.png)
+
+What each action does:
+
+- **Start** runs `ax mcp remote serve --config <configuration> --bind 127.0.0.1 --port <port>` in the folder, in the background, with the `ax` beside AX Admin (or on the PATH). Its output goes to `~/.ax-admin/logs/env-<id>.log`, and it keeps running when AX Admin stops. A folder without a configuration is not started; the drawer shows the commands to set it up.
+- **Stop** and **Restart** stop a process AX Admin started itself (same pid and start time as recorded) at once. Any other `ax mcp remote serve` on the port is only stopped after you confirm it in a dialog that names its pid and command line. A program that is not `ax mcp remote serve` is never stopped.
+- An ax that **launchd, systemd, a Windows service or ax-stack** manages is never stopped or restarted from here, because the manager would start it again. Its drawer shows the commands for that manager instead, such as `ax-stack restart` or `launchctl kickstart -k gui/<uid>/<label>` on a Mac.
+- **Use** switches AX Admin to a saved connection on that port; **Connect…** opens the connection form with the project address filled in, for the API key. **In use** marks the environment AX Admin looks at now.
+
+**Open** shows an environment in a drawer: folder, address, configuration, process, command line, version, health, log file, and every command for it for the shell of this computer, each starting with `cd` into its folder.
+
+![An environment opened: what runs, and its commands for macOS, each starting with cd into the folder](/screenshots/ax-admin-environments-detail.png)
+
+Every action is a request to AX Admin's own loopback address with its request token, like every other change; nothing else on the network can start or stop an ax. Tested on macOS; the Linux (`ss`, `/proc`, systemd) and Windows (`netstat`, PowerShell, `tasklist /svc`) paths are written for those systems but not yet run there.
+
 ## Where credentials are kept
 
 | What | Where |
@@ -296,6 +330,7 @@ The sidebar follows the Command Center (`ax web`): first what you manage (policy
 | System | Index & sync | `ax_sync`, `ax_index`, `ax_policy_index`, `ax_files` with `action: "exclusions"` (admin) | Sync, rebuild the index, reload policy, with the outcome of each run. Each one asks first and names the environment. The card Excluded from the index shows the folders that are always skipped, your `exclude` patterns with the file that sets them (`ax.json` or `~/.ax/config.json`), whether git ignore applies and which ignore files it reads, and the dot folders that are indexed anyway |
 | | Offline & recovery | `ax_offline` (admin) | The offline event spool of the project (memory an agent wrote while ax could not be reached). State: pending, processing, conflicts, rejected and synced counts, the oldest pending event, storage against its limit, snapshot age and the project. Imports: the last try and the last success, outcome, duration, trigger, how many failed in a row and the last error, and which triggers are on. Recovery: **Sync now**, **Validate**, **Prune acknowledged** (asks first, names how many) and **Export diagnostics** (a JSON file without payloads or credentials). Events: one tab per folder with filters by type, status, agent, session, turn, spec, plan, step and project; a row opens the event with its reason in plain words, its receipt and its payload (withheld when it holds a credential). Conflicts and rejected events can be retried or dismissed with a note; a delete is applied only on the server machine with the `ax offline resolve … --apply --yes` command the page shows. Decisions lists the audit trail; Doctor names problems. Clients shows the last state each uploading client reported and how old it is: a number nobody reported reads UNKNOWN, never 0. Settings edits the `"offline"` section of the project's `ax.json` and says which keys the user file also sets. Pro mode |
 | | Settings | `ax_settings` (admin), `ax_access` | Project settings on the server: agent output, review language, ship and PR provider. Access: users and roles, clients and tokens, replication nodes, API keys and browser sign-ins. The entry an IDE needs to connect. And the theme, accent color and experience mode of this browser |
+| | Environments | always | Every ax on this computer: folder, port, status, pid, version, uptime and health; add one in a blade, start, stop, restart and switch AX Admin to it. See [Environments](#environments-every-ax-on-this-computer) |
 | | Tools | always | Every tool the server offers, with a form built from its input schema |
 
 The Orchestration group belongs to the optional module [agent orchestration](/guides/agent-orchestration/#ax-admin-and-remote-mcp) and appears, in Pro mode, only while that module is on (Settings > Optional modules). Pages marked admin appear only when the connection has the admin grant. The status line at the bottom shows the version of the connected Ax server, the version of AX Admin itself (`AX Admin 2026.7.0`), the number of tools, and the access level of the active connection: read, write or admin. The two versions differ when the server and AX Admin were not updated together. Old addresses such as `#/environment/logs` and `#/code/index` still open the right page.
@@ -471,6 +506,10 @@ Offline & recovery:
 Settings:
 
 ![ax-admin Settings: project settings on the server](/screenshots/ax-admin-page-system-settings.png)
+
+Environments:
+
+![ax-admin Environments: every ax on this computer with its status and actions](/screenshots/ax-admin-environments-page.png)
 
 Tools:
 
