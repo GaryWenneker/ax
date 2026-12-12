@@ -5,7 +5,7 @@ description: "Everything the agents remember: memories, turns, graph and file ch
 
 Reference > Vault lists the memories kept on purpose, newest first, each with the icon and name of its kind. It needs `ax_memory_manage`, `ax_recall`, `ax_history` and `ax_remember`. See [Memory](/guides/memory/).
 
-![Vault in the light theme](/screenshots/ax-admin-page-memory-vault-light.png)
+![ax remember and ax recall in a terminal](/screenshots/cli-memory.png)
 
 ## The list
 

@@ -5,7 +5,7 @@ description: "Every rule agents follow in this project: level, scope, triggers, 
 
 Policy > Rules lists every rule the connected Ax delivers to agents, with its level (critical, warning, info), its scope, its triggers and whether it is on. It needs `ax_rules`. Rules shared by colleagues show where they come from. See the [Policy engine](/guides/policy-engine/).
 
-![Rules in the light theme](/screenshots/ax-admin-page-shared-rules-light.png)
+![ax policy rules: the rules from a terminal](/screenshots/cli-policy-rules.png)
 
 ## The list
 

@@ -5,7 +5,7 @@ description: "What was called and answered, secrets masked, with the tokens it c
 
 Activity > Call log (Pro mode) lists the MCP calls handled for this project. It needs `ax_logs` with the admin grant. See [MCP Logging & Quality](/guides/mcp-quality/).
 
-![Call log in the light theme](/screenshots/ax-admin-page-activity-logs-light.png)
+![The call log from a terminal](/screenshots/cli-call-log.png)
 
 ## The list
 

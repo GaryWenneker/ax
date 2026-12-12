@@ -10,7 +10,7 @@
  * Cursor frost accent), and photographed with puppeteer.
  */
 import { execFileSync, spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -43,8 +43,8 @@ const env = {
 };
 
 /** Runs ax in the sample project and returns what it printed, with the temp paths shortened. */
-function ax(args, { check = true, input = '' } = {}) {
-  const result = spawnSync(axBin, args, { cwd: project, env, encoding: 'utf8', input, timeout: 180_000 });
+function ax(args, { check = true, input = '', cwd = project } = {}) {
+  const result = spawnSync(axBin, args, { cwd, env, encoding: 'utf8', input, timeout: 180_000 });
   if (check && result.status !== 0) throw new Error(`ax ${args.join(' ')} failed (${result.status}): ${result.stderr}`);
   return `${result.stdout}${result.stderr}`
     .replace(/\x1b\[[0-9;]*m/g, '')
@@ -230,6 +230,10 @@ SHOTS.push(
   { name: 'cli-logs-emoji.png', title: 'Emoji rule violations from ax_logs', steps: [{ args: ['tool', 'ax_logs', '--args', '{"quality":{"violations":"emoji"}}'], show: 24 }] },
 );
 
+// The pictures of the docs pages beyond the guides above (see cli-doc-shots.mjs).
+const { docShots } = await import('./cli-doc-shots.mjs');
+SHOTS.push(...docShots({ path, work, project }));
+
 const delivery = { session: '', turn: '' };
 const escapeHtml = (text) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const quote = (arg) => (/^[A-Za-z0-9_.,:=/@-]+$/.test(arg) ? arg : `"${arg.replace(/"/g, '\\"')}"`);
@@ -288,9 +292,17 @@ try {
         step.setup();
         continue;
       }
+      if (step.file) {
+        // A configuration file, shown as `cat <file>`.
+        const file = path.join(project, step.file);
+        if (step.write !== undefined) { mkdirSync(path.dirname(file), { recursive: true }); writeFileSync(file, step.write); }
+        if (step.quiet) continue;
+        blocks.push({ command: `cat ${step.label || step.file}`, output: readFileSync(file, 'utf8').trimEnd() });
+        continue;
+      }
       step.args = step.args.map((arg) => (arg === '@session' ? delivery.session : arg === '@turn' ? delivery.turn
         : arg === '@models' ? modelFolder() : arg));
-      let output = ax(step.args, { check: step.check !== false, input: step.input || '' });
+      let output = ax(step.args, { check: step.check !== false, input: step.input || '', cwd: step.dir ? path.join(work, step.dir) : project });
       if (step.quiet) continue;
       const lines = output.split('\n').map((line) => (line.length > 132 ? `${line.slice(0, 131)}…` : line));
       if (step.show && lines.length > step.show) {

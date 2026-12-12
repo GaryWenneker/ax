@@ -136,3 +136,19 @@ test('the screenshot backlog only lists pages that exist and still fall short', 
   const done = backlog.filter((page) => !existsSync(path.join(docs, page)) || densityShortfall(path.join(docs, page)) === null);
   assert.deepEqual(done, [], 'Remove these pages from tests/screenshot-density-backlog.json');
 });
+
+// No light-theme pictures on the site, and never the same picture twice on one page (Gary,
+// 2026-12-13): the site is dark, and a second picture shows something the first does not.
+test('the docs show no light-theme pictures', () => {
+  const light = [...referenced.keys()].filter((name) => /-light\.(?:png|jpg|webp)$/.test(name));
+  const files = readdirSync(shots).filter((name) => /^ax-admin-.*-light\.png$/.test(name));
+  assert.deepEqual([...light, ...files], [], 'Remove the light-theme pictures; the site shows AX Admin in its dark theme only');
+});
+
+test('no page shows the same picture twice', () => {
+  const twice = docFiles(docs).flatMap((file) => {
+    const names = [...readFileSync(file, 'utf8').matchAll(/\/screenshots\/([A-Za-z0-9._-]+\.(?:png|jpg|webp|svg))/g)].map((match) => match[1]);
+    return names.filter((name, i) => names.indexOf(name) !== i).map((name) => `${path.relative(docs, file)}: ${name}`);
+  });
+  assert.deepEqual(twice, [], 'Show another picture: a second one must show something the first does not');
+});

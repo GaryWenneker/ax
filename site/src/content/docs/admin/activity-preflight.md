@@ -5,7 +5,7 @@ description: "How much of each preflight the agent used, the noise, and what was
 
 Activity > Preflight quality (Pro mode) scores every `ax_preflight` call. It needs `ax_logs` with the admin grant. See [Preflight quality](/guides/remote-admin/#preflight-quality).
 
-![Preflight quality in the light theme](/screenshots/ax-admin-page-activity-preflight-light.png)
+![Preflight quality from ax_logs](/screenshots/cli-logs-quality.png)
 
 ## Trend and calls
 

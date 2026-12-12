@@ -5,7 +5,7 @@ description: "Offline events: state, inspection, recovery, conflicts and clients
 
 System > Offline & recovery (Pro mode) shows the offline event spool of the project: memory an agent wrote while ax could not be reached. It needs `ax_offline` with the admin grant. See [Offline memory](/guides/offline-memory/).
 
-![Offline & recovery in the light theme](/screenshots/ax-admin-page-system-offline-light.png)
+![ax offline --help](/screenshots/cli-help-offline.png)
 
 ## State, imports and recovery
 

@@ -5,7 +5,7 @@ description: "When agents and workflows run: each schedule in words, its last an
 
 Orchestration > Schedules lists every schedule in words, with its last fire and next fire times. Create, edit, pause, run now and delete. New and duplicated schedules start paused. It belongs to the optional module [agent orchestration](/guides/agent-orchestration/#ax-admin-and-remote-mcp) and appears in Pro mode while that module is on (Settings > Optional modules), with the admin grant (`ax_orchestration`).
 
-![Schedules in the light theme](/screenshots/ax-admin-page-agent-schedules-light.png)
+![ax schedule --help](/screenshots/cli-help-schedule.png)
 
 ## The list
 

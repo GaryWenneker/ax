@@ -5,7 +5,7 @@ description: "Versioned plans, reports and overviews."
 
 Reference > Artifacts (Pro mode) lists the plans, reports and overviews agents and people stored for this project. Every change is a new version; nothing is overwritten. It needs `ax_artifact`.
 
-![Artifacts in the light theme](/screenshots/ax-admin-page-memory-artifacts-light.png)
+![ax artifact --help](/screenshots/cli-help-artifact.png)
 
 ## The list
 
