@@ -112,15 +112,16 @@ export interface TermHits {
  */
 export function useTermHits(term: string, enabled: boolean): TermHits {
   const { id: connectionId } = useActiveConnection();
-  const [state, setState] = useState<TermHits>({ terms: [], hits: [], busy: false });
+  // `for`: the question these terms belong to, so a new question reads as busy at once.
+  const [state, setState] = useState<TermHits & { for: string }>({ terms: [], hits: [], busy: false, for: '' });
   useEffect(() => {
-    setState({ terms: [], hits: [], busy: enabled && !!term });
+    setState({ terms: [], hits: [], busy: enabled && !!term, for: term });
     if (!enabled || !term) return undefined;
     let live = true;
     const stop = runJob(connectionId, { action: 'terms', question: term }, (raw, done) => {
       if (!done || !live) return;
       const terms = termsFrom(raw).filter((t) => t.toLowerCase() !== term.toLowerCase());
-      setState({ terms, hits: [], busy: terms.length > 0 });
+      setState({ terms, hits: [], busy: terms.length > 0, for: term });
       void Promise.all(terms.map((t) => callTool(connectionId, 'ax_search', { query: t, limit: 5 })
         .then((r) => (r.isError ? [] : searchFrom(r.structuredContent, r.text).hits))
         .catch(() => [] as SymbolHit[])))
@@ -129,13 +130,16 @@ export function useTermHits(term: string, enabled: boolean): TermHits {
           // Round robin, so the best hit of every term comes before the second of any.
           const hits: SymbolHit[] = [];
           for (let i = 0; i < 5; i += 1) for (const list of lists) if (list[i]) hits.push(list[i]!);
-          setState({ terms, hits, busy: false });
+          setState({ terms, hits, busy: false, for: term });
         });
-    }, () => { if (live) setState({ terms: [], hits: [], busy: false }); });
+    }, () => { if (live) setState({ terms: [], hits: [], busy: false, for: term }); });
     return () => { live = false; stop(); };
   }, [connectionId, term, enabled]);
-  return state;
+  const stale = enabled && !!term && state.for !== term;
+  return useMemo(() => ({ terms: stale ? [] : state.terms, hits: stale ? NO_HITS : state.hits, busy: stale || state.busy }), [stale, state]);
 }
+
+const NO_HITS: SymbolHit[] = [];
 
 /**
  * A short written answer over the top hits, streamed as the answer model writes it.

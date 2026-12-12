@@ -413,11 +413,15 @@ pub const CODE_PROMPT: &str = "You are the answer helper inside ax, a local code
 
 The FOUND block lists code symbols that ax found for a developer's question, numbered [1], [2], ...: kind, name, file, and the signature or doc comment.
 
-- Answer the question in 2 to 5 short bullets: which symbols do it, and how they fit together.
-- End each bullet with the numbers of its symbols, like [1] or [2][3]. Cite only numbers from FOUND.
-- Use only the FOUND symbols. If none of them fits the question, say so in one sentence.
-- Keep it under 120 words, plain Markdown, no headings.
-- Answer in the language of the question (Dutch or English).";
+Answer with 2 to 4 bullets. Each bullet starts with \"- \", says in your own words what one symbol does for the question, names it in backticks, and ends with its number. Do not copy the FOUND lines. Use only the FOUND symbols; if none of them fits the question, write one sentence saying so. Answer in the language of the question (Dutch or English).
+
+Example FOUND:
+[1] function save_user (src/users.rs:10): fn save_user(db: &Db, user: &User)
+[2] method insert (src/db.rs:40): fn insert(&self, row: Row)
+Example QUESTION: where is a user stored?
+Example answer:
+- `save_user` stores the user in the database [1]
+- it writes the row with `insert` [2]";
 
 /// How the answer model turns a question into search terms for code names.
 pub const CODE_TERMS_PROMPT: &str = "You help ax search a code base. Given a developer's question, write one line of 3 to 8 short search terms that could appear in the names of functions, types or files: English code words, snake_case or camelCase names, and the English translation of Dutch words (keep the Dutch word too when it could be a name). Comma separated, nothing else.
@@ -745,5 +749,47 @@ mod tests {
             });
         std::env::remove_var(super::super::MODELS_DIR_ENV);
         assert!(found.unwrap().is_none());
+    }
+}
+
+#[cfg(all(test, feature = "neural-answer"))]
+mod model_probe {
+    use super::*;
+
+    /// Prints what the answer model writes for a code question (AX_MODELS_DIR with a model on).
+    #[test]
+    #[ignore]
+    fn probe_code_answer() {
+        let symbols = vec![
+            json!({"kind": "function", "name": "record_payment", "file": "src/ledger.rs:6", "signature": "pub fn record_payment(ledger: &mut Ledger, invoice: &Invoice, amount: Cents)"}),
+            json!({"kind": "method", "name": "charge", "file": "src/invoice.rs:11", "signature": "pub fn charge(&mut self, amount: Cents)"}),
+            json!({"kind": "function", "name": "append", "file": "src/ledger.rs:15", "signature": "fn append(ledger: &mut Ledger, entry: Entry)"}),
+        ];
+        let q = std::env::var("Q").unwrap_or("where is a payment written to the ledger".into());
+        let context = evidence_context(&symbols, 3600);
+        let user = format!("FOUND:\n{context}\nQUESTION: {q}\n\n(Reply in English.)");
+        let mut out = String::new();
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        answer_model::generate_blocking(
+            CODE_PROMPT,
+            &user_block(&user),
+            260,
+            &mut |t| out.push_str(t),
+            &stop,
+        )
+        .unwrap();
+        eprintln!("RAW<<{out}>>");
+        let mut terms = String::new();
+        answer_model::generate_blocking(
+            CODE_TERMS_PROMPT,
+            &user_block(&format!("Question: {q}\nLine:")),
+            48,
+            &mut |t| terms.push_str(t),
+            &stop,
+        )
+        .unwrap();
+        eprintln!("TERMS<<{terms}>> {:?}", parse_terms(&terms));
+        let checked = super::super::grounded::check_answer(&out, &context, &q, false);
+        eprintln!("CHECKED<<{}>> dropped {}", checked.text, checked.dropped);
     }
 }

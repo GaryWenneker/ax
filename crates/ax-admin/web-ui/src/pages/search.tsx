@@ -86,7 +86,9 @@ export function SearchPage() {
   const meaningHits = meaning.answer?.available ? meaning.answer.hits : NO_HITS;
   const hits = useMemo(() => mergeHits(wordHits, meaningHits, term, termHits.hits), [wordHits, meaningHits, term, termHits.hits]);
   const bestByName = wordHits[0]?.score ?? null;
-  const settled = !query.loading && !meaning.loading && !termHits.busy;
+  // While symbols are still being embedded the hits keep changing: the answer waits for them.
+  const indexing = meaning.answer?.indexing === true;
+  const settled = !query.loading && !meaning.loading && !termHits.busy && !indexing;
   // The answer is a chat with ax's model over the top hits: a follow-up gets the same symbols as
   // evidence, and every answer is checked against them (rule model-answers-grounded).
   const asking = models.answer !== null && natural;
