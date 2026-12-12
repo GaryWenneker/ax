@@ -43,7 +43,8 @@ async fn an_always_rule_is_sent_once_then_reminded_until_a_reset() {
         .unwrap();
     drop(ax);
     let mut engine = McpEngine::with_project_root(dir.path().to_path_buf());
-    let args = json!({"session": "reminders", "prompt": "run a local build after the owner says yes"});
+    let args =
+        json!({"session": "reminders", "prompt": "run a local build after the owner says yes"});
 
     let (first, _) = preflight(&mut engine, args.clone()).await;
     assert!(first.contains("DETAILED STEPS"), "{first}");
@@ -55,7 +56,10 @@ async fn an_always_rule_is_sent_once_then_reminded_until_a_reset() {
         "{second}"
     );
     assert!(second.contains("ax_guard"), "{second}");
-    assert_eq!(structured["guardRequired"], true, "guard semantics unchanged");
+    assert_eq!(
+        structured["guardRequired"], true,
+        "guard semantics unchanged"
+    );
 
     // A reset (compaction, /clear) brings the body again.
     let mut reset = args.clone();

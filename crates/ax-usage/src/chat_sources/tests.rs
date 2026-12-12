@@ -223,7 +223,10 @@ fn each_parser_keeps_requests_and_answers_only() {
     assert_eq!(copilot[0].answer, "Renamed in 3 files.");
 
     let vsc = vscode_copilot::replay(&fixture("vscode_copilot.jsonl"));
-    assert_eq!(vscode_copilot::title_of(&vsc).as_deref(), Some("Speed up the build"));
+    assert_eq!(
+        vscode_copilot::title_of(&vsc).as_deref(),
+        Some("Speed up the build")
+    );
     let vsc = vscode_copilot::turns_of(&vsc);
     let keys: Vec<&str> = vsc.iter().map(|t| t.turn_key.as_str()).collect();
     assert_eq!(keys, ["request_a", "request_b"]);

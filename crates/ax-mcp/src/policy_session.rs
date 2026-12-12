@@ -178,8 +178,8 @@ impl PolicySessions {
         let now_ms = unix_ms();
         let entry = self.entries.entry(self.active).or_default();
         // A compaction or clear after the last delivery: the agent lost the bodies.
-        let reset_since_delivery = reset_after_ms
-            .is_some_and(|reset| entry.recorded_ms.is_none_or(|at| at <= reset));
+        let reset_since_delivery =
+            reset_after_ms.is_some_and(|reset| entry.recorded_ms.is_none_or(|at| at <= reset));
         let connection_delivered = if reset_since_delivery {
             HashMap::new()
         } else {

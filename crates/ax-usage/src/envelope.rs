@@ -56,7 +56,9 @@ fn elements<'a>(text: &'a str, tag: &str, attr: Option<&str>) -> Vec<&'a str> {
             rest = &after[open.len()..];
             continue;
         }
-        let Some(head_end) = after.find('>') else { break };
+        let Some(head_end) = after.find('>') else {
+            break;
+        };
         let head = &after[..head_end];
         let body = &after[head_end + 1..];
         let (inner, tail) = match body.find(&close) {
@@ -88,7 +90,11 @@ fn tidy(text: &str) -> String {
 
 /// The first sentence of a text (up to `.`, `!` or `?` followed by a space, or the first line).
 fn first_sentence(text: &str) -> String {
-    let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
     let bytes = line.as_bytes();
     for (i, c) in line.char_indices() {
         if matches!(c, '.' | '!' | '?') && bytes.get(i + 1).is_none_or(|b| *b == b' ') {
@@ -115,7 +121,10 @@ fn without_leading_urls(text: &str) -> String {
 /// The continued-chat summary's first request ("1. Primary Request and Intent: …").
 fn continued_text(text: &str) -> String {
     let lines: Vec<&str> = text.lines().map(str::trim).collect();
-    if let Some(at) = lines.iter().position(|l| l.contains("Primary Request and Intent")) {
+    if let Some(at) = lines
+        .iter()
+        .position(|l| l.contains("Primary Request and Intent"))
+    {
         let after = lines[at]
             .split_once("Primary Request and Intent:")
             .map(|(_, rest)| rest.trim())
@@ -154,7 +163,10 @@ pub fn unwrap(message: &str) -> Unwrapped {
             .unwrap_or_default();
         (said, Some(EnvelopeKind::TaskUpdate))
     } else if starts_with_tag(text, "agent-message") {
-        let inner = elements(text, "agent-message", None).first().copied().unwrap_or("");
+        let inner = elements(text, "agent-message", None)
+            .first()
+            .copied()
+            .unwrap_or("");
         (
             first_sentence(&crate::session_registry::spoken_text(inner)),
             Some(EnvelopeKind::AgentReport),
@@ -166,7 +178,11 @@ pub fn unwrap(message: &str) -> Unwrapped {
         (picked.join("\n"), Some(EnvelopeKind::Wake))
     } else if starts_with_tag(text, "relay") {
         let cited = elements(text, "cited", Some("author=\"user\""));
-        let picked = if cited.is_empty() { elements(text, "note", None) } else { cited };
+        let picked = if cited.is_empty() {
+            elements(text, "note", None)
+        } else {
+            cited
+        };
         (picked.join("\n"), Some(EnvelopeKind::Coordinator))
     } else {
         (text.to_string(), None)
@@ -246,7 +262,10 @@ mod tests {
 </project_claude_message>"#;
         let u = unwrap(msg);
         assert_eq!(u.kind, Some(EnvelopeKind::Coordinator));
-        assert_eq!(u.text, "Your last turn ended as failed. Please pick the work back up.");
+        assert_eq!(
+            u.text,
+            "Your last turn ended as failed. Please pick the work back up."
+        );
     }
 
     #[test]
@@ -291,24 +310,42 @@ mod tests {
         let msg = "This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.\n\n<system-reminder>\n<tools-used-before-summary>Bash, Read</tools-used-before-summary>\n</system-reminder>\nSummary:\n1. Primary Request and Intent:\n   Gary wants the History answers to become a real chat. More detail here.\n2. Key Technical Concepts:";
         let u = unwrap(msg);
         assert_eq!(u.kind, Some(EnvelopeKind::Continued));
-        assert_eq!(u.text, "Gary wants the History answers to become a real chat.");
-        let bare = unwrap("This session is being continued from a previous conversation that ran out of context.");
-        assert_eq!((bare.kind, bare.text.as_str()), (Some(EnvelopeKind::Continued), ""));
+        assert_eq!(
+            u.text,
+            "Gary wants the History answers to become a real chat."
+        );
+        let bare = unwrap(
+            "This session is being continued from a previous conversation that ran out of context.",
+        );
+        assert_eq!(
+            (bare.kind, bare.text.as_str()),
+            (Some(EnvelopeKind::Continued), "")
+        );
     }
 
     #[test]
     fn reminders_commands_and_links_are_no_words() {
-        assert_eq!(unwrap("<system-reminder>x</system-reminder>\nFix the login").text, "Fix the login");
+        assert_eq!(
+            unwrap("<system-reminder>x</system-reminder>\nFix the login").text,
+            "Fix the login"
+        );
         assert_eq!(
             unwrap("<command-message>review is running</command-message>\n<command-name>/review</command-name>\n<command-args>the payment module</command-args>").text,
             "the payment module"
         );
         assert_eq!(
-            clean_title(" https://community.example.org/profiles/someone\n\nik wil ax provisionen", 80).as_deref(),
+            clean_title(
+                " https://community.example.org/profiles/someone\n\nik wil ax provisionen",
+                80
+            )
+            .as_deref(),
             Some("ik wil ax provisionen")
         );
         assert_eq!(clean_title("https://example.org/x", 80), None);
-        assert_eq!(clean_title("<relay from=\"coordinator\"></relay>", 80), None);
+        assert_eq!(
+            clean_title("<relay from=\"coordinator\"></relay>", 80),
+            None
+        );
         assert_eq!(unwrap("Why does <div> wrap?").text, "Why does <div> wrap?");
         assert_eq!(unwrap("Fix it").kind, None);
     }

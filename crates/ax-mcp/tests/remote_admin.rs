@@ -999,7 +999,16 @@ async fn policy_reload_history_and_project_restore_are_the_policy_actions_availa
         .clone();
     assert_eq!(
         tool["inputSchema"]["properties"]["action"]["enum"],
-        json!(["index", "history", "restore", "shared", "export", "adopt", "sources", "source-sync"])
+        json!([
+            "index",
+            "history",
+            "restore",
+            "shared",
+            "export",
+            "adopt",
+            "sources",
+            "source-sync"
+        ])
     );
     assert!(tool["inputSchema"]["properties"].get("id").is_some());
     assert!(tool["inputSchema"]["properties"]

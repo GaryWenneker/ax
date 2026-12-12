@@ -578,11 +578,17 @@ pub fn parse_output(vendor: Vendor, stdout: &str) -> Result<String, String> {
         if let Some(v) = parsed {
             let result = v.get("result").and_then(Value::as_str).unwrap_or("");
             if v.get("is_error").and_then(Value::as_bool) == Some(true)
-                || v.get("subtype").and_then(Value::as_str).is_some_and(|s| s.starts_with("error"))
+                || v.get("subtype")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| s.starts_with("error"))
             {
                 return Err(sign_in_hint(
                     vendor,
-                    if result.is_empty() { "the CLI reported an error" } else { result },
+                    if result.is_empty() {
+                        "the CLI reported an error"
+                    } else {
+                        result
+                    },
                 ));
             }
             if !result.trim().is_empty() {
@@ -782,7 +788,11 @@ pub fn generate_with(
             &format!(
                 "exit {}: {}",
                 out.status.unwrap_or(-1),
-                if out.stderr.trim().is_empty() { text } else { out.stderr.trim().to_string() }
+                if out.stderr.trim().is_empty() {
+                    text
+                } else {
+                    out.stderr.trim().to_string()
+                }
             ),
         )),
         Ok(text) => Ok(text),
@@ -823,7 +833,11 @@ pub fn parse_version(text: &str) -> Option<String> {
 }
 
 /// Whether the CLI is signed in, from its status output. `None` when unknown.
-pub fn parse_signed_in(vendor: Vendor, status: Option<i32>, text: &str) -> (Option<bool>, Option<String>) {
+pub fn parse_signed_in(
+    vendor: Vendor,
+    status: Option<i32>,
+    text: &str,
+) -> (Option<bool>, Option<String>) {
     let json = serde_json::from_str::<Value>(text.trim()).ok();
     match vendor {
         // `claude auth status` prints {"loggedIn":…, "authMethod":…, "email"?…}.
@@ -865,7 +879,11 @@ pub fn parse_signed_in(vendor: Vendor, status: Option<i32>, text: &str) -> (Opti
         }
         // `codex login status` exits 0 when logged in.
         Vendor::Codex => match status {
-            Some(0) => (Some(true), Some(text.trim().lines().next().unwrap_or("").to_string()).filter(|s| !s.is_empty())),
+            Some(0) => (
+                Some(true),
+                Some(text.trim().lines().next().unwrap_or("").to_string())
+                    .filter(|s| !s.is_empty()),
+            ),
             Some(_) => (Some(false), None),
             None => (None, None),
         },
@@ -875,7 +893,10 @@ pub fn parse_signed_in(vendor: Vendor, status: Option<i32>, text: &str) -> (Opti
 
 fn words_signed_in(text: &str) -> (Option<bool>, Option<String>) {
     let lower = text.to_lowercase();
-    if lower.contains("not logged in") || lower.contains("not authenticated") || lower.contains("logged out") {
+    if lower.contains("not logged in")
+        || lower.contains("not authenticated")
+        || lower.contains("logged out")
+    {
         (Some(false), None)
     } else if lower.contains("logged in") || lower.contains("authenticated") {
         (Some(true), None)
@@ -959,8 +980,12 @@ pub fn test(vendor: Vendor) -> Value {
     );
     let ms = started.elapsed().as_millis() as u64;
     match result {
-        Ok(text) => json!({ "ok": true, "backend": vendor.id(), "label": vendor.label(), "text": clip(&text, 200), "ms": ms }),
-        Err(e) => json!({ "ok": false, "backend": vendor.id(), "label": vendor.label(), "error": e, "ms": ms }),
+        Ok(text) => {
+            json!({ "ok": true, "backend": vendor.id(), "label": vendor.label(), "text": clip(&text, 200), "ms": ms })
+        }
+        Err(e) => {
+            json!({ "ok": false, "backend": vendor.id(), "label": vendor.label(), "error": e, "ms": ms })
+        }
     }
 }
 
@@ -1004,8 +1029,15 @@ pub fn platform() -> Platform {
 pub fn linux_family(os_release: &str) -> String {
     let mut ids = Vec::new();
     for line in os_release.lines() {
-        if let Some(v) = line.strip_prefix("ID=").or_else(|| line.strip_prefix("ID_LIKE=")) {
-            ids.extend(v.trim_matches('"').split_whitespace().map(str::to_lowercase));
+        if let Some(v) = line
+            .strip_prefix("ID=")
+            .or_else(|| line.strip_prefix("ID_LIKE="))
+        {
+            ids.extend(
+                v.trim_matches('"')
+                    .split_whitespace()
+                    .map(str::to_lowercase),
+            );
         }
     }
     for (family, members) in [
@@ -1129,9 +1161,17 @@ mod tests {
 
     #[test]
     fn every_vendor_forbids_tools() {
-        let claude = invocation(Vendor::Claude, "SYS", "<|im_start|>user\nQ<|im_end|>\n", None);
+        let claude = invocation(
+            Vendor::Claude,
+            "SYS",
+            "<|im_start|>user\nQ<|im_end|>\n",
+            None,
+        );
         let a = claude.args.join(" ");
-        assert!(a.starts_with("-p --output-format json --tools  --strict-mcp-config"), "{a}");
+        assert!(
+            a.starts_with("-p --output-format json --tools  --strict-mcp-config"),
+            "{a}"
+        );
         let tools = claude.args.iter().position(|x| x == "--tools").unwrap();
         assert_eq!(claude.args[tools + 1], "");
         assert!(a.contains("--permission-mode dontAsk"));
@@ -1161,7 +1201,11 @@ mod tests {
 
         let cursor = invocation(Vendor::Cursor, "S", "U", None).args.join(" ");
         assert!(cursor.contains("--mode ask") && cursor.contains("--sandbox enabled"));
-        assert!(!cursor.contains("--force") && !cursor.contains("--yolo") && !cursor.contains("--api-key"));
+        assert!(
+            !cursor.contains("--force")
+                && !cursor.contains("--yolo")
+                && !cursor.contains("--api-key")
+        );
     }
 
     #[test]
@@ -1170,7 +1214,9 @@ mod tests {
         assert_eq!(&codex[..3], &["exec", "--model", "gpt-5"]);
         let claude = invocation(Vendor::Claude, "S", "U", Some("haiku")).args;
         assert_eq!(&claude[..2], &["--model", "haiku"]);
-        assert!(!invocation(Vendor::Claude, "S", "U", Some(" ")).args.contains(&"--model".to_string()));
+        assert!(!invocation(Vendor::Claude, "S", "U", Some(" "))
+            .args
+            .contains(&"--model".to_string()));
     }
 
     #[test]
@@ -1195,14 +1241,30 @@ mod tests {
         let env = clean_env(from);
         let names: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
         assert!(names.contains(&"HOME") && names.contains(&"CLAUDE_CONFIG_DIR"));
-        for bad in ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CODEX_API_KEY", "CURSOR_API_KEY", "GITHUB_TOKEN", "GH_TOKEN", "COPILOT_GITHUB_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "AWS_SECRET_ACCESS_KEY", "SOME_RANDOM"] {
+        for bad in [
+            "ANTHROPIC_API_KEY",
+            "OPENAI_API_KEY",
+            "CODEX_API_KEY",
+            "CURSOR_API_KEY",
+            "GITHUB_TOKEN",
+            "GH_TOKEN",
+            "COPILOT_GITHUB_TOKEN",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "ANTHROPIC_AUTH_TOKEN",
+            "ANTHROPIC_BASE_URL",
+            "AWS_SECRET_ACCESS_KEY",
+            "SOME_RANDOM",
+        ] {
             assert!(!names.contains(&bad), "{bad} leaked");
         }
         assert!(env.iter().all(|(k, _)| !is_secret_var(k)));
         let path = &env.iter().find(|(k, _)| k == "PATH").unwrap().1;
         assert!(path.starts_with("/usr/bin"));
         for allowed in ENV_ALLOW {
-            assert!(!is_secret_var(allowed), "{allowed} is on the allow list and looks secret");
+            assert!(
+                !is_secret_var(allowed),
+                "{allowed} is on the allow list and looks secret"
+            );
         }
     }
 
@@ -1210,60 +1272,151 @@ mod tests {
     fn outputs_are_read_per_vendor() {
         let ok = r#"{"type":"result","subtype":"success","is_error":false,"result":"OK"}"#;
         assert_eq!(parse_output(Vendor::Claude, ok).unwrap(), "OK");
-        assert_eq!(parse_output(Vendor::Cursor, &format!("log line\n{ok}")).unwrap(), "OK");
+        assert_eq!(
+            parse_output(Vendor::Cursor, &format!("log line\n{ok}")).unwrap(),
+            "OK"
+        );
         let not = r#"{"type":"result","subtype":"success","is_error":true,"result":"Not logged in · Please run /login"}"#;
         let e = parse_output(Vendor::Claude, not).unwrap_err();
-        assert!(e.contains("not signed in") && e.contains("claude auth login"), "{e}");
+        assert!(
+            e.contains("not signed in") && e.contains("claude auth login"),
+            "{e}"
+        );
         assert_eq!(parse_output(Vendor::Copilot, "  Hello\n").unwrap(), "Hello");
         assert!(parse_output(Vendor::Codex, " \n").is_err());
     }
 
     #[test]
     fn detection_reads_versions_and_sign_ins() {
-        assert_eq!(parse_version("2.1.278 (Claude Code)").as_deref(), Some("2.1.278"));
+        assert_eq!(
+            parse_version("2.1.278 (Claude Code)").as_deref(),
+            Some("2.1.278")
+        );
         assert_eq!(parse_version("codex-cli 0.98.0").as_deref(), Some("0.98.0"));
-        assert_eq!(parse_version("2026.11.13-eacade1").as_deref(), Some("2026.11.13-eacade1"));
-        assert_eq!(parse_version("GitHub Copilot CLI v1.2.3.").as_deref(), Some("1.2.3"));
+        assert_eq!(
+            parse_version("2026.11.13-eacade1").as_deref(),
+            Some("2026.11.13-eacade1")
+        );
+        assert_eq!(
+            parse_version("GitHub Copilot CLI v1.2.3.").as_deref(),
+            Some("1.2.3")
+        );
         assert_eq!(parse_version("no version"), None);
 
-        let (s, who) = parse_signed_in(Vendor::Claude, Some(0), r#"{"loggedIn":true,"authMethod":"claude.ai","email":"a@b"}"#);
+        let (s, who) = parse_signed_in(
+            Vendor::Claude,
+            Some(0),
+            r#"{"loggedIn":true,"authMethod":"claude.ai","email":"a@b"}"#,
+        );
         assert_eq!((s, who.as_deref()), (Some(true), Some("a@b")));
-        let (s, who) = parse_signed_in(Vendor::Claude, Some(1), r#"{"loggedIn":false,"authMethod":"none"}"#);
+        let (s, who) = parse_signed_in(
+            Vendor::Claude,
+            Some(1),
+            r#"{"loggedIn":false,"authMethod":"none"}"#,
+        );
         assert_eq!((s, who), (Some(false), None));
-        assert_eq!(parse_signed_in(Vendor::Codex, Some(0), "Logged in using ChatGPT\n"), (Some(true), Some("Logged in using ChatGPT".into())));
-        assert_eq!(parse_signed_in(Vendor::Codex, Some(1), "Not logged in").0, Some(false));
-        assert_eq!(parse_signed_in(Vendor::Cursor, Some(0), r#"{"isAuthenticated":true,"email":"c@d"}"#).0, Some(true));
-        assert_eq!(parse_signed_in(Vendor::Cursor, Some(1), "Not logged in").0, Some(false));
+        assert_eq!(
+            parse_signed_in(Vendor::Codex, Some(0), "Logged in using ChatGPT\n"),
+            (Some(true), Some("Logged in using ChatGPT".into()))
+        );
+        assert_eq!(
+            parse_signed_in(Vendor::Codex, Some(1), "Not logged in").0,
+            Some(false)
+        );
+        assert_eq!(
+            parse_signed_in(
+                Vendor::Cursor,
+                Some(0),
+                r#"{"isAuthenticated":true,"email":"c@d"}"#
+            )
+            .0,
+            Some(true)
+        );
+        assert_eq!(
+            parse_signed_in(Vendor::Cursor, Some(1), "Not logged in").0,
+            Some(false)
+        );
         assert_eq!(parse_signed_in(Vendor::Copilot, Some(0), "x").0, None);
     }
 
     #[test]
     fn install_help_fits_the_machine() {
-        let mac = Platform { os: "macos".into(), family: None, arch: "aarch64".into() };
-        let win = Platform { os: "windows".into(), family: None, arch: "x86_64".into() };
-        let linux = Platform { os: "linux".into(), family: Some("debian".into()), arch: "x86_64".into() };
+        let mac = Platform {
+            os: "macos".into(),
+            family: None,
+            arch: "aarch64".into(),
+        };
+        let win = Platform {
+            os: "windows".into(),
+            family: None,
+            arch: "x86_64".into(),
+        };
+        let linux = Platform {
+            os: "linux".into(),
+            family: Some("debian".into()),
+            arch: "x86_64".into(),
+        };
         let h = install_help(Vendor::Claude, &mac);
-        let cmds: Vec<&str> = h["commands"].as_array().unwrap().iter().map(|c| c["command"].as_str().unwrap()).collect();
+        let cmds: Vec<&str> = h["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["command"].as_str().unwrap())
+            .collect();
         assert!(cmds.contains(&"curl -fsSL https://claude.ai/install.sh | bash"));
         assert!(cmds.contains(&"brew install --cask claude-code"));
         assert!(!cmds.iter().any(|c| c.contains("install.ps1")));
-        assert!(h["other"].as_array().unwrap().iter().any(|c| c["command"].as_str().unwrap().contains("install.ps1")));
+        assert!(h["other"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["command"].as_str().unwrap().contains("install.ps1")));
         assert_eq!(h["login"], "claude auth login");
         assert_eq!(h["docs"], "https://code.claude.com/docs/en/setup");
 
         let w = install_help(Vendor::Copilot, &win);
-        let cmds: Vec<&str> = w["commands"].as_array().unwrap().iter().map(|c| c["command"].as_str().unwrap()).collect();
-        assert_eq!(cmds, vec!["winget install GitHub.Copilot", "npm install -g @github/copilot"]);
+        let cmds: Vec<&str> = w["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["command"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            cmds,
+            vec![
+                "winget install GitHub.Copilot",
+                "npm install -g @github/copilot"
+            ]
+        );
         let l = install_help(Vendor::Codex, &linux);
-        assert!(l["commands"].as_array().unwrap().iter().all(|c| !c["command"].as_str().unwrap().contains("brew install --cask codex")));
+        assert!(l["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| !c["command"]
+                .as_str()
+                .unwrap()
+                .contains("brew install --cask codex")));
         for v in VENDORS {
             for p in [&mac, &win, &linux] {
-                assert!(!install_help(v, p)["commands"].as_array().unwrap().is_empty(), "{v:?} {p:?}");
+                assert!(
+                    !install_help(v, p)["commands"]
+                        .as_array()
+                        .unwrap()
+                        .is_empty(),
+                    "{v:?} {p:?}"
+                );
             }
-            assert!(install_help(v, &mac)["docs"].as_str().unwrap().starts_with("https://"));
+            assert!(install_help(v, &mac)["docs"]
+                .as_str()
+                .unwrap()
+                .starts_with("https://"));
         }
         assert_eq!(linux_family("ID=ubuntu\nID_LIKE=debian\n"), "debian");
-        assert_eq!(linux_family("ID=\"rocky\"\nID_LIKE=\"rhel centos fedora\"\n"), "fedora");
+        assert_eq!(
+            linux_family("ID=\"rocky\"\nID_LIKE=\"rhel centos fedora\"\n"),
+            "fedora"
+        );
         assert_eq!(linux_family("ID=nixos\n"), "other");
     }
 
@@ -1273,7 +1426,10 @@ mod tests {
         let body = "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\"%_prog%\"  \"%dp0%\\node_modules\\@github\\copilot\\npm-loader.js\" %*\r\n";
         let target = npm_shim_target(shim, body).unwrap();
         let t = target.to_string_lossy().replace('\\', "/");
-        assert!(t.ends_with("npm/node_modules/@github/copilot/npm-loader.js"), "{t}");
+        assert!(
+            t.ends_with("npm/node_modules/@github/copilot/npm-loader.js"),
+            "{t}"
+        );
         assert_eq!(npm_shim_target(shim, "@echo off\r\nsomething.exe %*"), None);
         assert_eq!(candidates("claude", false), vec!["claude"]);
         let w = candidates("claude", true);
@@ -1320,14 +1476,28 @@ mod tests {
         std::env::set_var("ANTHROPIC_API_KEY", "sk-test-should-not-leak");
         std::env::set_var("GH_TOKEN", "gh-should-not-leak");
         let never = AtomicBool::new(false);
-        let text = generate_with(Vendor::Claude, &cli, "SYS", "Q", Duration::from_secs(10), &never).unwrap();
+        let text = generate_with(
+            Vendor::Claude,
+            &cli,
+            "SYS",
+            "Q",
+            Duration::from_secs(10),
+            &never,
+        )
+        .unwrap();
         std::env::remove_var("ANTHROPIC_API_KEY");
         std::env::remove_var("GH_TOKEN");
         assert_eq!(text, "- Did it [1]");
         let seen = std::fs::read_to_string(&log).unwrap();
         assert!(!seen.contains("should-not-leak"), "{seen}");
-        assert!(seen.contains("ax-answer-"), "runs in its own temp folder: {seen}");
-        assert!(seen.contains("FILES=0") || seen.contains("FILES=       0"), "{seen}");
+        assert!(
+            seen.contains("ax-answer-"),
+            "runs in its own temp folder: {seen}"
+        );
+        assert!(
+            seen.contains("FILES=0") || seen.contains("FILES=       0"),
+            "{seen}"
+        );
     }
 
     #[cfg(unix)]
@@ -1337,15 +1507,39 @@ mod tests {
         let slow = mock_cli(dir.path(), "sleep 5; echo late");
         let never = AtomicBool::new(false);
         let started = Instant::now();
-        let e = generate_with(Vendor::Copilot, &slow, "S", "U", Duration::from_millis(300), &never).unwrap_err();
+        let e = generate_with(
+            Vendor::Copilot,
+            &slow,
+            "S",
+            "U",
+            Duration::from_millis(300),
+            &never,
+        )
+        .unwrap_err();
         assert!(e.contains("timed out"), "{e}");
         assert!(started.elapsed() < Duration::from_secs(3));
         let stop = AtomicBool::new(true);
-        let e = generate_with(Vendor::Copilot, &slow, "S", "U", Duration::from_secs(10), &stop).unwrap_err();
+        let e = generate_with(
+            Vendor::Copilot,
+            &slow,
+            "S",
+            "U",
+            Duration::from_secs(10),
+            &stop,
+        )
+        .unwrap_err();
         assert_eq!(e, "cancelled");
         let dir2 = tempfile::tempdir().unwrap();
         let failing = mock_cli(dir2.path(), "echo 'Error: not logged in' >&2; exit 1");
-        let e = generate_with(Vendor::Codex, &failing, "S", "U", Duration::from_secs(10), &never).unwrap_err();
+        let e = generate_with(
+            Vendor::Codex,
+            &failing,
+            "S",
+            "U",
+            Duration::from_secs(10),
+            &never,
+        )
+        .unwrap_err();
         assert!(e.contains("codex login"), "{e}");
     }
 }

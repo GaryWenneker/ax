@@ -526,16 +526,15 @@ fn use_of(item: &InjectItem, call: &LaterCall, targets: &[String]) -> Option<&'s
                 });
             }
         }
-        "block" if block_tool(&item.id).is_some_and(|tools| tools.contains(&call.tool.as_str())) => {
+        "block"
+            if block_tool(&item.id).is_some_and(|tools| tools.contains(&call.tool.as_str())) =>
+        {
             return Some("followed up");
         }
         _ => {}
     }
     // Cited: a distinctive id named anywhere in the call's arguments.
-    if id.len() >= 6
-        && item.kind != "block"
-        && call.request.to_lowercase().contains(&id)
-    {
+    if id.len() >= 6 && item.kind != "block" && call.request.to_lowercase().contains(&id) {
         return Some("cited");
     }
     None
@@ -690,7 +689,11 @@ pub fn score(
     let scored: Vec<&ItemVerdict> = verdicts.iter().filter(|v| v.scored).collect();
     let used = scored.iter().filter(|v| v.used).count() as i64;
     let item_chars: i64 = verdicts.iter().map(|v| v.chars).sum();
-    let injected = if total_chars > 0 { total_chars.max(item_chars) } else { item_chars };
+    let injected = if total_chars > 0 {
+        total_chars.max(item_chars)
+    } else {
+        item_chars
+    };
     let duplicate_chars: i64 = scored.iter().filter(|v| v.duplicate).map(|v| v.chars).sum();
     let noise_chars: i64 = scored
         .iter()
@@ -829,7 +832,8 @@ pub fn averages(rows: &[&QualityRow]) -> Averages {
         noise: mean(rows.iter().filter_map(|r| r.quality.noise)),
         missing: mean(rows.iter().filter_map(|r| r.quality.missing_ratio)),
         tokens: mean(rows.iter().map(|r| r.tokens as f64)).map(f64::round),
-        duration_ms: mean(rows.iter().filter_map(|r| r.duration_ms.map(|d| d as f64))).map(f64::round),
+        duration_ms: mean(rows.iter().filter_map(|r| r.duration_ms.map(|d| d as f64)))
+            .map(f64::round),
         partial_calls: rows.iter().filter(|r| r.partial).count() as i64,
         observed_calls: rows.iter().filter(|r| r.quality.observed).count() as i64,
     }
@@ -851,7 +855,11 @@ pub fn bucket_start(at: i64, week: bool) -> i64 {
 pub fn trend(rows: &[QualityRow], week: bool, by_agent: bool) -> Vec<TrendBucket> {
     let mut groups: BTreeMap<(i64, String), Vec<&QualityRow>> = BTreeMap::new();
     for row in rows {
-        let agent = if by_agent { row.agent.clone() } else { "all".into() };
+        let agent = if by_agent {
+            row.agent.clone()
+        } else {
+            "all".into()
+        };
         groups
             .entry((bucket_start(row.at, week), agent))
             .or_default()
@@ -907,7 +915,8 @@ fn preflight_select(manifest: bool) -> String {
     )
 }
 
-const PREFLIGHT_WHERE: &str = "c.project = ?1 AND c.tool = 'ax_preflight' AND c.internal = 0 AND c.ok = 1
+const PREFLIGHT_WHERE: &str =
+    "c.project = ?1 AND c.tool = 'ax_preflight' AND c.internal = 0 AND c.ok = 1
      AND c.created_at >= ?2 AND (?3 IS NULL OR c.id < ?3)";
 
 fn preflight_row(row: &sqlx::sqlite::SqliteRow) -> Result<PreflightRow, sqlx::Error> {
@@ -1024,7 +1033,8 @@ async fn score_row(
     let (items, partial) = items_of(row.manifest.as_deref(), row.preview.as_deref());
     let (later, reported, next, earlier) = match row.session_id.as_deref() {
         Some(session) => {
-            let (later, reported, next) = turn_after(pool, project, session, row.id, row.at).await?;
+            let (later, reported, next) =
+                turn_after(pool, project, session, row.id, row.at).await?;
             let earlier = earlier_items(pool, manifest, project, session, row.id, row.at).await;
             (later, reported, next, earlier)
         }
@@ -1204,7 +1214,11 @@ pub async fn quality_window(
 }
 
 /// [`quality_rows_since_in`] on the usage database.
-pub async fn quality_rows_since(project: &str, since: i64, cap: i64) -> Result<Vec<QualityRow>, String> {
+pub async fn quality_rows_since(
+    project: &str,
+    since: i64,
+    cap: i64,
+) -> Result<Vec<QualityRow>, String> {
     let pool = crate::store::open_pool().await.map_err(|e| e.to_string())?;
     quality_rows_since_in(&pool, project, since, cap).await
 }

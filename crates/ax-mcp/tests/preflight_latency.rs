@@ -108,7 +108,8 @@ async fn preflight_on_a_real_copy_does_not_wait_for_a_writer() {
     std::env::set_var("AX_DB_BUSY_TIMEOUT_SECS", "5");
     let root = std::path::PathBuf::from(root);
     let mut ax = Ax::open(&root).await.unwrap();
-    let prompt = "Fix how ax answers TOPIC questions in AX Admin History chat (ax_history / plan_history)";
+    let prompt =
+        "Fix how ax answers TOPIC questions in AX Admin History chat (ax_history / plan_history)";
     ToolHandler::call_tool(&mut ax, "ax_preflight", json!({ "prompt": prompt }))
         .await
         .unwrap();
@@ -129,7 +130,11 @@ async fn preflight_on_a_real_copy_does_not_wait_for_a_writer() {
         )
         .await
         .unwrap();
-        println!("preflight took {:?}; timings {}", started.elapsed(), reply["timings"]);
+        println!(
+            "preflight took {:?}; timings {}",
+            started.elapsed(),
+            reply["timings"]
+        );
     }
     sqlx::query("ROLLBACK").execute(&mut writer).await.unwrap();
 }

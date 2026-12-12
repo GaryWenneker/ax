@@ -212,7 +212,12 @@ fn existed_before(file: &str, at: i64) -> bool {
         .is_some_and(|first| first * 1000 < at)
 }
 
-async fn cases(usage: &SqlitePool, projects: &[String], days: i64, indexed: &BTreeSet<String>) -> (usize, Vec<Case>) {
+async fn cases(
+    usage: &SqlitePool,
+    projects: &[String],
+    days: i64,
+    indexed: &BTreeSet<String>,
+) -> (usize, Vec<Case>) {
     let native = native_files();
     let newest: i64 = sqlx::query_scalar("SELECT MAX(created_at) FROM mcp_call_log")
         .fetch_one(usage)
@@ -310,7 +315,8 @@ async fn cases(usage: &SqlitePool, projects: &[String], days: i64, indexed: &BTr
         if let Some(files) = native.get(&id) {
             case.files.extend(files.iter().cloned());
         }
-        case.files.retain(|f| indexed.contains(f) && existed_before(f, at));
+        case.files
+            .retain(|f| indexed.contains(f) && existed_before(f, at));
         if !case.files.is_empty() {
             out.push(case);
         }
@@ -374,7 +380,9 @@ async fn preflight_injects_the_code_the_turn_fetched() {
         .and_then(|d| d.parse().ok())
         .unwrap_or(7);
     let usage = read_only(Path::new(&usage_db)).await;
-    let ax = ax_core::Ax::open(&root).await.expect("open the eval project copy");
+    let ax = ax_core::Ax::open(&root)
+        .await
+        .expect("open the eval project copy");
     // With AX_MODELS_DIR (a search-by-meaning model on), embed the copy's
     // symbols first: preflight ranks stored vectors and never embeds itself.
     if std::env::var_os("AX_EVAL_EMBED").is_some() {
@@ -406,12 +414,19 @@ async fn preflight_injects_the_code_the_turn_fetched() {
         "{calls} preflight calls in {days} days; {} have a later fetch of indexed code",
         cases.len()
     );
-    assert!(!cases.is_empty(), "no cases: check AX_EVAL_PROJECTS and the copy");
+    assert!(
+        !cases.is_empty(),
+        "no cases: check AX_EVAL_PROJECTS and the copy"
+    );
     drop(ax);
     // The wire path an agent uses (session state, lean structured output).
     let mut engine = ax_mcp::McpEngine::with_project_root(root.clone());
     // Warm up (opening the policy and the source store), not measured.
-    preflight(&mut engine, json!({"prompt": "warm up", "session": "eval-warm"})).await;
+    preflight(
+        &mut engine,
+        json!({"prompt": "warm up", "session": "eval-warm"}),
+    )
+    .await;
     let (mut hits, mut tokens, mut later_tokens) = (0usize, 0usize, 0usize);
     let mut latencies = Vec::new();
     for case in &cases {
@@ -433,7 +448,10 @@ async fn preflight_injects_the_code_the_turn_fetched() {
             println!("  contextBudget: {}", reply["contextBudget"]);
             println!("  timings: {}", reply["timings"]);
             let _ = std::fs::write(Path::new(&dir).join(format!("{}.md", case.id)), &inject);
-            let _ = std::fs::write(Path::new(&dir).join(format!("{}-later.md", case.id)), &later);
+            let _ = std::fs::write(
+                Path::new(&dir).join(format!("{}-later.md", case.id)),
+                &later,
+            );
         }
         println!(
             "\n[#{}] {} tokens (later turn {}), {} ms — {}\n  prompt: {}\n  expected: {:?} {:?}",
@@ -479,7 +497,10 @@ async fn preflight(engine: &mut ax_mcp::McpEngine, args: Value) -> (String, Valu
 
 #[test]
 fn paths_of_worktrees_and_checkouts_name_the_same_file() {
-    assert_eq!(normalize("ax-wt/pi-merged/crates/a/src/b.rs"), "crates/a/src/b.rs");
+    assert_eq!(
+        normalize("ax-wt/pi-merged/crates/a/src/b.rs"),
+        "crates/a/src/b.rs"
+    );
     assert_eq!(normalize("ax/crates/a/src/b.rs"), "crates/a/src/b.rs");
     assert_eq!(
         normalize("ax/.claude/worktrees/agent-1/crates/a/src/b.rs"),
@@ -490,10 +511,15 @@ fn paths_of_worktrees_and_checkouts_name_the_same_file() {
         normalize("/Users/gary/io/ax-wt/history-extras/crates/a/src/b.rs"),
         "crates/a/src/b.rs"
     );
-    assert_eq!(normalize("/Users/gary/io/ax/crates/a/src/b.rs"), "crates/a/src/b.rs");
+    assert_eq!(
+        normalize("/Users/gary/io/ax/crates/a/src/b.rs"),
+        "crates/a/src/b.rs"
+    );
     assert!(!distinctive("filter") && distinctive("plan_history") && distinctive("QualityRow"));
     assert_eq!(
-        reply_targets("## Entry 1: ax/crates/x/src/y.rs::run (Function) — a\n- crates/z.rs::Thing — b"),
+        reply_targets(
+            "## Entry 1: ax/crates/x/src/y.rs::run (Function) — a\n- crates/z.rs::Thing — b"
+        ),
         vec![
             ("crates/x/src/y.rs".to_string(), Some("run".to_string())),
             ("crates/z.rs".to_string(), Some("Thing".to_string()))

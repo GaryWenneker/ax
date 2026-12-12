@@ -496,7 +496,10 @@ mod tests {
     #[test]
     fn credentials_are_stripped_from_remotes() {
         assert_eq!(
-            strip_credentials(&format!("https://gary:{}@github.com/acme/app.git", "not-a-real-token")),
+            strip_credentials(&format!(
+                "https://gary:{}@github.com/acme/app.git",
+                "not-a-real-token"
+            )),
             "https://github.com/acme/app.git"
         );
         assert_eq!(

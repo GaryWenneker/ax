@@ -41,8 +41,14 @@ fn kv_truncate(kv: &Kv, len: usize) -> Result<Kv, String> {
             layer
                 .as_ref()
                 .map(|(k, v)| -> Result<(Tensor, Tensor), String> {
-                    let k = k.narrow(2, 0, len).and_then(|t| t.contiguous()).map_err(err)?;
-                    let v = v.narrow(2, 0, len).and_then(|t| t.contiguous()).map_err(err)?;
+                    let k = k
+                        .narrow(2, 0, len)
+                        .and_then(|t| t.contiguous())
+                        .map_err(err)?;
+                    let v = v
+                        .narrow(2, 0, len)
+                        .and_then(|t| t.contiguous())
+                        .map_err(err)?;
                     Ok((k, v))
                 })
                 .transpose()
@@ -85,7 +91,9 @@ fn device() -> Device {
 /// Which device the loaded model runs on ("metal" or "cpu"); None when none is loaded.
 pub(super) fn device_name() -> Option<&'static str> {
     let guard = MODEL.try_lock().ok()?;
-    guard.as_ref().map(|l| if l.device.is_metal() { "metal" } else { "cpu" })
+    guard
+        .as_ref()
+        .map(|l| if l.device.is_metal() { "metal" } else { "cpu" })
 }
 
 fn load(spec: &'static ModelSpec) -> Result<Loaded, String> {
@@ -265,7 +273,10 @@ fn run(
         if system == super::SYSTEM_PROMPT {
             // The reaction: the model picks among the reactions ax shows (the one whose
             // first token it rates highest), so the first line is always one emoji.
-            let scores: Vec<f32> = logits.to_device(&Device::Cpu).and_then(|l| l.to_vec1()).map_err(err)?;
+            let scores: Vec<f32> = logits
+                .to_device(&Device::Cpu)
+                .and_then(|l| l.to_vec1())
+                .map_err(err)?;
             let mut best: Option<(f32, Vec<u32>)> = None;
             for emoji in super::REACTIONS {
                 let ids = tokens(m, emoji)?;
@@ -309,9 +320,12 @@ fn run(
             // Penalise every token already written (not only the last few): a summary that
             // says the same thing twice is worse than a short one.
             let from = out.len().saturating_sub(REPEAT_WINDOW);
-            let logits =
-                candle_transformers::utils::apply_repeat_penalty(&logits, REPEAT_PENALTY, &out[from..])
-                    .map_err(err)?;
+            let logits = candle_transformers::utils::apply_repeat_penalty(
+                &logits,
+                REPEAT_PENALTY,
+                &out[from..],
+            )
+            .map_err(err)?;
             next = sampler.sample(&logits).map_err(err)?;
         }
         if trace {

@@ -14,7 +14,6 @@ use std::collections::BTreeSet;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-
 /// Lines in the block, at most.
 pub const MAX_LINES: usize = 8;
 /// Names looked up, at most.
@@ -56,7 +55,10 @@ pub fn named(prompt: &str) -> (Vec<String>, Vec<String>) {
     let mut seen = BTreeSet::new();
     symbols.retain(|s| s.len() >= 4 && seen.insert(s.clone()));
     let mut seen = BTreeSet::new();
-    let files = files.into_iter().filter(|f| seen.insert(f.clone())).collect();
+    let files = files
+        .into_iter()
+        .filter(|f| seen.insert(f.clone()))
+        .collect();
     (symbols, files)
 }
 
@@ -105,7 +107,9 @@ pub async fn block(pool: &sqlx::SqlitePool, prompt: &str) -> Option<String> {
     let mut lines = if symbols.is_empty() && files.is_empty() {
         Vec::new()
     } else {
-        tokio::time::timeout(BUDGET, lookup).await.unwrap_or_default()
+        tokio::time::timeout(BUDGET, lookup)
+            .await
+            .unwrap_or_default()
     };
     lines.truncate(MAX_LINES);
     let meaning = tokio::time::timeout(MEANING_BUDGET, by_meaning(pool, prompt))
@@ -113,7 +117,11 @@ pub async fn block(pool: &sqlx::SqlitePool, prompt: &str) -> Option<String> {
         .unwrap_or_default();
     let meaning: Vec<String> = meaning
         .into_iter()
-        .filter(|line| !lines.iter().any(|l| l.contains(line.split(" — ").nth(1).unwrap_or("-"))))
+        .filter(|line| {
+            !lines
+                .iter()
+                .any(|l| l.contains(line.split(" — ").nth(1).unwrap_or("-")))
+        })
         .collect();
     if lines.is_empty() && meaning.is_empty() {
         return None;
@@ -132,7 +140,9 @@ pub async fn block(pool: &sqlx::SqlitePool, prompt: &str) -> Option<String> {
         text.push_str(&meaning.join("\n"));
         text.push('\n');
     }
-    text.push_str("\nOpen with `ax_node` (symbol) or `ax_explore`; no need to search for these first.");
+    text.push_str(
+        "\nOpen with `ax_node` (symbol) or `ax_explore`; no need to search for these first.",
+    );
     Some(text)
 }
 
@@ -148,20 +158,20 @@ async fn by_meaning(pool: &sqlx::SqlitePool, prompt: &str) -> Vec<String> {
     else {
         return Vec::new();
     };
-    let Ok(hits) = code::rank(pool, spec.id, spec.min_score - 0.04, &q, MEANING_LINES * 3).await else {
+    let Ok(hits) = code::rank(pool, spec.id, spec.min_score - 0.04, &q, MEANING_LINES * 3).await
+    else {
         return Vec::new();
     };
     let mut lines = Vec::new();
     let mut files = BTreeSet::new();
     for hit in hits {
-        let row: Option<(String, String, String, i64)> = sqlx::query_as(
-            "SELECT name, kind, file_path, start_line FROM nodes WHERE id = ?1",
-        )
-        .bind(&hit.id)
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten();
+        let row: Option<(String, String, String, i64)> =
+            sqlx::query_as("SELECT name, kind, file_path, start_line FROM nodes WHERE id = ?1")
+                .bind(&hit.id)
+                .fetch_optional(pool)
+                .await
+                .ok()
+                .flatten();
         let Some((name, kind, path, line)) = row else {
             continue;
         };
@@ -188,13 +198,22 @@ mod tests {
         assert!(symbols.contains(&"plan_history".to_string()), "{symbols:?}");
         assert!(symbols.contains(&"statusline".to_string()), "{symbols:?}");
         assert!(symbols.contains(&"QualityRow".to_string()), "{symbols:?}");
-        assert!(!symbols.iter().any(|s| s == "Ok" || s == "Fix"), "{symbols:?}");
-        assert_eq!(files, vec!["crates/ax-usage/src/topic_search.rs".to_string()]);
+        assert!(
+            !symbols.iter().any(|s| s == "Ok" || s == "Fix"),
+            "{symbols:?}"
+        );
+        assert_eq!(
+            files,
+            vec!["crates/ax-usage/src/topic_search.rs".to_string()]
+        );
     }
 
     #[test]
     fn plain_language_names_nothing() {
         let (symbols, files) = named("Wat is het weer morgen? Maak de lijst sneller.");
-        assert!(symbols.is_empty() && files.is_empty(), "{symbols:?} {files:?}");
+        assert!(
+            symbols.is_empty() && files.is_empty(),
+            "{symbols:?} {files:?}"
+        );
     }
 }

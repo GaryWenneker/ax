@@ -14,7 +14,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use super::{file_stamp, rfc3339_ms, safety, spoken_prompt, ChatTurn, SessionData, SessionRef, SourceHome};
+use super::{
+    file_stamp, rfc3339_ms, safety, spoken_prompt, ChatTurn, SessionData, SessionRef, SourceHome,
+};
 
 pub fn root(home: &SourceHome) -> PathBuf {
     home.home.join(".gemini").join("tmp")
@@ -155,12 +157,20 @@ fn apply_patch(messages: &mut Vec<Value>, patch: &Value) {
 fn text_of(content: &Value) -> String {
     match content {
         Value::String(text) => text.clone(),
-        Value::Array(parts) => parts.iter().map(text_of).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n"),
+        Value::Array(parts) => parts
+            .iter()
+            .map(text_of)
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n"),
         Value::Object(part) => {
             if part.get("thought").and_then(Value::as_bool) == Some(true) {
                 return String::new();
             }
-            part.get("text").and_then(Value::as_str).unwrap_or("").to_string()
+            part.get("text")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string()
         }
         _ => String::new(),
     }

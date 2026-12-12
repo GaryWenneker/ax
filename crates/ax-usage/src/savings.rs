@@ -779,7 +779,17 @@ pub async fn mcp_call_window(
     session: Option<&str>,
     outcome: Option<&str>,
 ) -> Result<Vec<McpCallLogEntry>, String> {
-    query_mcp_calls_where(project, limit, before, tool, session, None, offset.max(0), outcome).await
+    query_mcp_calls_where(
+        project,
+        limit,
+        before,
+        tool,
+        session,
+        None,
+        offset.max(0),
+        outcome,
+    )
+    .await
 }
 
 /// How many calls of the call log match: the total a virtual list scrolls over.
@@ -3895,17 +3905,44 @@ mod tests {
                 .await
                 .unwrap();
         }
-        assert_eq!(mcp_call_count("/p", None, None, None, None).await.unwrap(), 250);
-        assert_eq!(mcp_call_count("/p", None, Some("ax_explore"), None, None).await.unwrap(), 125);
-        assert_eq!(mcp_call_count("/p", None, None, None, Some("failed")).await.unwrap(), 25);
-        assert_eq!(mcp_call_count("/p", None, None, None, Some("saving")).await.unwrap(), 50);
-        assert_eq!(mcp_call_count("/other", None, None, None, None).await.unwrap(), 0);
+        assert_eq!(
+            mcp_call_count("/p", None, None, None, None).await.unwrap(),
+            250
+        );
+        assert_eq!(
+            mcp_call_count("/p", None, Some("ax_explore"), None, None)
+                .await
+                .unwrap(),
+            125
+        );
+        assert_eq!(
+            mcp_call_count("/p", None, None, None, Some("failed"))
+                .await
+                .unwrap(),
+            25
+        );
+        assert_eq!(
+            mcp_call_count("/p", None, None, None, Some("saving"))
+                .await
+                .unwrap(),
+            50
+        );
+        assert_eq!(
+            mcp_call_count("/other", None, None, None, None)
+                .await
+                .unwrap(),
+            0
+        );
 
-        let head = mcp_call_window("/p", Some(100), 0, None, None, None, None).await.unwrap();
+        let head = mcp_call_window("/p", Some(100), 0, None, None, None, None)
+            .await
+            .unwrap();
         assert_eq!(head.len(), 100);
         // The last window: the 50 oldest calls, newest first, with nothing read in between.
         let pin = head[0].id + 1;
-        let last = mcp_call_window("/p", Some(100), 200, Some(pin), None, None, None).await.unwrap();
+        let last = mcp_call_window("/p", Some(100), 200, Some(pin), None, None, None)
+            .await
+            .unwrap();
         assert_eq!(last.len(), 50);
         assert!(last.windows(2).all(|w| w[0].id > w[1].id));
         assert_eq!(last.first().unwrap().id, head.last().unwrap().id - 101);
@@ -3915,11 +3952,23 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        let again = mcp_call_window("/p", Some(100), 200, Some(pin), None, None, None).await.unwrap();
-        assert_eq!(again.iter().map(|c| c.id).collect::<Vec<_>>(), last.iter().map(|c| c.id).collect::<Vec<_>>());
-        assert_eq!(mcp_call_count("/p", Some(pin), None, None, None).await.unwrap(), 250);
+        let again = mcp_call_window("/p", Some(100), 200, Some(pin), None, None, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            again.iter().map(|c| c.id).collect::<Vec<_>>(),
+            last.iter().map(|c| c.id).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            mcp_call_count("/p", Some(pin), None, None, None)
+                .await
+                .unwrap(),
+            250
+        );
         // Filters hold in the window too.
-        let failed = mcp_call_window("/p", Some(100), 20, None, None, None, Some("failed")).await.unwrap();
+        let failed = mcp_call_window("/p", Some(100), 20, None, None, None, Some("failed"))
+            .await
+            .unwrap();
         assert_eq!(failed.len(), 5);
         assert!(failed.iter().all(|c| !c.ok));
     }

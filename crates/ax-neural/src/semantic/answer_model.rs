@@ -401,7 +401,8 @@ fn period_days(history: &Value) -> Vec<Value> {
     if chats.is_none() && commits.is_none() {
         return Vec::new();
     }
-    let mut days: std::collections::BTreeMap<String, (Vec<Value>, Vec<Value>, u64)> = Default::default();
+    let mut days: std::collections::BTreeMap<String, (Vec<Value>, Vec<Value>, u64)> =
+        Default::default();
     for chat in chats.into_iter().flatten() {
         let turns = chat.get("turns").and_then(Value::as_array);
         let last = turns
@@ -769,7 +770,11 @@ pub fn conversation_block(conversation: Option<&Value>) -> String {
             let assistant = text(t, "role") == "assistant";
             // ax's own earlier answers stay short: a small model copies a long one line by
             // line instead of answering the follow-up.
-            let cap = if assistant { ASSISTANT_TURN_CHARS } else { CONVERSATION_CHARS };
+            let cap = if assistant {
+                ASSISTANT_TURN_CHARS
+            } else {
+                CONVERSATION_CHARS
+            };
             let said = clip(text(t, "text").trim(), cap);
             if said.is_empty() {
                 return None;
@@ -1130,7 +1135,9 @@ pub fn start_generation(
     // (`cli_backend`); search terms and preflight stay on the local model.
     if kind == JobKind::Answer && data.get("evidence").is_some() {
         if let Some(vendor) = super::cli_backend::chosen() {
-            return Ok(start_cli_generation(vendor, label, system, user, max_tokens, data));
+            return Ok(start_cli_generation(
+                vendor, label, system, user, max_tokens, data,
+            ));
         }
     }
     let spec = available().ok_or_else(|| "no answer model is installed and on".to_string())?;
@@ -1216,7 +1223,8 @@ fn start_cli_generation(
                             sink.set_data("backend", json!("local"));
                             #[cfg(feature = "neural-answer")]
                             {
-                                let result = engine::generate(spec, system, &user, max_tokens, &sink);
+                                let result =
+                                    engine::generate(spec, system, &user, max_tokens, &sink);
                                 sink.finish(result);
                             }
                             #[cfg(not(feature = "neural-answer"))]
@@ -1403,7 +1411,15 @@ mod tests {
         ));
         assert!(ctx.contains("[2] 2026-12-10 commit: Vault: keep engrams (#42)\n"));
         assert!(!ctx.contains("skipped") && !ctx.contains("raw"), "{ctx}");
-        for needle in ["[2][5]", "past tense", "Merge facts", "not about the topic", "a period without numbers", "Do not copy a request", "never say there was none"] {
+        for needle in [
+            "[2][5]",
+            "past tense",
+            "Merge facts",
+            "not about the topic",
+            "a period without numbers",
+            "Do not copy a request",
+            "never say there was none",
+        ] {
             assert!(SYSTEM_PROMPT.contains(needle), "{needle}");
         }
     }
@@ -1417,9 +1433,18 @@ mod tests {
             "commits": [{"atMs": at, "hash": "27aec47", "subject": "Ledger: never floats (#42)"}]
         });
         let (ctx, _) = build_context(Some(&history), None, 10_000);
-        assert!(ctx.contains("- chat \"Round invoice totals\" (1 turns)"), "{ctx}");
-        assert!(ctx.contains("- commit: Ledger: never floats (#42)"), "{ctx}");
-        assert!(ctx.contains(&format!("Day {} (1 requests)", day_of(at))), "{ctx}");
+        assert!(
+            ctx.contains("- chat \"Round invoice totals\" (1 turns)"),
+            "{ctx}"
+        );
+        assert!(
+            ctx.contains("- commit: Ledger: never floats (#42)"),
+            "{ctx}"
+        );
+        assert!(
+            ctx.contains(&format!("Day {} (1 requests)", day_of(at))),
+            "{ctx}"
+        );
         assert_ne!(ctx.trim(), "(nothing found)");
     }
 
@@ -1494,7 +1519,8 @@ mod tests {
     fn a_prompt_example_never_survives_grounding() {
         // Evidence that would let the example through the fact check (no names or numbers to
         // miss), and the model copying the prompt's examples word for word.
-        let evidence = "2026-12-11 chat: Work on the admin\n2026-12-11 commit: Admin: smaller buttons";
+        let evidence =
+            "2026-12-11 chat: Work on the admin\n2026-12-11 commit: Admin: smaller buttons";
         let (id, sink) = register_job(
             JobKind::Answer,
             "q",
@@ -1509,11 +1535,20 @@ mod tests {
         assert!(!text.to_lowercase().contains("ledger"), "{text}");
         assert!(v["dropped"].as_u64().unwrap() >= 2);
         for example in PROMPT_EXAMPLES {
-            assert!(!SYSTEM_PROMPT.to_lowercase().contains("stored agent turns"), "{example}");
+            assert!(
+                !SYSTEM_PROMPT.to_lowercase().contains("stored agent turns"),
+                "{example}"
+            );
         }
         // When the evidence itself holds the words, the line is real work and stays.
-        let (kept, n) = drop_prompt_examples("- Stored agent turns in the vault [1]", "[1] commit: Stored agent turns in the vault");
-        assert_eq!((kept.as_str(), n), ("- Stored agent turns in the vault [1]", 0));
+        let (kept, n) = drop_prompt_examples(
+            "- Stored agent turns in the vault [1]",
+            "[1] commit: Stored agent turns in the vault",
+        );
+        assert_eq!(
+            (kept.as_str(), n),
+            ("- Stored agent turns in the vault [1]", 0)
+        );
     }
 
     #[test]
@@ -1525,12 +1560,22 @@ mod tests {
         assert_eq!(n, 2);
         // The engine stops as soon as a second line opens with the same words.
         assert!(repeats_earlier_line("- Op vrijdag 11 december werkte je in 5 chats (40 verzoeken)\n- Op vrijdag 11 december werkte je in 5 chats"));
-        assert!(!repeats_earlier_line("- Op vrijdag 11 december werkte je in 5 chats\n- Op vrijdag"));
+        assert!(!repeats_earlier_line(
+            "- Op vrijdag 11 december werkte je in 5 chats\n- Op vrijdag"
+        ));
         // A whole short line said again counts too; different work does not.
-        assert!(repeats_earlier_line("- Fixed the build\n- Fixed the build\n"));
-        assert!(!repeats_earlier_line("- Fixed the build [1]\n- Fixed the docs [2]\n"));
-        assert!(!repeats_earlier_line("👍\n- Added history search [1]\n- Added the project memory page [2]"));
-        let (kept, n) = drop_repeated_lines("👍\n- Added history search [1]\n- Added the project memory page [2]");
+        assert!(repeats_earlier_line(
+            "- Fixed the build\n- Fixed the build\n"
+        ));
+        assert!(!repeats_earlier_line(
+            "- Fixed the build [1]\n- Fixed the docs [2]\n"
+        ));
+        assert!(!repeats_earlier_line(
+            "👍\n- Added history search [1]\n- Added the project memory page [2]"
+        ));
+        let (kept, n) = drop_repeated_lines(
+            "👍\n- Added history search [1]\n- Added the project memory page [2]",
+        );
         assert_eq!((kept.lines().count(), n), (3, 0));
     }
 
@@ -1543,7 +1588,12 @@ mod tests {
         let long = "Op vrijdag werkte je in 5 chats. ".repeat(30);
         let earlier = json!([{"role": "user", "text": "wat deed je gisteren"}, {"role": "assistant", "text": long}]);
         let first = answer_request("wat deed je gisteren", Some(&history), None, None);
-        let follow = answer_request("kan je dat groeperen?", Some(&history), None, Some(&earlier));
+        let follow = answer_request(
+            "kan je dat groeperen?",
+            Some(&history),
+            None,
+            Some(&earlier),
+        );
         // The follow-up starts with the same tokens as the first question (its facts), so
         // the engine reuses their KV cache.
         let facts_end = first.find("QUESTION:").unwrap();
@@ -1551,7 +1601,10 @@ mod tests {
         assert!(follow.find("EARLIER IN THIS CHAT").unwrap() > facts_end - 1);
         // ax's long earlier answer is clipped; the title is not repeated as a request.
         let ax_line = follow.lines().find(|l| l.starts_with("ax: ")).unwrap();
-        assert!(ax_line.chars().count() <= ASSISTANT_TURN_CHARS + 4, "{ax_line}");
+        assert!(
+            ax_line.chars().count() <= ASSISTANT_TURN_CHARS + 4,
+            "{ax_line}"
+        );
         assert_eq!(first.matches("History page").count(), 1, "{first}");
         // A period gets the short-summary note; a search does not.
         assert!(first.contains("at most 4 short bullets"));
@@ -1615,18 +1668,37 @@ mod period_probe {
         let path = std::env::var("HISTORY_JSON").expect("HISTORY_JSON");
         let history: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         let q = std::env::var("Q").unwrap_or("wat deed je gisteren".into());
-        let runs: usize = std::env::var("RUNS").ok().and_then(|r| r.parse().ok()).unwrap_or(3);
+        let runs: usize = std::env::var("RUNS")
+            .ok()
+            .and_then(|r| r.parse().ok())
+            .unwrap_or(3);
         let (context, _) = build_context(Some(&history), None, CONTEXT_CAP);
-        println!("CONTEXT ({} chars):\n{}", context.len(), context.chars().take(1500).collect::<String>());
+        println!(
+            "CONTEXT ({} chars):\n{}",
+            context.len(),
+            context.chars().take(1500).collect::<String>()
+        );
         let mut kept = 0;
         for i in 0..runs {
             let mut out = String::new();
             let stop = AtomicBool::new(false);
-            generate_blocking(SYSTEM_PROMPT, &user_block(&answer_user_turn(&q, &context)), 400, &mut |t| out.push_str(t), &stop).unwrap();
+            generate_blocking(
+                SYSTEM_PROMPT,
+                &user_block(&answer_user_turn(&q, &context)),
+                400,
+                &mut |t| out.push_str(t),
+                &stop,
+            )
+            .unwrap();
             let (_, text) = split_reaction(&out);
             let checked = super::super::grounded::check_answer(&text, &context, &q, is_dutch(&q));
-            if !checked.empty { kept += 1; }
-            println!("--- run {i}: dropped {} empty {}\n{out}\n=> {}", checked.dropped, checked.empty, checked.text);
+            if !checked.empty {
+                kept += 1;
+            }
+            println!(
+                "--- run {i}: dropped {} empty {}\n{out}\n=> {}",
+                checked.dropped, checked.empty, checked.text
+            );
         }
         println!("SURVIVED {kept}/{runs}");
     }

@@ -774,26 +774,39 @@ async fn an_offset_reads_any_window_and_counts_every_matching_run() {
         .await;
     }
     // Without an offset nothing is counted: the page stays as cheap as before.
-    let first = runs::list_runs_page(&f.pool, &RunFilter::default(), 100).await.unwrap();
+    let first = runs::list_runs_page(&f.pool, &RunFilter::default(), 100)
+        .await
+        .unwrap();
     assert_eq!(first.total, None);
     let window = |offset: i64, state: Option<&str>| RunFilter {
         offset: Some(offset),
         state: state.map(str::to_string),
         ..RunFilter::default()
     };
-    let head = runs::list_runs_page(&f.pool, &window(0, None), 100).await.unwrap();
+    let head = runs::list_runs_page(&f.pool, &window(0, None), 100)
+        .await
+        .unwrap();
     assert_eq!(head.total, Some(250));
     assert_eq!(ids(&head), ids(&first));
     // The last window: the 50 oldest runs, newest first.
-    let last = runs::list_runs_page(&f.pool, &window(200, None), 100).await.unwrap();
+    let last = runs::list_runs_page(&f.pool, &window(200, None), 100)
+        .await
+        .unwrap();
     assert_eq!(last.total, Some(250));
     assert_eq!(last.runs.len(), 50);
     assert_eq!(last.runs.first().unwrap().id, "run-200");
     assert_eq!(last.runs.last().unwrap().id, "run-249");
     // A filter counts only what it keeps, in the window and in the total.
-    let failed = runs::list_runs_page(&f.pool, &window(40, Some("failed")), 100).await.unwrap();
+    let failed = runs::list_runs_page(&f.pool, &window(40, Some("failed")), 100)
+        .await
+        .unwrap();
     assert_eq!(failed.total, Some(50));
     assert_eq!(failed.runs.len(), 10);
     assert!(failed.runs.iter().all(|run| run.state == RunState::Failed));
-    assert_eq!(runs::count_runs(&f.pool, &window(0, Some("failed"))).await.unwrap(), 50);
+    assert_eq!(
+        runs::count_runs(&f.pool, &window(0, Some("failed")))
+            .await
+            .unwrap(),
+        50
+    );
 }

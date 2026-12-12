@@ -559,11 +559,13 @@ async fn chat_import_counts_match_on_cli_and_mcp() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis() as i64;
-    sqlx::query("INSERT OR REPLACE INTO ax_chat_import_run (vendor, last_run_ms) VALUES ('*auto', ?)")
-        .bind(now + 3_600_000)
-        .execute(&usage)
-        .await
-        .unwrap();
+    sqlx::query(
+        "INSERT OR REPLACE INTO ax_chat_import_run (vendor, last_run_ms) VALUES ('*auto', ?)",
+    )
+    .bind(now + 3_600_000)
+    .execute(&usage)
+    .await
+    .unwrap();
     let session = format!("parity-{}", std::process::id());
     let rollout = isolated_home().join(format!(
         ".codex/sessions/2026/12/01/rollout-2026-12-01T10-00-00-{session}.jsonl"
@@ -646,7 +648,10 @@ async fn chat_import_counts_match_on_cli_and_mcp() {
     let row = &page["preview"]["rows"][0];
     assert_eq!(row["vendor"], "codex", "{page}");
     assert_eq!(row["newTurns"], 2, "{page}");
-    assert!(row["sessionId"].as_str().unwrap().starts_with("cx_"), "{page}");
+    assert!(
+        row["sessionId"].as_str().unwrap().starts_with("cx_"),
+        "{page}"
+    );
 
     let done = run_ax(
         &root,

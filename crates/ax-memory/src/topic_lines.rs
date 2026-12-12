@@ -415,7 +415,10 @@ mod tests {
         let secret = add(
             root,
             "deploy",
-            &format!("Use the token {} for deploys", concat!("gh", "p_", "abcdefghijklmnopqrstuvwxyz0123456789")),
+            &format!(
+                "Use the token {} for deploys",
+                concat!("gh", "p_", "abcdefghijklmnopqrstuvwxyz0123456789")
+            ),
             Some(&turn()),
         );
         assert!(matches!(secret, Outcome::Rejected { .. }), "{secret:?}");

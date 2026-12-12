@@ -543,12 +543,20 @@ mod tests {
     #[test]
     fn a_rule_the_connection_already_received_is_a_one_line_reminder() {
         let rules = vec![
-            rule("build-gate", true, "# Build only after a yes\n\nLong body WITH DETAIL"),
+            rule(
+                "build-gate",
+                true,
+                "# Build only after a yes\n\nLong body WITH DETAIL",
+            ),
             rule("changed", true, "NEW TEXT"),
             rule("matched", false, "CONTEXTUAL BODY"),
         ];
         let earlier = vec![
-            rule("build-gate", true, "# Build only after a yes\n\nLong body WITH DETAIL"),
+            rule(
+                "build-gate",
+                true,
+                "# Build only after a yes\n\nLong body WITH DETAIL",
+            ),
             rule("changed", true, "OLD TEXT"),
             rule("matched", false, "CONTEXTUAL BODY"),
         ];
@@ -560,15 +568,25 @@ mod tests {
         let out = format_inject_block_with(&rules, &[], 16_000, opts);
         assert!(!out.text.contains("WITH DETAIL"), "{}", out.text);
         assert!(
-            out.text.contains("- [CRITICAL] build-gate: Build only after a yes"),
+            out.text
+                .contains("- [CRITICAL] build-gate: Build only after a yes"),
             "{}",
             out.text
         );
         assert!(out.text.contains("ax_guard"), "{}", out.text);
-        assert!(out.text.contains("NEW TEXT"), "a changed rule is sent in full");
-        assert!(out.text.contains("CONTEXTUAL BODY"), "only always-apply rules are reminded");
+        assert!(
+            out.text.contains("NEW TEXT"),
+            "a changed rule is sent in full"
+        );
+        assert!(
+            out.text.contains("CONTEXTUAL BODY"),
+            "only always-apply rules are reminded"
+        );
         // A reminder is not a delivery: the full body was recorded earlier.
-        assert!(!out.delivered.iter().any(|(k, _)| k == &rule_key("build-gate")));
+        assert!(!out
+            .delivered
+            .iter()
+            .any(|(k, _)| k == &rule_key("build-gate")));
     }
 
     #[test]

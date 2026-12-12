@@ -4318,8 +4318,7 @@ async fn history_chat_import_tool(action: &str, params: &Value) -> Result<Value,
             (None, None) => None,
             (offset, limit) => Some((offset.unwrap_or(0), limit.unwrap_or(100))),
         };
-        let mut status =
-            cs::job_status(&id, range).ok_or_else(|| format!("no import job {id}"))?;
+        let mut status = cs::job_status(&id, range).ok_or_else(|| format!("no import job {id}"))?;
         status["text"] = json!(chat_job_text(&status));
         return Ok(status);
     }

@@ -1852,7 +1852,10 @@ mod policy_integration {
             1,
             "{sub}"
         );
-        assert!(sub.contains("- [WARNING] alpha: Rule alpha applies"), "{sub}");
+        assert!(
+            sub.contains("- [WARNING] alpha: Rule alpha applies"),
+            "{sub}"
+        );
         // A wrong marker: the same reminder.
         let mut wrong = call.clone();
         wrong["arguments"]["ctx"] = json!("c_not_issued");

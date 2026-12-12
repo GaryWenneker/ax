@@ -43,9 +43,9 @@ mod redact {
 pub mod envelope;
 pub mod replay_validation;
 pub mod replication;
-pub mod rule_violations;
 mod retention;
 mod reuse_cache;
+pub mod rule_violations;
 mod savings;
 mod session_recovery;
 mod session_registry;

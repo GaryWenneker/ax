@@ -95,11 +95,7 @@ where
 
 /// Forgets the cached statistics of `root` (after a sync or a reindex).
 pub fn forget(root: &Path) {
-    if let Some(slot) = slots()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(root)
-    {
+    if let Some(slot) = slots().lock().unwrap_or_else(|e| e.into_inner()).get(root) {
         slot.lock().unwrap_or_else(|e| e.into_inner()).value = None;
     }
 }
@@ -125,7 +121,11 @@ mod tests {
         })
         .await;
         assert!(first.is_none(), "no value yet: {first:?}");
-        assert!(started.elapsed() < Duration::from_millis(300), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() < Duration::from_millis(300),
+            "{:?}",
+            started.elapsed()
+        );
         // While the count runs, a second call does not start another one.
         let second = stats_within(root.path(), Duration::from_millis(50), async {
             panic!("a second count while the first runs")
@@ -144,17 +144,30 @@ mod tests {
     #[tokio::test]
     async fn a_fast_count_is_returned_at_once() {
         let root = tempfile::tempdir().unwrap();
-        let got = stats_within(root.path(), Duration::from_millis(500), async { Some(stats(3)) }).await;
+        let got = stats_within(root.path(), Duration::from_millis(500), async {
+            Some(stats(3))
+        })
+        .await;
         assert_eq!(got.map(|s| s.file_count), Some(3));
         forget(root.path());
-        let got = stats_within(root.path(), Duration::from_millis(500), async { Some(stats(4)) }).await;
-        assert_eq!(got.map(|s| s.file_count), Some(4), "forgotten values are counted again");
+        let got = stats_within(root.path(), Duration::from_millis(500), async {
+            Some(stats(4))
+        })
+        .await;
+        assert_eq!(
+            got.map(|s| s.file_count),
+            Some(4),
+            "forgotten values are counted again"
+        );
     }
 
     #[tokio::test]
     async fn a_failed_count_keeps_the_last_value() {
         let root = tempfile::tempdir().unwrap();
-        stats_within(root.path(), Duration::from_millis(500), async { Some(stats(9)) }).await;
+        stats_within(root.path(), Duration::from_millis(500), async {
+            Some(stats(9))
+        })
+        .await;
         // Make the value stale without waiting FRESH_FOR.
         {
             let s = slot(root.path());

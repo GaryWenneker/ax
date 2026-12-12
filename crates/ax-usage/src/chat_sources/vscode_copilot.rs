@@ -101,7 +101,12 @@ pub fn scan(home: &SourceHome, since_ms: Option<i64>) -> Vec<SessionRef> {
             for storage in storages.flatten() {
                 let sessions = storage.path().join("chatSessions");
                 if sessions.is_dir() {
-                    push_files(&mut out, &sessions, workspace_folder(&storage.path()), since_ms);
+                    push_files(
+                        &mut out,
+                        &sessions,
+                        workspace_folder(&storage.path()),
+                        since_ms,
+                    );
                 }
             }
         }
@@ -203,7 +208,9 @@ fn walk<'a>(state: &'a mut Value, path: &[Value]) -> Option<&'a mut Value> {
 
 fn child<'a>(value: &'a mut Value, step: &Value) -> Option<&'a mut Value> {
     match (value, step) {
-        (Value::Object(map), Value::String(key)) => Some(map.entry(key.clone()).or_insert(Value::Null)),
+        (Value::Object(map), Value::String(key)) => {
+            Some(map.entry(key.clone()).or_insert(Value::Null))
+        }
         (Value::Array(items), Value::Number(n)) => items.get_mut(n.as_u64()? as usize),
         _ => None,
     }
@@ -239,7 +246,11 @@ fn response_text(response: &Value) -> String {
         let text = part
             .get("value")
             .and_then(Value::as_str)
-            .or_else(|| part.get("content").and_then(|c| c.get("value")).and_then(Value::as_str))
+            .or_else(|| {
+                part.get("content")
+                    .and_then(|c| c.get("value"))
+                    .and_then(Value::as_str)
+            })
             .unwrap_or("");
         out.push_str(text);
     }
@@ -248,7 +259,10 @@ fn response_text(response: &Value) -> String {
 
 /// The turns of a replayed session.
 pub fn turns_of(state: &Value) -> Vec<ChatTurn> {
-    let created = state.get("creationDate").and_then(Value::as_i64).unwrap_or(0);
+    let created = state
+        .get("creationDate")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
     let mut last_ms = created;
     let mut out = Vec::new();
     let requests = state

@@ -160,10 +160,12 @@ pub fn parse_vendors(vendor: Option<&str>) -> Result<Vec<Vendor>, String> {
     // A comma list names several: `cursor-ide,gemini`.
     let mut out = Vec::new();
     for name in text.split(',').map(str::trim).filter(|n| !n.is_empty()) {
-        let vendor = Vendor::parse(name).filter(|v| v.supported()).ok_or_else(|| {
-            let names: Vec<&str> = Vendor::supported_all().iter().map(|v| v.name()).collect();
-            format!("unknown vendor {name:?}: use all, {}", names.join(", "))
-        })?;
+        let vendor = Vendor::parse(name)
+            .filter(|v| v.supported())
+            .ok_or_else(|| {
+                let names: Vec<&str> = Vendor::supported_all().iter().map(|v| v.name()).collect();
+                format!("unknown vendor {name:?}: use all, {}", names.join(", "))
+            })?;
         if !out.contains(&vendor) {
             out.push(vendor);
         }

@@ -1149,7 +1149,11 @@ mod tests {
         ] {
             assert!(super::is_illustrative_path(path), "{path}");
         }
-        for path in [".ax/policy/", "crates/ax-mcp/src/tools.rs", "docs/specs/x/SPEC.md"] {
+        for path in [
+            ".ax/policy/",
+            "crates/ax-mcp/src/tools.rs",
+            "docs/specs/x/SPEC.md",
+        ] {
             assert!(!super::is_illustrative_path(path), "{path}");
         }
     }

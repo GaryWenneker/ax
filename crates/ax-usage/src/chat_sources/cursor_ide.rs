@@ -28,7 +28,8 @@ pub fn db_path(home: &SourceHome) -> PathBuf {
         .join("state.vscdb")
 }
 
-const HEADERS_SQL: &str = "SELECT composerId, COALESCE(lastUpdatedAt, createdAt, 0), COALESCE(value, '')
+const HEADERS_SQL: &str =
+    "SELECT composerId, COALESCE(lastUpdatedAt, createdAt, 0), COALESCE(value, '')
  FROM composerHeaders WHERE COALESCE(isSubagent, 0) = 0 ORDER BY composerId";
 const COMPOSER_SQL: &str = "SELECT value FROM cursorDiskKV WHERE key = ?";
 const BUBBLES_SQL: &str =
@@ -136,7 +137,10 @@ pub async fn read(session: &SessionRef) -> Result<SessionData, String> {
             break;
         }
     }
-    let created = composer.get("createdAt").and_then(Value::as_i64).unwrap_or(0);
+    let created = composer
+        .get("createdAt")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
     let (turns, cwd) = turns_of(&order, &bubbles, created);
     Ok(SessionData {
         turns,

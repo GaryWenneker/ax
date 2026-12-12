@@ -74,7 +74,10 @@ fn a_reply_splits_into_its_items() {
     );
     // A rule body runs to the next item, its own `##` headings included.
     let gate = &items[0];
-    assert!(gate.chars > "### [CRITICAL] build-gate".len() as i64 + 40, "{gate:?}");
+    assert!(
+        gate.chars > "### [CRITICAL] build-gate".len() as i64 + 40,
+        "{gate:?}"
+    );
     assert_eq!(items[7].files, vec!["crates/ax-admin/src/server.rs"]);
     assert_eq!(items[8].files, vec!["crates/ax-mcp/src/tools.rs"]);
     // Every item is counted: the items never take more than the reply.
@@ -84,7 +87,8 @@ fn a_reply_splits_into_its_items() {
 
 #[test]
 fn tags_mentioned_inside_a_body_are_not_blocks() {
-    let text = "<ax_policy>\n### [CRITICAL] a-rule\nRead `<ax_session_context>` first.\n</ax_policy>\n";
+    let text =
+        "<ax_policy>\n### [CRITICAL] a-rule\nRead `<ax_session_context>` first.\n</ax_policy>\n";
     assert_eq!(kinds(&parse_inject(text)), vec!["rule:a-rule"]);
 }
 
@@ -95,7 +99,10 @@ fn only_a_preflight_gets_a_manifest_and_it_round_trips() {
     let raw = manifest_json("ax_preflight", REPLY).unwrap();
     assert_eq!(manifest_from_json(&raw), parse_inject(REPLY));
     // Compact: short keys, files only where there are some.
-    assert!(raw.contains("\"k\":\"rule\"") && !raw.contains("\"f\":[]"), "{raw}");
+    assert!(
+        raw.contains("\"k\":\"rule\"") && !raw.contains("\"f\":[]"),
+        "{raw}"
+    );
 }
 
 #[test]
@@ -108,15 +115,24 @@ fn targets_come_from_json_arguments_and_command_lines() {
         call_targets("{\"paths\": [\"a.rs\", \"b.rs\"], \"name\": \"Serve\"}"),
         vec!["serve", "a.rs", "b.rs"]
     );
-    assert_eq!(call_targets("recall --cue admin-lists"), vec!["admin-lists"]);
+    assert_eq!(
+        call_targets("recall --cue admin-lists"),
+        vec!["admin-lists"]
+    );
     assert!(call_targets("status").is_empty());
 }
 
 #[test]
 fn the_used_list_is_read_from_arguments_and_flags() {
-    assert_eq!(used_list("{\"used\": \"rule:A, skill:b\"}"), vec!["rule:a", "skill:b"]);
+    assert_eq!(
+        used_list("{\"used\": \"rule:A, skill:b\"}"),
+        vec!["rule:a", "skill:b"]
+    );
     assert_eq!(used_list("{\"used\": [\"ctx:c_1\"]}"), vec!["ctx:c_1"]);
-    assert_eq!(used_list("preflight --prompt x --used rule:x,skill:y"), vec!["rule:x", "skill:y"]);
+    assert_eq!(
+        used_list("preflight --prompt x --used rule:x,skill:y"),
+        vec!["rule:x", "skill:y"]
+    );
     assert!(used_list("{\"prompt\": \"x\"}").is_empty());
 }
 
@@ -164,7 +180,12 @@ fn each_way_of_using_an_item_counts() {
         call(10, "ax_expand", "{\"id\": \"c_abc123\"}", 400),
         call(11, "ax_rules", "{\"name\": \"modal-forms\"}", 300),
         call(12, "ax_recall", "{\"id\": \"mem_1234abcd\"}", 200),
-        call(13, "ax_guard", "{\"path\": \"crates/ax-admin/src/server.rs\", \"operation\": \"write\"}", 50),
+        call(
+            13,
+            "ax_guard",
+            "{\"path\": \"crates/ax-admin/src/server.rs\", \"operation\": \"write\"}",
+            50,
+        ),
         call(14, "ax_skill", "skill old-coder", 900),
     ];
     let (q, verdicts, missing) = score(&items, &[], &later, &["rule:build-gate".into()], 0);
@@ -177,13 +198,23 @@ fn each_way_of_using_an_item_counts() {
     assert_eq!(how("ctx:c_abc123").as_deref(), Some("expanded"));
     assert_eq!(how("ref:modal-forms").as_deref(), Some("opened"));
     assert_eq!(how("memory:mem_1234abcd").as_deref(), Some("recalled"));
-    assert_eq!(how("source:crates/ax-admin/src/server.rs:10-40").as_deref(), Some("edited its file"));
-    assert_eq!(how("skill:old-coder").as_deref(), Some("opened"), "a command line names it");
+    assert_eq!(
+        how("source:crates/ax-admin/src/server.rs:10-40").as_deref(),
+        Some("edited its file")
+    );
+    assert_eq!(
+        how("skill:old-coder").as_deref(),
+        Some("opened"),
+        "a command line names it"
+    );
     assert_eq!(how("rule:build-gate").as_deref(), Some("reported used"));
     assert_eq!(how("rule:docs-map"), None);
     assert_eq!(q.used_items, 6);
     assert_eq!(q.relevance, Some(round3(6.0 / 9.0)));
-    assert!(missing.is_empty(), "every fetch matched something: {missing:?}");
+    assert!(
+        missing.is_empty(),
+        "every fetch matched something: {missing:?}"
+    );
     assert_eq!(q.missing_ratio, Some(0.0));
     assert_eq!(q.turn_calls, 5);
 }
@@ -192,8 +223,18 @@ fn each_way_of_using_an_item_counts() {
 fn fetches_that_match_nothing_are_missing_once_each() {
     let items = parse_inject(REPLY);
     let later = vec![
-        call(20, "ax_explore", "{\"query\": \"how the call log pages\"}", 3_000),
-        call(21, "ax_explore", "{\"query\": \"how the call log pages\"}", 3_000),
+        call(
+            20,
+            "ax_explore",
+            "{\"query\": \"how the call log pages\"}",
+            3_000,
+        ),
+        call(
+            21,
+            "ax_explore",
+            "{\"query\": \"how the call log pages\"}",
+            3_000,
+        ),
         call(22, "ax_node", "{\"name\": \"logs_tool\"}", 1_200),
         // Not a fetch: never missing.
         call(23, "ax_sessions", "{\"action\": \"list\"}", 100),
@@ -204,7 +245,10 @@ fn fetches_that_match_nothing_are_missing_once_each() {
     ];
     let (q, _, missing) = score(&items, &[], &later, &[], 0);
     assert_eq!(
-        missing.iter().map(|m| (m.call_id, m.tool.as_str())).collect::<Vec<_>>(),
+        missing
+            .iter()
+            .map(|m| (m.call_id, m.tool.as_str()))
+            .collect::<Vec<_>>(),
         vec![(20, "ax_explore"), (22, "ax_node")]
     );
     assert_eq!(q.missing, 2);
@@ -218,13 +262,21 @@ fn fetches_that_found_nothing_are_not_missing() {
     let items = parse_inject(REPLY);
     let mut none = call(40, "ax_search", "{\"query\": \"plan_history\"}", 20);
     none.empty = true;
-    let later = vec![none, call(41, "ax_search", "{\"query\": \"sync_changed\"}", 60)];
+    let later = vec![
+        none,
+        call(41, "ax_search", "{\"query\": \"sync_changed\"}", 60),
+    ];
     let (q, _, missing) = score(&items, &[], &later, &[], 0);
-    assert_eq!(missing.iter().map(|m| m.call_id).collect::<Vec<_>>(), vec![41]);
+    assert_eq!(
+        missing.iter().map(|m| m.call_id).collect::<Vec<_>>(),
+        vec![41]
+    );
     assert_eq!(q.empty_fetches, 1);
     assert!(empty_reply("Search: plan_history\n(no matches)"));
     assert!(empty_reply("No memories match '2026-11-30'."));
-    assert!(!empty_reply("Search: sync_changed (1)\n- crates/a.rs::sync_changed"));
+    assert!(!empty_reply(
+        "Search: sync_changed (1)\n- crates/a.rs::sync_changed"
+    ));
 }
 
 #[test]
@@ -238,13 +290,26 @@ fn repeats_in_one_reply_and_bodies_sent_again_are_duplicates() {
 
     // The previous preflight sent `a` with its body: sending it again is a duplicate,
     // even when this turn used it. A short pointer sent again is not.
-    let earlier = parse_inject(&format!("<ax_policy>\n### [CRITICAL] a\n{body}\n### [CRITICAL] b\nshort\n</ax_policy>\n"));
-    let now = parse_inject(&format!("<ax_policy>\n### [CRITICAL] a\n{body}\n### [CRITICAL] b\nshort\n</ax_policy>\n"));
-    let (q, verdicts, _) = score(&now, &earlier, &[call(1, "ax_rules", "{\"name\": \"a\"}", 10)], &[], 0);
+    let earlier = parse_inject(&format!(
+        "<ax_policy>\n### [CRITICAL] a\n{body}\n### [CRITICAL] b\nshort\n</ax_policy>\n"
+    ));
+    let now = parse_inject(&format!(
+        "<ax_policy>\n### [CRITICAL] a\n{body}\n### [CRITICAL] b\nshort\n</ax_policy>\n"
+    ));
+    let (q, verdicts, _) = score(
+        &now,
+        &earlier,
+        &[call(1, "ax_rules", "{\"name\": \"a\"}", 10)],
+        &[],
+        0,
+    );
     let a = verdicts.iter().find(|v| v.id == "a").unwrap();
     assert!(a.used && a.duplicate);
     assert!(!verdicts.iter().find(|v| v.id == "b").unwrap().duplicate);
-    assert_eq!(q.noise_chars, q.duplicate_chars + verdicts.iter().find(|v| v.id == "b").unwrap().chars);
+    assert_eq!(
+        q.noise_chars,
+        q.duplicate_chars + verdicts.iter().find(|v| v.id == "b").unwrap().chars
+    );
 }
 
 #[test]
@@ -306,7 +371,10 @@ fn the_trend_averages_per_slice_and_agent() {
     assert_eq!(by_agent[0].agent, "claude");
     assert_eq!(by_agent[0].averages.relevance, Some(0.75));
     assert_eq!(by_agent[0].averages.noise, Some(0.3));
-    assert_eq!(by_agent[1].averages.relevance, None, "no scored items, no relevance");
+    assert_eq!(
+        by_agent[1].averages.relevance, None,
+        "no scored items, no relevance"
+    );
     let all = trend(&rows, false, false);
     assert_eq!(all.len(), 2);
     assert_eq!(all[0].averages.calls, 3);
@@ -342,46 +410,85 @@ async fn the_call_log_is_scored_per_turn_and_session() {
     };
     let rec = |r| async move { record_mcp_call(r).await.unwrap() };
     // A rule with a body long enough to count as a duplicate when it is sent again.
-    let long = REPLY.replace("Run the build after every commit.", &"Run the build after every commit. ".repeat(10));
-    rec(record("ax_preflight", "s1", "{\"prompt\": \"fix the server\"}", &long)).await;
+    let long = REPLY.replace(
+        "Run the build after every commit.",
+        &"Run the build after every commit. ".repeat(10),
+    );
+    rec(record(
+        "ax_preflight",
+        "s1",
+        "{\"prompt\": \"fix the server\"}",
+        &long,
+    ))
+    .await;
     rec(record("ax_expand", "s1", "{\"id\": \"c_abc123\"}", "body")).await;
-    rec(record("ax_explore", "s1", "{\"query\": \"retention\"}", "answer")).await;
+    rec(record(
+        "ax_explore",
+        "s1",
+        "{\"query\": \"retention\"}",
+        "answer",
+    ))
+    .await;
     // Another session's calls are not this turn's.
     rec(record("ax_rules", "s2", "{\"name\": \"docs-map\"}", "rule")).await;
     // The next preflight of s1 ends the turn and reports what it used.
-    rec(record("ax_preflight", "s1", "{\"prompt\": \"next\", \"used\": \"rule:build-gate\"}", &long)).await;
+    rec(record(
+        "ax_preflight",
+        "s1",
+        "{\"prompt\": \"next\", \"used\": \"rule:build-gate\"}",
+        &long,
+    ))
+    .await;
     rec(record("ax_rules", "s1", "{\"name\": \"docs-map\"}", "rule")).await;
 
     let pool = crate::store::open_pool().await.unwrap();
     assert_eq!(quality_count_in(&pool, "/p/app", 0, None).await.unwrap(), 2);
-    assert_eq!(quality_count_in(&pool, "/p/other", 0, None).await.unwrap(), 0);
-    let rows = quality_window_in(&pool, "/p/app", 0, None, 0, 10).await.unwrap();
+    assert_eq!(
+        quality_count_in(&pool, "/p/other", 0, None).await.unwrap(),
+        0
+    );
+    let rows = quality_window_in(&pool, "/p/app", 0, None, 0, 10)
+        .await
+        .unwrap();
     assert_eq!(rows.len(), 2);
     let (newest, first) = (&rows[0], &rows[1]);
     assert!(!first.partial, "a stored manifest is complete");
-    assert_eq!(first.quality.used_items, 2, "expanded ctx + reported rule: {first:?}");
+    assert_eq!(
+        first.quality.used_items, 2,
+        "expanded ctx + reported rule: {first:?}"
+    );
     assert_eq!(first.quality.missing, 1, "the explore matched nothing");
     assert_eq!(first.quality.turn_calls, 2);
     // The second preflight resent every body of the first: they are duplicates.
     assert!(newest.quality.duplicate_chars > 0);
     assert_eq!(newest.quality.used_items, 1, "its turn opened docs-map");
 
-    let detail = quality_call_in(&pool, "/p/app", first.id).await.unwrap().unwrap();
+    let detail = quality_call_in(&pool, "/p/app", first.id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(detail.next_preflight, Some(newest.id));
     assert_eq!(detail.missing_fetches[0].tool, "ax_explore");
     assert!(detail.injected.iter().any(|v| v.id == "c_abc123" && v.used));
-    assert!(quality_call_in(&pool, "/p/other", first.id).await.unwrap().is_none());
+    assert!(quality_call_in(&pool, "/p/other", first.id)
+        .await
+        .unwrap()
+        .is_none());
 
     // Without a manifest the kept preview is read, and the row says so.
     sqlx::query("UPDATE mcp_call_log SET inject_items = NULL")
         .execute(&pool)
         .await
         .unwrap();
-    let rows = quality_window_in(&pool, "/p/app", 0, None, 0, 10).await.unwrap();
+    let rows = quality_window_in(&pool, "/p/app", 0, None, 0, 10)
+        .await
+        .unwrap();
     assert!(rows.iter().all(|r| r.partial));
     assert_eq!(rows[1].quality.used_items, 2);
 
-    let all = quality_rows_since_in(&pool, "/p/app", 0, 1_000).await.unwrap();
+    let all = quality_rows_since_in(&pool, "/p/app", 0, 1_000)
+        .await
+        .unwrap();
     assert_eq!(all.len(), 2);
     assert_eq!(trend(&all, true, false)[0].averages.calls, 2);
 }
@@ -393,7 +500,9 @@ async fn the_call_log_is_scored_per_turn_and_session() {
 async fn real_copy() {
     use sqlx::sqlite::SqliteConnectOptions;
     use std::str::FromStr;
-    let Ok(path) = std::env::var("AX_PQ_DB") else { return };
+    let Ok(path) = std::env::var("AX_PQ_DB") else {
+        return;
+    };
     let opts = SqliteConnectOptions::from_str(&format!("sqlite://{path}"))
         .unwrap()
         .read_only(true);
@@ -404,8 +513,14 @@ async fn real_copy() {
         .unwrap();
     let since = chrono::Utc::now().timestamp_millis() - 7 * 86_400_000;
     let mut all = Vec::new();
-    for project in std::env::var("AX_PQ_PROJECTS").unwrap_or_default().split(',').filter(|p| !p.is_empty()) {
-        let rows = quality_rows_since_in(&pool, project, since, 5_000).await.unwrap();
+    for project in std::env::var("AX_PQ_PROJECTS")
+        .unwrap_or_default()
+        .split(',')
+        .filter(|p| !p.is_empty())
+    {
+        let rows = quality_rows_since_in(&pool, project, since, 5_000)
+            .await
+            .unwrap();
         let refs: Vec<&QualityRow> = rows.iter().collect();
         println!("{project}: {:?}", averages(&refs));
         all.extend(rows.into_iter().map(|r| (project.to_string(), r)));
@@ -417,11 +532,19 @@ async fn real_copy() {
         let rows: Vec<&QualityRow> = refs.iter().copied().filter(|r| r.agent == a).collect();
         println!("agent {a}: {:?}", averages(&rows));
     }
-    let mut worst: Vec<&(String, QualityRow)> = all.iter().filter(|(_, r)| r.quality.items > 0).collect();
-    let bad = |r: &QualityRow| (1.0 - r.quality.relevance.unwrap_or(1.0)) + r.quality.missing_ratio.unwrap_or(0.0) + r.quality.noise.unwrap_or(0.0);
+    let mut worst: Vec<&(String, QualityRow)> =
+        all.iter().filter(|(_, r)| r.quality.items > 0).collect();
+    let bad = |r: &QualityRow| {
+        (1.0 - r.quality.relevance.unwrap_or(1.0))
+            + r.quality.missing_ratio.unwrap_or(0.0)
+            + r.quality.noise.unwrap_or(0.0)
+    };
     worst.sort_by(|a, b| bad(&b.1).partial_cmp(&bad(&a.1)).unwrap());
     for (project, r) in worst.iter().take(3) {
-        let d = quality_call_in(&pool, project, r.id).await.unwrap().unwrap();
+        let d = quality_call_in(&pool, project, r.id)
+            .await
+            .unwrap()
+            .unwrap();
         println!(
             "WORST #{} {} agent={} partial={} tokens={} ms={:?} {:?}\n  prompt={:?}\n  unused={:?}\n  missing={:?}",
             r.id, project, r.agent, r.partial, r.tokens, r.duration_ms, r.quality,

@@ -17,7 +17,10 @@ fn main() {
     let history: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&args[1]).expect("history file"))
             .expect("history json");
-    let question = args.get(2).cloned().unwrap_or_else(|| "wat deed je gisteren".into());
+    let question = args
+        .get(2)
+        .cloned()
+        .unwrap_or_else(|| "wat deed je gisteren".into());
     let earlier: Option<serde_json::Value> = args
         .get(3)
         .filter(|p| !p.is_empty() && *p != "-")
