@@ -191,9 +191,80 @@ export default defineConfig({
 					],
 				},
 				{
-					label: 'ax-admin',
+					label: 'AX Admin',
 					items: [
-						{ label: 'ax-admin', slug: 'guides/remote-admin' },
+						{ label: 'AX Admin', slug: 'guides/remote-admin' },
+						{ label: 'Overview page', slug: 'admin/overview' },
+						{
+							label: 'Policy',
+							collapsed: true,
+							items: [
+								{ label: 'Rules', slug: 'admin/shared-rules' },
+								{ label: 'Skills', slug: 'admin/shared-skills' },
+								{ label: 'Agents', slug: 'admin/shared-agents' },
+								{ label: 'Specs & plans', slug: 'admin/policy-specs' },
+								{ label: 'Capture', slug: 'admin/shared-capture' },
+							],
+						},
+						{
+							label: 'Orchestration',
+							collapsed: true,
+							items: [
+								{ label: 'Overview', slug: 'admin/agent-overview' },
+								{ label: 'Schedules', slug: 'admin/agent-schedules' },
+								{ label: 'Workflows', slug: 'admin/agent-workflows' },
+								{ label: 'Runs', slug: 'admin/agent-runs' },
+								{ label: 'Events', slug: 'admin/agent-events' },
+								{ label: 'Workers', slug: 'admin/agent-workers' },
+								{ label: 'Vendors', slug: 'admin/agent-vendors' },
+								{ label: 'Budgets', slug: 'admin/agent-budgets' },
+								{ label: 'Audit trail', slug: 'admin/agent-audit' },
+							],
+						},
+						{
+							label: 'Code',
+							collapsed: true,
+							items: [
+								{ label: 'Search', slug: 'admin/code-search' },
+								{ label: 'Symbol', slug: 'admin/code-symbol' },
+								{ label: 'Explore', slug: 'admin/code-explore' },
+								{ label: 'Architecture', slug: 'admin/code-architecture' },
+								{ label: 'Files', slug: 'admin/code-files' },
+							],
+						},
+						{
+							label: 'Reference',
+							collapsed: true,
+							items: [
+								{ label: 'Vault', slug: 'admin/memory-vault' },
+								{ label: 'History', slug: 'admin/memory-history' },
+								{ label: 'Project memory', slug: 'admin/memory-notes' },
+								{ label: 'Project intelligence', slug: 'admin/memory-intel' },
+								{ label: 'Artifacts', slug: 'admin/memory-artifacts' },
+								{ label: 'Sessions', slug: 'admin/memory-sessions' },
+							],
+						},
+						{
+							label: 'Activity',
+							collapsed: true,
+							items: [
+								{ label: 'Call log', slug: 'admin/activity-logs' },
+								{ label: 'Preflight quality', slug: 'admin/activity-preflight' },
+								{ label: 'Stats', slug: 'admin/activity-stats' },
+								{ label: 'Usage', slug: 'admin/activity-usage' },
+							],
+						},
+						{
+							label: 'System',
+							collapsed: true,
+							items: [
+								{ label: 'Index & sync', slug: 'admin/system-operations' },
+								{ label: 'Offline & recovery', slug: 'admin/system-offline' },
+								{ label: 'Settings', slug: 'admin/system-settings' },
+								{ label: 'Environments', slug: 'admin/system-environments' },
+								{ label: 'Tools', slug: 'admin/tools' },
+							],
+						},
 					],
 				},
 				{
