@@ -1598,11 +1598,7 @@ async fn update_environment(
                 .iter()
                 .position(|e| e.id == id)
                 .ok_or_else(|| "Unknown environment".to_string())?;
-            let others: Vec<_> = list
-                .iter()
-                .filter(|e| e.id != id)
-                .cloned()
-                .collect();
+            let others: Vec<_> = list.iter().filter(|e| e.id != id).cloned().collect();
             let (name, folder, port, config) =
                 crate::environments::validate(&input, &others, admin_port)?;
             let e = &mut list[at];
@@ -1660,7 +1656,8 @@ async fn control_environment(
     } else {
         parse(&body)?
     };
-    let _one = app.environments.busy.lock().await;
+    let lock = app.environments.lock_of(&id);
+    let _one = lock.lock().await;
     let env = app
         .environments
         .list()

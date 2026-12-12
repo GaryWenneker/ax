@@ -174,7 +174,10 @@ pub fn validate(
         return Err("Enter the full path of the folder".into());
     }
     if !folder.is_dir() {
-        return Err(format!("{} is not a folder on this computer", folder.display()));
+        return Err(format!(
+            "{} is not a folder on this computer",
+            folder.display()
+        ));
     }
     let port = input.port;
     if port < 1024 {
@@ -186,7 +189,12 @@ pub fn validate(
     if let Some(other) = others.iter().find(|e| e.port == port) {
         return Err(format!("Port {port} is already used by {}", other.name));
     }
-    let config = match input.config.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+    let config = match input
+        .config
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+    {
         Some(c) => {
             let c = PathBuf::from(expand_home(c));
             let c = if c.is_absolute() { c } else { folder.join(c) };
@@ -331,7 +339,9 @@ pub async fn status(port: u16, env: Option<&Environment>, versions: &VersionCach
             out.version = versions.get(Path::new(program)).await;
         }
     }
-    let is_ax = proc_info.as_ref().is_some_and(|p| is_remote_serve(&p.command));
+    let is_ax = proc_info
+        .as_ref()
+        .is_some_and(|p| is_remote_serve(&p.command));
     out.state = if !is_ax && proc_info.is_some() {
         "other"
     } else if out.health == Some(200) {
@@ -424,7 +434,10 @@ async fn health(port: u16) -> (Option<u16>, Option<String>) {
 
 /// `ax version` per program file, kept until the file changes.
 #[derive(Default)]
-pub struct VersionCache(tokio::sync::Mutex<HashMap<PathBuf, (Option<SystemTime>, Option<String>)>>);
+pub struct VersionCache(tokio::sync::Mutex<HashMap<PathBuf, Seen>>);
+
+/// The file time a version was read at, and the version.
+type Seen = (Option<SystemTime>, Option<String>);
 
 impl VersionCache {
     pub async fn get(&self, program: &Path) -> Option<String> {
@@ -943,7 +956,9 @@ pub async fn stop(env: &Environment, confirmed: bool) -> Result<(), ControlError
         )));
     }
     if !crate::processes::stop(pid) {
-        return Err(ControlError::Failed(format!("Could not stop process {pid}.")));
+        return Err(ControlError::Failed(format!(
+            "Could not stop process {pid}."
+        )));
     }
     // A running index may hold the stop up; the server stops answering
     // before it has released its lease, so wait until the process is gone.
@@ -962,8 +977,8 @@ pub async fn stop(env: &Environment, confirmed: bool) -> Result<(), ControlError
 pub struct Manager {
     file: Mutex<Option<PathBuf>>,
     pub versions: VersionCache,
-    /// One action per environment at a time.
-    pub busy: tokio::sync::Mutex<()>,
+    /// One action per environment at a time; different environments in parallel.
+    busy: Mutex<HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl Manager {
@@ -971,8 +986,18 @@ impl Manager {
         Self {
             file: Mutex::new(file),
             versions: VersionCache::default(),
-            busy: tokio::sync::Mutex::new(()),
+            busy: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// The lock of one environment's actions.
+    pub fn lock_of(&self, id: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+        self.busy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(id.to_owned())
+            .or_default()
+            .clone()
     }
 
     /// Points the list at another file (tests, `AX_ADMIN_ENVIRONMENTS_FILE`).
@@ -1036,7 +1061,10 @@ mod tests {
         assert_eq!(parse_etime("00:05"), Some(5));
         assert_eq!(parse_etime(" 12:34 "), Some(754));
         assert_eq!(parse_etime("01:00:01"), Some(3601));
-        assert_eq!(parse_etime("2-03:04:05"), Some(2 * 86400 + 3 * 3600 + 4 * 60 + 5));
+        assert_eq!(
+            parse_etime("2-03:04:05"),
+            Some(2 * 86400 + 3 * 3600 + 4 * 60 + 5)
+        );
         assert_eq!(parse_etime("x"), None);
     }
 
@@ -1055,10 +1083,17 @@ mod tests {
     #[test]
     fn service_managers_are_recognised() {
         let list = "PID\tStatus\tLabel\n75475\t0\tdev.ax.remote-local\n-\t0\tcom.apple.x\n";
-        assert_eq!(parse_launchctl(list, 75475).as_deref(), Some("dev.ax.remote-local"));
+        assert_eq!(
+            parse_launchctl(list, 75475).as_deref(),
+            Some("dev.ax.remote-local")
+        );
         assert_eq!(parse_launchctl(list, 1), None);
-        let cgroup = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/ax-remote.service\n";
-        assert_eq!(parse_cgroup_unit(cgroup).as_deref(), Some("ax-remote.service"));
+        let cgroup =
+            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/ax-remote.service\n";
+        assert_eq!(
+            parse_cgroup_unit(cgroup).as_deref(),
+            Some("ax-remote.service")
+        );
         assert_eq!(
             parse_cgroup_unit("0::/user.slice/user-1000.slice/session-2.scope\n"),
             None
@@ -1067,7 +1102,10 @@ mod tests {
             parse_tasklist_services("\"ax.exe\",\"5120\",\"AxRemote\"\r\n").as_deref(),
             Some("AxRemote")
         );
-        assert_eq!(parse_tasklist_services("\"ax.exe\",\"5120\",\"N/A\"\r\n"), None);
+        assert_eq!(
+            parse_tasklist_services("\"ax.exe\",\"5120\",\"N/A\"\r\n"),
+            None
+        );
     }
 
     #[test]
@@ -1111,9 +1149,11 @@ mod tests {
             .contains("AX Admin's own port"));
         assert!(validate(&input(dir.path(), 80), &[], 7080).is_err());
         assert!(validate(&input(Path::new("relative/x"), 7291), &[], 7080).is_err());
-        assert!(validate(&input(&dir.path().join("missing"), 7291), &[], 7080)
-            .unwrap_err()
-            .contains("not a folder"));
+        assert!(
+            validate(&input(&dir.path().join("missing"), 7291), &[], 7080)
+                .unwrap_err()
+                .contains("not a folder")
+        );
         let other = Environment {
             id: "a".into(),
             name: "Other".into(),

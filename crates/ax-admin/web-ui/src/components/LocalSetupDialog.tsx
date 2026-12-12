@@ -1,9 +1,11 @@
 import ModalShell from '../ui/Dialog';
-import { setupSteps } from '../localSetup';
+import { setupSteps, type SetupTarget } from '../localSetup';
+import { useHost } from '../useHost';
 import CopyBlock from './CopyBlock';
 
 /** How to set up, configure and start an Ax remote MCP server on this computer. */
-export default function LocalSetupDialog({ onClose }: { onClose: () => void }) {
+export default function LocalSetupDialog({ onClose, target }: { onClose: () => void; target?: SetupTarget | undefined }) {
+  const host = useHost();
   return (
     <ModalShell
       title="Run Ax on this computer"
@@ -17,7 +19,7 @@ export default function LocalSetupDialog({ onClose }: { onClose: () => void }) {
       }
     >
       <div className="admin-setup">
-        {setupSteps().map((step) => (
+        {setupSteps(host, target).map((step) => (
           <section key={step.title} className="admin-setup-step">
             <h3 className="admin-setup-title">{step.title}</h3>
             <p className="admin-setup-text">{step.text}</p>
