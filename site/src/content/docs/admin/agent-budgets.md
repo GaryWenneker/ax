@@ -5,6 +5,8 @@ description: "Limits on runs and money per scope and period, with what is used a
 
 Orchestration > Budgets sets limits on runs and money per project, agent, schedule, workflow, vendor or installation, per UTC day, ISO week or calendar month. It belongs to the optional module [agent orchestration](/guides/agent-orchestration/#ax-admin-and-remote-mcp) and appears in Pro mode while that module is on (Settings > Optional modules), with the admin grant (`ax_orchestration`).
 
+![Budgets in the light theme](/screenshots/ax-admin-page-agent-budgets-light.png)
+
 ## Limits and cost per agent
 
 Each limit with its kind (hard or estimate), used and remaining; then the cost per agent.

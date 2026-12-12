@@ -5,6 +5,8 @@ description: "Everything the agents remember: memories, turns, graph and file ch
 
 Reference > Vault lists the memories kept on purpose, newest first, each with the icon and name of its kind. It needs `ax_memory_manage`, `ax_recall`, `ax_history` and `ax_remember`. See [Memory](/guides/memory/).
 
+![Vault in the light theme](/screenshots/ax-admin-page-memory-vault-light.png)
+
 ## The list
 
 **Scope** switches to the records ax writes itself (turns, graph changes, file changes) or to everything. Filter by kind, text and on/off. An open memory shows its full text, the session it came from and its context per recall.

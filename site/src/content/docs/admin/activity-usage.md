@@ -5,6 +5,8 @@ description: "Plan limits, savings, cost and budget."
 
 Activity > Usage (Pro mode) is the dashboard of what ax cost and saved. It needs `ax_logs`, `ax_cost`, `ax_tool_economics`, `ax_budget` and `ax_optimization_advice` with the admin grant. See [Token savings](/guides/token-savings/).
 
+![Usage in the light theme](/screenshots/ax-admin-page-activity-usage-light.png)
+
 ## Savings
 
 Savings for a period (last 100 or 500 calls, today, 7 days) with the exact time span, totalled over every call of the period.

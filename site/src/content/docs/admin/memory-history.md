@@ -5,6 +5,8 @@ description: "What was done when: one search box for a question, a topic, file, 
 
 Reference > History answers "what did I do when?". It needs `ax_history` and `ax_recall`. See [What did I do when?](/guides/memory/#what-did-i-do-when).
 
+![History in the light theme](/screenshots/ax-admin-page-memory-history-light.png)
+
 ## The timeline
 
 With an empty box: a timeline per day, its header sticky with the day's counts. Chats show agent, folder and requests; commits show hash, subject and repository; three or more commits in a row fold into a burst.

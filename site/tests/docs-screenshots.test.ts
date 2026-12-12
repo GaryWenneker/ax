@@ -77,3 +77,62 @@ test('every generated picture is shown in the documentation', () => {
     .filter((name) => !referenced.has(name));
   assert.deepEqual(unused, [], 'A generated picture that no page shows: add it to the docs or remove it');
 });
+
+// At least two pictures per two paragraphs, on every docs page (Gary, 2026-12-13): a page shows
+// at least as many distinct pictures as it has paragraphs, and never more than two paragraphs
+// follow each other without a picture. Headings, lists, tables, code and asides are not
+// paragraphs. Pages that do not meet this yet are listed in screenshot-density-backlog.json;
+// that list only gets shorter.
+export function density(text: string): { paragraphs: number; pictures: number; longestRun: number } {
+  const body = text.replace(/^---\n[\s\S]*?\n---\n/, '').replace(/```[\s\S]*?```/g, '');
+  let paragraphs = 0;
+  let run = 0;
+  let longestRun = 0;
+  for (const block of body.split(/\n\s*\n/).map((b) => b.trim()).filter(Boolean)) {
+    if (/!\[[^\]]*\]\(|<img /.test(block)) {
+      run = 0;
+      continue;
+    }
+    const first = block.split('\n')[0];
+    if (/^(#|\||[-*+] |\d+\. |<|import |:::|>|\*\*Related)/.test(first)) continue;
+    paragraphs += 1;
+    run += 1;
+    longestRun = Math.max(longestRun, run);
+  }
+  return { paragraphs, pictures: pictures(text).size, longestRun };
+}
+
+const backlog: string[] = JSON.parse(readFileSync(path.join(here, 'screenshot-density-backlog.json'), 'utf8'));
+
+// Reference pages (reference/) describe one command or tool per section: there every `##` or
+// `###` section shows at least one picture of its real output instead (Gary, 2026-12-13).
+export function sectionsWithoutPicture(text: string): string[] {
+  const body = text.replace(/^---\n[\s\S]*?\n---\n/, '').replace(/```[\s\S]*?```/g, '');
+  return body.split(/\n(?=#{2,3} )/).slice(1)
+    .filter((section) => !/!\[[^\]]*\]\(|<img /.test(section))
+    .map((section) => section.split('\n')[0]);
+}
+
+function densityShortfall(file: string): string | null {
+  const relative = path.relative(docs, file);
+  if (relative.startsWith('reference/')) {
+    const bare = sectionsWithoutPicture(readFileSync(file, 'utf8'));
+    return bare.length ? `${relative}: ${bare.length} sections without a picture, first ${bare[0]}` : null;
+  }
+  const { paragraphs, pictures: have, longestRun } = density(readFileSync(file, 'utf8'));
+  if (have >= paragraphs && longestRun <= 2) return null;
+  return `${path.relative(docs, file)}: ${have} pictures for ${paragraphs} paragraphs, ${longestRun} paragraphs in a row without one`;
+}
+
+test('every docs page shows at least two pictures per two paragraphs, a reference page one per section', () => {
+  const short = docFiles(docs)
+    .filter((file) => !backlog.includes(path.relative(docs, file)))
+    .map(densityShortfall)
+    .filter(Boolean);
+  assert.deepEqual(short, [], 'Add pictures near the text: at least as many as paragraphs, never three paragraphs in a row without one');
+});
+
+test('the screenshot backlog only lists pages that exist and still fall short', () => {
+  const done = backlog.filter((page) => !existsSync(path.join(docs, page)) || densityShortfall(path.join(docs, page)) === null);
+  assert.deepEqual(done, [], 'Remove these pages from tests/screenshot-density-backlog.json');
+});

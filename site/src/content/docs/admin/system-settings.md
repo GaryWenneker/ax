@@ -5,6 +5,8 @@ description: "Project settings, optional modules, local models, policy, people a
 
 System > Settings (Pro mode) holds the project settings on the server, and the theme, accent and experience mode of this browser. It needs `ax_settings` with the admin grant; access needs `ax_access`. Filter settings by name at the top of the sections.
 
+![Settings in the light theme](/screenshots/ax-admin-page-system-settings-light.png)
+
 ## Agent output
 
 What every agent connected to this environment receives: MCP output, context budget and timezone.

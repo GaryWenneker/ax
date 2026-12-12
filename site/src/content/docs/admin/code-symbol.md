@@ -5,6 +5,8 @@ description: "Source, callers, callees and impact of one symbol."
 
 Code > Symbol shows one symbol: its source, who calls it, what it calls and what a change would touch. It needs `ax_node`, `ax_callers`, `ax_callees` and `ax_impact`.
 
+![Symbol in the light theme](/screenshots/ax-admin-page-code-symbol-light.png)
+
 ## Source
 
 The source with its file and lines, and the neighbourhood graph beside it.

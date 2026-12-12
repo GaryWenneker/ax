@@ -5,6 +5,8 @@ description: "Per topic: the note, memories, artifacts and turns; proposed memor
 
 Reference > Project intelligence (Pro mode) gathers per topic what is known: the note, memories, artifacts and the turns about it. It needs `ax_intel`. See [Project intelligence](/guides/project-intelligence/).
 
+![Project intelligence in the light theme](/screenshots/ax-admin-page-memory-intel-light.png)
+
 ## Topics and proposals
 
 Counters for topics, artifacts, kept turns and proposed memories. A proposal is accepted, edited or dismissed.

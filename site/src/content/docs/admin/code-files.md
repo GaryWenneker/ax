@@ -5,6 +5,8 @@ description: "The indexed files as a tree, with language, size, symbols and pars
 
 Code > Files shows every file in the index as a tree. It needs `ax_files` with the admin grant.
 
+![Files in the light theme](/screenshots/ax-admin-page-code-files-light.png)
+
 ## The tree
 
 Filter by path or language; a file shows its symbols and lines. The counters show files, languages, symbols and problems.

@@ -5,6 +5,8 @@ description: "Sync, rebuild the index and reload policy."
 
 System > Index & sync (Pro mode) runs the upkeep of the index and policy, each after asking and naming the environment. It needs `ax_sync`, `ax_index` and `ax_policy_index` with the admin grant.
 
+![Index & sync in the light theme](/screenshots/ax-admin-page-system-operations-light.png)
+
 ## Sync, rebuild and reload
 
 Sync reads the files that changed; Rebuild index reads every file; Reload policy reads `.agents/`. Each shows the outcome of its last run. **Excluded from the index** shows what is skipped and why.

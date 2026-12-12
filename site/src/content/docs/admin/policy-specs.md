@@ -5,6 +5,8 @@ description: "Read, change and approve the agreements: every spec with its state
 
 Policy > Specs & plans lists every registered spec with its state: approved, waiting for approval, or never approved. It needs `ax_specs` with the admin grant. A spec's plans are rows under it.
 
+![Specs & plans in the light theme](/screenshots/ax-admin-page-policy-specs-light.png)
+
 ## The list
 
 Collapse or expand a spec's plans with the chevron or the arrow keys, and find a plan by typing its name in the filter. **Import project plans** reads the agent plan folders of the project (Pro mode).
