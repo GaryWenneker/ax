@@ -931,6 +931,7 @@ dependencies = [
  "ax-db",
  "ax-extraction",
  "ax-global-db",
+ "ax-installer",
  "ax-lsp",
  "ax-memory",
  "ax-neural",

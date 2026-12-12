@@ -91,6 +91,11 @@ enum Commands {
             help = "Project root for workspace MCP files (default: current directory)."
         )]
         path: Option<String>,
+        #[arg(
+            long,
+            help = "Do not set Claude Code's status line to `ax statusline` (stays off on upgrade)"
+        )]
+        no_statusline: bool,
     },
     /// Remove ax from agent configs
     #[command(long_about = help_text::UNINSTALL_LONG)]
@@ -108,6 +113,17 @@ enum Commands {
         all: bool,
         #[command(flatten)]
         seeding: commands::seeding_cmd::InitSeeding,
+        #[arg(
+            long,
+            help = "Do not set Claude Code's status line to `ax statusline` (stays off on upgrade)"
+        )]
+        no_statusline: bool,
+    },
+    /// Claude Code status line: records Claude's plan limits (week, 5h) and prints them
+    #[command(long_about = help_text::STATUSLINE_LONG)]
+    Statusline {
+        #[command(subcommand)]
+        action: Option<commands::statusline::StatuslineAction>,
     },
     /// Choose which optional skills and rules a project (or --machine) uses
     Configure(commands::seeding_cmd::ConfigureArgs),
@@ -1242,6 +1258,17 @@ enum CostsAction {
     Model,
     /// Group known spend by project
     Project,
+    /// Plan limits according to Claude (week, 5h) over time, recorded by `ax statusline`
+    Limits {
+        #[arg(
+            long,
+            value_name = "RANGE",
+            help = "24h | 7d | 30d | 90d | all (default 30d)"
+        )]
+        range: Option<String>,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -2734,8 +2761,36 @@ fn exit_quietly_on_closed_stdout() {
     }));
 }
 
+/// `ax costs limits`: plan limits according to Claude, and the same week in ax's tokens.
+async fn return_on_limits(range: Option<&str>, json: bool) -> Result<(), String> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let report = ax_usage::plan_limits::limits_report(range.unwrap_or("30d"), now).await?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+        );
+    } else {
+        print!("{}", report["text"].as_str().unwrap_or(""));
+    }
+    Ok(())
+}
+
 fn main() {
     exit_quietly_on_closed_stdout();
+
+    // Claude Code runs `ax statusline` after every response: read stdin, print
+    // one line, nothing else (no logging, session binding or update check).
+    {
+        let mut args = std::env::args().skip(1);
+        if args.next().as_deref() == Some("statusline") && args.next().is_none() {
+            commands::statusline::run_fast();
+            return;
+        }
+    }
 
     // `ax desktop` must run on the OS main thread — winit panics on Windows if
     // EventLoop is created from the ax-main worker (see EventLoopBuilderExtWindows).
@@ -2893,14 +2948,27 @@ async fn async_main() {
             target,
             mode,
             path,
-        }) => commands::install::run(yes, all, target, mode, path),
+            no_statusline,
+        }) => {
+            if no_statusline {
+                commands::statusline::opt_out();
+            }
+            commands::install::run(yes, all, target, mode, path)
+        }
         Some(Commands::Uninstall) => commands::uninstall::run(),
         Some(Commands::Init {
             path,
             workspace,
             all,
             seeding,
-        }) => commands::init::run(path, workspace, all, seeding).await,
+            no_statusline,
+        }) => {
+            if no_statusline {
+                commands::statusline::opt_out();
+            }
+            commands::init::run(path, workspace, all, seeding).await
+        }
+        Some(Commands::Statusline { action }) => commands::statusline::run(action),
         Some(Commands::Configure(args)) => commands::seeding_cmd::run_configure(args).await,
         Some(Commands::Skills { action }) => {
             commands::seeding_cmd::run_items(ax_policy::seeding::ComponentKind::Skill, action).await
@@ -3844,15 +3912,19 @@ async fn async_main() {
             to,
             json,
         }) => {
+            if let Some(CostsAction::Limits { range, json: limits_json }) = &action {
+                return_on_limits(range.as_deref(), *limits_json || json).await
+            } else {
             let name = match action {
                 Some(CostsAction::Today) => "today",
                 Some(CostsAction::Month) => "month",
                 Some(CostsAction::Session) => "session",
                 Some(CostsAction::Model) => "model",
                 Some(CostsAction::Project) => "project",
-                None => "summary",
+                Some(CostsAction::Limits { .. }) | None => "summary",
             };
             commands::costs::run(name, period, from, to, json, None).await
+            }
         }
         Some(Commands::Bootstrap {
             path,
@@ -4362,6 +4434,9 @@ fn cli_command_name(cmd: &Option<Commands>) -> Option<String> {
         Some(Commands::Install { .. }) => Some("install".into()),
         Some(Commands::Uninstall) => Some("uninstall".into()),
         Some(Commands::Init { .. }) => Some("init".into()),
+        // Claude Code runs the bare command after every response: a hidden helper.
+        Some(Commands::Statusline { action: None }) => None,
+        Some(Commands::Statusline { .. }) => Some("statusline".into()),
         Some(Commands::Configure(_)) => Some("configure".into()),
         Some(Commands::Skills { .. }) => Some("skills".into()),
         Some(Commands::Rules { .. }) => Some("rules".into()),

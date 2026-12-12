@@ -709,7 +709,44 @@ async fn pi_optimization_tool(ax: &Ax, _params: Value) -> Result<Value, String> 
 }
 
 async fn pi_cost_tool(ax: &Ax, params: Value) -> Result<Value, String> {
-    pi_economics_tool(ax, params).await
+    match params.get("action").and_then(Value::as_str).map(str::trim) {
+        None | Some("") | Some("usage") => pi_economics_tool(ax, params).await,
+        Some("limits") => {
+            let range = params.get("range").and_then(Value::as_str).unwrap_or("30d");
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            let mut report = ax_usage::plan_limits::limits_report(range, now).await?;
+            if let (Some(settings), Some(config)) = (
+                ax_installer::statusline::claude_settings_path(),
+                ax_installer::statusline::config_path(),
+            ) {
+                let state = ax_installer::statusline::state(
+                    &settings,
+                    &config,
+                    &ax_installer::ax_command::current().path,
+                );
+                report["statusline"] = statusline_state_json(&state);
+            }
+            Ok(report)
+        }
+        Some(other) => Err(format!("action {other:?} is not one of usage, limits")),
+    }
+}
+
+/// Whether Claude Code's status line runs ax, for the Usage page's empty state.
+fn statusline_state_json(state: &ax_installer::statusline::StatuslineState) -> Value {
+    use ax_installer::statusline::StatuslineState as S;
+    match state {
+        S::NotSet => json!({ "state": "not-set" }),
+        S::Ax { command, chained } => {
+            json!({ "state": "ax", "command": command, "chained": chained })
+        }
+        S::Other(command) => json!({ "state": "other", "command": command }),
+        S::OptedOut { .. } => json!({ "state": "opted-out" }),
+        S::Unreadable(error) => json!({ "state": "unreadable", "error": error }),
+    }
 }
 
 /// Read-only page of this project's MCP call log. No arguments or result bodies.
@@ -758,12 +795,24 @@ async fn logs_tool(ax: &Ax, params: Value) -> Result<Value, String> {
     let outcome = match params.get("outcome").and_then(Value::as_str).map(str::trim) {
         None | Some("") | Some("all") => None,
         Some(o @ ("failed" | "saving")) => Some(o),
-        Some(other) => return Err(format!("outcome {other:?} is not one of all, failed, saving")),
+        Some(other) => {
+            return Err(format!(
+                "outcome {other:?} is not one of all, failed, saving"
+            ))
+        }
     };
     let entries = match offset {
         Some(offset) => {
-            ax_usage::mcp_call_window(&project, Some(limit), offset, before, tool, session, outcome)
-                .await?
+            ax_usage::mcp_call_window(
+                &project,
+                Some(limit),
+                offset,
+                before,
+                tool,
+                session,
+                outcome,
+            )
+            .await?
         }
         None => ax_usage::recent_mcp_calls(&project, Some(limit), before, tool, session).await?,
     };
@@ -6430,7 +6479,12 @@ fn put_registry_fields(
     if let Some(done) = record.completed_at_ms {
         item["completedAt"] = json!(done);
     }
-    if let Some(title) = record.title.as_deref().map(readable_line).filter(|t| !t.is_empty()) {
+    if let Some(title) = record
+        .title
+        .as_deref()
+        .map(readable_line)
+        .filter(|t| !t.is_empty())
+    {
         item["title"] = json!(title);
     }
     if let Some(chat) = &record.external_chat_id {
@@ -6858,13 +6912,14 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                     call
                 })
                 .collect();
-            let mut text = format!(
-                "Session {id}\nObjective: {}\n",
-                {
-                    let clean = readable_line(&ctx.objective);
-                    if clean.is_empty() { "(none)".to_string() } else { clean }
+            let mut text = format!("Session {id}\nObjective: {}\n", {
+                let clean = readable_line(&ctx.objective);
+                if clean.is_empty() {
+                    "(none)".to_string()
+                } else {
+                    clean
                 }
-            );
+            });
             for (label, items) in [
                 ("Decisions", &ctx.decisions),
                 ("Open questions", &ctx.open_questions),
@@ -7723,7 +7778,10 @@ mod tests {
         put_turn_summary(&mut item, "<task-notification>\n<summary>Background command \"Run e2e\" completed</summary>\n</task-notification>");
         assert_eq!(item["summary"], "Background command \"Run e2e\" completed");
         assert_eq!(item["envelope"], "Task update");
-        assert!(item["raw"].as_str().unwrap().starts_with("<task-notification>"));
+        assert!(item["raw"]
+            .as_str()
+            .unwrap()
+            .starts_with("<task-notification>"));
         let mut tag_only = json!({});
         put_turn_summary(&mut tag_only, "<relay from=\"coordinator\" session=\"[redacted]\" current-time=\"2026-12-12T14:08:15Z\">");
         assert_eq!(tag_only["summary"], "Coordinator message");
@@ -7732,7 +7790,10 @@ mod tests {
         put_turn_summary(&mut plain, "Fix the login");
         assert_eq!(plain["summary"], "Fix the login");
         assert!(plain.get("raw").is_none() && plain.get("envelope").is_none());
-        assert_eq!(readable_line("<wake reason=\"x\"><message from=\"human\">Status</message></wake>"), "Status");
+        assert_eq!(
+            readable_line("<wake reason=\"x\"><message from=\"human\">Status</message></wake>"),
+            "Status"
+        );
         assert_eq!(readable_line("https://example.org/a"), "");
     }
 

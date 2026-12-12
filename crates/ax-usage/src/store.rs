@@ -242,6 +242,22 @@ CREATE TABLE IF NOT EXISTS ax_session_turn (
 CREATE INDEX IF NOT EXISTS idx_ax_session_turn_seq
   ON ax_session_turn(project_id, session_id, seq);
 
+-- Plan limits as Claude Code reports them to `ax statusline`: one row per
+-- window (`seven_day`, `five_hour`, ...) per snapshot.
+CREATE TABLE IF NOT EXISTS claude_plan_limit (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  captured_at_ms INTEGER NOT NULL,
+  window TEXT NOT NULL,
+  used_percentage REAL NOT NULL,
+  resets_at_ms INTEGER,
+  session_id TEXT,
+  model_id TEXT,
+  model_name TEXT,
+  claude_version TEXT,
+  context_percentage REAL
+);
+CREATE INDEX IF NOT EXISTS idx_claude_plan_limit_window ON claude_plan_limit(window, captured_at_ms);
+
 -- One row per `ax sessions repair` run that changed something.
 CREATE TABLE IF NOT EXISTS ax_session_migration (
   project_id TEXT NOT NULL,

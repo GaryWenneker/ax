@@ -8,6 +8,8 @@ import {
   SAVINGS_PERIODS, axisTicks, compact, cumulativeSaved, periodLabel,
   type SavingsBucket, type SavingsPeriod,
 } from '../logModel';
+import { ClaudeVsAxCard, PlanLimitsCard, TopThreadsCard } from '../components/planLimits';
+import { LIMIT_RANGES, limitsArgs, planLimitsFrom, type LimitRange } from '../planLimitsModel';
 import { AdviceItem, BudgetReset, ImportNow, MonthSavingsFacts, MonthUsageBlock, NoSavingsNote, TranscriptSources } from '../components/usageCards';
 import {
   adviceFrom, budgetDraftFrom, budgetDraftProblem, budgetFrom, budgetMoney, budgetSetArgs, callSummaryFrom, economicsFrom, hasMonthUsage, hasSessionUse, importFrom,
@@ -122,6 +124,13 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
   // ax totals the period over every call; the page no longer adds up one page of the log.
   const logArgs = useMemo(() => summaryArgs(period, Date.now()), [period]);
   const logsQ = useQuery('ax_logs', has('ax_logs') ? logArgs : null, { refreshMs: 30_000 });
+  const [storedRange, setLimitRange] = usePersistentState<LimitRange>('usage:limits-range', '30d');
+  const limitRange: LimitRange = LIMIT_RANGES.includes(storedRange) ? storedRange : '30d';
+  const limitArgs = useMemo(() => limitsArgs(limitRange), [limitRange]);
+  const limitsQ = useQuery('ax_cost', has('ax_cost') ? limitArgs : null, { refreshMs: 60_000 });
+  const limits = limitsQ.result && !limitsQ.result.isError ? planLimitsFrom(limitsQ.result.structuredContent) : null;
+  // An ax without the action answers an error or the month's usage.
+  const limitsUnsupported = !!limitsQ.result && limits === null;
   const [editing, setEditing] = useState(false);
   const [resetting, setResetting] = useState<'reset' | 'undo' | null>(null);
 
@@ -196,7 +205,14 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
         </>
       )}
 
-      <div className={`usage-board${logs ? '' : ' usage-board--nolog'}`}>
+      <div className={`usage-board${logs ? '' : ' usage-board--nolog'}${has('ax_cost') ? ' usage-board--limits' : ''}`}>
+        {has('ax_cost') && (
+          <>
+            <PlanLimitsCard limits={limits} loading={limitsQ.loading && !limitsQ.result} unsupported={limitsUnsupported} range={limitRange} onRange={setLimitRange} className="usage-a-limits" />
+            <ClaudeVsAxCard compare={limits?.compare ?? null} loading={limitsQ.loading && !limitsQ.result} className="usage-a-compare" />
+            <TopThreadsCard threads={limits?.threads ?? null} compare={limits?.compare ?? null} loading={limitsQ.loading && !limitsQ.result} className="usage-a-threads" />
+          </>
+        )}
         {logs && (
           <PageCard title="Tokens over time" description="Saved and sent per time slice, and the running total of saved tokens." className="usage-a-chart">
             <div className="card-body usage-chart-body">
