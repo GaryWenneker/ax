@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent, type KeyboardEvent } from 'react';
-import { CopyCode } from '../components/Code';
 import type { Tool } from '../api';
 import { callTool } from '../api';
 import { useActiveConnection } from '../activeConnection';
 import Badge from '../components/Badge';
+import DiffView from '../components/DiffView';
+import { rowsFromLines } from '../diffModel';
 import ConfirmDialog from '../components/ConfirmDialog';
 import Markdown from '../components/Markdown';
 import { ago } from '../memoryModel';
@@ -450,17 +451,12 @@ function Changes({ before, after }: { before: Revision | null; after: Revision }
   return (
     <div className="spec-diff-wrap">
       <p className="hint">v{before.version} (approved) → v{after.version}: <span className="ok-text">+{counts.added}</span> <span className="danger-text">−{counts.removed}</span> lines</p>
-      <div className="code-block">
-      <pre className="spec-diff" aria-label="Changes since approval">
-        {diff.map((line, index) => (
-          <span key={index} className={`spec-diff-line spec-diff-line--${line.kind}`}>
-            <span className="spec-diff-sign" aria-hidden="true">{line.kind === 'add' ? '+' : line.kind === 'del' ? '−' : ' '}</span>
-            {line.text || ' '}
-          </span>
-        ))}
-      </pre>
-      <CopyCode text={diff.map((line) => `${line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : ' '}${line.text}`).join('\n')} />
-      </div>
+      <DiffView
+        rows={rowsFromLines(diff)}
+        language="markdown"
+        aria-label="Changes since approval"
+        text={diff.map((line) => `${line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : ' '}${line.text}`).join('\n')}
+      />
     </div>
   );
 }

@@ -553,6 +553,26 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
       const view = page.locator('.page-frame:not([hidden])').getByTestId('commit-view');
       await expect(view).toBeVisible({ timeout: 20_000 });
       await expect(view.getByTestId('commit-diff')).toBeVisible({ timeout: 20_000 });
+      // Old and new line numbers in the gutter, from the @@ header; copying code copies no numbers.
+      const diff = view.getByTestId('diff-view');
+      const hunk = diff.getByTestId('diff-hunk').first();
+      await expect(hunk).toBeVisible();
+      const gutter = await diff.evaluate((el) => {
+        const head = el.querySelector('.diff-row--hunk .diff-hunk-range')?.textContent ?? '';
+        const first = el.querySelector('.diff-row--hunk ~ .diff-row:is(.diff-row--ctx, .diff-row--del, .diff-row--add)');
+        const nums = [...(first?.querySelectorAll('.diff-num') ?? [])].map((n) => n.getAttribute('data-n'));
+        const sel = window.getSelection()!;
+        sel.selectAllChildren(el.querySelector('.diff-rows')!);
+        const copied = sel.toString();
+        sel.removeAllRanges();
+        return { head, nums, numberText: [...el.querySelectorAll('.diff-num')].map((n) => n.textContent).join(''), copied };
+      });
+      const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(gutter.head);
+      expect(m).not.toBeNull();
+      expect(gutter.nums.filter(Boolean).length).toBeGreaterThan(0);
+      expect([m![1], m![2]]).toEqual(expect.arrayContaining(gutter.nums.filter(Boolean) as string[]));
+      expect(gutter.numberText).toBe('');
+      expect(gutter.copied).not.toMatch(/^\s*\d+\s+\d+/m);
       await page.setViewportSize({ width: 1440, height: 1100 });
       await page.waitForTimeout(800);
     },

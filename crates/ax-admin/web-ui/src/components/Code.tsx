@@ -4,6 +4,8 @@ import { copiedLabel, isShellLanguage } from '../codeCopy';
 import { guessLanguage, highlightBlock, languageReady, loadLanguage } from '../graph/sourceHighlight';
 import { looksLikeShell, shellHtml } from '../shellTokens';
 import { tagPieces, type TagHead } from '../taggedTextModel';
+import { looksLikeDiff } from '../diffModel';
+import DiffView from './DiffView';
 
 /**
  * True once the grammar of `language` is loaded. The text is shown plain until
@@ -79,7 +81,17 @@ export function CopyCode({ text }: { text: string }) {
  * `.hl` in admin.css), so they follow light, dark and the accent. Hovering or
  * focusing the block shows a copy button in its top-right corner.
  */
-const Code = forwardRef<HTMLPreElement, Props>(function Code({ text, language, pretty = false, copy = true, className, ...rest }, ref) {
+const Code = forwardRef<HTMLPreElement, Props>(function Code(props, ref) {
+  const { text, language } = props;
+  // A diff gets the shared diff view with old and new line numbers, wherever it is shown.
+  const lang = language?.toLowerCase();
+  if (lang === 'diff' || lang === 'patch' || (!language && looksLikeDiff(text))) {
+    return <DiffView text={text} {...(props.className ? { className: props.className } : {})} />;
+  }
+  return <CodeBlock {...props} ref={ref} />;
+});
+
+const CodeBlock = forwardRef<HTMLPreElement, Props>(function CodeBlock({ text, language, pretty = false, copy = true, className, ...rest }, ref) {
   const shown = useMemo(() => (pretty && !language ? shownText(text) : null), [pretty, language, text]);
   const body = shown?.text ?? text;
   const lang = shown?.kind === 'json' ? 'json' : shown?.kind === 'xml' ? 'xml' : shown?.kind === 'json-fragment' ? 'plain' : language;

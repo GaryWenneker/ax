@@ -48,10 +48,7 @@ span.cm-hash { cursor: default; color: var(--text-dim); }
 .cm-file-out:hover, .cm-file-out:focus-visible { color: var(--accent-text); }
 .cm-more { cursor: default; padding-left: 24px; }
 .cm-diff { display: flex; flex-direction: column; gap: 6px; }
-.cm-diff pre { max-height: 520px; overflow: auto; font-size: 12px; }
-.cm-diff .hljs-addition { color: var(--ok); background: color-mix(in srgb, var(--ok) 10%, transparent); display: inline-block; width: 100%; }
-.cm-diff .hljs-deletion { color: var(--danger); background: color-mix(in srgb, var(--danger) 10%, transparent); display: inline-block; width: 100%; }
-.cm-diff .hljs-meta { color: var(--accent-text); }
+.cm-diff .diff-view { --diff-max-height: 520px; }
 
 /* In a blade the commit keeps the blade header's inset. */
 .blade .dialog-body > .cm, .blade .dialog-body > .hint, .blade .dialog-body > .ga-blade { padding: 16px 24px 24px; }

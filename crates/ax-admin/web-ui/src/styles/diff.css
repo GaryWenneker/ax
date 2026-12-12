@@ -1,0 +1,45 @@
+/* Every diff (components/DiffView.tsx): old and new line numbers in a gutter, like GitHub. */
+.diff-view { border: 1px solid var(--border); border-radius: var(--radius-sm, 6px); background: var(--bg-side); overflow: hidden; }
+.diff-rows {
+  font-family: var(--font-mono); font-size: 12px; line-height: 1.55; tab-size: 4;
+  max-height: var(--diff-max-height, none); overflow: auto; padding: 4px 0;
+}
+.diff-row {
+  display: grid; grid-template-columns: calc(var(--diff-num, 2ch) + 14px) calc(var(--diff-num, 2ch) + 14px) minmax(0, 1fr);
+  min-width: 0;
+}
+/* The numbers come from data-n through CSS, so they are never selected or copied. */
+.diff-num {
+  padding: 0 6px 0 8px; text-align: right; color: var(--text-dim); opacity: 0.75;
+  user-select: none; -webkit-user-select: none; font-variant-numeric: tabular-nums;
+  border-right: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+}
+.diff-num::before { content: attr(data-n); }
+.diff-code {
+  position: relative; display: block; padding: 0 12px 0 22px; min-width: 0;
+  white-space: pre-wrap; overflow-wrap: anywhere; background: none; font: inherit;
+}
+.diff-code::before { position: absolute; left: 8px; user-select: none; -webkit-user-select: none; color: var(--text-dim); }
+.diff-row--add { background: color-mix(in srgb, var(--ok) 11%, transparent); }
+.diff-row--add .diff-num { background: color-mix(in srgb, var(--ok) 9%, transparent); }
+.diff-row--add .diff-code::before { content: '+'; color: var(--ok); }
+.diff-row--del { background: color-mix(in srgb, var(--danger) 11%, transparent); }
+.diff-row--del .diff-num { background: color-mix(in srgb, var(--danger) 9%, transparent); }
+.diff-row--del .diff-code::before { content: '−'; color: var(--danger); }
+/* The hunk header: a separator row with the function it is in. */
+.diff-row--hunk {
+  display: flex; gap: 10px; align-items: baseline; padding: 3px 12px; margin: 4px 0 2px;
+  background: color-mix(in srgb, var(--accent-text) 8%, transparent); color: var(--text-dim);
+  border-block: 1px solid color-mix(in srgb, var(--accent-text) 16%, transparent);
+}
+.diff-row--hunk:first-child { margin-top: 0; }
+.diff-hunk-range { color: var(--accent-text); user-select: none; -webkit-user-select: none; white-space: nowrap; }
+.diff-hunk-context { color: var(--text); overflow-wrap: anywhere; }
+.diff-row--file {
+  display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; padding: 6px 12px; margin-top: 6px;
+  color: var(--text-hi); font-weight: 600; border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--text) 4%, transparent);
+}
+.diff-row--file:first-child { margin-top: -4px; }
+.diff-file-from { color: var(--text-dim); font-weight: 400; }
+.diff-row--meta, .diff-row--nonl { display: block; padding: 0 12px; color: var(--text-dim); white-space: pre-wrap; overflow-wrap: anywhere; }
+.diff-row--nonl { padding-left: calc(2 * (var(--diff-num, 2ch) + 14px) + 22px); font-style: italic; }
