@@ -284,7 +284,7 @@ What each action does:
 
 ### When ax isn't running
 
-When the ax AX Admin looks at does not answer, every page shows **ax isn't running · Start ax** above the usual "is unavailable" message, with the folder and the port. **Start ax** starts that environment the same way **Start** on the Environments page does and connects again once it answers; when it fails, the banner shows why, with the last lines of its log. An ax managed by launchd, systemd, a Windows service or ax-stack is not started from here: the banner names the manager instead. For a port on this computer that is not in the list yet, the banner asks for the folder first and adds it to Environments.
+When the ax AX Admin looks at does not answer, every page shows **ax isn't running · Start ax**. AX Admin notices it while you stay on a page: it looks at the environment's `/health` every 10 seconds while the tab is visible (one light request, no MCP call), waits longer, up to a minute, while ax stays away, and removes the banner by itself when ax answers again, also when it was started somewhere else. The banner sits above the usual "is unavailable" message, with the folder and the port. **Start ax** starts that environment the same way **Start** on the Environments page does and connects again once it answers; when it fails, the banner shows why, with the last lines of its log. An ax managed by launchd, systemd, a Windows service or ax-stack is not started from here: the banner names the manager instead. For a port on this computer that is not in the list yet, the banner asks for the folder first and adds it to Environments.
 
 ![ax isn't running · Start ax, with the folder and port of the environment](/screenshots/ax-admin-start-ax.png)
 
@@ -300,8 +300,10 @@ The blade asks for:
 - **Skills and rules**: the `ax init --profile`: Clean (the default), Recommended or Full.
 - **IDEs and agents to connect**: **Let ax choose** (the IDEs saved for the project, else the ones found on this computer), or tick them yourself; none ticked connects none.
 - **Monorepo** (`--workspace`), and **Serve it for AX Admin on port** with a free port suggested: this also runs `ax mcp remote init`, which writes `.ax/remote-mcp.json` with an admin key. AX Admin keeps that key in memory to connect and never shows it or sends it to the browser.
-- Git hooks are always installed by `ax init` (after commit, merge and checkout).
+- **Git hooks** (on by default): the hooks that run `ax sync` after commit, merge and checkout. Untick it to pass `ax init --no-hooks`; keep the index fresh with `ax sync` or `ax sync --watch` instead.
 - **Claude Code status line** (on by default): when Claude Code is connected, `ax init` sets Claude Code's status line to [`ax statusline`](/reference/cli/#ax-statusline), which records Claude's plan limits for the Usage page; a status line you already have keeps running first. Untick it and the command gets `--no-statusline`, shown in **What runs**.
+
+The blade also says what `ax init` changes outside the folder: the Cursor savings hook for your user account (`~/.cursor/hooks.json` with `ax-session-model.sh`), and the import of the Claude and Cursor savings logs. That hook is shared by every project and stays when the project is removed.
 
 Under the options it shows the exact commands for the shell of this computer, starting with `cd` into the folder. **Initialize** runs them and shows their output while they run.
 

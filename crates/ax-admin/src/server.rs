@@ -459,6 +459,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/init", get(init_options).post(start_init))
         .route("/init/{id}", get(init_job))
         .route("/init/{id}/connect", post(connect_init))
+        .route("/remote/health", get(remote_health))
         .route("/remote/info", get(remote_info))
         .route("/remote/tools/{name}", post(call_tool))
         .fallback(|| async {
@@ -1517,6 +1518,44 @@ async fn cancel_login(State(app): State<Arc<App>>, Path(id): Path<String>) -> Ap
         app.drop_leftover_sign_in(&login.url).await;
     }
     ok(json!({"cancelled": true}))
+}
+
+/// A light check of the active environment for the page's health watch: only
+/// `GET <origin>/health`, no credentials and no MCP session. `up` is true for a
+/// 2xx answer.
+async fn remote_health(State(app): State<Arc<App>>) -> Api {
+    let connection = app
+        .store(|store| store.active().cloned())
+        .await?
+        .filter(|_| !app.is_disconnected())
+        .ok_or_else(|| {
+            ApiError(
+                StatusCode::CONFLICT,
+                "no_active_connection",
+                "Connect to an Ax environment first".into(),
+            )
+        })?;
+    let mut url = project_url(&connection.url).map_err(internal)?;
+    url.set_path("/health");
+    url.set_query(None);
+    url.set_fragment(None);
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(3))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| internal(e.to_string()))?;
+    let (status, error) = match http.get(url).send().await {
+        Ok(r) => (Some(r.status().as_u16()), None),
+        Err(e) if e.is_timeout() => (None, Some("No answer in time")),
+        Err(e) if e.is_connect() => (None, Some("Connection refused")),
+        Err(_) => (None, Some("No HTTP answer")),
+    };
+    ok(json!({
+        "connection": connection.id,
+        "up": status.is_some_and(|s| (200..300).contains(&s)),
+        "status": status,
+        "error": error,
+    }))
 }
 
 async fn remote_info(State(app): State<Arc<App>>) -> Api {

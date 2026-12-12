@@ -141,6 +141,7 @@ On **first init**, runs a full index. If `.ax/ax.db` already exists, runs an inc
 | `--select <ids>` | list | Enable these skills and rules (comma-separated); with `--profile`, on top of it |
 | `--import <file>` | path | Apply a selection saved with `ax configure --export` |
 | `--non-interactive` | flag | Never prompt. A new project without other options starts clean |
+| `--no-hooks` | flag | Do not add the git hooks that run `ax sync` after commit, merge and checkout. Keep the index fresh with `ax sync` or `ax sync --watch` instead |
 
 **Optional skills and rules.** Bundled skills and rules are optional; see [Optional skills and rules](/guides/skills-and-rules/). On a terminal, a new project is asked for a profile (Custom opens a checklist) and shown the plan before anything is written. Without a terminal a new project is clean. An existing project keeps its selection unless `--profile`, `--select` or `--import` is given.
 

@@ -1312,7 +1312,7 @@
     {
       "answers": "one symbol: its full source, callers and callees",
       "cli": "ax node",
-      "description": "A symbol from the index: numbered source (up to 400 lines) plus direct callers and callees",
+      "description": "A symbol's full numbered source (up to 400 lines) plus direct callers and callees",
       "inputSchema": {
         "properties": {
           "limit": {

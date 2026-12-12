@@ -39,6 +39,10 @@ pub const IDES: &[(&str, &str)] = &[
 pub const PROFILES: &[&str] = &["clean", "recommended", "full"];
 const MAX_LINES: usize = 4000;
 
+fn yes() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Request {
@@ -47,6 +51,9 @@ pub struct Request {
     pub profile: Option<String>,
     #[serde(default)]
     pub workspace: bool,
+    /// Add the git hooks that run `ax sync` (the default); false passes `--no-hooks`.
+    #[serde(default = "yes")]
+    pub hooks: bool,
     /// IDE ids to connect; empty connects none. Left out: what `ax init`
     /// chooses itself (the saved list, else the IDEs found on this computer).
     #[serde(default)]
@@ -69,6 +76,7 @@ pub struct Plan {
     pub folder: PathBuf,
     pub profile: String,
     pub workspace: bool,
+    pub hooks: bool,
     pub ides: Option<Vec<String>>,
     pub serve_port: Option<u16>,
     pub statusline: bool,
@@ -162,6 +170,7 @@ pub fn plan(req: &Request, home: Option<&Path>) -> Result<Plan, PlanError> {
         folder,
         profile,
         workspace: req.workspace,
+        hooks: req.hooks,
         ides,
         serve_port: req.serve_port,
         statusline: req.statusline != Some(false),
@@ -181,6 +190,9 @@ impl Plan {
         ];
         if self.workspace {
             args.push("--workspace".into());
+        }
+        if !self.hooks {
+            args.push("--no-hooks".into());
         }
         if !self.statusline {
             args.push("--no-statusline".into());
@@ -496,6 +508,7 @@ mod tests {
             folder: folder.display().to_string(),
             profile: None,
             workspace: false,
+            hooks: true,
             ides: Some(vec![]),
             rerun: false,
             serve_port: None,
@@ -511,6 +524,18 @@ mod tests {
         assert!(!p.existing);
         assert!(p.init_args().contains(&"--non-interactive".to_string()));
         assert!(!p.init_args().iter().any(|a| a == "--force"));
+        assert!(!p.init_args().iter().any(|a| a == "--no-hooks"));
+        let quiet = plan(
+            &Request {
+                hooks: false,
+                ..req(dir.path())
+            },
+            None,
+        )
+        .unwrap();
+        assert!(quiet.init_args().iter().any(|a| a == "--no-hooks"));
+        let defaulted: Request = serde_json::from_str(r#"{"folder":"/x"}"#).unwrap();
+        assert!(defaulted.hooks);
         assert_eq!(p.ides_answer().as_deref(), Some("none"));
         let auto = plan(
             &Request {
