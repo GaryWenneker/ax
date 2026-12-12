@@ -86,6 +86,10 @@ ax model pull qwen2.5-1.5b-instruct --use
 ax answer "wat heb ik gisteren gedaan?"
 ```
 
+![AX Admin, Settings, Local models: the answer models with their Writes answers badge, size, languages, speed and licence, and the preflight setting](/screenshots/ax-admin-detail-local-models.png)
+
+![AX Admin History: the model's answer, with its reaction on the question](/screenshots/ax-admin-detail-history-model-answer.png)
+
 `ax answer` streams the answer to the terminal and prints the speed at the end. `ax model off --answers` turns answers off; the files stay. Without an answer model, the History page keeps its written summary.
 
 The model is loaded once in the ax server and kept in memory, so later answers start at once. The fixed instructions it gets are computed once too, so only the question and the found facts are read per answer. The found facts are capped at about 3600 characters, so the first words come within a second or two.
