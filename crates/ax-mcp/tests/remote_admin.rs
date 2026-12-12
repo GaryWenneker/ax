@@ -1982,7 +1982,8 @@ async fn session_notes(root: &std::path::Path, chat: &str, notes: Value, updated
     ax_usage::working_context_apply(root, chat, &notes, "fp-test")
         .await
         .unwrap();
-    let pool = ax_usage::open_pool().await.unwrap();
+    // A project's notes live in its own .ax/history.db.
+    let pool = ax_usage::open_project_pool(root).await.unwrap();
     sqlx::query("UPDATE mcp_working_context SET updated_at = ? WHERE scope = ?")
         .bind(updated_at)
         .bind(format!("{chat}\u{1f}{}", root.display()))

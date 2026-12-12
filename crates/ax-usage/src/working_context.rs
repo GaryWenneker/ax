@@ -599,7 +599,9 @@ pub async fn fork_working_context(
     child: &str,
     fingerprint: &str,
 ) -> Result<String, String> {
-    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let pool = crate::project_store::open_project_pool(root)
+        .await
+        .map_err(|e| e.to_string())?;
     fork_with(&pool, root, parent, child, fingerprint, reuse_enabled()).await
 }
 
@@ -610,7 +612,9 @@ pub async fn handoff_working_context(
     request: &Value,
     fingerprint: &str,
 ) -> Result<String, String> {
-    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let pool = crate::project_store::open_project_pool(root)
+        .await
+        .map_err(|e| e.to_string())?;
     handoff_with(
         &pool,
         root,
@@ -629,7 +633,9 @@ pub async fn working_context_apply(
     request: &Value,
     fingerprint: &str,
 ) -> Result<String, String> {
-    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let pool = crate::project_store::open_project_pool(root)
+        .await
+        .map_err(|e| e.to_string())?;
     apply_with(
         &pool,
         root,
@@ -652,7 +658,7 @@ pub async fn working_context_block(
     if !reuse_enabled() {
         return String::new();
     }
-    let Ok(pool) = open_pool().await else {
+    let Ok(pool) = crate::project_store::open_project_pool(root).await else {
         return String::new();
     };
     block_with(&pool, root, conversation, fingerprint, known).await
@@ -789,7 +795,9 @@ pub async fn list_project_working_contexts(
     limit: usize,
     offset: usize,
 ) -> Result<(Vec<StoredWorkingContext>, i64), String> {
-    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let pool = crate::project_store::open_project_pool(root)
+        .await
+        .map_err(|e| e.to_string())?;
     list_project_with(&pool, root, limit, offset).await
 }
 
@@ -798,7 +806,9 @@ pub async fn project_working_context(
     root: &Path,
     chat: &str,
 ) -> Result<Option<StoredWorkingContext>, String> {
-    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let pool = crate::project_store::open_project_pool(root)
+        .await
+        .map_err(|e| e.to_string())?;
     project_context_with(&pool, root, chat).await
 }
 
@@ -815,7 +825,10 @@ pub struct SessionActivitySummary {
     pub last_event_ms: Option<i64>,
 }
 
-pub(crate) async fn session_activity_with(
+/// `home` holds the agent session log (machine-wide), `history` the project's
+/// activity events.
+async fn session_activity_in(
+    home: &SqlitePool,
     pool: &SqlitePool,
     project_id: &str,
     session: &str,
@@ -825,7 +838,7 @@ pub(crate) async fn session_activity_with(
          ORDER BY source_mtime DESC, id DESC LIMIT 1",
     )
     .bind(session)
-    .fetch_optional(pool)
+    .fetch_optional(home)
     .await
     .map_err(|e| e.to_string())?;
     let (events, last, activity_agent): (i64, Option<i64>, Option<String>) = sqlx::query_as(
@@ -859,8 +872,17 @@ pub async fn session_activity(
     root: &Path,
     session: &str,
 ) -> Result<SessionActivitySummary, String> {
-    let pool = open_pool().await.map_err(|e| e.to_string())?;
-    session_activity_with(&pool, &crate::context_cache::project_scope(root), session).await
+    let home = open_pool().await.map_err(|e| e.to_string())?;
+    let pool = crate::project_store::open_project_pool(root)
+        .await
+        .map_err(|e| e.to_string())?;
+    session_activity_in(
+        &home,
+        &pool,
+        &crate::context_cache::project_scope(root),
+        session,
+    )
+    .await
 }
 
 /// [`session_activity`] for many sessions over one connection pool. Opening the store
@@ -873,13 +895,16 @@ pub async fn session_activity_many(
     if sessions.is_empty() {
         return Ok(out);
     }
-    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let home = open_pool().await.map_err(|e| e.to_string())?;
+    let pool = crate::project_store::open_project_pool(root)
+        .await
+        .map_err(|e| e.to_string())?;
     let project_id = crate::context_cache::project_scope(root);
     for session in sessions {
         if out.contains_key(session) {
             continue;
         }
-        let summary = session_activity_with(&pool, &project_id, session).await?;
+        let summary = session_activity_in(&home, &pool, &project_id, session).await?;
         out.insert(session.clone(), summary);
     }
     Ok(out)

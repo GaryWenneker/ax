@@ -79,9 +79,12 @@ async fn catalog_payload_is_recorded_and_bounded() {
     // not trip it, but low enough that adding a dozen tools has to be a decision.
     // 24_500 since 2026-12-11: ax_history gained agent, folder, commit and
     // session filters, ax_recall periods, ax_remember a project memory topic.
+    // 25_000 since 2026-12-12: ax_history imports the claude.ai data export
+    // (action, path, dataBase64, project, dryRun).
     // 27_500 since 2026-12-12: ax_project_memory and ax_artifact joined the default
-    // tools for project intelligence (the capture skill writes through them).
-    const MAX_CHARS: usize = 27_500;
+    // tools for project intelligence (the capture skill writes through them);
+    // 28_000 with the history importer's parameters on top.
+    const MAX_CHARS: usize = 28_000;
     assert!(
         default_chars <= MAX_CHARS,
         "default tools/list payload is {default_chars} chars (~{} tokens), over the \

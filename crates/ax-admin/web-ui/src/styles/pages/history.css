@@ -77,3 +77,11 @@
 @media (prefers-reduced-motion: reduce) {
   .reaction-bubble { animation: none; }
 }
+
+/* Import claude.ai chats (drawer) */
+.history-import { display: grid; gap: var(--space-2, 8px); }
+.history-import h3 { margin: var(--space-3, 12px) 0 var(--space-1, 4px); font-size: 0.95rem; }
+.history-import ul { margin: 0; padding-left: 1.1rem; }
+.history-import-unassigned { list-style: none; padding: 0; display: grid; gap: var(--space-1, 4px); }
+.history-import-unassigned li { display: flex; gap: var(--space-2, 8px); align-items: center; }
+.history-import-unassigned li > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }

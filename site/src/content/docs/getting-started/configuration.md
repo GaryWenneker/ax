@@ -201,7 +201,29 @@ Request limits are set with environment variables only:
 
 When the provider rejects a request or cannot be reached, ax falls back to the plain explore output and logs a warning with the status code and the start of the provider's reply (once per process; every time with `AX_OFFLOAD_DEBUG=1`). The API key is never logged.
 
-MCP graph calls log estimated context-token savings in **`~/.ax/usage.db`**. Query with [`ax savings`](/reference/cli/#ax-savings). In [ax-admin](/guides/remote-admin/) the **Usage** page shows cost, tool economics and budget. See [Token savings](/guides/token-savings/). Imported agent turns are quoted separately with [`ax costs`](/reference/cli/#ax-costs) and compared to a local plan with [`ax budget`](/reference/cli/#ax-budget). See [Agent budget](/guides/budget/). Pi runs stay in Pi; Ax can record their estimates with [`ax agent economics`](/reference/cli/#ax-agent-economics). See [Pi integration](/guides/pi/).
+MCP graph calls log estimated context-token savings in **`~/.ax/usage.db`** (see [Where ax keeps your data](#where-ax-keeps-your-data)). Query with [`ax savings`](/reference/cli/#ax-savings). In [ax-admin](/guides/remote-admin/) the **Usage** page shows cost, tool economics and budget. See [Token savings](/guides/token-savings/). Imported agent turns are quoted separately with [`ax costs`](/reference/cli/#ax-costs) and compared to a local plan with [`ax budget`](/reference/cli/#ax-budget). See [Agent budget](/guides/budget/). Pi runs stay in Pi; Ax can record their estimates with [`ax agent economics`](/reference/cli/#ax-agent-economics). See [Pi integration](/guides/pi/).
+
+## Where ax keeps your data
+
+Everything that belongs to one project and one person stays in that project's `.ax/` folder. `ax init` adds `.ax/` to `.gitignore`, so none of it is committed. The home folder `~/.ax` holds only what is machine-wide, and what ax writes for a folder that is not an ax project.
+
+| File | Where | What is in it |
+|---|---|---|
+| `.ax/ax.db` | project | The code graph, memories, policy and specs |
+| `.ax/history.db` | project | This project's chats and sessions: the session registry and its turns, durable conversations (entries, documents, tasks), working-context notes, the context cache of this project's replies, the activity timeline and memory-use counts |
+| `.ax/settings.json` | project | Your personal settings for this project (see below) |
+| `.ax/backups/` | project | Copies made before `ax session repair` changes this project's sessions |
+| `~/.ax/usage.db` | home | Machine-wide: model prices, imported agent sessions and their usage, the MCP call log, the MCP session index, the reuse cache, conversations imported from claude.ai that name no project yet, and the chats of folders without `.ax` |
+| `~/.ax/config.json` | home | Global defaults for every project |
+| `~/.ax/global.db` | home | The list of projects on this machine and global policy |
+
+A folder without `.ax` is not an ax project: ax keeps its chats in `~/.ax/usage.db` and never creates `.ax` there.
+
+**Moving from one shared file.** Older versions kept every project's chats in `~/.ax/usage.db`. The first time a version with per-project history opens a project, it copies that project's rows (matched by its path, also the forms the path had before, such as `/private/var` and `/var` on macOS) into `.ax/history.db` in one transaction, records that in the table `ax_history_migration`, and only then deletes those rows from `~/.ax/usage.db`. If ax stops between the copy and the delete, the next start finishes the delete and copies nothing twice. Rows that name no project stay in `~/.ax/usage.db`. Features that look across projects (`ax history --all`, `ax_durable` with `all_projects`, the work overview, session lists, replication and the History page of AX Admin) read `~/.ax/usage.db` and the `history.db` of every known project.
+
+### Personal settings (`.ax/settings.json`)
+
+Some keys say what one person wants, not what the team agreed: `budget` (with `budget.resetAt`), `agent.budgetMode` and `context.budgetTokens`. In a project with `.ax`, ax writes them to `.ax/settings.json`, and a value there wins over the same key in `ax.json`. The first time ax writes one of these keys, it moves the values that are still in `ax.json` into `.ax/settings.json`. `ax_settings` (and the settings of AX Admin) report where each value comes from: `.ax/settings.json`, `ax.json` or the default. A project without `.ax` keeps them in `ax.json`.
 
 ## Policy rules and skills
 

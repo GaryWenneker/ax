@@ -17,6 +17,7 @@ import { composeAnswer } from '../historyAnswer';
 import { fallbackReaction } from '../answerModel';
 import { ModelText, useModelReply } from '../components/ModelAnswer';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
+import { HistoryImportBlade } from './historyImport';
 import '../styles/pages/history.css';
 
 const PERIOD_LABEL: Readonly<Record<Period, string>> = {
@@ -68,10 +69,12 @@ export function HistoryPage() {
 
   const submit = (e: FormEvent) => { e.preventDefault(); setText(draft.trim()); setFiltersApplied(filterDraft); };
   const clear = () => { setDraft(''); setText(''); setFilterDraft(NO_FILTERS); setFiltersApplied(NO_FILTERS); };
+  const [importing, setImporting] = useState(false);
 
   return (
     <PageShell className="history-page">
-      <PageHero eyebrow="Persistent Memory" title="History" subtitle="Search everything you and your agents did: chats, requests, answers, commits and memories. Ask in your own words; a period in the question is understood." />
+      <PageHero eyebrow="Persistent Memory" title="History" subtitle="Search everything you and your agents did: chats, requests, answers, commits and memories. Ask in your own words; a period in the question is understood." actions={<button type="button" className="btn btn-sm" onClick={() => setImporting(true)}>Import claude.ai chats</button>} />
+      {importing && <HistoryImportBlade onClose={() => setImporting(false)} />}
       <PageCard>
         <form className="history-filters" onSubmit={submit} role="search" data-testid="history-filters">
           <div className="history-ask">

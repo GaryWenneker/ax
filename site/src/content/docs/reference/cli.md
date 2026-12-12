@@ -740,6 +740,28 @@ ax history [QUERY] [--since X] [--until Y] [--agent NAME] [--folder TEXT] [--com
 
 The filters combine with a period and a topic.
 
+#### `ax history import`
+
+Imports chats from a claude.ai data export (claude.ai → Settings → Privacy → Export data) into the history of your projects.
+
+```text
+ax history import <EXPORT> [--project PATH] [--dry-run] [--json]
+```
+
+| Argument / flag | Description |
+|---|---|
+| `EXPORT` | The export zip, or the `conversations.json` inside it (also the JSON of a claude.ai project export) |
+| `--project` | Put every conversation of the export into this ax project, whatever it mentions |
+| `--dry-run` | Count only: per project the conversations and the new turns; nothing is written |
+| `--json` | The counts as JSON (`dryRun`, `conversations`, `skipped`, `projects`, `unassigned`) |
+
+Without `--project`, a conversation goes to the known project whose path, repository or name it mentions most clearly. A conversation about ax that names no project waits under **Unassigned** (History page of AX Admin, or `ax_history` `action: "unassigned"`, `"assign"` and `"drop"`); other conversations are left out. Each request with Claude's answer becomes one turn of a session named after the conversation, with source `claude.ai` and the original times, in that project's `.ax/history.db`. Messages the claude.ai app adds itself (status lines, routing notices, activity) are not part of the answer. Importing the same export again adds only what is new: a conversation and a message are known by their claude.ai ids.
+
+```bash
+ax history import ~/Downloads/data-2026-12-12.zip --dry-run
+ax history import conversations.json --project ~/code/my-app
+```
+
 #### Periods
 
 A period works in `--since`, in `--until` and inside the question itself. It can be English or Dutch:
@@ -1043,7 +1065,7 @@ ax session resume --session "$SESSION" --turn trn_1a2b3c4d5e6f7a8b
 
 Every session of this project, by last activity, with its status, source, title or objective, agent, model and counts (`list`), or one session with its working context, its turns in order, the memories it left behind, its recent activity and what ax put into its context per part and tool (`get`). Same engine as MCP `ax_sessions`, which a remote MCP server offers to admin credentials only; the CLI works on the local project.
 
-Every session is kept in a registry in the usage store (`~/.ax/usage.db`): sessions started with `ax session start`, by an agent's first ax MCP call, or by `ax turn begin`. A registered session is never pruned, also after it is completed. Its status is `active`, `completed`, `interrupted` (a turn has been open for more than 6 hours) or `abandoned` (no activity for 7 days while still active). Each turn has a sequence number in its session; a retried `ax turn begin` with the same turn id adds nothing.
+Every session is kept in a registry in the project's `.ax/history.db` (in `~/.ax/usage.db` for a folder without `.ax`; see [Where ax keeps your data](/getting-started/configuration/#where-ax-keeps-your-data)): sessions started with `ax session start`, by an agent's first ax MCP call, or by `ax turn begin`. A registered session is never pruned, also after it is completed. Its status is `active`, `completed`, `interrupted` (a turn has been open for more than 6 hours) or `abandoned` (no activity for 7 days while still active). Each turn has a sequence number in its session; a retried `ax turn begin` with the same turn id adds nothing.
 
 `list` filters: `--status`, `--agent`, `--source` (`cli`, `mcp`, `hook`, `replica`, or `recovered` when repair could not tell), `--spec`, `--plan`, `--since` (last activity on or after) and `--until` (started on or before). Times are `YYYY-MM-DD` or Unix milliseconds.
 

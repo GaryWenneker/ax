@@ -794,12 +794,15 @@ fn budget_settings_json(settings: &ax_usage::BudgetSettings, root: &std::path::P
         "hardLimitPercent": settings.hard_limit_percent,
         "resetAt": settings.reset_at_ms,
         "projectFile": root.join("ax.json").is_file(),
+        "localFile": ax_usage::local_settings::local_settings_path(root).is_some_and(|p| p.is_file()),
+        // Where the budget comes from: .ax/settings.json (personal), ax.json or the default.
+        "source": ax_usage::local_settings::source_of(root, "budget").label(),
     })
 }
 
 /// Restart budget counting from now, or with `undo` count the whole month
-/// again. Stored as `budget.resetAt` in the project's `ax.json`; no usage row
-/// is touched.
+/// again. Stored as `budget.resetAt` in the project's personal `.ax/settings.json`
+/// (`ax.json` in a folder without `.ax/`); no usage row is touched.
 fn budget_reset(root: &std::path::Path, params: &Value) -> Result<Value, String> {
     let undo = match params.get("undo") {
         None | Some(Value::Null) => false,
@@ -819,7 +822,8 @@ fn budget_reset(root: &std::path::Path, params: &Value) -> Result<Value, String>
     }))
 }
 
-/// Store the budget in the project's `ax.json`. Remote admins manage one
+/// Store the budget for this project in `.ax/settings.json`, the personal
+/// settings that win over `ax.json` (`ax.json` without `.ax/`). Remote admins manage one
 /// project, so the host-wide `~/.ax/config.json` stays untouched.
 fn budget_set(root: &std::path::Path, params: &Value) -> Result<Value, String> {
     let number = |key: &str| -> Result<Option<f64>, String> {
@@ -3337,7 +3341,95 @@ async fn answer_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
     .await
 }
 
+/// `ax_history` actions for the claude.ai data export: `import` (a `path` on
+/// the server, or the file's bytes as `dataBase64`), `unassigned` (the
+/// conversations about ax that name no project), `assign` (`id`, the
+/// conversation uuid, into `project`, this project by default) and `drop`
+/// (`id` removed without importing; also `assign` with `drop: true`).
+async fn history_import_tool(ax: &Ax, action: &str, params: &Value) -> Result<Value, String> {
+    use ax_usage::claude_ai_import as cai;
+    let text = |key: &str| {
+        params
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+    };
+    let project = match text("project") {
+        Some(path) => {
+            let path = std::path::PathBuf::from(path);
+            if ax_usage::history_db_path(&path).is_none() {
+                return Err(format!("{} is not an ax project", path.display()));
+            }
+            Some(path)
+        }
+        None => None,
+    };
+    match action {
+        "import" => {
+            let dry_run = params.get("dryRun").and_then(Value::as_bool) == Some(true);
+            let report = if let Some(data) = text("dataBase64") {
+                use base64::Engine as _;
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(data.as_bytes())
+                    .map_err(|e| format!("dataBase64: {e}"))?;
+                cai::import_export_bytes(&bytes, project.as_deref(), dry_run).await?
+            } else if let Some(path) = text("path") {
+                cai::import_export(std::path::Path::new(&path), project.as_deref(), dry_run).await?
+            } else {
+                return Err("import needs path (a file on this machine) or dataBase64".into());
+            };
+            let mut out = serde_json::to_value(&report).map_err(|e| e.to_string())?;
+            out["text"] = json!(cai::format_report(&report));
+            Ok(out)
+        }
+        "unassigned" => {
+            let list = cai::list_unassigned().await?;
+            let lines: Vec<String> = list
+                .iter()
+                .map(|c| format!("- {} {} ({} turns)", c.uuid, c.title, c.turns))
+                .collect();
+            Ok(json!({
+                "text": if lines.is_empty() { "No unassigned conversations.".to_string() } else { lines.join("\n") },
+                "conversations": list,
+            }))
+        }
+        "assign" | "drop" => {
+            let uuid = text("id")
+                .or_else(|| text("uuid"))
+                .ok_or("assign needs id: the conversation uuid")?;
+            let drop =
+                action == "drop" || params.get("drop").and_then(Value::as_bool) == Some(true);
+            let target = if drop {
+                None
+            } else {
+                Some(
+                    project
+                        .or_else(|| Some(ax.project_root().to_path_buf()))
+                        .ok_or("assign needs project")?,
+                )
+            };
+            let turns = cai::assign_unassigned(&uuid, target.as_deref()).await?;
+            let text = match &target {
+                Some(root) => format!(
+                    "Assigned {uuid} to {}: {turns} turn(s) written.",
+                    root.display()
+                ),
+                None => format!("Removed {uuid} from the unassigned conversations."),
+            };
+            Ok(json!({ "text": text, "turns": turns }))
+        }
+        other => Err(format!(
+            "unknown ax_history action {other:?}: use import, unassigned, assign or drop"
+        )),
+    }
+}
+
 async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
+    if let Some(action) = params.get("action").and_then(Value::as_str) {
+        return history_import_tool(ax, action, &params).await;
+    }
     if let Some(id) = params.get("id").and_then(|v| v.as_str()) {
         let entry = ax_memory::history_entry(ax.db_pool(), id)
             .await
@@ -7710,7 +7802,9 @@ mod tests {
             "{recalled}"
         );
 
-        let pool = ax_usage::open_pool().await.unwrap();
+        let pool = ax_usage::open_project_pool(ax.project_root())
+            .await
+            .unwrap();
         let project = ax_usage::project_scope(ax.project_root());
         let stats = ax_usage::history_use::use_stats_in(
             &pool,
@@ -8046,6 +8140,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn history_imports_a_claude_ai_export_sent_as_bytes_once() {
+        use base64::Engine as _;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lib.rs"), "pub fn f() {}\n").unwrap();
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+        let export = json!([{
+            "uuid": "conv-mcp", "name": "Plan", "created_at": "2026-11-02T09:00:00Z",
+            "chat_messages": [
+                {"uuid": "q", "sender": "human", "created_at": "2026-11-02T09:00:00Z", "text": "Plan the change"},
+                {"uuid": "a", "sender": "assistant", "created_at": "2026-11-02T09:01:00Z", "text": "Here it is"}
+            ]
+        }]);
+        let data = base64::engine::general_purpose::STANDARD.encode(export.to_string());
+        let project = dir.path().display().to_string();
+        let args = |dry: bool| json!({"action": "import", "dataBase64": data, "project": project, "dryRun": dry});
+        let dry = ToolHandler::call_tool(&mut ax, "ax_history", args(true))
+            .await
+            .unwrap();
+        assert_eq!(dry["dryRun"], json!(true), "{dry}");
+        let scope = ax_usage::project_scope(dir.path());
+        assert_eq!(dry["projects"][&scope]["newTurns"], json!(1), "{dry}");
+        let done = ToolHandler::call_tool(&mut ax, "ax_history", args(false))
+            .await
+            .unwrap();
+        assert_eq!(done["projects"][&scope]["newTurns"], json!(1), "{done}");
+        let again = ToolHandler::call_tool(&mut ax, "ax_history", args(false))
+            .await
+            .unwrap();
+        assert_eq!(again["projects"][&scope]["newTurns"], json!(0), "{again}");
+        let pool = ax_usage::open_project_pool(dir.path()).await.unwrap();
+        let source: String =
+            sqlx::query_scalar("SELECT source FROM ax_session_turn WHERE turn_id = 'cai_q'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(source, "claude.ai");
+    }
+
+    #[tokio::test]
     async fn budget_reset_stores_the_moment_and_undo_removes_it() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("lib.rs"), "pub fn f() {}\n").unwrap();
@@ -8072,11 +8205,17 @@ mod tests {
             reset["text"].as_str().unwrap().contains("not counted"),
             "{reset}"
         );
+        // The budget is personal: it moved out of the shared ax.json into .ax/settings.json.
+        let local = dir.path().join(".ax").join("settings.json");
         let stored: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(stored, json!({"name": "keep"}));
+        let personal: Value =
+            serde_json::from_str(&std::fs::read_to_string(&local).unwrap()).unwrap();
         assert_eq!(
-            stored,
-            json!({"name": "keep", "budget": {"enabled": false, "monthly": 180.0, "resetAt": at}})
+            personal,
+            json!({"budget": {"enabled": false, "monthly": 180.0, "resetAt": at}})
         );
+        assert_eq!(reset["settings"]["source"], json!(".ax/settings.json"));
 
         let undone = ToolHandler::call_tool(
             &mut ax,
@@ -8092,10 +8231,11 @@ mod tests {
             undone["text"].as_str().unwrap().contains("whole month"),
             "{undone}"
         );
-        let stored: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        let personal: Value =
+            serde_json::from_str(&std::fs::read_to_string(&local).unwrap()).unwrap();
         assert_eq!(
-            stored,
-            json!({"name": "keep", "budget": {"enabled": false, "monthly": 180.0}})
+            personal,
+            json!({"budget": {"enabled": false, "monthly": 180.0}})
         );
 
         // Undo with nothing to undo succeeds and changes nothing.

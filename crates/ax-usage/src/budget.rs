@@ -456,9 +456,8 @@ pub fn load_settings_with_diagnostics(
     project_root: Option<&std::path::Path>,
 ) -> (BudgetSettings, Vec<String>) {
     let global = global_config_path().and_then(|p| std::fs::read_to_string(p).ok());
-    let project = project_root
-        .map(|root| root.join("ax.json"))
-        .and_then(|p| std::fs::read_to_string(p).ok());
+    // `.ax/settings.json` (personal keys) laid over the shared `ax.json`.
+    let project = project_root.and_then(crate::local_settings::merged_project_json);
     parse_settings_with_diagnostics(global.as_deref(), project.as_deref())
 }
 
@@ -560,12 +559,13 @@ pub fn validate_budget_patch(patch: &BudgetSectionPatch) -> Result<(), String> {
     Ok(())
 }
 
-/// Store or clear `budget.resetAt` in the project's `ax.json`. No other key changes.
+/// Store or clear `budget.resetAt` for this project: in `.ax/settings.json`
+/// (personal), or `ax.json` for a folder without `.ax/`. No other key changes.
 pub fn save_project_budget_reset(
     project_root: &std::path::Path,
     reset_at_ms: Option<i64>,
 ) -> Result<std::path::PathBuf, String> {
-    save_budget_reset_to(&project_root.join("ax.json"), reset_at_ms)
+    crate::local_settings::edit_personal(project_root, |obj| reset_edit(obj, reset_at_ms))
 }
 
 /// Store or clear `budget.resetAt` in `~/.ax/config.json`. No other key changes.
@@ -578,7 +578,15 @@ fn save_budget_reset_to(
     path: &std::path::Path,
     reset_at_ms: Option<i64>,
 ) -> Result<std::path::PathBuf, String> {
-    edit_json_file(path, |obj| {
+    edit_json_file(path, |obj| reset_edit(obj, reset_at_ms))?;
+    Ok(path.to_path_buf())
+}
+
+fn reset_edit(
+    obj: &mut serde_json::Map<String, Value>,
+    reset_at_ms: Option<i64>,
+) -> Result<(), String> {
+    {
         match reset_at_ms {
             Some(ms) => {
                 let budget = obj
@@ -596,8 +604,7 @@ fn save_budget_reset_to(
             }
         }
         Ok(())
-    })?;
-    Ok(path.to_path_buf())
+    }
 }
 
 /// The moment a reset made now is stored with, in Unix milliseconds.
@@ -624,13 +631,14 @@ pub fn effective_reset(reset_at_ms: Option<i64>, month_from_ms: i64) -> Option<i
     reset_at_ms.filter(|ms| *ms >= month_from_ms)
 }
 
-/// Write budget fields into the project's `ax.json` without dropping other keys.
+/// Write budget fields for this project into `.ax/settings.json` (personal; it
+/// wins over `ax.json`), or `ax.json` for a folder without `.ax/`.
 /// Project settings override `~/.ax/config.json` for this project only.
 pub fn save_project_budget(
     project_root: &std::path::Path,
     patch: &BudgetSectionPatch,
 ) -> Result<std::path::PathBuf, String> {
-    save_budget_to(&project_root.join("ax.json"), patch)
+    crate::local_settings::edit_personal(project_root, |obj| apply_budget_patch(obj, patch))
 }
 
 fn apply_budget_patch(
@@ -713,13 +721,13 @@ fn check_threshold_order(budget: &serde_json::Map<String, Value>) -> Result<(), 
     Ok(())
 }
 
-/// Write `context.budgetTokens` into the project's `ax.json` and leave every other key alone.
+/// Write `context.budgetTokens` for this project into `.ax/settings.json`, or
+/// `ax.json` for a folder without `.ax/`. Every other key stays.
 pub fn save_project_context_budget(
     project_root: &std::path::Path,
     tokens: u32,
 ) -> Result<std::path::PathBuf, String> {
-    let path = project_root.join("ax.json");
-    edit_json_file(&path, |obj| {
+    crate::local_settings::edit_personal(project_root, |obj| {
         let context = obj
             .entry("context")
             .or_insert_with(|| Value::Object(Default::default()));
@@ -728,8 +736,7 @@ pub fn save_project_context_budget(
             .ok_or_else(|| "context is not an object".to_string())?;
         context.insert("budgetTokens".into(), serde_json::json!(tokens));
         Ok(())
-    })?;
-    Ok(path)
+    })
 }
 
 #[derive(Debug, Clone, Default)]

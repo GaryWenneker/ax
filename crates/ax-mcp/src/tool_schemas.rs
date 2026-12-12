@@ -697,7 +697,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_history",
-            "description": "When did I change X, or what was done in a period? Dated turns, chats and commits, newest first. depth=archive adds old graph changes and logs. id: one turn in full. conversations=true: every session's requests and answers.",
+            "description": "When did I change X, or what was done in a period? Dated turns, chats and commits, newest first. depth=archive adds old graph changes and logs. id: one turn in full. conversations=true: every session's requests and answers. action: claude.ai export (assign/drop by id).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -714,7 +714,12 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                     "fromSession": { "type": "string" },
                     "folder": { "type": "string", "description": "Path text" },
                     "commit": { "type": "string", "description": "Hash or subject text" },
-                    "allProjects": { "type": "boolean" }
+                    "allProjects": { "type": "boolean" },
+                    "action": { "type": "string", "enum": ["import", "unassigned", "assign", "drop"] },
+                    "path": { "type": "string" },
+                    "dataBase64": { "type": "string" },
+                    "project": { "type": "string" },
+                    "dryRun": { "type": "boolean" }
                 }
             }
         }),

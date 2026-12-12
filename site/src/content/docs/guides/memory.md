@@ -222,7 +222,7 @@ Updating or re-saving a memory resets its confidence to 1.0. This prevents stale
 
 ### Step 5 — Use
 
-ax counts every time a search, a recall or the pre-flight returns a memory (the table `ax_history_use` in `~/.ax/usage.db`, per project). The score is then multiplied by a use weight:
+ax counts every time a search, a recall or the pre-flight returns a memory (the table `ax_history_use` in the project's `.ax/history.db`). The score is then multiplied by a use weight:
 
 ```
 weight = (0.6 + 0.4 * 0.5 ^ (idle_days / 90)) * (1 + min(0.15, 0.05 * ln(1 + uses)))
@@ -485,6 +485,8 @@ When a prompt asks "wanneer heb ik…", "when did I…", "what did I change…" 
 ### What did I do when?
 
 Ask ax what you did in a period, about a topic, in a folder, with an agent or in a commit. `ax history` (CLI), `ax_history` (MCP) and the **History** page in AX Admin answer the same question.
+
+Chats you had on claude.ai can join this history: **Import claude.ai chats** on the History page (or [`ax history import`](/reference/cli/#ax-history-import)) reads the claude.ai data export, shows per project how many turns it would add, and imports them. Conversations about ax that name no project are listed under **Unassigned** in the same panel, to assign to this project or remove. Each project keeps its history in its own `.ax/history.db` ([Where ax keeps your data](/getting-started/configuration/#where-ax-keeps-your-data)).
 
 **A period alone** gives an overview: per day, every chat with what was asked and what was answered, and every commit. No search word is needed.
 

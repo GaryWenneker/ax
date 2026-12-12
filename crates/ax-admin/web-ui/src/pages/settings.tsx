@@ -138,11 +138,13 @@ function Control({ def, value, onChange, id, describedBy, invalid }: {
   }
 }
 
-function Row({ def, value, saved, problem, onChange }: {
+function Row({ def, value, saved, problem, source, onChange }: {
   def: SettingDef;
   value: SettingValue;
   saved: SettingValue;
   problem: string | undefined;
+  /** Where the saved value comes from, for a personal setting. */
+  source?: string | undefined;
   onChange: (next: SettingValue) => void;
 }) {
   const id = useId();
@@ -157,6 +159,7 @@ function Row({ def, value, saved, problem, onChange }: {
           <code className="stg-key">{def.key}</code>
           {def.scope === 'machine' && <Badge icon="server" label="whole machine" tone="info" />}
           {def.readOnly && <Badge icon="lock" label="read-only" />}
+          {source && source !== 'default' && <Badge icon="file" label={`from ${source}`} tone="info" />}
           {!def.readOnly && changed && <Badge icon="edit" label="modified" tone="warn" />}
           {!def.readOnly && !changed && isDefault && <Badge icon="circle-outline" label="default" />}
         </div>
@@ -331,7 +334,7 @@ function ConnectPanel({ url }: { url: string }) {
   );
 }
 
-const NO_SETTINGS: SettingsData = { settings: {}, schema: [], embeddings: null, remote: null, warnings: [], modules: { orchestration: null } };
+const NO_SETTINGS: SettingsData = { settings: {}, schema: [], embeddings: null, remote: null, warnings: [], modules: { orchestration: null }, sources: {} };
 
 /** The state the server enforces for Agent orchestration, above its rows. */
 function ModuleState({ facts }: { facts: ModuleFacts | null }) {
@@ -609,7 +612,7 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
   const rows = (defs: readonly SettingDef[]): ReactNode => defs
     .filter((def) => isVisible(def, draft))
     .map((def) => (
-      <Row key={def.key} def={def} value={draft[def.key] ?? null} saved={server[def.key] ?? null} problem={problemOf(def.key)} onChange={(value) => change(def.key, value)} />
+      <Row key={def.key} def={def} value={draft[def.key] ?? null} saved={server[def.key] ?? null} problem={problemOf(def.key)} source={data?.sources[def.key]} onChange={(value) => change(def.key, value)} />
     ));
   const found = query ? sections.map((s) => ({ ...s, defs: s.defs.filter((def) => matches(def, query) && isVisible(def, draft)) })).filter((s) => s.defs.length > 0) : [];
   const countIn = (defs: readonly SettingDef[]) => defs.filter((def) => changed.includes(def.key)).length;

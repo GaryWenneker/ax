@@ -48,7 +48,7 @@ Preflight identifies the actual project and chat. It preserves mandatory rule bo
 
 Unrelated memory-title dumps and the global cache catalog/ledger are no longer added. Prompt-matched memory IDs, relevant history and project/chat-scoped graph reuse remain available. Index context is brief; source-store warnings and pending changes remain actionable. Use `ax_status` for the full statistics.
 
-The existing `context.budgetTokens` in project `ax.json` or global config controls optional blocks. Selection uses the shared tokenizer and drops whole blocks. Required content can exceed the budget: preflight reports `contextBudget.overBudget` and a visible warning rather than cutting mandatory rules. Token measurement is explicitly `o200k_base` or `estimate`.
+The existing `context.budgetTokens` in the project's `.ax/settings.json` (or `ax.json`) or global config controls optional blocks. A value in `.ax/settings.json` wins over `ax.json`; see [Personal settings](/getting-started/configuration/#personal-settings-axsettingsjson). Selection uses the shared tokenizer and drops whole blocks. Required content can exceed the budget: preflight reports `contextBudget.overBudget` and a visible warning rather than cutting mandatory rules. Token measurement is explicitly `o200k_base` or `estimate`.
 
 ```json
 { "context": { "budgetTokens": 5000 } }

@@ -253,6 +253,37 @@ CREATE TABLE IF NOT EXISTS ax_session_migration (
   report_json TEXT NOT NULL,
   PRIMARY KEY (project_id, run_id)
 );
+
+-- In a project's `.ax/history.db`: when its rows were copied out of the home
+-- store, and when the home copies were removed (project_store.rs).
+CREATE TABLE IF NOT EXISTS ax_history_migration (
+  id TEXT PRIMARY KEY,
+  source_path TEXT NOT NULL,
+  copied_at_ms INTEGER NOT NULL,
+  copied_rows INTEGER NOT NULL DEFAULT 0,
+  cleaned_at_ms INTEGER
+);
+
+-- In the home store: claude.ai conversations about ax that name no project,
+-- until someone assigns them to one (claude_ai_import.rs).
+CREATE TABLE IF NOT EXISTS ax_import_unassigned (
+  conversation_uuid TEXT PRIMARY KEY,
+  source TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  created_at_ms INTEGER,
+  turns INTEGER NOT NULL DEFAULT 0,
+  body_json TEXT NOT NULL,
+  imported_at_ms INTEGER NOT NULL
+);
+
+-- In the home store: projects whose history lives in their own `.ax/history.db`,
+-- so features that span projects can find them.
+CREATE TABLE IF NOT EXISTS ax_project_store (
+  root TEXT PRIMARY KEY,
+  history_path TEXT NOT NULL,
+  first_opened_ms INTEGER NOT NULL,
+  last_opened_ms INTEGER NOT NULL
+);
 ";
 
 const MIGRATION_DROP_TOKEN_USAGE: &str = "DROP TABLE IF EXISTS token_usage";
@@ -427,7 +458,12 @@ fn pool_cache() -> &'static tokio::sync::Mutex<PoolCache> {
 /// opening new connections each time. A closed pool, or a file that was removed
 /// or replaced, is opened again.
 pub async fn open_pool() -> Result<SqlitePool, AxError> {
-    let path = usage_db_path();
+    cached_pool(usage_db_path()).await
+}
+
+/// The shared pool for the database at `path`, opened (and its schema run) once
+/// per process. See [`open_pool`].
+pub(crate) async fn cached_pool(path: PathBuf) -> Result<SqlitePool, AxError> {
     let mut cache = pool_cache().lock().await;
     if let Some((pool, id)) = cache.get(&path) {
         if !pool.is_closed() && file_id(&path) == Some(*id) {

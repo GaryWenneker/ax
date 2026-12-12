@@ -652,7 +652,7 @@ async fn call_tool_and_wrap_as(
         {
             let (wrapped, text, sent, avoided) = reuse_hit_reply(&hit);
             // A failed hit counter only under-reports savings; the reply is already decided.
-            let _ = ax_usage::reuse_record_hit(&hit.key, avoided).await;
+            let _ = ax_usage::reuse_record_hit(root, &hit.key, avoided).await;
             if verbose {
                 push_outbound(name, &wrapped, false, started.elapsed().as_millis() as i64);
             }
@@ -2434,11 +2434,9 @@ mod reuse_integration {
     }
 
     async fn stored_row(root: &std::path::Path, tool: &str) -> (i64, String) {
-        let db = std::env::var("AX_USAGE_DB").expect("isolated usage db");
-        let pool =
-            sqlx::SqlitePool::connect_with(sqlx::sqlite::SqliteConnectOptions::new().filename(&db))
-                .await
-                .unwrap();
+        let _ = std::env::var("AX_USAGE_DB").expect("isolated usage db");
+        // The reuse cache lives in the project's own history store.
+        let pool = ax_usage::open_project_pool(root).await.unwrap();
         sqlx::query_as(
             "SELECT hits, cache_id FROM mcp_reuse_cache WHERE tool = ? AND conversation LIKE ?",
         )
@@ -2808,11 +2806,8 @@ mod reuse_integration {
         let original = meta["originalTokens"].as_i64().unwrap();
         assert_eq!(meta["tokensAvoided"].as_i64(), Some(original - sent));
 
-        let db = std::env::var("AX_USAGE_DB").expect("isolated usage db");
-        let pool =
-            sqlx::SqlitePool::connect_with(sqlx::sqlite::SqliteConnectOptions::new().filename(&db))
-                .await
-                .unwrap();
+        let _ = std::env::var("AX_USAGE_DB").expect("isolated usage db");
+        let pool = ax_usage::open_project_pool(dir.path()).await.unwrap();
         let (hits, avoided): (i64, i64) =
             sqlx::query_as("SELECT hits, tokens_avoided FROM mcp_reuse_cache WHERE cache_id = ? AND conversation LIKE ?")
                 .bind(meta["contextCacheHit"].as_str().unwrap())

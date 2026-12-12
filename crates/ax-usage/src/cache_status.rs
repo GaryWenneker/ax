@@ -68,6 +68,17 @@ pub async fn load_cache_status(session: Option<&str>) -> CacheStatusSnapshot {
                 }
                 Err(_) => snap.context_error = Some("unavailable".to_string()),
             }
+            // Replies cached for projects live in each project's own store.
+            for (root, project) in crate::project_store::all_history_pools().await {
+                if root.is_none() {
+                    continue;
+                }
+                if let Ok(counts) = context_cache_counts(&project, now, None).await {
+                    snap.live_rows += counts.live_rows;
+                    snap.stored_tokens += counts.stored_tokens;
+                    snap.expired_rows += counts.expired_rows;
+                }
+            }
         }
         Err(_) => snap.context_error = Some("unavailable".to_string()),
     }

@@ -241,6 +241,9 @@ fn change_fingerprint(project_root: &Path, usage_db: &Path) -> Fingerprint {
                 .is_some_and(|name| {
                     name == "ax.db"
                         || name == "ax.db-wal"
+                        // The project's own history store (chats, sessions, notes).
+                        || name == ax_usage::HISTORY_DB_FILENAME
+                        || name == "history.db-wal"
                         || (name.starts_with("mcp-verbose") && name.ends_with(".log"))
                 })
         })

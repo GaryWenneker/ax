@@ -2682,7 +2682,8 @@ async fn known_project_roots() -> Vec<String> {
     };
     sqlx::query_scalar::<_, String>(
         "SELECT project FROM mcp_call_log WHERE project IS NOT NULL AND project != ''
-         UNION SELECT project FROM ax_durable_scope WHERE project != ''",
+         UNION SELECT project FROM ax_durable_scope WHERE project != ''
+         UNION SELECT root FROM ax_project_store",
     )
     .fetch_all(&pool)
     .await
