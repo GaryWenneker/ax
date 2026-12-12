@@ -28,6 +28,7 @@ mod period;
 mod pricing;
 mod pricing_fetch;
 mod pricing_sync;
+pub mod project_store;
 /// The shared redactor; it lives in ax-utils so the orchestrator uses it too.
 mod redact {
     pub(crate) use ax_utils::redact::{redact_json, redact_text};
@@ -51,6 +52,10 @@ mod transcript_import;
 mod turn_lifecycle;
 mod working_context;
 
+pub use project_store::{
+    all_history_pools, backups_dir, history_db_path, known_project_roots, open_history_pool,
+    open_project_pool, project_ax_dir, HISTORY_DB_FILENAME,
+};
 pub use activity::{
     event_to_json, list_activity, project_cli_sessions, record_activity, record_cli_command,
     session_cli_turns, ActivityEvent, ActivityRecord, ActivitySource, ActivityStatus, CliSession,
