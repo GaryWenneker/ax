@@ -762,12 +762,24 @@ async fn logs_tool(ax: &Ax, params: Value) -> Result<Value, String> {
     let outcome = match params.get("outcome").and_then(Value::as_str).map(str::trim) {
         None | Some("") | Some("all") => None,
         Some(o @ ("failed" | "saving")) => Some(o),
-        Some(other) => return Err(format!("outcome {other:?} is not one of all, failed, saving")),
+        Some(other) => {
+            return Err(format!(
+                "outcome {other:?} is not one of all, failed, saving"
+            ))
+        }
     };
     let entries = match offset {
         Some(offset) => {
-            ax_usage::mcp_call_window(&project, Some(limit), offset, before, tool, session, outcome)
-                .await?
+            ax_usage::mcp_call_window(
+                &project,
+                Some(limit),
+                offset,
+                before,
+                tool,
+                session,
+                outcome,
+            )
+            .await?
         }
         None => ax_usage::recent_mcp_calls(&project, Some(limit), before, tool, session).await?,
     };

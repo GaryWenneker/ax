@@ -83,6 +83,25 @@ pub async fn run_intel(command: IntelCommands, json: bool) -> Result<(), String>
         }
         return Ok(());
     }
+    if let C::Promote { turn, path, quiet } = &command {
+        let root = super::resolve_project_root(path.clone());
+        let ax = ax_core::Ax::open(&root).await.ok();
+        let turn = turn
+            .as_deref()
+            .and_then(|id| ax_mcp::topic_promote::TurnRef::kept(&root, id));
+        let report =
+            ax_mcp::topic_promote::promote(&root, ax.as_ref().map(|a| a.db_pool()), turn.as_ref())
+                .await;
+        if json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&report).unwrap_or_default()
+            );
+        } else if !quiet {
+            print!("{}", report.text());
+        }
+        return Ok(());
+    }
     let root = super::resolve_project_root(None);
     let (args, needs_db) = match command {
         C::Overview => (json!({ "action": "overview" }), false),
@@ -99,7 +118,7 @@ pub async fn run_intel(command: IntelCommands, json: bool) -> Result<(), String>
         C::Accept { id } => (json!({ "action": "accept", "id": id }), true),
         C::Dismiss { id } => (json!({ "action": "dismiss", "id": id }), false),
         C::Dedupe { apply } => (json!({ "action": "dedupe", "apply": apply }), true),
-        C::Summarize { .. } => unreachable!("handled above"),
+        C::Summarize { .. } | C::Promote { .. } => unreachable!("handled above"),
     };
     let ax = if needs_db {
         ax_core::Ax::open(&root).await.ok()

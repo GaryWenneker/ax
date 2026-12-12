@@ -370,11 +370,12 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_intel",
-            "description": "Project intelligence of this project (.ax/intel, outside git, per person): ax keeps every finished turn with a summary it writes itself (and a better one from the local answer model when one is on) and proposes memories. overview: every topic with its note, artifacts and pending proposals. topic (topic): note, memories, artifacts, recent turns. turns (query, limit, offset): kept turns, newest first. earlier_work (prompt): the preflight block for a prompt. proposals (status): proposed memories. propose (kind, title, body, trigger, topic): add one; a duplicate (same trigger, title or nearly the same words) is not added. accept (id): save it as a memory with its trigger, or merge it into the vault memory it repeats. dismiss (id), edit (id, title, body, trigger, topic). dedupe (apply): merge duplicate vault memories, keeping the newest and linking the others. CLI: ax intel",
+            "description": "Project intelligence of this project (.ax/intel, outside git, per person): ax keeps every finished turn with a summary it writes itself (and a better one from the local answer model when one is on) and proposes memories. overview: every topic with its note, artifacts and pending proposals. topic (topic): note, memories, artifacts, recent turns. turns (query, limit, offset): kept turns, newest first. earlier_work (prompt): the preflight block for a prompt. proposals (status): proposed memories. propose (kind, title, body, trigger, topic): add one; a duplicate (same trigger, title or nearly the same words) is not added. accept (id): save it as a memory with its trigger, or merge it into the vault memory it repeats. dismiss (id), edit (id, title, body, trigger, topic). dedupe (apply): merge duplicate vault memories, keeping the newest and linking the others. promote (turn): add durable lines (a directive the user stated, approved specs and rules, vault decisions with a trigger) to the topic notes, each with its source; ax runs this itself after every turn. CLI: ax intel",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["overview", "topic", "turns", "earlier_work", "proposals", "propose", "accept", "dismiss", "edit", "dedupe"] },
+                    "action": { "type": "string", "enum": ["overview", "topic", "turns", "earlier_work", "proposals", "propose", "accept", "dismiss", "edit", "dedupe", "promote"] },
+                    "turn": { "type": "string", "description": "promote: the kept turn whose directive to add" },
                     "topic": { "type": "string" },
                     "prompt": { "type": "string", "description": "earlier_work: the prompt" },
                     "id": { "type": "string", "description": "accept/dismiss/edit: the proposal id" },

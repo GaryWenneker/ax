@@ -4,7 +4,7 @@ description: At the end of a turn, store what matters in the right ax layer (mem
 triggers: ["turn end", "end of turn", "capture", "remember this", "store this", "write it down", "save the plan", "lessons learned", "next time"]
 tags: ["workflow", "memory", "project-intelligence"]
 priority: 60
-seedVersion: 1
+seedVersion: 2
 ---
 # Capture what matters
 
@@ -68,6 +68,16 @@ ax_artifact({ "action": "update", "slug": "release-plan-2026-12",
 ```
 
 ax may also propose memories itself: `ax intel proposals` (or `ax_intel action=proposals` when the client lists that tool). Accept a good one with `ax intel accept <id>` (`ax_intel action=accept`), or dismiss it with `ax intel dismiss <id>`; the person can also review them in AX Admin, Project intelligence.
+
+## What ax adds by itself
+
+After every turn, for every agent (the IDE hook, `ax turn finish` or the next preflight ends it), ax promotes durable lines into the topic notes without being asked:
+
+- a directive the user stated in the turn ("from now on…", "je moet…", "@rule …"), with the session and turn as its source;
+- approved specs (spec id and approved revision) and approved rules captured from a directive (rule id);
+- vault decisions and conventions that have a trigger name (memory id and trigger).
+
+Each line ends with `(source: …)`. A line without a source, from a draft, holding a secret, or repeating a line already there is refused. You do not have to copy these yourself; store what ax cannot see (a lesson in your own words, a phase outcome) with the layers above. `ax intel promote` runs the same step by hand.
 
 ## When not to store
 

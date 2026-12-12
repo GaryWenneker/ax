@@ -89,6 +89,10 @@ const fn internal(name: &'static str) -> Entry {
     }
 }
 
+/// Fact sources whose reads take no `action`: their `action` values change
+/// something, so the answer path may not pass `action` at all.
+pub const ACTION_ONLY_WRITES: &[&str] = &["ax_history"];
+
 pub const CATALOG: &[Entry] = &[
     // Code
     fact(
@@ -208,6 +212,8 @@ pub const CATALOG: &[Entry] = &[
         "ax_history",
         "what was done when: turns, chats and commits by period, topic, agent, folder or commit",
         &["activity", "files", "time", "commit"],
+        // Every call without `action` reads; `action` is the claude.ai import,
+        // which the answer path never uses (see ACTION_ONLY_WRITES).
         &[],
         Some("ax history"),
     ),
@@ -231,6 +237,20 @@ pub const CATALOG: &[Entry] = &[
         &["notes"],
         &["list", "get", "preflight"],
         Some("ax notes"),
+    ),
+    fact(
+        "ax_intel",
+        "project intelligence: earlier work on a topic, kept turns, topic notes and proposed memories",
+        &["notes", "activity"],
+        &["overview", "topic", "turns", "earlier_work", "proposals"],
+        Some("ax intel"),
+    ),
+    fact(
+        "ax_artifact",
+        "versioned documents of the project: plans, reports, overviews and their versions",
+        &["notes", "specs"],
+        &["list", "search", "get", "diff"],
+        Some("ax artifact"),
     ),
     fact(
         "ax_sessions",
@@ -683,7 +703,7 @@ mod tests {
                         .collect()
                 })
                 .unwrap_or_default();
-            if !actions.is_empty() {
+            if !actions.is_empty() && !ACTION_ONLY_WRITES.contains(&e.name) {
                 assert!(
                     !e.read_actions.is_empty(),
                     "{} has actions; list the ones that only read",

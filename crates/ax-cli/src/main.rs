@@ -5070,6 +5070,16 @@ pub enum IntelCommands {
         #[arg(long)]
         apply: bool,
     },
+    /// Add durable lines to the topic notes, each with its source (ax runs this itself after a turn)
+    Promote {
+        /// The kept turn whose directive to add
+        #[arg(long)]
+        turn: Option<String>,
+        #[arg(long)]
+        path: Option<String>,
+        #[arg(long)]
+        quiet: bool,
+    },
     /// Write the answer model's summaries of the newest turns (ax starts this itself)
     Summarize {
         #[arg(long)]

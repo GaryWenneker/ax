@@ -17,6 +17,7 @@ Everything lives in the project's `.ax/` folder. It is per person and never goes
 | `.ax/artifacts/<slug>/` | One versioned document: `v1.md`, `v2.md`, ... and `meta.json` (title, kind, topic, session, created, updated, versions with their note) | the agent (`ax_artifact`), you (`ax artifact`, AX Admin) |
 | `.ax/intel/turns.jsonl` | One line per finished turn: request, outcome, changed files, commits, session and a summary | ax itself, when a turn finishes |
 | `.ax/intel/summaries.jsonl` | The local answer model's 1-3 sentence summary of a turn | ax, in the background |
+| `.ax/intel/promoted.jsonl` | What ax added to the topic notes by itself, one line per source, so it is added once | ax itself, when a turn finishes |
 | `.ax/intel/proposals.jsonl` | Memories proposed after a turn, with their status (pending, accepted, merged, dismissed) | the answer model or the agent (`ax_intel action=propose`) |
 | the memory vault (`.ax/ax.db`) | Decisions, fixes, lessons and conventions with a trigger name | the agent (`ax_remember`), or accepting a proposal |
 
@@ -33,6 +34,23 @@ Asked: Fix the ledger total that was off by one cent. Result: The ledger total i
 **With the local answer model.** When an [answer model](/guides/semantic-search/) is active, ax starts `ax intel summarize` in the background after the turn. It never makes the turn wait. The model writes a better 1-3 sentence summary and proposes at most two memories. Set `AX_INTEL_MODEL_SUMMARY=0` to switch this off.
 
 **Duplicates are merged.** A proposal that repeats a pending one (same trigger, same title, or text that is at least 80% the same) is not added again. Accepting a proposal that repeats a vault memory merges it: the existing memory gets the new trigger name and the proposal is marked `merged`. `ax intel dedupe` lists duplicate vault memories; `--apply` keeps the newest of each group, switches the others off and links them to it (`supersedes`).
+
+**Topic notes, filled by ax.** After every turn, for every agent (Claude Code, GitHub Copilot, Cursor, Codex, the local model and the CLI all end a turn through ax), ax adds the durable lines of that turn to the topic notes in `.ax/memory/`. Nobody has to ask for it:
+
+| Source | Example line | Source tag |
+|---|---|---|
+| A directive the user stated ("from now on…", "you must…", "voortaan…", `@rule`) | `From now on always store money as integer cents.` | `session <id> turn <id>` |
+| An approved spec | `Approved spec: Billing in integer cents.` | `spec <id> r<revision>` |
+| An approved rule captured from a directive | `Never commit generated protobuf files to git.` | `rule <id>` |
+| A vault decision or convention with a trigger name | `Deploys run only from the main branch.` | `memory <id> trigger <name>` |
+
+Each line goes to the note whose topic or description fits it best, else to `conventions`, `specs` or `decisions`, and ends with its source:
+
+```text
+- 2026-12-12: From now on always store money as integer cents. (source: session 3f1c… turn trn_e74d8cf9)
+```
+
+ax never invents a line. A line without a source is refused, and so is a line from a draft (a spec revision or rule that is not approved), a line that looks like it holds a secret, and a line that repeats one already in the note (from any agent). Chit-chat states no directive and adds nothing. A note ax fills is capped at 8,000 characters: the oldest lines ax wrote go first, lines you wrote stay. `MEMORY.md` is rewritten with every change. A line you delete does not come back: `.ax/intel/promoted.jsonl` remembers what was added. `AX_INTEL_PROMOTE=0` switches it off; `ax intel promote` runs the same step by hand.
 
 ## How the agent writes it: the capture skill
 
@@ -106,9 +124,10 @@ ax intel proposals             # pending proposals
 ax intel accept <id>           # save one as a memory (or merge it)
 ax intel dismiss <id>
 ax intel dedupe --apply
+ax intel promote               # add durable lines to the topic notes now (ax does this after every turn)
 ```
 
-The MCP tool `ax_intel` (not in the default tool list: AX Admin, `AX_MCP_TOOLS=all` or the CLI) has the actions `overview`, `topic`, `turns`, `earlier_work`, `proposals`, `propose`, `accept`, `dismiss`, `edit` and `dedupe`. On a remote server the write actions of `ax_intel` and `ax_artifact` need memory write access.
+The MCP tool `ax_intel` (not in the default tool list: AX Admin, `AX_MCP_TOOLS=all` or the CLI) has the actions `overview`, `topic`, `turns`, `earlier_work`, `proposals`, `propose`, `accept`, `dismiss`, `edit`, `dedupe` and `promote`. On a remote server the write actions of `ax_intel` and `ax_artifact` need memory write access.
 
 ## Example
 

@@ -36,6 +36,7 @@ pub mod search_text;
 pub mod store;
 pub mod sync;
 pub mod sync_capture;
+pub mod topic_lines;
 pub mod turns;
 pub mod types;
 pub mod vault_folders;

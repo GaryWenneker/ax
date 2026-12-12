@@ -49,7 +49,11 @@ pub async fn handle(action: &str, args: &Value) -> Result<Value, String> {
                     v["ms"]
                 )
             } else {
-                format!("{} failed: {}", vendor.label(), v["error"].as_str().unwrap_or(""))
+                format!(
+                    "{} failed: {}",
+                    vendor.label(),
+                    v["error"].as_str().unwrap_or("")
+                )
             });
             Ok(v)
         }

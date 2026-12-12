@@ -1,13 +1,13 @@
 //! MCP server for ax.
 
 pub mod access_tool;
-pub mod build_info;
 /// The orchestration service in a long-running ax process.
 /// `ax agent migrate`: stored agents into policy (agent-orchestration-overhaul SPEC-04).
 #[cfg(feature = "orchestration")]
 pub mod agent_editor;
 #[cfg(feature = "orchestration")]
 pub mod agent_migration;
+pub mod build_info;
 pub mod chat_session;
 pub mod code_meaning;
 pub mod context_budget;
@@ -57,6 +57,7 @@ pub mod tool_catalog;
 pub mod tool_filter;
 mod tool_schemas;
 pub mod tools;
+pub mod topic_promote;
 pub mod transport;
 pub mod verbose;
 

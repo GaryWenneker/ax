@@ -95,6 +95,8 @@ ax remember "Release only from main after CI is green" --kind decision --topic r
 
 Over MCP, pass `topic` to `ax_remember`. The decision is kept in the vault as before, and `release-flow.md` gets a line such as `- 2026-12-11: Release only from main after CI is green`.
 
+ax also fills the notes by itself after every turn, for every agent: a directive the user stated, approved specs and rules, and vault decisions with a trigger name, each line ending with its source, such as `(source: session … turn …)` or `(source: spec billing-v2 r3)`. A line without a source or from a draft is never written. See [Project intelligence](/guides/project-intelligence/#how-ax-writes-it).
+
 ## AX Admin
 
 **Persistent Memory → Project memory** (`/memory/notes`) shows the same notes in the browser:

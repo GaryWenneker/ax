@@ -84,7 +84,9 @@ async fn catalog_payload_is_recorded_and_bounded() {
     // 27_500 since 2026-12-12: ax_project_memory and ax_artifact joined the default
     // tools for project intelligence (the capture skill writes through them);
     // 28_000 with the history importer's parameters on top.
-    const MAX_CHARS: usize = 28_000;
+    // 29_000 since the merge of feature/history-free-search into project
+    // intelligence: ax_history's search filters and the importer together.
+    const MAX_CHARS: usize = 29_000;
     assert!(
         default_chars <= MAX_CHARS,
         "default tools/list payload is {default_chars} chars (~{} tokens), over the \

@@ -12,7 +12,8 @@ use sqlx::{Row, SqlitePool};
 /// `ax_artifact` actions that change an artifact.
 pub const ARTIFACT_WRITE_ACTIONS: &[&str] = &["create", "update", "restore", "delete"];
 /// `ax_intel` actions that change something.
-pub const INTEL_WRITE_ACTIONS: &[&str] = &["propose", "accept", "dismiss", "edit", "dedupe"];
+pub const INTEL_WRITE_ACTIONS: &[&str] =
+    &["propose", "accept", "dismiss", "edit", "dedupe", "promote"];
 
 fn text(params: &Value, key: &str) -> String {
     params
@@ -701,6 +702,18 @@ pub async fn intel_call(
                 opt_text(params, "topic").as_deref(),
             )?;
             Ok(json!({ "text": format!("Changed {}.", p.id), "proposal": proposal_json(&p) }))
+        }
+        "promote" => {
+            // The durable lines of a turn (or only the approved specs, rules and
+            // vault decisions) into the topic notes, each with its source.
+            let turn_id = text(params, "turn");
+            let turn = if turn_id.trim().is_empty() {
+                None
+            } else {
+                crate::topic_promote::TurnRef::kept(root, &turn_id)
+            };
+            let report = crate::topic_promote::promote(root, pool, turn.as_ref()).await;
+            Ok(json!({ "text": report.text(), "report": report }))
         }
         "dedupe" => {
             let apply = params.get("apply").and_then(Value::as_bool).unwrap_or(false);

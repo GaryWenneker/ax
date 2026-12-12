@@ -21,18 +21,39 @@ async fn preflight_text(
     prompt: &str,
     reset: bool,
 ) -> String {
+    preflight_in(engine, session, prompt, reset, None).await.0
+}
+
+/// A preflight in one context window: `ctx` is the marker the previous reply
+/// handed out (`<ax_ctx id=…>`); bodies are only withheld for a caller that
+/// passes it back. Returns the text and the marker of this reply.
+async fn preflight_in(
+    engine: &mut McpEngine,
+    session: &str,
+    prompt: &str,
+    reset: bool,
+    ctx: Option<&str>,
+) -> (String, Option<String>) {
+    let mut args = json!({ "session": session, "prompt": prompt, "context_reset": reset });
+    if let Some(ctx) = ctx {
+        args["ctx"] = json!(ctx);
+    }
     let out = handle_request(
         engine,
         "tools/call",
-        json!({"name":"ax_preflight", "arguments": {
-            "session": session, "prompt": prompt, "context_reset": reset
-        }}),
+        json!({"name":"ax_preflight", "arguments": args}),
     )
     .await
     .result
     .unwrap();
     assert_eq!(out["isError"], false, "{out}");
-    out["content"][0]["text"].as_str().unwrap().to_string()
+    let text = out["content"][0]["text"].as_str().unwrap().to_string();
+    let marker = text
+        .split("<ax_ctx id=\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .map(str::to_string);
+    (text, marker)
 }
 
 #[tokio::test]
@@ -76,7 +97,7 @@ async fn earlier_work_is_sent_once_per_session_then_reminded() {
 
     let mut engine = McpEngine::with_project_root(root.to_path_buf());
     let prompt = "how does the release flow work?";
-    let first = preflight_text(&mut engine, "axs-later", prompt, false).await;
+    let (first, ctx) = preflight_in(&mut engine, "axs-later", prompt, false, None).await;
     assert!(
         first.contains("<ax_section name=\"earlier_work\">"),
         "{first}"
@@ -95,12 +116,17 @@ async fn earlier_work_is_sent_once_per_session_then_reminded() {
         "{first}"
     );
 
-    let second = preflight_text(&mut engine, "axs-later", prompt, false).await;
+    let ctx = ctx.expect("preflight hands out a context marker");
+    let (second, _) = preflight_in(&mut engine, "axs-later", prompt, false, Some(&ctx)).await;
     assert!(
         second.contains("unchanged since an earlier turn of this session"),
         "{second}"
     );
     assert!(!second.contains("Commits: abc1234d"), "{second}");
+
+    // The same session without the marker (a subagent, or after /clear) gets it in full.
+    let fresh = preflight_text(&mut engine, "axs-later", prompt, false).await;
+    assert!(fresh.contains("Commits: abc1234d"), "{fresh}");
 
     // Another session gets the whole block.
     let other = preflight_text(&mut engine, "axs-other", prompt, false).await;

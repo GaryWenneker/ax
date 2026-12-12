@@ -373,9 +373,14 @@ fn with_subjects(root: &Path, commits: &[String]) -> Vec<String> {
 /// ([`spawn_summarizer`]). Never blocks on the model; errors are only logged.
 pub fn on_turn_finished(root: &Path, mut end: TurnEnd) -> Option<TurnDigest> {
     end.commits = with_subjects(root, &end.commits);
+    // The IDE hooks promote durable lines themselves, in the same process.
+    let promote_here = end.source != "hook";
     match record_turn(root, end) {
         Ok(digest) => {
             spawn_summarizer(root);
+            if promote_here {
+                spawn_promoter(root, &digest.turn_id);
+            }
             Some(digest)
         }
         Err(error) => {
@@ -412,6 +417,35 @@ pub fn spawn_summarizer(root: &Path) {
         .spawn();
     if let Ok(mut child) = child {
         // Reaped on its own thread, so a long-running server keeps no zombies.
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
+}
+
+/// Starts `ax intel promote` for this turn as a separate process: it adds the
+/// durable lines of the turn (a directive the user stated, approved specs and
+/// rules, vault decisions with a trigger) to the topic notes, each with its
+/// source, and exits. Only the `ax` program does this; `AX_INTEL_PROMOTE=0`
+/// turns it off.
+pub fn spawn_promoter(root: &Path, turn_id: &str) {
+    if std::env::var("AX_INTEL_PROMOTE").is_ok_and(|v| v == "0") {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    if exe.file_stem().and_then(|s| s.to_str()) != Some("ax") {
+        return;
+    }
+    let child = std::process::Command::new(exe)
+        .args(["intel", "promote", "--quiet", "--turn", turn_id, "--path"])
+        .arg(root)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    if let Ok(mut child) = child {
         std::thread::spawn(move || {
             let _ = child.wait();
         });
