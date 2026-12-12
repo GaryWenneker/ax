@@ -42,6 +42,8 @@ export interface AnswerChatProps {
   /** A richer view of an answer (citations, sources); `null` shows its Markdown. */
   renderAnswer?: ((message: ChatMessage, first: boolean, shown: string) => ReactNode | null) | undefined;
   title?: string;
+  /** What the model answers from, after "Answers by ax's local model", e.g. "over the top results". */
+  about?: string;
   placeholder?: string;
 }
 
@@ -104,7 +106,7 @@ export function Folded({ children }: { children: ReactNode }) {
  * first question comes from the page's search box; follow-ups from the composer
  * carry the earlier turns. Kept per page in sessionStorage; New chat clears it.
  */
-export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst = false, fallback = null, ground, renderAnswer, title = 'Chat with ax', placeholder = 'Ask a follow-up question…' }: AnswerChatProps) {
+export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst = false, fallback = null, ground, renderAnswer, title = 'Chat with ax', about = '', placeholder = 'Ask a follow-up question…' }: AnswerChatProps) {
   const { id: connectionId } = useActiveConnection();
   const toast = useToast();
   const [chat, setChat] = useState<Chat>(() => loadChat(sessionStore(), chatKey));
@@ -115,6 +117,8 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
   const [picker, setPicker] = useState<{ id: string; anchor: HTMLElement } | null>(null);
   const [atBottom, setAtBottom] = useState(true);
   const thread = useRef<HTMLDivElement>(null);
+  const pin = useRef<string | null>(null);
+  const placed = useRef(0);
   const composer = useRef<HTMLTextAreaElement>(null);
   const jobs = useRef(new Map<string, { job: string | null; timer: number | null; live: boolean }>());
   const requestRef = useRef(requestFor);
@@ -209,23 +213,37 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
     for (const id of [...jobs.current.keys()]) stopJob(id, false);
     const r = ask(emptyChat(q), q);
     commit(r.chat);
-    setAtBottom(true);
+    follow(r.questionId);
     void run(r.replyId);
   }, [seed, ready, commit, run, stopJob]);
 
-  // The thread follows a growing answer unless the person scrolled up.
+  // The thread follows a growing answer until its question reaches the top (as a chat with
+  // Claude does), and stops following when the person scrolls.
   useLayoutEffect(() => {
     const box = thread.current;
-    if (box && atBottom) box.scrollTop = box.scrollHeight;
-  }, [chat, atBottom]);
+    if (!box) return;
+    const q = pin.current ? box.querySelector<HTMLElement>(`[data-msg="${pin.current}"]`) : null;
+    if (q) box.scrollTop = Math.min(q.offsetTop - 12, box.scrollHeight - box.clientHeight);
+    else if (atBottom) box.scrollTop = box.scrollHeight;
+    placed.current = box.scrollTop;
+    // Once the answer is written the question lets go.
+    if (pin.current && !busy(chat)) pin.current = null;
+  }, [chat]); // eslint-disable-line react-hooks/exhaustive-deps
+  const unpin = () => { pin.current = null; };
   const onScroll = () => {
     const box = thread.current;
+    // A scroll the page did not make (the scrollbar, a jump) lets go of the question.
+    if (box && Math.abs(box.scrollTop - placed.current) > 2) unpin();
     if (box) setAtBottom(box.scrollHeight - box.scrollTop - box.clientHeight < 48);
   };
+  /** Keeps a new question in view at the top while its answer grows under it. */
+  const follow = (questionId: string | null) => { pin.current = questionId; setAtBottom(true); };
   const toLatest = () => {
+    unpin();
     const box = thread.current;
     if (box) box.scrollTo({ top: box.scrollHeight, behavior: 'smooth' });
     setAtBottom(true);
+    unpin();
   };
 
   // The composer grows with its text, up to eight lines.
@@ -247,14 +265,14 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
       if (!r) return;
       commit(r.chat);
       setDraft('');
-      setAtBottom(true);
+      follow(editing);
       void run(r.replyId);
       return;
     }
     const r = ask(chatRef.current, text);
     commit(r.chat);
     setDraft('');
-    setAtBottom(true);
+    follow(r.questionId);
     void run(r.replyId);
   };
   const onComposerKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -281,8 +299,8 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
 
   const latestRate = [...chat.messages].reverse().find((m) => m.role === 'assistant' && (m.tokensPerSec ?? 0) > 0)?.tokensPerSec ?? 0;
   const description = modelOn === false
-    ? 'ax\'s answer model is off: the page answers the first question; follow-ups need a model (Models page).'
-    : `Answers by ax's local model${latestRate > 0 ? ` · ${Math.round(latestRate)} tokens/s` : ''}. Follow-ups keep the earlier turns.`;
+    ? 'ax\'s answer model is off: the page answers the first question; follow-ups need one (Settings → Local models).'
+    : `Answers by ax's local model${about ? ` ${about}` : ''}${latestRate > 0 ? ` · ${Math.round(latestRate)} tokens/s` : ''}. Follow-ups keep the earlier turns.`;
   const firstQuestion = chat.messages[0]?.id;
   // A model answer is shown and copied only as far as it passes the grounding check.
   const shownText = (m: ChatMessage) => (m.role === 'assistant' && !m.byPage && ground ? ground(m.text, m.state !== 'streaming') : m.text);
@@ -301,7 +319,7 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
         </div>
       </div>
       <div className="chat-thread-wrap">
-        <div ref={thread} className="chat-thread" onScroll={onScroll} role="log" aria-label="Conversation" aria-live="polite" tabIndex={0} data-testid="chat-thread">
+        <div ref={thread} className="chat-thread" onScroll={onScroll} onWheel={unpin} onTouchMove={unpin} onKeyDown={unpin} role="log" aria-label="Conversation" aria-live="polite" tabIndex={0} data-testid="chat-thread">
           {chat.messages.length === 0 && (
             <div className="chat-empty">
               <AxMark />
@@ -321,7 +339,7 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
                 const r = regenerate(chatRef.current, m.id);
                 if (!r) return;
                 commit(r.chat);
-                setAtBottom(true);
+                follow(m.replyTo ?? null);
                 void run(r.replyId);
               } : null,
               onDelete: () => {
@@ -331,7 +349,7 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
             };
             const rich = !mine && (m.state === 'done' || m.state === 'streaming' || m.state === 'stopped') ? renderAnswer?.(m, m.replyTo === firstQuestion, shownText(m)) ?? null : null;
             return (
-              <article key={m.id} className={`chat-msg chat-msg--${m.role}${editing === m.id ? ' is-editing' : ''}`} data-testid={`chat-msg-${m.role}`} aria-label={mine ? 'Your message' : 'ax\'s answer'} tabIndex={-1}>
+              <article key={m.id} data-msg={m.id} className={`chat-msg chat-msg--${m.role}${editing === m.id ? ' is-editing' : ''}`} data-testid={`chat-msg-${m.role}`} aria-label={mine ? 'Your message' : 'ax\'s answer'} tabIndex={-1}>
                 <div className="chat-avatar" aria-hidden="true">{mine ? <Icon name="account" /> : <AxMark />}</div>
                 <div className="chat-col">
                   <header className="chat-meta">
@@ -346,7 +364,7 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
                       : m.state === 'pending' ? <Thinking label="ax's model is writing" />
                         : m.state === 'failed' ? (
                           <p className="chat-failed" role="alert">
-                            <Icon name="warning" /> {modelOn === false ? 'Follow-up questions need ax\'s answer model. Turn one on under Models.' : 'ax\'s model could not answer this.'}
+                            <Icon name="warning" /> {modelOn === false ? 'Follow-up questions need ax\'s answer model. Turn one on under Settings → Local models.' : 'ax\'s model could not answer this.'}
                             {modelOn !== false && handlers.onRegenerate && <button type="button" className="hx-link" onClick={handlers.onRegenerate}>Try again</button>}
                           </p>
                         )

@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import Badge from '../components/Badge';
 import {
-  NO_HIT_FILTER, baseName, citedNumbers, coverageLine, facetsOf, filterHits, groupHits, isCodeKind, kindIcon, kindLabel, looksNatural, matchParts, mergeHits, modelShortName, pushRecent, searchFrom, toggled,
+  NO_HIT_FILTER, answerSymbols, baseName, citedNumbers, codeEvidence, coverageLine, finishedLines, facetsOf, filterHits, groupHits, isCodeKind, kindIcon, kindLabel, looksNatural, matchParts, mergeHits, modelShortName, pushRecent, searchFrom, toggled,
   type Facet, type GroupBy, type HitFilter, type MeaningAnswer, type SymbolHit,
 } from '../searchModel';
-import { useCodeAnswer, useMeaningSearch, useSearchModels, useTermHits, type SearchModels } from '../searchAssist';
-import { ModelText } from '../components/ModelAnswer';
+import { useMeaningSearch, useSearchModels, useTermHits, type SearchModels } from '../searchAssist';
+import AnswerChat, { AnswerText } from '../components/chat/AnswerChat';
+import type { ContextTurn } from '../components/chat/chatModel';
+import { checkAnswer } from '../groundedAnswer';
+import { languageOf } from '../historyAnswer';
 import { isQuestion } from '../historyModel';
 import { useNavigation, usePersistentState, useQuery } from '../store/hooks';
 import { Segmented } from '../ui/Controls';
@@ -84,7 +87,19 @@ export function SearchPage() {
   const hits = useMemo(() => mergeHits(wordHits, meaningHits, term, termHits.hits), [wordHits, meaningHits, term, termHits.hits]);
   const bestByName = wordHits[0]?.score ?? null;
   const settled = !query.loading && !meaning.loading && !termHits.busy;
-  const written = useCodeAnswer(term, hits, settled, models.answer !== null && natural);
+  // The answer is a chat with ax's model over the top hits: a follow-up gets the same symbols as
+  // evidence, and every answer is checked against them (rule model-answers-grounded).
+  const asking = models.answer !== null && natural;
+  const sources = useMemo(() => hits.slice(0, 6), [hits]);
+  const symbols = useMemo(() => answerSymbols(sources), [sources]);
+  const requestFor = (question: string, conversation: ContextTurn[]) => ({ action: 'code', question, symbols, conversation });
+  const ground = (text: string, done: boolean) => {
+    const evidence = codeEvidence(symbols);
+    const lang = languageOf(term);
+    const lines = finishedLines(text, done);
+    const checked = lines.trim() ? checkAnswer(lines, evidence, term, lang) : null;
+    return checked && (!checked.empty || done) ? checked.text : done ? checkAnswer('', evidence, term, lang).text : '';
+  };
   const facets = useMemo(() => facetsOf(hits), [hits]);
   // A remembered filter only counts for values these results have.
   const effective = useMemo<HitFilter>(() => ({
@@ -194,13 +209,23 @@ export function SearchPage() {
         <ModelsUsed models={models} meaning={meaning.answer} natural={natural} terms={termHits.terms} busy={meaning.loading || termHits.busy} onTerm={run} />
       )}
 
-      {term && written.phase !== 'none' && written.phase !== 'failed' && hits.length > 0 && (
-        <PageCard className="code-answer" title="Answer" description={`Written by ${modelShortName(models.answer?.name ?? null)} over the top results${written.tokensPerSec > 0 ? ` · ${Math.round(written.tokensPerSec)} tokens/s` : ''}`}>
-          <div className="card-body" data-testid="search-answer">
-            <ModelText reply={written.phase === 'checking' ? { ...written, phase: 'thinking' } : written} />
-            {!written.empty && <AnswerSources text={written.text} sources={written.sources} onOpen={open} />}
-          </div>
-        </PageCard>
+      {term && asking && settled && hits.length > 0 && (
+        <AnswerChat
+          chatKey="search"
+          seed={term}
+          ready
+          title="Answer"
+          about="over the top results"
+          placeholder="Ask a follow-up about this code…"
+          requestFor={requestFor}
+          ground={ground}
+          renderAnswer={(m, _first, shown) => (
+            <div data-testid="search-answer">
+              <AnswerText message={m} shown={shown} />
+              {shown && m.state !== 'streaming' && <AnswerSources text={shown} sources={sources} onOpen={open} />}
+            </div>
+          )}
+        />
       )}
 
       {term && asksHistory && hits.length > 0 && (

@@ -589,6 +589,42 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
     },
   },
   {
+    // Code → Search with an answer model on: the short answer over the top results is a chat too,
+    // with a follow-up, a reaction and the hover bar. The answer model is mocked.
+    name: 'ax-admin-detail-search-chat', route: '/#/code/search',
+    ready: async (page) => {
+      await mockAnswerModel(page, (args) => (Array.isArray(args.conversation) && args.conversation.length > 0
+        ? { reaction: '👍', text: '- It records the payment as a new ledger row; a correction is another row, never an edit [1]' }
+        : { reaction: '🔍', text: '- A payment is recorded in the ledger by the first result [1]\n- The amounts it writes are whole cents [1][2]' }));
+      const frame = page.locator('.page-frame:not([hidden])');
+      await frame.getByRole('searchbox', { name: 'Symbol search' }).fill('record payment ledger');
+      await frame.getByRole('button', { name: 'Run', exact: true }).click();
+      const chat = frame.getByTestId('answer-chat');
+      await expect(chat.getByTestId('chat-msg-assistant').first().locator('[data-done=true]').first()).toBeVisible({ timeout: 30_000 });
+      await chat.getByTestId('chat-composer').fill('Does it ever change an existing row?');
+      await chat.getByTestId('chat-composer').press('Enter');
+      await expect(chat.getByTestId('chat-msg-assistant')).toHaveCount(2);
+      await expect(chat.getByTestId('chat-msg-assistant').nth(1).locator('[data-done=true]').first()).toBeVisible({ timeout: 30_000 });
+      await page.setViewportSize({ width: 1440, height: 1300 });
+      await chat.evaluate((el) => { el.scrollIntoView({ block: 'start' }); el.closest('.content')?.scrollBy(0, -12); });
+      const last = chat.getByTestId('chat-msg-assistant').nth(1);
+      await last.hover();
+      await expect(last.getByTestId('chat-actions')).toBeVisible();
+      // Your reaction on the answer, then the picker open again from its hover bar.
+      await last.getByTestId('chat-actions').getByRole('button', { name: 'Add reaction' }).click();
+      const picker = page.getByTestId('emoji-picker');
+      await picker.getByRole('textbox', { name: 'Search emoji' }).fill('rocket');
+      await expect(picker.getByRole('option').first()).toHaveAccessibleName('rocket');
+      await picker.getByRole('textbox', { name: 'Search emoji' }).press('Enter');
+      await expect(last.getByTestId('chat-reaction')).toHaveCount(1);
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+      await last.hover();
+      await last.getByTestId('chat-actions').getByRole('button', { name: 'Add reaction' }).click();
+      await expect(picker.getByRole('option').first()).toBeVisible();
+      await page.waitForTimeout(600);
+    },
+  },
+  {
     // Jump to (⌘K) with an answer model on: a question gets "Ask ax" on top, which opens it as a
     // new chat on History.
     name: 'ax-admin-detail-palette-ask', route: '/#/overview',
