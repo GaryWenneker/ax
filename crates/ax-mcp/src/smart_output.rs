@@ -74,13 +74,21 @@ pub fn policy_markdown(block: &str) -> String {
 }
 
 /// Details belong to ax_status; preflight needs freshness and actionable warnings.
-pub fn index_context(stats: &GraphStats, pending: &[PendingFile]) -> String {
-    let mut text = format!(
-        "## Index\n\n{} files; {} nodes; {} edges.",
-        stats.file_count, stats.node_count, stats.edge_count
-    );
-    if let Some(warning) = ax_core::stats_format::source_store_warning(stats) {
-        text.push_str(&format!("\n{warning}"));
+pub fn index_context(stats: Option<&GraphStats>, pending: &[PendingFile]) -> String {
+    let mut text = String::from("## Index\n\n");
+    match stats {
+        Some(stats) => {
+            text.push_str(&format!(
+                "{} files; {} nodes; {} edges.",
+                stats.file_count, stats.node_count, stats.edge_count
+            ));
+            if let Some(warning) = ax_core::stats_format::source_store_warning(stats) {
+                text.push_str(&format!("\n{warning}"));
+            }
+        }
+        // Not counted yet (a large index is counted in the background).
+        None if pending.is_empty() => return String::new(),
+        None => text.push_str("Counts are being refreshed; `ax_status` has them."),
     }
     if !pending.is_empty() {
         text.push_str(&format!(

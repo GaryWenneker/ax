@@ -936,8 +936,9 @@ async fn logs_quality(project: &str, quality: &Value) -> Result<Value, String> {
         agents.sort();
         agents.dedup();
         let text = format!(
-            "{} preflight calls: relevance {}, noise {}, missing {}",
+            "{} preflight calls ({} with a turn that shows what the agent used): relevance {}, noise {}, missing {}",
             overall.calls,
+            overall.observed_calls,
             share(overall.relevance),
             share(overall.noise),
             share(overall.missing)
@@ -1303,6 +1304,7 @@ async fn sync_tool(ax: &mut Ax) -> Result<Value, String> {
             return Err(e.to_string());
         }
     };
+    crate::index_stats_cache::forget(&root);
     ax_usage::log_workspace(
         Some(&root),
         format!(
@@ -1344,6 +1346,7 @@ async fn index_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             return Err(e.to_string());
         }
     };
+    crate::index_stats_cache::forget(&root);
     ax_usage::log_workspace(
         Some(&root),
         format!(
@@ -2182,7 +2185,17 @@ async fn preflight_as(
     stages.lap("policy_blocks");
     // Index snapshot rides along with policy inject — failures must never
     // break preflight; stats are additive context.
-    let index_stats = ax.get_stats().await.ok();
+    // Counted at most once per `index_stats_cache::FRESH_FOR` and never waited
+    // for longer than its budget: a full count of a large index took 12 s.
+    let index_stats = {
+        let queries = ax_db::queries::QueryBuilder::new(ax.db_pool().clone());
+        crate::index_stats_cache::stats_within(
+            ax.project_root(),
+            crate::index_stats_cache::PREFLIGHT_BUDGET,
+            async move { queries.get_stats().await.ok() },
+        )
+        .await
+    };
     stages.lap("index_stats");
     let pending = ax.get_pending_files().await;
     stages.lap("pending_files");
@@ -2449,6 +2462,16 @@ async fn preflight_as(
     // ICE is opt-in until retrieval quality and budget gates are verified.
     // It cannot call ax_reasoning, an external model, or read the working tree.
     stages.lap("directive");
+    // Where the symbols and files the prompt names live: a few lines, part of
+    // the required context (the agent fetched exactly these right after
+    // preflight; see tests/preflight_retrieval_eval.rs).
+    if !follow_up {
+        if let Some(block) = crate::prompt_code::block(ax.db_pool(), &prompt).await {
+            inject.push_str("\n\n");
+            inject.push_str(&block);
+        }
+    }
+    stages.lap("prompt_code");
     let (ice_context, ice_error) = source_context(ax, &params, &prompt, &files, &result).await;
     stages.lap("source_context");
     let settings = ax_usage::load_settings(Some(ax.project_root()));
@@ -2785,8 +2808,8 @@ fn index_block(
     delivered: &mut Vec<(String, u64)>,
 ) -> Option<ax_usage::ContextBlock> {
     let mut found = None;
-    if let Some(stats) = index_stats {
-        let block = crate::smart_output::index_context(stats, pending);
+    if index_stats.is_some() || !pending.is_empty() {
+        let block = crate::smart_output::index_context(index_stats, pending);
         if !block.is_empty() {
             let mut index_text = String::new();
             push_once(
@@ -2800,7 +2823,9 @@ fn index_block(
                 found = Some(ax_usage::ContextBlock {
                     id: "block:index".into(),
                     class: if pending.is_empty()
-                        && ax_core::stats_format::source_store_warning(stats).is_none()
+                        && index_stats
+                            .and_then(ax_core::stats_format::source_store_warning)
+                            .is_none()
                     {
                         ax_usage::ContextClass::Optional
                     } else {
@@ -3415,6 +3440,12 @@ fn session_policy_inject(
         .get("delivered")
         .and_then(|d| serde_json::from_value(d.clone()).ok())
         .unwrap_or_default();
+    // Bodies this connection sent earlier, for a caller that passed no known
+    // `ctx`: its always-apply rules become one-line reminders.
+    let reminded: std::collections::HashMap<String, u64> = session
+        .get("connectionDelivered")
+        .and_then(|d| serde_json::from_value(d.clone()).ok())
+        .unwrap_or_default();
     let client = session.get("client").and_then(|v| v.as_str()).unwrap_or("");
     let client_loaded = if client.to_ascii_lowercase().contains("cursor")
         && !session
@@ -3437,6 +3468,7 @@ fn session_policy_inject(
             client_loaded: Some(&client_loaded),
             skill_inline_chars: None,
             rule_inline_chars: None,
+            reminded: Some(&reminded),
         },
     );
     (out.text, out.delivered)

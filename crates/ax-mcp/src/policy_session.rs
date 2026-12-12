@@ -20,6 +20,8 @@ struct Entry {
     context_namespace: Option<String>,
     contexts: Vec<AgentContext>,
     shown_once: std::collections::BTreeSet<String>,
+    /// Unix ms of the last delivery recorded on this connection.
+    recorded_ms: Option<i64>,
 }
 
 /// What one agent context window received: the bodies sent under its
@@ -53,6 +55,10 @@ pub struct ContextView {
     pub known: bool,
     /// Notices already shown once in this session (`audits`, `budget`).
     pub shown_once: Vec<String>,
+    /// For a caller without a known marker: the bodies this connection sent
+    /// within the TTL and after the last compaction. Always-apply rules among
+    /// them go out as a one-line reminder ([`ax_policy::format::InjectOptions::reminded`]).
+    pub connection_delivered: HashMap<String, u64>,
 }
 
 /// A new context marker.
@@ -171,6 +177,14 @@ impl PolicySessions {
         let base = self.view(chat_id, now, ttl);
         let now_ms = unix_ms();
         let entry = self.entries.entry(self.active).or_default();
+        // A compaction or clear after the last delivery: the agent lost the bodies.
+        let reset_since_delivery = reset_after_ms
+            .is_some_and(|reset| entry.recorded_ms.is_none_or(|at| at <= reset));
+        let connection_delivered = if reset_since_delivery {
+            HashMap::new()
+        } else {
+            base.delivered.clone()
+        };
         entry
             .contexts
             .retain(|c| now_ms - c.touched_ms <= CONTEXT_MAX_AGE_MS);
@@ -212,6 +226,11 @@ impl PolicySessions {
         }
         ContextView {
             client_name: base.client_name,
+            connection_delivered: if known {
+                HashMap::new()
+            } else {
+                connection_delivered
+            },
             delivered,
             ctx_id,
             known,
@@ -235,6 +254,7 @@ impl PolicySessions {
             }),
         }
         entry.delivered.extend(delivered);
+        entry.recorded_ms = Some(now_ms);
     }
 
     /// Remember that a once-per-session notice (`audits`, `budget`) was shown.
@@ -247,11 +267,9 @@ impl PolicySessions {
     }
 
     pub fn record(&mut self, delivered: impl IntoIterator<Item = (String, u64)>) {
-        self.entries
-            .entry(self.active)
-            .or_default()
-            .delivered
-            .extend(delivered);
+        let entry = self.entries.entry(self.active).or_default();
+        entry.delivered.extend(delivered);
+        entry.recorded_ms = Some(unix_ms());
     }
 
     /// The active connection's state, for a client that is a new process each
@@ -291,6 +309,13 @@ impl PolicySessions {
                 chat_session: state.chat_session,
                 context_epoch: state.context_epoch,
                 context_namespace: state.context_namespace,
+                // The last delivery: the newest context that received a body.
+                recorded_ms: state
+                    .contexts
+                    .iter()
+                    .filter(|c| !c.delivered.is_empty())
+                    .map(|c| c.touched_ms)
+                    .max(),
                 contexts: state.contexts,
                 shown_once: state.shown_once,
             },
@@ -381,6 +406,32 @@ mod tests {
         let wrong = s.view_context(Some("chat"), Some("c_nope"), t, TTL, None);
         assert!(wrong.delivered.is_empty() && !wrong.known);
         assert_ne!(wrong.ctx_id, "c_nope");
+    }
+
+    #[test]
+    fn a_caller_without_a_marker_learns_what_the_connection_already_sent() {
+        let mut s = PolicySessions::default();
+        let t = Instant::now();
+        s.begin("claude-code");
+        let first = s.view_context(Some("chat"), None, t, TTL, None);
+        assert!(first.connection_delivered.is_empty());
+        s.record_context(&first.ctx_id, vec![("rule:a".into(), 7)]);
+        let next = s.view_context(Some("chat"), None, t, TTL, None);
+        assert!(next.delivered.is_empty(), "no marker: no references");
+        assert_eq!(next.connection_delivered, delivered(&[("rule:a", 7)]));
+        // A known marker uses its own record, not the connection's.
+        let known = s.view_context(Some("chat"), Some(&first.ctx_id), t, TTL, None);
+        assert!(known.connection_delivered.is_empty());
+        // A compaction after the delivery: nothing counts as held.
+        let reset = unix_ms() + 1;
+        let compacted = s.view_context(Some("chat"), None, t, TTL, Some(reset));
+        assert!(compacted.connection_delivered.is_empty());
+        // A new chat or a long pause: nothing either.
+        let other = s.view_context(Some("other"), None, t, TTL, None);
+        assert!(other.connection_delivered.is_empty());
+        s.record_context(&other.ctx_id, vec![("rule:a".into(), 7)]);
+        let later = s.view_context(Some("other"), None, t + TTL * 2, TTL, None);
+        assert!(later.connection_delivered.is_empty());
     }
 
     #[test]
