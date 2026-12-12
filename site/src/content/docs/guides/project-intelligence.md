@@ -108,7 +108,7 @@ ax intel dismiss <id>
 ax intel dedupe --apply
 ```
 
-The MCP tool `ax_intel` has the actions `overview`, `topic`, `turns`, `earlier_work`, `proposals`, `propose`, `accept`, `dismiss`, `edit` and `dedupe`. On a remote server the write actions of `ax_intel` and `ax_artifact` need memory write access.
+The MCP tool `ax_intel` (not in the default tool list: AX Admin, `AX_MCP_TOOLS=all` or the CLI) has the actions `overview`, `topic`, `turns`, `earlier_work`, `proposals`, `propose`, `accept`, `dismiss`, `edit` and `dedupe`. On a remote server the write actions of `ax_intel` and `ax_artifact` need memory write access.
 
 ## Example
 

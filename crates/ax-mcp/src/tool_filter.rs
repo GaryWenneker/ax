@@ -56,7 +56,6 @@ pub const CORE_TOOLS: &[&str] = &[
     "ax_history",
     "ax_project_memory",
     "ax_artifact",
-    "ax_intel",
     "ax_expand",
     "ax_stash",
     "ax_cache_status",
@@ -130,6 +129,9 @@ pub const GATED_BY_DESIGN: &[&str] = &[
     "ax_policy_index",
     // Recovery of the offline spool: an operator tool, not a turn tool.
     "ax_offline",
+    // Project intelligence review (proposals, topics, dedupe): AX Admin and `ax intel`;
+    // the turn itself writes through ax_remember, ax_project_memory and ax_artifact.
+    "ax_intel",
 ];
 
 /// Serialize env reads/writes so parallel tests don't race on `AX_MCP_TOOLS`.

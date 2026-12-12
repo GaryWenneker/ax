@@ -325,7 +325,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_artifact",
-            "description": "Artifacts: versioned documents (plans, reports, overviews, reviews) kept in .ax/artifacts/<slug>/ of the project (v1.md, v2.md, meta.json; outside git, per person). Preflight's earlier_work block lists the artifacts of the prompt's topic. create (title, kind, topic, body): version 1. update (slug, body, note): a new version; the same text writes none. list (topic or query, limit, offset), search (query), get (slug, version), diff (slug, from, to: unified diff), restore (slug, version: written as a new version), delete. CLI: ax artifact",
+            "description": "Versioned documents (plan, report, overview, review...) in .ax/artifacts/<slug>/ (outside git). create (title, kind, topic, body) writes v1; update (slug, body, note) a new version; list, search (query), get (slug, version), diff (slug, from, to), restore (slug, version), delete. Preflight lists the artifacts of the prompt's topic",
             "inputSchema": {
                 "type": "object",
                 "properties": {

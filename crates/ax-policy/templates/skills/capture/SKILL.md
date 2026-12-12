@@ -67,7 +67,7 @@ ax_artifact({ "action": "update", "slug": "release-plan-2026-12",
   "body": "...the whole new text...", "note": "add the site deploy" })
 ```
 
-ax may also propose memories itself (`ax_intel action=proposals`). Accept a good one with `ax_intel action=accept id=<id>`, change it with `action=edit` first when the words are off, or dismiss it.
+ax may also propose memories itself: `ax intel proposals` (or `ax_intel action=proposals` when the client lists that tool). Accept a good one with `ax intel accept <id>` (`ax_intel action=accept`), or dismiss it with `ax intel dismiss <id>`; the person can also review them in AX Admin, Project intelligence.
 
 ## When not to store
 

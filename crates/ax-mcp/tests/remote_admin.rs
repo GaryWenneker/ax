@@ -94,6 +94,9 @@ const RECORDED_WRITE_LIST: &[&str] = &[
     // The answer model's jobs (docs: guides/semantic-search#answers).
     "ax_answer",
     "ax_api",
+    // Project intelligence: artifacts and intel are read with the context grant,
+    // written with the memory write grant.
+    "ax_artifact",
     "ax_cache_status",
     "ax_callees",
     "ax_callers",
@@ -108,6 +111,7 @@ const RECORDED_WRITE_LIST: &[&str] = &[
     "ax_history",
     "ax_impact",
     "ax_insights",
+    "ax_intel",
     "ax_memory_manage",
     "ax_node",
     "ax_path",
