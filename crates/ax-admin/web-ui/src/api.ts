@@ -1,5 +1,6 @@
 // Calls to ax-admin's own loopback API. Keys go in; they never come back.
 // Every answer is checked before it is used: nothing here is cast on trust.
+import { hostFrom, UNKNOWN_HOST, type HostInfo, type ManagedBy } from './commands.ts';
 import { createLimiter, retryWhenBusy } from './callQueue.ts';
 import { toolsFrom, type Tool } from './remoteData.ts';
 import type { SignInStatus } from './signIn';
@@ -387,4 +388,135 @@ export async function updateStatus(refresh = false, processes = false): Promise<
 export async function startUpdate(serverVersion: string): Promise<UpdateJob> {
   const data = await request('POST', '/update', serverVersion ? { serverVersion } : {});
   return jobFrom(data.job);
+}
+
+// ----------------------------------------------------------- environments --
+
+/** This computer, as ax-admin detects it, for the commands the pages show. */
+export async function getHost(): Promise<HostInfo> {
+  try {
+    return hostFrom(await request('GET', '/host'));
+  } catch {
+    return UNKNOWN_HOST;
+  }
+}
+
+/** What runs on an environment's port. */
+export interface EnvStatus {
+  state: 'running' | 'unhealthy' | 'stopped' | 'other';
+  pid: number | null;
+  program: string | null;
+  command: string | null;
+  cwd: string | null;
+  uptimeSecs: number | null;
+  version: string | null;
+  health: number | null;
+  healthError: string | null;
+  managed: ManagedBy | null;
+  startedHere: boolean;
+  config: string | null;
+  log: string | null;
+}
+
+export interface EnvLink { id: string; name: string; url: string; active: boolean }
+export interface EnvProject { name: string; url: string; projectId: string }
+
+/** A saved environment (`id` set) or another ax that announces itself (`id` null). */
+export interface LocalEnvironment {
+  id: string | null;
+  name: string;
+  folder: string | null;
+  port: number;
+  config: string | null;
+  configExists: boolean;
+  folderExists: boolean;
+  status: EnvStatus;
+  connections: EnvLink[];
+  projects: EnvProject[];
+}
+
+export interface EnvironmentList {
+  host: HostInfo;
+  file: string | null;
+  environments: LocalEnvironment[];
+  found: LocalEnvironment[];
+  suggestedPort: number | null;
+}
+
+const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+const strOrNull = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
+
+function statusFrom(value: unknown): EnvStatus {
+  const s = fields(value);
+  const state = s.state === 'running' || s.state === 'unhealthy' || s.state === 'other' ? s.state : 'stopped';
+  const m = s.managed && typeof s.managed === 'object' ? fields(s.managed) : null;
+  return {
+    state,
+    pid: num(s.pid),
+    program: strOrNull(s.program),
+    command: strOrNull(s.command),
+    cwd: strOrNull(s.cwd),
+    uptimeSecs: num(s.uptimeSecs),
+    version: strOrNull(s.version),
+    health: num(s.health),
+    healthError: strOrNull(s.healthError),
+    managed: m ? { by: text(m.by), name: text(m.name), axStack: m.axStack === true, uid: num(m.uid) } : null,
+    startedHere: s.startedHere === true,
+    config: strOrNull(s.config),
+    log: strOrNull(s.log),
+  };
+}
+
+/** Reads one row of the environments answer. */
+export function environmentFrom(value: unknown): LocalEnvironment | null {
+  const e = fields(value);
+  const port = num(e.port);
+  if (port === null) return null;
+  const list = <T>(v: unknown, f: (x: Fields) => T | null): T[] => (Array.isArray(v) ? v.flatMap((x) => { const r = f(fields(x)); return r ? [r] : []; }) : []);
+  return {
+    id: strOrNull(e.id),
+    name: text(e.name) || `Port ${port}`,
+    folder: strOrNull(e.folder),
+    port,
+    config: strOrNull(e.config),
+    configExists: e.configExists !== false,
+    folderExists: e.folderExists !== false,
+    status: statusFrom(e.status),
+    connections: list(e.connections, (c) => (typeof c.id === 'string' ? { id: c.id, name: text(c.name), url: text(c.url), active: c.active === true } : null)),
+    projects: list(e.projects, (p) => (typeof p.url === 'string' ? { name: text(p.name), url: p.url, projectId: text(p.projectId) } : null)),
+  };
+}
+
+export async function listEnvironments(): Promise<EnvironmentList> {
+  const data = await request('GET', '/environments');
+  const rows = (v: unknown) => (Array.isArray(v) ? v.flatMap((x) => { const r = environmentFrom(x); return r ? [r] : []; }) : []);
+  return {
+    host: hostFrom(data.host),
+    file: strOrNull(data.file),
+    environments: rows(data.environments),
+    found: rows(data.found),
+    suggestedPort: num(data.suggestedPort),
+  };
+}
+
+export interface EnvironmentInput { name?: string | undefined; folder: string; port: number; config?: string | undefined }
+
+export async function createEnvironment(input: EnvironmentInput): Promise<string> {
+  return text((await request('POST', '/environments', input)).id);
+}
+
+export async function updateEnvironment(id: string, input: EnvironmentInput): Promise<void> {
+  await request('PUT', `/environments/${encodeURIComponent(id)}`, input);
+}
+
+export async function removeEnvironment(id: string): Promise<void> {
+  await request('DELETE', `/environments/${encodeURIComponent(id)}`);
+}
+
+export async function controlEnvironment(id: string, action: 'start' | 'stop' | 'restart', confirm = false): Promise<void> {
+  await request('POST', `/environments/${encodeURIComponent(id)}/${action}`, confirm ? { confirm: true } : {});
+}
+
+export async function freePort(): Promise<number | null> {
+  return num((await request('GET', '/environments/free-port')).port);
 }

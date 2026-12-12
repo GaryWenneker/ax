@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { parseConnectionDetails } from '../connectionTransfer';
 import { createConnection, discoverLocal, startLocal, startLogin, testConnection, updateConnection, type Connection, type LocalServer, type StartedSignIn } from '../api';
+import { useHost } from '../useHost';
 import LocalSetupDialog from './LocalSetupDialog';
 import { EMPTY_INPUT, inputProblem, suggestedName, type ConnectionInput, type InputField } from '../connectionInput';
 import CredentialFields from './CredentialFields';
@@ -15,6 +16,10 @@ interface Props {
   /** Saved connections may have changed in a way `onSaved` did not report. */
   onChanged: () => void;
   onCancel?: () => void;
+  /** An address to start a new connection with (from the Environments page). */
+  initialUrl?: string;
+  /** A name to start a new connection with. */
+  initialName?: string;
 }
 
 type Note = { kind: 'ok'; text: string } | { kind: 'err'; text: string; field: InputField | null };
@@ -27,12 +32,13 @@ function openTab(): Window | null {
 }
 
 /** Address and credentials for one Ax environment. Nothing is saved until the server accepts them. */
-export default function ConnectionForm({ editing, submitLabel, onSaved, onChanged, onCancel }: Props) {
+export default function ConnectionForm({ editing, submitLabel, onSaved, onChanged, onCancel, initialUrl, initialName }: Props) {
+  const host = useHost();
   const ids = useId();
   const [input, setInput] = useState<ConnectionInput>(() =>
     editing
       ? { ...EMPTY_INPUT, name: editing.name, url: editing.url, mode: editing.auth, clientId: editing.clientId ?? '', write: editing.write }
-      : EMPTY_INPUT,
+      : { ...EMPTY_INPUT, url: initialUrl ?? EMPTY_INPUT.url, name: initialName ?? EMPTY_INPUT.name },
   );
   const [busy, setBusy] = useState<'test' | 'save' | null>(null);
   const [note, setNote] = useState<Note | null>(null);
@@ -42,7 +48,7 @@ export default function ConnectionForm({ editing, submitLabel, onSaved, onChange
   // switches to it, and when it comes back after a sign-in that did not finish.
   const first = useRef<HTMLInputElement>(null);
   // Discovery may answer while someone types; it never overwrites their input.
-  const typedAddress = useRef(false);
+  const typedAddress = useRef(initialUrl !== undefined);
   const showing = signIn === null;
   useEffect(() => {
     if (showing) first.current?.focus();
@@ -246,7 +252,7 @@ export default function ConnectionForm({ editing, submitLabel, onSaved, onChange
           <span className="admin-field-hint">
             {local.length > 0
               ? 'Found automatically. Enter the server\'s API key below to connect.'
-              : 'Start one with ax mcp remote serve, or use the information button for the steps.'}
+              : `Start one with ${host.axProgram} mcp remote serve in its project folder (Environments can start it), or use the information button for the steps.`}
           </span>
         </div>
       )}

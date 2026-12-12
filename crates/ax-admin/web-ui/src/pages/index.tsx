@@ -20,6 +20,7 @@ import { PolicyPage } from './policy';
 import { SettingsPage } from './settings';
 import { SpecsPage } from './specs';
 import { ToolsPage } from './tools';
+import { EnvironmentsPage } from './environments';
 import { AuditPage, BudgetsPage, OverviewPage as AgentOverviewPage, RunsPage, VendorsPage, WorkersPage, WorkflowsPage } from './orchestration';
 import { EventsPage, SchedulesPage } from './orchestrationScheduling';
 
@@ -46,6 +47,7 @@ export function PageView({ page, tools, pages }: { page: PageId; tools: readonly
     case 'code-files': return <FilesPage />;
     case 'activity-usage': return <UsagePage tools={tools} />;
     case 'activity-logs': return <LogsPage pages={pages} />;
+    case 'system-environments': return <EnvironmentsPage />;
     case 'tools': return <ToolsPage tools={tools} />;
     case 'agent-overview': return <AgentOverviewPage />;
     case 'agent-schedules': return <SchedulesPage />;

@@ -1,0 +1,36 @@
+/* The Environments page and its card on the connect screen. */
+.env-body { display: flex; flex-direction: column; gap: 12px; }
+.env-folder { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.env-folder code, .env-facts code { font-family: var(--font-mono, monospace); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.env-status { display: inline-flex; gap: 4px; flex-wrap: wrap; }
+.env-actions { display: inline-flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; align-items: center; }
+.env-health { font-family: var(--font-mono, monospace); color: var(--text-dim); }
+.env-health--ok { color: var(--ok, var(--text)); }
+.env-subtitle { margin: 8px 0 4px; font-size: var(--fs-sm); font-weight: 600; color: var(--text); }
+.env-found { display: flex; flex-direction: column; gap: 6px; }
+.env-detail { display: flex; flex-direction: column; gap: 14px; }
+.env-facts { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 0; }
+.env-facts dt { color: var(--text-dim); font-size: var(--fs-sm); }
+.env-facts dd { margin: 0; }
+.env-wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
+.env-managed { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 6px; }
+.env-managed p { margin: 0; }
+.env-form { display: flex; flex-direction: column; gap: 14px; padding: 16px 24px 24px; overflow-y: auto; }
+.env-form .settings-input { width: 100%; box-sizing: border-box; }
+.env-form .env-port .settings-input { width: 10ch; }
+.env-sub { display: block; color: var(--text-dim); font-size: var(--fs-sm); font-weight: 400; }
+.env-form .admin-field { display: flex; flex-direction: column; gap: 4px; }
+.env-port { display: flex; gap: 6px; align-items: center; }
+.admin-setup-where { margin: 0; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; color: var(--text-dim); font-size: var(--fs-sm); }
+.admin-setup-where code { color: var(--text); }
+.env-connect-body { padding: 16px 24px 24px; overflow-y: auto; }
+.env-body > .settings-toast, .env-body > .hint, .env-found > .env-subtitle, .env-found > .hint, .env-body > .env-list { margin-left: var(--card-pad-x); margin-right: var(--card-pad-x); }
+.env-body { padding-bottom: var(--card-pad-y); }
+.env-list { list-style: none; padding: 0; display: flex; flex-direction: column; gap: 0; }
+.env-found > .env-list { margin: 0 var(--card-pad-x); }
+.env-item { display: flex; flex-direction: column; gap: 8px; padding: 12px 0; border-top: 1px solid var(--border); }
+.env-item-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.env-item-actions { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.env-item-actions .env-actions { justify-content: flex-start; }
+.env-item-main > .env-status { align-self: flex-start; }
+.env-status { align-items: flex-start; }

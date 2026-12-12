@@ -14,7 +14,7 @@ export type PageId =
   | 'activity-logs' | 'activity-stats' | 'activity-usage'
   | 'agent-overview' | 'agent-schedules' | 'agent-workflows' | 'agent-runs' | 'agent-events'
   | 'agent-workers' | 'agent-vendors' | 'agent-budgets' | 'agent-audit'
-  | 'system-operations' | 'system-offline' | 'system-settings' | 'tools';
+  | 'system-operations' | 'system-offline' | 'system-settings' | 'system-environments' | 'tools';
 
 export type SectionId = 'home' | 'memory' | 'code' | 'specs' | 'shared' | 'independence' | 'environment' | 'system';
 
@@ -141,6 +141,7 @@ export const PAGES: readonly PageDef[] = [
   { id: 'system-operations', mode: 'pro', label: 'Index & sync', icon: 'server-process', section: 'environment', group: 'system', path: '/system/operations', tools: ['ax_sync', 'ax_index', 'ax_policy_index'], hint: 'Re-index and reload policy' },
   { id: 'system-offline', mode: 'pro', label: 'Offline & recovery', icon: 'debug-disconnect', section: 'memory', group: 'system', path: '/system/offline', tools: ['ax_offline'], hint: 'Offline events: state, inspection, recovery, conflicts and clients' },
   { id: 'system-settings', mode: 'pro', label: 'Settings', icon: 'settings-gear', section: 'environment', group: 'system', path: '/system/settings', tools: ['ax_settings', 'ax_access', 'ax_api_keys', 'ax_seeding', 'ax_global_policy'], hint: 'Project settings, optional skills and rules, people, tokens and keys' },
+  { id: 'system-environments', mode: 'novice', label: 'Environments', icon: 'server-environment', section: 'environment', group: 'system', path: '/system/environments', tools: [], hint: 'Every ax on this computer: start, stop, restart, switch' },
   { id: 'tools', mode: 'hardcore', label: 'Tools', icon: 'tools', section: 'system', group: 'system', path: '/tools', tools: [], hint: 'Run any tool' },
 ];
 
