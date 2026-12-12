@@ -430,6 +430,8 @@ export interface LocalEnvironment {
   config: string | null;
   configExists: boolean;
   folderExists: boolean;
+  /** The folder has `.ax/ax.db`: `ax init` ran there. */
+  initialized: boolean;
   status: EnvStatus;
   connections: EnvLink[];
   projects: EnvProject[];
@@ -481,6 +483,7 @@ export function environmentFrom(value: unknown): LocalEnvironment | null {
     config: strOrNull(e.config),
     configExists: e.configExists !== false,
     folderExists: e.folderExists !== false,
+    initialized: e.initialized !== false,
     status: statusFrom(e.status),
     connections: list(e.connections, (c) => (typeof c.id === 'string' ? { id: c.id, name: text(c.name), url: text(c.url), active: c.active === true } : null)),
     projects: list(e.projects, (p) => (typeof p.url === 'string' ? { name: text(p.name), url: p.url, projectId: text(p.projectId) } : null)),
@@ -515,6 +518,62 @@ export async function removeEnvironment(id: string): Promise<void> {
 
 export async function controlEnvironment(id: string, action: 'start' | 'stop' | 'restart', confirm = false): Promise<void> {
   await request('POST', `/environments/${encodeURIComponent(id)}/${action}`, confirm ? { confirm: true } : {});
+}
+
+export interface InitOptions { profiles: string[]; ides: { id: string; label: string }[]; axFound: boolean }
+
+export async function initOptions(): Promise<InitOptions> {
+  const d = await request('GET', '/init');
+  return {
+    profiles: Array.isArray(d.profiles) ? d.profiles.filter((p): p is string => typeof p === 'string') : ['clean', 'recommended', 'full'],
+    ides: Array.isArray(d.ides) ? d.ides.flatMap((x) => { const f = fields(x); return typeof f.id === 'string' ? [{ id: f.id, label: text(f.label) || f.id }] : []; }) : [],
+    axFound: d.axFound !== false,
+  };
+}
+
+export interface InitRequest { folder: string; profile: string; workspace: boolean; ides: string[] | null; rerun: boolean; servePort: number | null }
+
+export interface InitJob {
+  id: string;
+  state: 'running' | 'done' | 'failed';
+  folder: string;
+  port: number | null;
+  commands: string[];
+  lines: string[];
+  next: number;
+  error: string | null;
+  canConnect: boolean;
+  configExists: boolean;
+  projectUrl: string | null;
+}
+
+function initJobFrom(d: Fields): InitJob {
+  const state = d.state === 'done' || d.state === 'failed' ? d.state : 'running';
+  return {
+    id: text(d.id),
+    state,
+    folder: text(d.folder),
+    port: num(d.port),
+    commands: Array.isArray(d.commands) ? d.commands.filter((c): c is string => typeof c === 'string') : [],
+    lines: Array.isArray(d.lines) ? d.lines.filter((c): c is string => typeof c === 'string') : [],
+    next: num(d.next) ?? 0,
+    error: strOrNull(d.error),
+    canConnect: d.canConnect === true,
+    configExists: d.configExists === true,
+    projectUrl: strOrNull(d.projectUrl),
+  };
+}
+
+export async function startInit(input: InitRequest): Promise<InitJob> {
+  return initJobFrom(await request('POST', '/init', input));
+}
+
+export async function initJob(id: string, from: number): Promise<InitJob> {
+  return initJobFrom(await request('GET', `/init/${encodeURIComponent(id)}?from=${from}`));
+}
+
+export async function connectInit(id: string, name?: string): Promise<void> {
+  await request('POST', `/init/${encodeURIComponent(id)}/connect`, name ? { name } : {});
 }
 
 export async function freePort(): Promise<number | null> {

@@ -1,0 +1,110 @@
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+
+// Initialize and start ax from AX Admin. Run with tools/ax-admin-init-e2e.sh AX AX_ADMIN:
+// it gives a throwaway HOME, an empty ax-admin and scratch folders on isolated ports.
+test.describe.configure({ mode: 'serial' });
+
+const FOLDER = process.env.AX_E2E_INIT_FOLDER ?? '';
+const BARE = process.env.AX_E2E_INIT_BARE ?? '';
+const PORT = Number(process.env.AX_E2E_INIT_PORT ?? '0');
+test.skip(!FOLDER || !BARE || !PORT, 'run through tools/ax-admin-init-e2e.sh');
+
+const shot = async (page: Page, name: string) => {
+  const dir = process.env.AX_E2E_SCREENSHOTS;
+  if (!dir) return;
+  await page.waitForTimeout(700);
+  await page.screenshot({ path: `${dir}/${name}.png` });
+};
+
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => window.localStorage.setItem('ax-admin:mode', 'pro'));
+});
+
+async function api(request: APIRequestContext) {
+  const list = await (await request.get('/api/connections')).json() as { csrf: string };
+  return { headers: { 'x-ax-admin-csrf': list.csrf, 'content-type': 'application/json' } };
+}
+
+test('a new folder is initialized from the connect screen, started and connected', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.getByTestId('connect-screen')).toBeVisible();
+  await page.getByTestId('env-init').click();
+  const blade = page.getByTestId('init-blade');
+  await expect(blade).toBeVisible();
+  await blade.getByLabel('Folder', { exact: true }).fill(FOLDER);
+  // Connect no IDE: the test computer has none to set up.
+  await blade.getByLabel(/Let ax choose/).uncheck();
+  await blade.getByLabel('Port', { exact: true }).fill(String(PORT));
+  const commands = blade.getByRole('region', { name: 'Commands' });
+  await expect(commands).toContainText('ax init . --non-interactive --profile clean');
+  await expect(commands).toContainText('AX_INIT_IDES=none');
+  await expect(commands).toContainText(`--port ${PORT}`);
+  await expect(commands).not.toContainText('--force');
+  await shot(page, 'ax-admin-init-blade');
+  await blade.getByTestId('init-run').click();
+  const output = blade.getByTestId('init-output');
+  await expect(output).toContainText('Done.', { timeout: 120_000 });
+  await expect(output).toContainText('AX Admin keeps it to connect and does not show it');
+  await expect(output).not.toContainText('"token"');
+  await output.scrollIntoViewIfNeeded();
+  await shot(page, 'ax-admin-init-done');
+  expect(existsSync(`${FOLDER}/.ax/ax.db`)).toBe(true);
+  expect(existsSync(`${FOLDER}/.ax/remote-mcp.json`)).toBe(true);
+  await blade.getByTestId('init-connect').click();
+  await expect(page.getByRole('navigation', { name: 'Main navigation' })).toBeVisible({ timeout: 90_000 });
+});
+
+test('an existing project is refused until re-run is ticked, and .ax stays as it is', async ({ page }) => {
+  const config = readFileSync(`${FOLDER}/.ax/remote-mcp.json`, 'utf8');
+  const dbBefore = statSync(`${FOLDER}/.ax/ax.db`).ino;
+  await page.goto('/#/system/environments');
+  await page.getByTestId('env-init').click();
+  const blade = page.getByTestId('init-blade');
+  await blade.getByLabel('Folder', { exact: true }).fill(FOLDER);
+  await blade.getByLabel('Port', { exact: true }).fill(String(PORT));
+  await blade.getByTestId('init-run').click();
+  await expect(blade.getByRole('alert')).toContainText('already an ax project');
+  await blade.getByLabel(/Re-run on an existing project/).check();
+  await shot(page, 'ax-admin-init-rerun');
+  await blade.getByTestId('init-run').click();
+  await expect(blade.getByTestId('init-output')).toContainText('Done.', { timeout: 120_000 });
+  await expect(blade.getByTestId('init-output')).toContainText('is already there; ax keeps it as it is');
+  expect(readFileSync(`${FOLDER}/.ax/remote-mcp.json`, 'utf8')).toBe(config);
+  expect(statSync(`${FOLDER}/.ax/ax.db`).ino).toBe(dbBefore);
+  await page.keyboard.press('Escape');
+});
+
+test('when ax is not running, every page offers Start ax', async ({ page, request }) => {
+  const opts = await api(request);
+  const list = await (await request.get('/api/environments')).json() as { environments: { id: string; port: number }[] };
+  const env = list.environments.find((e) => e.port === PORT);
+  expect(env).toBeTruthy();
+  const stop = await request.post(`/api/environments/${env!.id}/stop`, { ...opts, data: { confirm: true } });
+  expect(stop.ok()).toBe(true);
+  await page.goto('/#/shared/rules');
+  const banner = page.getByTestId('start-ax');
+  await expect(banner).toContainText("ax isn't running", { timeout: 30_000 });
+  await expect(banner).toContainText(FOLDER);
+  await shot(page, 'ax-admin-start-ax');
+  await banner.getByTestId('start-ax-start').click();
+  await expect(banner).toBeHidden({ timeout: 90_000 });
+  await expect(page.getByRole('navigation', { name: 'Main navigation' })).toBeVisible();
+});
+
+test('a folder that was never initialized says so and offers Initialize', async ({ page, request }) => {
+  const opts = await api(request);
+  await page.setViewportSize({ width: 1600, height: 900 });
+  const made = await request.post('/api/environments', { ...opts, data: { folder: BARE, port: PORT + 1, name: 'Bare folder' } });
+  expect(made.ok()).toBe(true);
+  await page.goto('/#/system/environments');
+  const table = page.getByTestId('environments');
+  await expect(table).toContainText('Not initialized');
+  await expect(table.getByRole('button', { name: 'Initialize Bare folder' })).toBeVisible();
+  await expect(table.getByRole('button', { name: 'Start Bare folder' })).toHaveCount(0);
+  await shot(page, 'ax-admin-init-not-initialized');
+  await table.getByRole('button', { name: 'Initialize Bare folder' }).click();
+  await expect(page.getByTestId('init-blade').getByLabel('Folder', { exact: true })).toHaveValue(BARE);
+  await page.keyboard.press('Escape');
+  expect(existsSync(`${BARE}/.ax`)).toBe(false);
+});

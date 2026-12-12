@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { EnvStatus, LocalEnvironment } from './api.ts';
-import { actionsFor, connectTarget, healthText, ordered, stateBadge, uptime } from './environmentsModel.ts';
+import { actionsFor, connectTarget, environmentFor, healthText, localPort, ordered, stateBadge, uptime } from './environmentsModel.ts';
 
 const STOPPED: EnvStatus = { state: 'stopped', pid: null, program: null, command: null, cwd: null, uptimeSecs: null, version: null, health: null, healthError: 'Connection refused', managed: null, startedHere: false, config: null, log: null };
 const RUNNING: EnvStatus = { ...STOPPED, state: 'running', pid: 42, health: 200, healthError: null, uptimeSecs: 3725 };
 
 function env(over: Partial<LocalEnvironment>): LocalEnvironment {
-  return { id: 'e1', name: 'scratch', folder: '/tmp/s', port: 7291, config: '/tmp/s/.ax/remote-mcp.json', configExists: true, folderExists: true, status: STOPPED, connections: [], projects: [], ...over };
+  return { id: 'e1', name: 'scratch', folder: '/tmp/s', port: 7291, config: '/tmp/s/.ax/remote-mcp.json', configExists: true, folderExists: true, initialized: true, status: STOPPED, connections: [], projects: [], ...over };
 }
 
 test('uptime reads as days, hours, minutes or seconds', () => {
@@ -48,4 +48,21 @@ test('switching uses a saved connection, or adds one for a running project', () 
 test('saved environments come first', () => {
   const list = ordered([env({ id: null, name: 'a', port: 1 }), env({ name: 'b' }), env({ name: 'a2' })]);
   assert.deepEqual(list.map((e) => e.name), ['a2', 'b', 'a']);
+});
+
+test('localPort reads loopback addresses only', () => {
+  assert.equal(localPort('http://127.0.0.1:7444/projects/p/mcp'), 7444);
+  assert.equal(localPort('http://localhost:7081/mcp'), 7081);
+  assert.equal(localPort('https://ax.example.com/mcp'), null);
+  assert.equal(localPort('not a url'), null);
+});
+
+test('environmentFor prefers the linked environment, then the port', () => {
+  const linked = env({ id: 'a', port: 7500, connections: [{ id: 'c1', name: 'A', url: 'http://127.0.0.1:7500/mcp', active: true }] });
+  const byPort = env({ id: 'b', port: 7444 });
+  const list = { host: undefined as never, file: null, environments: [linked, byPort], found: [], suggestedPort: null };
+  assert.equal(environmentFor(list, { id: 'c1', url: 'http://127.0.0.1:9999/mcp' })?.id, 'a');
+  assert.equal(environmentFor(list, { id: 'c2', url: 'http://127.0.0.1:7444/mcp' })?.id, 'b');
+  assert.equal(environmentFor(list, { id: 'c3', url: 'https://remote.example/mcp' }), null);
+  assert.equal(environmentFor(null, { id: 'c1', url: 'x' }), null);
 });
