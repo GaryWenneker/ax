@@ -3286,8 +3286,9 @@ async fn answer_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
 
 /// `ax_history` actions for the claude.ai data export: `import` (a `path` on
 /// the server, or the file's bytes as `dataBase64`), `unassigned` (the
-/// conversations about ax that name no project) and `assign` (`uuid` into
-/// `project`, this project by default; `drop: true` removes it instead).
+/// conversations about ax that name no project), `assign` (`id`, the
+/// conversation uuid, into `project`, this project by default) and `drop`
+/// (`id` removed without importing; also `assign` with `drop: true`).
 async fn history_import_tool(ax: &Ax, action: &str, params: &Value) -> Result<Value, String> {
     use ax_usage::claude_ai_import as cai;
     let text = |key: &str| {
@@ -3337,9 +3338,12 @@ async fn history_import_tool(ax: &Ax, action: &str, params: &Value) -> Result<Va
                 "conversations": list,
             }))
         }
-        "assign" => {
-            let uuid = text("uuid").ok_or("assign needs uuid")?;
-            let drop = params.get("drop").and_then(Value::as_bool) == Some(true);
+        "assign" | "drop" => {
+            let uuid = text("id")
+                .or_else(|| text("uuid"))
+                .ok_or("assign needs id: the conversation uuid")?;
+            let drop =
+                action == "drop" || params.get("drop").and_then(Value::as_bool) == Some(true);
             let target = if drop {
                 None
             } else {
@@ -3360,7 +3364,7 @@ async fn history_import_tool(ax: &Ax, action: &str, params: &Value) -> Result<Va
             Ok(json!({ "text": text, "turns": turns }))
         }
         other => Err(format!(
-            "unknown ax_history action {other:?}: use import, unassigned or assign"
+            "unknown ax_history action {other:?}: use import, unassigned, assign or drop"
         )),
     }
 }
@@ -8075,6 +8079,45 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_millis() as i64
+    }
+
+    #[tokio::test]
+    async fn history_imports_a_claude_ai_export_sent_as_bytes_once() {
+        use base64::Engine as _;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lib.rs"), "pub fn f() {}\n").unwrap();
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+        let export = json!([{
+            "uuid": "conv-mcp", "name": "Plan", "created_at": "2026-11-02T09:00:00Z",
+            "chat_messages": [
+                {"uuid": "q", "sender": "human", "created_at": "2026-11-02T09:00:00Z", "text": "Plan the change"},
+                {"uuid": "a", "sender": "assistant", "created_at": "2026-11-02T09:01:00Z", "text": "Here it is"}
+            ]
+        }]);
+        let data = base64::engine::general_purpose::STANDARD.encode(export.to_string());
+        let project = dir.path().display().to_string();
+        let args = |dry: bool| json!({"action": "import", "dataBase64": data, "project": project, "dryRun": dry});
+        let dry = ToolHandler::call_tool(&mut ax, "ax_history", args(true))
+            .await
+            .unwrap();
+        assert_eq!(dry["dryRun"], json!(true), "{dry}");
+        let scope = ax_usage::project_scope(dir.path());
+        assert_eq!(dry["projects"][&scope]["newTurns"], json!(1), "{dry}");
+        let done = ToolHandler::call_tool(&mut ax, "ax_history", args(false))
+            .await
+            .unwrap();
+        assert_eq!(done["projects"][&scope]["newTurns"], json!(1), "{done}");
+        let again = ToolHandler::call_tool(&mut ax, "ax_history", args(false))
+            .await
+            .unwrap();
+        assert_eq!(again["projects"][&scope]["newTurns"], json!(0), "{again}");
+        let pool = ax_usage::open_project_pool(dir.path()).await.unwrap();
+        let source: String =
+            sqlx::query_scalar("SELECT source FROM ax_session_turn WHERE turn_id = 'cai_q'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(source, "claude.ai");
     }
 
     #[tokio::test]

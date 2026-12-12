@@ -77,7 +77,7 @@ export function HistoryImportBlade({ onClose }: { onClose: () => void }) {
     setBusy(true);
     setProblem(null);
     try {
-      await call({ action: 'assign', uuid, drop, ...(project.trim() ? { project: project.trim() } : {}) });
+      await call({ action: drop ? 'drop' : 'assign', id: uuid, ...(!drop && project.trim() ? { project: project.trim() } : {}) });
       await loadUnassigned();
     } catch (error) {
       setProblem(error instanceof Error ? error.message : String(error));

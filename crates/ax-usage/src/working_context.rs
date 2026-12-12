@@ -825,15 +825,6 @@ pub struct SessionActivitySummary {
     pub last_event_ms: Option<i64>,
 }
 
-#[cfg(test)]
-pub(crate) async fn session_activity_with(
-    pool: &SqlitePool,
-    project_id: &str,
-    session: &str,
-) -> Result<SessionActivitySummary, String> {
-    session_activity_in(pool, pool, project_id, session).await
-}
-
 /// `home` holds the agent session log (machine-wide), `history` the project's
 /// activity events.
 async fn session_activity_in(
