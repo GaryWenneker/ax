@@ -309,7 +309,7 @@ ax admin connections
 
 ![Environments: folder, port, status, pid, version, uptime and health, with Restart, Stop and In use](/screenshots/ax-admin-environments-page.png)
 
-**Add environment** opens a blade with the folder (a text box with the folders AX Admin already knows as suggestions), the port with a free port suggested, an optional name and an optional configuration (by default `.ax/remote-mcp.json` in the folder). The list is kept in `~/.ax/admin-environments.json`, in your ax configuration and never in a project or in git. Servers that announce themselves but are not in the list are shown under **Other ax on this computer**, with **Add to list**.
+**Add environment** opens a blade with the folder (a text box with the folders AX Admin already knows as suggestions), the port with a free port suggested, an optional name and an optional configuration (by default `.ax/remote-mcp.json` in the folder). The list is kept in `~/.ax/admin-environments.json`, in your ax configuration and never in a project or in git. Servers that announce themselves but are not in the list are shown under **Other ax on this computer**, with **Add to list**. Those that run come first; stopped ones (a server that announced itself earlier but no longer answers) are folded under **N stopped**, each with a **Stopped** badge and one sentence on why. With an empty list and such a server running, the empty list offers to add that one.
 
 ![Add environment: folder, port with a free one suggested, name and configuration](/screenshots/ax-admin-environments-add.png)
 
@@ -320,9 +320,11 @@ What each action does:
 ![Stopping an ax that AX Admin did not start asks first, naming its pid and command line](/screenshots/ax-admin-environments-confirm.png)
 
 - An ax that **launchd, systemd, a Windows service or ax-stack** manages is never stopped or restarted from here, because the manager would start it again. Its drawer shows the commands for that manager instead, such as `ax-stack restart` or `launchctl kickstart -k gui/<uid>/<label>` on a Mac.
-- **Use** switches AX Admin to a saved connection on that port; **Connect…** opens the connection form with the project address filled in, for the API key. **In use** marks the environment AX Admin looks at now.
+- **Use in AX Admin** switches AX Admin to that environment. Without an ellipsis it uses the saved connection on that port at once; **Use in AX Admin…** has no saved connection yet, so it first opens the connection form with the project address filled in, for the API key. **In use** marks the environment AX Admin looks at now.
 
-**Open** shows an environment in a drawer: folder, address, configuration, process, command line, version, health, log file, and every command for it for the shell of this computer, each starting with `cd` into its folder.
+Each row has one main action in an outlined button: **Initialize**, **Start**, **Add to list** or **Use in AX Admin**, whichever applies first. The other actions are quiet buttons, and edit and remove are icons.
+
+The arrow at the end of a row on the connect screen (in the table: **Open**) shows an environment in a drawer: folder, address, configuration, process, command line, version, health, log file, and every command for it for the shell of this computer, each starting with `cd` into its folder.
 
 ![An environment opened: what runs, and its commands for macOS, each starting with cd into the folder](/screenshots/ax-admin-environments-detail.png)
 
