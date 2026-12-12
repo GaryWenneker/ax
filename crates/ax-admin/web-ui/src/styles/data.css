@@ -95,8 +95,8 @@
 .help-note { border: 1px solid var(--border); border-radius: var(--radius-sm); background: color-mix(in srgb, var(--bg-raised) 50%, transparent); font-size: var(--fs-sm); }
 .help-note > summary { display: flex; align-items: center; gap: 6px; padding: 8px 12px; cursor: pointer; color: var(--text); list-style: none; }
 .help-note > summary::-webkit-details-marker { display: none; }
-.help-note > summary::after { content: '▸'; margin-left: auto; color: var(--text-dim); transition: transform var(--t-fast); }
-.help-note[open] > summary::after { transform: rotate(90deg); }
+.help-note > summary::after { content: ''; margin-left: auto; width: 7px; height: 7px; border-right: 1.5px solid var(--text-dim); border-bottom: 1.5px solid var(--text-dim); transform: rotate(-45deg); transition: transform var(--t-fast); }
+.help-note[open] > summary::after { transform: rotate(45deg); }
 .help-note > summary .codicon { color: var(--info); }
 .help-note-body { padding: 0 12px 12px 32px; color: var(--text-dim); display: grid; gap: 6px; }
 .help-note-body p { margin: 0; }
@@ -123,6 +123,9 @@
 
 /* Cells stay on one line; a long-text column wraps (DataColumn.wrap), figures align right. */
 .data-table-table td, .data-table-table th { white-space: nowrap; }
-.data-table-table td.cell-wrap { white-space: normal; min-width: 220px; max-width: 520px; overflow-wrap: anywhere; }
+.data-table-table td.cell-wrap { white-space: normal; min-width: 160px; max-width: 360px; overflow-wrap: anywhere; }
 .data-table-table .cell-num { text-align: right; font-variant-numeric: tabular-nums; }
 td.orch-actions { display: table-cell; }
+.stat-tile-text { display: block; font-family: var(--font-text); font-size: var(--fs-sm); font-weight: 500; line-height: 1.4; color: var(--text-hi); }
+.kv-list .kv-ok { color: var(--ok); margin-right: 4px; vertical-align: -2px; }
+.kv-list .kv-warn { color: var(--warn); margin-right: 4px; vertical-align: -2px; }

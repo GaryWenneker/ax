@@ -17,7 +17,7 @@ import { auditRows, budgetView, healthRows, LIMIT_PERIODS, LIMIT_SCOPES, limitBo
 import { useNavigation, useQuery, useStore, useToast, type Query } from '../store/hooks';
 import Dialog from '../ui/Dialog';
 import { returnWhenEnabled } from '../ui/focusKeeper';
-import { HelpNote, PageCard, Skeleton, StatTile, StatTiles, Unknown } from '../ui/Layout';
+import { EmptyState, HelpNote, PageCard, Skeleton, StatTile, StatTiles, Unknown } from '../ui/Layout';
 import Blade from '../ui/Blade';
 import Codicon from '../ui/Icon';
 import { FormField, FormGrid, FormSection } from '../ui/Form';
@@ -28,6 +28,7 @@ import { WorkflowRunView } from './workflowRunView';
 import { shownWorkflow, type Problem } from '../workflowDesign';
 import { Growing } from '../ui/InfiniteScroll';
 import { UI_LOCALE } from '../locale.ts';
+import '../styles/pages/orchestration.css';
 
 const TOOL = 'ax_orchestration';
 
@@ -71,7 +72,7 @@ interface Confirm {
  * is in flight) and, with `confirm`, asks first (SPEC-07 U3). `of` names the
  * row for screen readers.
  */
-export function Act({ label, of, run, confirm, disabled = false }: { label: string; of?: string | undefined; run: () => Promise<unknown>; confirm?: Confirm | undefined; disabled?: boolean }) {
+export function Act({ label, of, run, confirm, disabled = false, danger = false, icon }: { label: string; of?: string | undefined; run: () => Promise<unknown>; confirm?: Confirm | undefined; disabled?: boolean; danger?: boolean; icon?: string }) {
   const once = useOnce();
   const toast = useToast();
   const [asking, setAsking] = useState(false);
@@ -88,10 +89,10 @@ export function Act({ label, of, run, confirm, disabled = false }: { label: stri
   }, []);
   return (
     <>
-      <button type="button" className="btn btn-subtle btn-sm" disabled={disabled || once.busy} aria-busy={once.busy}
+      <button type="button" className={`btn ${danger ? 'btn-subtle--remove' : 'btn-subtle'} btn-sm`} disabled={disabled || once.busy} aria-busy={once.busy}
         aria-label={of ? `${label} ${of}` : undefined}
         onClick={() => (confirm ? setAsking(true) : void go())}>
-        {once.busy && !asking ? `${label}…` : label}
+        {icon && <Codicon name={icon} />}{once.busy && !asking ? `${label}…` : label}
       </button>
       {confirm && asking && (
         <ConfirmDialog title={confirm.title} message={confirm.message} confirmLabel={confirm.confirmLabel}
@@ -105,7 +106,8 @@ export function Act({ label, of, run, confirm, disabled = false }: { label: stri
 export function Listing({ query, what, empty, rows, degraded = null, keepLastRead = false, children }: {
   query: ReturnType<typeof useQuery>;
   what: string;
-  empty: string;
+  /** A string is said plainly; give an EmptyState for an icon and the action that fills the list. */
+  empty: ReactNode;
   rows: (data: unknown) => readonly unknown[];
   /** Keep the last good list while a later poll fails (review 10-R10 A1): an open drawer stays. */
   keepLastRead?: boolean;
@@ -137,7 +139,7 @@ export const time = (key: string) => (row: Row) => when(row[key] ?? null);
 function KillSwitch({ on }: { on: boolean }) {
   const act = useAction();
   return (
-    <Act label={on ? 'Turn kill switch off' : 'Stop everything'}
+    <Act label={on ? 'Turn kill switch off' : 'Stop everything'} danger={!on} icon={on ? 'debug-start' : 'debug-stop'}
       run={() => act({ action: 'killSwitch', state: on ? 'off' : 'on' })}
       confirm={on
         ? { title: 'Turn the kill switch off?', message: 'Queued and scheduled runs start again.', confirmLabel: 'Turn it off' }
@@ -225,9 +227,10 @@ function NextRuns() {
   const zone = viewerZone();
   const shown = (data: unknown) => upcomingInWeek(upcomingOf(data).entries, now, zone);
   return (
-    <PageCard title="Next scheduled runs" description={`The next fire times of the enabled schedules in the coming seven days, in your zone (${zone}) and on each schedule's own clock.`}>
+    <PageCard title="Next scheduled runs" body description={`The next fire times of the enabled schedules in the coming seven days, in your zone (${zone}) and on each schedule's own clock.`}>
       <QueryView query={query} what="the next scheduled runs" lines={3} options={{ isEmpty: (data) => shown(data).length === 0 && upcomingOf(data).unplanned.length === 0 }}
-        empty={<p className="hint">No enabled schedule fires in the next seven days.</p>}>
+        empty={<EmptyState icon="calendar" title="Nothing scheduled this week" compact
+          action={<a className="btn btn-secondary btn-sm" href="#/agents/schedules">Open Schedules</a>}>No enabled schedule fires in the next seven days.</EmptyState>}>
         {(data) => (
           <>
             {/* Review 09-14: a schedule the server cannot plan is named; the listed times stay. */}
@@ -244,6 +247,13 @@ function NextRuns() {
   );
 }
 
+/** A figure as "1 (1 in workflows)" splits into the number and the words under it. */
+function FigureTile({ field, label, value, tone }: { field: string; label: string; value: string; tone?: 'ok' | 'warn' | 'danger' | undefined }) {
+  const split = /^(\S+) \((.+)\)$/.exec(value);
+  const main = split?.[1] ?? value;
+  return <StatTile field={field} label={label} tone={tone} value={main.length > 8 ? <span className="stat-tile-text">{main}</span> : main} sub={split?.[2]} />;
+}
+
 /** The dashboard (SPEC-07 U8, scenario 12): every figure names the server field it comes from. */
 export function OverviewPage() {
   const query = useQuery(TOOL, { action: 'overview' }, { refreshMs: 10_000 });
@@ -253,44 +263,43 @@ export function OverviewPage() {
         {(value) => {
           const view = overviewFacts(value);
           const health = healthRows(value);
+          const blocked = view.readiness.filter((item) => !item.ok);
           return (
             <>
-              <PageCard title="Can runs execute?" description="Runs execute only when the module is on, the orchestration service runs, a vendor runtime is found and the kill switch is off."
+              <PageCard title="Can runs execute?" body
+                description={blocked.length === 0 ? 'Yes: the module is on, the orchestration service runs, a vendor runtime is found and the kill switch is off.' : `Not now: ${blocked.map((item) => item.label.toLowerCase()).join(', ')} ${blocked.length === 1 ? 'needs' : 'need'} attention.`}
                 actions={<KillSwitch on={view.killSwitch} />}>
-                <ul className="orch-ready">
+                <StatTiles label="Readiness">
                   {/* fixed-list: the readiness checks, a fixed set */}
                   {view.readiness.map((item) => (
-                    <li key={item.field} data-field={item.field}>
-                      <Badge icon={item.ok ? 'check' : 'warning'} label={item.label} tone={item.ok ? 'ok' : 'warn'} />
-                      <span>{item.detail}</span>
-                    </li>
+                    <StatTile key={item.field} field={item.field} label={item.label} tone={item.ok ? 'ok' : 'warn'}
+                      icon={item.ok ? 'pass' : 'warning'} value={<span className="stat-tile-text">{item.detail}</span>} />
                   ))}
-                </ul>
+                </StatTiles>
               </PageCard>
-              {health && (
-                <PageCard title="Health" description="The health model (SPEC-11): the service lease and its heartbeats, the runtimes, the database and the queue, each from the server's own evidence.">
-                  <ul className="orch-ready" data-testid="orch-health">
-                    {/* fixed-list: the parts of the health model, a fixed set */}
-                    {health.map((row) => (
-                      <li key={row.field} data-field={row.field}>
-                        <Badge icon={row.ok ? 'check' : 'warning'} label={row.label} tone={row.ok ? 'ok' : 'warn'} />
-                        <span>{row.value}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </PageCard>
-              )}
-              <PageCard title="Runs" description={view.window ?? 'The environment did not say how many runs these figures count.'}>
-                <dl className="orch-figures">
+              <PageCard title="Runs" body description={view.window ?? 'The environment did not say how many runs these figures count.'}>
+                <div className="stat-tiles stat-tiles--figures" role="group" aria-label="Run figures">
                   {view.facts.map((fact) => (
-                    <div key={fact.field} data-field={fact.field} className={fact.tone ? `orch-figure orch-figure--${fact.tone}` : 'orch-figure'}>
-                      <dt>{fact.label}</dt>
-                      <dd>{fact.value}</dd>
-                    </div>
+                    <FigureTile key={fact.field} field={fact.field} label={fact.label} value={fact.value} tone={fact.tone} />
                   ))}
-                </dl>
+                </div>
               </PageCard>
-              <NextRuns />
+              <div className="orch-overview-grid">
+                {health && (
+                  <PageCard title="Health" body description="The service lease and its heartbeats, the runtimes, the database and the queue, each from the server's own evidence.">
+                    <dl className="kv-list orch-health" data-testid="orch-health">
+                      {/* fixed-list: the parts of the health model, a fixed set */}
+                      {health.map((row) => (
+                        <div key={row.field} data-field={row.field}>
+                          <dt><Codicon name={row.ok ? 'pass' : 'warning'} className={row.ok ? 'kv-ok' : 'kv-warn'} /> {row.label}</dt>
+                          <dd>{row.value}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </PageCard>
+                )}
+                <NextRuns />
+              </div>
             </>
           );
         }}
@@ -322,10 +331,10 @@ const RUN_COLUMNS: readonly DataColumn<Row>[] = [
   { key: 'state', label: 'State', render: (row) => <State value={row.state} /> },
   { key: 'trigger', label: 'Trigger' },
   { key: 'vendor', label: 'Vendor' },
-  { key: 'attempt', label: 'Attempt' },
-  { key: 'seconds', label: 'Seconds' },
-  { key: 'costUsd', label: 'Cost', render: (row) => cost(row.costUsd ?? null, row.costKind ?? null) },
-  { key: 'error', label: 'Reason' },
+  { key: 'attempt', label: 'Attempt', numeric: true },
+  { key: 'seconds', label: 'Seconds', numeric: true },
+  { key: 'costUsd', label: 'Cost', numeric: true, render: (row) => cost(row.costUsd ?? null, row.costKind ?? null) },
+  { key: 'error', label: 'Reason', wrap: true },
 ];
 
 export function RunDetail({ id }: { id: string }) {
@@ -381,29 +390,35 @@ export function RunDetail({ id }: { id: string }) {
   const facts = runDetailFacts(view.detail);
   const snapshot = (view.detail as { snapshot?: unknown } | null)?.snapshot ?? null;
   return (
-    <section aria-label={`Run ${short(id)}`}>
-      <p className="hint">The run's details, state changes and output. The output follows the run until it has finished.</p>
+    <section aria-label={`Run ${short(id)}`} className="orch-run">
       {view.error !== null ? (
         <ErrorState title="This run could not be read" message={view.error}
           onRetry={async () => { setView((old) => ({ ...old, error: null })); setAttempt((n) => n + 1); }} />
       ) : !view.loaded ? <Skeleton lines={4} /> : (
         <>
           {view.stale && <p className="orch-degraded" role="alert" data-field="stale-read">{staleNote('the run', view.stale.message, new Date(view.stale.at).toLocaleTimeString(UI_LOCALE))}</p>}
-          <p className="hint" data-field="run.state">State: <State value={view.state} /></p>
-          <dl className="orch-facts" aria-label="Run details">
+          <div className="orch-run-head">
+            <span data-field="run.state"><span className="sr-only">State: </span><State value={view.state} /></span>
+            {replayable(view.state, snapshot) && (
+              <Act label="Replay" of={`run ${short(id)}`} run={() => act({ action: 'runReplay', id })}
+                confirm={{ title: `Replay run ${short(id)}?`, message: 'A new run starts with the context this run had, without push or deployment permission. A model may still answer differently.', confirmLabel: 'Replay' }} />
+            )}
+          </div>
+          <dl className="kv-list" aria-label="Run details">
             {facts.map((fact) => (
               <div key={fact.field} data-field={fact.field}><dt>{fact.label}</dt><dd>{fact.value}</dd></div>
             ))}
           </dl>
-          {replayable(view.state, snapshot) && (
-            <p className="orch-actions">
-              <Act label="Replay" of={`run ${short(id)}`} run={() => act({ action: 'runReplay', id })}
-                confirm={{ title: `Replay run ${short(id)}?`, message: 'A new run starts with the context this run had, without push or deployment permission. A model may still answer differently.', confirmLabel: 'Replay' }} />
-            </p>
-          )}
-          <Growing items={view.events} what="events">{(grown) => (<ol className="orch-times">
-            {grown.map((event) => <li key={String(event.seq)}>{when(typeof event.at === 'number' ? event.at : null)}: {String(event.to).replace(/_/g, ' ')}{event.message ? ` (${String(event.message)})` : ''}</li>)}
+          <h3 className="orch-section-title">Timeline</h3>
+          <Growing items={view.events} what="events">{(grown) => (<ol className="orch-timeline" aria-label="State changes">
+            {grown.map((event) => (
+              <li key={String(event.seq)}>
+                <span className="orch-timeline-time">{when(typeof event.at === 'number' ? event.at : null)}</span>
+                <span className="orch-timeline-what">{String(event.to).replace(/_/g, ' ')}{event.message ? <span className="hint">{String(event.message)}</span> : null}</span>
+              </li>
+            ))}
           </ol>)}</Growing>
+          <h3 className="orch-section-title">Output</h3>
           <Code className="orch-log" aria-label="Output" text={view.lines.length === 0 ? 'No output.' : view.lines.map((line) => line.text).join('\n')} />
         </>
       )}
@@ -418,17 +433,17 @@ function RunsFilters({ value, onApply }: { value: RunsFilter; onApply: (filter: 
   const [draft, setDraft] = useState<RunsFilter>(value);
   useEffect(() => setDraft(value), [value]);
   const problem = runsFilterProblem(draft);
-  const field = (key: keyof RunsFilter, label: string, type = 'text') => (
-    <label className="orch-filter-field">
+  const field = (key: keyof RunsFilter, label: string, type = 'text', wide = false) => (
+    <label className={`orch-filter-field${wide ? ' orch-filter-field--wide' : ''}`}>
       <span>{label}</span>
-      <input className="stg-input" type={type} value={draft[key]} onChange={(event) => setDraft({ ...draft, [key]: event.target.value })} />
+      <input className="settings-input" type={type} value={draft[key]} onChange={(event) => setDraft({ ...draft, [key]: event.target.value })} />
     </label>
   );
   return (
     <form className="orch-filters" aria-label="Run filters" onSubmit={(event) => { event.preventDefault(); if (!problem) onApply(draft); }}>
       <label className="orch-filter-field">
         <span>State</span>
-        <select className="stg-input" value={draft.state} onChange={(event) => setDraft({ ...draft, state: event.target.value })}>
+        <select className="settings-input" value={draft.state} onChange={(event) => setDraft({ ...draft, state: event.target.value })}>
           <option value="">any</option>
           {RUN_STATES.map((state) => <option key={state} value={state}>{state.replace(/_/g, ' ')}</option>)}
         </select>
@@ -438,10 +453,10 @@ function RunsFilters({ value, onApply }: { value: RunsFilter; onApply: (filter: 
       {field('vendor', 'Vendor')}
       {field('from', 'From (UTC date)', 'date')}
       {field('to', 'To (UTC date)', 'date')}
-      {field('query', 'Search id, agent or reason', 'search')}
+      {field('query', 'Search id, agent or reason', 'search', true)}
       <span className="orch-filter-buttons">
-        <button type="submit" className="btn btn-primary btn-sm" disabled={problem !== null}>Apply filters</button>
         <button type="button" className="btn btn-subtle btn-sm" onClick={() => onApply(NO_RUNS_FILTER)}>Clear filters</button>
+        <button type="submit" className="btn btn-secondary btn-sm" disabled={problem !== null}><Codicon name="filter" /> Apply filters</button>
       </span>
       {problem && <p className="orch-degraded" role="alert">{problem}</p>}
     </form>
@@ -504,9 +519,12 @@ export function RunsPage() {
   };
   return (
     <Frame title="Runs" about="Every run of every agent, newest first, filtered by the server. A cost that the runtime did not report is shown as unknown.">
-      <PageCard title={filter.label ?? 'Runs'} actions={filter.label ? <button type="button" className="btn btn-subtle btn-sm" onClick={() => nav.setItem(null)}>Show all runs</button> : undefined}>
+      <PageCard title={filter.label ?? 'Runs'} body actions={filter.label ? <button type="button" className="btn btn-subtle btn-sm" onClick={() => nav.setItem(null)}>Show all runs</button> : undefined}>
         <RunsFilters value={server} onApply={setServer} />
-        <Listing query={query} what="the runs" degraded={degraded} rows={runRows} keepLastRead empty={filtered ? 'No runs match.' : 'No runs yet.'}>
+        <Listing query={query} what="the runs" degraded={degraded} rows={runRows} keepLastRead
+          empty={filtered
+            ? <EmptyState variant="nomatch" title="No runs match" compact action={<button type="button" className="btn btn-secondary btn-sm" onClick={() => { setServer(NO_RUNS_FILTER); if (filter.label) nav.setItem(null); }}>Clear filters</button>}>No run matches these filters.</EmptyState>
+            : <EmptyState icon="play" title="No runs yet" action={<a className="btn btn-sm" href="#/shared/agents">Run an agent</a>}>A run is recorded here when an agent runs by hand, on a schedule or in a workflow.</EmptyState>}>
           {(data) => (
             <>
               <DataTable label="Runs" what="runs" rows={loaded(data)} columns={RUN_COLUMNS} initialSort="created" initialDescending
@@ -517,7 +535,7 @@ export function RunsPage() {
                   <>
                     {row.state === 'waiting_for_approval' && <Act label="Approve" of={`run ${short(row.id)}`} run={() => act({ action: 'runApprove', id: row.id })}
                       confirm={{ title: `Approve the run of ${String(row.agent)}?`, message: 'The run starts with the permissions and budget of its agent.', confirmLabel: 'Approve' }} />}
-                    {CANCELLABLE_RUN_STATES.includes(String(row.state)) && <Act label="Cancel" of={`run ${short(row.id)}`} run={() => act({ action: 'runCancel', id: row.id })}
+                    {CANCELLABLE_RUN_STATES.includes(String(row.state)) && <Act label="Cancel" danger of={`run ${short(row.id)}`} run={() => act({ action: 'runCancel', id: row.id })}
                       confirm={{ title: `Cancel the run of ${String(row.agent)}?`, message: 'A running run is stopped; what it already did stays.', confirmLabel: 'Cancel the run' }} />}
                     {['failed', 'timed_out', 'interrupted'].includes(String(row.state)) && <Act label="Retry" of={`run ${short(row.id)}`} run={() => act({ action: 'runRetry', id: row.id })} />}
                   </>
@@ -548,8 +566,8 @@ export function RunsPage() {
 const WORKFLOW_COLUMNS: readonly DataColumn<Row>[] = [
   { key: 'id', label: 'Workflow', search: true },
   { key: 'name', label: 'Name', search: true },
-  { key: 'nodes', label: 'Nodes' },
-  { key: 'version', label: 'Version', render: (row) => `v${row.version ?? '?'}` },
+  { key: 'nodes', label: 'Nodes', numeric: true },
+  { key: 'version', label: 'Version', render: (row) => <Badge icon="versions" label={`v${row.version ?? '?'}`} tone="muted" /> },
 ];
 
 const WORKFLOW_RUN_COLUMNS: readonly DataColumn<Row>[] = [
@@ -655,15 +673,16 @@ export function WorkflowsPage() {
   }));
   return (
     <Frame title="Workflows" about="Several agents in a graph that ax checks before it stores it. Design it on a canvas, or edit its JSON or YAML source.">
-      <PageCard title="Workflows" actions={<button type="button" className="btn btn-sm" disabled={saving} onClick={openNew}>New workflow</button>}>
-        <Listing query={flows} what="the workflows" degraded={degraded} rows={workflowRows} empty="No workflows yet. Create one with `ax workflow create`.">
+      <PageCard title="Workflows" body actions={<button type="button" className="btn btn-sm" disabled={saving} onClick={openNew}><Codicon name="add" /> New workflow</button>}>
+        <Listing query={flows} what="the workflows" degraded={degraded} rows={workflowRows}
+          empty={<EmptyState icon="type-hierarchy-sub" title="No workflows yet" action={<button type="button" className="btn btn-sm" disabled={saving} onClick={openNew}><Codicon name="add" /> New workflow</button>}>A workflow runs several agents in a graph that ax checks before it stores it.</EmptyState>}>
           {(data) => (
             <DataTable label="Workflows" what="workflows" rows={workflowRows(data)} columns={WORKFLOW_COLUMNS} initialSort="id" rowName={(row) => row.id}
               actions={(row) => (
                 <>
                   <Act label="Edit" of={row.id} run={() => edit(row.id)} disabled={saving} />
                   <button type="button" className="btn btn-subtle btn-sm" aria-label={`Start ${row.id}`} onClick={() => setStarting(row.id)}>Start</button>
-                  <Act label="Delete" of={row.id} run={() => act({ action: 'workflowDelete', id: row.id })}
+                  <Act label="Delete" danger of={row.id} run={() => act({ action: 'workflowDelete', id: row.id })}
                     confirm={{ title: `Delete ${row.id}?`, message: 'The workflow and its versions are removed. It is refused while a run of it is active; its finished runs stay.', confirmLabel: 'Delete' }} />
                 </>
               )} />
@@ -693,8 +712,9 @@ export function WorkflowsPage() {
           <WorkflowRunView key={item.run} id={item.run} />
         </Dialog>
       )}
-      <PageCard title="Workflow runs" description="Open a run to see it on its graph: each node with its live state, read again while the run goes on. Cancel, Approve, Reject and Retry are on the run.">
-        <Listing query={runs} what="the workflow runs" degraded={degraded} rows={workflowRunRows} keepLastRead empty="No workflow runs yet.">
+      <PageCard title="Workflow runs" body description="Open a run to see it on its graph: each node with its live state, read again while the run goes on. Cancel, Approve, Reject and Retry are on the run.">
+        <Listing query={runs} what="the workflow runs" degraded={degraded} rows={workflowRunRows} keepLastRead
+          empty={<EmptyState icon="play-circle" title="No workflow runs yet" compact>Start a workflow above; its run shows here on its graph.</EmptyState>}>
           {(data) => (
             <DataTable label="Workflow runs" what="workflow runs" rows={runTable(data)} columns={WORKFLOW_RUN_COLUMNS} initialSort="created" initialDescending limit={30}
               rowName={(row) => `${String(row.workflow)} run ${short(row.id)}`}
@@ -712,12 +732,23 @@ export function WorkflowsPage() {
 
 const AUDIT_LIMIT = 200;
 
+/** An icon for an audit action by its verb: start, save, delete, grant, setting. */
+function auditIcon(action: string): string {
+  if (/start|run\b|fire/.test(action)) return 'play';
+  if (/delete|remove/.test(action)) return 'trash';
+  if (/grant/.test(action)) return 'shield';
+  if (/setting|budget/.test(action)) return 'settings-gear';
+  if (/create|save/.test(action)) return 'save';
+  if (/cancel|stop|kill/.test(action)) return 'debug-stop';
+  return 'circle-small';
+}
+
 const AUDIT_COLUMNS: readonly DataColumn<Row>[] = [
   { key: 'at', label: 'At', render: time('at') },
   { key: 'actor', label: 'Who', filter: true, search: true },
-  { key: 'action', label: 'Action', filter: true, search: true },
-  { key: 'subject', label: 'Subject', search: true },
-  { key: 'detail', label: 'Detail', search: true },
+  { key: 'action', label: 'Action', filter: true, search: true, render: (row) => <Badge icon={auditIcon(String(row.action))} label={String(row.action)} tone={/refus|fail|denied|kill/.test(String(row.action)) ? 'danger' : 'muted'} /> },
+  { key: 'subject', label: 'Subject', search: true, render: (row) => <span className="mono">{String(row.subject ?? '')}</span> },
+  { key: 'detail', label: 'Detail', search: true, wrap: true },
 ];
 
 /** The audit trail (SPEC-07 U11): who changed, started or stopped what. */
@@ -725,8 +756,9 @@ export function AuditPage() {
   const query = useQuery(TOOL, { action: 'audit', limit: AUDIT_LIMIT }, { refreshMs: 15_000 });
   return (
     <Frame title="Audit trail" about="Every change, start, stop and refusal, newest first, with who did it. Details were redacted when they were written.">
-      <PageCard title="Audit trail">
-        <Listing query={query} what="the audit trail" rows={auditRows} empty="The audit trail is empty.">
+      <PageCard title="Audit trail" body description={`The latest ${AUDIT_LIMIT} entries, newest first.`}>
+        <Listing query={query} what="the audit trail" rows={auditRows}
+          empty={<EmptyState icon="history" title="Nothing recorded yet">Each change, start, stop and refusal is written here with who did it.</EmptyState>}>
           {(data) => (
             <DataTable label="Audit trail" what="entries" rows={auditRows(data)} columns={AUDIT_COLUMNS} initialSort="at" initialDescending limit={AUDIT_LIMIT}
               rowName={(row) => `${String(row.action)} ${String(row.subject)}`} />
@@ -1006,8 +1038,8 @@ const WORKER_COLUMNS: readonly DataColumn<Row>[] = [
   { key: 'id', label: 'Worker', search: true },
   { key: 'system', label: 'System' },
   { key: 'orchestration', label: 'Orchestration', render: (row) => <Badge icon={row.orchestration === 'on' ? 'check' : 'circle-slash'} label={String(row.orchestration)} tone={row.orchestration === 'on' ? 'ok' : 'warn'} /> },
-  { key: 'runtimes', label: 'Runtimes' },
-  { key: 'isolation', label: 'Isolation' },
+  { key: 'runtimes', label: 'Runtimes', wrap: true },
+  { key: 'isolation', label: 'Isolation', wrap: true },
 ];
 
 export function WorkersPage() {
@@ -1027,22 +1059,29 @@ export function WorkersPage() {
   };
   return (
     <Frame title="Workers" about="What can execute runs. Today that is the orchestration service of this environment; remote workers are not available yet.">
-      <PageCard title="Workers">
-        <QueryView query={query} what="the workers" lines={3} empty="">
-          {(value) => {
-            const isolation = ((value ?? null) as { isolation?: { text?: unknown } } | null)?.isolation;
-            const host = workerHost(value);
-            const rows = workersOf(value);
-            return (
-              <>
-                <p className="hint" data-field="host">Host: {host}{host === 'absent' ? '. Runs are recorded but not executed until the orchestration service runs.' : ''}</p>
-                <p className="hint" data-field="isolation">{typeof isolation?.text === 'string' ? `Isolation: ${isolation.text}` : 'Isolation: not reported'}</p>
-                {rows.length > 0 && <DataTable label="Workers" what="workers" rows={rows} columns={WORKER_COLUMNS} initialSort="id" rowName={(row) => row.id} />}
-              </>
-            );
-          }}
-        </QueryView>
-      </PageCard>
+      <QueryView query={query} what="the workers" lines={3} empty="">
+        {(value) => {
+          const isolation = ((value ?? null) as { isolation?: { text?: unknown } } | null)?.isolation;
+          const host = workerHost(value);
+          const rows = workersOf(value);
+          const runtimes = rows.filter((row) => row.runtimes !== 'none found').length;
+          return (
+            <>
+              <StatTiles label="Execution">
+                <StatTile field="host" label="Host" icon="server-process" tone={host === 'running' ? 'ok' : 'warn'}
+                  value={<span className="stat-tile-text">Host: {host}</span>}
+                  sub={host === 'absent' ? 'Runs are recorded but not executed until the orchestration service runs.' : 'The orchestration service of this environment executes runs.'} />
+                <StatTile label="Workers" icon="server" value={rows.length} sub={`${runtimes} with a vendor runtime`} />
+                <StatTile field="isolation" label="Isolation" icon="shield" value={<span className="stat-tile-text">{typeof isolation?.text === 'string' ? `Isolation: ${isolation.text}` : 'Isolation: not reported'}</span>} />
+              </StatTiles>
+              <PageCard title="Workers" description="Each machine that can execute runs, with its system, runtimes and isolation.">
+                <DataTable label="Workers" what="workers" rows={rows} columns={WORKER_COLUMNS} initialSort="id" rowName={(row) => row.id}
+                  empty={{ icon: 'server', title: 'No worker reports in', text: 'Start the orchestration service (ax schedule serve) on this machine; it shows here once it holds the lease.' }} />
+              </PageCard>
+            </>
+          );
+        }}
+      </QueryView>
     </Frame>
   );
 }
@@ -1065,10 +1104,11 @@ export function VendorsPage() {
   const query = useQuery(TOOL, { action: 'vendors' });
   return (
     <Frame title="Vendors" about="What ax can do with each vendor. A cell says supported only when there is a named source for it; everything else is not yet verified.">
-      <PageCard title="Vendors">
-        <Listing query={query} what="the vendor matrix" rows={(data) => vendorRows(data).vendors} empty="No vendor matrix.">
+      <Listing query={query} what="the vendor matrix" rows={(data) => vendorRows(data).vendors}
+        empty={<EmptyState icon="plug" title="No vendor matrix">This environment sent no vendors. An older ax may not know them yet.</EmptyState>}>
           {(data) => {
             const { capabilities, vendors } = vendorRows(data);
+            const supported = (vendor: (typeof vendors)[number]) => Object.values(vendor.capabilities).filter((state) => state === 'supported').length;
             const rows: Row[] = vendors.map((vendor) => ({
               id: vendor.id, name: vendor.name, configuration: vendor.configuration, runtime: vendor.runtime,
               adapter: vendor.adapter ? 'yes' : 'no', installed: vendor.installed ?? (vendor.adapter ? 'not found' : 'not probed'),
@@ -1081,6 +1121,14 @@ export function VendorsPage() {
               { key: 'installed', label: 'On this machine' },
             ];
             return (
+              <>
+              <StatTiles label="Vendor summary">
+                <StatTile label="Vendors" icon="plug" value={vendors.length} sub="Known to this ax" />
+                <StatTile label="With an adapter" icon="debug-start" value={vendors.filter((vendor) => vendor.adapter).length} sub="ax can run their agents" tone="ok" />
+                <StatTile label="On this machine" icon="device-desktop" value={vendors.filter((vendor) => vendor.installed && vendor.installed !== 'not found' && vendor.installed !== 'not probed').length} sub="A runtime was found" />
+                <StatTile label="Verified capabilities" icon="verified" value={vendors.reduce((sum, vendor) => sum + supported(vendor), 0)} sub="Supported with a named source" />
+              </StatTiles>
+              <PageCard title="Vendors" description="Open a vendor for each capability with its source.">
               <DataTable label="Vendors" what="vendors" rows={rows} columns={columns} initialSort="name" rowName={(row) => String(row.name)}
                 detail={(row) => {
                   const vendor = vendors.find((entry) => entry.id === row.id);
@@ -1100,10 +1148,11 @@ export function VendorsPage() {
                     </section>
                   );
                 }} />
+              </PageCard>
+              </>
             );
           }}
-        </Listing>
-      </PageCard>
+      </Listing>
     </Frame>
   );
 }

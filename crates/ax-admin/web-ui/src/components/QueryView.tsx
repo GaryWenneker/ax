@@ -1,6 +1,6 @@
 import { useContext, useRef, type ReactNode } from 'react';
 import type { Query } from '../store/hooks';
-import { PageEmpty, Skeleton } from '../ui/Layout';
+import { EmptyState, Skeleton } from '../ui/Layout';
 import { ActiveConnectionContext } from '../activeConnection';
 import { useOnce } from '../useOnce';
 import { keptViewOf, nextKept, staleNote, type KeptRead, type StateOptions } from '../viewState';
@@ -68,7 +68,7 @@ export function QueryView({ query, what, empty, lines = 6, options = {}, keepLas
     case 'disabled':
       return <OffPanel message={view.message} />;
     case 'empty':
-      return typeof empty === 'string' ? <PageEmpty title={empty} /> : <>{empty}</>;
+      return typeof empty === 'string' ? (empty ? <EmptyState title={empty} compact /> : null) : <>{empty}</>;
     default:
       return (
         <>

@@ -2,7 +2,7 @@
 // not fire, its history, a duplicate, the upcoming times of every schedule in a list and a
 // week calendar, and the event log with what each listening schedule did with an event.
 
-import { useRef, useState, type ReactNode } from 'react';
+import { Fragment, useRef, useState, type ReactNode } from 'react';
 import { callTool } from '../api';
 import { useActiveConnection } from '../activeConnection';
 import Badge from '../components/Badge';
@@ -19,7 +19,8 @@ import { hashFor } from '../pages';
 import { useQuery, useStore, useToast } from '../store/hooks';
 import { Segmented } from '../ui/Controls';
 import Dialog from '../ui/Dialog';
-import { PageCard, Skeleton } from '../ui/Layout';
+import { EmptyState, HelpNote, PageCard, Skeleton, Unknown } from '../ui/Layout';
+import Codicon from '../ui/Icon';
 import { useOnce } from '../useOnce';
 import { failureOf } from '../viewState';
 import { Act, Listing, short, State, time, UnplannedNote, UpcomingItem, useAction, useHostDegraded, useTruthfulSchedules, useUpcoming } from './orchestration';
@@ -371,12 +372,10 @@ export function ScheduleDetail({ row }: { row: Row }) {
 export const SCHEDULE_COLUMNS: readonly DataColumn<Row>[] = [
   { key: 'id', label: 'Schedule', search: true },
   { key: 'starts', label: 'Starts', filter: true, search: true, render: (row) => <ScheduleTarget row={row} /> },
-  { key: 'trigger', label: 'Fires', search: true },
+  { key: 'trigger', label: 'Fires', search: true, wrap: true },
   { key: 'status', label: 'Status', filter: true, render: (row) => <ScheduleStatus row={row} /> },
   { key: 'nextRun', label: 'Next run', render: (row) => <NextRunCell row={row} /> },
   { key: 'lastRun', label: 'Last run', render: time('lastRun') },
-  { key: 'overlap', label: 'If a run is still going' },
-  { key: 'missed', label: 'If ax was off' },
 ];
 
 /** SPEC-09 U3: the fire times of every enabled schedule for a week, as a list and as a calendar. */
@@ -387,10 +386,10 @@ export function UpcomingCard() {
   const zone = viewerZone();
   const shown = (data: unknown) => upcomingInWeek(upcomingOf(data).entries, now, zone);
   return (
-    <PageCard title="Upcoming" description={`Every enabled schedule's fire times for the next seven days. Each time is shown in your zone (${zone}) and on the schedule's own clock.`}
+    <PageCard title="Upcoming" body description={`Every enabled schedule's fire times for the next seven days. Each time is shown in your zone (${zone}) and on the schedule's own clock.`}
       actions={<Segmented label="Upcoming view" value={view} options={['List', 'Week'] as const} onChange={setView} />}>
       <QueryView query={query} what="the upcoming times" lines={4} options={{ isEmpty: (data) => shown(data).length === 0 && upcomingOf(data).unplanned.length === 0 }}
-        empty={<p className="hint">No schedule fires in the next seven days. Paused schedules and event, startup and manual triggers have no fire times.</p>}>
+        empty={<EmptyState icon="calendar" title="Nothing fires this week" compact>Paused schedules and event, startup and manual triggers have no fire times.</EmptyState>}>
         {(data) => {
           const read = upcomingOf(data);
           const entries = shown(data);
@@ -443,8 +442,9 @@ export function SchedulesPage() {
   const names = agentRows((goodAgents.current ?? null) as Parameters<typeof agentRows>[0]).filter((row) => row.status !== 'archived').map((row) => row.id);
   return (
     <Frame title="Schedules" about="When agents and workflows run. A schedule is its own record and starts one agent or one workflow; an agent can have several. New and duplicated schedules are paused.">
-      <PageCard title="Schedules" actions={<button type="button" className="btn btn-sm" onClick={() => setCreating(true)}>New schedule</button>}>
-        <Listing query={query} what="the schedules" degraded={degraded} rows={scheduleRows} empty="No schedules yet. Create one with `ax schedule create`.">
+      <PageCard title="Schedules" body actions={<button type="button" className="btn btn-sm" onClick={() => setCreating(true)}><Codicon name="add" /> New schedule</button>}>
+        <Listing query={query} what="the schedules" degraded={degraded} rows={scheduleRows}
+          empty={<EmptyState icon="calendar" title="No schedules yet" action={<button type="button" className="btn btn-sm" onClick={() => setCreating(true)}><Codicon name="add" /> New schedule</button>}>A schedule starts an agent or a workflow at set times, on an event, at startup or by hand.</EmptyState>}>
           {(data) => (
             <DataTable label="Schedules" what="schedules" rows={truthful(scheduleRows(data))} columns={SCHEDULE_COLUMNS} initialSort="id" rowName={(row) => row.id}
               detail={(row) => <ScheduleDetail row={row} />}
@@ -470,11 +470,11 @@ const EVENT_COLUMNS: readonly DataColumn<Row>[] = [
   { key: 'at', label: 'At', render: time('at') },
   { key: 'type', label: 'Type', search: true },
   { key: 'source', label: 'Source', search: true },
-  { key: 'correlation', label: 'Correlation', search: true, render: (row) => <span className="mono" title={String(row.correlation ?? '')}>{row.correlation ? short(String(row.correlation)) : '-'}</span> },
-  { key: 'origin', label: 'Cause', search: true },
-  { key: 'depth', label: 'Depth' },
-  { key: 'outcome', label: 'Outcome', search: true },
-  { key: 'payload', label: 'Payload', search: true, render: (row) => <span className="mono orch-clip">{String(row.payload ?? '') || '-'}</span> },
+  { key: 'correlation', label: 'Correlation', search: true, render: (row) => (row.correlation ? <span className="mono" title={String(row.correlation)}>{short(String(row.correlation))}</span> : <Unknown why="No correlation" />) },
+  { key: 'origin', label: 'Cause', search: true, wrap: true },
+  { key: 'depth', label: 'Depth', numeric: true },
+  { key: 'outcome', label: 'Outcome', search: true, wrap: true },
+  { key: 'payload', label: 'Payload', search: true, render: (row) => (String(row.payload ?? '') ? <span className="mono orch-clip" title={String(row.payload)}>{String(row.payload)}</span> : <Unknown why="No payload" />) },
 ];
 
 const NO_FILTERS: EventFilters = { type: '', outcome: '', correlation: '', fromRun: '' };
@@ -542,14 +542,13 @@ function EventSources() {
       {(data) => {
         const types = eventTypesOf(data);
         return (
-          <details className="orch-sources">
-            <summary>Which events exist: {types.types.length} types ax records, and custom ones</summary>
-            <ul className="orch-flows">
+          <HelpNote summary={`Which events exist: ${types.types.length} types ax records, and custom ones`}>
+            <dl>
               {/* fixed-list: the event types ax records, a fixed set */}
-              {types.types.map((t) => <li key={t.type}><span className="mono">{t.type}</span>: {t.description}</li>)}
-              <li><span className="mono">custom.*</span>: {types.custom}</li>
-            </ul>
-          </details>
+              {types.types.map((t) => <Fragment key={t.type}><dt className="mono">{t.type}</dt><dd>{t.description}</dd></Fragment>)}
+              <dt className="mono">custom.*</dt><dd>{types.custom}</dd>
+            </dl>
+          </HelpNote>
         );
       }}
     </QueryView>
@@ -557,7 +556,7 @@ function EventSources() {
 }
 
 function FilterField({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
-  return <label className="admin-field"><span className="admin-field-label">{label}</span>{children}{hint && <span className="admin-field-hint">{hint}</span>}</label>;
+  return <label className="orch-filter-field" title={hint}><span>{label}</span>{children}</label>;
 }
 
 /** The event log: newest first, filtered by the server, each with what its schedules did. */
@@ -569,9 +568,8 @@ export function EventsPage() {
   const change = (key: keyof EventFilters) => (e: { target: { value: string } }) => setDraft((old) => ({ ...old, [key]: e.target.value }));
   return (
     <Frame title="Events" about="Events that can start schedules: recorded by ax itself (runs, specs, plans, memory and Git commits) or from outside with `ax event emit custom.<name>`, shown as external. Each says what every listening schedule did with it.">
-      <PageCard title="Events">
-        <EventSources />
-        <form className="orch-limits" aria-label="Filter events" onSubmit={(e) => { e.preventDefault(); setApplied(draft); }}>
+      <PageCard title="Events" body>
+        <form className="orch-filters" aria-label="Filter events" onSubmit={(e) => { e.preventDefault(); setApplied(draft); }}>
           <FilterField label="Type"><input className="settings-input mono" value={draft.type} onChange={change('type')} placeholder="custom.deploy" /></FilterField>
           <FilterField label="Outcome">
             <select className="settings-input" value={draft.outcome} onChange={change('outcome')}>
@@ -579,15 +577,18 @@ export function EventsPage() {
               {EVENT_OUTCOMES.map((outcome) => <option key={outcome} value={outcome}>{outcome.replace(/_/g, ' ')}</option>)}
             </select>
           </FilterField>
-          <FilterField label="Correlation" hint="A full id or its first 8 characters."><input className="settings-input mono" value={draft.correlation} onChange={change('correlation')} /></FilterField>
-          <FilterField label="From run" hint="A full run id or its first 8 characters."><input className="settings-input mono" value={draft.fromRun} onChange={change('fromRun')} /></FilterField>
-          <div className="admin-actions">
-            <button type="submit" className="btn btn-sm">Apply filters</button>
+          <FilterField label="Correlation" hint="A full id or its first 8 characters."><input className="settings-input mono" value={draft.correlation} onChange={change('correlation')} placeholder="id or first 8" /></FilterField>
+          <FilterField label="From run" hint="A full run id or its first 8 characters."><input className="settings-input mono" value={draft.fromRun} onChange={change('fromRun')} placeholder="run id or first 8" /></FilterField>
+          <span className="orch-filter-buttons">
             {filtered && <button type="button" className="btn btn-subtle btn-sm" onClick={() => { setDraft(NO_FILTERS); setApplied(NO_FILTERS); }}>Clear filters</button>}
-          </div>
+            <button type="submit" className="btn btn-secondary btn-sm"><Codicon name="filter" /> Apply filters</button>
+          </span>
         </form>
+        <EventSources />
         <Listing query={query} what="the events" rows={eventRows}
-          empty={filtered ? 'No events match these filters.' : 'No events yet. ax records run, spec, plan, memory and Git commit events; record a custom one with `ax event emit custom.<name>`.'}>
+          empty={filtered
+            ? <EmptyState variant="nomatch" title="No events match" compact action={<button type="button" className="btn btn-secondary btn-sm" onClick={() => { setDraft(NO_FILTERS); setApplied(NO_FILTERS); }}>Clear filters</button>}>No event matches these filters.</EmptyState>
+            : <EmptyState icon="pulse" title="No events yet">ax records run, spec, plan, memory and Git commit events; record a custom one with <code>ax event emit custom.&lt;name&gt;</code>.</EmptyState>}>
           {(data) => (
             <DataTable label="Events" what="events" rows={eventRows(data)} columns={EVENT_COLUMNS} initialSort="at" initialDescending limit={EVENT_LIMIT}
               rowName={(row) => `event ${String(row.type)} ${short(row.id)}`}
