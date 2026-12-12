@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { composeAnswer, joinList, languageOf, revealed } from './historyAnswer.ts';
+import { composeAnswer, joinList, languageOf, nothingFor, revealed } from './historyAnswer.ts';
+import { periodWords, questionBounds } from './historyTime.ts';
 import { groupByDay } from './historyModel.ts';
 import { SPINNER_VERBS, spinnerVerb } from './spinnerVerbs.ts';
 
@@ -61,4 +62,18 @@ test('the waiting words are the CLI spinner words', () => {
   assert.equal(spinnerVerb(0, 0), SPINNER_VERBS[0]);
   assert.equal(spinnerVerb(0, 4_000), SPINNER_VERBS[1]);
   assert.equal(spinnerVerb(SPINNER_VERBS.length - 1, 4_000), SPINNER_VERBS[0]);
+});
+
+test('a Dutch period question names yesterday, and an empty yesterday says so with its date', () => {
+  const now = Date.parse('2026-12-12T11:00:00');
+  for (const q of ['wat deed je gisteren', 'wat is er gisteren gedaan?']) {
+    const b = questionBounds(q, now);
+    assert.equal(b?.label, 'Yesterday', q);
+    assert.equal(b?.since, '2026-12-11');
+    assert.equal(languageOf(q), 'nl', q);
+    const period = { words: periodWords(b!.label, 'nl').toLowerCase(), since: b!.since, until: b!.until };
+    assert.deepEqual(composeAnswer(q, { kind: 'overview', days: [] } as never, [], period), ['Niets gevonden voor gisteren (vr 11 dec).']);
+  }
+  assert.equal(nothingFor({ words: 'yesterday', since: '2026-12-11', until: '2026-12-11' }, 'en'), 'Nothing found for yesterday (Fri 11 Dec).');
+  assert.equal(nothingFor({ words: 'last week', since: '2026-11-30', until: '2026-12-06' }, 'en'), 'Nothing found for last week (Mon 30 Nov – Sun 6 Dec).');
 });

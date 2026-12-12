@@ -31,6 +31,12 @@ export interface ChatMessage {
   replyTo?: string;
   /** Assistant: written by the page itself (no model on), not by the model. */
   byPage?: boolean;
+  /** Assistant, by the page: the model was asked but gave no usable answer, so the page answered. */
+  fellBack?: boolean;
+  /** Assistant, by the page: the model's short summary on top, as far as it passed the grounding check. */
+  summary?: string;
+  /** Assistant, by the page: where the model's summary is. */
+  summaryState?: 'pending' | 'streaming' | 'done' | 'failed';
   /** Assistant: tokens per second when it was written. */
   tokensPerSec?: number;
   /** User: changed and sent again. */
@@ -186,7 +192,8 @@ export function asMarkdown(message: ChatMessage, locale: string): string {
 
 /** The latest assistant message that is still being written. */
 export function busy(chat: Chat): ChatMessage | null {
-  return chat.messages.find((m) => m.role === 'assistant' && (m.state === 'pending' || m.state === 'streaming')) ?? null;
+  const writing = (s: string | undefined) => s === 'pending' || s === 'streaming';
+  return chat.messages.find((m) => m.role === 'assistant' && (writing(m.state) || writing(m.summaryState))) ?? null;
 }
 
 /** A message from before a reload that was still being written cannot go on: it is stopped. */
@@ -210,6 +217,10 @@ function readMessage(v: unknown): ChatMessage | null {
   };
   if (typeof v.replyTo === 'string') m.replyTo = v.replyTo;
   if (v.byPage === true) m.byPage = true;
+  if (v.fellBack === true) m.fellBack = true;
+  if (typeof v.summary === 'string') m.summary = v.summary;
+  if (v.summaryState === 'done' || v.summaryState === 'failed') m.summaryState = v.summaryState;
+  else if (v.summaryState === 'pending' || v.summaryState === 'streaming') m.summaryState = typeof v.summary === 'string' && v.summary ? 'done' : 'failed';
   if (typeof v.tokensPerSec === 'number') m.tokensPerSec = v.tokensPerSec;
   if (v.edited === true) m.edited = true;
   return m;

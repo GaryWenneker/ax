@@ -19,6 +19,8 @@ import MessageActions from './MessageActions';
 import '../../styles/chat.css';
 
 const POLL_MS = 150;
+/** A model answer with no text after this long counts as failed, so the page's own answer shows. */
+const SILENT_MS = 90_000;
 
 export interface AnswerChatProps {
   /** Which page's chat this is, e.g. "history": it is kept per page for this browser tab. */
@@ -31,8 +33,15 @@ export interface AnswerChatProps {
   requestFor: (question: string, conversation: ContextTurn[]) => Record<string, unknown>;
   /** The page answers the first question itself even with a model on (facts ax works out: time spent, files changed). */
   pageFirst?: boolean;
-  /** The page's own answer to the first question when no model is on. */
+  /** The page's own answer to the first question: when no model is on, and when the model gives no usable answer. */
   fallback?: { text: string; reaction: string | null } | null;
+  /**
+   * The page's own answer to a follow-up, when it has one (the same period asked again);
+   * used when the model is off or gives no usable answer. Defaults to `fallback` for the first question only.
+   */
+  fallbackFor?: ((question: string, first: boolean) => { text: string; reaction: string | null } | null) | undefined;
+  /** With `pageFirst`: the model also writes a short summary on top of the page's answer (grounded; dropped when it fails). */
+  summarize?: boolean;
   /**
    * ax's grounding check over a model answer (model-answers-grounded): what may be
    * shown and copied of it, given the same evidence the model got. Every answer in
@@ -53,6 +62,21 @@ function sessionStore() {
 
 const timeOf = (ms: number) => new Date(ms).toLocaleTimeString(UI_LOCALE, { hour: '2-digit', minute: '2-digit' });
 const fullTime = (ms: number) => new Date(ms).toLocaleString(UI_LOCALE, { dateStyle: 'full', timeStyle: 'short' });
+
+/** The model's short summary on top of the page's own answer, as far as it passed the grounding check. */
+function Summary({ message, ground }: { message: ChatMessage; ground: ((t: string, done: boolean) => string) | undefined }) {
+  const st = message.summaryState;
+  if (!st) return null;
+  if (st === 'pending') return <div className="chat-summary chat-summary--wait"><Thinking label="ax's model is summing up" /></div>;
+  const text = message.summary ?? '';
+  const shown = ground ? ground(text, st !== 'streaming') : text;
+  if (st === 'failed' || (st === 'done' && !shown.trim())) return <p className="chat-fellback" data-testid="chat-summary-none"><Icon name="info" /> No summary from ax's model this time; below is what ax found.</p>;
+  return (
+    <div className="chat-summary" data-testid="chat-summary">
+      <AnswerText message={{ ...message, byPage: false, state: st === 'streaming' ? 'streaming' : 'done' }} shown={shown} />
+    </div>
+  );
+}
 
 /** The person's text: quoted lines ("> …") as a quote, the rest as written. */
 function UserText({ text }: { text: string }) {
@@ -106,7 +130,7 @@ export function Folded({ children }: { children: ReactNode }) {
  * first question comes from the page's search box; follow-ups from the composer
  * carry the earlier turns. Kept per page in sessionStorage; New chat clears it.
  */
-export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst = false, fallback = null, ground, renderAnswer, title = 'Chat with ax', about = '', placeholder = 'Ask a follow-up question…' }: AnswerChatProps) {
+export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst = false, fallback = null, fallbackFor, summarize = false, ground, renderAnswer, title = 'Chat with ax', about = '', placeholder = 'Ask a follow-up question…' }: AnswerChatProps) {
   const { id: connectionId } = useActiveConnection();
   const toast = useToast();
   const [chat, setChat] = useState<Chat>(() => loadChat(sessionStore(), chatKey));
@@ -129,6 +153,10 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
   fallbackRef.current = fallback;
   const pageFirstRef = useRef(pageFirst);
   pageFirstRef.current = pageFirst;
+  const fallbackForRef = useRef(fallbackFor);
+  fallbackForRef.current = fallbackFor;
+  const summarizeRef = useRef(summarize);
+  summarizeRef.current = summarize;
 
   const commit = useCallback((next: Chat) => {
     chatRef.current = next;
@@ -148,60 +176,99 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
     jobs.current.delete(replyId);
     const m = chatRef.current.messages.find((x) => x.id === replyId);
     if (mark && m && (m.state === 'pending' || m.state === 'streaming')) commit(update(chatRef.current, replyId, { state: m.text ? 'stopped' : 'failed' }));
+    if (m && (m.summaryState === 'pending' || m.summaryState === 'streaming')) commit(update(chatRef.current, replyId, { summaryState: m.summary ? 'done' : 'failed' }));
   }, [commit, connectionId]);
 
-  /** Writes the answer `replyId` waits for: with the model when it is on, else the page's own answer to the first question. */
-  const run = useCallback(async (replyId: string) => {
-    const question = questionOf(chatRef.current, replyId);
-    if (!question) return;
-    const first = chatRef.current.messages[0]?.id === question.id;
-    const status = await answerStatus(connectionId);
-    const on = status?.available === true;
-    setModelOn(on);
-    if (!on || (first && pageFirstRef.current && fallbackRef.current)) {
-      const own = fallbackRef.current;
-      if (first && own) {
-        let next = update(chatRef.current, replyId, { text: own.text, state: 'done', byPage: true, at: Date.now() });
-        next = setAxReaction(next, question.id, own.reaction);
-        commit(next);
-      } else {
-        commit(update(chatRef.current, replyId, { state: 'failed' }));
-      }
-      return;
-    }
+  /**
+   * Runs one `ax_answer` job for `question` and hands its text to `onText` as it grows;
+   * `onFail` when it cannot start, errors, stays silent or ends with nothing that passes the
+   * grounding check. Tracked under `replyId`, so Stop and leaving the page end it.
+   */
+  const modelJob = useCallback(async (
+    replyId: string,
+    question: ChatMessage,
+    onText: (text: string, done: boolean, rate: number, reaction: string | null) => void,
+    onFail: () => void,
+  ) => {
     const state = { job: null as string | null, timer: null as number | null, live: true };
     jobs.current.set(replyId, state);
+    const fail = () => { jobs.current.delete(replyId); if (state.live) onFail(); };
     try {
       // Earlier answers go along only as far as they passed the grounding check.
       const g = groundRef.current;
       const earlier = contextFor(chatRef.current, replyId).map((t) => (t.role === 'assistant' && g ? { ...t, text: g(t.text, true) } : t));
-      const args = requestRef.current(question.text, earlier);
-      const result = await callTool(connectionId, ANSWER_TOOL, args);
+      const result = await callTool(connectionId, ANSWER_TOOL, requestRef.current(question.text, earlier));
       state.job = result.isError ? null : parseStart(result.structuredContent);
     } catch {
       state.job = null;
     }
     if (!state.live) { if (state.job) void callTool(connectionId, ANSWER_TOOL, { action: 'cancel', job: state.job }).catch(() => {}); return; }
-    if (!state.job) { jobs.current.delete(replyId); commit(update(chatRef.current, replyId, { state: 'failed' })); return; }
+    if (!state.job) { fail(); return; }
+    const started = Date.now();
     const poll = async () => {
       if (!state.live || !state.job) return;
       try {
         const result = await callTool(connectionId, ANSWER_TOOL, { action: 'poll', job: state.job });
         const p = result.isError ? null : parsePoll(result.structuredContent);
         if (!state.live) return;
-        if (!p || (p.error && !p.text)) { jobs.current.delete(replyId); commit(update(chatRef.current, replyId, { state: 'failed' })); return; }
-        let next = update(chatRef.current, replyId, { text: p.text, state: p.done ? 'done' : p.text ? 'streaming' : 'pending', tokensPerSec: p.tokensPerSec });
-        if (p.reaction && !questionOf(next, replyId)?.reactions.some((r) => r.ax && r.emoji === p.reaction)) next = setAxReaction(next, question.id, p.reaction);
-        commit(next);
-        if (p.done) { jobs.current.delete(replyId); return; }
-        state.timer = window.setTimeout(() => void poll(), POLL_MS);
+        if (!p || (p.error && !p.text)) { fail(); return; }
+        if (!p.done && !p.text && Date.now() - started > SILENT_MS) {
+          void callTool(connectionId, ANSWER_TOOL, { action: 'cancel', job: state.job }).catch(() => {});
+          fail();
+          return;
+        }
+        if (p.done) {
+          const g = groundRef.current;
+          const kept = g ? g(p.text, true) : p.text;
+          // Every line dropped by the check (or no text at all) is no answer.
+          if (!kept.trim()) { fail(); return; }
+          jobs.current.delete(replyId);
+        }
+        onText(p.text, p.done, p.tokensPerSec, p.reaction);
+        if (!p.done) state.timer = window.setTimeout(() => void poll(), POLL_MS);
       } catch {
-        jobs.current.delete(replyId);
-        commit(update(chatRef.current, replyId, { state: 'failed' }));
+        fail();
       }
     };
     void poll();
-  }, [commit, connectionId]);
+  }, [connectionId]);
+
+  /**
+   * Writes the answer `replyId` waits for: with the model when it is on, else the page's own
+   * answer. The page's answer also stands in when the model fails, with a note that says so.
+   */
+  const run = useCallback(async (replyId: string) => {
+    const question = questionOf(chatRef.current, replyId);
+    if (!question) return;
+    const first = chatRef.current.messages[0]?.id === question.id;
+    const own = (fellBack: boolean) => {
+      const page = fallbackForRef.current ? fallbackForRef.current(question.text, first) : first ? fallbackRef.current : null;
+      if (!page) return false;
+      let next = update(chatRef.current, replyId, { text: page.text, state: 'done', byPage: true, at: Date.now(), ...(fellBack ? { fellBack: true } : {}) });
+      next = setAxReaction(next, question.id, page.reaction);
+      commit(next);
+      return true;
+    };
+    const failed = () => { if (!own(true)) commit(update(chatRef.current, replyId, { state: 'failed' })); };
+    const status = await answerStatus(connectionId);
+    const on = status?.available === true;
+    setModelOn(on);
+    if (!on) { if (!own(false)) commit(update(chatRef.current, replyId, { state: 'failed' })); return; }
+    if (first && pageFirstRef.current && own(false)) {
+      // ax's own answer stands; the model may add a short grounded summary on top.
+      if (!summarizeRef.current) return;
+      commit(update(chatRef.current, replyId, { summaryState: 'pending' }));
+      await modelJob(replyId, question,
+        (text, done) => commit(update(chatRef.current, replyId, { summary: text, summaryState: done ? 'done' : 'streaming' })),
+        () => commit(update(chatRef.current, replyId, { summary: '', summaryState: 'failed' })));
+      return;
+    }
+    await modelJob(replyId, question, (text, done, rate, reaction) => {
+      let next = update(chatRef.current, replyId, { text, state: done ? 'done' : text ? 'streaming' : 'pending', tokensPerSec: rate });
+      if (reaction && !questionOf(next, replyId)?.reactions.some((r) => r.ax && r.emoji === reaction)) next = setAxReaction(next, question.id, reaction);
+      commit(next);
+    }, failed);
+  }, [commit, connectionId, modelJob]);
 
   // Jobs stop when the page goes away.
   useEffect(() => () => { for (const id of [...jobs.current.keys()]) stopJob(id, true); }, [stopJob]);
@@ -327,8 +394,10 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
             </div>
           )}
           {/* fixed-list: one chat of a few turns, kept in sessionStorage */}
-          {chat.messages.map((m) => {
+          {chat.messages.map((m, i) => {
             const mine = m.role === 'user';
+            // Messages in a row from the same sender group under one avatar.
+            const grouped = chat.messages[i - 1]?.role === m.role;
             const handlers = {
               onReact: (anchor: HTMLElement) => setPicker({ id: m.id, anchor }),
               onReply: () => { setDraft((d) => quote(m) + d); focusComposer(); },
@@ -349,16 +418,9 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
             };
             const rich = !mine && (m.state === 'done' || m.state === 'streaming' || m.state === 'stopped') ? renderAnswer?.(m, m.replyTo === firstQuestion, shownText(m)) ?? null : null;
             return (
-              <article key={m.id} data-msg={m.id} className={`chat-msg chat-msg--${m.role}${editing === m.id ? ' is-editing' : ''}`} data-testid={`chat-msg-${m.role}`} aria-label={mine ? 'Your message' : 'ax\'s answer'} tabIndex={-1}>
+              <article key={m.id} data-msg={m.id} className={`chat-msg chat-msg--${m.role}${grouped ? ' is-grouped' : ''}${editing === m.id ? ' is-editing' : ''}`} data-testid={`chat-msg-${m.role}`} aria-label={mine ? 'Your message' : 'ax\'s answer'} tabIndex={-1}>
                 <div className="chat-avatar" aria-hidden="true">{mine ? <Icon name="account" /> : <AxMark />}</div>
                 <div className="chat-col">
-                  <header className="chat-meta">
-                    <span className="chat-who">{mine ? 'You' : 'ax'}</span>
-                    <time dateTime={new Date(m.at).toISOString()} title={fullTime(m.at)}>{timeOf(m.at)}</time>
-                    {m.edited && <span className="chat-note">edited</span>}
-                    {m.byPage && <span className="chat-note">written by the page</span>}
-                    {m.state === 'stopped' && <span className="chat-note">stopped</span>}
-                  </header>
                   <div className="chat-bubble">
                     {mine ? <UserText text={m.text} />
                       : m.state === 'pending' ? <Thinking label="ax's model is writing" />
@@ -368,28 +430,41 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
                             {modelOn !== false && handlers.onRegenerate && <button type="button" className="hx-link" onClick={handlers.onRegenerate}>Try again</button>}
                           </p>
                         )
-                          : rich ?? <AnswerText message={m} shown={shownText(m)} />}
+                          : <>
+                            {m.byPage && <Summary message={m} ground={ground} />}
+                            {rich ?? <AnswerText message={m} shown={shownText(m)} />}
+                            {m.fellBack && <p className="chat-fellback" data-testid="chat-fellback"><Icon name="info" /> ax's model gave no usable answer, so this is ax's own answer from what it found.</p>}
+                          </>}
                     {m.state !== 'pending' && <MessageActions handlers={handlers} forceOpen={picker?.id === m.id} />}
                   </div>
-                  {m.reactions.length > 0 && (
-                    <ul className="chat-reactions" aria-label="Reactions">
-                      {m.reactions.map((r) => {
-                        const who = r.ax && r.mine ? 'You and ax' : r.ax ? 'ax' : 'You';
-                        return (
-                          <li key={r.emoji}>
-                            <button type="button" className={`chat-reaction${r.mine ? ' is-mine' : ''}`} aria-pressed={r.mine} aria-label={`${r.emoji} ${reactionCount(r)}: ${who} reacted. ${r.mine ? 'Remove your reaction' : 'Add yours'}`} title={`${who} reacted with ${r.emoji}`} onClick={() => commit(toggleReaction(chatRef.current, m.id, r.emoji))} data-testid="chat-reaction">
-                              <span className="chat-reaction-emoji">{r.emoji}</span><span className="num">{reactionCount(r)}</span>
-                            </button>
-                          </li>
-                        );
-                      })}
-                      <li>
-                        <button type="button" className="chat-reaction chat-reaction--add" aria-label="Add reaction" title="Add reaction" onClick={(e) => setPicker({ id: m.id, anchor: e.currentTarget })}>
-                          <Icon name="reactions" />
-                        </button>
-                      </li>
-                    </ul>
-                  )}
+                  <div className="chat-foot">
+                    {m.reactions.length > 0 && (
+                      <ul className="chat-reactions" aria-label="Reactions">
+                        {m.reactions.map((r) => {
+                          const who = r.ax && r.mine ? 'You and ax' : r.ax ? 'ax' : 'You';
+                          return (
+                            <li key={r.emoji}>
+                              <button type="button" className={`chat-reaction${r.mine ? ' is-mine' : ''}`} aria-pressed={r.mine} aria-label={`${r.emoji} ${reactionCount(r)}: ${who} reacted. ${r.mine ? 'Remove your reaction' : 'Add yours'}`} title={`${who} reacted with ${r.emoji}`} onClick={() => commit(toggleReaction(chatRef.current, m.id, r.emoji))} data-testid="chat-reaction">
+                                <span className="chat-reaction-emoji">{r.emoji}</span><span className="num">{reactionCount(r)}</span>
+                              </button>
+                            </li>
+                          );
+                        })}
+                        <li>
+                          <button type="button" className="chat-reaction chat-reaction--add" aria-label="Add reaction" title="Add reaction" onClick={(e) => setPicker({ id: m.id, anchor: e.currentTarget })}>
+                            <Icon name="reactions" />
+                          </button>
+                        </li>
+                      </ul>
+                    )}
+                    <p className="chat-meta">
+                      <span className="sr-only">{mine ? 'You' : 'ax'}, </span>
+                      <time className="chat-time" dateTime={new Date(m.at).toISOString()} title={fullTime(m.at)}>{timeOf(m.at)}</time>
+                      {m.edited && <span className="chat-note">edited</span>}
+                      {m.byPage && <span className="chat-note">by ax, not the model</span>}
+                      {m.state === 'stopped' && <span className="chat-note">stopped</span>}
+                    </p>
+                  </div>
                 </div>
               </article>
             );

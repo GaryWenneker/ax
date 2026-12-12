@@ -111,9 +111,22 @@ function memoryLines(memories: readonly MemoryHit[], lang: Lang): string[] {
     : `The memory holds ${plural(kept.length, 'matching memory', 'matching memories')}: ${joinList(names, lang)}${meaning ? ', some found by meaning' : ''}.`];
 }
 
+/** "Nothing found for yesterday (Fri 11 Dec)", or for a longer period with its first and last day. */
+export function nothingFor(period: { words: string; since: string | null; until: string | null }, lang: Lang): string {
+  const locale = lang === 'nl' ? 'nl-NL' : 'en-GB';
+  const day = (d: string) => new Date(`${d}T12:00:00`).toLocaleDateString(locale, { weekday: 'short', day: 'numeric', month: 'short' });
+  const dates = period.since && period.until
+    ? (period.since === period.until ? day(period.since) : `${day(period.since)} – ${day(period.until)}`)
+    : period.since ? day(period.since) : '';
+  const head = lang === 'nl' ? `Niets gevonden voor ${period.words}` : `Nothing found for ${period.words}`;
+  return `${head}${dates ? ` (${dates})` : ''}.`;
+}
+
 /** The written answer: a few short paragraphs. */
-export function composeAnswer(question: string, history: HistoryAnswer | null, memories: readonly MemoryHit[]): string[] {
+export function composeAnswer(question: string, history: HistoryAnswer | null, memories: readonly MemoryHit[], period: { words: string; since: string | null; until: string | null } | null = null): string[] {
   const lang = languageOf(question);
+  // A period with nothing in it says so, with its dates: "Nothing found for yesterday (Fri 11 Dec)".
+  if (history?.kind === 'overview' && history.days.length === 0 && period) return [nothingFor(period, lang)];
   const body = history?.kind === 'overview' ? overview(history.days, lang) : history ? search(history, lang) : [];
   const out = [...body, ...memoryLines(memories, lang)];
   if (out.length === 0) {

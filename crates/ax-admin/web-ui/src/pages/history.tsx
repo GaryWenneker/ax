@@ -18,7 +18,7 @@ import Icon from '../ui/Icon';
 import Thinking from '../ui/Thinking';
 import Typewriter from '../ui/Typewriter';
 import { composeAnswer, languageOf } from '../historyAnswer';
-import { answerIntro, answerItems, evidenceForModel, evidenceText, rankChats, rankMemories } from '../historyEvidence';
+import { answerIntro, answerItems, evidenceForModel, evidenceText, rankChats, rankMemories, topicOf } from '../historyEvidence';
 import { isFileQuestion } from '../historyFiles';
 import { isTimeQuestion, periodWords, questionBounds } from '../historyTime';
 import { findRefs } from '../refLinks';
@@ -423,7 +423,10 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
   const fileQuestion = isFileQuestion(text);
   const timeQuestion = isTimeQuestion(text) || fileQuestion;
   const lang = languageOf(text);
-  const historyArgs = useMemo(() => ({ query: text, limit: 50, ...AS_JSON, ...bounds, ...filters }), [text, JSON.stringify(bounds), filters]); // eslint-disable-line react-hooks/exhaustive-deps
+  // "wat deed je gisteren", "what did I do last week": a period and only frame words. ax answers
+  // it with the period's own overview (chats, requests, commits), not with a search for its words.
+  const periodOnly = named !== null && topicOf(text).words.length === 0;
+  const historyArgs = useMemo(() => ({ query: periodOnly ? '' : text, limit: 50, ...AS_JSON, ...bounds, ...filters }), [text, periodOnly, JSON.stringify(bounds), filters]); // eslint-disable-line react-hooks/exhaustive-deps
   const recallArgs = useMemo(() => ({ query: text, limit: 20, ...bounds }), [text, JSON.stringify(bounds)]); // eslint-disable-line react-hooks/exhaustive-deps
   const history = useQuery('ax_history', historyArgs, { maxAgeMs: 30_000 });
   const recall = useQuery('ax_recall', recallArgs, { maxAgeMs: 30_000 });
@@ -441,7 +444,11 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
   const [open, setOpen] = useState<Open>(null);
   const nav = useNavigation();
   const waiting = history.loading || recall.loading || (answer?.kind === 'search' && grounded.waiting);
-  const written = useMemo(() => (waiting || answer?.kind !== 'overview' ? [] : composeAnswer(text, answer, memories)), [waiting, text, answer, memories]);
+  const nothingPeriod = useMemo(() => ({ words: periodWords(periodName, lang).toLowerCase(), since: bounds.since ?? null, until: bounds.until ?? null }), [periodName, lang, bounds.since, bounds.until]); // eslint-disable-line react-hooks/exhaustive-deps
+  const written = useMemo(() => (waiting || answer?.kind !== 'overview' ? [] : composeAnswer(text, answer, memories, nothingPeriod)), [waiting, text, answer, memories, nothingPeriod]);
+  // A period question ("wat deed je gisteren", "what did I do last week") is answered by ax itself
+  // from what it found for that period; the model only adds a grounded summary on top.
+  const periodQuestion = answer?.kind === 'overview';
   // The answer is a chat with ax's model: it writes from what was found (numbered, so it cites), and a
   // follow-up gets the same evidence. Time spent and changed files are worked out by the page, never by the model.
   const modelHistory = answer?.kind === 'search' ? evidenceForModel(grounded.topic, grounded.evidence) : history.result?.structuredContent;
@@ -459,10 +466,21 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
     ? [answerIntro(grounded.topic, answerItems(grounded.evidence), lang), ...answerItems(grounded.evidence).map((i) => `- ${i.text}`)].join('\n')
     : written.join('\n\n') || text;
   // Every model answer, a follow-up too, passes the same check against the evidence the model got.
-  const evidence = answer?.kind === 'search' ? evidenceText(grounded.evidence) : null;
-  const ground = evidence !== null ? (t: string) => checkAnswer(t, evidence, grounded.topic.words.join(' '), lang).text : undefined;
+  const evidence = answer?.kind === 'search' ? evidenceText(grounded.evidence) : periodQuestion ? pageText : null;
+  // Nothing left after the check is no answer at all (''), so ax's own answer stands in for it.
+  const ground = evidence !== null ? (t: string) => {
+    const checked = checkAnswer(t, evidence, answer?.kind === 'search' ? grounded.topic.words.join(' ') : text, lang);
+    return checked.empty ? '' : checked.text;
+  } : undefined;
+  // A follow-up that asks about the same period again gets ax's own answer when the model fails.
+  const pageAnswer = { text: pageText, reaction: pageReaction };
+  const fallbackFor = (question: string, first: boolean) => {
+    if (first) return pageAnswer;
+    const again = questionBounds(question, Date.now());
+    return again && named && again.label === named.label && (periodQuestion || timeQuestion) ? pageAnswer : null;
+  };
   const renderAnswer = (m: ChatMessage, first: boolean) => {
-    if (m.byPage) return first ? <div data-testid="history-reply">{pageReply}</div> : null;
+    if (m.byPage) return <div data-testid="history-reply">{first ? pageReply : <Folded>{pageReply}</Folded>}</div>;
     if (answer?.kind !== 'search') return null;
     const reply = { phase: m.state === 'streaming' ? 'streaming' as const : 'done' as const, text: m.text, reaction: null, tokensPerSec: m.tokensPerSec ?? 0 };
     const view = <GroundedAnswer topic={grounded.topic} evidence={grounded.evidence} lang={lang} model={reply} repo={grounded.repo} links={links} />;
@@ -473,7 +491,7 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
       {named && named.period !== period && <p className="ga-period-note hint" data-testid="history-period-note"><Icon name="calendar" /> Using {named.label} from your question{period !== 'all' || named.period === 'all' ? `, not ${PERIOD_LABEL[period]}` : ''}.</p>}
       {waiting
         ? <PageCard className="history-reply hx-reply" title="Answer"><div className="card-body"><Thinking /></div></PageCard>
-        : <AnswerChat chatKey="history" seed={text} ready={!history.error && (answer !== null || timeQuestion)} requestFor={requestFor} pageFirst={timeQuestion} fallback={{ text: pageText, reaction: pageReaction }} ground={ground} renderAnswer={renderAnswer} title="Answer" />}
+        : <AnswerChat chatKey="history" seed={text} ready={!history.error && (answer !== null || timeQuestion)} requestFor={requestFor} pageFirst={timeQuestion || periodQuestion} summarize={periodQuestion} fallback={pageAnswer} fallbackFor={fallbackFor} ground={ground} renderAnswer={renderAnswer} title="Answer" />}
       {waiting ? null
         : history.error || !answer ? <Empty icon="warning" title="The history could not be read">{history.error ? history.error.split('\n')[0] : 'The answer was not in the expected form.'} <button type="button" className="btn btn-subtle btn-sm" onClick={() => void history.refetch()}>Try again</button></Empty>
         : answer.kind === 'overview' ? (

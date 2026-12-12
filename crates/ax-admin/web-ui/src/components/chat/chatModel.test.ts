@@ -142,3 +142,24 @@ test('the palette puts Ask ax first for a question or a poor match, else last', 
   assert.equal(askPlacement('flux capacitor', ['History', 'Settings']), 'top');
   assert.equal(askPlacement('settings', []), 'top');
 });
+
+test('a page answer that stood in for the model, and its summary, survive a reload; a summary being written counts as busy', () => {
+  const store = memStore();
+  let r = ask(emptyChat('wat deed je gisteren'), 'wat deed je gisteren');
+  let chat = update(r.chat, r.replyId, { text: 'Gisteren 3 chats.', state: 'done', byPage: true, fellBack: true });
+  assert.equal(busy(chat), null);
+  chat = update(chat, r.replyId, { summaryState: 'streaming', summary: 'Je werkte aan' });
+  assert.equal(busy(chat)?.id, r.replyId);
+  saveChat(store, 'history', chat);
+  const back = loadChat(store, 'history');
+  const answer = back.messages[1]!;
+  assert.equal(answer.fellBack, true);
+  assert.equal(answer.byPage, true);
+  // A summary cut off by the reload is kept as far as it got.
+  assert.equal(answer.summaryState, 'done');
+  assert.equal(answer.summary, 'Je werkte aan');
+  assert.equal(busy(back), null);
+  r = ask(emptyChat('x'), 'x');
+  saveChat(store, 'h2', update(r.chat, r.replyId, { state: 'done', byPage: true, summaryState: 'pending' }));
+  assert.equal(loadChat(store, 'h2').messages[1]!.summaryState, 'failed');
+});

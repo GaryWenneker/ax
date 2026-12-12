@@ -532,6 +532,30 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
     },
   },
   {
+    // A period question in Dutch is answered by ax itself; a model that gives nothing usable
+    // (here: an empty answer) never turns it into "could not answer". The follow-up about the
+    // same period falls back to ax's own answer with a muted note.
+    name: 'ax-admin-detail-history-period-fallback', route: '/#/memory/history',
+    ready: async (page) => {
+      await mockAnswerModel(page, () => ({ reaction: '', text: '' }));
+      const frame = page.locator('.page-frame:not([hidden])');
+      await frame.getByRole('searchbox', { name: 'Search all history' }).fill('wat deed je gisteren');
+      await frame.getByRole('button', { name: 'Search', exact: true }).click();
+      const chat = frame.getByTestId('answer-chat');
+      const first = chat.getByTestId('chat-msg-assistant').first();
+      await expect(first.getByTestId('history-reply')).toBeVisible({ timeout: 30_000 });
+      await expect(first.getByTestId('chat-summary-none')).toBeVisible({ timeout: 30_000 });
+      await chat.getByTestId('chat-composer').fill('wat is er gisteren gedaan?');
+      await chat.getByTestId('chat-composer').press('Enter');
+      await expect(chat.getByTestId('chat-msg-assistant')).toHaveCount(2);
+      await expect(chat.getByTestId('chat-msg-assistant').nth(1).getByTestId('chat-fellback')).toBeVisible({ timeout: 30_000 });
+      await expect(chat).not.toContainText('could not answer');
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+      await chat.evaluate((el) => { el.scrollIntoView({ block: 'start' }); el.closest('.content')?.scrollBy(0, -12); });
+      await page.waitForTimeout(500);
+    },
+  },
+  {
     // History as a chat with ax: two turns (the follow-up keeps the context), the model's reaction
     // and one of yours on the question, and the reaction picker opened from the hover bar of the
     // latest answer. The answer model is mocked, so the picture needs no model.
