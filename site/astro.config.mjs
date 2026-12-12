@@ -218,6 +218,7 @@ export default defineConfig({
 					items: [
 						{ label: 'CLI', slug: 'reference/cli' },
 						{ label: 'MCP Server', slug: 'reference/mcp-server' },
+						{ label: 'Answer tools', slug: 'reference/answer-tools' },
 						{ label: 'Integrations', slug: 'reference/integrations' },
 						{ label: 'Rust API', slug: 'reference/api' },
 						{ label: 'Languages', slug: 'reference/languages' },

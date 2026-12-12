@@ -26,7 +26,9 @@ export function factsOf(line: string): string[] {
     const ext = word.lastIndexOf('.');
     const path = ((word.includes('/') || word.includes('\\')) && alpha)
       || (ext > 0 && /^[a-z0-9]{1,5}$/i.test(word.slice(ext + 1)) && /[a-z]/i.test(word.slice(ext + 1)));
-    const code = word.includes('::') || (word.includes('_') && alpha) || /^\p{Ll}.*\p{Lu}/u.test(word);
+    // A kebab-case name (rule id, topic) of three parts or more, or with a digit.
+    const kebab = /^[a-z0-9]+(-[a-z0-9]+)+$/i.test(word) && alpha && ((word.match(/-/g) ?? []).length >= 2 || digit);
+    const code = word.includes('::') || (word.includes('_') && alpha) || /^\p{Ll}.*\p{Lu}/u.test(word) || kebab;
     if (hash || num || path || code) out.push(word.toLowerCase());
   }
   return out;

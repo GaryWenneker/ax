@@ -651,6 +651,37 @@ Every agent turn is kept in the running ax, also when the folder has no `.ax` an
 
 - A prompt that asks about a period ("wat heb ik eergisteren gedaan") gets the overview of that period in an `<ax_period_history>` block.
 - Other prompts can get `<ax_chat_history>`: up to 3 earlier chats about the same topic, from any folder.
+### Ask ax anything about your project
+
+The History page, Code search and **Ask ax** in Jump to take more than history questions. ax sorts a question into the kinds it can answer from its own data, in Dutch or English, and several at once:
+
+| Kind | Example | Where the facts come from |
+|---|---|---|
+| Activity in a period | *Wat heb ik gisteren gedaan?* | `ax_history` |
+| Files changed | *Welke bestanden zijn vandaag aangepast?* | `ax_history` (commits of the period) |
+| Time spent | *Hoeveel tijd heb ik gisteren besteed?* | worked out from `ax_history` request times |
+| A commit, PR, issue or work item | *What did PR #42 change?* | `ax_history` (by hash or reference) |
+| Chats and sessions | *Which sessions ran today?* | `ax_sessions` |
+| Decisions and memories | *Wat hebben we besloten over de opslag?* | `ax_recall` |
+| Project notes | *What do the project notes say about releases?* | `ax_project_memory` |
+| Code: where, how, who calls, impact | *Wie roept record_payment aan?* | `ax_search`, `ax_explore`, `ax_callers`, `ax_impact` |
+| Rules and skills | *Which rules apply to AX Admin?* | `ax_rules` |
+| Tool calls, savings, costs, failures | *Welke tool calls zijn vandaag mislukt?* | `ax_logs`, `ax_tool_economics` |
+| Index, models, status | *Is de index bijgewerkt?* | `ax_status` |
+| Specs and plans | *Welke specs zijn goedgekeurd?* | `ax_specs` |
+
+The words of the question decide the kind first. Only when none fits does the answer model choose, and then only from the numbered list of read-only tools in the [answer catalogue](/reference/answer-tools/). That catalogue is generated from ax's own tool registry. Every tool is marked a **fact source** (it reads), an **action** (it writes or changes) or **internal**, and a test fails when a new tool is not marked. The model picks tools, never values: ax fills in the arguments and checks them against the tool's schema. Only actions that read are allowed, so an answer can never call a tool that writes.
+
+ax runs the calls. Each line a tool returns becomes a numbered fact; headings, notices and source listings are left out. Counts and time spent are worked out by ax. The model words the answer over the numbered facts, and ax drops every line that names a file, code name, commit, number or date the facts do not hold. Without a model, the facts themselves are the answer. A question ax has no data for gets the list of questions it can answer, never a guess.
+
+Under the answer, **Consulted** shows a chip per source, such as *Code · 1 snippet* or *Rules · 12 rules*, with the tools behind it. A chip opens the exact calls: the tool, its arguments, the same call on the command line (`ax tool <name> --args '…'`, and the dedicated command where there is one) and what it returned. AX Admin's own reads are not written to the call log, so they are shown here.
+
+![AX Admin History: a code question answered from ax's code tools, with the facts and the sources consulted](/screenshots/ax-admin-detail-ask-ax-code.png)
+
+![AX Admin History: a source chip opened, with the exact call, its CLI form and its result](/screenshots/ax-admin-detail-ask-ax-calls.png)
+
+![AX Admin History: a rules and status question, two kinds in one answer](/screenshots/ax-admin-detail-ask-ax-rules.png)
+
 - `<ax_recent_work>` lists the latest requests in this project's other chats from the last two days, so a new chat starts where the others ended.
 
 The last two are optional blocks: they drop out first when the context budget is tight.

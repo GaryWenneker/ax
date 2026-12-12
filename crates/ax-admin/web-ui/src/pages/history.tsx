@@ -20,6 +20,8 @@ import Typewriter from '../ui/Typewriter';
 import { composeAnswer, languageOf } from '../historyAnswer';
 import { answerIntro, answerItems, evidenceForModel, evidenceText, rankChats, rankMemories, topicOf } from '../historyEvidence';
 import { isFileQuestion } from '../historyFiles';
+import { isAskAxQuestion } from '../askAx';
+import AskAxAnswer from '../components/AskAxAnswer';
 import { isTimeQuestion, periodWords, questionBounds } from '../historyTime';
 import { findRefs } from '../refLinks';
 import { HashChip, RefChips } from '../components/CommitView';
@@ -421,7 +423,9 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
   const periodName = named ? named.label : PERIOD_LABEL[period];
   // Time spent and changed files are worked out by ax, never written by the model.
   const fileQuestion = isFileQuestion(text);
-  const timeQuestion = isTimeQuestion(text) || fileQuestion;
+  // Code, rules, calls, status, specs and notes: Ask ax routes them to its own tools (askAx.ts).
+  const askQuestion = !fileQuestion && !isTimeQuestion(text) && isAskAxQuestion(text);
+  const timeQuestion = isTimeQuestion(text) || fileQuestion || askQuestion;
   const lang = languageOf(text);
   // "wat deed je gisteren", "what did I do last week": a period and only frame words. ax answers
   // it with the period's own overview (chats, requests, commits), not with a search for its words.
@@ -454,8 +458,10 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
   const modelHistory = answer?.kind === 'search' ? evidenceForModel(grounded.topic, grounded.evidence) : history.result?.structuredContent;
   const modelMemories = answer?.kind === 'search' ? null : (recall.result && !recall.result.isError ? recall.result.structuredContent : null);
   const requestFor = (question: string, conversation: ContextTurn[]) => ({ ...startArgs(question, modelHistory, modelMemories), conversation });
-  const pageReaction = fileQuestion ? '📁' : timeQuestion ? '⏱️' : answer?.kind === 'search' ? (grounded.evidence.filter((e) => e.kind === 'commit').length >= 5 ? '🎉' : grounded.evidence.length > 0 ? '🔍' : '🤔') : fallbackReaction(answer, memories);
-  const pageReply = fileQuestion
+  const pageReaction = askQuestion ? '🧭' : fileQuestion ? '📁' : timeQuestion ? '⏱️' : answer?.kind === 'search' ? (grounded.evidence.filter((e) => e.kind === 'commit').length >= 5 ? '🎉' : grounded.evidence.length > 0 ? '🔍' : '🤔') : fallbackReaction(answer, memories);
+  const pageReply = askQuestion
+    ? <AskAxAnswer question={text} />
+    : fileQuestion
     ? <FilesChangedAnswer since={bounds.since ?? null} until={bounds.until ?? null} periodName={periodWords(periodName, lang)} lang={lang} filters={filters} links={links} />
     : timeQuestion
     ? <TimeSpentAnswer since={bounds.since ?? null} until={bounds.until ?? null} periodName={periodName} lang={lang} filters={filters} links={links} />

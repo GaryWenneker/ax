@@ -425,6 +425,46 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
     },
   },
   {
+    // Ask ax: a code question asked on History is routed to ax's code tools (callers, explore);
+    // the answer shows what was looked up, what ax found and the sources consulted.
+    name: 'ax-admin-detail-ask-ax-code', route: '/#/memory/history',
+    ready: async (page) => {
+      const frame = page.locator('.page-frame:not([hidden])');
+      await frame.getByRole('searchbox', { name: 'Search all history' }).fill('wie roept record_payment aan?');
+      await frame.getByRole('button', { name: 'Search', exact: true }).click();
+      await expect(frame.getByTestId('ask-answer')).toBeVisible({ timeout: 30_000 });
+      await expect(frame.getByTestId('ask-sources')).toBeVisible();
+      await page.setViewportSize({ width: 1440, height: 1100 });
+      await page.waitForTimeout(800);
+    },
+  },
+  {
+    // Ask ax: a source chip opens the exact calls ax made, with their arguments, CLI form and result.
+    name: 'ax-admin-detail-ask-ax-calls', route: '/#/memory/history',
+    ready: async (page) => {
+      const frame = page.locator('.page-frame:not([hidden])');
+      await frame.getByRole('searchbox', { name: 'Search all history' }).fill('wie roept record_payment aan?');
+      await frame.getByRole('button', { name: 'Search', exact: true }).click();
+      await expect(frame.getByTestId('ask-sources')).toBeVisible({ timeout: 30_000 });
+      await frame.getByTestId('ask-chip').first().click();
+      await expect(page.getByTestId('ask-calls-blade')).toBeVisible();
+      await page.waitForTimeout(600);
+    },
+  },
+  {
+    // Ask ax: rules and status questions go to ax_rules and ax_status, with their sources.
+    name: 'ax-admin-detail-ask-ax-rules', route: '/#/memory/history',
+    ready: async (page) => {
+      const frame = page.locator('.page-frame:not([hidden])');
+      await frame.getByRole('searchbox', { name: 'Search all history' }).fill('welke regels gelden er en is de index bijgewerkt?');
+      await frame.getByRole('button', { name: 'Search', exact: true }).click();
+      await expect(frame.getByTestId('ask-answer')).toBeVisible({ timeout: 30_000 });
+      await expect(frame.getByTestId('ask-sources')).toBeVisible();
+      await page.setViewportSize({ width: 1440, height: 1100 });
+      await page.waitForTimeout(800);
+    },
+  },
+  {
     // Project memory: a note opened in a blade, its Markdown rendered and its code coloured.
     name: 'ax-admin-detail-project-memory-note', route: '/#/memory/notes',
     ready: async (page) => {

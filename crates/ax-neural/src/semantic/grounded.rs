@@ -91,7 +91,12 @@ pub fn facts(line: &str) -> Vec<String> {
         let is_code = word.contains("::")
             || (word.contains('_') && has_alpha)
             || (word.chars().next().is_some_and(char::is_lowercase)
-                && word.chars().skip(1).any(char::is_uppercase));
+                && word.chars().skip(1).any(char::is_uppercase))
+            || (has_alpha
+                && word.split('-').count() >= 3
+                && word
+                    .split('-')
+                    .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric())));
         if is_hash || is_number || is_path || is_code {
             out.push(word.to_lowercase());
         }
@@ -230,5 +235,9 @@ mod tests {
             vec!["crates/a/b.rs", "record_payment", "abc1234", "2026-12-11", "3", "parsehistory", "ax::core"]
         );
         assert!(facts("Stored the turns in the vault").is_empty());
+        assert_eq!(
+            facts("no-emoji-rule and a follow-up"),
+            vec!["no-emoji-rule"]
+        );
     }
 }
