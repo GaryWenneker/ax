@@ -167,6 +167,8 @@ pub struct App {
     disconnected: std::sync::atomic::AtomicBool,
     /// The browser interface this process serves.
     ui: Ui,
+    /// The release check and the one-click update.
+    pub updater: Arc<crate::update::Updater>,
 }
 
 /// The interface an `App` serves unless it is given one: the embedded
@@ -249,6 +251,7 @@ impl App {
     ) -> Result<Arc<Self>, String> {
         Ok(Arc::new(Self {
             ui,
+            updater: Arc::new(crate::update::Updater::new(&home)),
             log_dir: home.join("logs"),
             starting: Mutex::new(()),
             disconnected: std::sync::atomic::AtomicBool::new(false),
@@ -430,6 +433,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/discover", get(discover_local))
         .route("/discover/{server}/start", post(start_local))
         .route("/discover/{server}/restart", post(restart_local))
+        .route("/update", get(update_status).post(start_update))
         .route("/remote/info", get(remote_info))
         .route("/remote/tools/{name}", post(call_tool))
         .fallback(|| async {
@@ -598,6 +602,66 @@ async fn restart_local(State(app): State<Arc<App>>, Path(server): Path<String>) 
     // Every client of this environment talks to a new process now.
     app.remotes.lock().await.clients.clear();
     discover_local(State(app)).await
+}
+
+/// The local server (id, name) that the active connection talks to, if the
+/// connection points at an Ax server on this computer.
+async fn active_local_server(app: &App) -> Option<(String, String)> {
+    let active = app
+        .store(|store| store.active().cloned())
+        .await
+        .ok()
+        .flatten()
+        .filter(|_| !app.is_disconnected())?;
+    crate::discover::discover_in(app.runtime_dir.as_deref())
+        .await
+        .into_iter()
+        .find(|d| d.running && same_address(&d.url, &active.url))
+        .map(|d| (d.server_id, d.name))
+}
+
+#[derive(Deserialize)]
+struct UpdateQuery {
+    #[serde(default)]
+    refresh: Option<String>,
+}
+
+/// Whether a newer release exists, what the update would do, and how a
+/// running update goes. Never fails: offline means no update is shown.
+async fn update_status(
+    State(app): State<Arc<App>>,
+    axum::extract::Query(query): axum::extract::Query<UpdateQuery>,
+) -> Api {
+    let force = query.refresh.as_deref() == Some("1");
+    let server = active_local_server(&app).await;
+    ok(app.updater.status(force, server).await)
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct UpdateInput {
+    /// The version the active server reports, as the page knows it.
+    #[serde(default)]
+    server_version: Option<String>,
+}
+
+/// Starts the update of ax and AX Admin on this computer. Only this page can
+/// ask (loopback, request token); a remote server is never changed from here.
+async fn start_update(State(app): State<Arc<App>>, body: axum::body::Bytes) -> Api {
+    let input: UpdateInput = if body.is_empty() {
+        UpdateInput::default()
+    } else {
+        parse(&body)?
+    };
+    let server = active_local_server(&app).await;
+    match app
+        .updater
+        .start(server, input.server_version, app.runtime_dir.clone())
+        .await
+    {
+        Ok(job) => ok(json!({ "job": job })),
+        Err(message) => Err(ApiError(StatusCode::CONFLICT, "update_refused", message)),
+    }
 }
 
 fn same_address(a: &str, b: &str) -> bool {

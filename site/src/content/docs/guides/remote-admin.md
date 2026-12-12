@@ -754,6 +754,41 @@ For an external OAuth provider, list the subject under `admin_subjects` of the p
 
 The first admin key is made this way. Once you are connected with it, further keys are made, changed and removed on the **Settings** page under [API keys](#api-keys), without a restart.
 
+## Updating
+
+AX Admin checks once every six hours whether a newer ax release exists. It asks the same places as the installers: `getax.wenneker.io/releases/latest.txt`, then the latest release on GitHub. Proxies come from `HTTPS_PROXY` and `HTTP_PROXY`, as for other ax downloads. Offline, or behind a firewall that blocks both, it shows nothing and tries again after an hour. Pre-releases are never offered. `AX_NO_UPDATE_CHECK=1` turns the check off.
+
+When a release is newer than what runs here, a bar at the top of every page says so, and the footer shows a badge next to the AX Admin version. Click the badge to bring the bar back after **Later**.
+
+![AX Admin: the update bar with the new version, the version you have, the update button and the release notes link](/screenshots/ax-admin-detail-update-banner.png)
+
+**Update ax and AX Admin** updates everything on the computer where AX Admin runs, in one go, and shows each step:
+
+1. **ax**: runs the headless installer (`install-slim.sh`, or `install-slim.ps1` on Windows) into the folder of the ax that runs now, pinned to the new version. Every download is checked against the release's `SHA256SUMS`, as when you install by hand.
+2. **AX Admin**: under `ax admin`, the new ax downloads and checks the interface of its own version (`ax admin prepare`). The separate `ax-admin` program runs its own installer (`install-admin.sh` or `install-admin.ps1`).
+3. **The local Ax server**: when the active connection points at an `ax mcp remote serve` on this computer that ax started from a configuration file, it is restarted on the new build. On Windows restart it where it runs.
+4. **AX Admin itself** starts again on the same port, in the background. The page waits and reloads by itself. Its output goes to `~/.ax-admin/logs/ax-admin-restart.log`.
+
+On Windows it works without administrator rights: the installers install per user under `%LOCALAPPDATA%` (`ax-slim\bin\ax.exe`, `ax-admin\bin\ax-admin.exe`) and run with PowerShell for this process only. A program that is running is moved aside, not overwritten.
+
+The update is a local action: only this page can start it (loopback address and request token). It never changes a server on another computer. When the connected Ax server is older and runs elsewhere, the bar shows the command to run there, then restart `ax mcp remote serve`:
+
+```bash
+curl -fsSL https://getax.wenneker.io/install-slim.sh | sh
+```
+
+```powershell
+irm https://getax.wenneker.io/install-slim.ps1 | iex
+```
+
+From a terminal, `ax upgrade --check --json` gives the same answer for scripts:
+
+```bash
+ax upgrade --check --json
+```
+
+The button is not offered for a local build (a program in a Cargo `target` folder: build it again) or for the full ax (run `ax upgrade` in a terminal).
+
 ## Limits
 
 - `ax-admin` cannot change server settings, edit rules or skills in an editor, edit specifications, show the graph canvas, or run ship, LSP or a shell command on the server. The remote MCP server offers no tools for those.
@@ -779,3 +814,7 @@ The first admin key is made this way. Once you are connected with it, further ke
 | The environment is re-indexing this project. | An index operation has the project to itself. Try again when it is done |
 | Enter the key again to use another address. | A saved key is not sent to a different address. Type the key for the new address |
 | … is the active environment now. Reload to continue. | Another window switched environments. The page reloads for the active one |
+| No update bar although a release is out | The check runs every six hours and waits an hour after a failure. Check that `getax.wenneker.io` or `github.com` is reachable (proxy: `HTTPS_PROXY`), and that `AX_NO_UPDATE_CHECK` is not set |
+| The update stopped: install-slim.sh failed … | The installer's own message follows. **Installer output** under the steps shows all of it. Run the installer by hand to see more |
+| This is a local build … Build it again to update it. | The program runs from a Cargo `target` folder. Build it again, or install the released ax |
+| AX Admin has not come back yet. | The restart did not answer within 90 seconds. Start `ax admin` (or `ax-admin`) again; `~/.ax-admin/logs/ax-admin-restart.log` says why |

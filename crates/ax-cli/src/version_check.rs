@@ -865,8 +865,48 @@ pub async fn run_check(force_refresh: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// The answer of `ax upgrade --check --json`, for scripts and AX Admin.
+pub fn check_json(current: &str, latest: Option<&str>) -> serde_json::Value {
+    let current = strip_v(&normalize_version(current));
+    let latest = latest.map(|l| strip_v(&normalize_version(l)));
+    serde_json::json!({
+        "current": current,
+        "latest": latest,
+        "updateAvailable": latest.as_deref().is_some_and(|l| is_update_available(&current, l)),
+        "releaseNotes": latest.as_deref().map(|l| format!("https://github.com/{}/releases/tag/v{l}", github_repo())),
+    })
+}
+
+/// `ax upgrade --check --json`: always checks the network; offline gives
+/// `"latest": null`. Works in the headless ax too.
+pub async fn run_check_json() -> Result<(), String> {
+    let latest = resolve_latest_version(&github_repo(), true).await.ok();
+    if let Some(latest) = &latest {
+        save_cache(latest);
+    }
+    println!("{}", check_json(current_version(), latest.as_deref()));
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn check_json_reports_an_update_and_its_notes() {
+        let v = super::check_json("2026.11.0", Some("v2026.12.0"));
+        assert_eq!(v["current"], "2026.11.0");
+        assert_eq!(v["latest"], "2026.12.0");
+        assert_eq!(v["updateAvailable"], true);
+        assert!(v["releaseNotes"]
+            .as_str()
+            .unwrap()
+            .ends_with("/releases/tag/v2026.12.0"));
+        let offline = super::check_json("2026.11.0", None);
+        assert_eq!(offline["updateAvailable"], false);
+        assert!(offline["latest"].is_null());
+        let same = super::check_json("2026.11.0", Some("2026.11.0"));
+        assert_eq!(same["updateAvailable"], false);
+    }
+
     use super::*;
 
     #[test]

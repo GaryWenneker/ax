@@ -708,6 +708,8 @@ enum Commands {
         check: bool,
         #[arg(long, value_name = "ARCHIVE", num_args = 0..=1, default_missing_value = "", help = "Install from local dist/ archive (dev); optional path to zip/tar.gz")]
         local: Option<String>,
+        #[arg(long, action = clap::ArgAction::SetTrue, requires = "check", help = "With --check: print the answer as JSON")]
+        json: bool,
     },
     /// Anonymous usage telemetry (on|off|status)
     #[command(long_about = help_text::TELEMETRY_LONG)]
@@ -3712,7 +3714,14 @@ async fn async_main() {
             version,
             check,
             local,
-        }) => commands::upgrade::run(version, check, local).await,
+            json,
+        }) => {
+            if json {
+                crate::version_check::run_check_json().await
+            } else {
+                commands::upgrade::run(version, check, local).await
+            }
+        }
         Some(Commands::Telemetry { action }) => commands::telemetry::run(action).await,
         Some(Commands::Savings {
             action,

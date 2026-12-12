@@ -1405,12 +1405,14 @@ Every downloaded archive is checked against the release's `SHA256SUMS` (fetched 
 |---|---|---|
 | `version` | optional | Pin a release tag (e.g. `v3.0.0`) |
 | `--check` | flag | Check for updates without installing |
+| `--json` | flag | With `--check`: print `current`, `latest`, `updateAvailable` and `releaseNotes` as JSON. Works in headless ax too; offline gives `"latest": null` |
 | `--local [archive]` | flag / path | Install from local `dist/ax-<platform>.zip` (maintainers); optional explicit archive path |
 
 ```bash
 ax upgrade
 ax upgrade v3.0.0
 ax upgrade --check
+ax upgrade --check --json
 ax upgrade --local
 ax upgrade --local dist/ax-win32-x64.zip
 ```
@@ -2787,6 +2789,7 @@ ax admin connections
 
 ```bash
 ax admin version
+ax admin prepare
 ```
 
 ![ax admin in a terminal: the version, the saved connections and the options](/screenshots/cli-admin.png)
@@ -2799,6 +2802,7 @@ ax admin version
 | `--verbose` | Log the interface's own debug diagnostics to standard error (default: warnings and errors). `AX_ADMIN_LOG` takes a full filter |
 | `ax admin connections` | List saved connections: name, address and kind of credential. Never keys |
 | `ax admin version` | Print the version of the interface in this `ax`, and the SHA-256 of the interface archive it was built for |
+| `ax admin prepare` | Download and check the interface of this `ax`, then stop. The update in AX Admin runs it on the new `ax` before it restarts. In `ax-admin` it only says the interface is built in |
 
 `AX_ADMIN_HOME` selects the folder that holds `connections.json` (default `~/.ax-admin`).
 

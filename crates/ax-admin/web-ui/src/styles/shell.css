@@ -501,6 +501,33 @@ kbd {
 .update-bar > span { flex: 1; }
 .update-bar strong { color: var(--text-hi); }
 .update-bar code { font-family: var(--font-mono); font-size: 12px; }
+/* A new release: the strongest bar on the page, above everything else. */
+.update-bar--release { align-items: flex-start; border-width: 2px; border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--bg-panel)); }
+.update-bar--release:focus { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+.update-bar--release > .codicon { font-size: 22px; margin-top: 1px; }
+.update-body { flex: 1; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.update-headline { font-size: var(--fs-md, 15px); }
+.update-detail { color: var(--text); }
+.update-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.update-actions a.btn { text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
+.update-remote { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.update-progress { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+.update-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.update-step { display: flex; align-items: baseline; gap: 8px; color: var(--text); }
+.update-step--pending { color: var(--text-dim); }
+.update-step--done > .codicon { color: var(--ok, var(--accent)); }
+.update-step--failed > .codicon { color: var(--danger); }
+.update-step--skipped > .codicon { color: var(--warn, var(--text-dim)); }
+.update-step-detail { color: var(--text-dim); font-size: var(--fs-xs); }
+.update-message { margin: 0; color: var(--text-hi); }
+.update-message--failed { color: var(--danger); }
+.update-log summary { cursor: pointer; color: var(--text-dim); }
+.foot-update {
+  display: inline-flex; align-items: center; gap: 5px; padding: 1px 8px; border: 1px solid var(--accent); border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--text-hi); font: inherit; font-size: 11px; cursor: pointer;
+}
+.foot-update:hover { background: color-mix(in srgb, var(--accent) 28%, transparent); }
+.foot-update:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 1px; }
 
 /* Lower windows: a compact header on list pages leaves room for the list. */
 @media (max-height: 860px) {

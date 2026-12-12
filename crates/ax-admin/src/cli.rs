@@ -10,6 +10,7 @@ use crate::{
     secrets::{KeyringStore, MemoryStore, SecretStore},
     server::{bind, router, App, Ui},
     store::{home_dir, AuthKind, Store},
+    update::{Host, Setup},
 };
 use clap::{Args, Subcommand};
 use std::sync::Arc;
@@ -41,6 +42,8 @@ pub enum Command {
     Connections,
     /// Print the version
     Version,
+    /// Get and check the interface of this version, then stop (used by the update)
+    Prepare,
 }
 
 /// The version of the admin interface in this program.
@@ -81,8 +84,44 @@ fn list_connections(program: &str) -> Result<(), String> {
 /// How long open requests may finish after Ctrl+C.
 const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
-async fn serve(port: u16, open: bool, program: &str, ui: Ui) -> Result<(), String> {
-    let listener = bind(port).await?;
+/// Binds the port. A restarted AX Admin waits for the old process to let go.
+async fn bind_port(port: u16) -> Result<tokio::net::TcpListener, String> {
+    if std::env::var(crate::update::RESTARTED_ENV).as_deref() != Ok("1") {
+        return bind(port).await;
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        match bind(port).await {
+            Ok(listener) => return Ok(listener),
+            Err(e) if std::time::Instant::now() >= deadline => return Err(e),
+            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(250)).await,
+        }
+    }
+}
+
+/// The arguments that start this AX Admin again on the same port.
+pub fn restart_args(host: &Host, options: &Options, port: u16) -> Vec<String> {
+    let mut args = Vec::new();
+    if matches!(host, Host::Ax { .. }) {
+        args.push("admin".to_owned());
+    }
+    args.extend([
+        "--port".to_owned(),
+        port.to_string(),
+        "--no-open".to_owned(),
+    ]);
+    if options.allow_sleep {
+        args.push("--allow-sleep".into());
+    }
+    if options.verbose {
+        args.push("--verbose".into());
+    }
+    args
+}
+
+async fn serve(options: &Options, program: &str, ui: Ui, host: Host) -> Result<(), String> {
+    let listener = bind_port(options.port).await?;
+    let open = !options.no_open;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let app = App::with_ui(
         home_dir()?,
@@ -91,6 +130,11 @@ async fn serve(port: u16, open: bool, program: &str, ui: Ui) -> Result<(), Strin
         port,
         ui,
     )?;
+    app.updater.configure(Setup {
+        restart_args: restart_args(&host, options, port),
+        host,
+        exe: std::env::current_exe().ok(),
+    });
     let url = format!("http://127.0.0.1:{port}/");
     println!("{program} is running at {url}");
     println!("Press Ctrl+C to stop.");
@@ -122,7 +166,16 @@ async fn serve(port: u16, open: bool, program: &str, ui: Ui) -> Result<(), Strin
 /// person started it (`ax-admin` or `ax admin`); it is the name in what this
 /// prints. `ui` is the browser interface to serve; the subcommands do not use it.
 pub async fn run(options: Options, program: &str, ui: Ui) -> Result<(), String> {
+    run_with(options, program, ui, Host::Standalone).await
+}
+
+/// Like [`run`]; `host` says how AX Admin was started, for the update.
+pub async fn run_with(options: Options, program: &str, ui: Ui, host: Host) -> Result<(), String> {
     match options.command {
+        Some(Command::Prepare) => {
+            println!("{program} {VERSION}: the interface is built in");
+            Ok(())
+        }
         Some(Command::Version) => {
             println!("{program} {VERSION}");
             Ok(())
@@ -142,7 +195,7 @@ pub async fn run(options: Options, program: &str, ui: Ui) -> Result<(), String> 
                 }
                 Some(hold)
             };
-            serve(options.port, !options.no_open, program, ui).await
+            serve(&options, program, ui, host).await
         }
     }
 }

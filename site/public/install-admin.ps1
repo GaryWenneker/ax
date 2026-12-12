@@ -246,7 +246,16 @@ try {
   try {
     Move-Item -LiteralPath $staged -Destination $exe -Force
   } catch {
-    throw "cannot replace $exe; close ax-admin and run this again. ($($_.Exception.Message))"
+    # ax-admin.exe is running (the update from AX Admin itself). A running program
+    # can be renamed but not overwritten: move it aside and put the new one in.
+    $aside = "$exe.old-" + [Guid]::NewGuid().ToString('N')
+    try {
+      Move-Item -LiteralPath $exe -Destination $aside -Force
+      Move-Item -LiteralPath $staged -Destination $exe -Force
+    } catch {
+      throw "cannot replace $exe; close ax-admin and run this again. ($($_.Exception.Message))"
+    }
+    Say 'ax-admin was running: it keeps the old version until it restarts'
   }
 } finally {
   Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue

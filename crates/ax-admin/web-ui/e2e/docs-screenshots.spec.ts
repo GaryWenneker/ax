@@ -135,7 +135,17 @@ for (const def of PAGES) {
   });
 }
 
-const DETAILS: readonly { name: string; route: string; ready?: (page: Page) => Promise<void> }[] = [
+/** `needs`: an environment variable the picture needs; without it the picture is skipped. */
+const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (page: Page) => Promise<void> }[] = [
+  {
+    // The update banner. Shown only when the harness runs ax-admin with
+    // AX_ADMIN_TEST_LATEST (honoured in test mode only) set to a newer version.
+    name: 'ax-admin-detail-update-banner', route: '/#/overview', needs: 'AX_ADMIN_TEST_LATEST',
+    ready: async (page) => {
+      await expect(page.getByTestId('update-banner')).toBeVisible({ timeout: 15_000 });
+      await expect(page.getByTestId('update-badge')).toBeVisible();
+    },
+  },
   {
     name: 'ax-admin-detail-agent-run', route: '/#/shared/agents/e2e-writer',
     ready: async (page) => { await page.locator('.page-frame:not([hidden])').locator('[role=tab], button').filter({ hasText: /^Run$/ }).first().click(); },
@@ -389,6 +399,7 @@ async function seedOldMemories() {
 
 for (const detail of DETAILS) {
   test(`detail ${detail.name}`, async ({ page }) => {
+    test.skip(!!detail.needs && !process.env[detail.needs], `needs ${detail.needs}`);
     await connect(page);
     await page.goto(detail.route);
     await settled(page);
