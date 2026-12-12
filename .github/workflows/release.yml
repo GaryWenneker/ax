@@ -268,8 +268,12 @@ jobs:
         include:
           - arch: x64
             target: x86_64-pc-windows-msvc
+            semantic: " semantic"
+          # tract-linalg's arm64 assembly does not link with MSVC: Windows on Arm
+          # ships without semantic search (ax model says so).
           - arch: arm64
             target: aarch64-pc-windows-msvc
+            semantic: ""
     steps:
       - uses: actions/checkout@v4
         with:
@@ -293,7 +297,7 @@ jobs:
         run: |
           [[ "$AX_ADMIN_UI_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::the interface hash is missing"; exit 1; }
           cargo build --locked -p ax-cli \
-            --no-default-features --features "minimal-grammars mimalloc replication orchestration admin semantic" \
+            --no-default-features --features "minimal-grammars mimalloc replication orchestration admin${{ matrix.semantic }}" \
             --profile release-slim --target ${{ matrix.target }}
       - name: Take the built program
         shell: bash
