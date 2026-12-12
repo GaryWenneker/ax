@@ -264,6 +264,18 @@ CREATE TABLE IF NOT EXISTS ax_history_migration (
   cleaned_at_ms INTEGER
 );
 
+-- In the home store: claude.ai conversations about ax that name no project,
+-- until someone assigns them to one (claude_ai_import.rs).
+CREATE TABLE IF NOT EXISTS ax_import_unassigned (
+  conversation_uuid TEXT PRIMARY KEY,
+  source TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  created_at_ms INTEGER,
+  turns INTEGER NOT NULL DEFAULT 0,
+  body_json TEXT NOT NULL,
+  imported_at_ms INTEGER NOT NULL
+);
+
 -- In the home store: projects whose history lives in their own `.ax/history.db`,
 -- so features that span projects can find them.
 CREATE TABLE IF NOT EXISTS ax_project_store (

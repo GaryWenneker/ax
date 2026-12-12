@@ -790,12 +790,15 @@ fn budget_settings_json(settings: &ax_usage::BudgetSettings, root: &std::path::P
         "hardLimitPercent": settings.hard_limit_percent,
         "resetAt": settings.reset_at_ms,
         "projectFile": root.join("ax.json").is_file(),
+        "localFile": ax_usage::local_settings::local_settings_path(root).is_some_and(|p| p.is_file()),
+        // Where the budget comes from: .ax/settings.json (personal), ax.json or the default.
+        "source": ax_usage::local_settings::source_of(root, "budget").label(),
     })
 }
 
 /// Restart budget counting from now, or with `undo` count the whole month
-/// again. Stored as `budget.resetAt` in the project's `ax.json`; no usage row
-/// is touched.
+/// again. Stored as `budget.resetAt` in the project's personal `.ax/settings.json`
+/// (`ax.json` in a folder without `.ax/`); no usage row is touched.
 fn budget_reset(root: &std::path::Path, params: &Value) -> Result<Value, String> {
     let undo = match params.get("undo") {
         None | Some(Value::Null) => false,
@@ -815,7 +818,8 @@ fn budget_reset(root: &std::path::Path, params: &Value) -> Result<Value, String>
     }))
 }
 
-/// Store the budget in the project's `ax.json`. Remote admins manage one
+/// Store the budget for this project in `.ax/settings.json`, the personal
+/// settings that win over `ax.json` (`ax.json` without `.ax/`). Remote admins manage one
 /// project, so the host-wide `~/.ax/config.json` stays untouched.
 fn budget_set(root: &std::path::Path, params: &Value) -> Result<Value, String> {
     let number = |key: &str| -> Result<Option<f64>, String> {
@@ -7652,7 +7656,9 @@ mod tests {
             "{recalled}"
         );
 
-        let pool = ax_usage::open_pool().await.unwrap();
+        let pool = ax_usage::open_project_pool(ax.project_root())
+            .await
+            .unwrap();
         let project = ax_usage::project_scope(ax.project_root());
         let stats = ax_usage::history_use::use_stats_in(
             &pool,
@@ -8014,11 +8020,17 @@ mod tests {
             reset["text"].as_str().unwrap().contains("not counted"),
             "{reset}"
         );
+        // The budget is personal: it moved out of the shared ax.json into .ax/settings.json.
+        let local = dir.path().join(".ax").join("settings.json");
         let stored: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(stored, json!({"name": "keep"}));
+        let personal: Value =
+            serde_json::from_str(&std::fs::read_to_string(&local).unwrap()).unwrap();
         assert_eq!(
-            stored,
-            json!({"name": "keep", "budget": {"enabled": false, "monthly": 180.0, "resetAt": at}})
+            personal,
+            json!({"budget": {"enabled": false, "monthly": 180.0, "resetAt": at}})
         );
+        assert_eq!(reset["settings"]["source"], json!(".ax/settings.json"));
 
         let undone = ToolHandler::call_tool(
             &mut ax,
@@ -8034,10 +8046,11 @@ mod tests {
             undone["text"].as_str().unwrap().contains("whole month"),
             "{undone}"
         );
-        let stored: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        let personal: Value =
+            serde_json::from_str(&std::fs::read_to_string(&local).unwrap()).unwrap();
         assert_eq!(
-            stored,
-            json!({"name": "keep", "budget": {"enabled": false, "monthly": 180.0}})
+            personal,
+            json!({"budget": {"enabled": false, "monthly": 180.0}})
         );
 
         // Undo with nothing to undo succeeds and changes nothing.

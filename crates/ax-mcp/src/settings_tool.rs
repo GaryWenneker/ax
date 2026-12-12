@@ -305,9 +305,11 @@ fn get(root: &Path, global: Option<&str>) -> Result<Value, String> {
         warnings.push(err);
         json!({})
     });
-    let settings = current(&ship, &ax_json, global);
+    let view = with_local(root, &ax_json);
+    let settings = current(&ship, &view, global);
     let mut out = respond(format!("{} settings", settings.len()), settings);
     add_module_status(&mut out, &ax_json, global);
+    add_sources(&mut out, root);
     if !warnings.is_empty() {
         out["warnings"] = json!(warnings);
     }
@@ -399,10 +401,16 @@ fn set(root: &Path, params: &Value, machine: &Machine) -> Result<Value, String> 
     } else {
         json!({})
     };
-    let before = current(&ship, &ax_json, global_before.as_deref());
+    // Personal keys (the context budget) live in `.ax/settings.json`, which wins
+    // over ax.json; a folder without `.ax/` keeps them in ax.json.
+    let personal = ax_usage::local_settings::local_settings_path(root).is_some();
+    let mut local = Value::Object(ax_usage::local_settings::read_local(root));
+    let before = current(&ship, &with_local(root, &ax_json), global_before.as_deref());
     for (key, value) in values {
         if machine_field(key).is_some() {
             apply_machine(key, value, &mut machine_json)?;
+        } else if personal && key == BUDGET {
+            set_budget(key, value, &mut local)?;
         } else {
             apply(key, value, &mut ship, &mut ax_json)?;
         }
@@ -413,7 +421,17 @@ fn set(root: &Path, params: &Value, machine: &Machine) -> Result<Value, String> 
         global_before.clone()
     };
     let global = global_after.as_deref();
-    let after = current(&ship, &ax_json, global);
+    let mut view = ax_json.clone();
+    if let (Some(view), Some(local)) = (view.as_object_mut(), local.as_object()) {
+        if personal {
+            // The stored ax.json value is moved out on save; the local one decides.
+            if let Some(context) = view.get_mut("context").and_then(Value::as_object_mut) {
+                context.remove("budgetTokens");
+            }
+        }
+        ax_usage::local_settings::overlay(view, local);
+    }
+    let after = current(&ship, &view, global);
     if before.get(WEB_PORT) != after.get(WEB_PORT) {
         let listening = before
             .get(WEB_PORT)
@@ -435,7 +453,9 @@ fn set(root: &Path, params: &Value, machine: &Machine) -> Result<Value, String> 
     // ax.json is written last, under its lock and only when unchanged. Check it
     // before any other file is written, so a concurrent edit refuses the whole
     // set instead of leaving the machine config saved and ax.json not.
-    if changed.iter().any(|key| in_ax_json(key)) {
+    let local_changed = personal && changed.contains(&BUDGET);
+    let in_ax_json = |key: &&str| in_ax_json(key) && !(personal && *key == BUDGET);
+    if changed.iter().any(in_ax_json) {
         let now = serde_json::to_string(&read_ax_json(root)?).map_err(|e| e.to_string())?;
         if now != read_ax_json_text {
             return Err(
@@ -462,7 +482,7 @@ fn set(root: &Path, params: &Value, machine: &Machine) -> Result<Value, String> 
     if changed.iter().any(|key| in_ship_toml(key)) {
         ax_remote::save_ship_config(root, &ship)?;
     }
-    if changed.iter().any(|key| in_ax_json(key)) {
+    if changed.iter().any(in_ax_json) {
         // The rename above wrote the folder name to ax.json itself: that is
         // this set's own change, so the file as it is now is the baseline.
         let baseline = if changed.contains(&POLICY_DIR) {
@@ -489,6 +509,26 @@ fn set(root: &Path, params: &Value, machine: &Machine) -> Result<Value, String> 
             return Err(problem);
         }
     }
+    if local_changed {
+        let tokens = after.get(BUDGET).and_then(Value::as_u64);
+        ax_usage::local_settings::edit_personal(root, |obj| {
+            match tokens {
+                Some(tokens) => {
+                    obj.entry("context")
+                        .or_insert_with(|| json!({}))
+                        .as_object_mut()
+                        .ok_or("context is not an object")?
+                        .insert("budgetTokens".into(), json!(tokens));
+                }
+                None => {
+                    if let Some(context) = obj.get_mut("context").and_then(Value::as_object_mut) {
+                        context.remove("budgetTokens");
+                    }
+                }
+            }
+            Ok(())
+        })?;
+    }
     let text = if changed.is_empty() {
         "No changes".to_string()
     } else {
@@ -497,7 +537,25 @@ fn set(root: &Path, params: &Value, machine: &Machine) -> Result<Value, String> 
     let mut out = respond(text, after);
     out["changed"] = json!(changed);
     add_module_status(&mut out, &ax_json, global);
+    add_sources(&mut out, root);
     Ok(out)
+}
+
+/// ax.json with the personal keys of `.ax/settings.json` laid over it.
+fn with_local(root: &Path, ax_json: &Value) -> Value {
+    let mut view = ax_json.clone();
+    let local = ax_usage::local_settings::read_local(root);
+    if let Some(map) = view.as_object_mut() {
+        ax_usage::local_settings::overlay(map, &local);
+    }
+    view
+}
+
+/// Where each personal setting comes from: `.ax/settings.json`, `ax.json` or the default.
+fn add_sources(out: &mut Value, root: &Path) {
+    out["sources"] = json!({
+        BUDGET: ax_usage::local_settings::source_of(root, BUDGET).label(),
+    });
 }
 
 /// Writes the changed machine keys into `~/.ax/config.json` under its lock,
@@ -1674,6 +1732,40 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(dir.path().join("ax.json")).unwrap())
                 .unwrap();
         assert_eq!(stored["context"], json!({"memoryTokens":500}));
+    }
+
+    #[test]
+    fn in_a_project_the_context_budget_is_personal_and_wins_over_ax_json() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".ax")).unwrap();
+        std::fs::write(
+            dir.path().join("ax.json"),
+            r#"{"context":{"memoryTokens":500,"budgetTokens":4000}}"#,
+        )
+        .unwrap();
+        let out = run(dir.path(), json!({"action": "get"})).unwrap();
+        assert_eq!(out["settings"][BUDGET], json!(4000));
+        assert_eq!(out["sources"][BUDGET], json!("ax.json"));
+
+        let out = set_one(dir.path(), BUDGET, json!(8000)).unwrap();
+        assert_eq!(out["settings"][BUDGET], json!(8000));
+        assert_eq!(out["sources"][BUDGET], json!(".ax/settings.json"));
+        // Moved out of the shared file; every other key stays there.
+        assert_eq!(ax_json(dir.path()), json!({"context":{"memoryTokens":500}}));
+        let local: Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.path().join(".ax/settings.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(local["context"]["budgetTokens"], json!(8000));
+        // The engine reads the local value.
+        assert_eq!(
+            ax_usage::load_settings(Some(dir.path())).context_budget_tokens,
+            Some(8000)
+        );
+
+        let out = set_one(dir.path(), BUDGET, Value::Null).unwrap();
+        assert_eq!(out["settings"][BUDGET], Value::Null);
+        assert_eq!(out["sources"][BUDGET], json!("default"));
     }
 
     #[test]
