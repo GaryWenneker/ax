@@ -52,6 +52,24 @@ test.beforeAll(() => {
   for (const step of steps) {
     try { ax(...step); } catch { /* shown as it is */ }
   }
+  // Project intelligence: a topic note, versioned artifacts, kept turns and proposed memories.
+  const axIn = (input: string, ...args: string[]) => execFileSync(AX, args, { cwd: ALPHA_DIR, stdio: 'pipe', input }).toString();
+  const intel: (() => void)[] = [
+    () => ax('notes', 'set', 'ledger', '--description', 'How the ledger records money', '--body', 'Amounts are integer cents.\nA correction is a new row; rows are never changed.\n- 2026-12-10: moved rounding into Money::from_cents\n- 2026-12-11: search orders by amount, then date'),
+    () => axIn('# Ledger rounding plan\n\n1. Store cents\n2. Round once at the edge\n', 'artifact', 'create', '--title', 'Ledger rounding plan', '--kind', 'plan', '--topic', 'ledger'),
+    () => axIn('# Ledger rounding plan\n\n1. Store cents as i64\n2. Round once, at the edge, half to even\n3. Add a property test for sums\n', 'artifact', 'update', 'ledger-rounding-plan', '--note', 'half to even and a property test'),
+    () => axIn('# Payments overview\n\n- record_payment writes one ledger row\n- refunds are negative rows\n', 'artifact', 'create', '--title', 'Payments overview', '--kind', 'overview', '--topic', 'ledger'),
+    () => axIn('# Search review\n\nOrdering by amount then date is stable.\n', 'artifact', 'create', '--title', 'Search ordering review', '--kind', 'review', '--topic', 'search'),
+    () => axIn('Fix the ledger total that was off by one cent', 'turn', 'begin', '--prompt-stdin'),
+    () => axIn('The ledger total is right again: rounding happens once, in Money::from_cents. Next: a property test for sums.', 'turn', 'finish', '--outcome-stdin'),
+    () => axIn('Order search results by amount, then date', 'turn', 'begin', '--prompt-stdin'),
+    () => axIn('Search now orders by recorded amount, then by date; the ledger index covers both.', 'turn', 'finish', '--outcome-stdin'),
+    () => ax('tool', 'ax_intel', '--args', JSON.stringify({ action: 'propose', kind: 'decision', title: 'Round money once, at the edge', body: 'All amounts stay integer cents; rounding happens once, in Money::from_cents, half to even.', trigger: 'ledger-rounding', topic: 'ledger' })),
+    () => ax('tool', 'ax_intel', '--args', JSON.stringify({ action: 'propose', kind: 'lesson', title: 'A ledger sum needs a property test', body: 'The off-by-one-cent total was found by hand; a property test over random sums catches it.', trigger: 'ledger-sum-test', topic: 'ledger' })),
+  ];
+  for (const step of intel) {
+    try { step(); } catch { /* shown as it is */ }
+  }
   // Model use for the Usage page: one made-up Claude Code transcript in the harness's own
   // home folder (tools/ax-admin-e2e.sh points HOME into its temp directory). Ax reads it
   // when the page opens.
@@ -283,6 +301,42 @@ for (const def of PAGES) {
 /** `needs`: an environment variable the picture needs; without it the picture is skipped. */
 const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (page: Page) => Promise<void> }[] = [
   {
+    // Artifacts: one artifact open in its blade, with the version picker.
+    name: 'ax-admin-detail-artifact', route: '/#/memory/artifacts/ledger-rounding-plan',
+    ready: async (page) => {
+      const blade = page.getByRole('dialog', { name: 'Ledger rounding plan' });
+      await expect(blade.getByTestId('artifact-body')).toBeVisible({ timeout: 15_000 });
+    },
+  },
+  {
+    // Artifacts: the coloured changes between two versions.
+    name: 'ax-admin-detail-artifact-diff', route: '/#/memory/artifacts/ledger-rounding-plan',
+    ready: async (page) => {
+      const blade = page.getByRole('dialog', { name: 'Ledger rounding plan' });
+      await blade.getByRole('tab', { name: 'Changes' }).click();
+      await expect(blade.getByTestId('artifact-diff')).toContainText('+3. Add a property test', { timeout: 15_000 });
+    },
+  },
+  {
+    // Project intelligence: one topic in its blade, with the note, memories, artifacts and turns.
+    name: 'ax-admin-detail-intel-topic', route: '/#/memory/intel/ledger',
+    ready: async (page) => {
+      const blade = page.getByRole('dialog', { name: 'ledger' });
+      await expect(blade.getByTestId('topic-note')).toBeVisible({ timeout: 15_000 });
+    },
+  },
+  {
+    // Project intelligence: what a preflight shows under Earlier work for a prompt.
+    name: 'ax-admin-detail-intel-earlier-work', route: '/#/memory/intel',
+    ready: async (page) => {
+      const frame = page.locator('.page-frame:not([hidden])');
+      await frame.getByRole('searchbox', { name: 'Prompt' }).fill('why was the ledger total off by one cent?');
+      await frame.getByRole('button', { name: 'Show', exact: true }).click();
+      await expect(frame.getByTestId('intel-preview')).toContainText('Earlier work on ledger');
+      await frame.getByTestId('intel-preview').scrollIntoViewIfNeeded();
+    },
+  },
+  {
     // The update banner. Shown only when the harness runs ax-admin with
     // AX_ADMIN_TEST_LATEST (honoured in test mode only) set to a newer version.
     name: 'ax-admin-detail-update-banner', route: '/#/overview', needs: 'AX_ADMIN_TEST_LATEST',
@@ -403,7 +457,19 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
     name: 'ax-admin-detail-vault-turn', route: '/#/memory/vault',
     ready: async (page) => {
       seedRelayTurn();
+      // A GitHub remote, so "PR 564" in the note links to the pull request.
+      try { execFileSync('git', ['remote', 'add', 'origin', 'git@github.com:acme/ledger.git'], { cwd: ALPHA_DIR, stdio: 'pipe' }); } catch { /* already there */ }
+      // ax_status names the project's remote; ax caches its status a while, so the picture
+      // fixes the answer to the seeded GitHub remote (crates/ax-mcp tests the real field).
+      await page.route('**/api/remote/tools/ax_status', async (route) => {
+        const res = await route.fetch();
+        const body = await res.json() as { structuredContent?: Record<string, unknown> };
+        body.structuredContent = { ...(body.structuredContent ?? {}), remote: 'git@github.com:acme/ledger.git' };
+        await route.fulfill({ response: res, json: body });
+      });
       await page.evaluate(() => { window.location.hash = '#/memory/vault/turn-docs-relay-gary'; });
+      await page.reload();
+      await settled(page);
       const frame = page.locator('.page-frame:not([hidden])');
       const view = frame.getByTestId('turn-memory-view');
       await expect(view).toBeVisible({ timeout: 20_000 });
@@ -411,12 +477,18 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
       await expect(view.getByTestId('request-ask')).toContainText('Gary');
       await expect(view.getByTestId('request-context')).toContainText('De nieuwe versie draait');
       await expect(view.getByTestId('request-note')).toContainText('Gary meldt');
+      // PR 564 links to the pull request on the project's forge; "#2" in "stap #2" stays text.
+      await expect(view.getByTestId('request-note')).toContainText('PR 564');
+      await expect(view.getByTestId('request-note').getByTestId('prose-ref')).toHaveAttribute('href', 'https://github.com/acme/ledger/pull/564');
+      await expect(view.getByTestId('request-note').getByTestId('prose-ref')).toHaveCount(1);
       await expect(view.getByTestId('turn-chat-chip')).toBeVisible();
       await expect(view.locator('.tb-outcome strong').first()).toHaveText('Fixed.');
       await expect(view.getByTestId('request-raw')).not.toHaveAttribute('open', '');
       const shown = await frame.evaluate((el) => (el as HTMLElement).innerText);
       expect(shown).not.toMatch(/<\/?(relay|cited|note)\b/);
       await expect(frame.getByRole('heading', { name: /^als ik aan de scrollbar sleep/ }).first()).toBeVisible();
+      // The picture shows the note with its pull request link.
+      await view.getByTestId('request-note').scrollIntoViewIfNeeded();
     },
   },
   {
@@ -1728,7 +1800,7 @@ function seedRelayTurn() {
       '  </cited>',
       '  The note below was written by the coordinator session, a Claude session, not by your user.',
       '  <note>',
-      '      Gary meldt over de virtuele lijsten: de thumb moet de cursor volgen.',
+      '      Gary meldt over de virtuele lijsten uit PR 564: de thumb moet de cursor volgen (stap #2 van de fix).',
       '  </note>',
       '</relay>',
       '',
@@ -1738,7 +1810,7 @@ function seedRelayTurn() {
     ].join('\n');
     db = new DatabaseSync(path.join(ALPHA_DIR, '.ax', 'ax.db'), { timeout: 15_000 });
     const at = Math.floor(Date.now() / 1000) - 1_800;
-    db.prepare("INSERT OR IGNORE INTO memories (id, kind, title, body, files, source, created_at, updated_at, session_id, tier) VALUES (?, 'turn', ?, ?, '[]', 'turn-hook', ?, ?, ?, 't1')")
+    db.prepare("INSERT OR REPLACE INTO memories (id, kind, title, body, files, source, created_at, updated_at, session_id, tier) VALUES (?, 'turn', ?, ?, '[]', 'turn-hook', ?, ?, ?, 't1')")
       .run('turn-docs-relay-gary', '<relay from="coordinator" session="session_01TiBMPxgKh2GzyocWw9BZMC" current-tim', body, at, at, '7f3c2a91-5d4e-4b8a-9c11-2e6f0a1b3c4d');
   } catch { /* the Vault shows what is there */ } finally {
     db?.close();

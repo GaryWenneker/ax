@@ -14,6 +14,10 @@
 
 **Inject fallback:** If step 1 returns no `<ax_policy>` inject (empty `rules`), call `ax_skill("startup")` once before other work.
 
+## Topic notes (automatic)
+
+After every turn ax itself adds durable lines to the topic notes in `.ax/memory/` (per person, outside git): a directive the user stated, approved specs and rules, and vault decisions with a trigger, each line with its source (session and turn, spec revision, rule id, memory). Add topic knowledge yourself with `ax_remember` `topic` (CLI `ax remember --topic <topic>`) or the skill `capture`. Never a line without a source, never from a draft, never a secret.
+
 ## Directive capture
 
 When the user states a durable rule — `je moet`, `altijd`, `nooit`, `voortaan`, `always`, `never`, `you must`, `@rule` — persist it. `ax_preflight` sets `directiveDetected` and returns a ready `captureProposal` (rule + `questions`). Ask each question, then call `ax_policy_capture(action="save", rule)` after the user confirms. This works even if the project has no policy yet — the first save bootstraps it. Never silently ignore such a directive.

@@ -22,6 +22,7 @@ import Icon from '../ui/Icon';
 import { useFirstRow } from '../useFirstRow';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
 import { UI_LOCALE } from '../locale.ts';
+import { RefLinks } from '../projectRepo';
 
 /** Calls per read: the window of the list fetched at a time. */
 const PAGE = 100;
@@ -443,6 +444,7 @@ function CallExchange({ entry }: { entry: LogEntry }) {
         <section className="log-exchange" data-testid="call-log-detail-prompt">
           <h4><Icon name="comment" /> Prompt{prompt.fromOrigin && shown.originCallId !== null ? <span className="hint"> · from call #{shown.originCallId}, which this call follows up</span> : null}</h4>
           <CallText className="log-exchange-code" text={prompt.text} label="The user prompt" />
+          <RefLinks text={prompt.text} />
         </section>
       )}
       {call?.requestPreview && <section className="log-exchange"><h4>Sent to ax</h4><CallText className="log-exchange-code" text={call.requestPreview} label="What the caller sent" /></section>}

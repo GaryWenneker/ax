@@ -261,11 +261,12 @@ test('history: all time is one list of weeks from the first chat or commit, read
     // From the first commit (or an older first chat) to today: the 156 weeks since it.
     expect(total).toBeGreaterThanOrEqual(156);
     expect(total).toBeLessThan(1000);
-    // Only the weeks in view are drawn and read.
+    // Only the weeks in view are drawn and read: a screenful (a quiet week is one short line,
+    // so up to some thirty), never the 156.
     const drawn = await weeks.locator('li.hx-week').count();
-    expect(drawn).toBeLessThanOrEqual(Math.min(total, 8));
+    expect(drawn).toBeLessThanOrEqual(40);
     const windows = reads.filter((r) => r.includes('"since"'));
-    expect(windows.length).toBeLessThanOrEqual(Math.min(total, 8));
+    expect(windows.length).toBeLessThanOrEqual(40);
     report.history = { weeks: total, drawn, weekReads: windows.length };
     if (SHOTS) await page.screenshot({ path: `${SHOTS}/ax-admin-page-memory-history.png` });
   }
@@ -279,7 +280,16 @@ test('history: all time is one list of weeks from the first chat or commit, read
  */
 async function dragScrollbar(page: Page, scroller: Locator, { steps = 24, measured = false } = {}) {
   await scroller.evaluate((el) => { el.scrollTop = 0; });
-  await page.waitForTimeout(400);
+  // The list settles first (rows read, measured heights taken in at rest), as before a person grabs it.
+  await scroller.evaluate((el) => new Promise<void>((done) => {
+    let last = el.scrollHeight;
+    let since = performance.now();
+    const look = () => {
+      if (el.scrollHeight !== last) { last = el.scrollHeight; since = performance.now(); }
+      if (performance.now() - since > 800) done(); else setTimeout(look, 50);
+    };
+    look();
+  }));
   const box = await scroller.boundingBox();
   if (!box) throw new Error('the list has no box');
   const geo = await scroller.evaluate((el) => {
@@ -300,7 +310,7 @@ async function dragScrollbar(page: Page, scroller: Locator, { steps = 24, measur
   let slowest = 0;
   for (let i = 1; i <= steps + 2; i += 1) {
     const dy = Math.round((track * i) / steps);
-    await page.mouse.move(x, y0 + dy, { steps: 2 });
+    await page.mouse.move(x, y0 + dy);
     // Read once the browser took in the move: the position has left the last one (or a second
     // passed, at the end of the track) and holds for a frame. How long that took is the lag.
     const [top, height, ms] = await scroller.evaluate((el, last) => new Promise<number[]>((done) => {
@@ -325,20 +335,20 @@ async function dragScrollbar(page: Page, scroller: Locator, { steps = 24, measur
   // few px after the press); every step in between must lie on it, in px of thumb travel.
   // Left out: the first step (the browser takes up the grab) and any step where the thumb meets the
   // end of its track (the position is clamped there).
-  const inside = samples.filter((s) => s.top > 0 && s.top < max - 1);
-  const rates = inside.slice(1).map((s, i) => (s.top - inside[i]!.top) / (s.dy - inside[i]!.dy)).sort((x, y) => x - y);
-  const usual = rates[Math.floor(rates.length / 2)] ?? 0;
-  // The thumb meets the end of its track where a step moves the list much less than the usual step.
-  const meets = inside.findIndex((s, i) => i > 0 && (s.top - inside[i - 1]!.top) / (s.dy - inside[i - 1]!.dy) < usual * 0.9);
-  const moving = inside.slice(1, meets > 0 ? meets - 1 : undefined);
-  expect(moving.length, 'steps between the top and the end').toBeGreaterThan(steps / 2);
+  // The thumb's track ends one thumb length (at least the browser's 20 px) above the bottom of the
+  // view; steps past that are clamped. The first step is left out too (the browser takes up the grab).
+  const thumb = Math.max(20, (geo.ch * geo.ch) / geo.sh);
+  const trackEnd = geo.ch - thumb - 8;
+  const moving = samples.filter((s) => s.top > 0 && s.dy < trackEnd).slice(1);
+  const where = `${await scroller.getAttribute('class')}: ${JSON.stringify(samples.map((s) => [s.dy, s.top]))}`;
+  expect(moving.length, `steps between the top and the end (${where})`).toBeGreaterThan(steps / 2);
   const a = moving[0]!;
   const z = moving[moving.length - 1]!;
   const ratio = (z.top - a.top) / (z.dy - a.dy);
   expect(ratio).toBeGreaterThan(0);
   let worst = 0;
   for (const s of moving) worst = Math.max(worst, Math.abs((s.top - a.top) / ratio - (s.dy - a.dy)));
-  expect(worst, 'px between the cursor and the thumb').toBeLessThan(3);
+  expect(worst, `px between the cursor and the thumb (${where})`).toBeLessThan(3);
   // A drag to the bottom ends at the very end of the list (the browser may place the last few px,
   // less than one px of thumb travel, a frame after the thumb meets the end of its track).
   expect(max - samples[samples.length - 1]!.top, 'px short of the end while the thumb is held').toBeLessThan(Math.max(2, ratio));
@@ -400,4 +410,66 @@ test('dragging the scrollbar: the thumb stays under the cursor and reaches the e
   const weekTotal = Number(await weeks.getAttribute('data-total'));
   await expect(weeks.locator(`li.hx-week[data-vindex="${weekTotal - 1}"]`)).toBeVisible({ timeout: 20_000 });
   report.drags = drags;
+});
+
+test('history: weeks scrolled to show their answer within a second; a slow week waits alone and a hung one says so', async ({ page }) => {
+  test.setTimeout(180_000);
+  await page.addInitScript(() => { (window as unknown as { __axReadTimeoutMs: number }).__axReadTimeoutMs = 2_000; });
+  // While `holding`, every week read hangs for 4 s; how many hang at once is counted.
+  let holding = false;
+  let held = 0;
+  let mostAtOnce = 0;
+  const weekReads: string[] = [];
+  await page.route('**/remote/tools/ax_history', async (route) => {
+    const body = route.request().postData() ?? '';
+    const since = /"since":"([0-9-]+)"/.exec(body)?.[1] ?? null;
+    if (since) weekReads.push(since);
+    if (since && holding) {
+      held += 1;
+      mostAtOnce = Math.max(mostAtOnce, held);
+      await new Promise((r) => setTimeout(r, 4_000));
+      held -= 1;
+    }
+    await route.continue().catch(() => undefined);
+  });
+  await connect(page);
+  await page.goto('/#/memory/history');
+  const weeks = frame(page).locator('ol.hx-weeks.vlist');
+  await expect(weeks).toBeVisible({ timeout: 30_000 });
+  await expect(weeks.locator('li.hx-week').first().locator('[aria-busy=true]')).toHaveCount(0, { timeout: 10_000 });
+  const content = page.locator('.content');
+
+  // Scroll down step by step through forty weeks: after every step the weeks in view show their
+  // answer (no placeholder left) within a second.
+  const timings: number[] = [];
+  for (let step = 0; step < 60 && (await weeks.locator('li.hx-week[data-vindex="40"]').count()) === 0; step += 1) {
+    await content.evaluate((el) => { el.scrollTop += 400; });
+    const t0 = Date.now();
+    await expect(weeks.locator('[aria-busy=true]')).toHaveCount(0, { timeout: 5_000 });
+    timings.push(Date.now() - t0);
+  }
+  expect(await weeks.locator('li.hx-week[data-vindex="40"]').count(), 'scrolled forty weeks back').toBe(1);
+  // Nine in ten steps within a second; a rare step may wait for the chat-folder scan ax makes
+  // at most every 20 s.
+  const sorted = [...timings].sort((x, y) => x - y);
+  expect(sorted[Math.floor(sorted.length * 0.9)]!, 'ms until a scrolled-to week shows data (p90)').toBeLessThan(1_000);
+  expect(sorted[sorted.length - 1]!, 'ms until a scrolled-to week shows data (slowest)').toBeLessThan(3_000);
+
+  // Reads that hang: at most three at once, and past the time limit (2 s here) each week says so,
+  // with Try again, never a placeholder for ever.
+  holding = true;
+  await content.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  const failed = weeks.locator('.hx-week-failed');
+  await expect(failed.first()).toBeVisible({ timeout: 8_000 });
+  await expect(failed.first()).toContainText('No answer within 2 s');
+  expect(mostAtOnce, 'week reads in flight at once').toBeLessThanOrEqual(3);
+  holding = false;
+  await failed.first().getByRole('button', { name: 'Try again' }).click();
+  await expect(failed).toHaveCount(0, { timeout: 5_000 });
+
+  // The end of the list says where history starts; no placeholder stays.
+  await expect(frame(page).getByTestId('history-start')).toBeVisible({ timeout: 10_000 });
+  await expect(frame(page).getByTestId('history-start')).toContainText('Start of history');
+  await expect(weeks.locator('[aria-busy=true]')).toHaveCount(0, { timeout: 5_000 });
+  report.historyWeeks = { msUntilData: timings, weekReads: weekReads.length, mostAtOnce };
 });

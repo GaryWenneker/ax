@@ -282,6 +282,42 @@ What each action does:
 
 ![An environment opened: what runs, and its commands for macOS, each starting with cd into the folder](/screenshots/ax-admin-environments-detail.png)
 
+### When ax isn't running
+
+When the ax AX Admin looks at does not answer, every page shows **ax isn't running · Start ax** above the usual "is unavailable" message, with the folder and the port. **Start ax** starts that environment the same way **Start** on the Environments page does and connects again once it answers; when it fails, the banner shows why, with the last lines of its log. An ax managed by launchd, systemd, a Windows service or ax-stack is not started from here: the banner names the manager instead. For a port on this computer that is not in the list yet, the banner asks for the folder first and adds it to Environments.
+
+![ax isn't running · Start ax, with the folder and port of the environment](/screenshots/ax-admin-start-ax.png)
+
+### Initialize a project
+
+**Initialize a project…** (on the Environments page and the connect screen, and **Initialize project…** in an environment's drawer) runs `ax init` in a folder on this computer without a terminal. A saved environment whose folder has no ax project yet shows **Not initialized** and **Initialize** instead of **Start**.
+
+![A folder that was never initialized: Not initialized, with Initialize instead of Start](/screenshots/ax-admin-init-not-initialized.png)
+
+The blade asks for:
+
+- **Folder**: the full path, with the folders you initialized before and the ones AX Admin knows as suggestions.
+- **Skills and rules**: the `ax init --profile`: Clean (the default), Recommended or Full.
+- **IDEs and agents to connect**: **Let ax choose** (the IDEs saved for the project, else the ones found on this computer), or tick them yourself; none ticked connects none.
+- **Monorepo** (`--workspace`), and **Serve it for AX Admin on port** with a free port suggested: this also runs `ax mcp remote init`, which writes `.ax/remote-mcp.json` with an admin key. AX Admin keeps that key in memory to connect and never shows it or sends it to the browser.
+- Git hooks are always installed by `ax init` (after commit, merge and checkout); the status line is not an option yet.
+
+Under the options it shows the exact commands for the shell of this computer, starting with `cd` into the folder. **Initialize** runs them and shows their output while they run.
+
+![Initialize a project: folder, skills and rules, IDEs, monorepo and serving port](/screenshots/ax-admin-init-blade.png)
+
+When it is done, **Start and connect** adds the folder to Environments (or uses the one that is there), starts it and switches AX Admin to it.
+
+![Done: the commands and their output, with Start and connect](/screenshots/ax-admin-init-done.png)
+
+Safety:
+
+- A folder that already has `.ax` is refused unless you tick **Re-run on an existing project**. `ax init` then only syncs: `.ax`, `ax.db` and an existing `.ax/remote-mcp.json` stay as they are. AX Admin never passes `--force`.
+- The folder must be an existing absolute path; the root of the disk and your home folder are refused.
+- Init runs through AX Admin's own loopback API with its request token, like Start and Stop, and only on this computer.
+
+![An existing project: refused until Re-run on an existing project is ticked](/screenshots/ax-admin-init-rerun.png)
+
 Every action is a request to AX Admin's own loopback address with its request token, like every other change; nothing else on the network can start or stop an ax. Tested on macOS; the Linux (`ss`, `/proc`, systemd) and Windows (`netstat`, PowerShell, `tasklist /svc`) paths are written for those systems but not yet run there.
 
 ## Where credentials are kept
@@ -323,7 +359,7 @@ The sidebar follows the Command Center (`ax web`): first what you manage (policy
 | | Architecture | `ax_graph`, `ax_insights`, `ax_report` | Map: the code graph as a live force layout (hover, select, filter, density, as-of, domain overlay, export); Insights: subsystems, the most connected symbols and surprising links; Report: the architecture report |
 | | Files | `ax_files` (admin) | The indexed files as a tree, with language, size, symbols and parse problems per file |
 | Reference | Vault | `ax_memory_manage`, `ax_recall`, `ax_history`, `ax_remember` | The memories kept on purpose, newest first, each with the icon and name of its kind. **Scope** switches to the records ax writes by itself (turns, graph changes, file changes) or to everything; the kind menu lists every kind with its count, next to filters by text and on/off, and a memory opens with its full text; a memory names the session it was stored in, with jumps to that session, to its other memories and to its calls; with write access switch off, edit, forget and add; **Ask by meaning** finds memories that answer a question; an open memory shows "Context per recall": its tokens split into title, text, tags and files |
-| | History | `ax_history`, `ax_recall` | What was done when: one search box for a question in your own words, a topic, file, symbol or commit; period buttons (All time, Today, Yesterday, This week, Last week, Last 30 days, This month, Last month, Dates) and filters for agent, folder or project, commit and session. With an empty box a timeline per day, its header sticky with the day's counts: chats with agent, folder and requests, commits with short hash, subject and repository, and three or more commits in a row folded into a burst; an open chat shows its requests and answers, the files it touched, the commits that followed, its memories and its session by name; older weeks load while scrolling. A question gets a written answer above the chats, commits and memories it found. See [What did I do when?](/guides/memory/#what-did-i-do-when) |
+| | History | `ax_history`, `ax_recall` | What was done when: one search box for a question in your own words, a topic, file, symbol or commit; period buttons (All time, Today, Yesterday, This week, Last week, Last 30 days, This month, Last month, Dates) and filters for agent, folder or project, commit and session. With an empty box a timeline per day, its header sticky with the day's counts: chats with agent, folder and requests, commits with short hash, subject and repository, and three or more commits in a row folded into a burst; an open chat shows its requests and answers, the files it touched, the commits that followed, its memories and its session by name; older weeks are read as they scroll into view. A question gets a written answer above the chats, commits and memories it found. See [What did I do when?](/guides/memory/#what-did-i-do-when) |
 | | Project memory | `ax_project_memory` | The [project memory](/guides/project-memory/) of `.ax/memory/`: the index, open, edit and delete a note, **New note**, and **What an agent gets** to preview the preflight block for a prompt. Changes need write access |
 | | Sessions | `ax_sessions` (admin), else `ax_session`, `ax_durable` | With the admin grant: every agent session of the project with its objective, agent, model, decisions, open questions, files and the memories it left behind. A session opens with "Context from ax": the tokens ax put into the agent's context, as a total, one stacked bar and a row per part (policy, code graph, memory, session notes, cache reads, specs, other) that opens to its tools; turns and list rows carry the same count as a badge. A session also shows its own rows of the call log, with a jump to the Call log and to its memories in the Vault. Without it: this connection's own working context |
 | Activity | Call log | `ax_logs` (admin) | MCP calls handled for this project: time, tool, result, duration, tokens and characters sent, tokens saved and file reads avoided; filter by tool, session or failures, a compact table per tool; a call of a known session opens with "Context at this call": what ax had put into that session's context up to and including the call, split the way a session's "Context from ax" is, with the part and the tool of the call marked and opened; a call opens with what was sent to ax and what ax answered, secrets masked and shown as what it is: JSON pretty-printed and coloured, also a piece of a larger JSON that does not parse on its own (an `ax_expand` page, a clipped preview), XML coloured (a long line of it put on lines, also a piece of a document, and XML tags around plain text such as a wrapped prompt), YAML front matter coloured, and Markdown formatted with headings, lists, coloured code blocks and links that open in a new tab; its savings and jumps to its session and to that session's memories; every session shows by its name (its title or first request) with its short id beside it, never as a bare id; in Hardcore mode **Raw data** shows the whole record as a tree that scrolls both ways inside its frame; a call an ax part made itself (ax-admin, `ax_sync`, `ax_offline` and the other upkeep tools) carries the tag **internal** and counts in no total |
@@ -620,7 +656,8 @@ Every list in ax-admin is a virtual list: you scroll through all of it at once, 
 - **New rows do not move what you read.** The Call log and Runs are pinned to the newest row when you opened them. Calls and runs that come later join at the top when the top of the list is in view; while you are further down, the Call log says **Newer calls arrived** and **Show newer calls** takes them in.
 - **An empty Session cell** means ax recorded no session for that call: it was logged before ax kept the session with each call, or its client named none.
 - **Sorting and filters start the list again** at the top, with the new total. On the Call log, **Only failed** and **Only saving** are filtered by the server, over every call.
-- **History** is one list of weeks from the first chat or commit ax knows of (`ax_history` with `first: true`) to today; only the weeks in view are read.
+- **History** is one list of weeks from the first chat or commit ax knows of (`ax_history` with `first: true`) to today; only the weeks in view are read, each with one `ax_history` call for its dates (never a model answer). A week without chats or commits is one compact **No activity** line, a week that could not be read in 15 seconds says so with **Try again**, and the list ends with **Start of history** and its date.
+- **Reads wait their turn.** A list reads at most three windows at once; a window that leaves the view before its turn is not read. AX Admin gets whole answers from ax, without the context-cache stub an agent gets, so a window is one call.
 
 Lists the page already holds (search results, a file's symbols, usage per tool) are drawn the same way once they have more than 80 rows. Only sets that are small by nature, such as the sections of Settings or the legend beside a chart, are shown whole.
 

@@ -140,9 +140,20 @@ const AB_REF = /\bAB#(\d{1,7})\b/g;
 const WI_WORDS = /\b(?:work\s*item|werk\s*item)\s*#?(\d{1,7})\b/gi;
 // "(#42)" or "#42" alone: a GitHub pull request or issue; on Azure DevOps a work item.
 const HASH_REF = /(^|[\s(,[])#(\d{1,7})\b/g;
+// "acme/app#564": a pull request or issue of a named GitHub repository.
+const REPO_REF = /(?<![\w./-])([A-Za-z0-9][\w.-]*)\/([\w.-]+)#(\d{1,7})\b/g;
+// In prose a bare "#12" is a reference only when the words around it say so:
+// "(#12)", "fixes #12", "issue #12", "see #12". "step #2" and "## Heading" are not.
+const PROSE_HASH_LEAD = /\b(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?|see|issue|issues|ticket|bug|refs?|merged|via)\s*$/i;
+
+/** How `locateRefs` reads text: a commit subject or branch, or free prose (Markdown, notes). */
+export interface RefOptions {
+  /** Free text: a bare `#12` links only in "(#12)" or after words such as "fixes", "issue", "see". */
+  prose?: boolean;
+}
 
 /** Where each reference sits in `text`, in order, overlapping ones left out. */
-function locateRefs(text: string, repo: RepoWeb | null): { at: number; end: number; ref: Ref }[] {
+function locateRefs(text: string, repo: RepoWeb | null, opts: RefOptions = {}): { at: number; end: number; ref: Ref }[] {
   const found: { at: number; end: number; ref: Ref }[] = [];
   const taken: [number, number][] = [];
   const free = (at: number, end: number) => !taken.some(([a, b]) => at < b && end > a);
@@ -174,9 +185,20 @@ function locateRefs(text: string, repo: RepoWeb | null): { at: number; end: numb
     const n = Number(m[1]);
     add(m.index!, m.index! + m[0].length, { kind: 'workitem', number: n, label: `#${n}`, url: repo?.forge === 'azure' ? refUrl(repo, 'workitem', n) : null, forge: 'azure' });
   }
+  for (const m of text.matchAll(REPO_REF)) {
+    const n = Number(m[3]);
+    const same = repo?.forge === 'github' && repo.url.toLowerCase().endsWith(`/${m[1]}/${m[2]}`.toLowerCase());
+    const host = same ? repo!.url : `https://github.com/${m[1]}/${m[2]}`;
+    // GitHub sends /issues/N on to the pull request when N is one.
+    add(m.index!, m.index! + m[0].length, { kind: 'issue', number: n, label: m[0], url: `${host}/issues/${n}`, forge: 'github' });
+  }
   for (const m of text.matchAll(HASH_REF)) {
     const at = m.index! + m[1]!.length;
     const n = Number(m[2]);
+    if (opts.prose) {
+      const inParens = m[1] === '(' && text[m.index! + m[0].length] === ')';
+      if (!inParens && !PROSE_HASH_LEAD.test(text.slice(0, at))) continue;
+    }
     // "(#564)" closing a GitHub commit subject is the pull request it was merged by.
     const merged = repo?.forge === 'github' && m[1] === '(' && text[m.index! + m[0].length] === ')';
     const kind: RefKind = repo?.forge === 'azure' ? 'workitem' : merged ? 'pr' : 'issue';
@@ -191,9 +213,9 @@ function locateRefs(text: string, repo: RepoWeb | null): { at: number; end: numb
  * order they appear. Full URLs are kept as they are; numbers get the page of
  * `repo` when it is known.
  */
-export function findRefs(text: string, repo: RepoWeb | null = null): Ref[] {
+export function findRefs(text: string, repo: RepoWeb | null = null, opts: RefOptions = {}): Ref[] {
   const seen = new Set<string>();
-  return locateRefs(text, repo).map((f) => f.ref).filter((r) => {
+  return locateRefs(text, repo, opts).map((f) => f.ref).filter((r) => {
     const key = `${r.kind === 'issue' ? 'pr' : r.kind}|${r.number}`;
     if (seen.has(key)) return false;
     seen.add(key);
@@ -209,10 +231,10 @@ export type RefSegment = { text: string; ref: null } | { text: string; ref: Ref 
  * "Ledger in cents (#42)" or "Merge pull request #12 from acme/x" can show its
  * references as links where they stand.
  */
-export function refSegments(text: string, repo: RepoWeb | null = null): RefSegment[] {
+export function refSegments(text: string, repo: RepoWeb | null = null, opts: RefOptions = {}): RefSegment[] {
   const out: RefSegment[] = [];
   let from = 0;
-  for (const { at, end, ref } of locateRefs(text, repo)) {
+  for (const { at, end, ref } of locateRefs(text, repo, opts)) {
     if (at > from) out.push({ text: text.slice(from, at), ref: null });
     out.push({ text: text.slice(at, end), ref });
     from = end;

@@ -88,6 +88,94 @@
       "readActions": []
     },
     {
+      "answers": "versioned documents of the project: plans, reports, overviews and their versions",
+      "cli": "ax artifact",
+      "description": "Versioned documents in .ax/artifacts/<slug>/ (outside git)",
+      "inputSchema": {
+        "properties": {
+          "action": {
+            "enum": [
+              "list",
+              "search",
+              "get",
+              "create",
+              "update",
+              "diff",
+              "restore",
+              "delete"
+            ],
+            "type": "string"
+          },
+          "body": {
+            "description": "create/update: the whole text (Markdown)",
+            "type": "string"
+          },
+          "from": {
+            "description": "diff: older version (default to-1)",
+            "type": "number"
+          },
+          "kind": {
+            "enum": [
+              "plan",
+              "report",
+              "overview",
+              "spec",
+              "review",
+              "notes",
+              "document"
+            ],
+            "type": "string"
+          },
+          "limit": {
+            "type": "number"
+          },
+          "note": {
+            "description": "update: what changed, in a few words",
+            "type": "string"
+          },
+          "offset": {
+            "type": "number"
+          },
+          "query": {
+            "description": "search: words of title, topic or text",
+            "type": "string"
+          },
+          "slug": {
+            "description": "The artifact's name, as list shows it",
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "to": {
+            "description": "diff: newer version (default newest)",
+            "type": "number"
+          },
+          "topic": {
+            "description": "Project note topic, e.g. release-flow",
+            "type": "string"
+          },
+          "version": {
+            "description": "get/restore: the version",
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "intents": [
+        "notes",
+        "specs"
+      ],
+      "kind": "fact",
+      "name": "ax_artifact",
+      "readActions": [
+        "list",
+        "search",
+        "get",
+        "diff"
+      ]
+    },
+    {
       "answers": "the budget decision and month-to-date spend",
       "cli": "ax budget",
       "description": "Local budget decision (allow, warn, or deny) with the stored settings and month-to-date spend",
@@ -153,7 +241,7 @@
     {
       "answers": "the context and file-token caches",
       "cli": "ax cache",
-      "description": "Context-cache and file-token-cache status",
+      "description": "Context-cache and file-token-cache counts",
       "inputSchema": {
         "properties": {
           "session": {
@@ -536,6 +624,15 @@
       "description": "When did I change X, or what was done in a period? Dated turns, chats and commits, newest first",
       "inputSchema": {
         "properties": {
+          "action": {
+            "enum": [
+              "import",
+              "unassigned",
+              "assign",
+              "drop"
+            ],
+            "type": "string"
+          },
           "agent": {
             "type": "string"
           },
@@ -549,6 +646,9 @@
           "conversations": {
             "type": "boolean"
           },
+          "dataBase64": {
+            "type": "string"
+          },
           "depth": {
             "enum": [
               "hot",
@@ -561,8 +661,11 @@
             "description": "With a commit id: diff characters to return (default 60000)",
             "type": "number"
           },
+          "dryRun": {
+            "type": "boolean"
+          },
           "first": {
-            "description": "Only when the history starts (firstMs): the first recorded turn or the first commit",
+            "description": "Only where history starts: first turn or commit",
             "type": "boolean"
           },
           "folder": {
@@ -584,7 +687,7 @@
             "type": "string"
           },
           "ids": {
-            "description": "Commit hashes: the changed files (status, lines added and removed) of each, read in one batch; with folder, from that repository",
+            "description": "Commit hashes: each one's changed files and line counts, in one batch; folder picks the repository",
             "items": {
               "type": "string"
             },
@@ -598,7 +701,7 @@
             "type": "number"
           },
           "path": {
-            "description": "With a commit id: only this file's diff",
+            "description": "Commit id: only this file's diff; import: the export file",
             "type": "string"
           },
           "period": {
@@ -606,7 +709,10 @@
             "type": "string"
           },
           "previous": {
-            "description": "The chat's previous question: a follow-up without a topic of its own (\"ik bedoel hoe laat\") is answered as a refinement of it",
+            "description": "The previous question; a follow-up without its own topic refines it",
+            "type": "string"
+          },
+          "project": {
             "type": "string"
           },
           "query": {
@@ -666,11 +772,11 @@
     {
       "answers": "the architecture: subsystems, most-connected concepts, surprising links",
       "cli": "ax insights",
-      "description": "Whole-graph insights: Leiden communities (subsystems), god nodes (most-connected concepts), and surprising cross-community connections",
+      "description": "Whole-graph insights: Leiden communities (subsystems), god nodes (most-connected concepts) and surprising cross-community connections",
       "inputSchema": {
         "properties": {
           "communityLimit": {
-            "description": "Return only this many of the largest communities (default all); numCommunities still counts all",
+            "description": "Largest communities to return (default all)",
             "type": "number"
           },
           "godLimit": {
@@ -694,6 +800,103 @@
       "kind": "fact",
       "name": "ax_insights",
       "readActions": []
+    },
+    {
+      "answers": "project intelligence: earlier work on a topic, kept turns, topic notes and proposed memories",
+      "cli": "ax intel",
+      "description": "Project intelligence of this project (.ax/intel, outside git, per person): ax keeps every finished turn with a summary it writes itself (and a better one from the local answer model when one is on) and proposes memories",
+      "inputSchema": {
+        "properties": {
+          "action": {
+            "enum": [
+              "overview",
+              "topic",
+              "turns",
+              "earlier_work",
+              "proposals",
+              "propose",
+              "accept",
+              "dismiss",
+              "edit",
+              "dedupe",
+              "promote"
+            ],
+            "type": "string"
+          },
+          "apply": {
+            "description": "dedupe: merge (default: only list the groups)",
+            "type": "boolean"
+          },
+          "body": {
+            "type": "string"
+          },
+          "id": {
+            "description": "accept/dismiss/edit: the proposal id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "decision",
+              "fix",
+              "lesson",
+              "convention",
+              "preference"
+            ],
+            "type": "string"
+          },
+          "limit": {
+            "type": "number"
+          },
+          "offset": {
+            "type": "number"
+          },
+          "prompt": {
+            "description": "earlier_work: the prompt",
+            "type": "string"
+          },
+          "query": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "accepted",
+              "merged",
+              "dismissed",
+              "all"
+            ],
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "topic": {
+            "type": "string"
+          },
+          "trigger": {
+            "description": "The trigger name the memory gets (ax_recall cue)",
+            "type": "string"
+          },
+          "turn": {
+            "description": "promote: the kept turn whose directive to add",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "intents": [
+        "notes",
+        "activity"
+      ],
+      "kind": "fact",
+      "name": "ax_intel",
+      "readActions": [
+        "overview",
+        "topic",
+        "turns",
+        "earlier_work",
+        "proposals"
+      ]
     },
     {
       "answers": "the MCP call log: tools called, outcomes, durations, sizes",
@@ -1109,7 +1312,7 @@
     {
       "answers": "one symbol: its full source, callers and callees",
       "cli": "ax node",
-      "description": "Open a symbol from the index: full numbered source (up to 400 lines) plus direct callers and callees for the best matches",
+      "description": "A symbol from the index: numbered source (up to 400 lines) plus direct callers and callees",
       "inputSchema": {
         "properties": {
           "limit": {
@@ -1262,7 +1465,7 @@
     {
       "answers": "where a cheaper call would have done",
       "cli": "ax savings",
-      "description": "Savings advice: where a cheaper call would have done",
+      "description": "Where a cheaper call would have done: file reads or searches the graph could answer, plus 30 days of call log (answers over 2000 tokens, tools failing repeatedly)",
       "inputSchema": {
         "properties": {},
         "type": "object"
@@ -1437,7 +1640,7 @@
     {
       "answers": "the project memory notes and what a preflight shows of them",
       "cli": "ax notes",
-      "description": "Project memory: a short index and one Markdown note per topic in .ax/memory/ (outside git, per user) of the project, shared through git",
+      "description": "One Markdown note per topic in .ax/memory/ (outside git, per person) plus an index; preflight shows the index and the notes a prompt is about",
       "inputSchema": {
         "properties": {
           "action": {
@@ -1464,7 +1667,7 @@
             "type": "string"
           },
           "topic": {
-            "description": "The note's topic, for example release-flow",
+            "description": "e.g. release-flow",
             "type": "string"
           }
         },
@@ -2086,7 +2289,7 @@
     {
       "answers": "model use, tokens and estimated cost this month",
       "cli": "ax costs",
-      "description": "Model use and its estimated cost",
+      "description": "Estimated model use and cost",
       "inputSchema": {
         "properties": {
           "sessionId": {

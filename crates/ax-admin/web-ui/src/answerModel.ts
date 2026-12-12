@@ -103,6 +103,16 @@ export function runningJobs(jobs: readonly ModelJob[]): ModelJob[] {
   return jobs.filter((j) => j.state === 'running');
 }
 
+/**
+ * The jobs the page banner shows: a running preflight that needs longer (an agent's
+ * prompt, with Wait / Go on without it). An answer is always written in a chat
+ * (History, Search's Ask ax, the project memory question), which shows its own
+ * writing indicator and Stop button, so it never shows in the banner.
+ */
+export function bannerJobs(jobs: readonly ModelJob[]): ModelJob[] {
+  return runningJobs(jobs).filter((j) => j.kind === 'preflight');
+}
+
 /** "ax's model needs longer for: <prompt…>", the prompt cut short. */
 export function jobLine(job: ModelJob, max = 80): string {
   const one = job.prompt.replace(/\s+/g, ' ').trim();

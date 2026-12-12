@@ -22,6 +22,7 @@ import type { ModelReply } from './ModelAnswer';
 import SessionLink from './SessionLink';
 import TurnBlade from './TurnBlade';
 import TurnMemoryView from './TurnMemoryView';
+import { ProseRefs } from '../projectRepo';
 
 const SEARCHES = 4;
 /** The newest commits of a period whose files a files question reads. */
@@ -113,9 +114,9 @@ function SourceCard({ e, repo, links, onOpen, flash }: { e: Evidence; repo: Repo
         <p className="ga-source-title">
           {e.kind === 'turn' ? <button type="button" className="ga-link" onClick={() => onOpen({ kind: 'turn', id: e.id })}>{e.title}</button>
             : e.kind === 'memory' && links.canVault && !(e.memoryKind && e.memoryKind in FINDING_KIND_NAMES) ? <button type="button" className="ga-link" onClick={() => links.toMemory(e.id)}>{e.title}</button>
-              : e.kind === 'commit' ? <RefText text={e.title} repo={repo} /> : e.title}
+              : e.kind === 'commit' ? <RefText text={e.title} repo={repo} /> : <ProseRefs text={e.title} repo={repo} />}
         </p>
-        {e.outcome && e.kind !== 'chat' && <p className="ga-source-text hint">{e.outcome}</p>}
+        {e.outcome && e.kind !== 'chat' && <p className="ga-source-text hint"><ProseRefs text={e.outcome} repo={repo} /></p>}
         {(e.files.length > 0 || e.commits.length > 0) && (
           <p className="ga-source-links">
             {e.commits.filter((c) => c !== e.id).slice(0, 4).map((c) => <HashChip key={c} hash={c} repo={repo} onOpen={() => onOpen({ kind: 'commit', hash: c })} />)}

@@ -1,7 +1,8 @@
-import { Fragment, memo, useMemo, type ReactNode } from 'react';
+import { memo, useMemo, type ReactNode } from 'react';
 import { linkLabel } from '../linkModel';
 import { parseMarkdown, type Block, type Inline } from '../markdownModel';
 import Code from './Code';
+import { ProseRefs } from '../projectRepo';
 
 /** Turns `[[name]]` in the text into links. Keep the object stable between renders. */
 export interface MarkdownLinks {
@@ -28,7 +29,8 @@ function inline(parts: Inline[], links: MarkdownLinks | undefined): ReactNode {
     if (part.kind === 'url') return <a key={i} className="md-link" href={part.href} target="_blank" rel="noopener noreferrer">{part.text}</a>;
     if (part.kind === 'code') return <code key={i}>{part.text}</code>;
     if (part.kind === 'strong') return <strong key={i}>{part.inline ? inline(part.inline, links) : part.text}</strong>;
-    return <Fragment key={i}>{part.text}</Fragment>;
+    // Pull requests and issues named in the text link to the project's forge.
+    return <ProseRefs key={i} text={part.text} />;
   });
 }
 

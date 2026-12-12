@@ -297,7 +297,10 @@ fn split_log(out: &str) -> Vec<(String, String)> {
     out.split('\u{1}')
         .filter_map(|chunk| {
             let (hash, rest) = chunk.split_once('\0')?;
-            Some((hash.trim().to_string(), rest.trim_start_matches('\n').to_string()))
+            Some((
+                hash.trim().to_string(),
+                rest.trim_start_matches('\n').to_string(),
+            ))
         })
         .collect()
 }
@@ -324,13 +327,17 @@ pub fn commits_changes(root: &Path, ids: &[String]) -> Vec<CommitChanges> {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .spawn();
-        let Ok(mut child) = child else { return Vec::new() };
+        let Ok(mut child) = child else {
+            return Vec::new();
+        };
         if let Some(mut stdin) = child.stdin.take() {
             for id in &ids {
                 let _ = writeln!(stdin, "{id}^{{commit}}");
             }
         }
-        let Ok(out) = child.wait_with_output() else { return Vec::new() };
+        let Ok(out) = child.wait_with_output() else {
+            return Vec::new();
+        };
         String::from_utf8_lossy(&out.stdout).into_owned()
     };
     // One line per id, in order: "<full> commit", or "<id> missing".
@@ -345,11 +352,20 @@ pub fn commits_changes(root: &Path, ids: &[String]) -> Vec<CommitChanges> {
         return Vec::new();
     }
     let log = |diff: &str| -> Vec<(String, String)> {
-        let mut a: Vec<&str> = vec!["log", "--no-walk=unsorted", "--no-color", "-z", "-M", "--format=%x01%H", diff];
+        let mut a: Vec<&str> = vec![
+            "log",
+            "--no-walk=unsorted",
+            "--no-color",
+            "-z",
+            "-M",
+            "--format=%x01%H",
+            diff,
+        ];
         a.extend(asked.iter().map(|(_, full)| full.as_str()));
         split_log(&git(root, &a).unwrap_or_default())
     };
-    let status: std::collections::HashMap<String, String> = log("--name-status").into_iter().collect();
+    let status: std::collections::HashMap<String, String> =
+        log("--name-status").into_iter().collect();
     let numstat: std::collections::HashMap<String, String> = log("--numstat").into_iter().collect();
     asked
         .into_iter()
@@ -358,7 +374,11 @@ pub fn commits_changes(root: &Path, ids: &[String]) -> Vec<CommitChanges> {
                 status.get(&full).map_or("", String::as_str),
                 numstat.get(&full).map_or("", String::as_str),
             );
-            CommitChanges { id, hash: full, changes }
+            CommitChanges {
+                id,
+                hash: full,
+                changes,
+            }
         })
         .collect()
 }
@@ -394,7 +414,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let run = |args: &[&str]| {
-            assert!(std::process::Command::new("git").current_dir(root).args(args).output().unwrap().status.success(), "{args:?}");
+            assert!(
+                std::process::Command::new("git")
+                    .current_dir(root)
+                    .args(args)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success(),
+                "{args:?}"
+            );
         };
         run(&["init", "-q"]);
         run(&["config", "user.email", "t@t"]);
@@ -408,14 +437,25 @@ mod tests {
         run(&["commit", "-qm", "second"]);
         run(&["mv", "a.rs", "c.rs"]);
         run(&["commit", "-qm", "rename"]);
-        let hashes: Vec<String> = git(root, &["log", "--format=%h"]).unwrap().lines().map(str::to_string).collect();
+        let hashes: Vec<String> = git(root, &["log", "--format=%h"])
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect();
         let mut ids = hashes.clone();
         ids.push("deadbeef".into());
         let got = commits_changes(root, &ids);
         assert_eq!(got.len(), 3, "an unknown hash is left out: {got:?}");
         assert_eq!(got[0].id, hashes[0]);
         let rename = &got[0].changes[0];
-        assert_eq!((rename.status.as_str(), rename.path.as_str(), rename.old_path.as_deref()), ("R", "c.rs", Some("a.rs")));
+        assert_eq!(
+            (
+                rename.status.as_str(),
+                rename.path.as_str(),
+                rename.old_path.as_deref()
+            ),
+            ("R", "c.rs", Some("a.rs"))
+        );
         let second = &got[1].changes;
         let a = second.iter().find(|c| c.path == "a.rs").unwrap();
         assert_eq!((a.status.as_str(), a.added, a.removed), ("M", 0, 1));

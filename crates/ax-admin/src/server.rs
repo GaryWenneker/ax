@@ -171,6 +171,8 @@ pub struct App {
     pub updater: Arc<crate::update::Updater>,
     /// The local environments (see `environments`).
     pub environments: crate::environments::Manager,
+    /// `ax init` runs started from here (see `init`).
+    pub init_jobs: crate::init::Jobs,
 }
 
 /// The interface an `App` serves unless it is given one: the embedded
@@ -278,6 +280,7 @@ impl App {
                     .map(PathBuf::from)
                     .or_else(crate::environments::default_file),
             ),
+            init_jobs: crate::init::Jobs::default(),
         }))
     }
 
@@ -453,6 +456,9 @@ pub fn router(app: Arc<App>) -> Router {
             put(update_environment).delete(remove_environment),
         )
         .route("/environments/{id}/{action}", post(control_environment))
+        .route("/init", get(init_options).post(start_init))
+        .route("/init/{id}", get(init_job))
+        .route("/init/{id}/connect", post(connect_init))
         .route("/remote/info", get(remote_info))
         .route("/remote/tools/{name}", post(call_tool))
         .fallback(|| async {
@@ -1017,6 +1023,11 @@ async fn create_connection(State(app): State<Arc<App>>, body: axum::body::Bytes)
     let url = project_url(input.url.as_deref().unwrap_or("")).map_err(bad_request)?;
     let key = api_key(input.auth)?;
     let name = connection_name(input.name, &url)?;
+    save_key_connection(&app, url, key, name).await
+}
+
+/// Probe `url` with `key` and save it as the active connection.
+async fn save_key_connection(app: &Arc<App>, url: url::Url, key: String, name: String) -> Api {
     // Nothing is stored until the server has accepted the address and key.
     let (remote, info) = probe(url.clone(), Arc::new(StaticToken(key.clone()))).await?;
     let connection = SavedConnection {
@@ -1062,6 +1073,151 @@ async fn create_connection(State(app): State<Arc<App>>, body: axum::body::Bytes)
             "info": info_json(&info),
         })),
     ))
+}
+
+/// What `ax init` can be asked for, for the form.
+async fn init_options() -> Api {
+    let ides: Vec<Value> = crate::init::IDES
+        .iter()
+        .map(|(id, label)| json!({"id": id, "label": label}))
+        .collect();
+    ok(json!({
+        "profiles": crate::init::PROFILES,
+        "ides": ides,
+        "axFound": crate::environments::ax_binary().is_some(),
+    }))
+}
+
+/// Starts `ax init` (and `ax mcp remote init` when asked) for a folder here.
+async fn start_init(State(app): State<Arc<App>>, body: axum::body::Bytes) -> Api {
+    let input: crate::init::Request = parse(&body)?;
+    let home = ax_utils::paths::home_dir();
+    let plan = crate::init::plan(&input, home.as_deref()).map_err(|e| match e {
+        crate::init::PlanError::Initialized(m) => {
+            ApiError(StatusCode::CONFLICT, "already_initialized", m)
+        }
+        crate::init::PlanError::Invalid(m) => bad_request(m),
+    })?;
+    let program = crate::environments::ax_binary().ok_or_else(|| {
+        ApiError(
+            StatusCode::BAD_GATEWAY,
+            "failed",
+            "ax was not found beside AX Admin or on the PATH.".into(),
+        )
+    })?;
+    let job = app.init_jobs.start(plan, program).await;
+    let answer = job.lock().await.json(0);
+    Ok((StatusCode::CREATED, Json(answer)))
+}
+
+#[derive(Deserialize, Default)]
+struct FromQuery {
+    #[serde(default)]
+    from: usize,
+}
+
+async fn init_job(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    axum::extract::Query(q): axum::extract::Query<FromQuery>,
+) -> Api {
+    let job = app
+        .init_jobs
+        .get(&id)
+        .await
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "unknown_job", "Unknown run".into()))?;
+    let answer = job.lock().await.json(q.from);
+    ok(answer)
+}
+
+#[derive(Deserialize, Default)]
+struct ConnectInitInput {
+    #[serde(default)]
+    name: Option<String>,
+}
+
+/// After a run that wrote the serving configuration: add the folder as an
+/// environment (or use the one there is), start it and connect with its key.
+async fn connect_init(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    body: axum::body::Bytes,
+) -> Api {
+    use crate::environments as envs;
+    let input: ConnectInitInput = if body.is_empty() {
+        ConnectInitInput::default()
+    } else {
+        parse(&body)?
+    };
+    let job = app
+        .init_jobs
+        .get(&id)
+        .await
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "unknown_job", "Unknown run".into()))?;
+    let (folder, port, token, url) = {
+        let j = job.lock().await;
+        match (&j.state, j.plan.serve_port, &j.token, &j.project_url) {
+            (crate::init::State::Done, Some(port), Some(token), Some(url)) => {
+                (j.plan.folder.clone(), port, token.clone(), url.clone())
+            }
+            _ => return Err(bad_request(
+                "This run did not make a key to connect with. Connect from Connections instead.",
+            )),
+        }
+    };
+    let admin_port = app.port;
+    let name = input.name.filter(|n| !n.trim().is_empty());
+    let env_name = name.clone();
+    let target = folder.clone();
+    let env = app
+        .environments
+        .update(move |list| {
+            if let Some(found) = list.iter().find(|e| e.folder == target) {
+                return Ok(found.clone());
+            }
+            let input = envs::Input {
+                name: env_name,
+                folder: target.display().to_string(),
+                port,
+                config: None,
+            };
+            let (name, folder, port, config) = envs::validate(&input, list, admin_port)?;
+            let env = envs::Environment {
+                id: uuid::Uuid::new_v4().simple().to_string(),
+                name,
+                folder,
+                port,
+                config,
+                started: None,
+            };
+            list.push(env.clone());
+            Ok(env)
+        })
+        .await
+        .map_err(bad_request)?;
+    {
+        let lock = app.environments.lock_of(&env.id);
+        let _one = lock.lock().await;
+        if let Some(started) = envs::start(&env, &app.log_dir).await.map_err(env_error)? {
+            let id = env.id.clone();
+            app.environments
+                .update(move |list| {
+                    if let Some(e) = list.iter_mut().find(|e| e.id == id) {
+                        e.started = Some(started);
+                    }
+                    Ok(())
+                })
+                .await
+                .map_err(internal)?;
+        }
+    }
+    // The address for the environment's own port.
+    let url = url.replace(&format!(":{port}/"), &format!(":{}/", env.port));
+    let url = project_url(&url).map_err(bad_request)?;
+    let name = connection_name(name.or(Some(env.name.clone())), &url)?;
+    let (status, Json(mut answer)) = save_key_connection(&app, url, token, name).await?;
+    answer["environment"] = json!(env.id);
+    Ok((status, Json(answer)))
 }
 
 async fn update_connection(
@@ -1502,6 +1658,7 @@ async fn list_environments(State(app): State<Arc<App>>) -> Api {
             "config": env.config,
             "configExists": env.config.is_file(),
             "folderExists": env.folder.is_dir(),
+            "initialized": env.folder.join(".ax").join("ax.db").is_file(),
             "status": status,
             "connections": conns,
             "projects": projects,

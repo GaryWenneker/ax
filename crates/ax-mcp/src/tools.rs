@@ -119,6 +119,10 @@ impl ToolHandler {
             "ax_agents" => agents(ax, params).await,
             "ax_memory_manage" => memory_manage(ax, params).await,
             "ax_project_memory" => project_memory_tool(ax, params),
+            "ax_artifact" => crate::intel_tool::artifact_call(ax.project_root(), &params),
+            "ax_intel" => {
+                crate::intel_tool::intel_call(ax.project_root(), Some(ax.db_pool()), &params).await
+            }
             "ax_sessions" => sessions_tool(ax, params).await,
             "ax_delivery" => crate::delivery_tool::tool(ax, params).await,
             "ax_specs" => specs_tool(ax, params).await,
@@ -917,12 +921,15 @@ fn budget_settings_json(settings: &ax_usage::BudgetSettings, root: &std::path::P
         "hardLimitPercent": settings.hard_limit_percent,
         "resetAt": settings.reset_at_ms,
         "projectFile": root.join("ax.json").is_file(),
+        "localFile": ax_usage::local_settings::local_settings_path(root).is_some_and(|p| p.is_file()),
+        // Where the budget comes from: .ax/settings.json (personal), ax.json or the default.
+        "source": ax_usage::local_settings::source_of(root, "budget").label(),
     })
 }
 
 /// Restart budget counting from now, or with `undo` count the whole month
-/// again. Stored as `budget.resetAt` in the project's `ax.json`; no usage row
-/// is touched.
+/// again. Stored as `budget.resetAt` in the project's personal `.ax/settings.json`
+/// (`ax.json` in a folder without `.ax/`); no usage row is touched.
 fn budget_reset(root: &std::path::Path, params: &Value) -> Result<Value, String> {
     let undo = match params.get("undo") {
         None | Some(Value::Null) => false,
@@ -942,7 +949,8 @@ fn budget_reset(root: &std::path::Path, params: &Value) -> Result<Value, String>
     }))
 }
 
-/// Store the budget in the project's `ax.json`. Remote admins manage one
+/// Store the budget for this project in `.ax/settings.json`, the personal
+/// settings that win over `ax.json` (`ax.json` without `.ax/`). Remote admins manage one
 /// project, so the host-wide `~/.ax/config.json` stays untouched.
 fn budget_set(root: &std::path::Path, params: &Value) -> Result<Value, String> {
     let number = |key: &str| -> Result<Option<f64>, String> {
@@ -1175,6 +1183,10 @@ async fn status(ax: &mut Ax) -> Result<Value, String> {
         "pendingFilesTotal": pending_total,
         "integrity": ax_core::database_incident_value(ax.project_root()),
     });
+    // The project's git remote (credentials dropped), so clients link PRs and commits to the forge.
+    if let Some(remote) = ax_memory::commit_show::repo_remote(ax.project_root()) {
+        out["remote"] = json!(remote);
+    }
     if let Some(note) = ax_core::database_incident_notice(ax.project_root()) {
         let text = out["text"].as_str().unwrap_or("");
         out["text"] = serde_json::Value::String(format!("{text}{note}"));
@@ -1827,6 +1839,11 @@ async fn preflight_as(
     if gate_on {
         let before = memories.len();
         memories.retain(|m| {
+            // A memory the prompt names by its trigger is the point of cues:
+            // it is never left out as unrelated.
+            if ax_memory::brain::is_trigger_hit(m) {
+                return true;
+            }
             let mut labels: Vec<&str> = m.memory.tags.iter().map(String::as_str).collect();
             labels.push(&m.memory.title);
             gate.score(
@@ -2106,6 +2123,16 @@ async fn preflight_as(
             inject.push_str(&ax_section("project_memory", &notes));
         }
         stages.lap("project_memory");
+
+        earlier_work_section(
+            ax,
+            params.get("prompt").and_then(Value::as_str).unwrap_or(""),
+            session_delivered.as_ref(),
+            &mut delivered,
+            &mut inject,
+        )
+        .await;
+        stages.lap("earlier_work");
 
         let chat = chat_of(&params);
         let spec_text =
@@ -3152,6 +3179,49 @@ fn chat_of(params: &Value) -> String {
     }
 }
 
+/// "Earlier work on <topic>": for the prompt's topic, the last turns about it
+/// (with their session), commits, decisions, the note and the artifacts. A
+/// later turn of the same session that would get the same block gets one line
+/// instead, as the session already holds it (the delivered-hash mechanism).
+async fn earlier_work_section(
+    ax: &Ax,
+    prompt: &str,
+    session_delivered: Option<&std::collections::HashMap<String, u64>>,
+    delivered: &mut Vec<(String, u64)>,
+    inject: &mut String,
+) {
+    let root = ax.project_root().to_path_buf();
+    let text = prompt.to_string();
+    let work = tokio::task::spawn_blocking(move || ax_memory::intel::earlier_work(&root, &text, 4))
+        .await
+        .ok()
+        .flatten();
+    let Some(work) = work else {
+        return;
+    };
+    let decisions =
+        crate::intel_tool::topic_memories(ax.db_pool(), &work.topic.replace('-', " "), 3).await;
+    let block = ax_memory::intel::format_earlier_work(
+        &work,
+        &decisions,
+        ax_memory::intel::EARLIER_WORK_BUDGET_CHARS,
+    );
+    let key = format!("block:earlier_work:{}", work.topic);
+    let hash = ax_policy::format::content_hash(&block);
+    let body = if session_delivered.and_then(|d| d.get(&key)) == Some(&hash) {
+        ax_memory::intel::earlier_work_reminder(&work)
+    } else {
+        if session_delivered.is_some() {
+            delivered.push((key, hash));
+        }
+        block
+    };
+    if !inject.is_empty() {
+        inject.push('\n');
+    }
+    inject.push_str(&ax_section("earlier_work", &body));
+}
+
 fn ax_section(name: &str, body: &str) -> String {
     format!("<ax_section name=\"{name}\">\n{body}\n</ax_section>")
 }
@@ -3938,7 +4008,95 @@ async fn answer_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
     Ok(value)
 }
 
+/// `ax_history` actions for the claude.ai data export: `import` (a `path` on
+/// the server, or the file's bytes as `dataBase64`), `unassigned` (the
+/// conversations about ax that name no project), `assign` (`id`, the
+/// conversation uuid, into `project`, this project by default) and `drop`
+/// (`id` removed without importing; also `assign` with `drop: true`).
+async fn history_import_tool(ax: &Ax, action: &str, params: &Value) -> Result<Value, String> {
+    use ax_usage::claude_ai_import as cai;
+    let text = |key: &str| {
+        params
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+    };
+    let project = match text("project") {
+        Some(path) => {
+            let path = std::path::PathBuf::from(path);
+            if ax_usage::history_db_path(&path).is_none() {
+                return Err(format!("{} is not an ax project", path.display()));
+            }
+            Some(path)
+        }
+        None => None,
+    };
+    match action {
+        "import" => {
+            let dry_run = params.get("dryRun").and_then(Value::as_bool) == Some(true);
+            let report = if let Some(data) = text("dataBase64") {
+                use base64::Engine as _;
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(data.as_bytes())
+                    .map_err(|e| format!("dataBase64: {e}"))?;
+                cai::import_export_bytes(&bytes, project.as_deref(), dry_run).await?
+            } else if let Some(path) = text("path") {
+                cai::import_export(std::path::Path::new(&path), project.as_deref(), dry_run).await?
+            } else {
+                return Err("import needs path (a file on this machine) or dataBase64".into());
+            };
+            let mut out = serde_json::to_value(&report).map_err(|e| e.to_string())?;
+            out["text"] = json!(cai::format_report(&report));
+            Ok(out)
+        }
+        "unassigned" => {
+            let list = cai::list_unassigned().await?;
+            let lines: Vec<String> = list
+                .iter()
+                .map(|c| format!("- {} {} ({} turns)", c.uuid, c.title, c.turns))
+                .collect();
+            Ok(json!({
+                "text": if lines.is_empty() { "No unassigned conversations.".to_string() } else { lines.join("\n") },
+                "conversations": list,
+            }))
+        }
+        "assign" | "drop" => {
+            let uuid = text("id")
+                .or_else(|| text("uuid"))
+                .ok_or("assign needs id: the conversation uuid")?;
+            let drop =
+                action == "drop" || params.get("drop").and_then(Value::as_bool) == Some(true);
+            let target = if drop {
+                None
+            } else {
+                Some(
+                    project
+                        .or_else(|| Some(ax.project_root().to_path_buf()))
+                        .ok_or("assign needs project")?,
+                )
+            };
+            let turns = cai::assign_unassigned(&uuid, target.as_deref()).await?;
+            let text = match &target {
+                Some(root) => format!(
+                    "Assigned {uuid} to {}: {turns} turn(s) written.",
+                    root.display()
+                ),
+                None => format!("Removed {uuid} from the unassigned conversations."),
+            };
+            Ok(json!({ "text": text, "turns": turns }))
+        }
+        other => Err(format!(
+            "unknown ax_history action {other:?}: use import, unassigned, assign or drop"
+        )),
+    }
+}
+
 async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
+    if let Some(action) = params.get("action").and_then(Value::as_str) {
+        return history_import_tool(ax, action, &params).await;
+    }
     // `ids`: the changed files of many commits at once (a period's file tree), two git
     // calls in all instead of several per commit.
     if let Some(ids) = params.get("ids").and_then(Value::as_array) {
@@ -4042,9 +4200,13 @@ async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64);
-    // Chats the hooks missed (another client, a folder without hooks) are found too.
-    let _ =
-        ax_usage::chat_import::import_new_claude_chats(&ax_context::directory::chat_place).await;
+    // Chats the hooks missed (another client, a folder without hooks) are found too; at
+    // most once in CHAT_IMPORT_EVERY_MS, so a page that reads many weeks in a row does not
+    // scan the chat folders for each of them.
+    if chat_import_due(now) {
+        let _ = ax_usage::chat_import::import_new_claude_chats(&ax_context::directory::chat_place)
+            .await;
+    }
     if params.get("conversations").and_then(Value::as_bool) != Some(true) {
         let depth =
             ax_memory::Depth::parse(params.get("depth").and_then(Value::as_str).unwrap_or("hot"))?;
@@ -4127,6 +4289,23 @@ async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             "hits": hits,
         }))
     }
+}
+
+/// How often an `ax_history` read looks for chats the hooks missed.
+const CHAT_IMPORT_EVERY_MS: i64 = 20_000;
+static LAST_CHAT_IMPORT_MS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+/// Whether this read should look for new chats: the first one, then one every
+/// CHAT_IMPORT_EVERY_MS.
+fn chat_import_due(now_ms: i64) -> bool {
+    use std::sync::atomic::Ordering;
+    let last = LAST_CHAT_IMPORT_MS.load(Ordering::Relaxed);
+    if last != 0 && now_ms.saturating_sub(last) < CHAT_IMPORT_EVERY_MS {
+        return false;
+    }
+    LAST_CHAT_IMPORT_MS
+        .compare_exchange(last, now_ms, Ordering::Relaxed, Ordering::Relaxed)
+        .is_ok()
 }
 
 /// A folder History may read a commit from: one a recorded chat ran in during the
@@ -6461,6 +6640,72 @@ fn put_turn_summary(item: &mut Value, stored: &str) {
     item["summary"] = json!(clean);
 }
 
+/// Each session's first real ask, for one whose stored title is only an envelope:
+/// its first turn when that holds words of its own, else the earliest turn memory's
+/// ask (a relay's cited user message: memories keep the whole prompt), else the
+/// first later turn with words.
+async fn first_real_asks(
+    root: &std::path::Path,
+    pool: &sqlx::SqlitePool,
+    session_ids: &[String],
+) -> std::collections::HashMap<String, String> {
+    let turns = ax_usage::first_asks(root, session_ids)
+        .await
+        .unwrap_or_default();
+    let memories = first_turn_memory_asks(pool, session_ids).await;
+    pick_first_asks(session_ids, &turns, &memories)
+}
+
+fn pick_first_asks(
+    session_ids: &[String],
+    turns: &std::collections::HashMap<String, (bool, String)>,
+    memories: &std::collections::HashMap<String, String>,
+) -> std::collections::HashMap<String, String> {
+    session_ids
+        .iter()
+        .filter_map(|id| {
+            let turn = turns.get(id);
+            turn.filter(|(first, _)| *first)
+                .map(|(_, t)| t.clone())
+                .or_else(|| memories.get(id).cloned())
+                .or_else(|| turn.map(|(_, t)| t.clone()))
+                .map(|t| (id.clone(), t))
+        })
+        .collect()
+}
+
+/// The ask of each session's earliest turn memory that holds one, unwrapped: a
+/// relay's cited user message, a wake's message. Turn memories keep the whole
+/// prompt, where the registry kept only its first line.
+async fn first_turn_memory_asks(
+    pool: &sqlx::SqlitePool,
+    session_ids: &[String],
+) -> std::collections::HashMap<String, String> {
+    let mut out = std::collections::HashMap::new();
+    if session_ids.is_empty() {
+        return out;
+    }
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT session_id, body FROM memories
+         WHERE kind = 'turn' AND session_id IN (SELECT value FROM json_each(?1))
+         ORDER BY session_id, created_at, id",
+    )
+    .bind(serde_json::to_string(session_ids).unwrap_or_else(|_| "[]".into()))
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    for (session, body) in rows {
+        if out.contains_key(&session) {
+            continue;
+        }
+        let request = body.split("\n\nOutcome: ").next().unwrap_or(&body);
+        if let Some(title) = ax_usage::envelope::clean_title(request, 80) {
+            out.insert(session, title);
+        }
+    }
+    out
+}
+
 /// Registry fields shared by a list row and `get`.
 fn put_registry_fields(
     item: &mut Value,
@@ -6719,6 +6964,9 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             let page_ids: Vec<String> = page.iter().map(|entry| entry.id.clone()).collect();
             let mut activities = ax_usage::session_activity_many(&root, &page_ids).await?;
             let call_lists = ax_usage::session_calls_many(&page_ids).await?;
+            // Titles for sessions whose stored title is only an envelope (`<relay …>`):
+            // the first turn with words of its own, else the earliest turn memory's ask.
+            let first_asks = first_real_asks(&root, pool, &page_ids).await;
             for entry in page {
                 let ctx = entry.stored.map(|row| &row.context).unwrap_or(&empty);
                 let memories = memory_counts.get(&entry.id).copied().unwrap_or(0);
@@ -6784,9 +7032,17 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                     registered.is_some(),
                     links.get(&entry.id),
                 );
-                // A provisional title: the first prompt the MCP hook recorded.
+                // A provisional title: the first real ask of a recorded turn or turn memory,
+                // else the first prompt the MCP hook recorded. Never a tag.
                 if item.get("title").is_none() {
-                    if let Some(title) = mcp_turns.last().and_then(|t| t.title.clone()) {
+                    let title = first_asks.get(&entry.id).cloned().or_else(|| {
+                            mcp_turns
+                                .last()
+                                .and_then(|t| t.title.as_deref())
+                                .map(readable_line)
+                                .filter(|t| !t.is_empty())
+                        });
+                    if let Some(title) = title {
                         item["title"] = json!(title);
                     }
                 }
@@ -6966,7 +7222,18 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             let links = session_spec_links(pool).await;
             put_registry_fields(&mut session, record, registered.is_some(), links.get(&id));
             if session.get("title").is_none() {
-                if let Some(title) = all_turns.last().and_then(|t| t.title.clone()) {
+                let ids = [id.clone()];
+                let title = first_real_asks(&root, pool, &ids)
+                    .await
+                    .remove(&id)
+                    .or_else(|| {
+                        all_turns
+                            .last()
+                            .and_then(|t| t.title.as_deref())
+                            .map(readable_line)
+                            .filter(|t| !t.is_empty())
+                    });
+                if let Some(title) = title {
                     session["title"] = json!(title);
                 }
             }
@@ -7735,6 +8002,7 @@ pub fn server_instructions(has_policy: bool) -> String {
          Gaps: when a snippet says truncated, call ax_node on that symbol; when a reply ends with an [ax context cache] footer, continue with ax_expand. The index already stores the source: do not Read or Grep a file the graph returned. Read only files the graph does not cover (config, docs, generated output) or a file right before you edit it.\n\n\
          Whole-graph understanding: call ax_insights for Leiden communities (subsystems), god nodes (most-connected concepts), and surprising cross-community connections. Call ax_report for a full Markdown architecture report. Edges carry a confidence tag (extracted / inferred / ambiguous) and Markdown docs are indexed as Doc nodes linked to the code they reference.\n\n\
          Memory vault: when you make a durable decision, fix a tricky bug, or establish a convention, store it with ax_remember. Use ax_recall to search past decisions before re-deriving them. Relevant memories are auto-injected via ax_preflight.\n\n\
+         Project intelligence: preflight's earlier_work section shows what earlier turns did on the prompt's topic (turns, commits, decisions, the note, artifacts). At the end of a turn store what matters in the right layer (skill capture): a decision, fix or convention with ax_remember and a trigger; topic knowledge or a user preference in a project note (ax_project_memory); a phase outcome as a dated line in that note; a plan or report as a versioned artifact (ax_artifact). Never store trivia or secrets. `ax intel proposals` lists the memories ax proposes.\n\n\
          Context cache: an oversized graph reply keeps its head inline and ends with a footer id; other oversized replies become a short stub with an id. Call ax_expand with that id to read the rest. ax_stash stores a chat slice or another tool result the same way. Call ax_cache_status at any time for context-cache and file-token-cache counts (no bodies). Preflight lists recent ids and memory titles, not bodies. This is not a dump of the memory vault.\n\n\
          Conversation cache: A repeated graph call in this conversation returns a short `[ax cache hit]` reference; the answer is already in your context or in ax_expand with its id. Read <ax_session_context> in preflight before searching again; pass fresh: true to force a new query. Editing a cited file invalidates the entry.\n\n\
          Working context: Record a durable fact, file, symbol, decision, or open question with `ax_session` (actions add, update, compact, clear). Preflight shows `<ax_working_context>`; pass its hash as known_context and an unchanged snapshot comes back as one line. Pass the `session` id from `<ax_chat>` to every ax call in this chat; a preflight without it starts a new chat. A changed index marks it stale; compact confirms the notes against the current index.\n\n\
@@ -8540,7 +8808,9 @@ mod tests {
             "{recalled}"
         );
 
-        let pool = ax_usage::open_pool().await.unwrap();
+        let pool = ax_usage::open_project_pool(ax.project_root())
+            .await
+            .unwrap();
         let project = ax_usage::project_scope(ax.project_root());
         let stats = ax_usage::history_use::use_stats_in(
             &pool,
@@ -8610,6 +8880,111 @@ mod tests {
         .await
         .unwrap();
         assert!(after.is_empty(), "{after:?}");
+    }
+
+    /// A coordinator chat: every prompt is a relay, so the registry kept only
+    /// `<relay from="coordinator" …>` as its title. It is named by the person's
+    /// first cited message, never by the tag, and never left without a title.
+    #[tokio::test]
+    async fn a_session_whose_every_prompt_is_a_relay_is_named_by_the_first_ask() {
+        let _env = crate::test_env::shared().await;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lib.rs"), "pub fn f() {}\n").unwrap();
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+        let id = "f2b2be56-relay-only-chat";
+        ax_usage::register_session(
+            dir.path(),
+            ax_usage::RegisterSession {
+                session_id: id.into(),
+                source: "hook".into(),
+                title: Some(r#"<relay from="coordinator" session="[redacted]" current-time="2026-12-11T07:39:30Z">"#.into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let relay = |cited: &str, note: &str| {
+            format!(
+                "<relay from=\"coordinator\" session=\"session_01T\" current-time=\"2026-12-11T07:39:30Z\">\n  The messages below are picked by the coordinator session.\n  <cited id=\"cmsg_01b\" author=\"user\" name=\"Gary\" at=\"2026-12-11T07:39:20Z\" where=\"timeline\">\n      {cited}\n  </cited>\n  <note>\n      {note}\n  </note>\n</relay>\n\nChat: {id}, turn 1\n\nOutcome: Done."
+            )
+        };
+        for (n, (cited, note)) in [
+            ("Make the History answers a real chat, with reactions", "Gary asks for a chat."),
+            ("Now add a hover bar", "Second ask."),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            sqlx::query(
+                "INSERT INTO memories (id, kind, title, body, files, source, created_at, updated_at, session_id, tier)
+                 VALUES (?, 'turn', ?, ?, '[]', 'turn-hook', ?, ?, ?, 't1')",
+            )
+            .bind(format!("turn-relay-{n}"))
+            .bind(r#"<relay from="coordinator" session="session_01T" current-tim"#)
+            .bind(relay(cited, note))
+            .bind(1_800_000_000 + n as i64)
+            .bind(1_800_000_000 + n as i64)
+            .bind(id)
+            .execute(ax.db_pool())
+            .await
+            .unwrap();
+        }
+        let list = ToolHandler::call_tool(&mut ax, "ax_sessions", json!({"action": "list"}))
+            .await
+            .expect("list");
+        let list = list.get("structuredContent").unwrap_or(&list).clone();
+        let row = list["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == id)
+            .unwrap_or_else(|| panic!("listed: {list}"));
+        assert_eq!(row["title"], "Make the History answers a real chat, with reactions");
+        let text = list["text"].as_str().unwrap();
+        assert!(text.contains("Make the History answers a real chat"), "{text}");
+        assert!(!text.contains("<relay") && !text.contains("(no objective)"), "{text}");
+        let got = ToolHandler::call_tool(&mut ax, "ax_sessions", json!({"action": "get", "id": id}))
+            .await
+            .expect("get");
+        let got = got.get("structuredContent").unwrap_or(&got);
+        assert_eq!(got["session"]["title"], "Make the History answers a real chat, with reactions");
+        assert_eq!(got["memories"][0]["title"].as_str().map(|t| t.contains('<')), Some(false));
+    }
+
+    #[tokio::test]
+    async fn status_names_the_project_remote_without_credentials() {
+        let _env = crate::test_env::shared().await;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lib.rs"), "pub fn f() {}\n").unwrap();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git").args(args).current_dir(dir.path()).output().unwrap()
+        };
+        git(&["init", "-q"]);
+        git(&["remote", "add", "origin", "https://user:secret@github.com/acme/ledger.git"]);
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+        let out = ToolHandler::call_tool(&mut ax, "ax_status", json!({})).await.unwrap();
+        let out = out.get("structuredContent").unwrap_or(&out);
+        let remote = out["remote"].as_str().expect("remote");
+        assert!(remote.contains("github.com/acme/ledger"), "{remote}");
+        assert!(!remote.contains("secret"), "{remote}");
+    }
+
+    #[test]
+    fn a_first_turn_with_words_wins_over_a_memory_and_a_later_turn_comes_last() {
+        let ids = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+        let turns = std::collections::HashMap::from([
+            ("a".to_string(), (true, "First turn".to_string())),
+            ("b".to_string(), (false, "Later turn".to_string())),
+            ("c".to_string(), (false, "Later turn".to_string())),
+        ]);
+        let memories = std::collections::HashMap::from([
+            ("a".to_string(), "Memory ask".to_string()),
+            ("b".to_string(), "Memory ask".to_string()),
+        ]);
+        let picked = pick_first_asks(&ids, &turns, &memories);
+        assert_eq!(picked["a"], "First turn");
+        assert_eq!(picked["b"], "Memory ask");
+        assert_eq!(picked["c"], "Later turn");
     }
 
     #[tokio::test]
@@ -8876,6 +9251,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn history_imports_a_claude_ai_export_sent_as_bytes_once() {
+        use base64::Engine as _;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lib.rs"), "pub fn f() {}\n").unwrap();
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+        let export = json!([{
+            "uuid": "conv-mcp", "name": "Plan", "created_at": "2026-11-02T09:00:00Z",
+            "chat_messages": [
+                {"uuid": "q", "sender": "human", "created_at": "2026-11-02T09:00:00Z", "text": "Plan the change"},
+                {"uuid": "a", "sender": "assistant", "created_at": "2026-11-02T09:01:00Z", "text": "Here it is"}
+            ]
+        }]);
+        let data = base64::engine::general_purpose::STANDARD.encode(export.to_string());
+        let project = dir.path().display().to_string();
+        let args = |dry: bool| json!({"action": "import", "dataBase64": data, "project": project, "dryRun": dry});
+        let dry = ToolHandler::call_tool(&mut ax, "ax_history", args(true))
+            .await
+            .unwrap();
+        assert_eq!(dry["dryRun"], json!(true), "{dry}");
+        let scope = ax_usage::project_scope(dir.path());
+        assert_eq!(dry["projects"][&scope]["newTurns"], json!(1), "{dry}");
+        let done = ToolHandler::call_tool(&mut ax, "ax_history", args(false))
+            .await
+            .unwrap();
+        assert_eq!(done["projects"][&scope]["newTurns"], json!(1), "{done}");
+        let again = ToolHandler::call_tool(&mut ax, "ax_history", args(false))
+            .await
+            .unwrap();
+        assert_eq!(again["projects"][&scope]["newTurns"], json!(0), "{again}");
+        let pool = ax_usage::open_project_pool(dir.path()).await.unwrap();
+        let source: String =
+            sqlx::query_scalar("SELECT source FROM ax_session_turn WHERE turn_id = 'cai_q'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(source, "claude.ai");
+    }
+
+    #[tokio::test]
     async fn budget_reset_stores_the_moment_and_undo_removes_it() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("lib.rs"), "pub fn f() {}\n").unwrap();
@@ -8902,11 +9316,17 @@ mod tests {
             reset["text"].as_str().unwrap().contains("not counted"),
             "{reset}"
         );
+        // The budget is personal: it moved out of the shared ax.json into .ax/settings.json.
+        let local = dir.path().join(".ax").join("settings.json");
         let stored: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(stored, json!({"name": "keep"}));
+        let personal: Value =
+            serde_json::from_str(&std::fs::read_to_string(&local).unwrap()).unwrap();
         assert_eq!(
-            stored,
-            json!({"name": "keep", "budget": {"enabled": false, "monthly": 180.0, "resetAt": at}})
+            personal,
+            json!({"budget": {"enabled": false, "monthly": 180.0, "resetAt": at}})
         );
+        assert_eq!(reset["settings"]["source"], json!(".ax/settings.json"));
 
         let undone = ToolHandler::call_tool(
             &mut ax,
@@ -8922,10 +9342,11 @@ mod tests {
             undone["text"].as_str().unwrap().contains("whole month"),
             "{undone}"
         );
-        let stored: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        let personal: Value =
+            serde_json::from_str(&std::fs::read_to_string(&local).unwrap()).unwrap();
         assert_eq!(
-            stored,
-            json!({"name": "keep", "budget": {"enabled": false, "monthly": 180.0}})
+            personal,
+            json!({"budget": {"enabled": false, "monthly": 180.0}})
         );
 
         // Undo with nothing to undo succeeds and changes nothing.
@@ -9324,6 +9745,9 @@ mod tests {
 
     #[tokio::test]
     async fn policy_manage_runs_on_stdio_and_refuses_bad_input() {
+        // Reaches global.db through AX_GLOBAL_DB / AX_HOME_DIR, which other
+        // tests change: read them only under the shared guard.
+        let _env = crate::test_env::shared().await;
         let dir = tempfile::tempdir().unwrap();
         let mut ax = Ax::init(dir.path()).await.unwrap();
         let save = json!({
@@ -9526,6 +9950,9 @@ mod tests {
     /// SPEC-1B A1, A2, A5 to A9.
     #[tokio::test]
     async fn policy_manage_handles_agents_like_rules_and_skills() {
+        // Reaches global.db through AX_GLOBAL_DB / AX_HOME_DIR, which other
+        // tests change: read them only under the shared guard.
+        let _env = crate::test_env::shared().await;
         let dir = tempfile::tempdir().unwrap();
         let mut ax = Ax::init(dir.path()).await.unwrap();
         let saved = ToolHandler::call_tool(&mut ax, "ax_policy_manage", agent_save("Validates."))
@@ -9677,6 +10104,9 @@ mod tests {
     /// SPEC-1B A10, A11, C1, C4 to C6 through the tools.
     #[tokio::test]
     async fn ax_agents_lists_without_bodies_and_gets_one_with_its_body() {
+        // Reaches global.db through AX_GLOBAL_DB / AX_HOME_DIR, which other
+        // tests change: read them only under the shared guard.
+        let _env = crate::test_env::shared().await;
         let dir = tempfile::tempdir().unwrap();
         let mut ax = Ax::init(dir.path()).await.unwrap();
         let empty = ToolHandler::call_tool(&mut ax, "ax_agents", json!({}))
@@ -9785,6 +10215,9 @@ mod tests {
     /// SPEC-1B P6: an agent is not matched to a prompt and adds nothing to preflight.
     #[tokio::test]
     async fn ax_agents_finds_files_outside_policy_and_imports_them() {
+        // Reaches global.db through AX_GLOBAL_DB / AX_HOME_DIR, which other
+        // tests change: read them only under the shared guard.
+        let _env = crate::test_env::shared().await;
         let dir = tempfile::tempdir().unwrap();
         let mut ax = Ax::init(dir.path()).await.unwrap();
         std::fs::create_dir_all(dir.path().join(".claude/agents/team")).unwrap();
@@ -9873,6 +10306,9 @@ mod tests {
 
     #[tokio::test]
     async fn preflight_is_unchanged_by_agents() {
+        // Reaches global.db through AX_GLOBAL_DB / AX_HOME_DIR, which other
+        // tests change: read them only under the shared guard.
+        let _env = crate::test_env::shared().await;
         let dir = tempfile::tempdir().unwrap();
         let mut ax = Ax::init(dir.path()).await.unwrap();
         let prompt = json!({ "prompt": "check the implementation against the specification" });
@@ -9911,6 +10347,9 @@ mod tests {
 
     #[tokio::test]
     async fn policy_lists_carry_resolved_groups_and_catalog() {
+        // Reaches global.db through AX_GLOBAL_DB / AX_HOME_DIR, which other
+        // tests change: read them only under the shared guard.
+        let _env = crate::test_env::shared().await;
         let dir = tempfile::tempdir().unwrap();
         let mut ax = Ax::init(dir.path()).await.unwrap();
         for save in [

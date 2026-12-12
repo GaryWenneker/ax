@@ -193,3 +193,56 @@ async fn environments_are_added_edited_and_removed_with_the_request_token() {
     // The folder is untouched.
     assert!(folder.is_dir());
 }
+
+/// Init from AX Admin: the request token is required, an existing project is
+/// refused without `rerun`, and nothing in it changes.
+#[tokio::test]
+async fn init_needs_the_token_and_refuses_an_existing_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path());
+    let (_, list) = call(&app, "GET", "/api/connections", None, None).await;
+    let csrf = list["csrf"].as_str().unwrap().to_owned();
+
+    let (status, options) = call(&app, "GET", "/api/init", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(options["profiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p == "clean"));
+    assert!(options["ides"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|i| i["id"] == "claude"));
+
+    let existing = dir.path().join("existing");
+    std::fs::create_dir_all(existing.join(".ax")).unwrap();
+    std::fs::write(existing.join(".ax").join("ax.db"), b"keep").unwrap();
+    let input = json!({"folder": existing, "profile": "clean"});
+
+    let (status, _) = call(&app, "POST", "/api/init", Some(input.clone()), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, e) = call(&app, "POST", "/api/init", Some(input), Some(&csrf)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(e["code"], "already_initialized");
+    assert_eq!(
+        std::fs::read(existing.join(".ax").join("ax.db")).unwrap(),
+        b"keep"
+    );
+
+    for bad in [
+        json!({"folder": "relative/path"}),
+        json!({"folder": dir.path().join("missing")}),
+        json!({"folder": "/"}),
+        json!({"folder": dir.path(), "profile": "everything"}),
+        json!({"folder": dir.path(), "ides": ["notepad"]}),
+        json!({"folder": dir.path(), "servePort": 80}),
+    ] {
+        let (status, _) = call(&app, "POST", "/api/init", Some(bad.clone()), Some(&csrf)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    let (status, _) = call(&app, "GET", "/api/init/nope", None, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

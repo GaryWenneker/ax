@@ -69,6 +69,10 @@ Call `ax_preflight` exactly once per turn **before all other work** whenever the
     memory_procedure!(),
     r#"
 
+**Capture:** At the end of a turn, store what matters in the right layer (skill `capture`): a decision, fix, lesson or convention → `ax_remember` with a trigger name; durable topic knowledge or a user preference → a project note (`ax_project_memory` / `ax notes`); a phase outcome ("did X, result Y, next Z") → a dated line appended to the topic note; a plan or report → `ax_artifact` (versioned). Never store trivia or secrets. Preflight's `earlier_work` section shows what earlier turns did on the prompt's topic.
+
+**Topic notes (automatic):** After every turn ax itself adds durable lines to the topic notes in `.ax/memory/` (per person, outside git): a directive the user stated, approved specs and rules, and vault decisions with a trigger, each line with its source (session and turn, spec revision, rule id, memory). Add topic knowledge yourself with `ax_remember` `topic` (CLI `ax remember --topic <topic>`) or the skill `capture`. Never a line without a source, never from a draft, never a secret.
+
 **Directive capture:** When the user states a durable rule — `je moet`, `altijd`, `nooit`, `voortaan`, `always`, `never`, `you must`, `@rule` — persist it. `ax_preflight` returns `directiveDetected` + a ready `captureProposal`; ask the questions it lists, then call `ax_policy_capture(action="save", rule)` (or CLI `ax policy capture --yes` after confirm) after the user confirms. This works even if the project has no policy yet (the first save bootstraps it). Never silently ignore such a directive.
 
 **Spec:** The approved spec is the agreement. Store a finished plan as a draft and do not treat capture as approval. Do not rewrite an approved spec because code drifted; record a draft and wait for review. A bound turn receives the spec id, approved revision, and hash from preflight. After implementation, check the spec again before calling the work done.
@@ -110,6 +114,10 @@ Call `ax_preflight` exactly once per turn **before all other work** whenever the
 **Memory:** "#,
     memory_procedure!(),
     r#"
+
+**Capture:** At the end of a turn, store what matters in the right layer (skill `capture`): a decision, fix, lesson or convention → `ax_remember` with a trigger name; durable topic knowledge or a user preference → a project note (`ax_project_memory` / `ax notes`); a phase outcome ("did X, result Y, next Z") → a dated line appended to the topic note; a plan or report → `ax_artifact` (versioned). Never store trivia or secrets. Preflight's `earlier_work` section shows what earlier turns did on the prompt's topic.
+
+**Topic notes (automatic):** After every turn ax itself adds durable lines to the topic notes in `.ax/memory/` (per person, outside git): a directive the user stated, approved specs and rules, and vault decisions with a trigger, each line with its source (session and turn, spec revision, rule id, memory). Add topic knowledge yourself with `ax_remember` `topic` (CLI `ax remember --topic <topic>`) or the skill `capture`. Never a line without a source, never from a draft, never a secret.
 
 **Directive capture:** When the user states a durable rule — `je moet`, `altijd`, `nooit`, `voortaan`, `always`, `never`, `you must`, `@rule` — persist it. `ax_preflight` returns `directiveDetected` + a ready `captureProposal`; ask the questions it lists, then call `ax_policy_capture(action="save", rule)` (or CLI `ax policy capture --yes` after confirm) after the user confirms. Works even if the project has no policy yet (the first save bootstraps it). Never silently ignore such a directive.
 

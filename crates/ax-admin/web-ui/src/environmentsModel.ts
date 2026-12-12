@@ -1,5 +1,5 @@
 // What the Environments page shows for each local ax, without React.
-import type { EnvStatus, LocalEnvironment } from './api';
+import type { EnvironmentList, EnvStatus, LocalEnvironment } from './api';
 
 /** `3 d 4 h`, `2 h 5 min`, `4 min`, `12 s`. */
 export function uptime(secs: number | null): string {
@@ -59,3 +59,26 @@ export function connectTarget(e: LocalEnvironment): { kind: 'active' } | { kind:
 export function ordered(list: readonly LocalEnvironment[]): LocalEnvironment[] {
   return [...list].sort((a, b) => Number(a.id === null) - Number(b.id === null) || a.name.localeCompare(b.name) || a.port - b.port);
 }
+
+/** The port of a loopback address, or null for another computer. */
+export function localPort(url: string): number | null {
+  try {
+    const u = new URL(url);
+    if (!['127.0.0.1', 'localhost', '[::1]', '::1'].includes(u.hostname)) return null;
+    const port = Number(u.port || (u.protocol === 'https:' ? 443 : 80));
+    return Number.isInteger(port) ? port : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The saved environment a connection points at: linked to it, else on its port. */
+export function environmentFor(list: EnvironmentList | null, connection: { id: string; url: string } | null): LocalEnvironment | null {
+  if (!list || !connection) return null;
+  const all = [...list.environments, ...list.found];
+  const linked = all.find((e) => e.id && e.connections.some((c) => c.id === connection.id));
+  if (linked) return linked;
+  const port = localPort(connection.url);
+  return port === null ? null : all.find((e) => e.id && e.port === port) ?? null;
+}
+

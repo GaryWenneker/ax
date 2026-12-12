@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import StartAx from './components/StartAx';
 import { flushSync } from 'react-dom';
 import { ADMIN_RESTARTED, ApiError, callTool, discoverLocal, restartLocal, updateStatus, type Connection, type LocalServer, type RemoteInfo } from './api';
 import UpdateBanner from './components/UpdateBanner';
@@ -28,6 +29,7 @@ import { QueryStore } from './store/queryStore';
 import CommandPalette, { type Command } from './ui/CommandPalette';
 import { dialogOpen } from './ui/Dialog';
 import ModelJobs from './components/ModelJobs';
+import { ProjectRepoProvider } from './projectRepo';
 import { ErrorBoundary } from './ui/ErrorBoundary';
 import AxMark from './ui/AxMark';
 import Icon from './ui/Icon';
@@ -423,6 +425,7 @@ export default function Shell(props: Props) {
                 {remote.state === 'loading' && <PageLoading label={`Connecting to ${shown?.name ?? 'the environment'}…`} />}
                 {remote.state === 'error' && (
                   <div className="page">
+                    <StartAx connection={shown} onStarted={props.onRetry} />
                     <div className="settings-toast settings-toast--err" role="alert"><strong>{shown?.name ?? 'The environment'} is unavailable.</strong> {remote.message}</div>
                     <div className="admin-actions">
                       <button type="button" className="btn" onClick={props.onRetry}>Try again</button>
@@ -434,6 +437,7 @@ export default function Shell(props: Props) {
                 {active && store && (
                   <ActiveConnectionContext.Provider value={active}>
                     <StoreContext.Provider value={store}>
+                     <ProjectRepoProvider enabled={names.includes('ax_status')}>
                       {names.includes('ax_answer') && <ModelJobs />}
                       {visitedPages.filter((id) => pageIds.includes(id)).map((id) => (
                         <PageFrame key={`${active.id}:${id}`} id={id} active={id === route.page} item={id === route.page ? route.item : items[id] ?? null} go={go} replace={replace}>
@@ -443,6 +447,7 @@ export default function Shell(props: Props) {
                         </PageFrame>
                       ))}
                       {palette && <Palette store={store} pages={pages.map((p) => ({ id: p.id, label: p.label, icon: p.icon, hint: p.hint, section: NAV_GROUPS.find((g) => g.id === p.group)?.label ?? '' }))} go={go} mode={mode} setMode={setMode} onClose={() => setPalette(false)} onSettings={() => setSettings(true)} />}
+                     </ProjectRepoProvider>
                     </StoreContext.Provider>
                   </ActiveConnectionContext.Provider>
                 )}

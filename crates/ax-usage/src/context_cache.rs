@@ -283,7 +283,7 @@ async fn cache_reply(root: &std::path::Path, tool: &str, body: &str) -> CacheOut
     if sent >= original {
         return CacheOutcome::Passthrough;
     }
-    match open_pool().await {
+    match crate::project_store::open_project_pool(root).await {
         Ok(pool) => {
             if store_project_body(&pool, Some(root), &id, tool, body, original)
                 .await
@@ -329,7 +329,9 @@ async fn stash(
     let tool: String = tool.chars().filter(|c| !c.is_control()).take(64).collect();
     let id = project_cache_id(root, text);
     let original_tokens = count_tokens(text) as i64;
-    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let pool = crate::project_store::open_project_pool(root)
+        .await
+        .map_err(|e| e.to_string())?;
     store_project_body(&pool, Some(root), &id, &tool, text, original_tokens).await?;
     Ok(StashReceipt {
         id,
@@ -484,7 +486,9 @@ pub async fn expand_project_cached(
     offset: usize,
     limit: Option<usize>,
 ) -> Result<ExpandPage, String> {
-    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let pool = crate::project_store::open_project_pool(root)
+        .await
+        .map_err(|e| e.to_string())?;
     let body = load_project_body(&pool, root, id).await?;
     if offset > body.chars().count() {
         return Err("offset is past the end of the cached reply".into());

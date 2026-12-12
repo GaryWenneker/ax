@@ -223,8 +223,11 @@ async fn append_text(
 }
 
 /// Import one parsed session into `pool`.
+///
+/// With no `pool`, the session goes to the store of the project it belongs to
+/// (its own `.ax/history.db`, or the home store for a folder that is not a project).
 pub async fn import_session(
-    pool: &SqlitePool,
+    pool: Option<&SqlitePool>,
     session: &ImportedSession,
     place_of: PlaceOf<'_>,
     since_ms: Option<i64>,
@@ -236,6 +239,16 @@ pub async fn import_session(
         .map(PathBuf::from)
         .unwrap_or_default();
     let (root, source_dir) = place_of(&folder);
+    let opened;
+    let pool = match pool {
+        Some(pool) => pool,
+        None => {
+            opened = crate::project_store::open_project_pool(&root)
+                .await
+                .map_err(|e| e.to_string())?;
+            &opened
+        }
+    };
     let project = crate::context_cache::project_scope(&root);
     let mut added = false;
     for turn in &session.turns {
@@ -293,12 +306,11 @@ pub async fn import_claude_transcripts(
     since_ms: Option<i64>,
     place_of: PlaceOf<'_>,
 ) -> Result<ImportReport, String> {
-    let pool = crate::store::open_pool().await.map_err(|e| e.to_string())?;
-    import_claude_transcripts_with(&pool, dir, since_ms, place_of).await
+    import_claude_transcripts_with(None, dir, since_ms, place_of).await
 }
 
 pub(crate) async fn import_claude_transcripts_with(
-    pool: &SqlitePool,
+    pool: Option<&SqlitePool>,
     dir: &Path,
     since_ms: Option<i64>,
     place_of: PlaceOf<'_>,
@@ -416,12 +428,12 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let place = |_: &Path| (root.clone(), Some("/work/app".to_string()));
         let first =
-            import_claude_transcripts_with(&pool, &dir.path().join("projects"), None, &place)
+            import_claude_transcripts_with(Some(&pool), &dir.path().join("projects"), None, &place)
                 .await
                 .unwrap();
         assert_eq!((first.sessions, first.turns, first.known), (1, 1, 0));
         let again =
-            import_claude_transcripts_with(&pool, &dir.path().join("projects"), None, &place)
+            import_claude_transcripts_with(Some(&pool), &dir.path().join("projects"), None, &place)
                 .await
                 .unwrap();
         assert_eq!((again.turns, again.known), (0, 1));

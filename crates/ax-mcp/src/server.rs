@@ -665,8 +665,8 @@ async fn call_tool_and_wrap_as(
         push_inbound(name, &args);
     }
     // Calls from ax-admin and upkeep tools reach no agent: logged, never counted.
-    let internal =
-        ax_usage::is_internal_tool(name) || engine.policy_sessions().client_name() == "ax-admin";
+    let admin_client = engine.policy_sessions().client_name() == "ax-admin";
+    let internal = ax_usage::is_internal_tool(name) || admin_client;
     let request_preview = ax_usage::request_preview_of(&args);
     // The user prompt the call carries and the earlier call a follow-up continues.
     let links = ax_usage::call_links::links_from_args(name, &args);
@@ -700,7 +700,7 @@ async fn call_tool_and_wrap_as(
         {
             let (wrapped, text, _sent, avoided) = reuse_hit_reply(&hit);
             // A failed hit counter only under-reports savings; the reply is already decided.
-            let _ = ax_usage::reuse_record_hit(&hit.key, avoided).await;
+            let _ = ax_usage::reuse_record_hit(root, &hit.key, avoided).await;
             if verbose {
                 push_outbound(name, &wrapped, false, started.elapsed().as_millis() as i64);
             }
@@ -822,7 +822,13 @@ async fn call_tool_and_wrap_as(
                     }
                 }
             }
-            let cached = ax_usage::cache_project_reply(project_root, name, &annotated).await;
+            // A page in ax-admin needs the whole answer and holds no agent context to keep
+            // small: a stub would cost it one ax_expand round trip per 12,000 characters.
+            let cached = if admin_client {
+                ax_usage::CacheOutcome::Passthrough
+            } else {
+                ax_usage::cache_project_reply(project_root, name, &annotated).await
+            };
             let (model_text, structured, hint, _, _, tokens_saved) = match &cached {
                 ax_usage::CacheOutcome::Stubbed {
                     text: stub,
@@ -2592,11 +2598,9 @@ mod reuse_integration {
     }
 
     async fn stored_row(root: &std::path::Path, tool: &str) -> (i64, String) {
-        let db = std::env::var("AX_USAGE_DB").expect("isolated usage db");
-        let pool =
-            sqlx::SqlitePool::connect_with(sqlx::sqlite::SqliteConnectOptions::new().filename(&db))
-                .await
-                .unwrap();
+        let _ = std::env::var("AX_USAGE_DB").expect("isolated usage db");
+        // The reuse cache lives in the project's own history store.
+        let pool = ax_usage::open_project_pool(root).await.unwrap();
         sqlx::query_as(
             "SELECT hits, cache_id FROM mcp_reuse_cache WHERE tool = ? AND conversation LIKE ?",
         )
@@ -2966,11 +2970,8 @@ mod reuse_integration {
         let original = meta["originalTokens"].as_i64().unwrap();
         assert_eq!(meta["tokensAvoided"].as_i64(), Some(original - sent));
 
-        let db = std::env::var("AX_USAGE_DB").expect("isolated usage db");
-        let pool =
-            sqlx::SqlitePool::connect_with(sqlx::sqlite::SqliteConnectOptions::new().filename(&db))
-                .await
-                .unwrap();
+        let _ = std::env::var("AX_USAGE_DB").expect("isolated usage db");
+        let pool = ax_usage::open_project_pool(dir.path()).await.unwrap();
         let (hits, avoided): (i64, i64) =
             sqlx::query_as("SELECT hits, tokens_avoided FROM mcp_reuse_cache WHERE cache_id = ? AND conversation LIKE ?")
                 .bind(meta["contextCacheHit"].as_str().unwrap())

@@ -15,7 +15,7 @@ import type { PageId } from '../pages';
 import { useNavigation, usePersistentState, useQuery } from '../store/hooks';
 import { VirtualItems } from '../ui/VirtualList';
 import Icon from '../ui/Icon';
-import { PlaceholderBar, RangeError, scrollParentOf, useRangeSource, useVirtualItems, useVirtualWindow, virtualAttrs } from '../ui/VirtualList';
+import { PlaceholderBar, scrollParentOf, useRangeSource, useVirtualItems, useVirtualWindow, virtualAttrs } from '../ui/VirtualList';
 import { rangeOf } from '../virtualModel';
 import Thinking from '../ui/Thinking';
 import Typewriter from '../ui/Typewriter';
@@ -46,6 +46,7 @@ import type { ChatMessage, ChatPeriod, ContextTurn } from '../components/chat/ch
 import { checkAnswer } from '../groundedAnswer';
 import { PageCard, PageEmpty, PageHero, PageShell } from '../ui/Layout';
 import { useSessionLinks, type SessionLinks } from '../useSessionLinks';
+import { HistoryImportBlade } from './historyImport';
 import '../styles/pages/history.css';
 import { UI_LOCALE } from '../locale.ts';
 
@@ -144,11 +145,13 @@ export function HistoryPage({ pages = [] }: { pages?: readonly PageId[] }) {
   const [folded, setFolded] = usePersistentState('history:bar-folded', false);
   const submit = (e: FormEvent) => { e.preventDefault(); ask(draft.trim()); setFiltersApplied(filterDraft); };
   const clear = () => { setDraft(''); setText(''); setFilterDraft(NO_FILTERS); setFiltersApplied(NO_FILTERS); };
+  const [importing, setImporting] = useState(false);
   const range = period === 'all' ? (text ? 'All history' : 'All history, newest first') : start === end ? weekday(start) : `${weekday(start)} – ${weekday(end)}`;
 
   return (
     <PageShell className="history-page">
-      <PageHero eyebrow="Persistent Memory" title="History" {...(folded ? {} : { subtitle: 'Search everything you and your agents did: chats, requests, answers, commits and memories. Ask in your own words; a period in the question is understood.' })} />
+      <PageHero eyebrow="Persistent Memory" title="History" {...(folded ? {} : { subtitle: 'Search everything you and your agents did: chats, requests, answers, commits and memories. Ask in your own words; a period in the question is understood.' })} actions={<button type="button" className="btn btn-sm" onClick={() => setImporting(true)}>Import claude.ai chats</button>} />
+      {importing && <HistoryImportBlade onClose={() => setImporting(false)} />}
       {folded ? (
         <PageCard className="hx-search hx-search--folded">
           <button type="button" className="hx-fold-summary" aria-expanded={false} aria-controls="history-search" title="Show the search bar" onClick={() => setFolded(false)} data-testid="history-bar-summary">
@@ -272,7 +275,7 @@ function PeriodDays({ period, start, end, filters, links }: { period: Period; st
       return { rows: [page.days], total: count };
     },
   });
-  const win = useVirtualWindow({ count: source.total ?? 0, estimate: WEEK_PX, overscan: 1, measure: true, resetKey: key });
+  const win = useVirtualWindow({ count: source.total ?? 0, estimate: WEEK_PX, overscan: 1, measure: true, onRange: source.request, resetKey: key });
   const list = useCallback((el: HTMLOListElement | null) => { win.topRef(el); win.scrollerRef(scrollParentOf(el)); }, [win.topRef, win.scrollerRef]); // eslint-disable-line react-hooks/exhaustive-deps
   if (from === null || query.loading) return <TimelineSkeleton />;
   if (query.error || (query.result && !answer)) return <Empty icon="warning" title="The history could not be read">{query.error ? query.error.split('\n')[0] : 'The answer was not in the expected form.'} <button type="button" className="btn btn-subtle btn-sm" onClick={() => void query.refetch()}>Try again</button></Empty>;
@@ -287,20 +290,26 @@ function PeriodDays({ period, start, end, filters, links }: { period: Period; st
           {weeks.map((i) => {
             const days = source.row(i);
             const w = windowAt(from, end, i);
+            const failed = days === undefined ? source.failedAt(i) : null;
+            const quietWeek = days !== undefined && days.length === 0;
             return (
-              <li key={i} className="hx-week" data-vindex={i} aria-label={`${weekday(w.since)} – ${weekday(w.until)}`}>
-                {days === undefined
-                  ? <div className="hx-week-loading" aria-busy="true"><PlaceholderBar width={40} /><PlaceholderBar width={70} /><PlaceholderBar width={55} /></div>
-                  : days.length === 0
-                    ? <p className="hx-week-quiet hint">Nothing from {weekday(w.since)} to {weekday(w.until)}.</p>
-                    : days.map((d) => <DaySection key={d.day} day={d} links={links} />)}
+              <li key={i} className={`hx-week${quietWeek ? ' hx-week--quiet' : ''}`} data-vindex={i} aria-label={`${weekday(w.since)} – ${weekday(w.until)}`}>
+                {failed !== null
+                  ? <div className="hx-week-failed" role="alert"><Icon name="warning" /><span>{weekday(w.since)} – {weekday(w.until)} could not be read: {failed}</span><button type="button" className="btn btn-subtle btn-sm" onClick={source.retry}>Try again</button></div>
+                  : days === undefined
+                    ? <div className="hx-week-loading" aria-busy="true"><PlaceholderBar width={40} /><PlaceholderBar width={70} /><PlaceholderBar width={55} /></div>
+                    : quietWeek
+                      // A week without chats or commits: one compact line.
+                      ? <p className="hx-week-quiet hint">No activity {dayLabel(w.since)} – {dayLabel(w.until)}</p>
+                      : days.map((d) => <DaySection key={d.day} day={d} links={links} />)}
               </li>
             );
           })}
           <li className="vlist-spacer" aria-hidden="true" style={{ height: win.after }} />
         </ol>
       )}
-      <RangeError source={source} what="this part of the history" />
+      {/* The oldest week is the end of the list: said, never more placeholders. */}
+      {!quiet && period === 'all' && <p className="hx-start" data-testid="history-start"><Icon name="history" /> Start of history ({weekday(from)})</p>}
     </div>
   );
 }

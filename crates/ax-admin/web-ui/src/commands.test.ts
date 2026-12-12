@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { arg, cd, folderCommands, homeConfig, hostFrom, inFolder, managedCommands, quote, shellName, shortPath, UNKNOWN_HOST, type HostInfo } from './commands.ts';
+import { arg, cd, folderCommands, initCommands, homeConfig, hostFrom, inFolder, managedCommands, quote, shellName, shortPath, UNKNOWN_HOST, type HostInfo } from './commands.ts';
 
 const MAC: HostInfo = hostFrom({ os: 'macos', shell: 'posix', home: '/Users/me', axProgram: 'ax', adminProgram: 'ax-admin', separator: '/' });
 const LINUX: HostInfo = hostFrom({ os: 'linux', shell: 'posix', home: '/home/me', axProgram: 'ax', adminProgram: 'ax-admin', separator: '/' });
@@ -57,4 +57,22 @@ test('home folders are shortened for display on macOS and Linux only', () => {
   assert.equal(shortPath(MAC, '/Users/me/io/ax'), '~/io/ax');
   assert.equal(shortPath(MAC, '/Users/meme/x'), '/Users/meme/x');
   assert.equal(shortPath(WIN, 'C:\\Users\\me\\x'), 'C:\\Users\\me\\x');
+});
+
+test('initCommands starts in the folder, answers the IDE question and never forces', () => {
+  const mac = hostFrom({ os: 'macos', shell: 'posix', home: '/Users/a', axProgram: 'ax', adminProgram: 'ax-admin', separator: '/' });
+  const text = initCommands(mac, '/Users/a/my app', { profile: 'clean', workspace: false, ides: ['claude', 'cursor'], servePort: 7444 });
+  assert.equal(text, [
+    'cd "/Users/a/my app"',
+    'export AX_INIT_IDES="claude cursor"',
+    'ax init . --non-interactive --profile clean',
+    'ax mcp remote init --config .ax/remote-mcp.json --path . --port 7444',
+  ].join('\n'));
+  assert.ok(!text.includes('--force'));
+  const kept = initCommands(mac, '/p', { profile: 'full', workspace: true, ides: null, servePort: 7444 }, true);
+  assert.equal(kept, 'cd "/p"\nax init . --non-interactive --profile full --workspace');
+  const win = hostFrom({ os: 'windows', shell: 'powershell', home: 'C:\\Users\\a', axProgram: 'ax.exe', adminProgram: 'ax-admin.exe', separator: '\\' });
+  const w = initCommands(win, 'C:\\work\\app', { profile: 'clean', workspace: false, ides: [], servePort: null });
+  assert.match(w, /\$env:AX_INIT_IDES = "none"/);
+  assert.match(w, /ax\.exe init \. --non-interactive --profile clean$/);
 });

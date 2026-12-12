@@ -1033,33 +1033,48 @@ pub async fn prompt_cues(
     for (cue, count) in counts {
         document_frequency.insert(cue, count);
     }
-    let mut best = std::collections::BTreeMap::<String, f64>::new();
+    // Per memory: its best score and the cue (with its source) that gave it.
+    let mut best = std::collections::BTreeMap::<String, (f64, String, String)>::new();
     for (id, source, cue) in rows {
         let score = cue_match_score(&source, document_frequency.get(&cue).copied().unwrap_or(1));
         best.entry(id)
             .and_modify(|current| {
-                if score > *current {
-                    *current = score;
+                if score > current.0 {
+                    *current = (score, source.clone(), cue.clone());
                 }
             })
-            .or_insert(score);
+            .or_insert((score, source, cue));
     }
-    let mut ranked: Vec<(String, f64)> = best.into_iter().collect();
-    ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    let mut ranked: Vec<(String, (f64, String, String))> = best.into_iter().collect();
+    ranked.sort_by(|a, b| b.1 .0.total_cmp(&a.1 .0).then(a.0.cmp(&b.0)));
     ranked.truncate(limit);
     let mut hits = Vec::new();
-    for (id, score) in ranked {
+    for (id, (score, source, cue)) in ranked {
         if let Some(memory) = store::get(pool, &id).await? {
             if memory.enabled && injectable(&memory) {
                 hits.push(MemoryMatch {
                     memory,
                     score,
-                    why: None,
+                    // `cue:trigger` tells preflight's relevance gate the prompt
+                    // named this memory on purpose (see [`is_trigger_hit`]).
+                    why: Some(crate::fusion::WhyRecalled {
+                        signals: vec![format!("cue:{source}")],
+                        matched_terms: vec![cue],
+                        ..Default::default()
+                    }),
                 });
             }
         }
     }
     Ok(hits)
+}
+
+/// Whether the prompt named this memory by one of its trigger cues: such a
+/// hit is always sent, whatever a relevance score says.
+pub fn is_trigger_hit(hit: &MemoryMatch) -> bool {
+    hit.why
+        .as_ref()
+        .is_some_and(|why| why.signals.iter().any(|s| s == "cue:trigger"))
 }
 
 fn cue_match_score(source: &str, document_frequency: i64) -> f64 {

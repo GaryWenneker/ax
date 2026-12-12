@@ -253,6 +253,10 @@ kbd {
 .md-link { color: var(--accent-text); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--accent-text) 45%, transparent); text-underline-offset: 2px; }
 .md-link:hover { text-decoration-color: currentColor; }
 .md-link:focus-visible { outline: 1px solid var(--accent-text); outline-offset: 2px; }
+/* Pull request and issue links in prose and under a call-log prompt. */
+.md-ref { white-space: nowrap; }
+.ref-links { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 0; }
+.ref-links .chip { color: var(--accent-text); text-decoration: none; }
 .md-link--missing { color: var(--text-dim); text-decoration-style: dotted; text-decoration-color: currentColor; cursor: help; }
 .link-pick { display: flex; flex-direction: column; gap: 10px; min-height: 0; padding: 6px 20px 16px; }
 /* contain: a long one-line description must not widen the dialog's column. */
@@ -1317,3 +1321,8 @@ details[open] > summary > .pf-chevron { transform: rotate(90deg); }
 /* A list drawn a window at a time: rows come and go while scrolling, without their entry animation. */
 .vitems[data-window] * { animation: none !important; }
 .log-newer { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px var(--card-pad-x, 16px); border-bottom: 1px solid var(--border); }
+.hx-week--quiet { opacity: 0.75; }
+.hx-week-failed { display: flex; align-items: center; gap: 10px; padding: 12px 4px; color: var(--text-dim); font-size: 12px; }
+.hx-week-failed > .codicon { color: var(--warn, #e5b450); }
+.hx-week-failed > span { flex: 1; min-width: 0; }
+.hx-start { display: flex; align-items: center; gap: 8px; margin: 12px 0 24px; padding: 10px 4px; border-top: 1px solid var(--border); color: var(--text-dim); font-size: 12px; }

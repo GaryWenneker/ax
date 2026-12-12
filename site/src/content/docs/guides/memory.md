@@ -222,7 +222,7 @@ Updating or re-saving a memory resets its confidence to 1.0. This prevents stale
 
 ### Step 5 — Use
 
-ax counts every time a search, a recall or the pre-flight returns a memory (the table `ax_history_use` in `~/.ax/usage.db`, per project). The score is then multiplied by a use weight:
+ax counts every time a search, a recall or the pre-flight returns a memory (the table `ax_history_use` in the project's `.ax/history.db`). The score is then multiplied by a use weight:
 
 ```
 weight = (0.6 + 0.4 * 0.5 ^ (idle_days / 90)) * (1 + min(0.15, 0.05 * ln(1 + uses)))
@@ -488,6 +488,8 @@ When a prompt asks "wanneer heb ik…", "when did I…", "what did I change…" 
 
 Ask ax what you did in a period, about a topic, in a folder, with an agent or in a commit. `ax history` (CLI), `ax_history` (MCP) and the **History** page in AX Admin answer the same question.
 
+Chats you had on claude.ai can join this history: **Import claude.ai chats** on the History page (or [`ax history import`](/reference/cli/#ax-history-import)) reads the claude.ai data export, shows per project how many turns it would add, and imports them. Conversations about ax that name no project are listed under **Unassigned** in the same panel, to assign to this project or remove. Each project keeps its history in its own `.ax/history.db` ([Where ax keeps your data](/getting-started/configuration/#where-ax-keeps-your-data)).
+
 **A period alone** gives an overview: per day, every chat with what was asked and what was answered, and every commit. No search word is needed.
 
 ```bash
@@ -656,7 +658,7 @@ The **Vault** shows a commit memory the same way, also one kept by an older buil
 
 ![AX Admin Vault: a commit memory shown like a git UI](/screenshots/ax-admin-detail-vault-commit.png)
 
-**Wrapped messages read as people wrote them.** Agents often receive a message inside an envelope: a coordinator's `<relay>` with the person's message cited in it, a `<wake>`, a `<task-notification>`, an `<agent-message>`, or the preamble of a conversation that was continued. ax takes the human text out of it everywhere a title or a turn is shown: the person's own message for a relay (else the coordinator's note), the message of a wake, the summary of a task notification, and the first sentence of an agent report. A small chip names the envelope: **Coordinator**, **Wake**, **Task update**, **Agent report** or **Continued**. A session's title is its first real request, cut at a word, never a tag or a bare link. Sessions, the Vault, History, `ax sessions`, `ax history` and `ax_history` all show this clean text. Older sessions and memories are cleaned when they are read; nothing in the database is changed. New turn memories get the clean title when they are kept.
+**Wrapped messages read as people wrote them.** Agents often receive a message inside an envelope: a coordinator's `<relay>` with the person's message cited in it, a `<wake>`, a `<task-notification>`, an `<agent-message>`, or the preamble of a conversation that was continued. ax takes the human text out of it everywhere a title or a turn is shown: the person's own message for a relay (else the coordinator's note), the message of a wake, the summary of a task notification, and the first sentence of an agent report. A small chip names the envelope: **Coordinator**, **Wake**, **Task update**, **Agent report** or **Continued**. A session's title is its first real request, cut at a word, never a tag or a bare link. In a chat where every prompt came in a relay, that is the person's first cited message, read from the turn memory, since older records kept only the relay's first line. Sessions, the Vault, History, `ax sessions`, `ax history` and `ax_history` all show this clean text. Older sessions and memories are cleaned when they are read; nothing in the database is changed. New turn memories get the clean title when they are kept.
 
 In **Sessions** each turn shows its clean line with the chip; the stored form appears only when you open the turn, under **Raw**, in colour.
 
@@ -667,6 +669,8 @@ In the **Vault** a turn kept from a relay reads like a conversation: the person'
 ![AX Admin Vault: a turn from a coordinator relay, the person's message quoted first](/screenshots/ax-admin-detail-vault-turn.png)
 
 **Links to the forge** are built from the repository's remote, over https or ssh: GitHub and GitHub Enterprise, GitLab (also self-hosted, with nested groups), Bitbucket Cloud and Bitbucket Server, Gitea and Forgejo (and Codeberg), Azure DevOps (`dev.azure.com`, `*.visualstudio.com` and the ssh `v3` form), and any other https host as a plain repository page. References found in commit messages, turns and branch names: `#42`, `(#42)`, `PR 564`, `pull request #12`, `Merged PR 1234`, `!8` and `MR 8` (GitLab), `AB#1234` and `work item 1234` (Azure Boards), and full pull request, issue and work item URLs. On Azure DevOps a bare `#55` is a work item.
+
+The same references are links in all text AX Admin shows: turns and coordinator notes, Vault memories, History answers, evidence and blades, Sessions, Markdown answers, and under a prompt in the call log. In free text, `PR 564`, `PR #564`, `pull request 564`, `owner/repo#564` and forge URLs link straight away; a bare `#564` links only in `(#564)` or after words such as *fixes*, *closes*, *issue* or *see*, so `#fff`, a `## heading` or *step #2* stay text. The project's remote comes from `ax_status` (`remote`).
 
 While the answer is on its way, the page shows the CLI's spinner with its changing words. While the answer is on its way, the page shows the CLI's spinner with its changing words:
 

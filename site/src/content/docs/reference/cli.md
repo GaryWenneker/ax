@@ -743,6 +743,28 @@ ax history [QUERY] [--since X] [--until Y] [--agent NAME] [--folder TEXT] [--com
 
 The filters combine with a period and a topic.
 
+#### `ax history import`
+
+Imports chats from a claude.ai data export (claude.ai → Settings → Privacy → Export data) into the history of your projects.
+
+```text
+ax history import <EXPORT> [--project PATH] [--dry-run] [--json]
+```
+
+| Argument / flag | Description |
+|---|---|
+| `EXPORT` | The export zip, or the `conversations.json` inside it (also the JSON of a claude.ai project export) |
+| `--project` | Put every conversation of the export into this ax project, whatever it mentions |
+| `--dry-run` | Count only: per project the conversations and the new turns; nothing is written |
+| `--json` | The counts as JSON (`dryRun`, `conversations`, `skipped`, `projects`, `unassigned`) |
+
+Without `--project`, a conversation goes to the known project whose path, repository or name it mentions most clearly. A conversation about ax that names no project waits under **Unassigned** (History page of AX Admin, or `ax_history` `action: "unassigned"`, `"assign"` and `"drop"`); other conversations are left out. Each request with Claude's answer becomes one turn of a session named after the conversation, with source `claude.ai` and the original times, in that project's `.ax/history.db`. Messages the claude.ai app adds itself (status lines, routing notices, activity) are not part of the answer. Importing the same export again adds only what is new: a conversation and a message are known by their claude.ai ids.
+
+```bash
+ax history import ~/Downloads/data-2026-12-12.zip --dry-run
+ax history import conversations.json --project ~/code/my-app
+```
+
 #### Periods
 
 A period works in `--since`, in `--until` and inside the question itself. It can be English or Dutch:
@@ -820,6 +842,38 @@ ax notes preflight "how do we release?"
 ```
 
 ![ax notes lists the project memory notes and previews the preflight block for a prompt](/screenshots/cli-notes.png)
+
+### `ax artifact`
+
+[Artifacts](/guides/project-intelligence/#artifacts): versioned plans, reports and overviews in `.ax/artifacts/<slug>/` (`v1.md`, `v2.md`, ... and `meta.json`), outside git. Same as MCP `ax_artifact`.
+
+| Command | Does |
+|---|---|
+| `ax artifact` / `ax artifact list` | Every artifact, newest first |
+| `ax artifact search <words>` | Artifacts about these words (title and topic count most) |
+| `ax artifact show <slug> [--version N]` | One version, the newest without `--version` |
+| `ax artifact create --title "..." [--kind plan] [--topic t]` | A new artifact. Kinds: `plan`, `report`, `overview`, `spec`, `review`, `notes`, `document`. The body is read from `--body` or standard input |
+| `ax artifact update <slug> [--note "..."]` | A new version; the same text writes none |
+| `ax artifact diff <slug> [--from N] [--to M]` | Unified diff of two versions (default: the two newest) |
+| `ax artifact restore <slug> <N>` | Write version N again as the newest |
+| `ax artifact delete <slug>` | Remove the artifact with every version |
+
+Every command takes `--json`. `AX_SESSION` names the session a new version comes from.
+
+### `ax intel`
+
+[Project intelligence](/guides/project-intelligence/): kept turns, earlier work per topic and proposed memories in `.ax/intel/`. Same as MCP `ax_intel`.
+
+| Command | Does |
+|---|---|
+| `ax intel` / `ax intel overview` | Every topic with its note, artifacts and pending proposals |
+| `ax intel topic <topic>` | One topic: note, memories, artifacts and recent turns |
+| `ax intel turns` | Kept turns with their summaries, newest first |
+| `ax intel earlier "<prompt>"` | The Earlier work section `ax_preflight` adds for this prompt |
+| `ax intel proposals` | Proposed memories (pending by default) |
+| `ax intel accept <id>` / `dismiss <id>` | Save a proposal as a memory (merged into the memory it repeats) or dismiss it |
+| `ax intel dedupe [--apply]` | List duplicate vault memories; `--apply` keeps the newest and switches the others off |
+| `ax intel summarize` | Write the answer model's summaries of the newest turns. ax starts this itself after a turn; `AX_INTEL_MODEL_SUMMARY=0` stops that |
 
 ### `ax memory list|get|edit|enable|disable|forget`
 
@@ -1014,7 +1068,7 @@ ax session resume --session "$SESSION" --turn trn_1a2b3c4d5e6f7a8b
 
 Every session of this project, by last activity, with its status, source, title or objective, agent, model and counts (`list`), or one session with its working context, its turns in order, the memories it left behind, its recent activity and what ax put into its context per part and tool (`get`). Same engine as MCP `ax_sessions`, which a remote MCP server offers to admin credentials only; the CLI works on the local project.
 
-Every session is kept in a registry in the usage store (`~/.ax/usage.db`): sessions started with `ax session start`, by an agent's first ax MCP call, or by `ax turn begin`. A registered session is never pruned, also after it is completed. Its status is `active`, `completed`, `interrupted` (a turn has been open for more than 6 hours) or `abandoned` (no activity for 7 days while still active). Each turn has a sequence number in its session; a retried `ax turn begin` with the same turn id adds nothing.
+Every session is kept in a registry in the project's `.ax/history.db` (in `~/.ax/usage.db` for a folder without `.ax`; see [Where ax keeps your data](/getting-started/configuration/#where-ax-keeps-your-data)): sessions started with `ax session start`, by an agent's first ax MCP call, or by `ax turn begin`. A registered session is never pruned, also after it is completed. Its status is `active`, `completed`, `interrupted` (a turn has been open for more than 6 hours) or `abandoned` (no activity for 7 days while still active). Each turn has a sequence number in its session; a retried `ax turn begin` with the same turn id adds nothing.
 
 `list` filters: `--status`, `--agent`, `--source` (`cli`, `mcp`, `hook`, `replica`, or `recovered` when repair could not tell), `--spec`, `--plan`, `--since` (last activity on or after) and `--until` (started on or before). Times are `YYYY-MM-DD` or Unix milliseconds.
 
