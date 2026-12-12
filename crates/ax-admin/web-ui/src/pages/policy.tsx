@@ -29,6 +29,7 @@ import Icon from '../ui/Icon';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
 import { VirtualItems } from '../ui/VirtualList';
 import TreeListToggle from '../components/TreeListToggle';
+import SharedPolicy from '../components/SharedPolicy';
 
 const LIST_ARGS = {};
 const DESCRIBE = { action: 'describe' };
@@ -386,6 +387,8 @@ export function PolicyPage({ kind, tools }: { kind: PolicyKind; tools: readonly 
         <Stat label="always applied" value={counts.always} />
         {list.refreshing && <span className="stat-refresh"><span className="spinner" /> refreshing</span>}
       </div>
+
+      <SharedPolicy kind={kind} tools={tools} />
 
       <div className="master-detail">
         <PageCard className="master">
