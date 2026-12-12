@@ -392,7 +392,10 @@ input[type='checkbox'], input[type='radio'] { accent-color: var(--accent); }
 @keyframes vt-in { from { opacity: 0; transform: translateY(8px); } }
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; scroll-behavior: auto !important; }
+  /* No transitions at all: a 1ms duration turned the default transition-property (all) on for
+     every element, so an SVG transform (the workflow canvas) was drawn at its old place until
+     the next frame. Animations keep 1ms so their end events still fire. */
+  *, *::before, *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 0s !important; transition-delay: 0s !important; scroll-behavior: auto !important; }
   ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }
 }
 

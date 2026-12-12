@@ -13,7 +13,7 @@ import {
 import { bytes } from '../statsModel';
 import { useQuery, useToast } from '../store/hooks';
 import Icon from '../ui/Icon';
-import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
+import { PageCard, PageEmpty, PageHero, PageShell, Skeleton, Unknown } from '../ui/Layout';
 import { Problem, useAccess } from './settingsAccess';
 import '../styles/pages/environment.css';
 import '../styles/pages/settings.css';
@@ -30,10 +30,12 @@ function when(iso: string | null, none = UNKNOWN): string {
   return Number.isNaN(t) ? iso : new Date(t).toLocaleString(UI_LOCALE);
 }
 
-function Stat({ value, label, tone }: { value: string; label: string; tone?: 'danger' | 'ok' | 'warn' | undefined }) {
+function Stat({ value, label, tone, why }: { value: string; label: string; tone?: 'danger' | 'ok' | 'warn' | undefined; why?: string | undefined }) {
+  // A value that is not known is a dash with the reason in its tooltip, never a shouted word in a figure.
+  const unknown = value === UNKNOWN;
   return (
-    <span className={`stat${tone ? ` stat--${tone}` : ''}`}>
-      <span className="stat-value num">{value}</span>
+    <span className={`stat${tone && !unknown ? ` stat--${tone}` : ''}`}>
+      <span className="stat-value num">{unknown ? <Unknown why={why ?? `${label}: ${UNKNOWN.toLowerCase()}`} /> : value}</span>
       <span className="stat-label">{label}</span>
     </span>
   );
@@ -72,7 +74,7 @@ function Dashboard({ status }: { status: OfflineStatus }) {
             <Stat value={shown(c?.conflicts ?? null)} label="conflicts" tone={(c?.conflicts ?? 0) > 0 ? 'warn' : undefined} />
             <Stat value={shown(c?.rejected ?? null)} label="rejected" tone={(c?.rejected ?? 0) > 0 ? 'danger' : undefined} />
             <Stat value={shown(c?.synced ?? null)} label="synced" tone="ok" />
-            <Stat value={age(status.oldestPendingAgeSeconds)} label="oldest pending" />
+            <Stat value={age(status.oldestPendingAgeSeconds)} label="oldest pending" why={status.counts?.pending === 0 ? 'Nothing is pending' : undefined} />
           </div>
           {status.available && (
             <div className="offline-storage" aria-label="Storage">
@@ -87,7 +89,7 @@ function Dashboard({ status }: { status: OfflineStatus }) {
             </div>
           )}
           <Meta items={[
-            ['Transport', <>MCP connected (this page) · CLI {UNKNOWN} from here</>],
+            ['Transport', <>MCP connected (this page) · CLI <Unknown why="This page cannot check the CLI: run ax offline status on the machine" /></>],
             ['Project', status.databaseProject ?? UNKNOWN],
             ['Spool', status.spool ?? 'not created'],
             ['Snapshot', status.snapshot?.present === false ? 'none yet' : status.snapshot?.ageSeconds !== null && status.snapshot ? `${age(status.snapshot.ageSeconds)} old${status.snapshot.stale ? ' (stale)' : ''}` : UNKNOWN],

@@ -11,7 +11,7 @@ import { useMorePages } from '../ui/InfiniteScroll';
 import { PageEmpty } from '../ui/Layout';
 import { RunDetail, short, State, time, useTruthfulSchedules } from './orchestration';
 import { NextRunCell, ScheduleActions, ScheduleDetail, ScheduleStatus } from './orchestrationScheduling';
-import { Facts, ScheduleEditor } from './orchestrationEditors';
+import { Facts, ScheduleDialog } from './orchestrationEditors';
 import { RunDialog } from './runDialog';
 
 // The run tabs of the one Agents page (SPEC-07 U6). They read and change
@@ -125,8 +125,8 @@ function SchedulesTab({ id }: { id: string }) {
       <div className="orch-facts">
         {!creating && <button type="button" className="btn btn-secondary btn-sm orch-tab-action" onClick={() => setCreating(true)}><Codicon name="add" /> New schedule</button>}
       </div>
-      {creating && <ScheduleEditor agents={[id]} onClose={() => setCreating(false)} />}
-      {editing && <ScheduleEditor key={editing} agents={[]} editId={editing} onClose={() => setEditing(null)} />}
+      {creating && <ScheduleDialog agents={[id]} onClose={() => setCreating(false)} />}
+      {editing && <ScheduleDialog key={editing} agents={[]} editId={editing} onClose={() => setEditing(null)} />}
       <QueryView query={query} what="the schedules" lines={3} empty={`No schedules for ${id}. New schedules are paused.`}
         options={{ isEmpty: (data) => mine(data).length === 0 }}>
         {(data) => (

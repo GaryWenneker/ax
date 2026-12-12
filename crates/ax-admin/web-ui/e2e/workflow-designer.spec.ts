@@ -94,6 +94,9 @@ async function noSidewaysScroll(page: Page, label: string) {
   expect(scroll, `${label}: the page is ${scroll}px wide in a ${client}px viewport`).toBeLessThanOrEqual(client);
 }
 
+/** Opens a workflow by its address, as a link from a run or a schedule does: the way to ask for another
+ *  workflow while the designer blade covers the list. */
+const openByAddress = (page: Page, id: string) => page.evaluate((target) => { window.location.hash = `#/agents/workflows/${encodeURIComponent(`workflow:${target}`)}`; }, id);
 const canvas = (page: Page) => page.getByRole('group', { name: 'Workflow canvas' });
 const nodeOn = (page: Page, id: string) => page.locator(`[data-node-id="${id}"]`);
 const panel = (page: Page) => page.locator('.wf-panel');
@@ -532,18 +535,20 @@ test('10-R2 finding A2: Close, Edit of another row and New workflow ask before t
   await expect(question).toHaveCount(0);
   expect((await definition(page)).nodes[0]?.secs).toBe(7);
 
-  // Edit of another row asks too, and keeps the draft when told so.
-  await page.getByRole('button', { name: 'Edit e2e-release' }).click();
+  // Another workflow asked for (by its address; the blade covers the list) asks too, and keeps the draft when told so.
+  await openByAddress(page, 'e2e-release');
   await expect(question).toBeVisible();
   await question.getByRole('button', { name: 'Keep editing' }).click();
   expect((await definition(page)).id).toBe('e2e-asks');
   expect((await definition(page)).nodes[0]?.secs).toBe(7);
 
-  // New workflow asks; Discard opens the new one.
-  await page.getByRole('button', { name: 'New workflow' }).click();
+  // Close asks; Discard closes, and New workflow then opens a new one.
+  await close.click();
   await expect(question).toBeVisible();
   await question.getByRole('button', { name: 'Discard' }).click();
   await expect(question).toHaveCount(0);
+  await expect(canvas(page)).toHaveCount(0);
+  await page.getByRole('button', { name: 'New workflow' }).click();
   await expect.poll(async () => (await definition(page)).id).toBe('new-workflow');
   expect(await unloadWarns()).toBe(false);
   await close.click();
@@ -582,7 +587,7 @@ test('10-R3 finding A1: Close and Discard drop an Edit whose answer is still on 
   // Edit of another row, then Close before its answer came: the designer stays closed.
   await page.getByRole('button', { name: 'Edit e2e-late' }).click();
   await expect.poll(async () => (await definition(page)).id).toBe('e2e-late');
-  await page.getByRole('button', { name: 'Edit e2e-release' }).click();
+  await openByAddress(page, 'e2e-release');
   await close.click();
   await expect(canvas(page)).toHaveCount(0);
   await page.waitForTimeout(3_500);
@@ -593,7 +598,7 @@ test('10-R3 finding A1: Close and Discard drop an Edit whose answer is still on 
   await page.getByRole('button', { name: 'Edit e2e-late' }).click();
   await nodeOn(page, 'pause').click();
   await secs.fill('9');
-  await page.getByRole('button', { name: 'Edit e2e-release' }).click();
+  await openByAddress(page, 'e2e-release');
   await close.click();
   await expect(question).toBeVisible();
   await expect(question).toContainText('closes the designer');
@@ -1450,7 +1455,7 @@ test('10-02: a schedule made in the admin starts a workflow; a required input is
     await connect(page);
     await page.goto('/#/agents/schedules');
     await page.getByRole('button', { name: 'New schedule' }).click();
-    const editor = page.getByRole('region', { name: 'New schedule' });
+    const editor = page.getByRole('dialog', { name: 'New schedule' });
     await editor.getByRole('textbox', { name: 'Id' }).fill('e2e-wf-needs');
     const starts = editor.getByRole('radiogroup', { name: 'Starts' });
     await expect(starts.getByRole('radio', { name: 'Agent' })).toHaveAttribute('aria-checked', 'true');
@@ -1505,7 +1510,7 @@ test('10-02: a schedule made in the admin starts a workflow; a required input is
 
     // Edit reads the stored target back: Workflow, with its workflow chosen; what it starts stays.
     await row.getByRole('button', { name: 'Edit e2e-wf-nightly' }).click();
-    const edit = page.getByRole('region', { name: 'Edit e2e-wf-nightly' });
+    const edit = page.getByRole('dialog', { name: 'Edit e2e-wf-nightly' });
     const editStarts = edit.getByRole('radiogroup', { name: 'Starts' });
     await expect(editStarts.getByRole('radio', { name: 'Workflow' })).toHaveAttribute('aria-checked', 'true');
     await expect(editStarts.getByRole('radio', { name: 'Workflow' })).toBeDisabled();
@@ -2085,7 +2090,7 @@ test('10-R12 A1, A2, A3: a panel change from inside the panel keeps focus in the
   // A3: the Input hint of a workflow schedule says that Check and preview refuses a required input.
   await page.goto('/#/agents/schedules');
   await page.getByRole('button', { name: 'New schedule' }).click();
-  const editor = page.getByRole('region', { name: 'New schedule' });
+  const editor = page.getByRole('dialog', { name: 'New schedule' });
   await editor.getByRole('radiogroup', { name: 'Starts' }).getByRole('radio', { name: 'Workflow' }).click();
   await expect(editor.getByText('A workflow input that is required and has no default cannot be given here: Check and preview says so, and Save stays held.')).toBeVisible();
   await expect(editor.getByText('Save says so.')).toHaveCount(0);
@@ -2099,12 +2104,13 @@ test('10-R14 A1: a rename applied by a click on page text leaves focus where the
   await nodeOn(page, 'wait-1').click();
   const id = panel(page).getByRole('textbox', { name: 'Node id' });
   await id.fill('pause');
-  // Plain text that takes no focus, outside the designer: the page title in the banner.
-  const heading = page.getByRole('banner').getByText('Workflows', { exact: true });
+  // Plain text that takes no focus, outside the designer: the blade's subtitle (the page behind the blade
+  // takes no clicks).
+  const heading = page.getByRole('dialog', { name: 'New workflow' }).getByText(/^Add nodes/);
   const box = (await heading.boundingBox())!;
   const hit = await page.evaluate(({ x, y }) => {
     const el = document.elementFromPoint(x, y);
-    return el ? el.closest('a, button, input, select, textarea, [tabindex]') === null : false;
+    return el ? el.closest('a, button, input, select, textarea, [tabindex]:not([role="dialog"])') === null : false;
   }, { x: box.x + 4, y: box.y + box.height / 2 });
   expect(hit, 'the point is plain text').toBe(true);
   await page.mouse.click(box.x + 4, box.y + box.height / 2);
@@ -2519,7 +2525,7 @@ test('10-R22 A2: Edit, Check and Save on the Workflows page keep the focus off t
 
   await nodeOn(page, 'pause').click();
   await panel(page).getByRole('textbox', { name: 'Wait (seconds)' }).fill('7');
-  const save = page.locator('.orch-facts button').nth(1);
+  const save = page.getByTestId('workflow-blade').locator('.blade-foot > button').nth(1);
   await expect(save).toHaveText('Save');
   await save.focus();
   await page.keyboard.press('Enter');
@@ -2623,7 +2629,7 @@ test('10-R23 A1, A4: after "Save without them" the focus waits on the editor, an
     }
     await route.continue();
   });
-  const save = page.locator('.orch-facts button').nth(1);
+  const save = page.getByTestId('workflow-blade').locator('.blade-foot > button').nth(1);
   await save.focus();
   await page.keyboard.press('Enter');
   const ask = page.getByRole('dialog', { name: 'Save without the unknown keys?' });

@@ -1412,7 +1412,7 @@ test('review 10: a schedule editor open when the module is switched off elsewher
   ax('settings', 'set', 'orchestration.enabled=false');
   try {
     await expect(save).toBeDisabled({ timeout: 25_000 });
-    const note = page.getByRole('main').getByText('The draft is kept here; it can be saved once the module is on again.');
+    const note = page.getByRole('dialog').getByText('The draft is kept here; it can be saved once the module is on again.');
     await expect(note).toBeVisible();
     // Said above Save, where the person looks before saving.
     expect((await note.boundingBox())!.y).toBeLessThan((await save.boundingBox())!.y);
@@ -1431,7 +1431,7 @@ test('review 10: a workflow editor open when the module is switched off elsewher
   ax('settings', 'set', 'orchestration.enabled=false');
   try {
     await expect(save).toBeDisabled({ timeout: 25_000 });
-    const note = page.getByRole('main').getByText('The draft is kept here; it can be saved once the module is on again.');
+    const note = page.getByRole('dialog').getByText('The draft is kept here; it can be saved once the module is on again.');
     await expect(note).toBeVisible();
     expect((await note.boundingBox())!.y).toBeLessThan((await save.boundingBox())!.y);
   } finally {
@@ -1461,7 +1461,7 @@ test('review 11: a new schedule whose refresh fails after the module went off sa
   await connect(page);
   await page.goto('/#/agents/schedules');
   await page.getByRole('button', { name: 'New schedule' }).click();
-  const note = page.getByRole('main').getByText(/The draft is kept here; it can be saved once the module is on again/);
+  const note = page.getByRole('dialog').getByText(/The draft is kept here; it can be saved once the module is on again/);
   ax('settings', 'set', 'orchestration.enabled=false');
   try {
     await expect(note).toContainText('Orchestration is off.', { timeout: 25_000 });
@@ -1806,7 +1806,7 @@ test('09-1: an event schedule with a filter and a debounce is checked, stored pa
   await connect(page);
   await page.goto('/#/agents/schedules');
   await page.getByRole('button', { name: 'New schedule' }).click();
-  const editor = page.getByRole('region', { name: 'New schedule' });
+  const editor = page.getByRole('dialog', { name: 'New schedule' });
   await editor.getByRole('textbox', { name: 'Id' }).fill('e2e-on-deploy');
   await editor.getByRole('combobox', { name: 'Agent' }).selectOption('e2e-writer');
   // C2: a new schedule runs once after missed times.
@@ -2080,7 +2080,7 @@ for (const size of WIDTHS) {
       await page.goto('/#/agents/schedules');
       await expect(scheduleRow(page, 'e2e-fit')).toBeVisible();
       await page.getByRole('button', { name: 'New schedule' }).click();
-      const editor = page.getByRole('region', { name: 'New schedule' });
+      const editor = page.getByRole('dialog', { name: 'New schedule' });
       await editor.getByRole('radiogroup', { name: 'Trigger' }).getByRole('radio', { name: 'event' }).click();
       await editor.getByRole('button', { name: 'Add filter row' }).click();
       await expect(editor.getByRole('textbox', { name: 'Filter key 1' })).toBeVisible();
@@ -2088,6 +2088,9 @@ for (const size of WIDTHS) {
       await axeClean(page, `editor at ${size.width}`);
       await editor.screenshot({ path: path.join(SHOTS_09, `editor-event-${size.width}.jpg`), type: 'jpeg', quality: 70 });
       await editor.getByRole('button', { name: 'Close' }).click();
+      // The blade asks before a changed draft is dropped.
+      await page.getByRole('dialog', { name: 'Discard the schedule changes?' }).getByRole('button', { name: 'Discard' }).click();
+      await expect(editor).toHaveCount(0);
       const card = page.getByRole('region', { name: 'Upcoming', exact: true });
       await expect(card.locator('[data-schedule="e2e-fit"]').first()).toBeVisible();
       await card.getByRole('radiogroup', { name: 'Upcoming view' }).getByRole('radio', { name: 'Week' }).click();
@@ -2106,6 +2109,8 @@ for (const size of WIDTHS) {
       await row.getByRole('button', { name: /^Open event custom\.e2e-fit/ }).click();
       const drawer = page.getByRole('dialog');
       await expect(drawer.getByLabel('Payload')).toContainText('"env": "prod"');
+      // Measured once the drawer has slid in.
+      await drawer.evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)));
       const drawerBox = await drawer.boundingBox();
       expect(drawerBox && drawerBox.x >= 0 && drawerBox.x + drawerBox.width <= size.width).toBe(true);
       await noSidewaysScroll(page, `event drawer at ${size.width}`);
@@ -2391,7 +2396,7 @@ test('review 09-1 finding 6: an event schedule stored with a type that is no lon
     await connect(page);
     await page.goto('/#/agents/schedules');
     await scheduleRow(page, 'e2e-legacy').getByRole('button', { name: 'Edit e2e-legacy' }).click();
-    const editor = page.getByRole('region', { name: 'Edit e2e-legacy' });
+    const editor = page.getByRole('dialog', { name: 'Edit e2e-legacy' });
     await expect(editor.getByRole('combobox', { name: 'Event type' })).toHaveValue('deploy');
     await expect(editor.getByText('The stored type deploy is no longer accepted: change it to one of the types ax records or to custom.<name>.')).toBeVisible();
     await expect(editor.getByText('The type is custom.deploy')).toHaveCount(0);
@@ -2417,7 +2422,7 @@ test('review 09-1 finding 8: an edit while Check and preview is in flight keeps 
   await connect(page);
   await page.goto('/#/agents/schedules');
   await page.getByRole('button', { name: 'New schedule' }).click();
-  const editor = page.getByRole('region', { name: 'New schedule' });
+  const editor = page.getByRole('dialog', { name: 'New schedule' });
   await editor.getByRole('textbox', { name: 'Id' }).fill('e2e-late');
   await editor.getByRole('combobox', { name: 'Agent' }).selectOption('e2e-writer');
   await editor.getByRole('button', { name: 'Check and preview' }).click();
@@ -2932,10 +2937,13 @@ test('11-D: a run outside the newest hundred is found by state and date; its det
     // The newest hundred came; older ones are read with the cursor, not filtered in the browser.
     // Scrolling to the end of the table shows the loaded runs, then asks the server for the older ones.
     await expect(table.getByRole('row')).toHaveCount(26);
+    // Once every run is loaded the end marker is gone: it is scrolled to only while it is there,
+    // or the wait for it outlasts the check (the older page itself comes in milliseconds).
+    const end = page.getByRole('main').getByTestId('scroll-end');
     await expect(async () => {
-      await page.getByRole('main').getByTestId('scroll-end').scrollIntoViewIfNeeded();
+      if (await end.count()) await end.scrollIntoViewIfNeeded({ timeout: 1_000 });
       expect(await table.getByRole('row').count()).toBeGreaterThan(101);
-    }).toPass({ timeout: 30_000 });
+    }).toPass({ timeout: 10_000 });
     const filters = page.getByRole('form', { name: 'Run filters' });
     // A From after the To is said and cannot be applied.
     await filters.getByLabel('From (UTC date)').fill('2026-02-02');
@@ -2978,6 +2986,8 @@ test('11-D: a run outside the newest hundred is found by state and date; its det
     await page.keyboard.press('Escape');
     // The blocked reviewer run names why it is blocked.
     await filters.getByRole('button', { name: 'Clear filters' }).click();
+    // Clear empties the form at once: a field typed in right after it starts from nothing.
+    await expect(filters.getByRole('combobox', { name: 'State' })).toHaveValue('');
     await filters.getByLabel('Agent', { exact: true }).fill('e2e-reviewer');
     await filters.getByRole('button', { name: 'Apply filters' }).click();
     await expect(table.getByRole('row').filter({ hasText: 'e2e-reviewer' }).first()).toBeVisible();
@@ -3062,33 +3072,6 @@ test('11-C: the Overview shows the health model: service lease, heartbeats, sche
   await page.screenshot({ path: path.join(SHOTS, 'overview-health-1280.jpg'), fullPage: true, type: 'jpeg', quality: 70 });
 });
 
-test('with the server stopped a page says the environment cannot be reached, naming the connection', async ({ page }) => {
-  await connect(page);
-  await page.goto('/#/agents/runs');
-  await expect(page.getByRole('table', { name: 'Runs' })).toBeVisible();
-  const config = env('AX_E2E_REMOTE_CONFIG');
-  execFileSync('pkill', ['-f', `mcp remote serve --config ${config}`]);
-  // The page's next read fails: the Runs list keeps its last read and says why (fix 10-A2), never an empty list.
-  const kept = page.getByRole('main').locator('[data-field="stale-read"]').filter({ hasText: 'The runs could not be read again' });
-  await expect(kept).toBeVisible({ timeout: 30_000 });
-  await expect(kept).toHaveAttribute('role', 'alert');
-  await expect(page.getByRole('table', { name: 'Runs' })).toBeVisible();
-  await expect(page.getByRole('main').getByText('No runs yet', { exact: true })).toHaveCount(0);
-  // A page read for the first time says the environment cannot be reached, with the connection's name.
-  await page.evaluate(() => { location.hash = '#/agents/audit'; });
-  const view = page.getByRole('main').getByRole('alert').filter({ hasText: `${NAME} could not be reached for the audit trail` });
-  await expect(view).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByRole('main').getByText('Nothing recorded yet', { exact: true })).toHaveCount(0);
-  await page.screenshot({ path: path.join(SHOTS, 'unavailable-runs-1280.jpg'), type: 'jpeg', quality: 70 });
-  // A fresh load cannot connect at all: the shell says which environment is unavailable.
-  await page.reload();
-  const shell = page.getByRole('alert').filter({ hasText: `${NAME} is unavailable.` });
-  await expect(shell).toBeVisible({ timeout: 20_000 });
-  await expect(shell).toContainText('could not be reached');
-  await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible();
-  await page.screenshot({ path: path.join(SHOTS, 'unavailable-1280.jpg'), type: 'jpeg', quality: 70 });
-});
-
 // Admin polish: one run started on the agent page is followed through every orchestration page that
 // records it: the Runs list and its drawer (state badge, facts, timeline), the Events list and the audit trail.
 test('polish: a run started on the agent page shows in Runs, its drawer, Events and the audit trail', async ({ page }) => {
@@ -3132,4 +3115,31 @@ test('polish: a run started on the agent page shows in Runs, its drawer, Events 
   const start = page.getByRole('table', { name: 'Audit trail' }).getByRole('row').filter({ hasText: id });
   await expect(start.first()).toContainText('run.start');
   await axeClean(page, 'polish audit trail');
+});
+
+test('with the server stopped a page says the environment cannot be reached, naming the connection', async ({ page }) => {
+  await connect(page);
+  await page.goto('/#/agents/runs');
+  await expect(page.getByRole('table', { name: 'Runs' })).toBeVisible();
+  const config = env('AX_E2E_REMOTE_CONFIG');
+  execFileSync('pkill', ['-f', `mcp remote serve --config ${config}`]);
+  // The page's next read fails: the Runs list keeps its last read and says why (fix 10-A2), never an empty list.
+  const kept = page.getByRole('main').locator('[data-field="stale-read"]').filter({ hasText: 'The runs could not be read again' });
+  await expect(kept).toBeVisible({ timeout: 30_000 });
+  await expect(kept).toHaveAttribute('role', 'alert');
+  await expect(page.getByRole('table', { name: 'Runs' })).toBeVisible();
+  await expect(page.getByRole('main').getByText('No runs yet', { exact: true })).toHaveCount(0);
+  // A page read for the first time says the environment cannot be reached, with the connection's name.
+  await page.evaluate(() => { location.hash = '#/agents/audit'; });
+  const view = page.getByRole('main').getByRole('alert').filter({ hasText: `${NAME} could not be reached for the audit trail` });
+  await expect(view).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole('main').getByText('Nothing recorded yet', { exact: true })).toHaveCount(0);
+  await page.screenshot({ path: path.join(SHOTS, 'unavailable-runs-1280.jpg'), type: 'jpeg', quality: 70 });
+  // A fresh load cannot connect at all: the shell says which environment is unavailable.
+  await page.reload();
+  const shell = page.getByRole('alert').filter({ hasText: `${NAME} is unavailable.` });
+  await expect(shell).toBeVisible({ timeout: 20_000 });
+  await expect(shell).toContainText('could not be reached');
+  await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible();
+  await page.screenshot({ path: path.join(SHOTS, 'unavailable-1280.jpg'), type: 'jpeg', quality: 70 });
 });
