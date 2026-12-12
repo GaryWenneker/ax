@@ -82,10 +82,13 @@ where
             } else {
                 Found { history, memories }
             };
+            // A follow-up in a chat: its earlier turns, oldest first.
+            let conversation = args.get("conversation").filter(|v| v.is_array());
             let job = answer_model::start_answer(
                 &question,
                 found.history.as_ref(),
                 found.memories.as_ref(),
+                conversation,
             )?;
             Ok(with_text(
                 json!({ "available": true, "job": job }),
@@ -196,7 +199,7 @@ pub fn kind_of(job: &str) -> Option<JobKind> {
 pub fn schema() -> Value {
     json!({
         "name": "ax_answer",
-        "description": "A short Markdown answer from ax's local answer model over what ax found (history, memories); CLI: ax answer. It never replaces you, the agent. action=start {question, history?, memories?} returns {job} at once ({available:false} without a model); poll {job} returns {text, reaction, done}; cancel {job}; jobs lists running model jobs; choose {job, choice: wait|skip} answers a preflight model job; status.",
+        "description": "A short Markdown answer from ax's local answer model over what ax found (history, memories); CLI: ax answer. It never replaces you, the agent. action=start {question, history?, memories?, conversation?} returns {job} at once ({available:false} without a model); poll {job} returns {text, reaction, done}; cancel {job}; jobs lists running model jobs; choose {job, choice: wait|skip} answers a preflight model job; status.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -208,6 +211,7 @@ pub fn schema() -> Value {
                 "question": { "type": "string" },
                 "history": { "type": "object", "description": "An ax_history format=json answer; found by ax when left out." },
                 "memories": { "type": "object", "description": "An ax_recall answer; found by ax when left out." },
+                "conversation": { "type": "array", "items": { "type": "object" }, "description": "start: the earlier turns of a chat this question follows up on, oldest first: [{role: user|assistant, text}]; the last 6 are used." },
                 "job": { "type": "string" },
                 "choice": { "type": "string", "enum": ["wait", "skip"] }
             }

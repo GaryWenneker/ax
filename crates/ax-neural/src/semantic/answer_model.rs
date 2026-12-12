@@ -185,6 +185,8 @@ What ax knows:
 
 The facts are in the FOUND block. Use only those facts; do not repeat the question. If they do not answer the question, say so in one sentence.
 
+When an EARLIER IN THIS CHAT block is given, the QUESTION is a follow-up in that conversation: use the earlier turns to understand what it refers to (it, that, the second one), and do not repeat an earlier answer.
+
 When the facts are numbered ([1], [2], ...):
 - Write a bullet list, one bullet per piece of work that was done, said as its outcome in the past tense (for example: Stored agent turns in the vault), not as a quote of a chat.
 - Merge facts about the same work into one bullet; never write two bullets that say the same.
@@ -579,6 +581,39 @@ pub fn answer_user_turn(question: &str, context: &str) -> String {
     )
 }
 
+/// How many earlier messages of a chat go with a follow-up, and how long each may be.
+pub const CONVERSATION_TURNS: usize = 6;
+pub const CONVERSATION_CHARS: usize = 600;
+
+/// The earlier turns of a chat (`[{role: user|assistant, text}]`, oldest first) as the
+/// EARLIER IN THIS CHAT block: the last [`CONVERSATION_TURNS`], each clipped. Empty when
+/// there are none.
+pub fn conversation_block(conversation: Option<&Value>) -> String {
+    let Some(turns) = conversation.and_then(Value::as_array) else {
+        return String::new();
+    };
+    let lines: Vec<String> = turns
+        .iter()
+        .filter_map(|t| {
+            let said = clip(text(t, "text").trim(), CONVERSATION_CHARS);
+            if said.is_empty() {
+                return None;
+            }
+            let who = if text(t, "role") == "assistant" {
+                "ax"
+            } else {
+                "Developer"
+            };
+            Some(format!("{who}: {}", said.replace('\n', " ")))
+        })
+        .collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    let start = lines.len().saturating_sub(CONVERSATION_TURNS);
+    format!("EARLIER IN THIS CHAT:\n{}\n\n", lines[start..].join("\n"))
+}
+
 /// The whole prompt in Qwen's chat format.
 pub fn build_prompt(question: &str, context: &str) -> String {
     format!(
@@ -903,18 +938,24 @@ pub fn start_generation(
 }
 
 /// Starts an answer to a question over what ax found.
+/// `conversation` holds the earlier turns of the chat it is a follow-up in.
 pub fn start_answer(
     question: &str,
     history: Option<&Value>,
     memories: Option<&Value>,
+    conversation: Option<&Value>,
 ) -> Result<String, String> {
     let (context, _) = build_context(history, memories, CONTEXT_CAP);
+    let earlier = conversation_block(conversation);
     start_generation(
         JobKind::Answer,
         question,
         None,
         SYSTEM_PROMPT,
-        user_block(&answer_user_turn(question, &context)),
+        user_block(&format!(
+            "{earlier}{}",
+            answer_user_turn(question, &context)
+        )),
         400,
         Value::Null,
     )
@@ -1026,6 +1067,28 @@ mod tests {
         ] {
             assert!(SYSTEM_PROMPT.contains(needle), "{needle}");
         }
+    }
+
+    #[test]
+    fn earlier_turns_go_with_a_follow_up_bounded() {
+        assert_eq!(conversation_block(None), "");
+        assert_eq!(conversation_block(Some(&json!("x"))), "");
+        assert_eq!(conversation_block(Some(&json!([{"role": "user", "text": "  "}]))), "");
+        let turns: Vec<Value> = (1..=8)
+            .map(|i| {
+                json!({
+                    "role": if i % 2 == 1 { "user" } else { "assistant" },
+                    "text": format!("turn {i}\nline"),
+                })
+            })
+            .collect();
+        let block = conversation_block(Some(&Value::Array(turns)));
+        assert!(block.starts_with("EARLIER IN THIS CHAT:\nDeveloper: turn 3 line\nax: turn 4 line\n"));
+        assert!(block.ends_with("ax: turn 8 line\n\n"));
+        assert!(!block.contains("turn 2"));
+        let long = json!([{"role": "assistant", "text": "x".repeat(2_000)}]);
+        assert!(conversation_block(Some(&long)).len() < CONVERSATION_CHARS + 40);
+        assert!(SYSTEM_PROMPT.contains("EARLIER IN THIS CHAT"));
     }
 
     #[test]
