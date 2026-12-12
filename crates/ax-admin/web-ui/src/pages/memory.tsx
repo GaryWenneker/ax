@@ -5,6 +5,7 @@ import { ScrollEnd, useMorePages, Growing } from '../ui/InfiniteScroll';
 import { useActiveConnection } from '../activeConnection';
 import { bulkMessage, confirmList, countOf, needing, runBulk, type BulkOutcome } from '../bulkModel';
 import Badge from '../components/Badge';
+import SessionLink from '../components/SessionLink';
 import BulkBar, { type BulkAction } from '../components/BulkBar';
 import { QueryCard } from '../components/cards';
 import ConfirmDialog from '../components/ConfirmDialog';
@@ -266,7 +267,7 @@ function Vault({ tools, pages: shown }: { tools: readonly Tool[]; pages: readonl
             {session && (
               <div className="filter-row log-scope" data-testid="vault-session">
                 <span className="chip log-scope-chip" title={session}>
-                  <Icon name="comment-discussion" /> <span className="log-scope-name">{links.label(session)}</span>
+                  <SessionLink id={session} className="log-scope-name" />
                   <button type="button" className="log-scope-clear" aria-label="Show the memories of every session" onClick={() => scope('')}><Icon name="close" /></button>
                 </span>
                 {links.canSession && <button type="button" className="btn btn-subtle btn-sm" onClick={() => links.toSession(session)}>Open session <Icon name="arrow-right" /></button>}
@@ -521,9 +522,7 @@ function MemoryDetail({ id, canEdit, canToggle, showRaw, links, scoped, onSessio
             <>
               <dt>Session</dt>
               <dd className="memory-session-links">
-                {links.canSession
-                  ? <button type="button" className="chip chip--button" title={`Open the session ${memory.sessionId}`} onClick={() => links.toSession(memory.sessionId as string)}><Icon name="comment-discussion" /> {links.label(memory.sessionId)}</button>
-                  : <span className="chip mono">{memory.sessionId}</span>}
+                <SessionLink id={memory.sessionId} className="chip" onOpen={links.canSession ? () => links.toSession(memory.sessionId as string) : null} />
                 {memory.sessionId !== scoped && <button type="button" className="chip chip--button" onClick={() => onSession(memory.sessionId as string)}><Icon name="database" /> Its other memories</button>}
                 {links.canLog && <button type="button" className="chip chip--button" onClick={() => links.toLog(memory.sessionId as string)}><Icon name="output" /> Its calls</button>}
               </dd>
@@ -923,7 +922,7 @@ function SessionDetailCard({ id, links, canLogs, onClose }: { id: string; links:
           <dl className="turn-facts">
             {session.createdAt && <><dt>Started</dt><dd className="num">{new Date(session.createdAt).toLocaleString()}</dd></>}
             {session.completedAt && <><dt>Completed</dt><dd className="num">{new Date(session.completedAt).toLocaleString()}</dd></>}
-            {session.parentSessionId && <><dt>Parent</dt><dd><button type="button" className="chip chip--button mono" onClick={() => links.toSession(session.parentSessionId)}>{session.parentSessionId}</button></dd></>}
+            {session.parentSessionId && <><dt>Parent</dt><dd><SessionLink id={session.parentSessionId} className="chip" onOpen={() => links.toSession(session.parentSessionId)} /></dd></>}
             {session.specIds.length > 0 && <><dt>Spec</dt><dd className="mono">{session.specIds.join(', ')}</dd></>}
             {session.planIds.length > 0 && <><dt>Plan</dt><dd className="mono">{session.planIds.join(', ')}</dd></>}
           </dl>

@@ -27,7 +27,7 @@ export function PageView({ page, tools, pages }: { page: PageId; tools: readonly
   switch (page) {
     case 'overview': return <OverviewPage tools={tools} pages={pages} />;
     case 'memory-vault': return <VaultPage tools={tools} pages={pages} />;
-    case 'memory-history': return <HistoryPage />;
+    case 'memory-history': return <HistoryPage pages={pages} />;
     case 'memory-notes': return <ProjectMemoryPage />;
     case 'memory-sessions': return <AgentSessionsPage tools={tools} pages={pages} />;
     case 'activity-stats': return <StatsPage tools={tools} />;

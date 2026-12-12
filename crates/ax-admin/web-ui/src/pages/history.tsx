@@ -1,13 +1,14 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { useActiveConnection } from '../activeConnection';
 import { callTool } from '../api';
 import Badge from '../components/Badge';
+import SessionLink from '../components/SessionLink';
 import {
-  dayOf, EMPTY_WINDOWS_TO_STOP, namesPeriod, filterArgs, folderName, parseHistory, parseRecall, periodArgs, periodEnd, periodStart, PERIODS, windowOf,
-  type HistoryAnswer, type HistoryDay, type Period,
+  burstRepos, commitsAfterChat, dayOf, EMPTY_WINDOWS_TO_STOP, namesPeriod, filterArgs, folderName, looksClipped, parseHistory, parseRecall, periodArgs, periodEnd, periodStart, PERIODS, relativeDay, timelineOf, windowOf,
+  type HistoryAnswer, type HistoryChat, type HistoryCommit, type HistoryDay, type HistoryTurn, type Period, type TimelineItem,
 } from '../historyModel';
-import { ago } from '../memoryModel';
-import { useEffect } from 'react';
+import { ago, sessionDetailFrom } from '../memoryModel';
+import type { PageId } from '../pages';
 import { useNavigation, usePersistentState, useQuery } from '../store/hooks';
 import { Growing, ScrollEnd, useGrowing, useMorePages } from '../ui/InfiniteScroll';
 import Icon from '../ui/Icon';
@@ -16,7 +17,8 @@ import Typewriter from '../ui/Typewriter';
 import { composeAnswer } from '../historyAnswer';
 import { fallbackReaction } from '../answerModel';
 import { ModelText, useModelReply } from '../components/ModelAnswer';
-import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
+import { PageCard, PageEmpty, PageHero, PageShell } from '../ui/Layout';
+import { useSessionLinks, type SessionLinks } from '../useSessionLinks';
 import '../styles/pages/history.css';
 
 const PERIOD_LABEL: Readonly<Record<Period, string>> = {
@@ -25,7 +27,9 @@ const PERIOD_LABEL: Readonly<Record<Period, string>> = {
 };
 
 const weekday = (day: string) => new Date(`${day}T12:00:00`).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
-const time = (ms: number) => new Date(ms).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+const time = (ms: number) => new Date(ms).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
+const shortHash = (hash: string) => hash.slice(0, 8);
 
 interface Filters { agent: string; folder: string; commit: string; session: string }
 const NO_FILTERS: Filters = { agent: '', folder: '', commit: '', session: '' };
@@ -40,13 +44,13 @@ function readHistory(result: { isError: boolean; text: string; structuredContent
 }
 
 /**
- * What was done when, in one search box: a question in plain words ("wat heb ik
- * gisteren gedaan?"), a topic, file, symbol or commit, searched in all history:
- * chats, turns, commits and memories, by their words and, with a model on, by
- * meaning. A period in the question is understood; the period buttons narrow it.
- * Empty, the page lists every chat and commit day by day.
+ * What was done when, in one search box: a question in plain words ("what did I
+ * do yesterday?", also in Dutch), a topic, file, symbol or commit, searched in all
+ * history: chats, turns, commits and memories, by their words and, with a model
+ * on, by meaning. A period in the question is understood; the period buttons
+ * narrow it. Empty, the page shows every chat and commit on a timeline per day.
  */
-export function HistoryPage() {
+export function HistoryPage({ pages = [] }: { pages?: readonly PageId[] }) {
   const [period, setPeriod] = usePersistentState<Period>('history:period', 'all');
   const [from, setFrom] = usePersistentState('history:from', '');
   const [to, setTo] = usePersistentState('history:to', '');
@@ -59,6 +63,7 @@ export function HistoryPage() {
   const end = periodEnd(period, now, to);
   const filters = useMemo(() => filterArgs(filtersApplied), [filtersApplied]);
   const filtered = Object.keys(filters).length > 0;
+  const links = useSessionLinks(pages, { titles: false });
 
   // Search sends a question here as the page item: it is asked at once.
   const nav = useNavigation();
@@ -68,25 +73,28 @@ export function HistoryPage() {
 
   const submit = (e: FormEvent) => { e.preventDefault(); setText(draft.trim()); setFiltersApplied(filterDraft); };
   const clear = () => { setDraft(''); setText(''); setFilterDraft(NO_FILTERS); setFiltersApplied(NO_FILTERS); };
+  const range = period === 'all' ? (text ? 'All history' : 'All history, newest first') : start === end ? weekday(start) : `${weekday(start)} – ${weekday(end)}`;
 
   return (
     <PageShell className="history-page">
       <PageHero eyebrow="Persistent Memory" title="History" subtitle="Search everything you and your agents did: chats, requests, answers, commits and memories. Ask in your own words; a period in the question is understood." />
-      <PageCard>
+      <PageCard className="hx-search">
         <form className="history-filters" onSubmit={submit} role="search" data-testid="history-filters">
           <div className="history-ask">
-            <div className="search-field search-field--grow">
+            <div className="search-field search-field--grow hx-field">
               <Icon name="search" />
-              <input type="search" className="search-input" aria-label="Search all history" placeholder="Ask or search: “wat heb ik gisteren gedaan?”, a topic, file, symbol or commit" value={draft} onChange={(e) => setDraft(e.target.value)} />
+              <input type="search" className="search-input" aria-label="Search all history" placeholder="Ask or search: “what did I do yesterday?”, a topic, file, symbol or commit" value={draft} onChange={(e) => setDraft(e.target.value)} />
             </div>
-            <button type="submit" className="btn btn-sm">Search</button>
+            <button type="submit" className="btn hx-go">Search</button>
             {(text || filtered) && <button type="button" className="btn btn-subtle btn-sm" onClick={clear}>Clear</button>}
           </div>
-          <div className="history-periods" role="radiogroup" aria-label="Period">
-            {PERIODS.map((p) => (
-              <button key={p} type="button" role="radio" aria-checked={period === p} className="segmented-item" onClick={() => setPeriod(p)}>{PERIOD_LABEL[p]}</button>
-            ))}
-            <span className="hint">{period === 'all' ? (text ? 'All history' : 'All history, newest first') : start === end ? weekday(start) : `${weekday(start)} – ${weekday(end)}`}</span>
+          <div className="hx-toolbar">
+            <div className="history-periods" role="radiogroup" aria-label="Period">
+              {PERIODS.map((p) => (
+                <button key={p} type="button" role="radio" aria-checked={period === p} className="segmented-item" onClick={() => setPeriod(p)}>{PERIOD_LABEL[p]}</button>
+              ))}
+            </div>
+            <span className="hx-range"><Icon name="calendar" /> {range}</span>
           </div>
           {period === 'custom' && (
             <div className="history-dates">
@@ -95,7 +103,7 @@ export function HistoryPage() {
             </div>
           )}
           <details className="history-more-filters" open={filtered}>
-            <summary>Filters{filtered ? ` (${Object.keys(filters).length})` : ''}</summary>
+            <summary><Icon name="filter" /> Filters{filtered ? ` (${Object.keys(filters).length})` : ''}</summary>
             <div className="history-more">
               <input aria-label="Agent" placeholder="Agent: claude, copilot, cursor" value={filterDraft.agent} onChange={(e) => setFilterDraft({ ...filterDraft, agent: e.target.value })} />
               <input aria-label="Folder or project" placeholder="Folder or project" value={filterDraft.folder} onChange={(e) => setFilterDraft({ ...filterDraft, folder: e.target.value })} />
@@ -106,14 +114,42 @@ export function HistoryPage() {
         </form>
       </PageCard>
       {text
-        ? <Answer text={text} period={period} start={start} end={end} filters={filters} />
-        : <PeriodDays period={period} start={start} end={end} filters={filters} />}
+        ? <Answer text={text} period={period} start={start} end={end} filters={filters} links={links} />
+        : <PeriodDays period={period} start={start} end={end} filters={filters} links={links} />}
     </PageShell>
   );
 }
 
+/** The timeline while the first days load: a rail with placeholder rows. */
+function TimelineSkeleton() {
+  return (
+    <div className="hx-timeline hx-timeline--loading" aria-busy="true" aria-label="Loading the history">
+      <div className="hx-day-head"><span className="skeleton" style={{ width: 220, height: 16 }} /></div>
+      <ol className="hx-rail" aria-hidden="true">
+        {/* fixed-list: five placeholder rows */}
+        {[72, 54, 88, 46, 64].map((w, i) => (
+          <li key={i} className="hx-item">
+            <span className="hx-time"><span className="skeleton" style={{ width: 34, height: 10 }} /></span>
+            <span className="hx-node hx-node--ghost" />
+            <div className="hx-card hx-card--ghost"><span className="skeleton" style={{ width: `${w}%`, height: 12 }} /><span className="skeleton" style={{ width: `${w - 24}%`, height: 10 }} /></div>
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
+function Empty({ icon, title, children }: { icon: string; title: string; children?: ReactNode }) {
+  return (
+    <PageCard className="hx-empty">
+      <span className="hx-empty-icon"><Icon name={icon} /></span>
+      <PageEmpty title={title}>{children}</PageEmpty>
+    </PageCard>
+  );
+}
+
 /** Every chat and commit of the period, newest day first; older weeks load while scrolling. */
-function PeriodDays({ period, start, end, filters }: { period: Period; start: string; end: string; filters: Record<string, string> }) {
+function PeriodDays({ period, start, end, filters, links }: { period: Period; start: string; end: string; filters: Record<string, string>; links: SessionLinks }) {
   const connection = useActiveConnection();
   const first = windowOf(start, end);
   const args = useMemo(() => ({ since: first.since, until: first.until, limit: 2000, ...AS_JSON, ...filters }), [first.since, first.until, filters]);
@@ -135,61 +171,214 @@ function PeriodDays({ period, start, end, filters }: { period: Period; start: st
   });
   const days = answer?.kind === 'overview' ? [...answer.days, ...older.rows] : older.rows;
   const grow = useGrowing(days, 'days', 7);
-  if (query.loading) return <PageCard><Skeleton lines={6} /></PageCard>;
-  if (query.error || (query.result && !answer)) return <PageCard><PageEmpty title="The history could not be read">{query.error ? query.error.split('\n')[0] : 'The answer was not in the expected form.'} <button type="button" className="btn btn-subtle btn-sm" onClick={() => void query.refetch()}>Try again</button></PageEmpty></PageCard>;
+  if (query.loading) return <TimelineSkeleton />;
+  if (query.error || (query.result && !answer)) return <Empty icon="warning" title="The history could not be read">{query.error ? query.error.split('\n')[0] : 'The answer was not in the expected form.'} <button type="button" className="btn btn-subtle btn-sm" onClick={() => void query.refetch()}>Try again</button></Empty>;
   return (
-    <div className="history-days" data-testid="history-days">
-      {days.length === 0 && !older.more && <PageCard><PageEmpty title="Nothing in this period">No chat or commit matches. Only chats that ax recorded or imported are kept.</PageEmpty></PageCard>}
-      {grow.grown.map((d) => <DayCard key={d.day} day={d} />)}
+    <div className="hx-timeline history-days" data-testid="history-days">
+      {days.length === 0 && !older.more && <Empty icon="history" title="Nothing in this period">No chat or commit matches. Only chats that ax recorded or imported are kept; pick a longer period or clear the filters.</Empty>}
+      {grow.grown.map((d) => <DaySection key={d.day} day={d} links={links} />)}
       {grow.more ? grow.end : <ScrollEnd what="days" more={older.more} loading={older.loading} error={older.error} onMore={older.loadMore} />}
     </div>
   );
 }
 
-function DayCard({ day }: { day: HistoryDay }) {
+/** One day: a sticky header with its counts, then its chats and commits on a rail, newest first. */
+function DaySection({ day, links }: { day: HistoryDay; links: SessionLinks }) {
+  const items = useMemo(() => timelineOf(day), [day]);
+  const rel = relativeDay(day.day, Date.now());
   return (
-    <PageCard className="history-day" title={weekday(day.day)} description={`${day.requests} request(s) in ${day.chats.length} chat(s), ${day.commits.length} commit(s)`}>
-      {day.chats.map((chat) => (
-        <details key={`${chat.project}|${chat.session}`} className="history-chat" open={day.chats.length <= 3}>
-          <summary>
-            <Icon name="comment-discussion" />
-            <span className="history-chat-title">{chat.title || chat.turns[chat.turns.length - 1]?.request || chat.session}</span>
-            {chat.agent && <Badge icon="hubot" label={chat.agent} tone="info" />}
-            <span className="hint" title={chat.sourceDir ?? chat.project}>{folderName(chat.sourceDir ?? chat.project)}</span>
-            <span className="hint">{chat.turns.length} request(s)</span>
-          </summary>
-          <Growing items={chat.turns} what="requests" step={20}>{(grown) => (
-          <ol className="history-turns">
-            {grown.map((t) => (
-              <li key={t.turn || t.atMs}>
-                <time>{time(t.atMs)}</time>
-                <div>
-                  <p className="history-request">{t.request}</p>
-                  {t.answer && <p className="history-answer">{t.answer}</p>}
-                </div>
-              </li>
-            ))}
-          </ol>
-          )}</Growing>
-          <p className="hint history-session">Session {chat.session}</p>
-        </details>
-      ))}
-      {day.commits.length > 0 && (
-        <Growing items={day.commits} what="commits" step={25}>{(grown) => (
-        <ul className="history-commits">
-          {grown.map((c) => (
-            <li key={`${c.hash}|${c.folder ?? ''}`}>
-              <Icon name="git-commit" />
-              <time>{time(c.atMs)}</time>
-              <code>{c.hash}</code>
-              <span>{c.subject}</span>
-              {c.folder && <span className="hint">{folderName(c.folder)}</span>}
-            </li>
-          ))}
-        </ul>
+    <section className="hx-day history-day" aria-label={weekday(day.day)}>
+      <header className="hx-day-head">
+        <h2 className="hx-day-title">{rel && <span className="hx-day-rel">{rel}</span>}{weekday(day.day)}</h2>
+        <div className="hx-day-stats" aria-label="Day totals">
+          {day.chats.length > 0 && <span className="hx-stat hx-stat--chat"><Icon name="comment-discussion" />{plural(day.chats.length, 'chat')}</span>}
+          {day.requests > 0 && <span className="hx-stat"><Icon name="account" />{plural(day.requests, 'request')}</span>}
+          {day.commits.length > 0 && <span className="hx-stat hx-stat--commit"><Icon name="git-commit" />{plural(day.commits.length, 'commit')}</span>}
+        </div>
+      </header>
+      <Growing items={items} what="items" step={30}>{(grown) => (
+        <ol className="hx-rail">
+          {grown.map((item) => <TimelineRow key={itemKey(item)} item={item} day={day} links={links} />)}
+        </ol>
+      )}</Growing>
+    </section>
+  );
+}
+
+const itemKey = (item: TimelineItem) => (item.kind === 'chat' ? `chat|${item.chat.project}|${item.chat.session}` : item.kind === 'commit' ? `commit|${item.commit.hash}|${item.commit.folder ?? ''}` : `burst|${item.commits[0]!.hash}`);
+
+function TimelineRow({ item, day, links }: { item: TimelineItem; day: HistoryDay; links: SessionLinks }) {
+  if (item.kind === 'chat') return <ChatItem chat={item.chat} day={day} links={links} startOpen={day.chats.length === 1 && day.commits.length < 4} />;
+  if (item.kind === 'commit') {
+    return (
+      <li className="hx-item hx-item--commit">
+        <time className="hx-time" dateTime={new Date(item.atMs).toISOString()}>{time(item.atMs)}</time>
+        <span className="hx-node"><Icon name="git-commit" /></span>
+        <div className="hx-card hx-card--flat"><CommitLine commit={item.commit} /></div>
+      </li>
+    );
+  }
+  return <BurstItem item={item} />;
+}
+
+function CommitLine({ commit, withTime = false }: { commit: HistoryCommit; withTime?: boolean }) {
+  return (
+    <div className="hx-commit">
+      {withTime && <time className="hx-commit-time">{time(commit.atMs)}</time>}
+      <code className="hx-hash" title={commit.hash}>{shortHash(commit.hash)}</code>
+      <span className="hx-commit-subject" title={commit.subject}>{commit.subject}</span>
+      {commit.folder && <span className="hx-repo" title={commit.folder}><Icon name="repo" />{folderName(commit.folder)}</span>}
+    </div>
+  );
+}
+
+/** Commits made in a row, folded: the count, the time span and the repositories; open for the list. */
+function BurstItem({ item }: { item: Extract<TimelineItem, { kind: 'burst' }> }) {
+  const repos = burstRepos(item.commits);
+  return (
+    <li className="hx-item hx-item--commit hx-item--burst">
+      <time className="hx-time" dateTime={new Date(item.atMs).toISOString()}>{time(item.atMs)}</time>
+      <span className="hx-node hx-node--count" aria-hidden="true">{item.commits.length}</span>
+      <details className="hx-card hx-burst" open={item.commits.length <= 4}>
+        <summary>
+          <Icon name="chevron-right" className="hx-chevron" />
+          <span className="hx-burst-title">{plural(item.commits.length, 'commit')}</span>
+          <span className="hx-burst-span">{time(item.firstMs)} – {time(item.atMs)}</span>
+          {/* fixed-list: the repositories of one burst, at most three */}
+          {repos.slice(0, 3).map((r) => <span key={r} className="hx-repo"><Icon name="repo" />{r}</span>)}
+          <span className="hx-burst-preview">{item.commits[0]!.subject}</span>
+        </summary>
+        <Growing items={item.commits} what="commits" step={25}>{(grown) => (
+          <ul className="hx-commits">
+            {grown.map((c) => <li key={`${c.hash}|${c.folder ?? ''}`}><CommitLine commit={c} withTime /></li>)}
+          </ul>
         )}</Growing>
+      </details>
+    </li>
+  );
+}
+
+/** A chat on the timeline: its title, agent, folder and requests; open for its requests, files, commits and memories. */
+function ChatItem({ chat, day, links, startOpen }: { chat: HistoryChat; day: HistoryDay; links: SessionLinks; startOpen: boolean }) {
+  const [open, setOpen] = useState(startOpen);
+  const latest = Math.max(0, ...chat.turns.map((t) => t.atMs));
+  const firstAt = Math.min(...chat.turns.map((t) => t.atMs));
+  const title = chat.title || chat.turns[chat.turns.length - 1]?.request || chat.session;
+  const folder = chat.sourceDir ?? chat.project;
+  return (
+    <li className="hx-item hx-item--chat">
+      <time className="hx-time" dateTime={new Date(latest).toISOString()}>{time(latest)}</time>
+      <span className="hx-node"><Icon name="comment-discussion" /></span>
+      <details className="hx-card hx-chat history-chat" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
+        <summary>
+          <Icon name="chevron-right" className="hx-chevron" />
+          <span className="hx-chat-title history-chat-title" title={title}>{title}</span>
+          <span className="hx-chat-meta">
+            {chat.agent && <Badge icon="hubot" label={chat.agent} tone="info" />}
+            {folder && <span className="hx-repo" title={folder}><Icon name="folder" />{folderName(folder)}</span>}
+            <span className="hx-count">{plural(chat.turns.length, 'request')}</span>
+            {chat.turns.length > 1 && <span className="hx-count">{time(firstAt)} – {time(latest)}</span>}
+          </span>
+        </summary>
+        {open && <ChatDetail chat={chat} day={day} links={links} title={title} />}
+      </details>
+    </li>
+  );
+}
+
+/** One request and its answer, with Show more for text longer than the row shows. */
+function TurnRow({ turn, onFull }: { turn: HistoryTurn; onFull: (() => void) | null }) {
+  const [more, setMore] = useState(false);
+  const long = turn.request.length > 220 || (turn.answer?.length ?? 0) > 220;
+  const clipped = looksClipped(turn.request) || looksClipped(turn.answer);
+  return (
+    <li className="hx-turn">
+      <time className="hx-turn-time">{time(turn.atMs)}</time>
+      <div className={`hx-turn-body${more ? ' hx-turn-body--open' : ''}`}>
+        <p className="hx-turn-request history-request">{turn.request || <span className="hint">(no request text)</span>}</p>
+        {turn.answer && <p className="hx-turn-answer history-answer"><Icon name="sparkle" />{turn.answer}</p>}
+        {(long || clipped) && (
+          <div className="hx-turn-more">
+            {long && <button type="button" className="hx-link" onClick={() => setMore(!more)}>{more ? 'Show less' : 'Show more'}</button>}
+            {clipped && onFull && <button type="button" className="hx-link" onClick={onFull}>Read the full chat <Icon name="arrow-right" /></button>}
+          </div>
+        )}
+      </div>
+    </li>
+  );
+}
+
+/** The open chat: its requests as a small timeline, the files it touched, the commits that followed and its memories. */
+function ChatDetail({ chat, day, links, title }: { chat: HistoryChat; day: HistoryDay; links: SessionLinks; title: string }) {
+  const query = useQuery('ax_sessions', links.canSession || links.canVault ? { action: 'get', id: chat.session } : null, { maxAgeMs: 60_000 });
+  const detail = useMemo(() => (query.result && !query.result.isError ? sessionDetailFrom(query.result.structuredContent) : null), [query.result]);
+  const turns = useMemo(() => [...chat.turns].sort((a, b) => a.atMs - b.atMs), [chat.turns]);
+  const followed = useMemo(() => commitsAfterChat(chat, day.commits), [chat, day.commits]);
+  const open = links.canSession ? () => links.toSession(chat.session) : null;
+  const files = detail?.session.files ?? [];
+  const memories = detail?.memories ?? [];
+  return (
+    <div className="hx-chat-body">
+      <div className="hx-chat-section">
+        <h3 className="hx-section-title">Requests</h3>
+        <Growing items={turns} what="requests" step={6}>{(grown) => (
+          <ol className="hx-turns history-turns">
+            {grown.map((t) => <TurnRow key={t.turn || t.atMs} turn={t} onFull={open} />)}
+          </ol>
+        )}</Growing>
+      </div>
+      {(files.length > 0 || query.loading) && (
+        <div className="hx-chat-section">
+          <h3 className="hx-section-title">Files touched</h3>
+          {query.loading ? <span className="skeleton" style={{ width: 240, height: 12 }} /> : (
+            <Growing items={files} what="files" step={12}>{(grown) => (
+              <ul className="hx-chips">{grown.map((f) => <li key={f}><span className="hx-file mono" title={f}><Icon name="file" />{f}</span></li>)}</ul>
+            )}</Growing>
+          )}
+        </div>
       )}
-    </PageCard>
+      {followed.length > 0 && (
+        <div className="hx-chat-section">
+          <h3 className="hx-section-title">Commits that followed</h3>
+          <Growing items={followed} what="commits" step={8}>{(grown) => (
+            <ul className="hx-commits">{grown.map((c) => <li key={`${c.hash}|${c.folder ?? ''}`}><CommitLine commit={c} withTime /></li>)}</ul>
+          )}</Growing>
+        </div>
+      )}
+      {memories.length > 0 && (
+        <div className="hx-chat-section">
+          <h3 className="hx-section-title">Memories from this chat</h3>
+          <Growing items={memories} what="memories" step={8}>{(grown) => (
+            <ul className="hx-chips">{grown.map((m) => (
+              <li key={m.id}>
+                {links.canVault
+                  ? <button type="button" className="chip chip--button" onClick={() => links.toMemory(m.id)}><Icon name="lightbulb" /> {m.title}</button>
+                  : <span className="chip"><Icon name="lightbulb" /> {m.title}</span>}
+              </li>
+            ))}</ul>
+          )}</Growing>
+        </div>
+      )}
+      <footer className="hx-chat-foot">
+        <SessionLink id={chat.session} hint={title} onOpen={open} className="hx-chat-session" />
+        <span className="hx-chat-actions">
+          {open && <button type="button" className="btn btn-secondary btn-sm" onClick={open}><Icon name="comment-discussion" /> Open session</button>}
+          {links.canVault && memories.length > 0 && <button type="button" className="btn btn-subtle btn-sm" onClick={() => links.toVault(chat.session)}><Icon name="database" /> Its memories</button>}
+          {links.canLog && <button type="button" className="btn btn-subtle btn-sm" onClick={() => links.toLog(chat.session)}><Icon name="output" /> Its calls</button>}
+        </span>
+      </footer>
+    </div>
+  );
+}
+
+/** A row in a result list: when, an icon node, and what was found. */
+function Hit({ icon, tone, when, title, children }: { icon: string; tone: 'chat' | 'commit' | 'memory'; when: string; title?: string; children: ReactNode }) {
+  return (
+    <li className={`hx-item hx-item--${tone}`}>
+      <time className="hx-time hx-time--wide" title={title}>{when}</time>
+      <span className="hx-node"><Icon name={icon} /></span>
+      <div className="hx-card hx-card--flat hx-hit">{children}</div>
+    </li>
   );
 }
 
@@ -198,8 +387,8 @@ function DayCard({ day }: { day: HistoryDay }) {
  * the days a period in the question names, or the turns, commits and chats that
  * hold its words, and the memories found by words or meaning.
  */
-function Answer({ text, period, start, end, filters }: { text: string; period: Period; start: string; end: string; filters: Record<string, string> }) {
-  // A period in the question ("gisteren") wins over the period buttons.
+function Answer({ text, period, start, end, filters, links }: { text: string; period: Period; start: string; end: string; filters: Record<string, string>; links: SessionLinks }) {
+  // A period in the question ("yesterday", "gisteren") wins over the period buttons.
   const bounds = namesPeriod(text) ? {} : periodArgs(period, start, end);
   const historyArgs = useMemo(() => ({ query: text, limit: 50, ...AS_JSON, ...bounds, ...filters }), [text, JSON.stringify(bounds), filters]); // eslint-disable-line react-hooks/exhaustive-deps
   const recallArgs = useMemo(() => ({ query: text, limit: 20, ...bounds }), [text, JSON.stringify(bounds)]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -224,8 +413,8 @@ function Answer({ text, period, start, end, filters }: { text: string; period: P
     : byModel ? model.reaction
       : fallbackReaction(answer, memories);
   return (
-    <div className="history-days" data-testid="history-answer">
-      <PageCard className="history-reply" title="Answer" {...(byModel ? { description: `Written by ax's local model${model.tokensPerSec > 0 ? ` · ${Math.round(model.tokensPerSec)} tokens/s` : ''}` } : {})}>
+    <div className="hx-timeline history-days" data-testid="history-answer">
+      <PageCard className="history-reply hx-reply" title="Answer" {...(byModel ? { description: `Written by ax's local model${model.tokensPerSec > 0 ? ` · ${Math.round(model.tokensPerSec)} tokens/s` : ''}` } : {})}>
         <div className="card-body">
           <div className="history-question" data-testid="history-question">
             <Icon name="account" />
@@ -238,66 +427,60 @@ function Answer({ text, period, start, end, filters }: { text: string; period: P
         </div>
       </PageCard>
       {waiting ? null
-        : history.error || !answer ? <PageCard><PageEmpty title="The history could not be read">{history.error ? history.error.split('\n')[0] : 'The answer was not in the expected form.'} <button type="button" className="btn btn-subtle btn-sm" onClick={() => void history.refetch()}>Try again</button></PageEmpty></PageCard>
+        : history.error || !answer ? <Empty icon="warning" title="The history could not be read">{history.error ? history.error.split('\n')[0] : 'The answer was not in the expected form.'} <button type="button" className="btn btn-subtle btn-sm" onClick={() => void history.refetch()}>Try again</button></Empty>
         : answer.kind === 'overview' ? (
           <>
-            {growDays.grown.map((d) => <DayCard key={d.day} day={d} />)}
+            {growDays.grown.map((d) => <DaySection key={d.day} day={d} links={links} />)}
             {growDays.end}
           </>
         ) : (
           <>
-            {entries.length > 0 && <PageCard title="Turns and commits" description="Agent turns that worked on it and the commits that changed it, newest first.">
-              {(
-                <ul className="history-hits" data-testid="history-entries">
-                  {growEntries.grown.map((e) => (
-                    <li key={`${e.kind}|${e.id}`}>
-                      <Icon name={e.kind === 'commit' ? 'git-commit' : 'comment'} />
-                      <time title={new Date(e.atMs).toLocaleString()}>{dayOf(e.atMs)} {time(e.atMs)}</time>
-                      <div>
-                        <p className="history-request">{e.title}</p>
-                        {e.outcome && <p className="history-answer">{e.outcome}</p>}
-                        {e.files.length > 0 && <p className="hint">{e.files.slice(0, 6).join(', ')}</p>}
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              )}
+            {entries.length > 0 && <PageCard className="hx-results" title="Turns and commits" description="Agent turns that worked on it and the commits that changed it, newest first.">
+              <ol className="hx-rail hx-rail--card" data-testid="history-entries">
+                {growEntries.grown.map((e) => (
+                  <Hit key={`${e.kind}|${e.id}`} icon={e.kind === 'commit' ? 'git-commit' : 'comment'} tone={e.kind === 'commit' ? 'commit' : 'chat'} when={`${dayOf(e.atMs)} ${time(e.atMs)}`} title={new Date(e.atMs).toLocaleString()}>
+                    <p className="hx-hit-title history-request">{e.kind === 'commit' && <code className="hx-hash">{shortHash(e.id)}</code>}{e.title}</p>
+                    {e.outcome && <p className="hx-hit-text history-answer">{e.outcome}</p>}
+                    {e.files.length > 0 && (
+                      <ul className="hx-chips">
+                        {/* fixed-list: the first six files of one turn */}
+                        {e.files.slice(0, 6).map((f) => <li key={f}><span className="hx-file mono" title={f}><Icon name="file" />{f}</span></li>)}
+                        {e.files.length > 6 && <li><span className="hx-count">+{e.files.length - 6} more</span></li>}
+                      </ul>
+                    )}
+                  </Hit>
+                ))}
+              </ol>
               {growEntries.end}
             </PageCard>}
-            {chats.length > 0 && <PageCard title="Chats" description="Requests and answers in any folder that hold these words.">
-              {(
-                <ul className="history-hits" data-testid="history-chats">
-                  {growChats.grown.map((c, i) => (
-                    <li key={`${c.session}|${c.atMs}|${i}`}>
-                      <Icon name="comment-discussion" />
-                      <time title={new Date(c.atMs).toLocaleString()}>{ago(c.atMs)}</time>
-                      <div>
-                        <p className="history-request">{c.snippet}</p>
-                        <p className="hint">{c.kind} · {folderName(c.project)} · session {c.session}</p>
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              )}
+            {chats.length > 0 && <PageCard className="hx-results" title="Chats" description="Requests and answers in any folder that hold these words.">
+              <ol className="hx-rail hx-rail--card" data-testid="history-chats">
+                {growChats.grown.map((c, i) => (
+                  <Hit key={`${c.session}|${c.atMs}|${i}`} icon="comment-discussion" tone="chat" when={ago(c.atMs)} title={new Date(c.atMs).toLocaleString()}>
+                    <p className="hx-hit-title history-request">{c.snippet}</p>
+                    <p className="hx-hit-meta">
+                      <span className="hx-count">{c.kind}</span>
+                      {c.project && <span className="hx-repo" title={c.project}><Icon name="folder" />{folderName(c.project)}</span>}
+                      <SessionLink id={c.session} onOpen={links.canSession ? () => links.toSession(c.session) : null} max={48} />
+                    </p>
+                  </Hit>
+                ))}
+              </ol>
               {growChats.end}
             </PageCard>}
           </>
         )}
-      {!waiting && (memories.length > 0 || recall.error) && <PageCard title="Memories" description="Decisions, fixes, lessons and agent turns that match, by their words and, with semantic search on, by meaning.">
+      {!waiting && (memories.length > 0 || recall.error) && <PageCard className="hx-results" title="Memories" description="Decisions, fixes, lessons and agent turns that match, by their words and, with semantic search on, by meaning.">
         {recall.error ? <PageEmpty title="The memories could not be searched">{recall.error.split('\n')[0]}</PageEmpty> : (
-          <ul className="history-hits" data-testid="history-memories">
+          <ol className="hx-rail hx-rail--card" data-testid="history-memories">
             {growMemories.grown.map((m) => (
-              <li key={m.id}>
-                <Icon name={m.kind === 'turn' ? 'comment' : 'lightbulb'} />
-                <time title={m.createdAt ? new Date(m.createdAt).toLocaleString() : ''}>{m.createdAt ? ago(m.createdAt) : ''}</time>
-                <div>
-                  <p className="history-request">{m.title}</p>
-                  {m.excerpt && m.excerpt !== m.title && <p className="history-answer">{m.excerpt}</p>}
-                  <p className="hint">{m.kind}{m.byMeaning ? ' · found by meaning' : ''}</p>
-                </div>
-              </li>
+              <Hit key={m.id} icon={m.kind === 'turn' ? 'comment' : 'lightbulb'} tone="memory" when={m.createdAt ? ago(m.createdAt) : ''} title={m.createdAt ? new Date(m.createdAt).toLocaleString() : ''}>
+                <p className="hx-hit-title history-request">{m.title}</p>
+                {m.excerpt && m.excerpt !== m.title && <p className="hx-hit-text history-answer">{m.excerpt}</p>}
+                <p className="hx-hit-meta"><span className="hx-kind">{m.kind}</span>{m.byMeaning && <span className="hx-count"><Icon name="sparkle" /> found by meaning</span>}</p>
+              </Hit>
             ))}
-          </ul>
+          </ol>
         )}
         {growMemories.end}
       </PageCard>}

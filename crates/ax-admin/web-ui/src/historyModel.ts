@@ -242,3 +242,82 @@ export function isQuestion(text: string): boolean {
   if (t.endsWith('?') || namesPeriod(t) || QUESTION_WORDS.test(t)) return true;
   return t.split(/\s+/).length >= 4;
 }
+
+// ---------- The timeline of one day ----------
+
+/** One row on a day's timeline: a chat, a single commit, or a burst of commits in a row. */
+export type TimelineItem =
+  | { kind: 'chat'; atMs: number; chat: HistoryChat }
+  | { kind: 'commit'; atMs: number; commit: HistoryCommit }
+  | { kind: 'burst'; atMs: number; firstMs: number; commits: HistoryCommit[] };
+
+/** Commits in a row, with no chat between them, that fold into one burst. */
+export const BURST_MIN = 3;
+
+/**
+ * A day's chats and commits on one timeline, newest first. A chat stands at its
+ * latest request. `BURST_MIN` or more commits in a row with no chat between
+ * them fold into one burst.
+ */
+export function timelineOf(day: HistoryDay, burstMin = BURST_MIN): TimelineItem[] {
+  const chats = day.chats.map((chat) => ({ kind: 'chat' as const, atMs: Math.max(0, ...chat.turns.map((t) => t.atMs)), chat }));
+  const commits = day.commits.map((commit) => ({ kind: 'commit' as const, atMs: commit.atMs, commit }));
+  // A chat sorts before a commit at the same moment: the work led to the commit.
+  const all = [...chats, ...commits].sort((a, b) => b.atMs - a.atMs || (a.kind === b.kind ? 0 : a.kind === 'chat' ? -1 : 1));
+  const out: TimelineItem[] = [];
+  let run: HistoryCommit[] = [];
+  const flush = () => {
+    if (run.length >= burstMin) out.push({ kind: 'burst', atMs: run[0]!.atMs, firstMs: run[run.length - 1]!.atMs, commits: run });
+    else for (const commit of run) out.push({ kind: 'commit', atMs: commit.atMs, commit });
+    run = [];
+  };
+  for (const item of all) {
+    if (item.kind === 'commit') { run.push(item.commit); continue; }
+    flush();
+    out.push(item);
+  }
+  flush();
+  return out;
+}
+
+/** The repositories a burst of commits went to, by folder name, most commits first. */
+export function burstRepos(commits: readonly HistoryCommit[]): string[] {
+  const counts = new Map<string, number>();
+  for (const c of commits) {
+    const name = folderName(c.folder);
+    if (name) counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([name]) => name);
+}
+
+/** Within this long after a chat's last request, a commit in its folder counts as following from it. */
+export const FOLLOW_MS = 3 * 3_600_000;
+
+/**
+ * The commits that followed a chat: made in the chat's folder (or with no folder
+ * known), from its first request until `FOLLOW_MS` after its last; newest first.
+ */
+export function commitsAfterChat(chat: HistoryChat, commits: readonly HistoryCommit[]): HistoryCommit[] {
+  if (chat.turns.length === 0) return [];
+  const times = chat.turns.map((t) => t.atMs);
+  const from = Math.min(...times);
+  const until = Math.max(...times) + FOLLOW_MS;
+  const folder = folderName(chat.sourceDir ?? chat.project);
+  return commits
+    .filter((c) => c.atMs >= from && c.atMs <= until && (!c.folder || !folder || folderName(c.folder) === folder))
+    .sort((a, b) => b.atMs - a.atMs);
+}
+
+/** True when a line the server sent was cut: it ends in an ellipsis or fills the line limit. */
+export function looksClipped(text: string | null, limit = 160): boolean {
+  if (!text) return false;
+  const t = text.trimEnd();
+  return t.endsWith('…') || t.endsWith('...') || t.length >= limit - 2;
+}
+
+/** "Today", "Yesterday", or null for an older day, relative to `now`. */
+export function relativeDay(day: string, now: number): string | null {
+  if (day === dayOf(now)) return 'Today';
+  if (day === dayOf(now - DAY_MS)) return 'Yesterday';
+  return null;
+}

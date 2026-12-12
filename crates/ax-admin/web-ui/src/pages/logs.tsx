@@ -1,13 +1,14 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import Code from '../components/Code';
 import { useActiveConnection } from '../activeConnection';
 import { callTool } from '../api';
 import ContextBreakdown from '../components/ContextBreakdown';
 import JsonTree from '../components/JsonTree';
+import CallText from '../components/CallText';
+import SessionLink from '../components/SessionLink';
 import { arrivedIds, compact, duration, logPageFrom, logStats, savedBy, type LogEntry } from '../logModel';
 import { ago, contextBreakdown, sessionContextFrom } from '../memoryModel';
 import type { PageId } from '../pages';
-import { callsOfSession, clipLabel, sessionsUnknown } from '../sessionLinkModel';
+import { callsOfSession, sessionsUnknown } from '../sessionLinkModel';
 import { useSessionLinks, type SessionLinks } from '../useSessionLinks';
 import { useModeAllows, useNavigation, usePersistentState, useQuery, useStore } from '../store/hooks';
 import { Segmented } from '../ui/Controls';
@@ -160,7 +161,7 @@ export function LogsPage({ pages }: { pages: readonly PageId[] }) {
           {session && (
             <div className="filter-row log-scope" data-testid="call-log-session">
               <span className="chip log-scope-chip" title={session}>
-                <Icon name="comment-discussion" /> <span className="log-scope-name">{links.label(session)}</span>
+                <SessionLink id={session} className="log-scope-name" />
                 <button type="button" className="log-scope-clear" aria-label="Show the calls of every session" onClick={() => scope(null)}><Icon name="close" /></button>
               </span>
               {links.canSession && <button type="button" className="btn btn-subtle btn-sm" onClick={() => links.toSession(session)}>Open session <Icon name="arrow-right" /></button>}
@@ -258,10 +259,8 @@ export function LogsPage({ pages }: { pages: readonly PageId[] }) {
                           </td>
                           {showSession && (
                             <td className="log-c-session">
-                              {e.sessionId === null ? <span className="hint">–</span> : e.sessionId === session ? <span className="hint" title={e.sessionId}>{clipLabel(links.label(e.sessionId))}</span> : (
-                                <button type="button" className="log-session" title={`Only the calls of this session (${e.sessionId})`} onClick={(ev) => { ev.stopPropagation(); scope(e.sessionId); }}>
-                                  {clipLabel(links.label(e.sessionId))}
-                                </button>
+                              {e.sessionId === null ? <span className="hint">–</span> : e.sessionId === session ? <SessionLink id={e.sessionId} max={28} className="hint" /> : (
+                                <SessionLink id={e.sessionId} max={28} className="log-session" action="Only the calls of session" onOpen={() => scope(e.sessionId)} />
                               )}
                             </td>
                           )}
@@ -329,7 +328,7 @@ function CallDetail({ entry, showRaw, onTool, links, scoped, onSession }: {
         <dt>Sent</dt><dd>{entry.responseTokens.toLocaleString()} tokens · {entry.responseChars.toLocaleString()} characters</dd>
         <dt>Transport</dt><dd>{entry.transport || 'mcp'}</dd>
         {entry.replicaOrigin && <><dt>From</dt><dd className="mono">{entry.replicaOrigin}</dd></>}
-        {session && <><dt>Session</dt><dd title={session}>{links.label(session)}</dd></>}
+        {session && <><dt>Session</dt><dd><SessionLink id={session} onOpen={links.canSession ? () => links.toSession(session) : null} /></dd></>}
       </dl>
       {entry.internal && <p className="hint">An ax part made this call itself, so it counts in no token, cost or savings total.</p>}
       <CallExchange id={entry.id} />
@@ -359,8 +358,8 @@ function CallExchange({ id }: { id: number }) {
   if (!call || (!call.requestPreview && !call.responsePreview)) return null;
   return (
     <>
-      {call.requestPreview && <section className="log-exchange"><h4>Sent to ax</h4><Code className="log-exchange-code" text={call.requestPreview} aria-label="What the caller sent" /></section>}
-      {call.responsePreview && <section className="log-exchange"><h4>ax answered</h4><Code className="log-exchange-code" text={call.responsePreview} aria-label="What ax answered" /></section>}
+      {call.requestPreview && <section className="log-exchange"><h4>Sent to ax</h4><CallText className="log-exchange-code" text={call.requestPreview} label="What the caller sent" /></section>}
+      {call.responsePreview && <section className="log-exchange"><h4>ax answered</h4><CallText className="log-exchange-code" text={call.responsePreview} label="What ax answered" /></section>}
     </>
   );
 }

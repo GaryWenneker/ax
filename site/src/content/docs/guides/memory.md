@@ -543,14 +543,29 @@ To find memories by meaning instead of by their words, see [Semantic search](/gu
 
 **Persistent Memory → History** (`/memory/history`) shows the same in the browser, with one search box at the top:
 
-- Ask in your own words, in Dutch or English: "wat heb ik gisteren gedaan?", "why was the ledger total wrong?", a topic, a file, a symbol or a commit.
+- Ask in your own words, in English or Dutch: "what did I do yesterday?", "why was the ledger total wrong?", a topic, a file, a symbol or a commit.
 - The box searches all history at once: agent turns, commits, chats from every folder, and the memories (decisions, fixes, lessons). Memories are found by their words and, with [semantic search](/guides/semantic-search/) on, by meaning; such a hit says **found by meaning**.
 - A period in the question ("gisteren", "vorige week", "last 3 days") is understood and shows those days.
 - The period buttons narrow the search: **All time** (the default), **Today**, **Yesterday**, **This week**, **Last week**, **Last 30 days**, **This month**, **Last month** and **Dates** for a range of your own.
-- With an empty box, the page lists every chat and commit day by day, newest first; older weeks load while you scroll.
+- With an empty box, the page shows every chat and commit on a timeline, newest first; older weeks load while you scroll.
 - **Filters** opens fields for agent, folder or project, commit and session.
 
-![AX Admin History: one search box over all history, with the period buttons](/screenshots/ax-admin-page-memory-history.png)
+The timeline has one section per day. Its header stays at the top while you scroll the day and counts its chats, requests and commits. Down the left runs a rail with the time of each row:
+
+- A **chat** (speech bubble, accent colour) shows its title, the agent, the folder it ran in and its number of requests.
+- A **commit** (commit icon, blue) shows its short hash, its subject and its repository.
+- Three or more commits in a row, with no chat between them, fold into one **burst**: the number of commits, their time span and repositories. Open it for the list.
+
+![AX Admin History: one search box over all history, and the timeline of a day](/screenshots/ax-admin-page-memory-history.png)
+
+Open a chat to see:
+
+- its requests as a small timeline, each with its time and the answer;
+- **Show more** where a request or answer is longer than the row, and **Read the full chat** where the history kept only its first line;
+- the files the session touched, the commits that followed in its folder, and the memories it stored;
+- the session by its name with its short id beside it, and **Open session**, **Its memories** and **Its calls**.
+
+![AX Admin History: an open chat with its requests, answers and the commits that followed](/screenshots/ax-admin-detail-history-chat.png)
 
 On top comes a short written answer in the language of the question, built from what was found (the chats, commits and memories below it); it appears word by word. While the answer is on its way, the page shows the CLI's spinner with its changing words:
 

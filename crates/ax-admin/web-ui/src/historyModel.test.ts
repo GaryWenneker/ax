@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { dayOf, filterArgs, groupByDay, parseHistory, periodEnd, periodStart, windowOf } from './historyModel.ts';
+import { burstRepos, commitsAfterChat, dayOf, filterArgs, groupByDay, looksClipped, parseHistory, periodEnd, periodStart, relativeDay, timelineOf, windowOf } from './historyModel.ts';
 
 const at = (s: string) => Date.parse(s);
 
@@ -83,4 +83,46 @@ test('questions and period words are told apart from names to look up', async ()
   assert.equal(namesPeriod('wat heb ik gisteren gedaan?'), true);
   assert.equal(namesPeriod('afgelopen 3 dagen'), true);
   assert.equal(namesPeriod('hoe werkt de release?'), false);
+});
+
+test('a day becomes one timeline, newest first, with commits in a row folded into a burst', () => {
+  const chat = (session: string, ...times: string[]) => ({ project: '/p', session, title: session, agent: 'claude', sourceDir: null, turns: times.map((t, i) => ({ atMs: at(t), turn: `${session}${i}`, request: 'r', answer: null })) });
+  const commit = (hash: string, t: string, folder = '/p') => ({ atMs: at(t), hash, subject: hash, folder });
+  const day = {
+    day: '2026-12-10', requests: 3,
+    chats: [chat('s1', '2026-12-10T09:00:00', '2026-12-10T09:30:00'), chat('s2', '2026-12-10T14:00:00')],
+    commits: [commit('c1', '2026-12-10T10:00:00'), commit('c2', '2026-12-10T10:05:00'), commit('c3', '2026-12-10T10:10:00', '/q'), commit('c4', '2026-12-10T15:00:00')],
+  };
+  const items = timelineOf(day);
+  assert.deepEqual(items.map((i) => i.kind), ['commit', 'chat', 'burst', 'chat']);
+  const burst = items[2]!;
+  assert.ok(burst.kind === 'burst');
+  assert.deepEqual(burst.commits.map((c) => c.hash), ['c3', 'c2', 'c1']);
+  assert.equal(burst.firstMs, at('2026-12-10T10:00:00'));
+  assert.deepEqual(burstRepos(burst.commits), ['p', 'q']);
+  // Two commits in a row stay single rows.
+  assert.deepEqual(timelineOf(day, 4).map((i) => i.kind), ['commit', 'chat', 'commit', 'commit', 'commit', 'chat']);
+});
+
+test('the commits that followed a chat are in its folder and time', () => {
+  const chat = { project: '/work/ax', session: 's', title: null, agent: null, sourceDir: null, turns: [{ atMs: at('2026-12-10T09:00:00'), turn: 't', request: 'r', answer: null }] };
+  const commits = [
+    { atMs: at('2026-12-10T08:00:00'), hash: 'before', subject: '', folder: '/work/ax' },
+    { atMs: at('2026-12-10T10:00:00'), hash: 'mine', subject: '', folder: '/work/ax' },
+    { atMs: at('2026-12-10T10:30:00'), hash: 'other', subject: '', folder: '/work/site' },
+    { atMs: at('2026-12-10T11:00:00'), hash: 'nofolder', subject: '', folder: null },
+    { atMs: at('2026-12-10T13:00:00'), hash: 'late', subject: '', folder: '/work/ax' },
+  ];
+  assert.deepEqual(commitsAfterChat(chat, commits).map((c) => c.hash), ['nofolder', 'mine']);
+});
+
+test('a clipped line and a relative day are recognised', () => {
+  assert.equal(looksClipped('short'), false);
+  assert.equal(looksClipped('cut off…'), true);
+  assert.equal(looksClipped('x'.repeat(159)), true);
+  assert.equal(looksClipped(null), false);
+  const now = at('2026-12-12T10:00:00');
+  assert.equal(relativeDay('2026-12-12', now), 'Today');
+  assert.equal(relativeDay('2026-12-11', now), 'Yesterday');
+  assert.equal(relativeDay('2026-12-01', now), null);
 });

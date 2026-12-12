@@ -1090,7 +1090,22 @@ fieldset.drawer-editor { border: 0; margin: 0; min-width: 0; }
 /* Call log: what the caller sent and what ax answered. */
 .log-exchange { margin: 0.75rem 0 0; grid-column: 1 / -1; min-width: 0; }
 .log-exchange h4 { margin: 0 0 0.35rem; font-size: 0.8rem; font-weight: 600; color: var(--text-dim); }
-.log-exchange-code { max-height: 16rem; overflow: auto; margin: 0; }
+.log-exchange-code { max-height: min(24rem, 55vh); overflow: auto; overscroll-behavior: contain; margin: 0; }
+pre.log-exchange-code { white-space: pre; tab-size: 2; padding: 10px 14px; border: 1px solid var(--border); background: var(--bg-side); border-radius: var(--radius-sm); font-size: 12px; line-height: 1.55; }
+/* Markdown a call sent or ax answered: a framed, scrolling panel like the code beside it. */
+.call-text--md { padding: 10px 14px; border: 1px solid var(--border); background: var(--bg-side); border-radius: var(--radius-sm, 6px); }
+.call-text--md .admin-md { gap: 8px; }
+.call-text--md .admin-md h2, .call-text--md .admin-md h3, .call-text--md .admin-md h4 { margin: 4px 0 0; }
+.call-text--md .md-link { color: var(--accent-text); text-decoration: underline; text-underline-offset: 2px; }
+.call-text--md:focus-visible, .log-exchange-code:focus-visible, .detail-raw .admin-json-tree:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 1px; }
+/* The detail fills the row's width and never widens the table, so its panels scroll inside it. */
+.log-detail { contain: inline-size; min-width: 0; }
+.log-detail > * { min-width: 0; }
+/* Raw data: the whole record, scrolling both ways inside its frame instead of being cut off. */
+.log-detail .detail-raw { padding: 0; }
+.detail-raw .admin-json-tree { max-height: min(28rem, 55vh); overflow: auto; overscroll-behavior: contain; border-radius: var(--radius-sm, 6px); }
+.detail-raw .admin-json-row { white-space: pre; overflow-wrap: normal; }
+.detail-raw .admin-json-tree > .admin-json-node { width: max-content; min-width: 100%; }
 
 /* ---------- Navigation icon motion ----------
    A clicked navigation item plays its icon once. The motion fits the icon: a gear turns, a rocket
@@ -1125,3 +1140,16 @@ fieldset.drawer-editor { border: 0; margin: 0; min-width: 0; }
 :root[data-accent='multi'] .side-nav [data-pillar] .side-link:hover .codicon,
 :root[data-accent='multi'] .side-nav [data-pillar] .side-link--active .codicon { color: var(--accent); }
 .side-home { display: contents; }
+
+/* A session shown by its name, its short id beside it (components/SessionLink.tsx). */
+.session-link { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; max-width: 100%; vertical-align: baseline; }
+.session-link-icon { flex: none; align-self: center; font-size: 13px; color: color-mix(in srgb, var(--accent-text) 70%, var(--text-dim)); }
+.session-link-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session-link-id { flex: none; font-size: 10.5px; color: var(--text-dim); padding: 0 5px; border-radius: 4px; background: color-mix(in srgb, var(--text-dim) 12%, transparent); letter-spacing: 0.02em; }
+.session-link--unnamed .session-link-name { font-family: var(--font-mono); font-size: 0.92em; color: var(--text-dim); }
+.session-link--button { padding: 0; border: 0; background: transparent; color: var(--text); font: inherit; cursor: pointer; text-align: left; }
+.session-link--button .session-link-name { text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--accent-text) 40%, transparent); text-underline-offset: 3px; transition: color var(--t-fast), text-decoration-color var(--t-fast); }
+.session-link--button:hover .session-link-name { color: var(--text-hi); text-decoration-color: var(--accent-text); }
+.session-link--button:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; border-radius: 3px; }
+.chip.session-link { align-items: center; }
+.log-session.session-link .session-link-name { text-decoration: none; }
