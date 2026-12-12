@@ -32,7 +32,8 @@ admin = ["dep:ax-admin"]
 ## no native library. On by default and in the headless build (see `slim/`).
 semantic = ["ax-neural/neural-tract"]
 ## The answer model (`ax answer`, `ax_answer`): a small local model that writes short answers
-## from what ax found, and helps preflight pick search terms. Pure Rust (candle), CPU only.
+## from what ax found, and helps preflight pick search terms. Pure Rust (candle); on a Mac
+## it runs on the GPU (Metal), elsewhere on the CPU.
 answer = ["ax-neural/neural-answer"]
 ## `ax desktop` native Command Center (wgpu/egui).
 desktop = ["web", "dep:ax-desktop-client"]

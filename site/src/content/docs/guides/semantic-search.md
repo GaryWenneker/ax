@@ -75,10 +75,12 @@ ax model pull multilingual-e5-small --use
 |---|---|---|---|---|---|
 | `multilingual-e5-small` (recommended) | Search by meaning | 135 MB | Fast | About 100, Dutch and English among them | MIT |
 | `paraphrase-multilingual-minilm-l12-v2` | Search by meaning | 128 MB | Fastest | About 50, Dutch and English among them | Apache-2.0 |
-| `qwen2.5-1.5b-instruct` (recommended) | Writes answers | 1124 MB | About 40 tokens a second on a laptop CPU | About 30, Dutch and English among them | Apache-2.0 |
+| `qwen2.5-1.5b-instruct` (recommended) | Writes answers | 1124 MB | About 60 tokens a second on a Mac GPU (Metal), 10 to 40 on a laptop CPU | About 30, Dutch and English among them | Apache-2.0 |
 | `qwen2.5-0.5b-instruct` | Writes answers | 498 MB | Fastest: about 85 tokens a second | About 30, Dutch and English among them | Apache-2.0 |
 
 The embedding models are int8 ONNX models with 384 dimensions; they cannot write text. The answer models are Qwen2.5 Instruct models in GGUF format with Q4_K_M quantisation. The 1.5B model writes better answers; the 0.5B model is faster and follows instructions less well.
+
+On a Mac the answer model runs on the GPU (Metal), so a busy CPU (an agent compiling, say) does not slow it down; elsewhere, or with `AX_ANSWER_DEVICE=cpu`, it runs on the CPU. `ax_answer` `status` names the device as `device`. The model stays loaded between questions, and a follow-up in the same chat reuses what the model already read of the same facts, so it starts within a fraction of a second. A summary of a period is kept short (at most four bullets): ax lists the period's chats and commits itself, and groups them by feature ("groepeer qua functionaliteit") without the model. An answer that starts to repeat a line is stopped there, and repeated lines are dropped before the check against the facts.
 
 ## Where the model comes from
 

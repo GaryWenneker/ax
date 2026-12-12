@@ -307,22 +307,32 @@ pub fn repeats_earlier_line(text: &str) -> bool {
 
 /// The answer with each repeated line (see [`repeats_earlier_line`]) left out, and how many went.
 pub fn drop_repeated_lines(answer: &str) -> (String, usize) {
-    let mut seen: Vec<String> = Vec::new();
+    let mut seen: Vec<(String, Vec<String>)> = Vec::new();
     let mut dropped = 0;
-    let kept: Vec<&str> = answer
-        .lines()
-        .filter(|line| match repeat_key(&line_words(line)) {
-            Some(key) if seen.contains(&key) => {
-                dropped += 1;
-                false
-            }
-            Some(key) => {
-                seen.push(key);
-                true
-            }
-            None => true,
-        })
-        .collect();
+    let lines: Vec<&str> = answer.lines().collect();
+    let open_end = !answer.ends_with('\n');
+    let mut kept: Vec<&str> = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        let words = line_words(line);
+        let Some(key) = repeat_key(&words) else {
+            kept.push(line);
+            continue;
+        };
+        // The last line, still unfinished, that so far says what an earlier line said.
+        let unfinished_repeat = open_end
+            && i + 1 == lines.len()
+            && seen.iter().any(|(_, earlier)| {
+                words.len() <= earlier.len()
+                    && words[..words.len() - 1] == earlier[..words.len() - 1]
+                    && earlier[words.len() - 1].starts_with(&words[words.len() - 1])
+            });
+        if unfinished_repeat || seen.iter().any(|(k, _)| *k == key) {
+            dropped += 1;
+            continue;
+        }
+        seen.push((key, words));
+        kept.push(line);
+    }
     (kept.join("\n"), dropped)
 }
 
@@ -441,13 +451,16 @@ fn history_lines(history: &Value) -> Vec<String> {
                 .unwrap_or_else(|| text(chat, "session"));
             out.push(format!(
                 "- chat \"{}\" ({} turns)",
-                clip(&title, 90),
+                clip(&title, 80),
                 turns.map_or(0, Vec::len)
             ));
-            for turn in turns.into_iter().flatten().rev().take(3) {
+            // Compact: the last two requests, short, and not the title said again.
+            let said = normalized(&title);
+            for turn in turns.into_iter().flatten().rev().take(2) {
                 let request = text(turn, "request");
-                if !request.is_empty() {
-                    out.push(format!("  - asked: {}", clip(&request, 120)));
+                let n = normalized(&request);
+                if !request.is_empty() && !said.starts_with(&n) && !n.starts_with(&said) {
+                    out.push(format!("  - asked: {}", clip(&request, 90)));
                 }
             }
         }
@@ -740,6 +753,8 @@ pub fn answer_user_turn(question: &str, context: &str) -> String {
 /// How many earlier messages of a chat go with a follow-up, and how long each may be.
 pub const CONVERSATION_TURNS: usize = 6;
 pub const CONVERSATION_CHARS: usize = 600;
+/// How long an earlier answer of ax may be in that block.
+pub const ASSISTANT_TURN_CHARS: usize = 240;
 
 /// The earlier turns of a chat (`[{role: user|assistant, text}]`, oldest first) as the
 /// EARLIER IN THIS CHAT block: the last [`CONVERSATION_TURNS`], each clipped. Empty when
@@ -751,15 +766,15 @@ pub fn conversation_block(conversation: Option<&Value>) -> String {
     let lines: Vec<String> = turns
         .iter()
         .filter_map(|t| {
-            let said = clip(text(t, "text").trim(), CONVERSATION_CHARS);
+            let assistant = text(t, "role") == "assistant";
+            // ax's own earlier answers stay short: a small model copies a long one line by
+            // line instead of answering the follow-up.
+            let cap = if assistant { ASSISTANT_TURN_CHARS } else { CONVERSATION_CHARS };
+            let said = clip(text(t, "text").trim(), cap);
             if said.is_empty() {
                 return None;
             }
-            let who = if text(t, "role") == "assistant" {
-                "ax"
-            } else {
-                "Developer"
-            };
+            let who = if assistant { "ax" } else { "Developer" };
             Some(format!("{who}: {}", said.replace('\n', " ")))
         })
         .collect();
@@ -1127,9 +1142,46 @@ pub fn answer_request(
     memories: Option<&Value>,
     conversation: Option<&Value>,
 ) -> String {
-    let (context, _) = build_context(history, memories, CONTEXT_CAP);
+    let (context, _) = build_context(history, memories, context_cap(history));
     let earlier = conversation_block(conversation);
-    user_block(&format!("{earlier}{}", answer_user_turn(question, &context)))
+    // The facts first, then the chat so far: a follow-up over the same facts starts with
+    // the same tokens, so the engine reuses what it computed for them.
+    let mut turn = answer_user_turn(question, &context);
+    if let Some(at) = turn.rfind("\nQUESTION: ").filter(|_| !earlier.is_empty()) {
+        turn.insert_str(at + 1, &earlier);
+    }
+    if is_period(history) {
+        turn.push_str(PERIOD_NOTE);
+    }
+    user_block(&turn)
+}
+
+/// Characters of facts the model reads: fewer for a period, whose work ax shows itself.
+pub fn context_cap(history: Option<&Value>) -> usize {
+    if is_period(history) {
+        PERIOD_CONTEXT_CAP
+    } else {
+        CONTEXT_CAP
+    }
+}
+
+/// The longest context of a period's summary, in characters (about 700 tokens).
+pub const PERIOD_CONTEXT_CAP: usize = 2_400;
+
+/// Tokens an answer may have; a period's summary is shorter (ax lists the work itself).
+pub const ANSWER_MAX_TOKENS: usize = 400;
+pub const PERIOD_MAX_TOKENS: usize = 140;
+const PERIOD_NOTE: &str = "\n(ax already lists every chat and commit; write at most 4 short bullets, each a different piece of work.)";
+
+/// Whether the history is a period's overview (its days, or its flat chats and commits)
+/// rather than a search.
+fn is_period(history: Option<&Value>) -> bool {
+    history.is_some_and(|h| {
+        h.get("evidence").is_none()
+            && h.get("kind").and_then(Value::as_str) != Some("search")
+            && h.get("entries").is_none()
+            && !period_days(h).is_empty()
+    })
 }
 
 /// Starts an answer to a question over what ax found.
@@ -1140,14 +1192,20 @@ pub fn start_answer(
     memories: Option<&Value>,
     conversation: Option<&Value>,
 ) -> Result<String, String> {
-    let (context, _) = build_context(history, memories, CONTEXT_CAP);
+    let (context, _) = build_context(history, memories, context_cap(history));
+    // ax shows a period's work itself; the model only adds a short summary on top.
+    let max_tokens = if is_period(history) {
+        PERIOD_MAX_TOKENS
+    } else {
+        ANSWER_MAX_TOKENS
+    };
     start_generation(
         JobKind::Answer,
         question,
         None,
         SYSTEM_PROMPT,
         answer_request(question, history, memories, conversation),
-        400,
+        max_tokens,
         // The evidence goes with the job: every poll checks the answer against it.
         json!({ "evidence": context, "question": question }),
     )
@@ -1345,6 +1403,51 @@ mod tests {
         // When the evidence itself holds the words, the line is real work and stays.
         let (kept, n) = drop_prompt_examples("- Stored agent turns in the vault [1]", "[1] commit: Stored agent turns in the vault");
         assert_eq!((kept.as_str(), n), ("- Stored agent turns in the vault [1]", 0));
+    }
+
+    #[test]
+    fn a_looping_answer_stops_and_its_repeats_go() {
+        // What the model wrote for "kan je dat groeperen qua functionaliteit?".
+        let looped = "- Op vrijdag 11 december werkte je in 5 chats (40 verzoeken), vooral aan \"seeding\"\n- Op vrijdag 11 december werkte je in 5 chats (40 verzoeken), vooral aan \"release\"\n- Op vrijdag 11 december wer";
+        let (kept, n) = drop_repeated_lines(looped);
+        assert_eq!(kept.lines().count(), 1, "{kept}");
+        assert_eq!(n, 2);
+        // The engine stops as soon as a second line opens with the same words.
+        assert!(repeats_earlier_line("- Op vrijdag 11 december werkte je in 5 chats (40 verzoeken)\n- Op vrijdag 11 december werkte je in 5 chats"));
+        assert!(!repeats_earlier_line("- Op vrijdag 11 december werkte je in 5 chats\n- Op vrijdag"));
+        // A whole short line said again counts too; different work does not.
+        assert!(repeats_earlier_line("- Fixed the build\n- Fixed the build\n"));
+        assert!(!repeats_earlier_line("- Fixed the build [1]\n- Fixed the docs [2]\n"));
+        assert!(!repeats_earlier_line("👍\n- Added history search [1]\n- Added the project memory page [2]"));
+        let (kept, n) = drop_repeated_lines("👍\n- Added history search [1]\n- Added the project memory page [2]");
+        assert_eq!((kept.lines().count(), n), (3, 0));
+    }
+
+    #[test]
+    fn a_follow_up_keeps_the_facts_first_and_earlier_answers_short() {
+        let history = json!({"days": [{"day": "2026-12-11", "requests": 3,
+            "chats": [{"title": "History page", "session": "s1",
+                "turns": [{"request": "History page", "atMs": 1}, {"request": "make one search box", "atMs": 2}]}],
+            "commits": [{"subject": "History: one search box", "atMs": 3}]}]});
+        let long = "Op vrijdag werkte je in 5 chats. ".repeat(30);
+        let earlier = json!([{"role": "user", "text": "wat deed je gisteren"}, {"role": "assistant", "text": long}]);
+        let first = answer_request("wat deed je gisteren", Some(&history), None, None);
+        let follow = answer_request("kan je dat groeperen?", Some(&history), None, Some(&earlier));
+        // The follow-up starts with the same tokens as the first question (its facts), so
+        // the engine reuses their KV cache.
+        let facts_end = first.find("QUESTION:").unwrap();
+        assert_eq!(&follow[..facts_end], &first[..facts_end]);
+        assert!(follow.find("EARLIER IN THIS CHAT").unwrap() > facts_end - 1);
+        // ax's long earlier answer is clipped; the title is not repeated as a request.
+        let ax_line = follow.lines().find(|l| l.starts_with("ax: ")).unwrap();
+        assert!(ax_line.chars().count() <= ASSISTANT_TURN_CHARS + 4, "{ax_line}");
+        assert_eq!(first.matches("History page").count(), 1, "{first}");
+        // A period gets the short-summary note; a search does not.
+        assert!(first.contains("at most 4 short bullets"));
+        let search = json!({"kind": "search", "chats": [{"snippet": "x", "atMs": 1}]});
+        assert!(!answer_request("q", Some(&search), None, None).contains("at most 4"));
+        assert_eq!(context_cap(Some(&history)), PERIOD_CONTEXT_CAP);
+        assert_eq!(context_cap(Some(&search)), CONTEXT_CAP);
     }
 
     #[test]
