@@ -20,11 +20,11 @@ function useEyebrow(): string | undefined {
   return section.label;
 }
 
-export function Frame({ title, about, children }: { title: string; about: string; children: ReactNode }) {
+export function Frame({ title, about, actions, children }: { title: string; about: string; actions?: ReactNode; children: ReactNode }) {
   const eyebrow = useEyebrow();
   return (
     <PageShell>
-      <PageHero title={title} subtitle={about} {...(eyebrow ? { eyebrow } : {})} />
+      <PageHero title={title} subtitle={about} {...(eyebrow ? { eyebrow } : {})} {...(actions ? { actions } : {})} />
       <PageStack>{children}</PageStack>
     </PageShell>
   );

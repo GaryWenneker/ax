@@ -528,6 +528,17 @@ export type BudgetUsageRow = {
   kind: string;
   used: string;
   remaining: string;
+  /** The figures behind the text, for a bar: null when the server did not send them. */
+  usedValue: number | null;
+  limitValue: number | null;
+  /** `usd` for money, else a count of runs. */
+  unit: string;
+  /** day, week or month; empty for a limit per run. */
+  period: string;
+  /** What a limit without an amount does (the per-run cap), in the server's words. */
+  note: string;
+  /** Money held for runs that have not reported their cost yet. */
+  reservedUsd: number | null;
 };
 
 export interface BudgetView {
@@ -563,7 +574,7 @@ export function budgetView(raw: unknown): BudgetView {
     const remaining = num(entry.remaining);
     const reserved = num(entry.reservedUsd);
     let usedText: string;
-    if (limit === null) usedText = text(entry.note) || '-';
+    if (limit === null) usedText = text(entry.note) || '—';
     else if (used === null) usedText = NOT_REPORTED;
     else {
       const held = reserved !== null && reserved > 0 ? ' (' + dollars(reserved) + ' reserved, cost not reported yet)' : '';
@@ -573,7 +584,8 @@ export function budgetView(raw: unknown): BudgetView {
     const id = scope ? `${scope}/${text(entry.target)}/${text(entry.period)}/${text(entry.key)}` : text(entry.key);
     return {
       id, limit: text(entry.label) || text(entry.key), kind: text(entry.kind) || NOT_REPORTED,
-      used: usedText, remaining: limit === null ? '-' : amount(remaining),
+      used: usedText, remaining: limit === null ? '—' : amount(remaining),
+      usedValue: used, limitValue: limit, unit: text(entry.unit), period: text(entry.period), note: text(entry.note), reservedUsd: reserved,
     };
   });
   return { source, unreadable, errors, limits: list(raw.limits).map(scopedLimit), usage, agents: list(raw.agents) };

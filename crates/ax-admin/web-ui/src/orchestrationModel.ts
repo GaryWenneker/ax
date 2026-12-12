@@ -25,12 +25,12 @@ export function sortRows<T extends Row>(rows: readonly T[], column: string, desc
 
 /** A moment as local date and time, or a dash. */
 export function when(ms: Cell): string {
-  return typeof ms === 'number' && ms > 0 ? new Date(ms).toLocaleString(UI_LOCALE) : '-';
+  return typeof ms === 'number' && ms > 0 ? new Date(ms).toLocaleString(UI_LOCALE) : '—';
 }
 
 /** A share between 0 and 1 as a percentage, or a dash when there is no run yet. */
 export function percent(share: Cell): string {
-  return typeof share === 'number' ? `${Math.round(share * 100)}%` : '-';
+  return typeof share === 'number' ? `${Math.round(share * 100)}%` : '—';
 }
 
 /** Money that is known. Unknown cost is said, never shown as zero. */
@@ -777,7 +777,7 @@ export function zoneOptions(zones: readonly string[], current: string, stored: s
 
 /** A value as short readable text for a detail row. */
 export function show(value: unknown): string {
-  if (value === null || value === undefined || value === '') return '-';
+  if (value === null || value === undefined || value === '') return '—';
   if (Array.isArray(value)) return value.length === 0 ? 'none' : value.map((item) => (typeof item === 'string' ? item : JSON.stringify(item))).join(', ');
   if (typeof value === 'object') return JSON.stringify(value);
   return String(value);

@@ -180,19 +180,22 @@ test('SPEC-11 scenario 8 and 5: each scoped limit reads with its kind, used and 
   const view = budgetView(REPORT);
   assert.equal(view.source, 'settings');
   assert.equal(view.unreadable, null);
-  assert.deepEqual(view.usage, [
+  const textOf = ({ id, limit, kind, used, remaining }: { id: string; limit: string; kind: string; used: string; remaining: string }) => ({ id, limit, kind, used, remaining });
+  assert.deepEqual(view.usage.map(textOf), [
     { id: 'agent/helper/week/maxCostUsd', limit: 'agent helper: cost per ISO week (UTC)', kind: 'hard', used: '$3.00 of $20.00', remaining: '$17.00' },
     { id: 'project//day/maxRuns', limit: 'project: runs per UTC day', kind: 'hard', used: '2 of 4', remaining: '2' },
     { id: 'project//day/maxCostUsd', limit: 'project: cost per UTC day', kind: 'hard', used: '$4.00 of $10.00 ($4.00 reserved, cost not reported yet)', remaining: '$6.00' },
-    { id: 'budget.maxCostUsd', limit: 'per-run cost cap (post-hoc)', kind: 'estimate', used: 'checked after the run', remaining: '-' },
+    { id: 'budget.maxCostUsd', limit: 'per-run cost cap (post-hoc)', kind: 'estimate', used: 'checked after the run', remaining: '—' },
   ]);
+  // The figures behind the text, for the bars: used and limit, unit and period.
+  assert.deepEqual(view.usage.slice(0, 2).map((row) => [row.usedValue, row.limitValue, row.unit, row.period]), [[3, 20, 'usd', 'week'], [2, 4, 'runs', 'day']]);
   assert.deepEqual(view.limits.map((limit) => [limit.scope, limit.target, limit.period, limit.maxRuns, limit.maxCostUsd, limit.perRunDefaultUsd, limit.source]), [
     ['agent', 'helper', 'week', null, 20, null, 'ax.json'],
     ['project', null, 'day', 4, 10, 2, 'ax.json'],
   ]);
   assert.equal(view.agents[0]?.cost, 'unknown (2 runs)');
   // A figure the server did not send is said, never 0.
-  assert.deepEqual(budgetView({ usage: [{ key: 'maxCostUsd', label: 'project: cost per UTC day', scope: 'project', period: 'day', kind: 'hard', unit: 'usd', limit: 10 }] }).usage[0],
+  assert.deepEqual(textOf(budgetView({ usage: [{ key: 'maxCostUsd', label: 'project: cost per UTC day', scope: 'project', period: 'day', kind: 'hard', unit: 'usd', limit: 10 }] }).usage[0]!),
     { id: 'project//day/maxCostUsd', limit: 'project: cost per UTC day', kind: 'hard', used: 'not reported', remaining: 'not reported' });
   assert.deepEqual(budgetView(null), { source: null, unreadable: null, errors: [], limits: [], usage: [], agents: [] });
 });
