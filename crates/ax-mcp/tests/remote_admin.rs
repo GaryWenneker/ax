@@ -610,7 +610,8 @@ async fn e7_logs_are_newest_first_paged_bounded_scoped_and_without_bodies() {
         let mut fields: Vec<_> = entry.as_object().unwrap().keys().cloned().collect();
         fields.sort();
         // Numbers only: what was called and how it went, plus the savings
-        // estimate. Never an argument or answer body.
+        // estimate. Never an argument or answer body (`responseKeptChars` is
+        // the length of the stored preview, not the preview).
         assert_eq!(
             fields,
             [
@@ -622,6 +623,7 @@ async fn e7_logs_are_newest_first_paged_bounded_scoped_and_without_bodies() {
                 "id",
                 "ok",
                 "responseChars",
+                "responseKeptChars",
                 "responseTokens",
                 "savingsEligible",
                 "sessionId",
@@ -993,7 +995,7 @@ async fn policy_reload_history_and_project_restore_are_the_policy_actions_availa
         .clone();
     assert_eq!(
         tool["inputSchema"]["properties"]["action"]["enum"],
-        json!(["index", "history", "restore"])
+        json!(["index", "history", "restore", "shared"])
     );
     assert!(tool["inputSchema"]["properties"].get("id").is_some());
     assert!(tool["inputSchema"]["properties"]

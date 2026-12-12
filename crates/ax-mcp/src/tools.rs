@@ -1834,9 +1834,25 @@ async fn preflight_as(
             .iter()
             .any(|h| m.memory.source == crate::spec_decisions::source_of(&h.id))
     });
+    // CRITICAL and alwaysApply bodies are required; a rule the gate promoted
+    // for relevance leads the optional blocks, so the budget may still drop it.
+    let (required_rules, promoted_rules): (Vec<_>, Vec<_>) = selection
+        .required
+        .rules
+        .iter()
+        .cloned()
+        .partition(|r| r.always_apply || r.level.eq_ignore_ascii_case("CRITICAL"));
     let required_result = MatchResult {
-        rules: selection.required.rules.clone(),
+        rules: required_rules,
         skills: selection.required.skills.clone(),
+        inject: String::new(),
+    };
+    let optional_result = MatchResult {
+        rules: promoted_rules
+            .into_iter()
+            .chain(selection.optional.rules.iter().cloned())
+            .collect(),
+        skills: selection.optional.skills.clone(),
         inject: String::new(),
     };
     let session = params.get(crate::server::SESSION_ARG);
@@ -1918,7 +1934,7 @@ async fn preflight_as(
     if let Some(note) = ax_core::database_incident_notice(ax.project_root()) {
         policy_inject.push_str(&note);
     }
-    let policy_blocks = optional_policy_blocks(ax, session, &selection.optional, &mut delivered);
+    let policy_blocks = optional_policy_blocks(ax, session, &optional_result, &mut delivered);
     crate::verbose::push_line(format!(
         "enrich policy matched_rules={} matched_skills={} inject_chars={} mode={}",
         meta.matched_rules,

@@ -304,6 +304,21 @@ impl PolicySessions {
         let changed = reset
             || entry.context_epoch.is_none()
             || epoch.is_some_and(|e| entry.context_epoch.as_deref() != Some(e));
+        // An explicit reset or a new epoch says the agent lost its context: no
+        // marker it passes back may withhold bodies any more. The first call
+        // of a connection (no epoch yet) is not a reset.
+        let lost = reset
+            || epoch.is_some_and(|e| {
+                entry
+                    .context_epoch
+                    .as_deref()
+                    .is_some_and(|known| known != e)
+            });
+        if lost {
+            for context in &mut entry.contexts {
+                context.delivered.clear();
+            }
+        }
         if changed {
             entry.delivered.clear();
             entry.context_namespace = Some(crate::chat_session::mint_session());
