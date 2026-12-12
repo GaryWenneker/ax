@@ -13,7 +13,7 @@ test('unknown cost is said and never shown as zero', () => {
   assert.equal(cost(null), 'unknown');
   assert.equal(cost(0), '$0.00');
   assert.equal(cost(1.5, 'estimated'), '$1.50 (estimated)');
-  assert.equal(percent(null), '-');
+  assert.equal(percent(null), '—');
   assert.equal(percent(0.5), '50%');
 });
 
@@ -103,7 +103,7 @@ test('the structured source is JSON and says why it is not', () => {
   assert.ok(parseSource('{').error);
   assert.equal(show([]), 'none');
   assert.equal(show(['a', 'b']), 'a, b');
-  assert.equal(show(null), '-');
+  assert.equal(show(null), '—');
   assert.equal(show({ a: 1 }), '{"a":1}');
 });
 

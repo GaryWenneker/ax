@@ -134,7 +134,7 @@
 .stg-row-problem .codicon { color: var(--stg-danger); }
 
 .stg-input {
-  width: 100%; min-width: 0; height: 32px; padding: 0 10px;
+  width: 100%; min-width: 0; height: var(--control-h); padding: 0 10px;
   border: 1px solid var(--stg-line-hi); border-radius: var(--stg-radius-sm); background: var(--stg-input);
   color: var(--stg-hi); font: inherit;
   transition: border-color var(--t-fast, 140ms) var(--stg-ease);
@@ -183,7 +183,7 @@ textarea.stg-input[readonly], input.stg-input[readonly] { color: var(--stg-text)
 
 .stg-btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px;
-  height: 32px; padding: 0 14px;
+  height: var(--control-h); padding: 0 14px;
   border: 1px solid var(--stg-line-hi); border-radius: var(--stg-radius-sm); background: transparent;
   color: var(--stg-hi); font: inherit; font-weight: 600; cursor: pointer; white-space: nowrap;
 }

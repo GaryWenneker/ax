@@ -1,3 +1,4 @@
+import Codicon from '../ui/Icon';
 import { useState } from 'react';
 import { useActiveConnection } from '../activeConnection';
 import { callTool } from '../api';
@@ -122,7 +123,7 @@ function SchedulesTab({ id }: { id: string }) {
   return (
     <div className="orch-tab">
       <div className="orch-facts">
-        {!creating && <button type="button" className="btn btn-subtle btn-sm" onClick={() => setCreating(true)}>New schedule</button>}
+        {!creating && <button type="button" className="btn btn-secondary btn-sm orch-tab-action" onClick={() => setCreating(true)}><Codicon name="add" /> New schedule</button>}
       </div>
       {creating && <ScheduleEditor agents={[id]} onClose={() => setCreating(false)} />}
       {editing && <ScheduleEditor key={editing} agents={[]} editId={editing} onClose={() => setEditing(null)} />}

@@ -79,12 +79,12 @@ test('07-01: a refused list shows the server text and Try again, never the empty
   await page.goto('/#/agents/runs');
   const runs = page.getByRole('main');
   await expect(runs.getByRole('alert').filter({ hasText: 'e2e refusal of the runs' })).toBeVisible();
-  await expect(runs.getByText('No runs yet.')).toHaveCount(0);
+  await expect(runs.getByText('No runs yet', { exact: true })).toHaveCount(0);
   // Retry asks again; with the refusal gone the list (empty here) is shown.
   refuse = false;
   await runs.getByRole('button', { name: 'Try again' }).click();
   await expect(runs.getByText('e2e refusal of the runs')).toHaveCount(0);
-  await expect(runs.getByText('No runs yet.')).toBeVisible();
+  await expect(runs.getByText('No runs yet', { exact: true })).toBeVisible();
 });
 
 test('07-01: a refused overview and run detail show their error, not nothing', async ({ page }) => {
@@ -270,7 +270,7 @@ test('07-07: the runs table sorts, searches, filters, pages and opens a run in a
   expect(asked.at(-1)).toMatchObject({ id: 'alpha-agent', query: 'e2e reason 15' });
   await filters.getByLabel('Search id, agent or reason').fill('nothing like this');
   await filters.getByRole('button', { name: 'Apply filters' }).click();
-  await expect(page.getByRole('main').getByText('No runs match.')).toBeVisible();
+  await expect(page.getByRole('main').getByText('No runs match these filters.')).toBeVisible();
   await filters.getByRole('button', { name: 'Clear filters' }).click();
   await expect(page.getByText('1–25 of 30 runs')).toBeVisible();
   // Sort by seconds ascending: the first row is run 00.
