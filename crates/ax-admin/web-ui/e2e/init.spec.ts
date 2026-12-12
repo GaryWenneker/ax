@@ -36,8 +36,11 @@ test('a new folder is initialized from the connect screen, started and connected
   // Connect no IDE: the test computer has none to set up.
   await blade.getByLabel(/Let ax choose/).uncheck();
   await blade.getByLabel('Port', { exact: true }).fill(String(PORT));
+  // No git hooks: --no-hooks, and the hooks folder gets no ax sync.
+  await blade.getByLabel(/^Git hooks/).uncheck();
+  await expect(blade.getByTestId('init-global-note')).toContainText('Cursor savings hook');
   const commands = blade.getByRole('region', { name: 'Commands' });
-  await expect(commands).toContainText('ax init . --non-interactive --profile clean');
+  await expect(commands).toContainText('ax init . --non-interactive --profile clean --no-hooks');
   await expect(commands).toContainText('AX_INIT_IDES=none');
   await expect(commands).toContainText(`--port ${PORT}`);
   await expect(commands).not.toContainText('--force');
@@ -51,6 +54,11 @@ test('a new folder is initialized from the connect screen, started and connected
   await shot(page, 'ax-admin-init-done');
   expect(existsSync(`${FOLDER}/.ax/ax.db`)).toBe(true);
   expect(existsSync(`${FOLDER}/.ax/remote-mcp.json`)).toBe(true);
+  await expect(output).toContainText('Git hooks skipped (--no-hooks)');
+  for (const hook of ['post-commit', 'post-merge', 'post-checkout']) {
+    const file = `${FOLDER}/.git/hooks/${hook}`;
+    expect(existsSync(file) ? readFileSync(file, 'utf8') : '').not.toContain('ax sync');
+  }
   await blade.getByTestId('init-connect').click();
   await expect(page.getByRole('navigation', { name: 'Main navigation' })).toBeVisible({ timeout: 90_000 });
 });
@@ -75,13 +83,29 @@ test('an existing project is refused until re-run is ticked, and .ax stays as it
   await page.keyboard.press('Escape');
 });
 
-test('when ax is not running, every page offers Start ax', async ({ page, request }) => {
+async function control(request: APIRequestContext, action: 'start' | 'stop') {
   const opts = await api(request);
   const list = await (await request.get('/api/environments')).json() as { environments: { id: string; port: number }[] };
   const env = list.environments.find((e) => e.port === PORT);
   expect(env).toBeTruthy();
-  const stop = await request.post(`/api/environments/${env!.id}/stop`, { ...opts, data: { confirm: true } });
-  expect(stop.ok()).toBe(true);
+  const res = await request.post(`/api/environments/${env!.id}/${action}`, { ...opts, data: { confirm: true } });
+  expect(res.ok()).toBe(true);
+}
+
+test('the banner comes while you stay on a page, and goes when ax is back by itself', async ({ page, request }) => {
+  await page.goto('/#/shared/rules');
+  await expect(page.getByRole('navigation', { name: 'Main navigation' })).toBeVisible({ timeout: 30_000 });
+  await control(request, 'stop');
+  // The watch looks every 10 s: no reload, no click.
+  const banner = page.getByTestId('start-ax');
+  await expect(banner).toContainText("ax isn't running", { timeout: 30_000 });
+  await control(request, 'start');
+  await expect(banner).toBeHidden({ timeout: 60_000 });
+  await expect(page.getByRole('navigation', { name: 'Main navigation' })).toBeVisible();
+});
+
+test('when ax is not running, every page offers Start ax', async ({ page, request }) => {
+  await control(request, 'stop');
   await page.goto('/#/shared/rules');
   const banner = page.getByTestId('start-ax');
   await expect(banner).toContainText("ax isn't running", { timeout: 30_000 });

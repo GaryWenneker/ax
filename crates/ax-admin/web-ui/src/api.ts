@@ -254,6 +254,16 @@ export async function cancelLogin(id: string, leaving = false): Promise<void> {
 }
 
 /** The active environment: what it is and which tools it offers this connection. */
+/** The light check of the active environment: the HTTP status of its `/health`, or null with a reason. */
+export async function remoteHealth(): Promise<{ connection: string; status: number | null; error: string | null }> {
+  const data = await request('GET', '/remote/health');
+  return {
+    connection: typeof data.connection === 'string' ? data.connection : '',
+    status: typeof data.status === 'number' ? data.status : null,
+    error: typeof data.error === 'string' ? data.error : null,
+  };
+}
+
 export async function remoteInfo(): Promise<{ info: RemoteInfo; connection: Connection }> {
   const data = await request('GET', '/remote/info');
   return { info: infoFrom(data), connection: connectionFrom(data.connection) };
@@ -531,7 +541,7 @@ export async function initOptions(): Promise<InitOptions> {
   };
 }
 
-export interface InitRequest { folder: string; profile: string; workspace: boolean; ides: string[] | null; rerun: boolean; servePort: number | null }
+export interface InitRequest { folder: string; profile: string; workspace: boolean; hooks: boolean; ides: string[] | null; rerun: boolean; servePort: number | null }
 
 export interface InitJob {
   id: string;

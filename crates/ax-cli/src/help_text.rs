@@ -61,6 +61,8 @@ Creates .ax/ (ax.db, ax.json, ship.toml, lock file), runs a full index on first 
 installs git hooks, installs the Cursor savings hook, imports Claude and Cursor
 savings logs, then offers the interactive agent installer.
 
+--no-hooks leaves the git hooks out; keep the index fresh with `ax sync` or `ax sync --watch`.
+
 If the project is already initialized, runs an incremental sync instead of a full re-index.
 Use `ax index` or `ax index --force` when you need a full rebuild.
 
