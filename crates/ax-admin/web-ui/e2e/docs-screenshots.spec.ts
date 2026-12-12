@@ -665,20 +665,64 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
       await expect(chat.getByTestId('chat-scope')).toContainText('Yesterday');
       await chat.getByTestId('chat-composer').fill('kan je die in een lijstje uitschrijven, bijvoorbeeld in een tabel?');
       await chat.getByTestId('chat-composer').press('Enter');
-      const table = chat.getByTestId('chat-msg-assistant').nth(1).locator('table.admin-table');
+      const table = chat.getByTestId('chat-msg-assistant').nth(1).getByTestId('period-table');
       await expect(table).toBeVisible({ timeout: 30_000 });
-      await expect(table.getByRole('link', { name: '#42' })).toHaveAttribute('href', 'https://github.com/acme/ledger/pull/42');
-      await expect(table.getByRole('link', { name: /^[0-9a-f]{7}$/ }).first()).toHaveAttribute('href', /^https:\/\/github\.com\/acme\/ledger\/commit\/[0-9a-f]+$/);
+      await expect(table.getByRole('link', { name: '#42' }).first()).toHaveAttribute('href', 'https://github.com/acme/ledger/pull/42');
+      await expect(table.getByTestId('commit-hash').first()).toHaveAttribute('href', /^https:\/\/github\.com\/acme\/ledger\/commit\/[0-9a-f]+$/);
+      // A real table: sorted by a column head.
+      await table.getByRole('button', { name: 'What' }).click();
+      await expect(table.locator('th[aria-sort="ascending"]')).toHaveText(/What/);
       await expect(chat).not.toContainText('](http');
       await expect(chat).not.toContainText('fixed-list');
       // The table spans the reading column; no ax reaction on the questions.
-      const widths = await chat.evaluate((el) => [el.querySelector('table.admin-table')!.getBoundingClientRect().width, el.querySelector('.chat-msg--assistant .chat-col')!.getBoundingClientRect().width]);
+      const widths = await chat.evaluate((el) => [el.querySelector('[data-testid=period-table]')!.getBoundingClientRect().width, el.querySelector('.chat-msg--assistant .chat-col')!.getBoundingClientRect().width]);
       expect(widths[0]).toBeGreaterThan(widths[1]! - 4);
       await expect(chat.getByTestId('chat-msg-user').getByTestId('chat-reaction')).toHaveCount(0);
       await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
       await page.setViewportSize({ width: 1440, height: 1200 });
       await chat.evaluate((el) => { el.scrollIntoView({ block: 'start' }); el.closest('.content')?.scrollBy(0, -12); el.querySelector('.chat-thread')?.scrollTo(0, 1e6); });
       await page.waitForTimeout(600);
+    },
+  },
+  {
+    // A period answered with components: ax's words, then the chats as threads and the commits as
+    // rows with linked hashes and pull request chips; a hover card per commit and session;
+    // "als boom" shows the same data as a tree per day.
+    name: 'ax-admin-detail-history-chat-components', route: '/#/memory/history',
+    ready: async (page) => {
+      await mockAnswerModel(page, () => ({ reaction: '', text: '' }));
+      const frame = page.locator('.page-frame:not([hidden])');
+      await frame.getByRole('searchbox', { name: 'Search all history' }).fill('wat deed je gisteren');
+      await frame.getByRole('button', { name: 'Search', exact: true }).click();
+      const chat = frame.getByTestId('answer-chat');
+      const view = chat.getByTestId('chat-msg-assistant').first().getByTestId('period-view');
+      await expect(view).toBeVisible({ timeout: 30_000 });
+      await expect(view.getByTestId('thread-row').first()).toBeVisible();
+      await expect(view.getByTestId('commit-row').first()).toBeVisible();
+      await expect(view.getByTestId('pr-summary')).toBeVisible();
+      // A session's card on focus (keyboard), closed by Escape; nothing in it that ax does not hold.
+      const session = view.getByTestId('thread-row').first().locator('button.av-session, .av-focus').first();
+      await session.focus();
+      await expect(page.getByTestId('session-card')).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(page.getByTestId('session-card')).toHaveCount(0);
+      await chat.getByTestId('chat-composer').fill('kan je het als boom laten zien?');
+      await chat.getByTestId('chat-composer').press('Enter');
+      const tree = chat.getByTestId('chat-msg-assistant').nth(1).getByTestId('period-tree');
+      await expect(tree).toBeVisible({ timeout: 30_000 });
+      await expect(chat).not.toContainText('](http');
+      // The commit card from hovering a hash: read from the repository.
+      const hash = view.getByTestId('commit-row').first().getByTestId('commit-hash');
+      await hash.hover();
+      await expect(page.getByTestId('commit-card')).toBeVisible();
+      // Read from the repository: the author; fields ax does not hold (no line counts here) are left out.
+      await expect(page.getByTestId('commit-card')).toContainText('Ax e2e');
+      await expect(page.getByTestId('commit-card')).not.toContainText('undefined');
+      await page.setViewportSize({ width: 1440, height: 1300 });
+      await chat.evaluate((el) => { el.scrollIntoView({ block: 'start' }); el.closest('.content')?.scrollBy(0, -12); });
+      await hash.scrollIntoViewIfNeeded();
+      await hash.hover();
+      await page.waitForTimeout(800);
     },
   },
   {

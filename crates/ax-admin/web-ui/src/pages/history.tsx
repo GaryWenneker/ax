@@ -25,6 +25,8 @@ import AskAxAnswer from '../components/AskAxAnswer';
 import { isTimeQuestion, periodWords, questionBounds } from '../historyTime';
 import { findRefs, remoteToWeb } from '../refLinks';
 import { correctionAnswer, layoutAnswer, layoutAsk } from '../followUp';
+import { shapeAsk, type Shape } from '../answerViews';
+import PeriodAnswerView from '../components/answer/PeriodAnswerView';
 import { HashChip, RefChips, RefText } from '../components/CommitView';
 import { GroundedAnswer, SourceBlade, FilesChangedAnswer, TimeSpentAnswer, useEvidence, type Open } from '../components/GroundedAnswer';
 import '../styles/answer.css';
@@ -538,6 +540,10 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
     }
     const ask = layoutAsk(question);
     const text = ask ? layoutAnswer(answer, ask, lang, time, dayLabel) : null;
+    // "in een tabel", "als lijst", "als boom": the same data shown by components in that shape
+    // (the Markdown stays the text that is copied).
+    const shape = shapeAsk(question);
+    if (text && shape && !ask?.only && !ask?.group && answer?.kind === 'overview') return { text, reaction: null, view: `period:${shape}` };
     if (text) return { text, reaction: null };
     // A follow-up about code, rules, calls, status, specs or notes goes to Ask ax's router.
     if (!ask && isAskAxQuestion(question)) return { text: question, reaction: null, view: 'ask' };
@@ -545,6 +551,9 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
   };
   const renderAnswer = (m: ChatMessage, first: boolean) => {
     if (m.view === 'ask') return <div data-testid="history-reply"><AskAxAnswer question={m.text} /></div>;
+    if (m.view?.startsWith('period:')) return answer?.kind === 'overview' ? <div data-testid="history-reply"><PeriodAnswerView days={answer.days} shape={m.view.slice(7) as Shape} onSession={links.canSession ? links.toSession : null} /></div> : null;
+    // A period's own answer: ax's words, then what it found as threads and commits.
+    if (m.byPage && first && periodQuestion && answer?.kind === 'overview') return <div data-testid="history-reply">{pageReply}<PeriodAnswerView days={answer.days} shape="list" onSession={links.canSession ? links.toSession : null} /></div>;
     if (m.byPage) return first ? <div data-testid="history-reply">{pageReply}</div> : m.text === pageText ? <div data-testid="history-reply"><Folded>{pageReply}</Folded></div> : null;
     if (answer?.kind !== 'search') return null;
     const reply = { phase: m.state === 'streaming' ? 'streaming' as const : 'done' as const, text: m.text, reaction: null, tokensPerSec: m.tokensPerSec ?? 0 };

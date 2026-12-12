@@ -18,7 +18,7 @@ export interface LayoutAsk {
 }
 
 const TABLE = /\b(tabel|table|tabelvorm|kolommen|columns)\b/i;
-const LIST = /\b(lijst(je)?|list|opsomming|opsommen|bullets?|punten|uitschrijven|overzicht|overview|samenvatting)\b/i;
+const LIST = /\b(lijst(je)?|list|boom|boomstructuur|tree|opsomming|opsommen|bullets?|punten|uitschrijven|overzicht|overview|samenvatting)\b/i;
 const SORT = /\b(sorteer|sorteren|sort(ed)?|order(ed)?|volgorde|chronologisch|chronological)\b/i;
 const PER_DAY = /\b(per dag|by day|per day|each day|elke dag)\b/i;
 const PER_PROJECT = /\b(per (project|map|folder|repo|repository)|by (project|folder|repo|repository))\b/i;

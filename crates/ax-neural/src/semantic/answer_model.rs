@@ -801,6 +801,7 @@ impl JobView {
         };
         json!({
             "job": self.job,
+            "dropped": dropped,
             "text": text,
             "reaction": reaction,
             "done": self.done,
@@ -1148,7 +1149,10 @@ mod tests {
     fn earlier_turns_go_with_a_follow_up_bounded() {
         assert_eq!(conversation_block(None), "");
         assert_eq!(conversation_block(Some(&json!("x"))), "");
-        assert_eq!(conversation_block(Some(&json!([{"role": "user", "text": "  "}]))), "");
+        assert_eq!(
+            conversation_block(Some(&json!([{"role": "user", "text": "  "}]))),
+            ""
+        );
         let turns: Vec<Value> = (1..=8)
             .map(|i| {
                 json!({
@@ -1158,7 +1162,9 @@ mod tests {
             })
             .collect();
         let block = conversation_block(Some(&Value::Array(turns)));
-        assert!(block.starts_with("EARLIER IN THIS CHAT:\nDeveloper: turn 3 line\nax: turn 4 line\n"));
+        assert!(
+            block.starts_with("EARLIER IN THIS CHAT:\nDeveloper: turn 3 line\nax: turn 4 line\n")
+        );
         assert!(block.ends_with("ax: turn 8 line\n\n"));
         assert!(!block.contains("turn 2"));
         let long = json!([{"role": "assistant", "text": "x".repeat(2_000)}]);
