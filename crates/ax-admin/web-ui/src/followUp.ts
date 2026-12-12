@@ -46,7 +46,7 @@ export function layoutAsk(question: string): LayoutAsk | null {
 }
 
 const folderName = (path: string | null) => (path ? path.replace(/\/+$/, '').split('/').pop() || path : '');
-const cell = (s: string) => s.replace(/\|/g, '\\|').replace(/\s+/g, ' ').trim();
+const cell = (s: string) => s.replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\s+/g, ' ').trim();
 const clip = (s: string, n = 90) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
 function chatTitle(c: HistoryChat): string {

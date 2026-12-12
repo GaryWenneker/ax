@@ -287,7 +287,7 @@ for (const def of PAGES) {
     await page.goto(`/#${def.path}`);
     await expect(page.locator('.page-frame:not([hidden])')).toBeVisible();
     // The page that was asked for, not the first page a refused route falls back to.
-    await expect(page).toHaveURL(new RegExp(`#${def.path.replace(/[/]/g, '\\/')}`));
+    await expect(page).toHaveURL(new RegExp(`#${def.path.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}`));
     const fill = FILLS[def.id];
     if (fill) {
       const box = page.locator('.page-frame:not([hidden])').locator('input:not([type=checkbox]):not([type=radio]), textarea').first();

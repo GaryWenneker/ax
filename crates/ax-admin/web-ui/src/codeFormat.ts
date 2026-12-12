@@ -235,6 +235,16 @@ export function looksLikeMarkdown(text: string): boolean {
  * What a text is and how to show it: JSON (whole or a fragment), then XML, then
  * Markdown, else plain text.
  */
+/** Text with every tag removed, repeated until none is left (a removal can join two halves into a new tag). Used for detection only. */
+function withoutTags(text: string): string {
+  let prev = text;
+  for (;;) {
+    const next = prev.replace(TAG, '');
+    if (next === prev) return next;
+    prev = next;
+  }
+}
+
 export function shownText(text: string): ShownText {
   const json = formatJson(text);
   if (json !== null) return { kind: 'json', text: json };
@@ -244,7 +254,7 @@ export function shownText(text: string): ShownText {
     const fragment = formatJsonFragment(text);
     if (fragment) return { kind: 'json-fragment', ...fragment };
   }
-  if (looksLikeXml(text) && !looksLikeMarkdown(text.replace(TAG, ''))) return { kind: 'xml', text: formatXml(text) };
+  if (looksLikeXml(text) && !looksLikeMarkdown(withoutTags(text))) return { kind: 'xml', text: formatXml(text) };
   if (looksLikeMarkdown(text)) return { kind: 'markdown', text };
   return { kind: 'plain', text };
 }

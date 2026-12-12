@@ -441,7 +441,7 @@ mod tests {
     #[test]
     fn credentials_in_an_address_are_refused() {
         assert!(check_no_secret("https://user:tok@git.example.com/team/policy.git").is_err());
-        assert!(check_no_secret("https://ghp_abcdefghijklmnopqrstuvwxyz@github.com/a/b").is_err());
+        assert!(check_no_secret(&format!("https://{}@github.com/a/b", concat!("gh", "p_", "abcdefghijklmnopqrstuvwxyz"))).is_err());
         assert!(check_no_secret("https://git.example.com/a.git?private_token=x").is_err());
         assert!(check_no_secret("https://git.example.com/team/policy.git").is_ok());
         assert!(check_no_secret("git@github.com:team/policy.git").is_ok());

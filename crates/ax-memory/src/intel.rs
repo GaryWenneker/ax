@@ -1093,7 +1093,7 @@ mod tests {
             root,
             end(
                 "t2",
-                "token ghp_abcdefghijklmnopqrstuvwxyz0123456789 leak",
+                &format!("token {} leak", concat!("gh", "p_", "abcdefghijklmnopqrstuvwxyz0123456789")),
                 "x",
                 3_000,
             ),

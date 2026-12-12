@@ -192,7 +192,7 @@ export function groupsTable(rows: readonly PeriodRow[], lang: Lang, examples = 3
   const nl = lang === 'nl';
   const groups = featureGroups(rows, lang);
   if (groups.length === 0) return nl ? 'Er is niets om te groeperen in deze periode.' : 'There is nothing to group in this period.';
-  const cell = (s: string) => s.replace(/\|/g, '\\|');
+  const cell = (s: string) => s.replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
   const isMerge = (r: PeriodRow) => r.kind === 'commit' && /^Merge (pull request|branch)\b/i.test(r.subject);
   const out = [
     nl ? `Het werk van deze periode in ${groups.length} ${groups.length === 1 ? 'groep' : 'groepen'}, door ax ingedeeld op onderwerp:` : `The work of this period in ${groups.length} ${groups.length === 1 ? 'group' : 'groups'}, grouped by ax by topic:`,
