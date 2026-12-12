@@ -1979,6 +1979,30 @@ mod episode_id_tests {
         );
     }
 
+    /// Each graph episode replaces its cues by memory id; on a key of
+    /// (cue, memory_id) that scanned every cue without its own index.
+    #[tokio::test]
+    async fn replacing_a_memorys_cues_searches_by_memory_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open_db(dir.path()).await;
+        let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(
+            "EXPLAIN QUERY PLAN DELETE FROM memory_cues WHERE memory_id = ? AND source != 'trigger'",
+        )
+        .bind("graph-0123456789abcdef")
+        .fetch_all(db.pool())
+        .await
+        .unwrap();
+        let detail = plan
+            .iter()
+            .map(|row| row.3.as_str())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(
+            detail.contains("idx_memory_cues_memory"),
+            "uses the memory_id index: {detail}"
+        );
+    }
+
     #[tokio::test]
     async fn a_repeated_episode_gets_the_next_suffix() {
         let dir = tempfile::tempdir().unwrap();

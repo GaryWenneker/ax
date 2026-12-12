@@ -90,6 +90,11 @@ const MEMORY_INDEXES: &[(&str, &str, &str)] = &[
         "memory_cues",
         "CREATE INDEX IF NOT EXISTS idx_memory_cues_cue ON memory_cues(cue)",
     ),
+    (
+        "idx_memory_cues_memory",
+        "memory_cues",
+        "CREATE INDEX IF NOT EXISTS idx_memory_cues_memory ON memory_cues(memory_id)",
+    ),
 ];
 
 pub async fn check_database(path: &Path, options: &CheckOptions) -> CheckReport {
