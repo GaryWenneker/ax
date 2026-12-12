@@ -345,7 +345,7 @@ The blade asks for:
 - **Git hooks** (on by default): the hooks that run `ax sync` after commit, merge and checkout. Untick it to pass `ax init --no-hooks`; keep the index fresh with `ax sync` or `ax sync --watch` instead.
 - **Claude Code status line** (on by default): when Claude Code is connected, `ax init` sets Claude Code's status line to [`ax statusline`](/reference/cli/#ax-statusline), which records Claude's plan limits for the Usage page; a status line you already have keeps running first. Untick it and the command gets `--no-statusline`, shown in **What runs**.
 
-The blade also says what `ax init` changes outside the folder: the Cursor savings hook for your user account (`~/.cursor/hooks.json` with `ax-session-model.sh`), and the import of the Claude and Cursor savings logs. That hook is shared by every project and stays when the project is removed.
+The blade also says what `ax init` changes outside the folder: the Cursor savings hook for your user account (`~/.cursor/hooks.json` with `ax-session-model.sh`), and the import of the Claude and Cursor savings logs. That hook is shared by every project and stays when the project is removed. See [Agent hooks](/guides/agent-hooks/) for every hook ax adds per agent.
 
 Under the options it shows the exact commands for the shell of this computer, starting with `cd` into the folder. **Initialize** runs them and shows their output while they run.
 

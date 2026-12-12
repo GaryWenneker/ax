@@ -173,6 +173,7 @@ export default defineConfig({
 						{ label: 'Remote Policy Share', slug: 'guides/policy-sharing' },
 						{ label: 'Shared by Colleagues', slug: 'guides/shared-by-colleagues' },
 						{ label: 'CLI-only mode', slug: 'guides/cli-only' },
+						{ label: 'Agent hooks', slug: 'guides/agent-hooks' },
 						{ label: 'Memory', slug: 'guides/memory' },
 						{ label: 'Project memory', slug: 'guides/project-memory' },
 						{ label: 'Project intelligence', slug: 'guides/project-intelligence' },

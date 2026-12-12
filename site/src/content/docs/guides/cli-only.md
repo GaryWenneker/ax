@@ -108,5 +108,6 @@ ax doctor --mode cli --json
 
 - [CLI reference — sessions & turns](/reference/cli/#sessions-turns--cli-only-parity)
 - [Policy Engine](/guides/policy-engine/)
+- [Agent hooks](/guides/agent-hooks/) — the hooks a CLI-only install adds, and how to leave them out
 - [MCP Logging & Quality](/guides/mcp-quality/)
 - Repo guide: [`docs/CLI_ONLY.md`](https://github.com/GaryWenneker/ax/blob/main/docs/CLI_ONLY.md)

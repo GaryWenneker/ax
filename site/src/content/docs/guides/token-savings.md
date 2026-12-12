@@ -438,3 +438,4 @@ Data is stored in `~/.ax/usage.db` (local only — no query strings or response 
 - [`ax savings` CLI](/reference/cli/#ax-savings) — command reference
 - [Agent budget](/guides/budget/) — spend against a monthly budget
 - [ax-admin](/guides/remote-admin/) — Usage and Logging pages
+- [Agent hooks](/guides/agent-hooks/) — the stop hook's transcript cache, the Cursor session-model hook and the status line

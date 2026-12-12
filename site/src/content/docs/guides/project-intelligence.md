@@ -25,7 +25,7 @@ All files are append-only JSON lines or plain Markdown. A newer line for the sam
 
 ## How ax writes it
 
-**Every finished turn.** When a turn finishes (an IDE hook, `ax turn finish`, or the next preflight closing it), ax writes a line to `.ax/intel/turns.jsonl` with a summary it builds without a model:
+**Every finished turn.** When a turn finishes (an [IDE hook](/guides/agent-hooks/), `ax turn finish`, or the next preflight closing it), ax writes a line to `.ax/intel/turns.jsonl` with a summary it builds without a model:
 
 ```text
 Asked: Fix the ledger total that was off by one cent. Result: The ledger total is right again: rounding happens once, in Money::from_cents. Changed 2 file(s): src/money.rs, src/ledger.rs. Commits: 3f2a9c1e Round money once, at the edge.
