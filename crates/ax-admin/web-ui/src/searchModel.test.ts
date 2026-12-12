@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  NO_HIT_FILTER, facetsOf, filterHits, groupHits, hitFromLine, kindFrom, kindIcon, languageFromPath, matchParts, pushRecent, searchFrom, shortName, toggled,
+  NO_HIT_FILTER, answerSymbols, citedNumbers, codeEvidence, finishedLines, coverageLine, facetsOf, filterHits, groupHits, hitFromLine, kindFrom, kindIcon, languageFromPath, looksNatural, matchParts, meaningFrom, mergeHits, modelShortName, pushRecent, searchFrom, shortName, termsFrom, toggled,
 } from './searchModel.ts';
+import { checkAnswer } from './groundedAnswer.ts';
 
 const TEXT = [
   'Search: parse (3)',
@@ -78,4 +79,99 @@ test('recent searches and match highlighting', () => {
   assert.deepEqual(matchParts('parseParse', 'parse'), [{ text: 'parse', match: true }, { text: 'Parse', match: true }]);
   assert.deepEqual(matchParts('load_config', 'conf'), [{ text: 'load_', match: false }, { text: 'conf', match: true }, { text: 'ig', match: false }]);
   assert.deepEqual(matchParts('abc', ''), [{ text: 'abc', match: false }]);
+});
+
+const MEANING_TEXT = [
+  TEXT,
+  'By meaning (Multilingual E5 small (int8), 120 of 400 symbols indexed, indexing):',
+  '- crates/auth/src/lib.rs::verify_password — crates/auth/src/lib.rs:7-30 (Function) [meaning 0.84]',
+  '- crates/core/src/lib.rs::parse_config — crates/core/src/lib.rs:10-42 (Function) [meaning 0.80]',
+].join('\n');
+
+test('without an active model the search is exactly the name search', () => {
+  const plain = searchFrom(undefined, TEXT);
+  // No meaning block in a plain answer, so nothing is added or reordered.
+  assert.equal(meaningFrom(undefined, TEXT), null);
+  const merged = mergeHits(plain.hits, [], 'where is the config parsed', []);
+  assert.deepEqual(merged, plain.hits);
+  assert.ok(merged.every((h) => h.found === undefined));
+  // Meaning lines never read as name hits.
+  assert.deepEqual(searchFrom(undefined, MEANING_TEXT).hits.map((h) => h.id), plain.hits.map((h) => h.id));
+});
+
+test('the meaning block is read from structured data or from the text', () => {
+  const fromText = meaningFrom(undefined, MEANING_TEXT);
+  assert.ok(fromText);
+  assert.equal(fromText.available, true);
+  assert.equal(fromText.modelName, 'Multilingual E5 small (int8)');
+  assert.deepEqual([fromText.indexed, fromText.total, fromText.indexing], [120, 400, true]);
+  assert.deepEqual(fromText.hits.map((h) => [h.name, h.score]), [['verify_password', 0.84], ['parse_config', 0.8]]);
+  assert.equal(coverageLine(fromText), '120 of 400 symbols indexed (30%)');
+  const structured = meaningFrom({ meaning: { available: true, model: 'multilingual-e5-small', modelName: 'E5', indexed: 4, total: 4, indexing: false, results: [{ node: { id: 'n1', name: 'verify', qualifiedName: 'a.rs::verify', kind: 'function', filePath: 'a.rs', startLine: 1, endLine: 2 }, score: 0.9 }] } }, '');
+  assert.equal(structured?.hits[0]?.id, 'n1');
+  assert.equal(coverageLine(structured!), '');
+  const off = meaningFrom(undefined, 'Search: x\n(no matches)\nBy meaning: off (no search-by-meaning model is on)');
+  assert.deepEqual([off?.available, off?.reason], [false, 'no search-by-meaning model is on']);
+  assert.equal(meaningFrom({ meaning: { available: false, reason: 'off' } }, '')?.available, false);
+});
+
+test('plain words are told from names', () => {
+  assert.equal(looksNatural('where is the password checked'), true);
+  assert.equal(looksNatural('waar wordt het wachtwoord gecontroleerd'), true);
+  assert.equal(looksNatural('parse_config'), false);
+  assert.equal(looksNatural('Ax::search'), false);
+  assert.equal(looksNatural('config'), false);
+  assert.equal(looksNatural('foo.bar baz'), false);
+});
+
+test('name and meaning hits merge, marked with how they were found', () => {
+  const words = searchFrom(undefined, TEXT).hits;
+  const meaning = meaningFrom(undefined, MEANING_TEXT)!.hits;
+  // A name query keeps the name order; meaning-only hits follow.
+  const byName = mergeHits(words, meaning, 'parse');
+  assert.deepEqual(byName.map((h) => [h.name, h.found]), [
+    ['parse_config', 'both'], ['Parser.parse', 'name'], ['Strict', 'name'], ['verify_password', 'meaning'],
+  ]);
+  // Plain words: fused, so the hit found both ways leads and the best meaning hit climbs.
+  const natural = mergeHits(words, meaning, 'where is the config parsed');
+  assert.equal(natural[0]?.name, 'parse_config');
+  assert.equal(natural[1]?.name, 'verify_password');
+  // Term hits come last and never twice.
+  const term = { ...words[1]!, id: 't', qualifiedName: 'x.rs::check', name: 'check', file: 'x.rs' };
+  const withTerms = mergeHits(words, [], 'q w', [words[0]!, term]);
+  assert.deepEqual(withTerms.map((h) => h.found), ['name', 'name', 'name', 'term']);
+});
+
+test('the answer reads numbered symbols and cites them back', () => {
+  const words = searchFrom(undefined, TEXT).hits;
+  assert.deepEqual(answerSymbols(words, 2), [
+    { kind: 'function', name: 'parse_config', file: 'crates/core/src/lib.rs:10', signature: '' },
+    { kind: 'method', name: 'Parser.parse', file: 'web/src/api.ts:5', signature: '' },
+  ]);
+  assert.deepEqual(citedNumbers('- Parses it [2][1].\n- Again [2] and [0], [12]'), [2, 1, 12]);
+  assert.deepEqual(termsFrom({ terms: ['password', 'ab', 'verify_password', 7] }), ['password', 'verify_password']);
+  assert.deepEqual(termsFrom({}), []);
+  assert.equal(modelShortName('Qwen2.5 1.5B Instruct (Q4_K_M)'), 'Qwen2.5 1.5B Instruct');
+  assert.equal(modelShortName(null), 'the model');
+});
+
+test('the search answer names only the hits (rule model-answers-grounded)', () => {
+  const symbols = [
+    { kind: 'function', name: 'record_payment', file: 'src/ledger.rs:6', signature: 'pub fn record_payment(ledger: &mut Ledger, cents: Cents)' },
+    { kind: 'method', name: 'charge', file: 'src/invoice.rs:11', signature: '' },
+  ];
+  const evidence = codeEvidence(symbols);
+  // The same lines as ax-neural's code::evidence_context.
+  assert.equal(evidence, '[1] function record_payment (src/ledger.rs:6): pub fn record_payment(ledger: &mut Ledger, cents: Cents)\n[2] method charge (src/invoice.rs:11)\n');
+  const invented = '- `record_payment` in src/ledger.rs writes it [1]\n- `write_row` in src/db.rs stores it [2]\n- charge calls it [2]';
+  const checked = checkAnswer(invented, evidence, 'where is a payment written', 'en');
+  assert.equal(checked.text, '- `record_payment` in src/ledger.rs writes it [1]\n- charge calls it [2]');
+  assert.equal(checked.dropped, 1);
+  // No hits: nothing found.
+  assert.equal(codeEvidence([]), '(nothing found)\n');
+  assert.equal(checkAnswer('- `save` does it [1]', codeEvidence([]), 'waar wordt het opgeslagen', 'nl').text, 'Ik vond niets over “waar wordt het opgeslagen”.');
+  // A half-written line is held back until it ends.
+  assert.equal(finishedLines('- one [1]\n- `reco', false), '- one [1]');
+  assert.equal(finishedLines('- one', false), '');
+  assert.equal(finishedLines('- one', true), '- one');
 });

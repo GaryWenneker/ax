@@ -1129,6 +1129,11 @@ pub(crate) fn lean_structured(name: &str, value: &Value) -> Option<Value> {
             }
             Some(trimmed)
         }
+        // A search by meaning keeps its block (model, coverage, hits) for AX Admin; the
+        // word hits stay text only.
+        "ax_search" if value.get("meaning").is_some() => {
+            Some(json!({ "meaning": value.get("meaning") }))
+        }
         // Data tools carry a compact text projection; the JSON would only
         // duplicate it, so omit structuredContent.
         // The exclusions report has a plain-text summary: its data stays structured.

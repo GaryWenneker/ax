@@ -137,7 +137,13 @@ impl ToolHandler {
                     .await
                     .map_err(|e| e.to_string())?;
                 let text = format_search_results_text(&format!("Search: {query}"), &results);
-                Ok(json!({ "text": text, "results": results }))
+                let mut out = json!({ "text": text, "results": results });
+                // By meaning as well, when asked: an active embedding model ranks symbols.
+                if params.get("semantic").and_then(Value::as_bool) == Some(true) {
+                    let limit = capped_limit(&params, 20, MAX_SEARCH_LIMIT);
+                    crate::code_meaning::attach(ax, query, limit, &mut out).await;
+                }
+                Ok(out)
             }
             "ax_status" => status(ax).await,
             "ax_budget" => budget_tool(ax, params).await,
@@ -4796,7 +4802,7 @@ pub fn project_memory_call(root: &Path, params: &Value) -> Result<Value, String>
             let block =
                 notes::preflight_block(&root, &text("prompt"), notes::PREFLIGHT_BUDGET_CHARS);
             Ok(
-                json!({ "text": if block.is_empty() { "No project memory yet.".to_string() } else { block.clone() }, "block": block, "budgetChars": notes::PREFLIGHT_BUDGET_CHARS }),
+                json!({ "text": if block.is_empty() { "No project memory yet.".to_string() } else { block.clone() }, "block": block, "budgetChars": notes::PREFLIGHT_BUDGET_CHARS, "picks": notes::preflight_picks(&root, &text("prompt"), notes::PREFLIGHT_BUDGET_CHARS) }),
             )
         }
         "set" => {

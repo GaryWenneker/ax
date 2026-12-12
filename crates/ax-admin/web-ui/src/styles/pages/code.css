@@ -294,3 +294,24 @@ button.code-trail-item:hover { border-color: var(--border-hi); background: var(-
   .code-search::after, .code-hit-go { transition: none; }
 }
 .code-history-hint { display: flex; gap: 8px; align-items: center; padding: 8px 12px; border: 1px solid var(--border, #333); border-radius: 8px; background: var(--surface-2, transparent); margin-bottom: 12px; }
+
+/* ---------- Active models: what the search used, by meaning, the written answer ---------- */
+.code-models { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: -6px; font-size: 12px; animation: fade-in var(--t-slow) var(--ease-out) both; }
+.code-models-label { font-family: var(--font-mono); font-size: 11px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-dim); }
+.code-model-chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border: 1px solid var(--border); border-radius: 999px; color: var(--text-dim); }
+.code-model-chip--on { color: var(--text-hi); border-color: var(--accent-dim); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.code-model-chip .codicon { font-size: 12px; }
+.code-model-note { color: var(--text-dim); margin-left: 4px; }
+.code-model-terms { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.code-hit-how { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 999px; font-size: 11px; white-space: nowrap; color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.code-hit-how--term { color: var(--text-dim); background: color-mix(in srgb, var(--text-dim) 12%, transparent); }
+.code-hit-how .codicon { font-size: 11px; }
+.code-answer { animation: fade-in var(--t-slow) var(--ease-out) both; }
+.code-answer .model-answer { max-width: 80ch; }
+.code-answer-sources { list-style: none; margin: 10px 0 0; padding: 8px 0 0; border-top: 1px solid var(--border); display: flex; flex-wrap: wrap; gap: 4px 6px; }
+.code-answer-source { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; border: 1px solid transparent; border-radius: 6px; background: none; color: var(--text-dim); font: inherit; font-size: 12px; cursor: pointer; }
+.code-answer-source:hover, .code-answer-source:focus-visible { border-color: var(--accent-dim); color: var(--text-hi); }
+.code-answer-source--cited .code-answer-source { color: var(--text-hi); }
+.code-answer-n { color: var(--accent); }
+.code-answer-source .code-kind { transform: scale(0.8); }
+@media (prefers-reduced-motion: reduce) { .code-models, .code-answer { animation: none; } }

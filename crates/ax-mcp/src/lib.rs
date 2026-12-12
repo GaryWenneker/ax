@@ -8,6 +8,7 @@ pub mod agent_editor;
 #[cfg(feature = "orchestration")]
 pub mod agent_migration;
 pub mod chat_session;
+pub mod code_meaning;
 pub mod context_budget;
 pub mod daemon;
 mod delivery_tool;

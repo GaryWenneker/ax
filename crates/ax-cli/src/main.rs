@@ -173,6 +173,9 @@ enum Commands {
         kind: Option<String>,
         #[arg(long)]
         limit: Option<u32>,
+        /// Also find symbols by meaning with the active search-by-meaning model
+        #[arg(long)]
+        meaning: bool,
         #[arg(long)]
         json: bool,
     },
@@ -2911,8 +2914,9 @@ async fn async_main() {
             text,
             kind,
             limit,
+            meaning,
             json,
-        }) => commands::query::run(text, kind, limit, json).await,
+        }) => commands::query::run(text, kind, limit, meaning, json).await,
         Some(Commands::Explore { query, json }) => commands::explore::run(query, json).await,
         Some(Commands::Remember {
             text,

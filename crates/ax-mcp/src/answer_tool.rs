@@ -105,8 +105,13 @@ where
                 (Value::String(r), _) => format!("{r}\n{text}"),
                 _ => text,
             });
+            if view.data["terms"] == true {
+                value["terms"] = json!(crate::code_meaning::terms_of(&view.raw));
+            }
             Ok(value)
         }
+        // Code search: a question as search terms, or an answer over the symbols found.
+        "terms" | "code" => crate::code_meaning::answer_action(action, args),
         "cancel" => {
             let id = job_arg(args)?;
             let stopped = if id.starts_with("pf_") {
@@ -185,7 +190,7 @@ where
             Ok(with_text(status(), "Loading the answer model.".into()))
         }
         other => Err(format!(
-            "unknown action '{other}'; use status, start, poll, cancel, choose, jobs or warm"
+            "unknown action '{other}'; use status, start, poll, cancel, choose, jobs, warm, terms or code"
         )),
     }
 }
@@ -199,13 +204,13 @@ pub fn kind_of(job: &str) -> Option<JobKind> {
 pub fn schema() -> Value {
     json!({
         "name": "ax_answer",
-        "description": "A short Markdown answer from ax's local answer model over what ax found (history, memories); CLI: ax answer. It never replaces you, the agent. action=start {question, history?, memories?, conversation?} returns {job} at once ({available:false} without a model); poll {job} returns {text, reaction, done}; cancel {job}; jobs lists running model jobs; choose {job, choice: wait|skip} answers a preflight model job; status.",
+        "description": "A short Markdown answer from ax's local answer model over what ax found (history, memories); CLI: ax answer. It never replaces you, the agent. action=start {question, history?, memories?, conversation?} returns {job} at once ({available:false} without a model); poll {job} returns {text, reaction, done}; cancel {job}; jobs lists running model jobs; choose {job, choice: wait|skip} answers a preflight model job; status. Code search: terms {question} writes search terms for code names (Dutch and English; poll returns `terms`), code {question, symbols:[{kind,name,file,signature?,doc?}]} a short answer citing them as [1], [2].",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["status", "start", "poll", "cancel", "choose", "jobs", "warm"],
+                    "enum": ["status", "start", "poll", "cancel", "choose", "jobs", "warm", "terms", "code"],
                     "default": "status"
                 },
                 "question": { "type": "string" },
@@ -213,6 +218,7 @@ pub fn schema() -> Value {
                 "memories": { "type": "object", "description": "An ax_recall answer; found by ax when left out." },
                 "conversation": { "type": "array", "items": { "type": "object" }, "description": "start: the earlier turns of a chat this question follows up on, oldest first: [{role: user|assistant, text}]; the last 6 are used." },
                 "job": { "type": "string" },
+                "symbols": { "type": "array", "items": { "type": "object" }, "description": "code: the symbols found, numbered in this order." },
                 "choice": { "type": "string", "enum": ["wait", "skip"] }
             }
         }

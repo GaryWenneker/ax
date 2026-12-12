@@ -187,7 +187,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                 "required": ["name"]
             }
         }),
-        json!({ "name": "ax_search", "description": "FTS symbol search", "inputSchema": { "type": "object", "properties": { "query": { "type": "string" }, "limit": { "type": "number", "description": "Max results (default 20, maximum 100)" } }, "required": ["query"] } }),
+        json!({ "name": "ax_search", "description": "FTS symbol search. semantic=true also ranks symbols by meaning with the active search-by-meaning model (a `meaning` block; off without a model). CLI: ax query --meaning", "inputSchema": { "type": "object", "properties": { "query": { "type": "string" }, "limit": { "type": "number", "description": "Max results (default 20, maximum 100)" }, "semantic": { "type": "boolean", "description": "Also find symbols by meaning (natural-language queries, Dutch or English). Symbols are embedded in the background; the block says how many are indexed." } }, "required": ["query"] } }),
         json!({ "name": "ax_status", "description": "Index stats and staleness", "inputSchema": { "type": "object", "properties": {} } }),
         json!({
             "name": "ax_budget",

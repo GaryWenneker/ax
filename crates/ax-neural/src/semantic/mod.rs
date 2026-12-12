@@ -9,11 +9,12 @@
 //! feature. Without it the catalogue, downloads and status still work; search stays lexical.
 
 pub mod answer_model;
+pub mod code;
 pub mod download;
 #[cfg(feature = "neural-tract")]
 mod embed;
-pub mod memory;
 pub mod grounded;
+pub mod memory;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -752,6 +753,36 @@ mod tests {
         }
         assert!(spec("nope").unwrap_err().contains("multilingual-e5-small"));
         assert_eq!(recommended().query_prefix, "query: ");
+    }
+
+    /// Every file of every model (search and answer, tokenizers and licences included)
+    /// downloads from Gary's GitHub release first; Hugging Face is only the fallback.
+    #[test]
+    fn every_catalogue_file_downloads_from_the_github_release_first() {
+        const PREFIX: &str = "https://github.com/GaryWenneker/ax/releases/download/models-1/";
+        assert_eq!(format!("{GITHUB_RELEASE_BASE}/"), PREFIX);
+        let mut assets = std::collections::BTreeSet::new();
+        for m in catalog() {
+            for f in &m.files {
+                let url = f.github_url();
+                assert!(url.starts_with(PREFIX), "{} -> {url}", m.id);
+                assert!(!url.contains("huggingface"), "{url}");
+                assert!(
+                    f.asset.starts_with(m.id),
+                    "asset {} belongs to {}",
+                    f.asset,
+                    m.id
+                );
+                assert!(assets.insert(f.asset), "asset {} listed twice", f.asset);
+                if let Some(fallback) = f.fallback_url {
+                    assert!(
+                        fallback.starts_with("https://huggingface.co/"),
+                        "{fallback}"
+                    );
+                }
+            }
+        }
+        assert_eq!(assets.len(), 12);
     }
 
     #[test]
