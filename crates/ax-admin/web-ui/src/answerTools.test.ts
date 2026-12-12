@@ -46,3 +46,10 @@ test('the model picks numbered tools; ax fills and checks the arguments', () => 
   assert.deepEqual(argsFor('ax_project_memory', 'release', []), { action: 'list', prompt: 'release' });
   assert.deepEqual(cliFor('ax_callers', { symbol: 'a' }), { command: 'ax callers', tool: `ax tool ax_callers --args '{"symbol":"a"}'` });
 });
+
+test('a fact tool whose actions all write is called without one', () => {
+  assert.equal(validateCall('ax_history', { since: '2026-12-11' }).ok, true);
+  assert.equal(validateCall('ax_history', { action: 'import', path: '/tmp/x.zip' }).ok, false);
+  assert.equal(validateCall('ax_intel', { action: 'earlier_work', prompt: 'release' }).ok, true);
+  assert.equal(validateCall('ax_intel', { action: 'promote' }).ok, false);
+});

@@ -25,7 +25,7 @@ pub(crate) fn explore_tool() -> Value {
 pub(crate) fn preflight_tool() -> Value {
     json!({
         "name": "ax_preflight",
-        "description": "MANDATORY first tool call each turn — never skip. Returns matched rules, skills, memories, and inject block. Detects durable directives (je moet/altijd/nooit/always/never/must/@rule): sets directiveDetected=true and returns a ready captureProposal (rule + interview questions) — ask the questions, then ax_policy_capture(action=save) after the user confirms. Works even with no existing policy. Pass the full user prompt.",
+        "description": "MANDATORY first call each turn, never skip; pass the full user prompt. Returns matched rules, skills, memories and the inject block. A durable directive (je moet/altijd/nooit/always/never/must/@rule) sets directiveDetected with a captureProposal: ask its questions, then ax_policy_capture(action=save) once the user confirms. Works without existing policy.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -118,7 +118,7 @@ pub(crate) fn skill_tool() -> Value {
 pub(crate) fn guard_tool() -> Value {
     json!({
         "name": "ax_guard",
-        "description": "Pre-write guard for CRITICAL policy rules. Prefer path+operation; also accepts paths[] and action=edit|write|delete. Checks built-in encoding/secrets rules, plus any CRITICAL rule whose body contains a `guard: forbid-path: \"<glob>\"`, `guard: forbid-content: \"<substring or /regex/>\"` (scoped by that rule's globs when it has any), `guard: require-content: \"<substring or /regex/>\"` (scoped by that rule's globs), or `guard: require-skill: \"<name>\"` (skill must exist, be approved, and have alwaysApply) directive line.",
+        "description": "Pre-write guard for CRITICAL policy rules; prefer path+operation. Checks built-in encoding/secrets rules and CRITICAL rules with a directive line `guard: forbid-path: \"<glob>\"`, `guard: forbid-content:` or `guard: require-content: \"<substring or /regex/>\"` (scoped by the rule's globs), or `guard: require-skill: \"<name>\"` (exists, approved, alwaysApply).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -188,7 +188,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
     vec![
         json!({
             "name": "ax_node",
-            "description": "Open a symbol from the index: full numbered source (up to 400 lines) plus direct callers and callees for the best matches. Use this instead of Read for a function, class, or method.",
+            "description": "A symbol from the index: numbered source (up to 400 lines) plus direct callers and callees. Use instead of Read for a function, class or method.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -337,15 +337,60 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_project_memory",
-            "description": "Project memory: a short index and one Markdown note per topic in .ax/memory/ (outside git, per user) of the project, shared through git. Every ax_preflight shows the index and the notes the prompt is about, within a budget, and names the notes left out. list: the index. get: one note. preflight: what a prompt would get. set: write a note (topic, body, description). append: add a dated line (decisions land here). delete: remove a note. CLI: ax notes",
+            "description": "One Markdown note per topic in .ax/memory/ (outside git, per person) plus an index; preflight shows the index and the notes a prompt is about. list, get, preflight (what a prompt gets), set (topic, body, description), append (dated line; decisions land here), delete. CLI: ax notes",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": { "type": "string", "enum": ["list", "get", "preflight", "set", "append", "delete"] },
-                    "topic": { "type": "string", "description": "The note's topic, for example release-flow" },
+                    "topic": { "type": "string", "description": "e.g. release-flow" },
                     "body": { "type": "string", "description": "set: the whole note; append: the line to add" },
                     "description": { "type": "string", "description": "set/append: one line for the index" },
                     "prompt": { "type": "string", "description": "preflight: the prompt to show the block for" }
+                }
+            }
+        }),
+        json!({
+            "name": "ax_artifact",
+            "description": "Versioned documents in .ax/artifacts/<slug>/ (outside git). create writes v1, update a new version; list, search, get, diff, restore, delete. Preflight lists the artifacts of the prompt's topic",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "search", "get", "create", "update", "diff", "restore", "delete"] },
+                    "slug": { "type": "string", "description": "The artifact's name, as list shows it" },
+                    "title": { "type": "string" },
+                    "kind": { "type": "string", "enum": ["plan", "report", "overview", "spec", "review", "notes", "document"] },
+                    "topic": { "type": "string", "description": "Project note topic, e.g. release-flow" },
+                    "body": { "type": "string", "description": "create/update: the whole text (Markdown)" },
+                    "note": { "type": "string", "description": "update: what changed, in a few words" },
+                    "version": { "type": "number", "description": "get/restore: the version" },
+                    "from": { "type": "number", "description": "diff: older version (default to-1)" },
+                    "to": { "type": "number", "description": "diff: newer version (default newest)" },
+                    "query": { "type": "string", "description": "search: words of title, topic or text" },
+                    "limit": { "type": "number" },
+                    "offset": { "type": "number" }
+                }
+            }
+        }),
+        json!({
+            "name": "ax_intel",
+            "description": "Project intelligence of this project (.ax/intel, outside git, per person): ax keeps every finished turn with a summary it writes itself (and a better one from the local answer model when one is on) and proposes memories. overview: every topic with its note, artifacts and pending proposals. topic (topic): note, memories, artifacts, recent turns. turns (query, limit, offset): kept turns, newest first. earlier_work (prompt): the preflight block for a prompt. proposals (status): proposed memories. propose (kind, title, body, trigger, topic): add one; a duplicate (same trigger, title or nearly the same words) is not added. accept (id): save it as a memory with its trigger, or merge it into the vault memory it repeats. dismiss (id), edit (id, title, body, trigger, topic). dedupe (apply): merge duplicate vault memories, keeping the newest and linking the others. promote (turn): add durable lines (a directive the user stated, approved specs and rules, vault decisions with a trigger) to the topic notes, each with its source; ax runs this itself after every turn. CLI: ax intel",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["overview", "topic", "turns", "earlier_work", "proposals", "propose", "accept", "dismiss", "edit", "dedupe", "promote"] },
+                    "turn": { "type": "string", "description": "promote: the kept turn whose directive to add" },
+                    "topic": { "type": "string" },
+                    "prompt": { "type": "string", "description": "earlier_work: the prompt" },
+                    "id": { "type": "string", "description": "accept/dismiss/edit: the proposal id" },
+                    "kind": { "type": "string", "enum": ["decision", "fix", "lesson", "convention", "preference"] },
+                    "title": { "type": "string" },
+                    "body": { "type": "string" },
+                    "trigger": { "type": "string", "description": "The trigger name the memory gets (ax_recall cue)" },
+                    "status": { "type": "string", "enum": ["pending", "accepted", "merged", "dismissed", "all"] },
+                    "apply": { "type": "boolean", "description": "dedupe: merge (default: only list the groups)" },
+                    "query": { "type": "string" },
+                    "limit": { "type": "number" },
+                    "offset": { "type": "number" }
                 }
             }
         }),
@@ -483,7 +528,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         json!({ "name": "ax_context", "description": "Build task context", "inputSchema": { "type": "object", "properties": { "task": { "type": "string" } }, "required": ["task"] } }),
         json!({
             "name": "ax_durable",
-            "description": "Durable transcript, documents, and tasks for this chat. append/read/search store the conversation. compact writes a summary and hides older entries from read; search still finds them. fork reads the parent up to an entry and copies documents. handoff starts a new transcript from a note. doc_put/doc_get store JSON state. task_start, task_checkpoint, task_resume, and task_finish keep a step that survives a restart. hook records a name that is written into the transcript when that event runs.",
+            "description": "This chat's durable transcript, documents and tasks. append/read/search; compact summarizes and hides older entries from read (search still finds them); fork copies up to an entry; handoff starts from a note; doc_put/doc_get hold JSON state; task_* steps survive a restart; hook names an event written into the transcript.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -560,14 +605,14 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_insights",
-            "description": "Whole-graph insights: Leiden communities (subsystems), god nodes (most-connected concepts), and surprising cross-community connections. Use to understand overall architecture before diving in.",
+            "description": "Whole-graph insights: Leiden communities (subsystems), god nodes (most-connected concepts) and surprising cross-community connections.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "resolution": { "type": "number", "description": "Cluster granularity; higher = more, smaller communities (default 1.0)" },
                     "godLimit": { "type": "number", "description": "Max god nodes to return (default 20)" },
                     "surprisingLimit": { "type": "number", "description": "Max surprising connections to return (default 20)" },
-                    "communityLimit": { "type": "number", "description": "Return only this many of the largest communities (default all); numCommunities still counts all" }
+                    "communityLimit": { "type": "number", "description": "Largest communities to return (default all)" }
                 }
             }
         }),
@@ -680,7 +725,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_history",
-            "description": "When did I change X, or what was done in a period? Dated turns, chats and commits, newest first. depth=archive adds old graph changes and logs. id: one turn in full. conversations=true: every session's requests and answers.",
+            "description": "When did I change X, or what was done in a period? Dated turns, chats and commits, newest first. depth=archive adds old graph changes and logs. id: one turn in full. conversations=true: every session's requests and answers. action: claude.ai export (assign/drop by id).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -696,20 +741,24 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                     "id": { "type": "string", "description": "Turn id, or a commit hash: the commit with its message, files and diff" },
                     "diffChars": { "type": "number", "description": "With a commit id: diff characters to return (default 60000)" },
                     "ids": { "type": "array", "items": { "type": "string" }, "description": "Commit hashes: each one's changed files and line counts, in one batch; folder picks the repository" },
-                    "path": { "type": "string", "description": "With a commit id: only this file's diff" },
                     "depth": { "type": "string", "enum": ["hot", "archive", "backup"] },
                     "format": { "type": "string", "enum": ["text", "json"] },
                     "agent": { "type": "string" },
                     "fromSession": { "type": "string" },
                     "folder": { "type": "string", "description": "Path text" },
                     "commit": { "type": "string", "description": "Hash or subject text" },
-                    "allProjects": { "type": "boolean" }
+                    "allProjects": { "type": "boolean" },
+                    "action": { "type": "string", "enum": ["import", "unassigned", "assign", "drop"] },
+                    "path": { "type": "string", "description": "Commit id: only this file's diff; import: the export file" },
+                    "dataBase64": { "type": "string" },
+                    "project": { "type": "string" },
+                    "dryRun": { "type": "boolean" }
                 }
             }
         }),
         json!({
             "name": "ax_tool_economics",
-            "description": "Model use and its estimated cost. usage: this month's model calls, tokens and cost per model, from the agent sessions recorded on this machine. report: tool and model economics of one Pi session recorded by the Ax adapter. Estimates only. Does not include prompts or tool output.",
+            "description": "Estimated model use and cost. usage: this month per model, from agent sessions on this machine. report: one Pi session recorded by the Ax adapter. No prompts or tool output.",
             "inputSchema": { "type": "object", "properties": { "sessionId": { "type": "string" } } }
         }),
         json!({

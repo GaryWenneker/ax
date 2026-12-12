@@ -1750,8 +1750,10 @@ mod tests {
         .unwrap();
         assert_eq!(source, "fn a() {}\n");
         // Native cleanup must not erase accepted conversations from cluster heads.
-        let usage = ax_usage::open_pool().await.unwrap();
+        // Each project keeps its conversations in its own .ax/history.db.
+        let usage = ax_usage::open_project_pool(a_root.path()).await.unwrap();
         sqlx::query("DELETE FROM ax_durable_entry WHERE conversation_id IN (SELECT conversation FROM ax_durable_scope WHERE project=? AND session NOT GLOB 'replica_*')").bind(ax_usage::project_scope(a_root.path())).execute(&usage).await.unwrap();
+        let usage = ax_usage::open_project_pool(b_root.path()).await.unwrap();
         sync(&client, &a).await;
         sync(&client, &b).await;
         let retained:i64=sqlx::query_scalar("SELECT COUNT(*) FROM ax_durable_entry e JOIN ax_durable_scope s ON s.conversation=e.conversation_id WHERE s.project=? AND e.body='Conversation from a'").bind(ax_usage::project_scope(b_root.path())).fetch_one(&usage).await.unwrap();
@@ -1769,6 +1771,7 @@ mod tests {
         .await
         .unwrap();
         sync(&client, &late).await;
+        let usage = ax_usage::open_project_pool(late_root.path()).await.unwrap();
         let late_history:i64=sqlx::query_scalar("SELECT COUNT(*) FROM ax_durable_entry e JOIN ax_durable_scope s ON s.conversation=e.conversation_id WHERE s.project=? AND e.body='Conversation from a'").bind(ax_usage::project_scope(late_root.path())).fetch_one(&usage).await.unwrap();
         assert_eq!(late_history, 1);
         let native = crate::server_snapshot::export_native(&a, "project")

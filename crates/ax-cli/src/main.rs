@@ -238,6 +238,20 @@ enum Commands {
         #[arg(long, global = true)]
         json: bool,
     },
+    /// Artifacts: versioned plans, reports and overviews in .ax/artifacts
+    Artifact {
+        #[command(subcommand)]
+        command: Option<ArtifactCommands>,
+        #[arg(long, global = true)]
+        json: bool,
+    },
+    /// Project intelligence: kept turns, earlier work per topic and memory proposals (.ax/intel)
+    Intel {
+        #[command(subcommand)]
+        command: Option<IntelCommands>,
+        #[arg(long, global = true)]
+        json: bool,
+    },
     /// Search project memories by cue, id, or free text
     Recall {
         query: Option<String>,
@@ -289,9 +303,23 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// When did I change X: dated agent turns and git commits for a file, symbol, or topic
+    /// When did I change X: dated agent turns and git commits for a file, symbol, or topic.
+    /// `ax history import <export.zip|conversations.json>` imports a claude.ai data export.
     History {
         query: Option<String>,
+        /// With `import`: the claude.ai export (zip or conversations.json)
+        #[arg(value_name = "EXPORT")]
+        export: Option<std::path::PathBuf>,
+        #[arg(
+            long,
+            help = "With import: put every conversation of the export into this project"
+        )]
+        project: Option<std::path::PathBuf>,
+        #[arg(
+            long = "dry-run",
+            help = "With import: show the counts per project, write nothing"
+        )]
+        dry_run: bool,
         #[arg(
             long,
             help = "Only entries from this date (YYYY-MM-DD) or period (\"last week\", \"gisteren\", \"last 3 days\")"
@@ -2966,6 +2994,17 @@ async fn async_main() {
         Some(Commands::Notes { command, json }) => {
             commands::memory::run_notes(command.unwrap_or(NotesCommands::List), json)
         }
+        Some(Commands::Artifact { command, json }) => commands::intel_cmd::run_artifact(
+            command.unwrap_or(ArtifactCommands::List {
+                topic: None,
+                query: None,
+                limit: None,
+            }),
+            json,
+        ),
+        Some(Commands::Intel { command, json }) => {
+            commands::intel_cmd::run_intel(command.unwrap_or(IntelCommands::Overview), json).await
+        }
         Some(Commands::Recall {
             query,
             cue,
@@ -3023,6 +3062,9 @@ async fn async_main() {
         }
         Some(Commands::History {
             query,
+            export,
+            project,
+            dry_run,
             since,
             until,
             conversations,
@@ -3039,6 +3081,16 @@ async fn async_main() {
             depth,
             json,
         }) => {
+            if query.as_deref() == Some("import") {
+                match export {
+                    Some(export) => {
+                        commands::memory::run_history_import(export, project, dry_run, json).await
+                    }
+                    None => Err("ax history import needs the claude.ai export: a .zip or conversations.json".to_string()),
+                }
+            } else if export.is_some() || project.is_some() || dry_run {
+                Err("EXPORT, --project and --dry-run go with `ax history import`".to_string())
+            } else {
             let range = commands::memory::HistoryRange {
                 since,
                 until,
@@ -3053,6 +3105,7 @@ async fn async_main() {
                 from_session,
             };
             commands::memory::run_history(query, range, limit, id, depth, json).await
+            }
         }
         Some(Commands::CaptureGit { limit, quiet, json }) => {
             commands::memory::run_capture_git(limit, quiet, json).await
@@ -4374,6 +4427,8 @@ fn cli_command_name(cmd: &Option<Commands>) -> Option<String> {
         Some(Commands::Explore { .. }) => Some("explore".into()),
         Some(Commands::Remember { .. }) => Some("remember".into()),
         Some(Commands::Notes { .. }) => Some("project-memory".into()),
+        Some(Commands::Artifact { .. }) => Some("artifact".into()),
+        Some(Commands::Intel { .. }) => Some("intel".into()),
         Some(Commands::Recall { .. }) => Some("recall".into()),
         Some(Commands::History { .. }) => Some("history".into()),
         Some(Commands::CaptureGit { .. }) => Some("capture-git".into()),
@@ -4926,6 +4981,114 @@ mod busy_tests {
         assert_eq!(name.as_deref(), Some("welcome"));
         assert!(!refreshes);
     }
+}
+
+/// `ax artifact`: versioned documents in `.ax/artifacts/`, as `ax_artifact`.
+#[derive(Subcommand, Debug, Clone)]
+pub enum ArtifactCommands {
+    /// Every artifact, newest first
+    List {
+        #[arg(long)]
+        topic: Option<String>,
+        #[arg(long)]
+        query: Option<String>,
+        #[arg(long)]
+        limit: Option<u64>,
+    },
+    /// Artifacts about these words
+    Search { query: String },
+    /// One version (the newest without --version)
+    Show {
+        slug: String,
+        #[arg(long)]
+        version: Option<u32>,
+    },
+    /// A new artifact; the body is read from --body or stdin
+    Create {
+        #[arg(long)]
+        title: String,
+        #[arg(long, help = "plan, report, overview, spec, review, notes or document")]
+        kind: Option<String>,
+        #[arg(long, help = "The project note topic it belongs to")]
+        topic: Option<String>,
+        #[arg(long)]
+        body: Option<String>,
+        #[arg(long)]
+        slug: Option<String>,
+    },
+    /// A new version; the body is read from --body or stdin
+    Update {
+        slug: String,
+        #[arg(long)]
+        body: Option<String>,
+        #[arg(long, help = "What changed, in a few words")]
+        note: Option<String>,
+        #[arg(long)]
+        title: Option<String>,
+    },
+    /// Unified diff of two versions
+    Diff {
+        slug: String,
+        #[arg(long)]
+        from: Option<u32>,
+        #[arg(long)]
+        to: Option<u32>,
+    },
+    /// Write an old version as the newest
+    Restore { slug: String, version: u32 },
+    /// Remove an artifact with every version
+    Delete { slug: String },
+}
+
+/// `ax intel`: project intelligence in `.ax/intel/`, as `ax_intel`.
+#[derive(Subcommand, Debug, Clone)]
+pub enum IntelCommands {
+    /// Every topic with its note, artifacts and pending proposals
+    Overview,
+    /// One topic: note, memories, artifacts, recent turns
+    Topic { topic: String },
+    /// Kept turns, newest first
+    Turns {
+        #[arg(long)]
+        query: Option<String>,
+        #[arg(long)]
+        limit: Option<u64>,
+    },
+    /// The earlier-work block a preflight with this prompt shows
+    Earlier { prompt: String },
+    /// Memories ax proposes
+    Proposals {
+        #[arg(long, help = "pending (default), accepted, merged, dismissed or all")]
+        status: Option<String>,
+    },
+    /// Save a proposal as a memory (or merge it into the one it repeats)
+    Accept { id: String },
+    /// Dismiss a proposal
+    Dismiss { id: String },
+    /// Merge duplicate vault memories (only lists them without --apply)
+    Dedupe {
+        #[arg(long)]
+        apply: bool,
+    },
+    /// Add durable lines to the topic notes, each with its source (ax runs this itself after a turn)
+    Promote {
+        /// The kept turn whose directive to add
+        #[arg(long)]
+        turn: Option<String>,
+        #[arg(long)]
+        path: Option<String>,
+        #[arg(long)]
+        quiet: bool,
+    },
+    /// Write the answer model's summaries of the newest turns (ax starts this itself)
+    Summarize {
+        #[arg(long)]
+        path: Option<String>,
+        #[arg(long)]
+        quiet: bool,
+        #[arg(long)]
+        limit: Option<usize>,
+    },
 }
 
 /// `ax notes`: the project memory (`.ax/memory/`), as `ax_project_memory`.

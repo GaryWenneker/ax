@@ -51,6 +51,8 @@ export interface SettingsData {
   warnings: string[];
   /** The optional modules as the server enforces them; `null` from an older server. */
   modules: { orchestration: ModuleFacts | null };
+  /** Where a personal setting's value comes from (`.ax/settings.json`, `ax.json`, `default`), per key. */
+  sources: Record<string, string>;
 }
 
 export interface RemoteFacts {
@@ -168,6 +170,9 @@ export function parseSettings(raw: unknown): SettingsData | null {
     modules: {
       orchestration: isRecord(raw.status) && isRecord(raw.status.modules) ? parseModule(raw.status.modules.orchestration) : null,
     },
+    sources: isRecord(raw.sources)
+      ? Object.fromEntries(Object.entries(raw.sources).filter((e): e is [string, string] => typeof e[1] === 'string' && e[1] !== ''))
+      : {},
   };
 }
 

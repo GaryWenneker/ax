@@ -636,6 +636,7 @@ pub(crate) async fn end_turn(
         return None;
     }
     finish_named_turn(root, conversation, reply.as_deref(), end.as_ref()).await;
+    keep_for_intel(root, conversation, reply.as_deref(), end.as_ref()).await;
     if !per_turn_enabled(root) {
         return None;
     }
@@ -662,6 +663,63 @@ pub(crate) async fn end_turn(
     )
     .await;
     Some(record.id)
+}
+
+/// Keeps the finished turn for project intelligence (`.ax/intel`): request,
+/// reply, files, commits and ax's own summary. A turn without a request (no
+/// snapshot) is left out.
+async fn keep_for_intel(
+    root: &Path,
+    conversation: &str,
+    reply: Option<&str>,
+    end: Option<&TurnEnd>,
+) {
+    let Some(end) = end else {
+        return;
+    };
+    if end.prompt.trim().is_empty() || end.turn.is_empty() {
+        return;
+    }
+    let session_name = ax_usage::get_session(root, conversation)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|s| s.title)
+        .unwrap_or_default();
+    let input = ax_memory::intel::TurnEnd {
+        turn_id: end.turn.clone(),
+        session_id: conversation.to_string(),
+        session_name,
+        request: ax_usage::spoken_text(&end.prompt),
+        outcome: reply
+            .map(outcome_text)
+            .or_else(|| end.outcome.clone())
+            .unwrap_or_default(),
+        files: end
+            .record
+            .as_ref()
+            .map(|r| r.files.clone())
+            .unwrap_or_default(),
+        commits: end.commits.clone(),
+        source: "hook".into(),
+        at_ms: 0,
+    };
+    let turn = ax_mcp::topic_promote::TurnRef {
+        session: conversation.to_string(),
+        turn: end.turn.clone(),
+        request: ax_usage::spoken_text(&end.prompt),
+    };
+    let at = root.to_path_buf();
+    let _ =
+        tokio::task::spawn_blocking(move || ax_memory::intel::on_turn_finished(&at, input)).await;
+    // Durable lines of this turn into the topic notes, with their source: for
+    // every agent whose hook ends a turn (Claude Code, Copilot, Cursor, Codex).
+    if std::env::var("AX_INTEL_PROMOTE").is_ok_and(|v| v == "0") {
+        return;
+    }
+    let ax = ax_core::Ax::open(root).await.ok();
+    let pool = ax.as_ref().map(|ax| ax.db_pool());
+    let _ = ax_mcp::topic_promote::promote(root, pool, Some(&turn)).await;
 }
 
 /// `ax.json` `memory.chatTurns: false` keeps the older behaviour: only a turn

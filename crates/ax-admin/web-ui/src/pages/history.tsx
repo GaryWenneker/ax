@@ -46,6 +46,7 @@ import type { ChatMessage, ChatPeriod, ContextTurn } from '../components/chat/ch
 import { checkAnswer } from '../groundedAnswer';
 import { PageCard, PageEmpty, PageHero, PageShell } from '../ui/Layout';
 import { useSessionLinks, type SessionLinks } from '../useSessionLinks';
+import { HistoryImportBlade } from './historyImport';
 import '../styles/pages/history.css';
 import { UI_LOCALE } from '../locale.ts';
 
@@ -144,11 +145,13 @@ export function HistoryPage({ pages = [] }: { pages?: readonly PageId[] }) {
   const [folded, setFolded] = usePersistentState('history:bar-folded', false);
   const submit = (e: FormEvent) => { e.preventDefault(); ask(draft.trim()); setFiltersApplied(filterDraft); };
   const clear = () => { setDraft(''); setText(''); setFilterDraft(NO_FILTERS); setFiltersApplied(NO_FILTERS); };
+  const [importing, setImporting] = useState(false);
   const range = period === 'all' ? (text ? 'All history' : 'All history, newest first') : start === end ? weekday(start) : `${weekday(start)} – ${weekday(end)}`;
 
   return (
     <PageShell className="history-page">
-      <PageHero eyebrow="Persistent Memory" title="History" {...(folded ? {} : { subtitle: 'Search everything you and your agents did: chats, requests, answers, commits and memories. Ask in your own words; a period in the question is understood.' })} />
+      <PageHero eyebrow="Persistent Memory" title="History" {...(folded ? {} : { subtitle: 'Search everything you and your agents did: chats, requests, answers, commits and memories. Ask in your own words; a period in the question is understood.' })} actions={<button type="button" className="btn btn-sm" onClick={() => setImporting(true)}>Import claude.ai chats</button>} />
+      {importing && <HistoryImportBlade onClose={() => setImporting(false)} />}
       {folded ? (
         <PageCard className="hx-search hx-search--folded">
           <button type="button" className="hx-fold-summary" aria-expanded={false} aria-controls="history-search" title="Show the search bar" onClick={() => setFolded(false)} data-testid="history-bar-summary">

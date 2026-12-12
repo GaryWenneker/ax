@@ -298,6 +298,38 @@ pub(crate) fn chat_place_of(dir: &std::path::Path) -> (std::path::PathBuf, Optio
     ax_context::directory::chat_place(dir)
 }
 
+/// `ax history import <export>`: a claude.ai data export into the projects it is about.
+pub async fn run_history_import(
+    export: std::path::PathBuf,
+    project: Option<std::path::PathBuf>,
+    dry_run: bool,
+    json: bool,
+) -> Result<(), String> {
+    let project = match project {
+        Some(path) => {
+            let path = path
+                .canonicalize()
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            if ax_usage::history_db_path(&path).is_none() {
+                return Err(format!(
+                    "{} is not an ax project (no .ax folder); run ax init there first",
+                    path.display()
+                ));
+            }
+            Some(path)
+        }
+        None => None,
+    };
+    let report =
+        ax_usage::claude_ai_import::import_export(&export, project.as_deref(), dry_run).await?;
+    if json {
+        println!("{}", serde_json::to_string(&report).unwrap_or_default());
+    } else {
+        println!("{}", ax_usage::claude_ai_import::format_report(&report));
+    }
+    Ok(())
+}
+
 pub async fn run_history(
     query: Option<String>,
     range: HistoryRange,

@@ -69,6 +69,10 @@ export function validateCall(name: string, args: Record<string, unknown>): { ok:
     if (clean[key] === undefined || clean[key] === '') return { ok: false, error: `${name}: ${key} is required` };
   }
   const reads = tool.readActions ?? [];
+  // A tool whose actions all write (ax_history's import) reads without one.
+  if (reads.length === 0 && clean.action !== undefined && props.action?.enum) {
+    return { ok: false, error: `${name}: reads take no action` };
+  }
   if (reads.length > 0) {
     const action = clean.action;
     if (typeof action !== 'string' || !reads.includes(action)) return { ok: false, error: `${name}: only ${reads.join(', ')} read` };

@@ -8,6 +8,7 @@ pub mod budget_limits;
 mod cache_status;
 pub mod call_links;
 pub mod call_summary;
+pub mod claude_ai_import;
 pub mod cli_session;
 pub mod context_authority;
 mod context_cache;
@@ -22,6 +23,7 @@ pub mod delivery;
 mod domain_log;
 mod durable;
 pub mod history_use;
+pub mod local_settings;
 mod log_brand;
 mod mcp_audit;
 mod mcp_verbose_log;
@@ -31,6 +33,7 @@ mod period;
 mod pricing;
 mod pricing_fetch;
 mod pricing_sync;
+pub mod project_store;
 /// The shared redactor; it lives in ax-utils so the orchestrator uses it too.
 mod redact {
     pub(crate) use ax_utils::redact::{redact_json, redact_text};
@@ -155,6 +158,10 @@ pub use pricing_sync::{
     list_latest_prices, merge_builtin_catalog_rows, price_history, pricing_status,
     spawn_ensure_daily_pricing_sync, sync_pricing, CodingAgentRow, PricingCatalogRow,
     PricingHistoryPoint, PricingStatus, PricingSyncReport, SourceSyncStatus,
+};
+pub use project_store::{
+    all_history_pools, backups_dir, history_db_path, known_project_roots, open_history_pool,
+    open_project_pool, project_ax_dir, HISTORY_DB_FILENAME,
 };
 pub use retention::{
     parse_retention_settings, prune_verbose_logs, read_retention_settings, RetentionLimit,
