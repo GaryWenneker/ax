@@ -149,7 +149,7 @@ function Vault({ tools, pages: shown }: { tools: readonly Tool[]; pages: readonl
     },
   });
   const count = source.total ?? 0;
-  const win = useVirtualWindow({ count, estimate: MEMORY_ROW_PX, measure: true, onRange: source.request, resetKey: listKey });
+  const win = useVirtualWindow({ count, estimate: MEMORY_ROW_PX, measure: 'rows', onRange: source.request, resetKey: listKey });
   const reloadList = source.reload;
   const refresh = () => { store.invalidate(['ax_memory_manage', 'ax_recall']); reloadList(); };
 
@@ -337,7 +337,7 @@ function Vault({ tools, pages: shown }: { tools: readonly Tool[]; pages: readonl
               {/* virtual-list: only the rows in view of every memory that matches */}
               {rangeOf(win.start, win.end).map((index) => {
                 const m = source.row(index);
-                if (!m) return <li key={`p${index}`} data-vindex={index} className="policy-row policy-row--placeholder" role="presentation"><PlaceholderBar width={placeholderWidth(index)} /><PlaceholderBar width={placeholderWidth(index + 3) - 20} /></li>;
+                if (!m) return <li key={`p${index}`} data-vindex={index} className="policy-row policy-row--placeholder" role="presentation" aria-busy="true" style={{ height: win.rowPx, boxSizing: 'border-box' }}><PlaceholderBar width={placeholderWidth(index)} /><PlaceholderBar width={placeholderWidth(index + 3) - 20} /></li>;
                 return <MemoryRow key={m.id} m={m} index={index} count={count} selected={nav.item} onSelect={(id) => { firstRow.stop(); nav.setItem(id); }} canToggle={canWrite} onToggle={toggle} onMove={move} reachable={!onScreen.some((x) => x.id === nav.item)} picking={canWrite ? picking : null} busy={progress !== null} session={session} sessionName={links.label} onSession={scope} />;
               })}
               <li className="vlist-spacer" role="presentation" style={{ height: win.after }} />
@@ -688,7 +688,7 @@ function AgentSessions({ pages, canLogs }: { pages: readonly PageId[]; canLogs: 
     },
   });
   const count = source.total ?? 0;
-  const win = useVirtualWindow({ count, estimate: SESSION_ROW_PX, measure: true, onRange: source.request, resetKey: listKey });
+  const win = useVirtualWindow({ count, estimate: SESSION_ROW_PX, measure: 'rows', onRange: source.request, resetKey: listKey });
   const sessions = newest;
   const attention = sessions.filter((s) => s.warnings.length > 0).length;
   // Arriving with nothing open shows the first session.
@@ -730,7 +730,7 @@ function AgentSessions({ pages, canLogs }: { pages: readonly PageId[]; canLogs: 
               {/* virtual-list: only the rows in view of every session that matches */}
               {rangeOf(win.start, win.end).map((index) => {
                 const s = source.row(index);
-                if (!s) return <li key={`p${index}`} data-vindex={index} className="policy-row policy-row--placeholder" role="presentation"><PlaceholderBar width={placeholderWidth(index)} /><PlaceholderBar width={placeholderWidth(index + 5) - 20} /></li>;
+                if (!s) return <li key={`p${index}`} data-vindex={index} className="policy-row policy-row--placeholder" role="presentation" aria-busy="true" style={{ height: win.rowPx, boxSizing: 'border-box' }}><PlaceholderBar width={placeholderWidth(index)} /><PlaceholderBar width={placeholderWidth(index + 5) - 20} /></li>;
                 return <SessionRow key={s.id} session={s} index={index} count={count} selected={nav.item === s.id} onSelect={() => nav.setItem(s.id)} />;
               })}
               <li className="vlist-spacer" role="presentation" style={{ height: win.after }} />

@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useActiveConnection } from '../activeConnection';
 import { callTool } from '../api';
 import ContextBreakdown from '../components/ContextBreakdown';
@@ -16,7 +16,7 @@ import { useModeAllows, useNavigation, usePersistentState, useQuery, useStore } 
 import { Segmented } from '../ui/Controls';
 import CountUp from '../ui/CountUp';
 import { VirtualItems } from '../ui/VirtualList';
-import { PlaceholderBar, placeholderWidth, RangeError, useRangeSource, useVirtualWindow, virtualAttrs } from '../ui/VirtualList';
+import { PlaceholderBar, placeholderWidth, RangeError, useHeldPin, useRangeSource, useVirtualWindow, virtualAttrs } from '../ui/VirtualList';
 import { rangeOf } from '../virtualModel';
 import Icon from '../ui/Icon';
 import { useFirstRow } from '../useFirstRow';
@@ -62,12 +62,18 @@ export function LogsPage({ pages }: { pages: readonly PageId[] }) {
   const query = useQuery('ax_logs', args, { maxAgeMs: 10_000, refreshMs: 15_000 });
   const page = useMemo(() => logPageFrom(query.result?.structuredContent), [query.result]);
   const list = `${tool}|${session ?? ''}|${outcome}`;
-  const pin = page && page.entries.length > 0 ? page.entries[0]!.id + 1 : 0;
+  const headPin = page && page.entries.length > 0 ? page.entries[0]!.id + 1 : 0;
   const total = page ? page.total ?? page.entries.length : null;
+  // The list stays as it stood at its pin: calls that arrive later wait above it until the top is in
+  // view or "Show newer calls" is pressed, so the rows and the scrollbar never move while you scroll.
+  const atTop = useRef<() => boolean>(() => true);
+  const held = useHeldPin(list, page ? headPin : null, () => atTop.current(), query.result);
+  const pin = held.pin ?? headPin;
   const key = `${list}|${pin}`;
-  const seed = useMemo(() => (page && total !== null ? { key, rows: page.entries, total } : null), [page, total, key]);
+  const seed = useMemo(() => (page && total !== null && pin === headPin ? { key, rows: page.entries, total } : null), [page, total, key, pin, headPin]);
   const source = useRangeSource<LogEntry>({
     key,
+    resetKey: list,
     pageSize: PAGE,
     seed,
     enabled: page !== null && page.total !== null,
@@ -78,19 +84,9 @@ export function LogsPage({ pages }: { pages: readonly PageId[] }) {
       return { rows: next.entries, total: next.total ?? offset + next.entries.length };
     },
   });
+  atTop.current = source.atTop;
   const count = source.total ?? 0;
-  const win = useVirtualWindow({ count, estimate: ROW_PX, measure: true, onRange: source.request, resetKey: list });
-  // New calls arrived on a refresh while the list is scrolled down: the rows in view stay where they are.
-  const shifted = useRef<{ list: string; total: number }>({ list, total: 0 });
-  useLayoutEffect(() => {
-    if (total === null) return;
-    const before = shifted.current;
-    shifted.current = { list, total };
-    const added = total - before.total;
-    const el = win.scroller;
-    if (before.list !== list || added <= 0 || !el || el.scrollTop < ROW_PX) return;
-    el.scrollTop += added * ROW_PX;
-  }, [total, list, win.scroller]);
+  const win = useVirtualWindow({ count, estimate: ROW_PX, measure: 'rows', onRange: source.request, resetKey: list });
   /** The newest calls: what the numbers above the list and the first open call are read from. */
   const head = useMemo(() => (session ? callsOfSession(page?.entries ?? [], session) : page?.entries ?? []), [page, session]);
   /** The environment records no session per call, so a session cannot be followed here. */
@@ -250,7 +246,13 @@ export function LogsPage({ pages }: { pages: readonly PageId[] }) {
             <PageEmpty title={state === 'errors' ? 'No failed calls here.' : state === 'saving' ? 'No call saved tokens.' : session ? 'No calls recorded for this session.' : 'No calls recorded'}>
               {session && state === 'all' && <span className="hint">Calls made before ax kept the session with a call are not linked to it.</span>}
             </PageEmpty>
-          ) : (
+          ) : (<>
+            {held.fresh && (
+              <div className="log-newer" role="status">
+                <span className="hint">Newer calls arrived. The list stays where it is while you read.</span>
+                <button type="button" className="btn btn-subtle btn-sm" onClick={() => { held.follow(); win.scrollToIndex(0, 'start'); }}><Icon name="arrow-up" /> Show newer calls</button>
+              </div>
+            )}
             <div ref={win.scrollerRef} className={`log-scroll vlist${query.refreshing ? ' log-list--stale' : ''}`} {...virtualAttrs(source, win)}>
               <table className="log-table" data-testid="call-log" aria-rowcount={count + 1}>
                 <thead>
@@ -275,7 +277,7 @@ export function LogsPage({ pages }: { pages: readonly PageId[] }) {
                     const e = source.row(index);
                     if (!e) {
                       return (
-                        <tr key={`p${index}`} data-vindex={index} className="log-row log-row--placeholder" aria-rowindex={index + 2} aria-busy="true">
+                        <tr key={`p${index}`} data-vindex={index} className="log-row log-row--placeholder" aria-rowindex={index + 2} aria-busy="true" style={{ height: win.rowPx }}>
                           <td colSpan={columns}><PlaceholderBar width={placeholderWidth(index)} /></td>
                         </tr>
                       );
@@ -328,7 +330,7 @@ export function LogsPage({ pages }: { pages: readonly PageId[] }) {
                           </td>
                           {showSession && (
                             <td className="log-c-session">
-                              {e.sessionId === null ? <span className="hint">–</span> : e.sessionId === session ? <SessionLink id={e.sessionId} max={28} className="hint" /> : (
+                              {e.sessionId === null ? <span className="hint" title="No session recorded for this call: it was logged before ax kept the session with each call, or its client named no session.">–</span> : e.sessionId === session ? <SessionLink id={e.sessionId} max={28} className="hint" /> : (
                                 <SessionLink id={e.sessionId} max={28} className="log-session" action="Only the calls of session" onOpen={() => scope(e.sessionId)} />
                               )}
                             </td>
@@ -371,7 +373,7 @@ export function LogsPage({ pages }: { pages: readonly PageId[] }) {
               </table>
               <RangeError source={source} what="calls" />
             </div>
-          )}
+          </>)}
         </div>
       </PageCard>
     </PageShell>
