@@ -2,9 +2,9 @@ import { useEffect, useMemo, useState } from 'react';
 import { useActiveConnection } from '../../activeConnection';
 import { callTool } from '../../api';
 import { parseCommitDetail } from '../../commitModel';
-import { filesIntro, filesMatching, treeFiles } from '../../fileAnswers';
+import { batchFiles, filesIntro, filesMatching, groupByFolder, treeFiles } from '../../fileAnswers';
 import { filesOfPeriod, type PeriodCommit, type PeriodFile } from '../../historyFiles';
-import { parseHistory, type HistoryDay } from '../../historyModel';
+import { parseHistory, type HistoryCommit, type HistoryDay } from '../../historyModel';
 import { UI_LOCALE } from '../../locale';
 import { remoteToWeb, type RepoWeb } from '../../refLinks';
 import { useQuery } from '../../store/hooks';
@@ -17,8 +17,10 @@ import Code from '../Code';
 import { HashChip } from '../CommitView';
 import '../../styles/answerViews.css';
 
-/** At most this many commits of a period are read for their files. */
-const MAX_COMMITS = 60;
+/** At most this many commits of a period are read for their files: in one batch per repository, */
+const MAX_COMMITS = 500;
+/** or, from an ax without the batch, one call per commit for at most this many. */
+const MAX_ONE_BY_ONE = 60;
 const FIRST_DIFF = 20_000;
 
 /** The files of the period's commits, read from the repository; null while reading. */
@@ -29,14 +31,23 @@ function usePeriodFiles(days: readonly HistoryDay[]): { files: PeriodFile[] | nu
   const [read, setRead] = useState<{ key: string; commits: PeriodCommit[] } | null>(null);
   useEffect(() => {
     let live = true;
-    void Promise.all(list.map(async (c) => {
+    const one = async (c: HistoryCommit): Promise<PeriodCommit> => {
       try {
         const r = await callTool(connectionId, 'ax_history', { id: c.hash, diffChars: 1, ...(c.folder ? { folder: c.folder } : {}) });
         return { hash: c.hash, atMs: c.atMs, subject: c.subject, folder: c.folder, files: (r.isError ? null : parseCommitDetail(r.structuredContent))?.files ?? [] };
       } catch {
         return { hash: c.hash, atMs: c.atMs, subject: c.subject, folder: c.folder, files: [] };
       }
-    })).then((commits) => { if (live) setRead({ key, commits }); });
+    };
+    // One batch per repository (`ax_history ids`); an ax without it is asked commit by commit.
+    void Promise.all(groupByFolder(list).map(async ([folder, commits]) => {
+      try {
+        const r = await callTool(connectionId, 'ax_history', { ids: commits.map((c) => c.hash), ...(folder ? { folder } : {}) });
+        const batch = r.isError ? null : batchFiles(r.structuredContent);
+        if (batch) return commits.map((c) => ({ hash: c.hash, atMs: c.atMs, subject: c.subject, folder: c.folder, files: batch.get(c.hash) ?? [] }));
+      } catch { /* an older ax: one by one below */ }
+      return Promise.all(commits.slice(0, MAX_ONE_BY_ONE).map(one));
+    })).then((parts) => { if (live) setRead({ key, commits: parts.flat() }); });
     return () => { live = false; };
   }, [connectionId, key]); // eslint-disable-line react-hooks/exhaustive-deps
   const repo = useMemo(() => remoteToWeb(list.find((c) => c.remote)?.remote ?? null), [list]);
@@ -138,7 +149,12 @@ export function CodeAnswerView({ symbol }: { symbol: string }) {
 const NO_DAYS: HistoryDay[] = [];
 
 /** The same answer for a period given by its dates: ax reads the period's commits first. */
-export function PeriodFilesAnswer({ since, until, filters, path, periodName, lang }: { since: string | null; until: string | null; filters: Record<string, string>; path: string | null; periodName: string; lang: 'nl' | 'en' }) {
+export function PeriodFilesAnswer({ since, until, filters, days: given = null, path, periodName, lang }: { since: string | null; until: string | null; filters: Record<string, string>; /** The period's days when the page already read them. */ days?: readonly HistoryDay[] | null; path: string | null; periodName: string; lang: 'nl' | 'en' }) {
+  if (given) return <FilesAnswerView days={given} path={path} periodName={periodName} lang={lang} />;
+  return <PeriodFilesRead since={since} until={until} filters={filters} path={path} periodName={periodName} lang={lang} />;
+}
+
+function PeriodFilesRead({ since, until, filters, path, periodName, lang }: { since: string | null; until: string | null; filters: Record<string, string>; path: string | null; periodName: string; lang: 'nl' | 'en' }) {
   const now = new Date();
   const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
   const args = useMemo(() => ({ since: since ?? '2000-01-01', until: until ?? today, limit: 2000, format: 'json', ...filters }), [since, until, today, JSON.stringify(filters)]); // eslint-disable-line react-hooks/exhaustive-deps

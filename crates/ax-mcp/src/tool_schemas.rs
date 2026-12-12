@@ -687,6 +687,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                     "limit": { "type": "number" },
                     "id": { "type": "string", "description": "Turn id, or a commit hash: the commit with its message, files and diff" },
                     "diffChars": { "type": "number", "description": "With a commit id: diff characters to return (default 60000)" },
+                    "ids": { "type": "array", "items": { "type": "string" }, "description": "Commit hashes: the changed files (status, lines added and removed) of each, read in one batch; with folder, from that repository" },
                     "path": { "type": "string", "description": "With a commit id: only this file's diff" },
                     "depth": { "type": "string", "enum": ["hot", "archive", "backup"] },
                     "format": { "type": "string", "enum": ["text", "json"] },

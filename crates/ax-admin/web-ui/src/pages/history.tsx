@@ -479,7 +479,7 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
   const pageReply = askQuestion
     ? <AskAxAnswer question={text} />
     : fileQuestion
-    ? <PeriodFilesAnswer since={bounds.since ?? null} until={bounds.until ?? null} filters={filters} path={fileAsk(text)?.kind === 'files' ? (fileAsk(text) as { path: string | null }).path : null} periodName={periodWords(periodName, lang)} lang={lang} />
+    ? <PeriodFilesAnswer since={bounds.since ?? null} until={bounds.until ?? null} filters={filters} days={answer?.kind === 'overview' ? answer.days : null} path={fileAsk(text)?.kind === 'files' ? (fileAsk(text) as { path: string | null }).path : null} periodName={periodWords(periodName, lang)} lang={lang} />
     : timeQuestion
     ? <TimeSpentAnswer since={bounds.since ?? null} until={bounds.until ?? null} periodName={periodName} lang={lang} filters={filters} links={links} />
     : answer?.kind === 'search'
@@ -582,7 +582,9 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
     if (m.view?.startsWith('code:')) return <div data-testid="history-reply"><CodeAnswerView symbol={m.view.slice(5)} /></div>;
     if (m.view?.startsWith('files:')) {
       const v = JSON.parse(m.view.slice(6)) as { lang: 'nl' | 'en'; label: string; since: string | null; until: string | null; path: string | null };
-      return <div data-testid="history-reply"><PeriodFilesAnswer since={v.since} until={v.until} filters={filters} path={v.path} periodName={periodWords(v.label, v.lang)} lang={v.lang} /></div>;
+      // The chat's own period is already read: its commits are reused, not asked again.
+      const own = answer?.kind === 'overview' && v.since === (bounds.since ?? null) && v.until === (bounds.until ?? null) ? answer.days : null;
+      return <div data-testid="history-reply"><PeriodFilesAnswer since={v.since} until={v.until} filters={filters} days={own} path={v.path} periodName={periodWords(v.label, v.lang)} lang={v.lang} /></div>;
     }
     if (m.view?.startsWith('period:')) return answer?.kind === 'overview' ? <div data-testid="history-reply"><PeriodAnswerView days={answer.days} shape={m.view.slice(7) as Shape} onSession={links.canSession ? links.toSession : null} /></div> : null;
     // A period's own answer: ax's words, then what it found as threads and commits.

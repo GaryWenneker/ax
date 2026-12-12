@@ -3685,6 +3685,32 @@ async fn answer_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
 }
 
 async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
+    // `ids`: the changed files of many commits at once (a period's file tree), two git
+    // calls in all instead of several per commit.
+    if let Some(ids) = params.get("ids").and_then(Value::as_array) {
+        let ids: Vec<String> = ids
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect();
+        let root = ax.project_root().to_path_buf();
+        let place = match params
+            .get("folder")
+            .and_then(Value::as_str)
+            .filter(|f| !f.trim().is_empty())
+            .map(std::path::PathBuf::from)
+        {
+            Some(folder) if folder != root && known_history_folder(&folder).await => folder,
+            _ => root,
+        };
+        let commits = tokio::task::spawn_blocking(move || {
+            ax_memory::commit_show::commits_changes(&place, &ids)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        let text = format!("{} commits with their changed files", commits.len());
+        return Ok(json!({ "text": text, "commits": commits }));
+    }
     if let Some(id) = params.get("id").and_then(|v| v.as_str()) {
         let entry = ax_memory::history_entry(ax.db_pool(), id)
             .await

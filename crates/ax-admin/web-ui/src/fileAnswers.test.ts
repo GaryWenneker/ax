@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { fileAsk, filesIntro, filesMatching, treeFiles } from './fileAnswers.ts';
+import { batchFiles, fileAsk, filesIntro, filesMatching, groupByFolder, treeFiles } from './fileAnswers.ts';
 import type { PeriodFile } from './historyFiles.ts';
 
 test('file and code questions in Dutch and English', () => {
@@ -35,4 +35,19 @@ test('files for the tree, filtered by a name; missing data is left out, not made
   assert.equal(filesIntro(files, null, 'Gisteren', 'nl'), 'Gisteren: 3 bestanden aangepast in 2 commits. Kies een bestand voor de diff.');
   assert.equal(filesIntro([], 'x.rs', 'Yesterday', 'en'), 'Yesterday no commit changed x.rs.');
   assert.equal(filesIntro([], null, 'Vandaag', 'nl'), 'Vandaag is er in de commits geen bestand aangepast.');
+});
+
+test('a batch of commits with their files; an older ax without the batch reads as null', () => {
+  const got = batchFiles({ commits: [
+    { id: 'abc1234', hash: 'abc1234ffff', changes: [{ path: 'src/a.rs', oldPath: null, status: 'M', added: 2, removed: 1, binary: false }, { path: 'b.rs', oldPath: 'old.rs', status: 'R100', added: 0, removed: 0, binary: false }] },
+    // Missing fields: no status letter and no counts.
+    { id: 'def5678', hash: 'def5678ffff', changes: [{ path: 'x.png' }] },
+    { hash: 'no-id' },
+  ] })!;
+  assert.deepEqual([...got.keys()], ['abc1234', 'def5678']);
+  assert.deepEqual(got.get('abc1234')!.map((f) => [f.path, f.status, f.oldPath]), [['src/a.rs', 'M', null], ['b.rs', 'R', 'old.rs']]);
+  assert.deepEqual(got.get('def5678')![0], { path: 'x.png', oldPath: null, status: null, added: 0, removed: 0, binary: false });
+  assert.equal(batchFiles({ text: 'Commit abc' }), null);
+  assert.equal(batchFiles(null), null);
+  assert.deepEqual(groupByFolder([{ folder: '/a', n: 1 }, { folder: null, n: 2 }, { folder: '/a', n: 3 }]).map(([f, c]) => [f, c.map((x) => x.n)]), [['/a', [1, 3]], [null, [2]]]);
 });

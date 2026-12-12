@@ -3,6 +3,7 @@
 // (ax_node). Pure, so it is tested with node.
 
 import type { ChangedFile } from './chatMemoryModel.ts';
+import type { CommitFile, FileStatus } from './commitModel.ts';
 import { isFileQuestion, type PeriodFile } from './historyFiles.ts';
 
 export type FileAsk =
@@ -68,4 +69,42 @@ export function filesIntro(files: readonly PeriodFile[], path: string | null, pe
   return lang === 'nl'
     ? `${periodName}: ${what} aangepast in ${commits} ${commits === 1 ? 'commit' : 'commits'}. Kies een bestand voor de diff.`
     : `${periodName}: ${what} changed in ${commits} ${commits === 1 ? 'commit' : 'commits'}. Choose a file for its diff.`;
+}
+
+/** Commits per repository folder, so each repository is read in one batch. */
+export function groupByFolder<T extends { folder: string | null }>(commits: readonly T[]): [string | null, T[]][] {
+  const by = new Map<string | null, T[]>();
+  for (const c of commits) by.set(c.folder, [...(by.get(c.folder) ?? []), c]);
+  return [...by.entries()];
+}
+
+const STATUSES: readonly string[] = ['A', 'M', 'D', 'R', 'C', 'T'];
+const rec = (v: unknown): Record<string, unknown> => (typeof v === 'object' && v !== null && !Array.isArray(v) ? v as Record<string, unknown> : {});
+
+/**
+ * `ax_history ids=[…]`: each asked hash with its changed files, or null when the answer
+ * has no `commits` (an ax from before the batch).
+ */
+export function batchFiles(raw: unknown): Map<string, CommitFile[]> | null {
+  const commits = rec(raw).commits;
+  if (!Array.isArray(commits)) return null;
+  const out = new Map<string, CommitFile[]>();
+  for (const c of commits) {
+    const r = rec(c);
+    const id = typeof r.id === 'string' ? r.id : '';
+    if (!id) continue;
+    const files: CommitFile[] = (Array.isArray(r.changes) ? r.changes : []).map(rec).filter((f) => typeof f.path === 'string' && f.path).map((f) => {
+      const letter = typeof f.status === 'string' ? f.status.slice(0, 1).toUpperCase() : '';
+      return {
+        path: f.path as string,
+        oldPath: typeof f.oldPath === 'string' ? f.oldPath : null,
+        status: STATUSES.includes(letter) ? letter as FileStatus : null,
+        added: typeof f.added === 'number' ? f.added : 0,
+        removed: typeof f.removed === 'number' ? f.removed : 0,
+        binary: f.binary === true,
+      };
+    });
+    out.set(id, files);
+  }
+  return out;
 }
