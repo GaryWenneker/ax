@@ -436,14 +436,14 @@ function RunsFilters({ value, onApply }: { value: RunsFilter; onApply: (filter: 
   const field = (key: keyof RunsFilter, label: string, type = 'text', wide = false) => (
     <label className={`orch-filter-field${wide ? ' orch-filter-field--wide' : ''}`}>
       <span>{label}</span>
-      <input className="settings-input" type={type} value={draft[key]} onChange={(event) => setDraft({ ...draft, [key]: event.target.value })} />
+      <input className="settings-input" type={type} value={draft[key]} onChange={(event) => { const next = event.target.value; setDraft((old) => ({ ...old, [key]: next })); }} />
     </label>
   );
   return (
     <form className="orch-filters" aria-label="Run filters" onSubmit={(event) => { event.preventDefault(); if (!problem) onApply(draft); }}>
       <label className="orch-filter-field">
         <span>State</span>
-        <select className="settings-input" value={draft.state} onChange={(event) => setDraft({ ...draft, state: event.target.value })}>
+        <select className="settings-input" value={draft.state} onChange={(event) => { const next = event.target.value; setDraft((old) => ({ ...old, state: next })); }}>
           <option value="">any</option>
           {RUN_STATES.map((state) => <option key={state} value={state}>{state.replace(/_/g, ' ')}</option>)}
         </select>
@@ -455,7 +455,7 @@ function RunsFilters({ value, onApply }: { value: RunsFilter; onApply: (filter: 
       {field('to', 'To (UTC date)', 'date')}
       {field('query', 'Search id, agent or reason', 'search', true)}
       <span className="orch-filter-buttons">
-        <button type="button" className="btn btn-subtle" onClick={() => onApply(NO_RUNS_FILTER)}>Clear filters</button>
+        <button type="button" className="btn btn-subtle" onClick={() => { setDraft(NO_RUNS_FILTER); onApply(NO_RUNS_FILTER); }}>Clear filters</button>
         <button type="submit" className="btn btn-secondary" disabled={problem !== null}><Codicon name="filter" /> Apply filters</button>
       </span>
       {problem && <p className="orch-degraded" role="alert">{problem}</p>}

@@ -143,6 +143,14 @@ td.orch-actions { display: table-cell; }
 .drawer-view:has(> .wf-run-scroll) { padding: 0; overflow: hidden; }
 .orch-tab > .orch-facts:has(> .orch-tab-action) { justify-content: flex-end; }
 /* The workflow editor card: block layout as the designer measures it, padded to the card's edges. */
-.wf-editor-card > :not(.card-head) { margin-inline: var(--card-pad-x); }
-.wf-editor-card > :not(.card-head) + :not(.card-head) { margin-top: 12px; }
-.wf-editor-card > :last-child { margin-bottom: var(--card-pad-y); }
+.wf-editor-body { gap: 14px; }
+
+/* A detail drawer as a stack of panels: a head row (status, what it starts, its actions), then bordered panels. */
+.drawer-view .detail-stack { gap: 14px; padding-top: 8px; }
+.detail-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
+.detail-head-text { display: inline-flex; align-items: center; gap: 6px; color: var(--text); font-size: var(--fs-sm); }
+.detail-head-action { margin-left: auto; }
+.detail-panel { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--radius); background: color-mix(in srgb, var(--bg-raised) 55%, transparent); }
+.drawer-view .detail-panel > h3 { margin: 0; }
+.detail-panel > p { margin: 0; }
+.detail-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; align-items: start; }

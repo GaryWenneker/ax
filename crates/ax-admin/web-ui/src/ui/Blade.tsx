@@ -44,7 +44,7 @@ export default function Blade({ title, subtitle, meta, dirty = false, busy = fal
   };
   const question = discardQuestion(what);
   return (
-    <Dialog variant="drawer" className={`blade blade--${width}`} title={title} subtitle={subtitle} meta={meta} onClose={request} footer={typeof footer === 'function' ? footer(request) : footer} testId={testId}>
+    <Dialog variant="drawer" className={`blade blade--${width}`} title={title} subtitle={subtitle} meta={meta} onClose={request} footer={typeof footer === 'function' ? footer(request) : footer} testId={testId} closeDisabled={busy}>
       {children}
       {asking && (
         <ConfirmDialog

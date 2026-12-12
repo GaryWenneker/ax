@@ -24,7 +24,7 @@ import Codicon from '../ui/Icon';
 import { useOnce } from '../useOnce';
 import { failureOf } from '../viewState';
 import { Act, Listing, short, State, time, UnplannedNote, UpcomingItem, useAction, useHostDegraded, useTruthfulSchedules, useUpcoming } from './orchestration';
-import { Facts, FireTime, ScheduleEditor } from './orchestrationEditors';
+import { Facts, FireTime, ScheduleDialog } from './orchestrationEditors';
 import Code from '../components/Code';
 import { Growing } from '../ui/InfiniteScroll';
 
@@ -153,14 +153,14 @@ export function NextTimes({ row }: { row: Row }) {
   const query = useQuery(TOOL, planning ? null : { action: 'scheduleNext', id: row.id }, { refreshMs: NEXT_FIRE_REFRESH_MS });
   if (planning) {
     return (
-      <section aria-label={`Next fire times of ${row.id}`}>
+      <section className="detail-panel" aria-label={`Next fire times of ${row.id}`}>
         <h3>Next fire times</h3>
         <p className="hint" data-field="next-fire">{planning}</p>
       </section>
     );
   }
   return (
-    <section aria-label={`Next fire times of ${row.id}`}>
+    <section className="detail-panel" aria-label={`Next fire times of ${row.id}`}>
       <h3>Next fire times</h3>
       <QueryView query={query} what="the fire times" lines={3} options={{ isEmpty: (data) => nextTimesOf(data).length === 0 }}
         empty={<p className="hint">{noTimeText(row)}</p>}>
@@ -300,7 +300,7 @@ function LastFireFacts({ row }: { row: Row }) {
 function WorkflowScheduleHistory({ id, workflow }: { id: string; workflow: string }) {
   const query = useQuery(TOOL, scheduleHistoryArgs(id), { refreshMs: SCHEDULE_REFRESH_MS });
   return (
-    <section aria-label={`History of ${id}`}>
+    <section className="detail-panel" aria-label={`History of ${id}`}>
       <h3>History</h3>
       <QueryView query={query} what="the history" lines={3} options={{ isEmpty: (data) => scheduleWorkflowRuns(data)?.length === 0 }}
         empty={<p className="hint">This schedule has started no workflow run yet.</p>}>
@@ -325,7 +325,7 @@ function ScheduleHistory({ id }: { id: string }) {
   // Read again like the list, so a run started while the drawer is open is shown (review 09-8 F1).
   const query = useQuery(TOOL, scheduleHistoryArgs(id), { refreshMs: SCHEDULE_REFRESH_MS });
   return (
-    <section aria-label={`History of ${id}`}>
+    <section className="detail-panel" aria-label={`History of ${id}`}>
       <h3>History</h3>
       <QueryView query={query} what="the history" lines={3} options={{ isEmpty: (data) => runRows(data).length === 0 }}
         empty={<p className="hint">This schedule has started no run yet.</p>}>
@@ -343,27 +343,30 @@ function ScheduleHistory({ id }: { id: string }) {
 export function ScheduleDetail({ row }: { row: Row }) {
   const [duplicating, setDuplicating] = useState(false);
   return (
-    <div className="orch-tab">
-      <section aria-label={`What ${row.id} does`}>
+    <div className="orch-tab detail-stack">
+      <div className="detail-head">
+        <ScheduleStatus row={row} />
+        <button type="button" className="btn btn-secondary btn-sm detail-head-action" onClick={() => setDuplicating(true)}><Codicon name="copy" /> Duplicate</button>
+      </div>
+      <section className="detail-panel" aria-label={`What ${row.id} does`}>
         <h3>What it does</h3>
         <p data-field="description">{String(row.description ?? row.trigger ?? '')}</p>
         <p>Starts: <ScheduleTarget row={row} /></p>
       </section>
-      <section aria-label={`Last fire of ${row.id}`}>
-        <h3>Last fire</h3>
-        <LastFireFacts row={row} />
-      </section>
-      {/* A paused schedule does not fire: its times are not listed as if it will (review 09-8 F5). */}
-      {row.enabled === 'paused' ? (
-        <section aria-label={`Next fire times of ${row.id}`}>
-          <h3>Next fire times</h3>
-          <p className="hint" data-field="next-fire">{PAUSED_TEXT}</p>
+      <div className="detail-grid">
+        <section className="detail-panel" aria-label={`Last fire of ${row.id}`}>
+          <h3>Last fire</h3>
+          <LastFireFacts row={row} />
         </section>
-      ) : <NextTimes row={row} />}
-      {scheduleTargetOf(row).kind === 'workflow' ? <WorkflowScheduleHistory id={row.id} workflow={scheduleTargetOf(row).id} /> : <ScheduleHistory id={row.id} />}
-      <div className="orch-facts">
-        <button type="button" className="btn btn-subtle btn-sm" onClick={() => setDuplicating(true)}>Duplicate</button>
+        {/* A paused schedule does not fire: its times are not listed as if it will (review 09-8 F5). */}
+        {row.enabled === 'paused' ? (
+          <section className="detail-panel" aria-label={`Next fire times of ${row.id}`}>
+            <h3>Next fire times</h3>
+            <p className="hint" data-field="next-fire">{PAUSED_TEXT}</p>
+          </section>
+        ) : <NextTimes row={row} />}
       </div>
+      {scheduleTargetOf(row).kind === 'workflow' ? <WorkflowScheduleHistory id={row.id} workflow={scheduleTargetOf(row).id} /> : <ScheduleHistory id={row.id} />}
       {duplicating && <DuplicateDialog id={row.id} onClose={() => setDuplicating(false)} />}
     </div>
   );
@@ -433,7 +436,8 @@ export function SchedulesPage() {
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
   const truthful = useTruthfulSchedules();
-  const agents = useQuery(TOOL, creating ? { action: 'agents' } : null);
+  // Read again while the form is open: an agent made meanwhile can be chosen without closing the draft.
+  const agents = useQuery(TOOL, creating ? { action: 'agents' } : null, { refreshMs: 10_000 });
   // The last good agents read: a row action reads it again, and a refused or changed
   // answer must not replace an open draft (the editor stays mounted; a failure is said in it).
   const goodAgents = useRef<unknown>(null);
@@ -453,10 +457,10 @@ export function SchedulesPage() {
         </Listing>
       </PageCard>
       {creating && (goodAgents.current !== null
-        ? <ScheduleEditor agents={names} agentsFailed={failureOf(agents)} workflowTarget onClose={() => setCreating(false)} />
+        ? <ScheduleDialog agents={names} agentsFailed={failureOf(agents)} workflowTarget onClose={() => setCreating(false)} />
         : failureOf(agents) ? <ErrorState title="The agents could not be read, so no schedule can be made" message={failureOf(agents)} onRetry={agents.refetch} />
         : <Skeleton lines={4} />)}
-      {editing && <ScheduleEditor key={editing} agents={[]} editId={editing} workflowTarget onClose={() => setEditing(null)} />}
+      {editing && <ScheduleDialog key={editing} agents={[]} editId={editing} workflowTarget onClose={() => setEditing(null)} />}
       <UpcomingCard />
     </Frame>
   );

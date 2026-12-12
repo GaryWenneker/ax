@@ -551,7 +551,7 @@ function Detail({ agent, canManage, onEdit, onDuplicate, onRemove, onToggle, onC
   const one = useQuery('ax_agents', { name: agent.name }, { maxAgeMs: 60_000 });
   // A failed read is said with the server's words and Try again, never as "No text." (N15).
   const text = (shown: (body: string) => ReactNode) => (
-    <QueryView query={one} what={`the text of ${agent.name}`} empty={<p className="hint">No text.</p>} lines={8} options={AGENT_TEXT}>
+    <QueryView query={one} what={`the text of ${agent.name}`} empty={<p className="hint">{agent.name} has no instructions yet{canManage ? '; Edit adds them' : ''}.</p>} lines={8} options={AGENT_TEXT}>
       {(data) => shown(agentBody(data))}
     </QueryView>
   );
@@ -597,8 +597,8 @@ function Detail({ agent, canManage, onEdit, onDuplicate, onRemove, onToggle, onC
         <AgentRunTabs id={agent.name} tab={tab} tool={orchTool} module={orchOn} global={false} />
         {tab === 'Definition' && (
           <>
-            <div className="orch-facts">
-              <button type="button" className="btn btn-subtle btn-sm" aria-pressed={source} onClick={() => setSource((v) => !v)}>{source ? 'Show text' : 'Show source'}</button>
+            <div className="orch-facts orch-facts--end">
+              <button type="button" className="btn btn-secondary btn-sm" aria-pressed={source} onClick={() => setSource((v) => !v)}>{source ? 'Show text' : 'Show source'}</button>
             </div>
             {!source ? text((body) => <Markdown text={body} />)
               : !canManage ? <><p className="hint">The fields of the source need the admin grant, which this key does not have; this is its text.</p>{text((body) => <Code className="orch-log" aria-label="Source" text={body} language="yaml" />)}</>

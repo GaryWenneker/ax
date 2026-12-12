@@ -407,7 +407,7 @@ test('07-05: an existing schedule opens in the editor, saves a new version, and 
   await connectAdmin(page);
   await page.goto('/#/agents/schedules');
   await page.getByRole('button', { name: 'Edit e2e-sched' }).click();
-  const editor = page.getByRole('region', { name: 'Edit e2e-sched' });
+  const editor = page.getByRole('dialog', { name: 'Edit e2e-sched' });
   await expect(editor.getByRole('combobox', { name: 'Timezone' })).toHaveValue('Europe/Amsterdam');
   await expect(editor.getByRole('textbox', { name: 'Id' })).toHaveValue('e2e-sched');
   await expect(editor.getByRole('textbox', { name: 'Id' })).toBeDisabled();
@@ -660,7 +660,7 @@ test('review 1: a refused agents read shows its error on New schedule, not an em
   await page.getByRole('button', { name: 'New schedule' }).click();
   await expect(page.getByRole('alert').filter({ hasText: 'e2e refusal of the agents' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible();
-  await expect(page.getByRole('region', { name: 'New schedule' })).toHaveCount(0);
+  await expect(page.getByRole('dialog', { name: 'New schedule' })).toHaveCount(0);
 });
 
 test('review 1 (U2): with no service the lists say they are degraded, and still show their rows', async ({ page }) => {
@@ -753,10 +753,9 @@ test('review 8: a refused schedule reload opens no comparison, also once the rea
   // Said above Save, as the guide says.
   expect((await failedLine.boundingBox())!.y).toBeLessThan((await page.getByRole('button', { name: 'Save', exact: true }).boundingBox())!.y);
   await expect(page.getByRole('region', { name: 'Stored version' })).toHaveCount(0);
-  // A good read arrives later (the page's Try again): the refused reload still opens nothing.
+  // A good read arrives later (the editor reads the schedules again on its own): the refused reload still opens nothing.
   refuse = false;
-  await page.getByRole('button', { name: 'Try again' }).first().click();
-  await expect(failedLine).toHaveCount(0);
+  await expect(failedLine).toHaveCount(0, { timeout: 20_000 });
   await expect(page.getByRole('region', { name: 'Stored version' })).toHaveCount(0);
   await expect(prompt).toHaveValue('mine 8');
 });
@@ -796,7 +795,7 @@ test('review 8: a refused workflow reload opens no comparison', async ({ page })
   expect(await source.inputValue()).toContain('Mine 8');
 });
 
-test('review 13: a new schedule draft stays when a row action reads the agents again and that read fails', async ({ page }) => {
+test('review 13: a new schedule draft stays when the agents are read again and that read fails', async ({ page }) => {
   ensureSchedule();
   await connectAdmin(page);
   await page.goto('/#/agents/schedules');
@@ -807,15 +806,11 @@ test('review 13: a new schedule draft stays when a row action reads the agents a
     if (actionOf(route) === 'agents') await route.fulfill({ json: { text: 'orchestration: e2e refusal of the agents', structuredContent: null, isError: true } });
     else await route.continue();
   });
-  // A row action refreshes every orchestration read on screen, the agents read too.
-  const toggle = page.getByRole('button', { name: /^(Pause|Resume) e2e-sched$/ });
-  await toggle.click();
-  await expect(page.getByRole('alert').filter({ hasText: 'could not be read again' })).toContainText('e2e refusal of the agents');
+  // The draft is in a blade over the list; the open form reads the agents again on its own (every 10 s).
+  await expect(page.getByRole('alert').filter({ hasText: 'could not be read again' })).toContainText('e2e refusal of the agents', { timeout: 20_000 });
+  await expect(page.getByRole('dialog', { name: 'New schedule' })).toBeVisible();
   await expect(prompt).toHaveValue('draft 13');
   await page.unroute(TOOL);
-  // Put the schedule back as it was.
-  await toggle.click();
-  await expect(prompt).toHaveValue('draft 13');
 });
 
 test('review 14: a new schedule opened with no agents takes an agent from a later list', async ({ page }) => {
@@ -835,17 +830,14 @@ test('review 14: a new schedule opened with no agents takes an agent from a late
   await page.getByRole('button', { name: 'New schedule' }).click();
   const agent = page.getByRole('combobox', { name: 'Agent', exact: true });
   await expect(agent).toHaveValue('');
-  // The agents appear: a row action reads them again.
+  // The agents appear: the open form reads them again on its own (every 10 s).
   none = false;
-  const toggle = page.getByRole('button', { name: /^(Pause|Resume) e2e-sched$/ });
-  await toggle.click();
-  await expect(agent.locator('option', { hasText: 'e2e-runner' })).toHaveCount(1);
+  await expect(agent.locator('option', { hasText: 'e2e-runner' })).toHaveCount(1, { timeout: 20_000 });
   // The select shows what the form holds: no agent yet, so the person can choose one.
   await expect(agent).toHaveValue('');
   await agent.selectOption('e2e-runner');
   await expect(page.getByText('Choose an agent.')).toHaveCount(0);
   await page.unroute(TOOL);
-  await toggle.click();
 });
 
 // ---- After-phase fix batch of phase 10 ----

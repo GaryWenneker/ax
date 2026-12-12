@@ -151,7 +151,7 @@ kbd {
   .page--fill .master { max-height: min(62vh, 640px); }
   .page--fill .detail { overflow: visible; }
 }
-.page-frame[hidden] { display: none; }
+.page-frame[hidden], .dialog-overlay[hidden] { display: none; }
 .foot {
   display: flex; align-items: center; gap: 16px; height: 28px; padding: 0 var(--content-pad-x);
   border-top: 1px solid var(--border); color: var(--text-dim); font-size: 11.5px; background: color-mix(in srgb, var(--bg) 80%, transparent);
