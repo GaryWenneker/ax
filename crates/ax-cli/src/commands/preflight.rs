@@ -21,6 +21,10 @@ pub struct PreflightArgs {
     pub model_job: Option<String>,
     pub skip: bool,
     pub model_wait_ms: Option<u64>,
+    /// The `<ax_ctx>` marker of this agent context (see `--ctx`).
+    pub ctx: Option<String>,
+    /// Blocks of the last preflight the agent used.
+    pub used: Option<String>,
 }
 
 pub async fn run(args: PreflightArgs) -> Result<(), String> {
@@ -38,6 +42,9 @@ pub async fn run(args: PreflightArgs) -> Result<(), String> {
         if let Some(session) = &args.session {
             params["session"] = json!(session);
         }
+        if let Some(ctx) = &args.ctx {
+            params["ctx"] = json!(ctx);
+        }
         let result = invoke_shared_tool(&root, "ax_preflight", params).await?;
         return print_result(&result, args.json);
     }
@@ -49,7 +56,20 @@ pub async fn run(args: PreflightArgs) -> Result<(), String> {
     // Bind this call to a registered chat, as the MCP server does for its
     // connection: `--session`, `AX_SESSION`, the hook's turn, the project's
     // current CLI session, or a new one. The id is printed in `<ax_chat>`.
-    let binding = ax_usage::cli_session::resolve(&root, args.session.as_deref()).await;
+    let mut binding = ax_usage::cli_session::resolve(&root, args.session.as_deref()).await;
+    // A preflight whose prompt is not the prompt of the hook's open turn comes
+    // from another agent in that chat (a subagent): it gets a chat of its own,
+    // linked to the parent, instead of the parent's chat and what it received.
+    if let Some(forked) = ax_usage::cli_session::fork_for_other_caller(
+        &root,
+        &binding,
+        args.session.as_deref(),
+        &prompt,
+    )
+    .await
+    {
+        binding = forked;
+    }
     // The first prompt titles the session; a session that has a title keeps it.
     {
         if let Some(title) = ax_usage::provisional_title(&prompt) {
@@ -100,11 +120,41 @@ pub async fn run(args: PreflightArgs) -> Result<(), String> {
     if let Some(ms) = args.model_wait_ms {
         params["modelWaitMs"] = json!(ms);
     }
+    if let Some(ctx) = &args.ctx {
+        params["ctx"] = json!(ctx);
+    }
+    if let Some(used) = &args.used {
+        params["used"] = json!(used);
+    }
 
     // The call log, activity and session event are written once for every CLI
     // command in main (`record_cli_command` + `flush_cli_call`).
     let result = invoke_shared_tool(&root, "ax_preflight", params).await?;
     print_result(&result, args.json)
+}
+
+/// `ax preflight --eval <fixtures>`: run the regression set against this
+/// project and fail when a case fails.
+pub async fn run_eval(path: Option<String>, fixtures: &str, json_out: bool) -> Result<(), String> {
+    let root = resolve_project_root(path);
+    let raw = std::fs::read_to_string(fixtures).map_err(|e| format!("{fixtures}: {e}"))?;
+    let set: ax_mcp::preflight_eval::EvalSet =
+        serde_json::from_str(&raw).map_err(|e| format!("{fixtures}: {e}"))?;
+    let results = ax_mcp::preflight_eval::run(&root, &set).await?;
+    if json_out {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&ax_mcp::preflight_eval::results_json(&results))
+                .map_err(|e| e.to_string())?
+        );
+    } else {
+        print!("{}", ax_mcp::preflight_eval::report(&results));
+    }
+    let failed = results.iter().filter(|r| !r.ok()).count();
+    if failed > 0 {
+        return Err(format!("{failed} preflight eval case(s) failed"));
+    }
+    Ok(())
 }
 
 fn print_result(result: &Value, json: bool) -> Result<(), String> {
@@ -133,6 +183,9 @@ fn read_stdin() -> Result<String, String> {
 /// directions as MCP without faking the `[ax-mcp]` brand.
 pub async fn invoke_shared_tool(root: &Path, name: &str, args: Value) -> Result<Value, String> {
     let args = with_cli_session(name, args);
+    // Main's `flush_cli_call` stores the prompt (stdin for `ax turn begin`) and
+    // the follow-up link with the command's call-log row.
+    ax_usage::stash_cli_call_links(name, &args);
     let trace = ax_usage::ToolTrace::begin(Some(root), name, &args);
     let called = {
         // Cleared before the caller prints the result.

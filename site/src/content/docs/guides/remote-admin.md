@@ -214,6 +214,28 @@ ax-admin's own reads (its pages polling the environment) are not listed: a read 
 
 The list reloads every 15 seconds. A call that arrives while you look has a highlight sweep its text once from left to right; with reduced motion its tool name shows in the accent color for a moment instead.
 
+#### Prompts, follow-ups and noise
+
+A call that carries the user's prompt (`ax_preflight` with `prompt` or `ax preflight --prompt`, `ax_answer` and `ax answer` with their question, `ax turn begin`) shows a prompt icon and the prompt as a second line under its tool. The line is cut to fit; hover it for the whole prompt.
+
+Some calls continue an earlier one:
+
+- A preflight that left the answer model's step pending answers `<ax_model_pending job="pf_…">`. The call that picks it up (`ax_preflight` with `modelJob`, or `ax preflight --model-job pf_… --wait` / `--skip`) is a follow-up of the call whose answer named that job.
+- An `ax_expand` of an id is a follow-up of the call whose answer carried that id (best effort: the log matches the id in the part of the answer it kept).
+
+A follow-up shows **follow-up of #47440**, a link that opens that call; the earlier call shows **follow-ups: #47441**. A follow-up carries no prompt of its own; its detail shows the prompt of the call it continues.
+
+An open call shows, in this order:
+
+- **Prompt**: the whole user prompt; for a follow-up the prompt of its origin call, marked as such.
+- **Sent to ax**: the arguments or the command line, secrets masked.
+- **ax answered**: the start of the answer. The log keeps the first 4,096 bytes of each answer, so a longer answer reads, for example, "log keeps the first 4,000 of 7,127 chars the agent got": the agent got all 7,127, the log kept the start.
+- The session, as a named session link, and the follow-up links.
+
+A preflight reply measures its **noise**: the share of the reply with no relation to the prompt. A preflight row carries it as a small badge (**noise 12%**), the open call as a line, and the Call log header shows the average noise of the preflight calls under the current filter (tool and session).
+
+The prompt, the origin call and the noise are stored with every new call (`prompt`, `origin_call_id` and `noise_ratio` in the call log of the usage database). For calls logged before ax stored them, the prompt and the follow-up link are read from the request the call kept (`preflight --prompt …`, `--model-job pf_…`, the JSON arguments), so older rows show them too; nothing is written back. Older calls have no noise figure.
+
 **Disconnect**, next to Connections, stops using the current environment without removing anything. The connect screen then only lists the saved connections: select one and choose **Connect** (or press Enter). To add, test, edit or remove one, use **Connections** at the top right, the same panel as in the title bar; its **Add connection** also lists the Ax servers found on this computer.
 
 Saved connections stay saved across restarts: names and addresses in `~/.ax-admin/connections.json`, keys in the OS credential store. After a restart, `ax-admin` opens the environment that was active last, also after a Disconnect: Disconnect only lasts until `ax-admin` stops.

@@ -4146,7 +4146,8 @@ mod answer_args_tests {
             ], "commits": [{"hash": "abc1234", "subject": "Fix (#42)"}], "remote": "git@github.com:acme/app.git"},
             "earlierTurns": [{"role": "user", "text": "wat deed je gisteren"}, {"role": "assistant", "text": "- Ledger [1]"}]
         });
-        let kept = validated_call_args(&Some(json!(1)), &project(), args).unwrap_or_else(|_| panic!("rejected"));
+        let kept = validated_call_args(&Some(json!(1)), &project(), args)
+            .unwrap_or_else(|_| panic!("rejected"));
         assert_eq!(kept["earlierTurns"].as_array().map(Vec::len), Some(2));
         assert_eq!(kept["history"]["chats"][1]["session"], "cmsg_01HXYZabc");
         // `conversation` is a chat id over remote MCP: an array there is still refused.

@@ -1244,3 +1244,16 @@ details[open] > summary > .pf-chevron { transform: rotate(90deg); }
 .json-tree-wrap { min-width: 0; }
 .json-tree-view { display: flex; justify-content: flex-end; margin-top: 6px; }
 .json-tree-view + .json-tree-block > .admin-json-tree { margin-top: 4px; }
+
+/* Call log: the user prompt a call carries, follow-up links and the noise badge. */
+.log-c-tool .log-noise { margin-left: 8px; vertical-align: 1px; }
+.log-prompt { display: flex; align-items: center; gap: 5px; max-width: 56ch; margin-top: 2px; color: var(--text); font-family: var(--font-text); font-size: 12px; white-space: nowrap; }
+.log-prompt-icon { flex-shrink: 0; font-size: 12px; color: var(--accent-text); }
+.log-prompt-text { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.log-links { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 2px; font-family: var(--font-text); font-size: 12px; color: var(--text-dim); white-space: nowrap; }
+.log-link-group { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.log-link { display: inline-flex; align-items: center; gap: 3px; padding: 0; border: 0; background: none; color: var(--accent-text); font: inherit; cursor: pointer; text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--accent-text) 40%, transparent); text-underline-offset: 2px; }
+.log-link:hover, .log-link:focus-visible { text-decoration-color: currentColor; }
+.log-link .codicon { font-size: 12px; }
+.log-exchange h4 .codicon { font-size: 12px; vertical-align: -1px; margin-right: 2px; }
+.log-exchange h4 .hint { font-weight: 400; }

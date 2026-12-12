@@ -35,6 +35,8 @@ pub mod pi_knowledge;
 pub mod policy_scope_grant;
 pub mod policy_session;
 pub mod ppid_watchdog;
+pub mod preflight_eval;
+pub mod preflight_gate;
 pub mod preflight_model;
 pub mod protocol;
 pub mod proxy;
@@ -44,6 +46,7 @@ pub mod request_context;
 pub mod server;
 pub mod settings_tool;
 pub mod smart_output;
+pub mod spec_decisions;
 pub mod staleness;
 #[cfg(test)]
 pub(crate) mod test_env;
