@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
+import { CopyCode } from './Code';
 
 /** How many entries of one object or array are shown at a time. */
 const PAGE = 200;
@@ -45,7 +46,26 @@ function Node({ name, value, startOpen }: { name: string | null; value: unknown;
   return <div className="admin-json-row">{name !== null && <span className="admin-json-key">{name}: </span>}<Leaf value={value} /></div>;
 }
 
-/** Structured tool data as a tree that opens level by level. Values are text nodes. */
-export default function JsonTree({ value }: { value: unknown }) {
-  return <div className="admin-json-tree"><Node name={null} value={value} startOpen /></div>;
+/** The data as indented JSON, for the copy button; a value JSON cannot hold is written as text. */
+function asJson(value: unknown): string {
+  try {
+    return JSON.stringify(value, null, 2) ?? String(value);
+  } catch {
+    return String(value);
+  }
+}
+
+/**
+ * Structured tool data as a tree that opens level by level. Values are text
+ * nodes. The tree is its own scroll box (focusable, so the arrow keys scroll
+ * it) and has the copy button of every code block, which copies the data as JSON.
+ */
+export default function JsonTree({ value, label = 'Data' }: { value: unknown; label?: string }) {
+  const text = useMemo(() => asJson(value), [value]);
+  return (
+    <div className="code-block json-tree-block">
+      <div className="admin-json-tree" role="region" aria-label={label} tabIndex={0} data-testid="json-tree"><Node name={null} value={value} startOpen /></div>
+      <CopyCode text={text} />
+    </div>
+  );
 }

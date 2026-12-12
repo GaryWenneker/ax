@@ -570,6 +570,57 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
     },
   },
   {
+    // Call log in hardcore mode, the raw data of a call with long previews open: the data is its own
+    // scroll box with a visible scrollbar, scrolls with the wheel (both ways) and the arrow keys,
+    // and has the copy button.
+    name: 'ax-admin-detail-call-raw', route: '/#/activity/logs',
+    ready: async (page) => {
+      try { ax('tool', 'ax_search', '--args', JSON.stringify({ query: `record_payment ${'ledger amount cents '.repeat(40)}` })); } catch { /* shown as it is */ }
+      await page.setViewportSize({ width: 1440, height: 560 });
+      await page.reload();
+      await settled(page);
+      const frame = page.locator('.page-frame:not([hidden])');
+      const row = frame.getByTestId('call-log').getByRole('row').filter({ hasText: 'ax_search' }).first();
+      await expect(row).toBeVisible({ timeout: 30_000 });
+      const raw = frame.locator('.detail-raw').first();
+      await page.waitForTimeout(400);
+      if (!(await raw.count())) await row.getByRole('button', { name: /details of call/ }).first().click();
+      await expect(raw).toBeVisible({ timeout: 30_000 });
+      if (!(await raw.evaluate((el) => (el as HTMLDetailsElement).open))) await raw.locator(':scope > summary').click();
+      const box = raw.getByTestId('json-tree');
+      await expect(box).toBeVisible();
+      await box.scrollIntoViewIfNeeded();
+      const size = await box.evaluate((el) => ({ sh: el.scrollHeight, ch: el.clientHeight, sw: el.scrollWidth, cw: el.clientWidth }));
+      expect(size.sh, 'the raw data is taller than its box at this window height').toBeGreaterThan(size.ch);
+      // The wheel over the box scrolls the box, not the page.
+      const at = await box.boundingBox();
+      await page.mouse.move(at!.x + at!.width / 2, at!.y + at!.height / 2);
+      await page.mouse.wheel(0, 200);
+      await expect.poll(() => box.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+      // Sideways too, when a value is wider than the box.
+      if (size.sw > size.cw) {
+        await page.mouse.wheel(300, 0);
+        await expect.poll(() => box.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
+      }
+      // The keyboard too: focus the box and press the arrow keys.
+      await box.evaluate((el) => { el.scrollTop = 0; el.scrollLeft = 0; });
+      await box.focus();
+      await page.keyboard.press('ArrowDown');
+      await page.keyboard.press('ArrowDown');
+      await expect.poll(() => box.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+      if (size.sw > size.cw) {
+        await page.keyboard.press('ArrowRight');
+        await expect.poll(() => box.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
+      }
+      await box.evaluate((el) => { el.scrollTop = 0; el.scrollLeft = 0; el.scrollIntoView({ block: 'end' }); });
+      // The scrollbar is drawn (not an overlay bar that only shows while scrolling) and the copy button is there.
+      expect(await box.evaluate((el) => el.offsetWidth - el.clientWidth)).toBeGreaterThan(0);
+      await box.hover();
+      await expect(raw.getByRole('button', { name: 'Copy' })).toBeVisible();
+      await page.waitForTimeout(300);
+    },
+  },
+  {
     // Call log with a JSON answer that is a slice of a larger one (a clipped preview): indented and
     // coloured all the same, and the raw data of the call open below it, scrolling inside its frame.
     name: 'ax-admin-detail-call-json', route: '/#/activity/logs',

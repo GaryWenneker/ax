@@ -341,7 +341,7 @@ function CallDetail({ entry, showRaw, onTool, links, scoped, onSession }: {
         {session && links.canSession && <button type="button" className="btn btn-subtle btn-sm" onClick={() => links.toSession(session)}><Icon name="comment-discussion" /> Open session</button>}
         {session && links.canVault && <button type="button" className="btn btn-subtle btn-sm" onClick={() => links.toVault(session)}><Icon name="database" /> Memories of this session</button>}
       </div>
-      {showRaw && <details className="admin-json detail-raw"><summary>Raw data</summary><JsonTree value={entry} /></details>}
+      {showRaw && <details className="admin-json detail-raw"><summary>Raw data</summary><JsonTree value={entry} label="Raw data of the call" /></details>}
     </div>
   );
 }
