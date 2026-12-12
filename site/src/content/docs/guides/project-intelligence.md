@@ -1,0 +1,123 @@
+---
+title: Project intelligence
+description: What ax keeps about your work on a project, per person in .ax/ - turn summaries, topic notes, versioned artifacts and proposed memories - and how agents read and write it.
+---
+
+Project intelligence is what ax knows about the work done on a project: what was asked, what came out, which documents were written, and what is worth remembering. A new agent turn about a topic starts with that context, so the agent does not re-derive what an earlier turn already found.
+
+Everything lives in the project's `.ax/` folder. It is per person and never goes into git: `.ax/.gitignore` keeps it out, and each folder ax writes adds its own `.gitignore` as well.
+
+![AX Admin: Project intelligence with topics, proposed memories and kept turns](/screenshots/ax-admin-page-memory-intel.png)
+
+## Where it is stored
+
+| Folder | What it holds | Written by |
+|---|---|---|
+| `.ax/memory/` | [Project memory](/guides/project-memory/): `MEMORY.md` (the index) and one Markdown note per topic | the agent (`ax_project_memory`), you (`ax notes`, AX Admin) |
+| `.ax/artifacts/<slug>/` | One versioned document: `v1.md`, `v2.md`, ... and `meta.json` (title, kind, topic, session, created, updated, versions with their note) | the agent (`ax_artifact`), you (`ax artifact`, AX Admin) |
+| `.ax/intel/turns.jsonl` | One line per finished turn: request, outcome, changed files, commits, session and a summary | ax itself, when a turn finishes |
+| `.ax/intel/summaries.jsonl` | The local answer model's 1-3 sentence summary of a turn | ax, in the background |
+| `.ax/intel/proposals.jsonl` | Memories proposed after a turn, with their status (pending, accepted, merged, dismissed) | the answer model or the agent (`ax_intel action=propose`) |
+| the memory vault (`.ax/ax.db`) | Decisions, fixes, lessons and conventions with a trigger name | the agent (`ax_remember`), or accepting a proposal |
+
+All files are append-only JSON lines or plain Markdown. A newer line for the same id replaces the older one. Text that looks like a credential is stored as `[redacted]`.
+
+## How ax writes it
+
+**Every finished turn.** When a turn finishes (an IDE hook, `ax turn finish`, or the next preflight closing it), ax writes a line to `.ax/intel/turns.jsonl` with a summary it builds without a model:
+
+```text
+Asked: Fix the ledger total that was off by one cent. Result: The ledger total is right again: rounding happens once, in Money::from_cents. Changed 2 file(s): src/money.rs, src/ledger.rs. Commits: 3f2a9c1e Round money once, at the edge.
+```
+
+**With the local answer model.** When an [answer model](/guides/semantic-search/) is active, ax starts `ax intel summarize` in the background after the turn. It never makes the turn wait. The model writes a better 1-3 sentence summary and proposes at most two memories. Set `AX_INTEL_MODEL_SUMMARY=0` to switch this off.
+
+**Duplicates are merged.** A proposal that repeats a pending one (same trigger, same title, or text that is at least 80% the same) is not added again. Accepting a proposal that repeats a vault memory merges it: the existing memory gets the new trigger name and the proposal is marked `merged`. `ax intel dedupe` lists duplicate vault memories; `--apply` keeps the newest of each group, switches the others off and links them to it (`supersedes`).
+
+## How the agent writes it: the capture skill
+
+ax seeds a `capture` skill into every project and IDE (and the startup skill and IDE rules point to it). At the end of a turn it tells the agent to store what matters, in the right place:
+
+| What came out of the turn | Where it goes |
+|---|---|
+| A decision, a tricky fix, a lesson or a convention | `ax_remember` with a trigger name |
+| Lasting knowledge about a topic, or a preference of the user | the topic's project note: `ax_project_memory action=set` |
+| A phase result: did X, result Y, next Z | one dated line: `ax_project_memory action=append` |
+| A plan, report or overview someone will read again | `ax_artifact action=create`, later `update` for a new version |
+
+It also says what not to store: trivia, anything already in the code or git history, and never a secret, key or password.
+
+## How the agent reads it: Earlier work
+
+Every `ax_preflight` looks for the prompt's topic: a project note or artifact topic whose words appear in the prompt. When it finds one, the preflight adds a section within a budget of 2400 characters:
+
+```text
+<ax_section name="earlier_work">
+Earlier work on ledger:
+Turns (newest first):
+- 2026-12-12 session "Fix the ledger total" (axs_6f0569a1): Asked: Fix the ledger total that was off by one cent. Result: The ledger total is right again: rounding happens once, in Money::from_cents.
+Decisions:
+- decision Round money once, at the edge (e9cd7025-...)
+Note: ledger (ax_project_memory action=get topic=ledger); latest: - 2026-12-11: search orders by amount, then date
+Artifacts:
+- plan "Ledger rounding plan" v2 (ledger-rounding-plan, updated 2026-12-12): ax_artifact action=get slug=ledger-rounding-plan
+</ax_section>
+```
+
+Each turn names its session by name and id, so the agent (or you in AX Admin) can open that chat. Later turns of the same session do not get the block again while it is unchanged: they get one line saying it is already in the context. A changed block (a new turn, artifact or decision) is shown in full again.
+
+Cost: reading the topic, the turns and the artifacts takes about 0.5 ms on a small project. With 5000 kept turns and 60 artifacts it took 23-42 ms in a debug build; ax reads only the last 256 KB of `turns.jsonl`.
+
+## Artifacts
+
+An artifact is a document that outlives the turn: a plan, report, overview, spec, review, notes or a plain document. Every change is a new version; nothing is overwritten.
+
+```bash
+ax artifact create --title "Ledger rounding plan" --kind plan --topic ledger < plan.md
+ax artifact update ledger-rounding-plan --note "half to even and a property test" < plan-v2.md
+ax artifact diff ledger-rounding-plan --from 1 --to 2
+ax artifact restore ledger-rounding-plan 1
+ax artifact list
+ax artifact search rounding
+```
+
+The MCP tool `ax_artifact` has the same actions: `list`, `search`, `get`, `create`, `update`, `diff`, `restore` and `delete`.
+
+![AX Admin: an artifact open in a blade with its version picker](/screenshots/ax-admin-detail-artifact.png)
+
+In AX Admin, **Persistent Memory → Artifacts** lists them (search and filter by kind). A row opens the artifact in a blade: pick a version, see the coloured changes between two versions, restore an old one, edit it into a new version, copy a link to this view or export the version as a `.md` file. There is no public hosting: a link opens AX Admin.
+
+![AX Admin: the coloured changes between two versions](/screenshots/ax-admin-detail-artifact-diff.png)
+
+## Proposed memories and topics in AX Admin
+
+**Persistent Memory → Project intelligence** shows per topic what ax knows. A topic opens in a blade with its note (editable), the memories that name it, its artifacts and its recent turns. Proposed memories can be accepted, edited or dismissed. **What an agent gets** shows the Earlier work section a preflight would add for a prompt you type.
+
+![AX Admin: one topic with its note, memories, artifacts and turns](/screenshots/ax-admin-detail-intel-topic.png)
+
+## CLI and MCP
+
+```bash
+ax intel                       # topics, counts
+ax intel topic ledger          # note, memories, artifacts, turns of one topic
+ax intel turns                 # kept turns, newest first
+ax intel earlier "why was the ledger total off?"
+ax intel proposals             # pending proposals
+ax intel accept <id>           # save one as a memory (or merge it)
+ax intel dismiss <id>
+ax intel dedupe --apply
+```
+
+The MCP tool `ax_intel` has the actions `overview`, `topic`, `turns`, `earlier_work`, `proposals`, `propose`, `accept`, `dismiss`, `edit` and `dedupe`. On a remote server the write actions of `ax_intel` and `ax_artifact` need memory write access.
+
+## Example
+
+A turn asks "Fix the ledger total that was off by one cent". The agent fixes it and, following the capture skill, ends the turn with:
+
+```json
+{"tool": "ax_remember", "text": "Round money once, at the edge: amounts stay integer cents and Money::from_cents rounds half to even.", "kind": "decision", "triggers": ["ledger-rounding"], "topic": "ledger"}
+{"tool": "ax_project_memory", "action": "append", "topic": "ledger", "body": "2026-12-12: fixed the off-by-one-cent total; next: a property test for sums"}
+{"tool": "ax_artifact", "action": "create", "title": "Ledger rounding plan", "kind": "plan", "topic": "ledger", "body": "# Ledger rounding plan\n\n1. Store cents\n2. Round once at the edge\n"}
+```
+
+ax keeps the turn with its summary and commit. A week later, in a new chat, the prompt "add a property test for ledger sums" gets the Earlier work section for `ledger`: the turn, the decision, the note's newest line and the plan. The agent reads the plan with `ax_artifact action=get` and updates it to v2 when the test is in.

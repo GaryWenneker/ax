@@ -51,6 +51,24 @@ test.beforeAll(() => {
   for (const step of steps) {
     try { ax(...step); } catch { /* shown as it is */ }
   }
+  // Project intelligence: a topic note, versioned artifacts, kept turns and proposed memories.
+  const axIn = (input: string, ...args: string[]) => execFileSync(AX, args, { cwd: ALPHA_DIR, stdio: 'pipe', input }).toString();
+  const intel: (() => void)[] = [
+    () => ax('notes', 'set', 'ledger', '--description', 'How the ledger records money', '--body', 'Amounts are integer cents.\nA correction is a new row; rows are never changed.\n- 2026-12-10: moved rounding into Money::from_cents\n- 2026-12-11: search orders by amount, then date'),
+    () => axIn('# Ledger rounding plan\n\n1. Store cents\n2. Round once at the edge\n', 'artifact', 'create', '--title', 'Ledger rounding plan', '--kind', 'plan', '--topic', 'ledger'),
+    () => axIn('# Ledger rounding plan\n\n1. Store cents as i64\n2. Round once, at the edge, half to even\n3. Add a property test for sums\n', 'artifact', 'update', 'ledger-rounding-plan', '--note', 'half to even and a property test'),
+    () => axIn('# Payments overview\n\n- record_payment writes one ledger row\n- refunds are negative rows\n', 'artifact', 'create', '--title', 'Payments overview', '--kind', 'overview', '--topic', 'ledger'),
+    () => axIn('# Search review\n\nOrdering by amount then date is stable.\n', 'artifact', 'create', '--title', 'Search ordering review', '--kind', 'review', '--topic', 'search'),
+    () => axIn('Fix the ledger total that was off by one cent', 'turn', 'begin', '--prompt-stdin'),
+    () => axIn('The ledger total is right again: rounding happens once, in Money::from_cents. Next: a property test for sums.', 'turn', 'finish', '--outcome-stdin'),
+    () => axIn('Order search results by amount, then date', 'turn', 'begin', '--prompt-stdin'),
+    () => axIn('Search now orders by recorded amount, then by date; the ledger index covers both.', 'turn', 'finish', '--outcome-stdin'),
+    () => ax('tool', 'ax_intel', '--args', JSON.stringify({ action: 'propose', kind: 'decision', title: 'Round money once, at the edge', body: 'All amounts stay integer cents; rounding happens once, in Money::from_cents, half to even.', trigger: 'ledger-rounding', topic: 'ledger' })),
+    () => ax('tool', 'ax_intel', '--args', JSON.stringify({ action: 'propose', kind: 'lesson', title: 'A ledger sum needs a property test', body: 'The off-by-one-cent total was found by hand; a property test over random sums catches it.', trigger: 'ledger-sum-test', topic: 'ledger' })),
+  ];
+  for (const step of intel) {
+    try { step(); } catch { /* shown as it is */ }
+  }
   // Model use for the Usage page: one made-up Claude Code transcript in the harness's own
   // home folder (tools/ax-admin-e2e.sh points HOME into its temp directory). Ax reads it
   // when the page opens.
@@ -137,6 +155,42 @@ for (const def of PAGES) {
 
 /** `needs`: an environment variable the picture needs; without it the picture is skipped. */
 const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (page: Page) => Promise<void> }[] = [
+  {
+    // Artifacts: one artifact open in its blade, with the version picker.
+    name: 'ax-admin-detail-artifact', route: '/#/memory/artifacts/ledger-rounding-plan',
+    ready: async (page) => {
+      const blade = page.getByRole('dialog', { name: 'Ledger rounding plan' });
+      await expect(blade.getByTestId('artifact-body')).toBeVisible({ timeout: 15_000 });
+    },
+  },
+  {
+    // Artifacts: the coloured changes between two versions.
+    name: 'ax-admin-detail-artifact-diff', route: '/#/memory/artifacts/ledger-rounding-plan',
+    ready: async (page) => {
+      const blade = page.getByRole('dialog', { name: 'Ledger rounding plan' });
+      await blade.getByRole('tab', { name: 'Changes' }).click();
+      await expect(blade.getByTestId('artifact-diff')).toContainText('+3. Add a property test', { timeout: 15_000 });
+    },
+  },
+  {
+    // Project intelligence: one topic in its blade, with the note, memories, artifacts and turns.
+    name: 'ax-admin-detail-intel-topic', route: '/#/memory/intel/ledger',
+    ready: async (page) => {
+      const blade = page.getByRole('dialog', { name: 'ledger' });
+      await expect(blade.getByTestId('topic-note')).toBeVisible({ timeout: 15_000 });
+    },
+  },
+  {
+    // Project intelligence: what a preflight shows under Earlier work for a prompt.
+    name: 'ax-admin-detail-intel-earlier-work', route: '/#/memory/intel',
+    ready: async (page) => {
+      const frame = page.locator('.page-frame:not([hidden])');
+      await frame.getByRole('searchbox', { name: 'Prompt' }).fill('why was the ledger total off by one cent?');
+      await frame.getByRole('button', { name: 'Show', exact: true }).click();
+      await expect(frame.getByTestId('intel-preview')).toContainText('Earlier work on ledger');
+      await frame.getByTestId('intel-preview').scrollIntoViewIfNeeded();
+    },
+  },
   {
     // The update banner. Shown only when the harness runs ax-admin with
     // AX_ADMIN_TEST_LATEST (honoured in test mode only) set to a newer version.

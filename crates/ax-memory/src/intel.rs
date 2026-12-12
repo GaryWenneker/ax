@@ -476,7 +476,7 @@ fn merge_digests(root: &Path, raw: Vec<TurnDigest>) -> Vec<TurnDigest> {
             }
         }
     }
-    out.sort_by(|a, b| b.at_ms.cmp(&a.at_ms));
+    out.sort_by_key(|t| std::cmp::Reverse(t.at_ms));
     out
 }
 
@@ -845,7 +845,7 @@ pub fn earlier_work(root: &Path, prompt: &str, max_turns: usize) -> Option<Earli
         .collect();
     scored.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.at_ms.cmp(&a.1.at_ms)));
     let mut turns: Vec<TurnDigest> = scored.into_iter().take(max_turns).map(|(_, d)| d).collect();
-    turns.sort_by(|a, b| b.at_ms.cmp(&a.at_ms));
+    turns.sort_by_key(|t| std::cmp::Reverse(t.at_ms));
 
     let mut topic_arts: Vec<artifacts::ArtifactMeta> = if topic.is_empty() {
         Vec::new()

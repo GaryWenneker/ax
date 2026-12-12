@@ -818,6 +818,38 @@ ax notes preflight "how do we release?"
 
 ![ax notes lists the project memory notes and previews the preflight block for a prompt](/screenshots/cli-notes.png)
 
+### `ax artifact`
+
+[Artifacts](/guides/project-intelligence/#artifacts): versioned plans, reports and overviews in `.ax/artifacts/<slug>/` (`v1.md`, `v2.md`, ... and `meta.json`), outside git. Same as MCP `ax_artifact`.
+
+| Command | Does |
+|---|---|
+| `ax artifact` / `ax artifact list` | Every artifact, newest first |
+| `ax artifact search <words>` | Artifacts about these words (title and topic count most) |
+| `ax artifact show <slug> [--version N]` | One version, the newest without `--version` |
+| `ax artifact create --title "..." [--kind plan] [--topic t]` | A new artifact. Kinds: `plan`, `report`, `overview`, `spec`, `review`, `notes`, `document`. The body is read from `--body` or standard input |
+| `ax artifact update <slug> [--note "..."]` | A new version; the same text writes none |
+| `ax artifact diff <slug> [--from N] [--to M]` | Unified diff of two versions (default: the two newest) |
+| `ax artifact restore <slug> <N>` | Write version N again as the newest |
+| `ax artifact delete <slug>` | Remove the artifact with every version |
+
+Every command takes `--json`. `AX_SESSION` names the session a new version comes from.
+
+### `ax intel`
+
+[Project intelligence](/guides/project-intelligence/): kept turns, earlier work per topic and proposed memories in `.ax/intel/`. Same as MCP `ax_intel`.
+
+| Command | Does |
+|---|---|
+| `ax intel` / `ax intel overview` | Every topic with its note, artifacts and pending proposals |
+| `ax intel topic <topic>` | One topic: note, memories, artifacts and recent turns |
+| `ax intel turns` | Kept turns with their summaries, newest first |
+| `ax intel earlier "<prompt>"` | The Earlier work section `ax_preflight` adds for this prompt |
+| `ax intel proposals` | Proposed memories (pending by default) |
+| `ax intel accept <id>` / `dismiss <id>` | Save a proposal as a memory (merged into the memory it repeats) or dismiss it |
+| `ax intel dedupe [--apply]` | List duplicate vault memories; `--apply` keeps the newest and switches the others off |
+| `ax intel summarize` | Write the answer model's summaries of the newest turns. ax starts this itself after a turn; `AX_INTEL_MODEL_SUMMARY=0` stops that |
+
 ### `ax memory list|get|edit|enable|disable|forget`
 
 Browse and look after the memory vault. Same engine as MCP `ax_memory_manage`: `--json` prints exactly the `structuredContent` an MCP client gets (same field names and ids).

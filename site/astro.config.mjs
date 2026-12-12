@@ -174,6 +174,7 @@ export default defineConfig({
 						{ label: 'CLI-only mode', slug: 'guides/cli-only' },
 						{ label: 'Memory', slug: 'guides/memory' },
 						{ label: 'Project memory', slug: 'guides/project-memory' },
+						{ label: 'Project intelligence', slug: 'guides/project-intelligence' },
 						{ label: 'Semantic search', slug: 'guides/semantic-search' },
 						{ label: 'Offline memory', slug: 'guides/offline-memory' },
 						{ label: 'Smart Output', slug: 'guides/smart-output' },

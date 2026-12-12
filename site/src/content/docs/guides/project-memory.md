@@ -111,5 +111,6 @@ Editing needs write access on the connection.
 ## See also
 
 - [Memory](/guides/memory/) — the vault, turns and history.
+- [Project intelligence](/guides/project-intelligence/) — earlier work per topic in every preflight, versioned artifacts and proposed memories.
 - [What did I do when?](/guides/memory/#what-did-i-do-when) — history by period, topic, agent, folder and commit.
 - [Semantic search](/guides/semantic-search/) — find memories by meaning.

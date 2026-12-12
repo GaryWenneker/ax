@@ -9,7 +9,7 @@ import Dialog from './Dialog';
 export default function Blade({ open, title, subtitle, onClose, children, footer, size = 'lg' }: {
   open: boolean;
   title: string;
-  subtitle?: string;
+  subtitle?: string | undefined;
   onClose: () => void;
   children: ReactNode;
   footer?: ReactNode;
@@ -17,7 +17,7 @@ export default function Blade({ open, title, subtitle, onClose, children, footer
 }) {
   if (!open) return null;
   return (
-    <Dialog title={title} subtitle={subtitle} onClose={onClose} footer={footer} size={size} variant="drawer">
+    <Dialog title={title} {...(subtitle ? { subtitle } : {})} onClose={onClose} footer={footer} size={size} variant="drawer">
       {children}
     </Dialog>
   );

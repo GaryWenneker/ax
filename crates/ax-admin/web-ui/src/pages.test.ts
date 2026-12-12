@@ -85,7 +85,7 @@ test('hashFor and routeFromHash round-trip', () => {
 });
 
 test('modes show more as they go up, and every page is reachable in hardcore', () => {
-  const all = [...CONTEXT, ...MANAGEMENT_TOOLS, 'ax_policy_capture', 'ax_insights', 'ax_durable', 'ax_cache_status', 'ax_orchestration', 'ax_history', 'ax_project_memory'];
+  const all = [...CONTEXT, ...MANAGEMENT_TOOLS, 'ax_policy_capture', 'ax_insights', 'ax_durable', 'ax_cache_status', 'ax_orchestration', 'ax_history', 'ax_project_memory', 'ax_intel', 'ax_artifact'];
   const novice = visiblePages(all, 'novice').map((p) => p.id);
   // Every page, the optional modules' pages included, is reachable with the modules on.
   const pro = visiblePages(all, 'pro', { orchestration: true }).map((p) => p.id);

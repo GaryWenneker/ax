@@ -76,7 +76,7 @@ export function ProjectMemoryPage() {
       <PageHero
         eyebrow="Persistent Memory"
         title="Project memory"
-        subtitle="A short index and one note per topic that every agent reads at the start of a chat. Kept as Markdown in the project, so the team shares it through git."
+        subtitle="A short index and one note per topic that every agent reads at the start of a chat. Kept as Markdown in the project's .ax/memory folder: outside git, per person."
         actions={<button type="button" className="btn btn-sm" onClick={() => setEditing({ topic: '', description: '', body: '', isNew: true })}><Icon name="add" /> New note</button>}
       />
       {error && <PageCard><PageEmpty title="The change was not saved">{error}</PageEmpty></PageCard>}
