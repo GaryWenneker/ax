@@ -379,8 +379,10 @@ export function useVirtualItems<T>(items: readonly T[] | null | undefined, estim
   const win = useVirtualWindow({ count: whole ? 0 : list.length, estimate: rowPx, overscan: 10 });
   const { topRef, scrollerRef } = win;
   useLayoutEffect(() => {
-    topRef(element);
-    scrollerRef(whole ? null : scrollParentOf(element));
+    // A box with its own scrollbar is the scroller itself: its rows start at its top.
+    const own = element !== null && /^(auto|scroll)$/.test(getComputedStyle(element).overflowY);
+    topRef(own ? null : element);
+    scrollerRef(whole ? null : own ? element : scrollParentOf(element));
   }, [element, whole, topRef, scrollerRef]);
   const first = whole ? 0 : win.start;
   const shown = whole ? list : list.slice(win.start, win.end);

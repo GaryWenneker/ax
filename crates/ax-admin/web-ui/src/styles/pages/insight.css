@@ -383,3 +383,5 @@
 @media (prefers-reduced-motion: reduce) {
   .arch-orbit, .arch-node.is-selected .arch-node-shape, .arch-edge--surprising.is-on .arch-edge-line, .arch-edge--surprising.is-selected .arch-edge-line { animation: none; }
 }
+/* The most connected symbols: their own scrollbar beside the map, so the map keeps its height. */
+.arch-side .vitems:has(> .arch-rank) { max-height: 480px; overflow-y: auto; }

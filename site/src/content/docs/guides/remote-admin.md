@@ -439,6 +439,8 @@ Files:
 
 A long list never has pages to turn and never grows while you scroll. The Call log, the Vault, Sessions, History and every table (runs, events, audit trail) are one virtual list each: the server says how many rows there are, so the scrollbar spans all of them from the start, and only the rows in view are drawn and read. Drag the scrollbar to the end and only the last rows are read; grey placeholder rows show while they come. A window that failed to read stays visible with **Try again**. The Files page reads the whole file list in one call (`ax_files` with `action: "table"`) and draws only the rows on screen, so a project of more than ten thousand files opens at once, also with every folder open.
 
+![The Call log dragged to its end: 12,005 calls in one scrollbar, and only the last window was read](/screenshots/ax-admin-detail-virtual-call-log.png)
+
 **Reference**
 
 Vault:

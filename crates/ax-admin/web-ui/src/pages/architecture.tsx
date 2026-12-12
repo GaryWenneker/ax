@@ -556,10 +556,10 @@ const CommunityList = memo(function CommunityList({ communities, hueOf, open, on
 function GodRanking({ gods, selected, onSelect, onOpen }: { gods: readonly GodNode[]; selected: Selection; onSelect: (g: GodNode) => void; onOpen: (name: string) => void }) {
   const max = Math.max(1, ...gods.map((g) => g.degree));
   return (
-    <VirtualItems items={gods} what="symbols">{(shown) => (<ol className="arch-rank">
+    <VirtualItems items={gods} what="symbols">{(shown, first) => (<ol className="arch-rank">
       {shown.map((g, i) => (
         <li key={g.id} style={{ animationDelay: `${Math.min(i, 16) * 30}ms` }} className={selected === godNodeId(g.id) ? 'is-selected' : ''}>
-          <span className="arch-rank-n num">{i + 1}</span>
+          <span className="arch-rank-n num">{first + i + 1}</span>
           <button type="button" className="arch-rank-main" onClick={() => onSelect(g)} title={g.qualifiedName}>
             <span className="arch-rank-name mono">{g.name}</span>
             <span className="arch-rank-bar" aria-hidden="true">

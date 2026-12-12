@@ -150,7 +150,8 @@ test('call log: the scrollbar spans every call at once, and a drag to the end re
   expect(windows.length).toBeLessThanOrEqual(2);
   for (const w of windows) expect(w.offset as number).toBeGreaterThan(total - 300);
   expect(await rows.count()).toBeLessThan(80);
-  if (SHOTS) await page.screenshot({ path: `${SHOTS}/ax-admin-page-activity-logs.png` });
+  await expect(list.locator('tr.log-row--placeholder')).toHaveCount(0, { timeout: 20_000 });
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/ax-admin-detail-virtual-call-log.png` });
 
   // Back to the top: the first page is still cached, nothing is read again.
   const cachedFrom = reads.length;
@@ -201,8 +202,11 @@ test('vault: 10,000 memories in one scrollbar, the end read on its own, keys and
   // A tick box still selects.
   await list.locator(`[role=option][aria-posinset="${total - 2}"]`).getByRole('checkbox').click();
   await expect(frame(page).getByText(/1 (memory|selected)/).first()).toBeVisible();
-  if (SHOTS) await page.screenshot({ path: `${SHOTS}/ax-admin-page-memory-vault.png` });
-
+  
+  // Halfway down: the scrollbar sits in the middle of every memory, and only that window was read.
+  await list.evaluate((el) => { el.scrollTop = el.scrollHeight / 2; });
+  await expect(list.locator(`[role=option][aria-posinset="${Math.round(total / 2)}"]`)).toBeVisible({ timeout: 20_000 });
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/ax-admin-detail-infinite-scroll.png` });
   await list.evaluate((el) => { el.scrollTop = 0; });
   const cost = await scrollCost(list);
   expect(cost.rowsInPageMax).toBeLessThan(120);
