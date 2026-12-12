@@ -349,6 +349,7 @@ pub async fn run_history(
     if plan.is_some() && !range.conversations {
         // The same answer as MCP ax_history gives, with the same filters.
         let ax = ax_core::Ax::open(&root).await.map_err(|e| e.to_string())?;
+        ax_mcp::tools::register_topic_embedder();
         let ask = ax_usage::work_overview::HistoryAsk {
             query: query.clone(),
             since: range.since.clone(),

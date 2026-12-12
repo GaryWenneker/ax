@@ -564,6 +564,13 @@
             "description": "Turn id, or a commit hash: the commit with its message, files and diff",
             "type": "string"
           },
+          "ids": {
+            "description": "Commit hashes: the changed files (status, lines added and removed) of each, read in one batch; with folder, from that repository",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "kind": {
             "description": "user, assistant",
             "type": "string"
@@ -577,6 +584,10 @@
           },
           "period": {
             "description": "Same as since: today, yesterday, last week, gisteren",
+            "type": "string"
+          },
+          "previous": {
+            "description": "The chat's previous question: a follow-up without a topic of its own (\"ik bedoel hoe laat\") is answered as a refinement of it",
             "type": "string"
           },
           "query": {

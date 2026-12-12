@@ -468,13 +468,13 @@ When a sync or the file watcher re-indexes a file, ax writes a `file_change` mem
 
 ### When did I change X?
 
-`ax_history` (MCP) and `ax history` (CLI) list the turns and git commits that touched a file, a symbol, or a topic, newest first, with date and time, the prompt, the outcome (first 600 characters), the files, and the commits. For a topic, a commit is listed when its message contains every significant word of the query (four letters or more, not a stop word), in any letter case.
+`ax_history` (MCP) and `ax history` (CLI) list the turns and git commits that touched a file, a symbol, or a topic, newest first, with date and time, the prompt, the outcome (first 600 characters), the files, and the commits.
 
 A turn that recorded no commit of its own shows **Commits after the turn** (`commitsAfter` in JSON): the commits made after it ended that touch one of its files, up to the next turn that changed those files. This covers a commit you or the agent made once the turn was over.
 
 - A **file path** matches exactly or by its end (`review_language.rs` finds `crates/ax-core/src/review_language.rs`). `git log` for that path adds the commits.
 - A **symbol name** resolves to the file it is defined in, then works like a path.
-- **Anything else** is a topic: turns that `ax_recall` finds and that share a word with it.
+- **Anything else** is a topic. See [Questions about a topic](#questions-about-a-topic).
 - `since` (`--since`, `YYYY-MM-DD`) drops older entries and `until` (`--until`) newer ones. `id` (`--id`) shows one turn with its full outcome.
 - `id` with a **commit hash** (`ax history --id 5cfaca1`) shows that commit in full: author, date, message, every changed file with its status (A added, M modified, D deleted, R renamed) and line counts, and the diff. The diff stops at 60,000 characters; `diffChars` asks for more and `path` for one file's diff. The commit is read with `git show` from the project's repository, or from a folder a recorded chat ran in (`folder`); no other path is read.
 - A JSON answer carries the repository's `remote` (the `origin` URL, without a user name or password), so a page can link a commit or pull request to the forge it lives on.
@@ -531,7 +531,53 @@ ax history --since 2026-12-01 --until 2026-12-07
 
 ![ax history today lists per day the chats with their requests and answers, and the commits](/screenshots/cli-history-period.png)
 
-**Over MCP**, `ax_history` takes the same: `query`, `since`, `until`, `agent`, `fromSession`, `folder`, `commit`, `conversations`, `kind`, `allProjects`, `limit`, `depth` and `id`.
+**What was delivered.** A period question that asks what was delivered ("staat er iets over oplevering van functionaliteiten vandaag?", "what shipped this week?") starts with the period's merges and commits on every branch, grouped by feature: each merge's commits under the feature it names, other commits under the feature their subject names (`History chat: …`). JSON: `delivered`.
+
+**Over MCP**, `ax_history` takes the same: `query`, `previous`, `since`, `until`, `agent`, `fromSession`, `folder`, `commit`, `conversations`, `kind`, `allProjects`, `limit`, `depth` and `id`.
+
+<a id="questions-about-a-topic"></a>
+
+### Questions about a topic
+
+A question about a subject ("geef mij informatie over het animeren van de icons in de sidebar", "what did we decide about pull requests?") is answered from every source over all time, unless the question names a period or you pass `since` / `until`:
+
+- the requests and answers of every chat;
+- agent turns and the Vault;
+- rules and skills;
+- specs (`docs/specs/<slug>/SPEC.md`, with their approval date);
+- project memory and the docs;
+- commits on every branch, and the commits that implement a matching spec or rule.
+
+How ax gets there:
+
+1. **The question becomes a topic.** Question and filler words are dropped, in Dutch and English: "geef", "mij", "informatie over", "met betrekking tot", "kan je", "tell me about", "what". What is left is the topic ("animeren icons sidebar"). Each topic word also matches its other forms and a few synonyms (icon / icoon, sidebar / nav / navigation, animate / animatie / plays).
+2. **A match needs the topic, not one loose word.** A text counts when it holds two of the topic's terms (half of them for a long topic). In a long text they must sit close together, and terms next to each other score higher. A broad word such as "admin" or "page" never counts alone.
+3. **Ranking.** What was asked comes first, then the spec or rule, then the commits, then chats, turns, memories and docs. When the search model is on ([Semantic search](/guides/semantic-search/)), the candidates are reranked by meaning with it. The answer says how it ranked: `retrieval: {"mode": "semantic", "model": "multilingual-e5-small"}`, or `"mode": "lexical"` with a `note` saying why (no model on, or the model took longer than 4 seconds). Every answer backend (the local model, Claude Code, Copilot, Codex, Cursor, or ax alone) words the same findings, so they all get this ranking.
+4. **A threshold, never noise.** When nothing passes, the answer says so and names what was searched: `Nothing relevant found about "kubernetes autoscaling". Searched chats and requests, agent turns, Vault, … over all time.` A question that holds no topic at all, such as praise ("heel erg leuk!"), is not searched.
+
+A follow-up without a topic of its own ("heel erg leuk, maar ik bedoel natuurlijk hoe laat.") is read as a refinement of the chat's previous question: pass that question as `previous`.
+
+<a id="questions-about-ax-itself"></a>
+
+### Questions about ax itself
+
+Questions about the program are answered from ax's own state, never from a search of the history: the build ("hoe laat is deze laatste versie gebouwd?"), the index ("wanneer was de laatste index?"), the models, the answer backend, the server, the cache and token usage. `ax_history` answers them with `system` set to `build`, `index`, `models`, `backend`, `server`, `cache` or `usage`.
+
+Every ax program carries the commit it was built from and when it was built:
+
+```bash
+ax version
+# ax 2026.11.0
+# commit 5f2c1a9e0, built 2026-12-12 15:40 (UTC+01:00)
+```
+
+`ax_status` has it as `build` and in its text (`Program: …`), together with the last index time in local time. The MCP `serverInfo` carries `commit` and `builtAt`, and AX Admin's `/api/remote/info` shows both programs: `serverBuild` (the ax server it is connected to) and `adminBuild` (AX Admin itself).
+
+**Rerun the retrieval check.** Every question that got a bad answer is kept in `crates/ax-usage/tests/fixtures/history_questions.json` with what a good answer holds. The check reads a project's databases read-only and prints the top three findings before and after, the hit rate and the latency:
+
+```bash
+AX_EVAL_ROOT=~/io/ax cargo test -p ax-usage --test history_eval -- --ignored --nocapture
+```
 
 **Memories in a period.** `ax recall` and `ax_recall` take `--since` and `--until` (MCP: `since`, `until`) as dates or as periods in words too:
 

@@ -3784,6 +3784,11 @@ async fn async_main() {
             if !ui::print_banner(&version) {
                 println!("{} {version}", ui::accent("ax"));
             }
+            // The commit and build time: "hoe laat is deze versie gebouwd?".
+            let build = ax_mcp::build_info::line("ax");
+            if let Some(rest) = build.split_once(" (").map(|(_, r)| r.trim_end_matches(')')) {
+                println!("{rest}");
+            }
             Ok(())
         }
         Some(Commands::Upgrade {

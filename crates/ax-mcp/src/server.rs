@@ -358,6 +358,9 @@ async fn dispatch(
             "serverInfo": {
                 "name": "ax",
                 "version": env!("CARGO_PKG_VERSION"),
+                "commit": crate::build_info::COMMIT,
+                "builtAt": crate::build_info::local_time(crate::build_info::built_at_ms()),
+                "builtAtMs": crate::build_info::built_at_ms(),
                 "icons": [{
                     "src": concat!("data:image/png;base64,", include_str!("../assets/ax-icon.png.b64")),
                     "mimeType": "image/png",

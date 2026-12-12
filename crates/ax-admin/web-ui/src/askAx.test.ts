@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { checkAnswer } from './groundedAnswer.ts';
-import { chipText, classify, factsText, gatherFacts, INTENTS, planCalls, symbolsIn, whatAxCanAnswer, type IntentId, type ToolResult } from './askAx.ts';
+import { chipText, classify, factsText, gatherFacts, INTENTS, isContentless, isHistoryQuestion, planCalls, withPrevious, symbolsIn, whatAxCanAnswer, type IntentId, type ToolResult } from './askAx.ts';
 
 const NOW = Date.parse('2026-12-12T10:00:00');
 
@@ -98,4 +98,32 @@ test('facts leave out headings, notices, JSON and source listings; rules read fr
   assert.deepEqual(structuredFacts('ax_rules', { rules: [{ id: 'admin-blades', level: 'CRITICAL', description: 'Edit in a blade' }, { id: 'pr-lang', body: '# Pull request language\nmore' }] }),
     ['admin-blades (CRITICAL): Edit in a blade', 'pr-lang: Pull request language']);
   assert.equal(structuredFacts('ax_status', {}), null);
+});
+
+test('Code Search hands history questions to history, never to symbol matches', () => {
+  // Gary, 2026-12-12: this got six unrelated symbols and "Ik vond niets".
+  assert.equal(isHistoryQuestion('welke bestanden zijn als laatste aangepast?', NOW), true);
+  assert.equal(isHistoryQuestion('wat gebeurde er vandaag?', NOW), true);
+  assert.equal(isHistoryQuestion('wat heb ik gisteren gedaan?', NOW), true);
+  assert.equal(isHistoryQuestion('Which files changed this week?', NOW), true);
+  assert.equal(isHistoryQuestion('wie roept record_payment aan?', NOW), false);
+  assert.equal(isHistoryQuestion('parse_config', NOW), false);
+  assert.equal(isHistoryQuestion('where is the ledger total computed?', NOW), false);
+});
+
+test('"als laatste" and "recently" look back a week, not only today', () => {
+  const [call] = planCalls(['files'], 'welke bestanden zijn als laatste aangepast?', NOW);
+  assert.deepEqual(call?.args, { limit: 200, format: 'json', since: '2026-12-05', until: '2026-12-12' });
+  const [today] = planCalls(['files'], 'welke bestanden zijn aangepast?', NOW);
+  assert.deepEqual(today?.args, { limit: 200, format: 'json', since: '2026-12-12', until: '2026-12-12' });
+});
+
+test('a follow-up without a topic carries the previous question and its intent', () => {
+  // Gary, 2026-12-12: "heel erg leuk, maar ik bedoel natuurlijk hoe laat." was searched word by word.
+  assert.equal(isContentless('heel erg leuk, maar ik bedoel natuurlijk hoe laat.'), true);
+  assert.equal(isContentless('geef mij informatie over de focus lap'), false);
+  const asked = withPrevious('heel erg leuk, maar ik bedoel natuurlijk hoe laat.', 'hoe laat is deze laatste versie gebouwd');
+  assert.ok(asked.startsWith('hoe laat is deze laatste versie gebouwd'));
+  assert.deepEqual(classify(asked, NOW), ['status']);
+  assert.equal(withPrevious('wat weet je over de focus lap?', 'hoe laat is deze laatste versie gebouwd'), 'wat weet je over de focus lap?');
 });

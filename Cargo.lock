@@ -1378,6 +1378,7 @@ version = "2026.11.0"
 dependencies = [
  "ax-db",
  "ax-memory",
+ "ax-neural",
  "ax-offline",
  "ax-utils",
  "blake3",

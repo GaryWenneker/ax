@@ -679,6 +679,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "query": { "type": "string", "description": "File path, symbol name, or topic" },
+                    "previous": { "type": "string", "description": "The chat's previous question: a follow-up without a topic of its own (\"ik bedoel hoe laat\") is answered as a refinement of it" },
                     "since": { "type": "string", "description": "YYYY-MM-DD or period (last week, gisteren)" },
                     "period": { "type": "string", "description": "Same as since: today, yesterday, last week, gisteren" },
                     "until": { "type": "string" },

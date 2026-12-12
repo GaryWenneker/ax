@@ -1068,11 +1068,26 @@ async fn status(ax: &mut Ax) -> Result<Value, String> {
     let last = ax.get_last_indexed_at().await.map_err(|e| e.to_string())?;
     let pending = ax.get_pending_files().await;
     let text = ax_core::stats_format::format_status_text(&stats, last, &pending);
+    // A time a person (or a model wording an answer) can read, and which program this is.
+    let text = text.replace(
+        &format!("Last indexed: {last}\n"),
+        &format!(
+            "Last indexed: {}\nProgram: {}\n",
+            if last > 0 {
+                crate::build_info::local_time(last)
+            } else {
+                "never".to_string()
+            },
+            crate::build_info::line("ax")
+        ),
+    );
     let (pending, pending_total) = ax_core::stats_format::listed_pending(&pending);
     let mut out = json!({
         "text": text,
         "stats": stats,
+        "build": crate::build_info::json("ax"),
         "lastIndexedAt": last,
+        "lastIndexedAtLocal": if last > 0 { crate::build_info::local_time(last) } else { String::new() },
         "pendingFiles": pending,
         "pendingFilesTotal": pending_total,
         "integrity": ax_core::database_incident_value(ax.project_root()),
@@ -3652,6 +3667,133 @@ async fn recall(ax: &mut Ax, params: Value) -> Result<Value, String> {
 /// Count each recalled memory and turn as consulted (best effort).
 /// `ax_answer`: with no history or memories passed, ax finds them for the question first
 /// (the history search and recall agents use), then the answer model words them.
+/// Topic answers rerank by meaning with the semantic model that is on, for every
+/// caller and answer backend: the backend only words what ax found.
+pub fn register_topic_embedder() {
+    ax_usage::topic_search::set_embedder(std::sync::Arc::new(|query: &str, texts: &[String]| {
+        let spec = ax_neural::semantic::search_active()
+            .ok_or("no semantic model is on (ax model use), or this ax is built without it")?;
+        Ok(ax_usage::topic_search::Embedded {
+            model: spec.id.to_string(),
+            query: ax_neural::semantic::embed_query(spec, query)?,
+            passages: if texts.is_empty() {
+                Vec::new()
+            } else {
+                ax_neural::semantic::embed_passages(spec, texts)?
+            },
+        })
+    }));
+}
+
+/// A question about ax itself ("hoe laat is deze versie gebouwd?", "wanneer was de
+/// laatste index?"), answered from this program's own state: its build stamp,
+/// the index times, the models and the answer backend. Never a history search.
+async fn system_answer(
+    ax: &mut Ax,
+    kind: ax_usage::system_ask::SystemAsk,
+    question: &str,
+) -> Result<Value, String> {
+    use ax_usage::system_ask::SystemAsk;
+    let build = crate::build_info::json("ax");
+    let program = crate::build_info::line("ax");
+    let mut value = json!({
+        "system": kind.id(),
+        "question": question,
+        "build": build,
+        "entries": [],
+        "chats": [],
+        "findings": [],
+        "searched": ["ax's own state"],
+    });
+    let text = match kind {
+        SystemAsk::Build | SystemAsk::Server => {
+            let built = crate::build_info::built_at_ms();
+            let when = if built > 0 {
+                format!("was built on {}", crate::build_info::local_time(built))
+            } else {
+                "carries no build time".to_string()
+            };
+            let commit = if crate::build_info::COMMIT.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " from commit {}{}",
+                    crate::build_info::COMMIT,
+                    if crate::build_info::COMMIT_TIME.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" (committed {})", crate::build_info::COMMIT_TIME)
+                    }
+                )
+            };
+            format!(
+                "The ax program that answers here (this ax server, version {}) {when}{commit}.\n{program}",
+                crate::build_info::VERSION
+            )
+        }
+        SystemAsk::Index => {
+            let last = ax.get_last_indexed_at().await.map_err(|e| e.to_string())?;
+            let stats = ax.get_stats().await.map_err(|e| e.to_string())?;
+            let stats_value = serde_json::to_value(&stats).unwrap_or(Value::Null);
+            let at = |ms: Option<i64>| ms.filter(|ms| *ms > 0).map(crate::build_info::local_time);
+            let pending = ax.get_pending_files().await.len();
+            value["lastIndexedAt"] = json!(last);
+            value["stats"] = stats_value.clone();
+            let mut text = if last > 0 {
+                format!(
+                    "The index of {} was last indexed on {}.",
+                    ax.project_root().display(),
+                    crate::build_info::local_time(last)
+                )
+            } else {
+                format!("{} has not been indexed yet.", ax.project_root().display())
+            };
+            if let Some(checked) = at(stats.last_checked) {
+                text.push_str(&format!(" Last checked for changes: {checked}."));
+            }
+            if let Some(updated) = at(Some(stats.last_updated)) {
+                text.push_str(&format!(" Last change written: {updated}."));
+            }
+            text.push_str(&if pending == 0 {
+                " No files are waiting to be synced.".to_string()
+            } else {
+                format!(" {pending} file(s) are waiting to be synced.")
+            });
+            text
+        }
+        SystemAsk::Models | SystemAsk::Backend => {
+            let search = ax_neural::semantic::status_json();
+            let answer = crate::answer_tool::handle(&json!({"action": "status"}), |_| async {
+                crate::answer_tool::Found {
+                    history: None,
+                    memories: None,
+                }
+            })
+            .await
+            .unwrap_or(Value::Null);
+            let search_model = ax_neural::semantic::search_active()
+                .map(|m| m.id.to_string())
+                .unwrap_or_else(|| "none (word search, hash-v1)".to_string());
+            value["search"] = search;
+            value["answer"] = answer.clone();
+            format!(
+                "Search model: {search_model}. {}",
+                answer["text"].as_str().unwrap_or("No answer model is on.")
+            )
+        }
+        SystemAsk::Cache | SystemAsk::Usage => {
+            let status = status(ax).await?;
+            value["status"] = status.clone();
+            format!(
+                "{} For cache and token numbers, see ax_cache_status and ax_tool_economics.",
+                program
+            )
+        }
+    };
+    value["text"] = json!(text);
+    Ok(value)
+}
+
 async fn answer_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
     let needs_context = params.get("action").and_then(Value::as_str) == Some("start")
         && !params.get("history").is_some_and(Value::is_object)
@@ -3675,13 +3817,23 @@ async fn answer_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             .ok();
         found = Some(crate::answer_tool::Found { history, memories });
     }
-    crate::answer_tool::handle(&params, |_| async move {
+    // How ax found what the answer is written from, whichever backend writes it.
+    let retrieval = found
+        .as_ref()
+        .and_then(|f| f.history.as_ref())
+        .and_then(|h| h.get("retrieval"))
+        .cloned();
+    let mut value = crate::answer_tool::handle(&params, |_| async move {
         found.unwrap_or(crate::answer_tool::Found {
             history: None,
             memories: None,
         })
     })
-    .await
+    .await?;
+    if let (Some(retrieval), Some(map)) = (retrieval, value.as_object_mut()) {
+        map.insert("retrieval".into(), retrieval);
+    }
+    Ok(value)
 }
 
 async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
@@ -3765,6 +3917,17 @@ async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             .filter(|v| !v.trim().is_empty())
             .map(str::to_string)
     };
+    // A follow-up without a topic of its own refines the previous question.
+    let query = text_param("query")
+        .map(|q| ax_usage::system_ask::with_previous(&q, text_param("previous").as_deref()));
+    // Questions about ax itself are answered from its own state, not from history.
+    if params.get("id").is_none()
+        && params.get("conversations").and_then(Value::as_bool) != Some(true)
+    {
+        if let Some(kind) = query.as_deref().and_then(ax_usage::system_ask::system_ask) {
+            return system_answer(ax, kind, query.as_deref().unwrap_or("")).await;
+        }
+    }
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64);
@@ -3774,8 +3937,9 @@ async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
     if params.get("conversations").and_then(Value::as_bool) != Some(true) {
         let depth =
             ax_memory::Depth::parse(params.get("depth").and_then(Value::as_str).unwrap_or("hot"))?;
+        register_topic_embedder();
         let ask = ax_usage::work_overview::HistoryAsk {
-            query: text_param("query"),
+            query: query.clone(),
             // `period` is what agents and models reach for ("today", "last week").
             since: text_param("since").or_else(|| text_param("period")),
             until: text_param("until"),

@@ -213,6 +213,8 @@ pub use spec_registry::{
 };
 pub use store::{open_pool, usage_db_path};
 pub mod chat_import;
+pub mod system_ask;
+pub mod topic_search;
 pub mod work_overview;
 pub use tokenizer::{
     count_file_tokens, count_tokens, token_cache_status, tokenize_text, tokenizer_available,

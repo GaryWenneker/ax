@@ -91,6 +91,23 @@ export function symbolsIn(question: string): string[] {
 const HASH = /\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/i;
 const REF = /\b(?:PR|pull\s*request|issue|AB)\s*#?\s*(\d+)\b|(?:^|\s)#(\d+)\b/i;
 
+/** Days "recently" and "als laatste" look back. */
+const RECENT_DAYS = 7;
+const RECENT = /\b(als\s+laatste|laatst|recent(elijk|ly)?|latest|last\s+(changed|modified|edited))\b/i;
+
+/** Intents History answers: what was done, changed, committed, or in which chat. */
+const HISTORY_ASKS: readonly IntentId[] = ['activity', 'files', 'time', 'commit', 'session'];
+
+/**
+ * Whether a question typed into Code Search asks about history (recently changed
+ * files, what happened, who did what) rather than about code: then ax answers it
+ * from history, and symbol matches are no answer to it.
+ */
+export function isHistoryQuestion(question: string, now = Date.now()): boolean {
+  const intents = classify(question, now);
+  return intents.length > 0 && !intents.includes('code') && intents.some((i) => HISTORY_ASKS.includes(i));
+}
+
 /** The ax tool calls that gather the evidence for the intents, with the period the question names. */
 export function planCalls(intents: readonly IntentId[], question: string, now = Date.now()): ToolCall[] {
   const named = questionBounds(question, now);
@@ -98,7 +115,10 @@ export function planCalls(intents: readonly IntentId[], question: string, now = 
   // A period question without a period means today for activity-like intents.
   const today = new Date(now);
   const day = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
-  const period = named ? bounds : { since: day, until: day };
+  // "Welke bestanden zijn als laatste aangepast?": the last week, not only today.
+  const recent = new Date(now - RECENT_DAYS * 24 * 60 * 60 * 1000);
+  const weekAgo = `${recent.getFullYear()}-${String(recent.getMonth() + 1).padStart(2, '0')}-${String(recent.getDate()).padStart(2, '0')}`;
+  const period = named ? bounds : RECENT.test(question) ? { since: weekAgo, until: day } : { since: day, until: day };
   const calls: ToolCall[] = [];
   const symbols = symbolsIn(question);
   for (const intent of intents) {
@@ -281,4 +301,25 @@ const HISTORY_INTENTS: ReadonlySet<IntentId> = new Set(['activity', 'files', 'ti
 export function isAskAxQuestion(question: string, now = Date.now()): boolean {
   const intents = classify(question, now);
   return intents.length > 0 && intents.every((i) => !HISTORY_INTENTS.has(i));
+}
+
+// ---------- Follow-ups that only refine ----------
+
+/** Praise, thanks, refinement and when-words: no topic of their own (mirrors ax-usage system_ask). */
+const NO_TOPIC = /^(heel|erg|echt|leuk|mooi|goed|prima|super|top|geweldig|fijn|bedankt|dank|thanks?|thank you|nice|great|cool|awesome|perfect|maar|but|ik|i|bedoel(d)?|mean(t)?|natuurlijk|of|course|obviously|nee|no|ja|yes|oke?|okay|sorry|hoe|how|laat|late|wanneer|when|what|wat|time|tijd(stip)?|precies|exact(ly)?|dan|then|de|het|een|the|a|is|was|en|and|dus|so|toch|wel|nou|well)$/i;
+
+/** Whether a message holds no topic of its own ("heel erg leuk, maar ik bedoel natuurlijk hoe laat."). */
+export function isContentless(text: string): boolean {
+  const words = text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  return words.length > 0 && words.every((w) => NO_TOPIC.test(w));
+}
+
+/**
+ * The question to route and send: a follow-up with no topic of its own carries
+ * the previous question along, so it gets that question's intent and sources.
+ * Also pass `previous` to ax_history, which applies the same rule.
+ */
+export function withPrevious(question: string, previous: string | null | undefined): string {
+  const p = previous?.trim();
+  return p && isContentless(question) ? `${p} ${question.trim()}` : question.trim();
 }

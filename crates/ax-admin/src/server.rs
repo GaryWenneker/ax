@@ -764,8 +764,16 @@ fn info_json(info: &RemoteInfo) -> Value {
     json!({
         "serverName": info.server_name,
         "serverVersion": info.server_version,
+        // "When was this version built?": the server's stamp and this program's own.
+        "serverBuild": { "program": "ax", "version": info.server_version, "commit": info.server_commit, "builtAt": info.server_built_at },
         "protocolVersion": info.protocol_version,
         "adminVersion": env!("CARGO_PKG_VERSION"),
+        "adminBuild": {
+            "program": "ax-admin",
+            "version": env!("CARGO_PKG_VERSION"),
+            "commit": env!("AX_ADMIN_BUILD_COMMIT"),
+            "builtAtMs": env!("AX_ADMIN_BUILD_EPOCH").parse::<i64>().unwrap_or(0) * 1000,
+        },
         "tools": info.tools,
     })
 }

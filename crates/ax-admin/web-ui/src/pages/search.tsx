@@ -7,7 +7,7 @@ import {
 import { useMeaningSearch, useSearchModels, useTermHits, type SearchModels } from '../searchAssist';
 import AnswerChat, { AnswerText } from '../components/chat/AnswerChat';
 import AskAxAnswer from '../components/AskAxAnswer';
-import { classify } from '../askAx';
+import { classify, isHistoryQuestion } from '../askAx';
 import type { ContextTurn } from '../components/chat/chatModel';
 import { checkAnswer } from '../groundedAnswer';
 import { languageOf } from '../historyAnswer';
@@ -164,6 +164,9 @@ export function SearchPage() {
   const noMatchText = answer && hits.length === 0 && !answer.structured && query.result && !/\(no matches\)/.test(query.result.text) && !/^\[ax (cache hit|context cache)\]/.test(query.result.text.trimStart()) ? query.result.text.trim() : '';
   // A question in plain words is about history, not a symbol name.
   const asksHistory = isQuestion(term);
+  // "Welke bestanden zijn als laatste aangepast?": ax answers it from history itself; symbols
+  // whose names share a word are no answer to it, so they are not shown as one.
+  const historyFirst = useMemo(() => isHistoryQuestion(term), [term]);
   const toHistory = () => nav.go('memory-history', term);
 
   return (
@@ -218,14 +221,23 @@ export function SearchPage() {
         <ModelsUsed models={models} meaning={meaning.answer} natural={natural} terms={termHits.terms} busy={meaning.loading || termHits.busy} onTerm={run} />
       )}
 
-      {term && asking && settled && hits.length > 0 && (
+      {term && historyFirst && (
+        <PageCard className="code-history-answer" title="Answer from history" description="This asks what happened, not where code is: ax answers it from chats, commits and changed files.">
+          <div className="card-body" data-testid="search-history-answer">
+            <AskAxAnswer question={term} />
+            <button type="button" className="btn btn-subtle btn-sm" onClick={toHistory}><Icon name="history" /> Open in History</button>
+          </div>
+        </PageCard>
+      )}
+
+      {term && asking && settled && hits.length > 0 && !historyFirst && (
         <AnswerChat
           chatKey="search"
           seed={term}
           ready
           title="Answer"
           about="over the top results"
-          scope={[`Top ${sources.length} results`, ...sources.slice(0, 3).map((h) => h.name)]}
+          scope={[`Top ${sources.length} results`]}
           placeholder="Ask a follow-up about this code…"
           requestFor={requestFor}
           ownAnswer={ownAnswer}
@@ -239,7 +251,7 @@ export function SearchPage() {
         />
       )}
 
-      {term && asksHistory && hits.length > 0 && (
+      {term && asksHistory && !historyFirst && hits.length > 0 && (
         <div className="callout callout--info code-history-hint" role="note">
           <Icon name="history" /> <span>Asking what was done? History searches all chats, commits and memories.</span>
           <button type="button" className="btn btn-subtle btn-sm" onClick={toHistory}>Search in History</button>
@@ -248,7 +260,7 @@ export function SearchPage() {
 
       {!term ? (
         <Idle recent={recent} onPick={run} />
-      ) : (
+      ) : historyFirst ? null : (
         <div className="master-detail code-results-layout">
           <PageCard
             className="master"

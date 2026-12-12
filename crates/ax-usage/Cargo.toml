@@ -29,3 +29,5 @@ blake3 = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"
+# The retrieval evaluation reranks with the semantic model when one is on.
+ax-neural = { workspace = true, features = ["neural-tract"] }
