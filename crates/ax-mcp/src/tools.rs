@@ -1343,6 +1343,9 @@ async fn policy_index_tool(ax: &mut Ax, params: Value) -> Result<Value, String> 
                 "count": events.len(),
             }));
         }
+        Some("shared") => {
+            return Ok(ax_policy::shared::catalog(ax.db_pool(), ax.project_root()).await);
+        }
         Some("restore") => {
             let id = params
                 .get("id")
