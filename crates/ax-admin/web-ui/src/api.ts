@@ -328,8 +328,19 @@ export function jsonObjectIn(text: string): Record<string, unknown> | null {
   return end > start ? tryParse(body.slice(start, end + 1)) : null;
 }
 
+/**
+ * A repeated graph call in one chat answers with a short "[ax cache hit]" note that
+ * points an agent at its earlier answer. A page has no earlier answer to look at.
+ */
+export function isReuseHit(result: ToolResult): boolean {
+  return !result.isError && result.text.trimStart().startsWith('[ax cache hit]');
+}
+
 export async function callTool(connectionId: string, name: string, args: Record<string, unknown>): Promise<ToolResult> {
-  const result = withJsonText(await callToolOnce(connectionId, name, args));
+  let raw = await callToolOnce(connectionId, name, args);
+  // The page asks again with fresh: true, which skips that cache.
+  if (isReuseHit(raw)) raw = await callToolOnce(connectionId, name, { ...args, fresh: true });
+  const result = withJsonText(raw);
   const id = name === 'ax_expand' ? null : stubId(result);
   return id ? expandStub(connectionId, id, result) : result;
 }

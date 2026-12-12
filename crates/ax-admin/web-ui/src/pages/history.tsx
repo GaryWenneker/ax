@@ -2,56 +2,86 @@ import { useMemo, useState, type FormEvent } from 'react';
 import { useActiveConnection } from '../activeConnection';
 import { callTool } from '../api';
 import Badge from '../components/Badge';
-import Code from '../components/Code';
-import { dayOf, filterArgs, folderName, parseHistory, periodEnd, periodStart, PERIODS, windowOf, type HistoryDay, type Period } from '../historyModel';
+import {
+  dayOf, EMPTY_WINDOWS_TO_STOP, namesPeriod, filterArgs, folderName, parseHistory, parseRecall, periodArgs, periodEnd, periodStart, PERIODS, windowOf,
+  type HistoryAnswer, type HistoryDay, type Period,
+} from '../historyModel';
 import { ago } from '../memoryModel';
-import { usePersistentState, useQuery } from '../store/hooks';
+import { useEffect } from 'react';
+import { useNavigation, usePersistentState, useQuery } from '../store/hooks';
 import { Growing, ScrollEnd, useGrowing, useMorePages } from '../ui/InfiniteScroll';
 import Icon from '../ui/Icon';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
 import '../styles/pages/history.css';
 
 const PERIOD_LABEL: Readonly<Record<Period, string>> = {
-  today: 'Today', yesterday: 'Yesterday', 'this week': 'This week', 'last week': 'Last week',
+  all: 'All time', today: 'Today', yesterday: 'Yesterday', 'this week': 'This week', 'last week': 'Last week',
   'last 30 days': 'Last 30 days', 'this month': 'This month', 'last month': 'Last month', custom: 'Dates',
 };
 
 const weekday = (day: string) => new Date(`${day}T12:00:00`).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 const time = (ms: number) => new Date(ms).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
 
-interface Filters { query: string; agent: string; folder: string; commit: string; session: string; words: string }
-const EMPTY: Filters = { query: '', agent: '', folder: '', commit: '', session: '', words: '' };
+interface Filters { agent: string; folder: string; commit: string; session: string }
+const NO_FILTERS: Filters = { agent: '', folder: '', commit: '', session: '' };
+
+/** Every call asks for JSON as text, so an answer the server keeps in its context cache reads back as data. */
+const AS_JSON = { format: 'json' } as const;
+
+/** The answer, or why it could not be read: never the raw text of a cached answer. */
+function readHistory(result: { isError: boolean; text: string; structuredContent: unknown } | null): HistoryAnswer | null {
+  if (!result || result.isError) return null;
+  return parseHistory(result.structuredContent);
+}
 
 /**
- * What was done when: every chat and commit of a period, day by day, and the turns,
- * commits and chats about a topic. The same questions as `ax history` and `ax_history`,
- * with the same filters: agent, folder or project, commit, session, and a period in
- * words ("vorige week", "last 3 days") or dates.
+ * What was done when, in one search box: a question in plain words ("wat heb ik
+ * gisteren gedaan?"), a topic, file, symbol or commit, searched in all history:
+ * chats, turns, commits and memories, by their words and, with a model on, by
+ * meaning. A period in the question is understood; the period buttons narrow it.
+ * Empty, the page lists every chat and commit day by day.
  */
 export function HistoryPage() {
-  const [period, setPeriod] = usePersistentState<Period>('history:period', 'last week');
+  const [period, setPeriod] = usePersistentState<Period>('history:period', 'all');
   const [from, setFrom] = usePersistentState('history:from', '');
   const [to, setTo] = usePersistentState('history:to', '');
-  const [draft, setDraft] = useState<Filters>(EMPTY);
-  const [applied, setApplied] = useState<Filters>(EMPTY);
-  const now = useMemo(() => Date.now(), [period, from, to, applied]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [draft, setDraft] = useState('');
+  const [text, setText] = useState('');
+  const [filterDraft, setFilterDraft] = useState<Filters>(NO_FILTERS);
+  const [filtersApplied, setFiltersApplied] = useState<Filters>(NO_FILTERS);
+  const now = useMemo(() => Date.now(), [period, from, to, text, filtersApplied]); // eslint-disable-line react-hooks/exhaustive-deps
   const start = periodStart(period, now, from);
   const end = periodEnd(period, now, to);
-  const filters = filterArgs(applied);
-  const searching = applied.query.trim() !== '';
+  const filters = useMemo(() => filterArgs(filtersApplied), [filtersApplied]);
+  const filtered = Object.keys(filters).length > 0;
 
-  const submit = (e: FormEvent) => { e.preventDefault(); setApplied(draft); };
-  const clear = () => { setDraft(EMPTY); setApplied(EMPTY); };
+  // Search sends a question here as the page item: it is asked at once.
+  const nav = useNavigation();
+  useEffect(() => {
+    if (nav.active && nav.item) { setDraft(nav.item); setText(nav.item); }
+  }, [nav.active, nav.item]);
+
+  const submit = (e: FormEvent) => { e.preventDefault(); setText(draft.trim()); setFiltersApplied(filterDraft); };
+  const clear = () => { setDraft(''); setText(''); setFilterDraft(NO_FILTERS); setFiltersApplied(NO_FILTERS); };
 
   return (
     <PageShell className="history-page">
-      <PageHero eyebrow="Persistent Memory" title="History" subtitle="What you and your agents did, day by day: chats, requests, answers and commits. Ask by period, topic, file, symbol, agent, folder, commit or session." />
+      <PageHero eyebrow="Persistent Memory" title="History" subtitle="Search everything you and your agents did: chats, requests, answers, commits and memories. Ask in your own words; a period in the question is understood." />
       <PageCard>
         <form className="history-filters" onSubmit={submit} role="search" data-testid="history-filters">
+          <div className="history-ask">
+            <div className="search-field search-field--grow">
+              <Icon name="search" />
+              <input type="search" className="search-input" aria-label="Search all history" placeholder="Ask or search: “wat heb ik gisteren gedaan?”, a topic, file, symbol or commit" value={draft} onChange={(e) => setDraft(e.target.value)} />
+            </div>
+            <button type="submit" className="btn btn-sm">Search</button>
+            {(text || filtered) && <button type="button" className="btn btn-subtle btn-sm" onClick={clear}>Clear</button>}
+          </div>
           <div className="history-periods" role="radiogroup" aria-label="Period">
             {PERIODS.map((p) => (
               <button key={p} type="button" role="radio" aria-checked={period === p} className="segmented-item" onClick={() => setPeriod(p)}>{PERIOD_LABEL[p]}</button>
             ))}
+            <span className="hint">{period === 'all' ? (text ? 'All history' : 'All history, newest first') : start === end ? weekday(start) : `${weekday(start)} – ${weekday(end)}`}</span>
           </div>
           {period === 'custom' && (
             <div className="history-dates">
@@ -59,50 +89,49 @@ export function HistoryPage() {
               <label>To <input type="date" value={to} onChange={(e) => setTo(e.target.value)} /></label>
             </div>
           )}
-          <div className="search-field search-field--grow">
-            <Icon name="search" />
-            <input type="search" className="search-input" aria-label="Topic, file or symbol" placeholder="Topic, file or symbol (empty: everything in the period)" value={draft.query} onChange={(e) => setDraft({ ...draft, query: e.target.value })} />
-          </div>
-          <div className="history-more">
-            <input aria-label="Agent" placeholder="Agent: claude, copilot, cursor" value={draft.agent} onChange={(e) => setDraft({ ...draft, agent: e.target.value })} />
-            <input aria-label="Folder or project" placeholder="Folder or project" value={draft.folder} onChange={(e) => setDraft({ ...draft, folder: e.target.value })} />
-            <input aria-label="Commit" placeholder="Commit hash or subject" value={draft.commit} onChange={(e) => setDraft({ ...draft, commit: e.target.value })} />
-            <input aria-label="Session" placeholder="Session or chat id" value={draft.session} onChange={(e) => setDraft({ ...draft, session: e.target.value })} />
-          </div>
-          <div className="history-actions">
-            <button type="submit" className="btn btn-sm">Show</button>
-            {JSON.stringify(applied) !== JSON.stringify(EMPTY) && <button type="button" className="btn btn-subtle btn-sm" onClick={clear}>Clear filters</button>}
-            <span className="hint">{start === end ? weekday(start) : `${weekday(start)} – ${weekday(end)}`}</span>
-          </div>
+          <details className="history-more-filters" open={filtered}>
+            <summary>Filters{filtered ? ` (${Object.keys(filters).length})` : ''}</summary>
+            <div className="history-more">
+              <input aria-label="Agent" placeholder="Agent: claude, copilot, cursor" value={filterDraft.agent} onChange={(e) => setFilterDraft({ ...filterDraft, agent: e.target.value })} />
+              <input aria-label="Folder or project" placeholder="Folder or project" value={filterDraft.folder} onChange={(e) => setFilterDraft({ ...filterDraft, folder: e.target.value })} />
+              <input aria-label="Commit" placeholder="Commit hash or subject" value={filterDraft.commit} onChange={(e) => setFilterDraft({ ...filterDraft, commit: e.target.value })} />
+              <input aria-label="Session" placeholder="Session or chat id" value={filterDraft.session} onChange={(e) => setFilterDraft({ ...filterDraft, session: e.target.value })} />
+            </div>
+          </details>
         </form>
       </PageCard>
-      {searching
-        ? <TopicResults query={applied.query} since={start} until={end} filters={filters} />
-        : <PeriodDays start={start} end={end} filters={filters} />}
-      <RecallInPeriod since={start} until={end} />
+      {text
+        ? <Answer text={text} period={period} start={start} end={end} filters={filters} />
+        : <PeriodDays period={period} start={start} end={end} filters={filters} />}
     </PageShell>
   );
 }
 
 /** Every chat and commit of the period, newest day first; older weeks load while scrolling. */
-function PeriodDays({ start, end, filters }: { start: string; end: string; filters: Record<string, string> }) {
+function PeriodDays({ period, start, end, filters }: { period: Period; start: string; end: string; filters: Record<string, string> }) {
   const connection = useActiveConnection();
   const first = windowOf(start, end);
-  const args = useMemo(() => ({ since: first.since, until: first.until, limit: 2000, ...filters }), [first.since, first.until, filters]); // eslint-disable-line react-hooks/exhaustive-deps
+  const args = useMemo(() => ({ since: first.since, until: first.until, limit: 2000, ...AS_JSON, ...filters }), [first.since, first.until, filters]);
   const query = useQuery('ax_history', args, { maxAgeMs: 30_000 });
-  const answer = parseHistory(query.result?.structuredContent);
-  const key = `${start}|${end}|${JSON.stringify(filters)}`;
+  const answer = readHistory(query.result);
+  const key = `${period}|${start}|${end}|${JSON.stringify(filters)}`;
   const older = useMorePages<HistoryDay, string>(key, first.next, async (cursor) => {
-    const w = windowOf(start, cursor);
-    const result = await callTool(connection.id, 'ax_history', { since: w.since, until: w.until, limit: 2000, ...filters });
-    const page = result.isError ? null : parseHistory(result.structuredContent);
-    if (!page || page.kind !== 'overview') throw new Error(result.text || 'The environment refused the call');
-    return { rows: page.days, next: w.next };
+    // "All time" skips empty weeks, and stops after a long stretch of them.
+    let at: string | null = cursor;
+    for (let empty = 0; at && empty < EMPTY_WINDOWS_TO_STOP; empty++) {
+      const w = windowOf(start, at);
+      const result = await callTool(connection.id, 'ax_history', { since: w.since, until: w.until, limit: 2000, ...AS_JSON, ...filters });
+      const page = readHistory(result);
+      if (!page || page.kind !== 'overview') throw new Error(result.isError ? result.text.split('\n')[0] || 'The environment refused the call' : 'This part of the history could not be read.');
+      if (page.days.length > 0 || period !== 'all') return { rows: page.days, next: w.next };
+      at = w.next;
+    }
+    return { rows: [], next: null };
   });
   const days = answer?.kind === 'overview' ? [...answer.days, ...older.rows] : older.rows;
   const grow = useGrowing(days, 'days', 7);
   if (query.loading) return <PageCard><Skeleton lines={6} /></PageCard>;
-  if (query.error) return <PageCard><PageEmpty title="The history could not be read">{query.error}</PageEmpty></PageCard>;
+  if (query.error || (query.result && !answer)) return <PageCard><PageEmpty title="The history could not be read">{query.error ? query.error.split('\n')[0] : 'The answer was not in the expected form.'} <button type="button" className="btn btn-subtle btn-sm" onClick={() => void query.refetch()}>Try again</button></PageEmpty></PageCard>;
   return (
     <div className="history-days" data-testid="history-days">
       {days.length === 0 && !older.more && <PageCard><PageEmpty title="Nothing in this period">No chat or commit matches. Only chats that ax recorded or imported are kept.</PageEmpty></PageCard>}
@@ -159,76 +188,94 @@ function DayCard({ day }: { day: HistoryDay }) {
   );
 }
 
-/** The turns, commits and chats about a topic in the period. */
-function TopicResults({ query: topic, since, until, filters }: { query: string; since: string; until: string; filters: Record<string, string> }) {
-  const args = useMemo(() => ({ query: topic, since, until, limit: 50, ...filters }), [topic, since, until, filters]);
-  const query = useQuery('ax_history', args, { maxAgeMs: 30_000 });
-  const answer = parseHistory(query.result?.structuredContent);
+/**
+ * The answer to a question or search, from all history (or the chosen period):
+ * the days a period in the question names, or the turns, commits and chats that
+ * hold its words, and the memories found by words or meaning.
+ */
+function Answer({ text, period, start, end, filters }: { text: string; period: Period; start: string; end: string; filters: Record<string, string> }) {
+  // A period in the question ("gisteren") wins over the period buttons.
+  const bounds = namesPeriod(text) ? {} : periodArgs(period, start, end);
+  const historyArgs = useMemo(() => ({ query: text, limit: 50, ...AS_JSON, ...bounds, ...filters }), [text, JSON.stringify(bounds), filters]); // eslint-disable-line react-hooks/exhaustive-deps
+  const recallArgs = useMemo(() => ({ query: text, limit: 20, ...bounds }), [text, JSON.stringify(bounds)]); // eslint-disable-line react-hooks/exhaustive-deps
+  const history = useQuery('ax_history', historyArgs, { maxAgeMs: 30_000 });
+  const recall = useQuery('ax_recall', recallArgs, { maxAgeMs: 30_000 });
+  const answer = readHistory(history.result);
+  const memories = recall.result && !recall.result.isError ? parseRecall(recall.result.structuredContent) : [];
   const entries = answer?.kind === 'search' ? answer.entries : [];
   const chats = answer?.kind === 'search' ? answer.chats : [];
+  const days = answer?.kind === 'overview' ? answer.days : [];
+  const growDays = useGrowing(days, 'days', 7);
   const growEntries = useGrowing(entries, 'turns and commits');
   const growChats = useGrowing(chats, 'chats');
-  if (query.loading) return <PageCard><Skeleton lines={6} /></PageCard>;
-  if (query.error) return <PageCard><PageEmpty title="The history could not be read">{query.error}</PageEmpty></PageCard>;
+  const growMemories = useGrowing(memories, 'memories');
   return (
-    <>
-      <PageCard title={`Turns and commits about “${topic}”`} description="Agent turns of this project that touched it, and the commits that changed it.">
-        {entries.length === 0 ? <PageEmpty title="No turn or commit matches" /> : (
-          <ul className="history-hits" data-testid="history-entries">
-            {growEntries.grown.map((e) => (
-              <li key={`${e.kind}|${e.id}`}>
-                <Icon name={e.kind === 'commit' ? 'git-commit' : 'comment'} />
-                <time title={new Date(e.atMs).toLocaleString()}>{dayOf(e.atMs)} {time(e.atMs)}</time>
+    <div className="history-days" data-testid="history-answer">
+      {history.loading ? <PageCard><Skeleton lines={6} /></PageCard>
+        : history.error || !answer ? <PageCard><PageEmpty title="The history could not be read">{history.error ? history.error.split('\n')[0] : 'The answer was not in the expected form.'} <button type="button" className="btn btn-subtle btn-sm" onClick={() => void history.refetch()}>Try again</button></PageEmpty></PageCard>
+        : answer.kind === 'overview' ? (
+          <>
+            {days.length === 0 && <PageCard><PageEmpty title="Nothing in that period">No chat or commit matches. Only chats that ax recorded or imported are kept.</PageEmpty></PageCard>}
+            {growDays.grown.map((d) => <DayCard key={d.day} day={d} />)}
+            {growDays.end}
+          </>
+        ) : (
+          <>
+            <PageCard title="Turns and commits" description="Agent turns that worked on it and the commits that changed it, newest first.">
+              {entries.length === 0 ? <PageEmpty title="No turn or commit matches" /> : (
+                <ul className="history-hits" data-testid="history-entries">
+                  {growEntries.grown.map((e) => (
+                    <li key={`${e.kind}|${e.id}`}>
+                      <Icon name={e.kind === 'commit' ? 'git-commit' : 'comment'} />
+                      <time title={new Date(e.atMs).toLocaleString()}>{dayOf(e.atMs)} {time(e.atMs)}</time>
+                      <div>
+                        <p className="history-request">{e.title}</p>
+                        {e.outcome && <p className="history-answer">{e.outcome}</p>}
+                        {e.files.length > 0 && <p className="hint">{e.files.slice(0, 6).join(', ')}</p>}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {growEntries.end}
+            </PageCard>
+            <PageCard title="Chats" description="Requests and answers in any folder that hold these words.">
+              {chats.length === 0 ? <PageEmpty title="No chat matches" /> : (
+                <ul className="history-hits" data-testid="history-chats">
+                  {growChats.grown.map((c, i) => (
+                    <li key={`${c.session}|${c.atMs}|${i}`}>
+                      <Icon name="comment-discussion" />
+                      <time title={new Date(c.atMs).toLocaleString()}>{ago(c.atMs)}</time>
+                      <div>
+                        <p className="history-request">{c.snippet}</p>
+                        <p className="hint">{c.kind} · {folderName(c.project)} · session {c.session}</p>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {growChats.end}
+            </PageCard>
+          </>
+        )}
+      <PageCard title="Memories" description="Decisions, fixes, lessons and agent turns that match, by their words and, with semantic search on, by meaning.">
+        {recall.loading ? <Skeleton lines={3} /> : recall.error ? <PageEmpty title="The memories could not be searched">{recall.error.split('\n')[0]}</PageEmpty> : memories.length === 0 ? <PageEmpty title="No memory matches" /> : (
+          <ul className="history-hits" data-testid="history-memories">
+            {growMemories.grown.map((m) => (
+              <li key={m.id}>
+                <Icon name={m.kind === 'turn' ? 'comment' : 'lightbulb'} />
+                <time title={m.createdAt ? new Date(m.createdAt).toLocaleString() : ''}>{m.createdAt ? ago(m.createdAt) : ''}</time>
                 <div>
-                  <p className="history-request">{e.title}</p>
-                  {e.outcome && <p className="history-answer">{e.outcome}</p>}
-                  {e.files.length > 0 && <p className="hint">{e.files.slice(0, 6).join(', ')}</p>}
+                  <p className="history-request">{m.title}</p>
+                  {m.excerpt && m.excerpt !== m.title && <p className="history-answer">{m.excerpt}</p>}
+                  <p className="hint">{m.kind}{m.byMeaning ? ' · found by meaning' : ''}</p>
                 </div>
               </li>
             ))}
           </ul>
         )}
-        {growEntries.end}
+        {growMemories.end}
       </PageCard>
-      <PageCard title="Chats about it" description="Requests and answers in any folder that hold the topic's words.">
-        {chats.length === 0 ? <PageEmpty title="No chat matches" /> : (
-          <ul className="history-hits" data-testid="history-chats">
-            {growChats.grown.map((c, i) => (
-              <li key={`${c.session}|${c.atMs}|${i}`}>
-                <Icon name="comment-discussion" />
-                <time title={new Date(c.atMs).toLocaleString()}>{ago(c.atMs)}</time>
-                <div>
-                  <p className="history-request">{c.snippet}</p>
-                  <p className="hint">{c.kind} · {folderName(c.project)} · session {c.session}</p>
-                </div>
-              </li>
-            ))}
-          </ul>
-        )}
-        {growChats.end}
-      </PageCard>
-    </>
-  );
-}
-
-/** Memories stored in the period: decisions, fixes and lessons, by words or meaning. */
-function RecallInPeriod({ since, until }: { since: string; until: string }) {
-  const [draft, setDraft] = useState('');
-  const [words, setWords] = useState('');
-  const args = useMemo(() => (words ? { query: words, since, until, limit: 20 } : null), [words, since, until]);
-  const query = useQuery('ax_recall', args, { maxAgeMs: 30_000 });
-  return (
-    <PageCard title="Memories from this period" description="Search the decisions, fixes and lessons stored in the period. With an admitted model, a question finds memories by meaning too.">
-      <form className="filter-row" role="search" onSubmit={(e) => { e.preventDefault(); setWords(draft.trim()); }}>
-        <div className="search-field search-field--grow">
-          <Icon name="search" />
-          <input type="search" className="search-input" aria-label="Search memories in the period" placeholder="What are you looking for?" value={draft} onChange={(e) => setDraft(e.target.value)} />
-        </div>
-        <button type="submit" className="btn btn-sm">Search</button>
-      </form>
-      {words && (query.loading ? <Skeleton lines={3} /> : query.error ? <PageEmpty title="Recall failed">{query.error}</PageEmpty> : (
-        <Code className="history-recall" data-testid="history-recall" language="markdown" text={query.result?.text ?? ''} />
-      ))}
-    </PageCard>
+    </div>
   );
 }

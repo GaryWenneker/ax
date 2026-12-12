@@ -123,10 +123,21 @@ export function parseHistory(raw: unknown): HistoryAnswer | null {
 }
 
 /** The periods the page offers, with the words ax reads (English and Dutch work alike). */
-export const PERIODS = ['today', 'yesterday', 'this week', 'last week', 'last 30 days', 'this month', 'last month', 'custom'] as const;
+export const PERIODS = ['all', 'today', 'yesterday', 'this week', 'last week', 'last 30 days', 'this month', 'last month', 'custom'] as const;
 export type Period = typeof PERIODS[number];
 
 const DAY_MS = 86_400_000;
+
+/** The first day "All time" covers: before any ax history. */
+export const ALL_START = '2000-01-01';
+
+/** Empty windows in a row after which "All time" stops reading older weeks. */
+export const EMPTY_WINDOWS_TO_STOP = 12;
+
+/** The since/until a call sends for a period; nothing for "All time". */
+export function periodArgs(period: Period, start: string, end: string): Record<string, string> {
+  return period === 'all' ? {} : { since: start, until: end };
+}
 
 /** The first local day a period covers, for paging it in windows. */
 export function periodStart(period: Period, now: number, from: string): string {
@@ -134,6 +145,7 @@ export function periodStart(period: Period, now: number, from: string): string {
   const midnight = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
   const monday = midnight - ((d.getDay() + 6) % 7) * DAY_MS;
   switch (period) {
+    case 'all': return ALL_START;
     case 'today': return dayOf(midnight);
     case 'yesterday': return dayOf(midnight - DAY_MS);
     case 'this week': return dayOf(monday);
@@ -187,4 +199,46 @@ export function folderName(path: string | null): string {
   if (!path) return '';
   const parts = path.split(/[\\/]/).filter(Boolean);
   return parts[parts.length - 1] ?? path;
+}
+
+/** One memory a free-text search found: a decision, fix, lesson, or an agent turn. */
+export interface MemoryHit {
+  id: string;
+  kind: string;
+  title: string;
+  excerpt: string;
+  createdAt: number | null;
+  /** Found by meaning (semantic search), not only by its words. */
+  byMeaning: boolean;
+}
+
+/** The matches of an `ax_recall` answer. */
+export function parseRecall(raw: unknown): MemoryHit[] {
+  if (!isRecord(raw)) return [];
+  return list(raw.matches).filter(isRecord).map((m) => {
+    const why = isRecord(m.why) ? m.why : null;
+    const signals = why ? strings(why.signals) : strings(m.signals);
+    const created = typeof m.createdAt === 'number' ? m.createdAt : null;
+    return {
+      id: str(m.id), kind: str(m.kind), title: str(m.title) || str(m.id), excerpt: str(m.excerpt),
+      createdAt: created === null ? null : created < 1e12 ? created * 1000 : created,
+      byMeaning: signals.includes('semantic'),
+    };
+  }).filter((m) => m.id !== '');
+}
+
+const PERIOD_WORDS = /\b(vandaag|gisteren|eergisteren|deze week|vorige week|afgelopen week|deze maand|vorige maand|afgelopen maand|afgelopen \d+ dagen|laatste \d+ dagen|today|yesterday|this week|last week|past week|this month|last month|past month|(last|past) \d+ days)\b/i;
+const QUESTION_WORDS = /^(wat|wie|wanneer|waarom|hoe|welke|waar|heb|hebben|is|zijn|kun|kan|what|who|when|why|how|which|where|did|do|does|have|has|is|are|can)\b/i;
+
+/** The text names a period ("gisteren", "last week"); the server reads the period from it. */
+export function namesPeriod(text: string): boolean {
+  return PERIOD_WORDS.test(text);
+}
+
+/** The text reads as a question or a sentence, not a name to look up. */
+export function isQuestion(text: string): boolean {
+  const t = text.trim();
+  if (!t) return false;
+  if (t.endsWith('?') || namesPeriod(t) || QUESTION_WORDS.test(t)) return true;
+  return t.split(/\s+/).length >= 4;
 }

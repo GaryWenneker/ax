@@ -176,6 +176,29 @@ const DETAILS: readonly { name: string; route: string; ready?: (page: Page) => P
     },
   },
   {
+    // History: one box, a question in plain words, answered from all history and the memories.
+    name: 'ax-admin-detail-history-question', route: '/#/memory/history',
+    ready: async (page) => {
+      const frame = page.locator('.page-frame:not([hidden])');
+      await frame.getByRole('radio', { name: 'All time' }).click();
+      await frame.getByRole('searchbox', { name: 'Search all history' }).fill('why was the ledger total wrong?');
+      await frame.getByRole('button', { name: 'Search', exact: true }).click();
+      await expect(frame.getByTestId('history-answer')).toBeVisible();
+      await expect(frame.locator('.skeleton')).toHaveCount(0, { timeout: 30_000 });
+      await expect(frame.getByTestId('history-memories')).toContainText('Ledger total was off by one cent');
+    },
+  },
+  {
+    // Code → Search with a question: it points to History instead of finding no symbol.
+    name: 'ax-admin-detail-search-question', route: '/#/code/search',
+    ready: async (page) => {
+      const frame = page.locator('.page-frame:not([hidden])');
+      await frame.getByRole('searchbox', { name: 'Symbol search' }).fill('wat is er eergisteren gedaan?');
+      await frame.getByRole('button', { name: 'Run', exact: true }).click();
+      await expect(frame.getByTestId('search-in-history').or(frame.locator('.code-history-hint'))).toBeVisible({ timeout: 30_000 });
+    },
+  },
+  {
     // Agents → Import agents: agent files on this computer that Ax does not manage yet.
     name: 'ax-admin-agents-import', route: '/#/shared/agents',
     ready: async (page) => {

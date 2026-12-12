@@ -32,3 +32,10 @@
 .notes-list > li > .notes-body, .notes-list > li > .page-empty { grid-column: 1 / -1; }
 .notes-topic { background: none; border: 0; color: inherit; cursor: pointer; display: flex; gap: 6px; align-items: center; padding: 0; text-align: left; }
 .notes-buttons { display: flex; gap: 4px; }
+.history-ask { display: flex; gap: 8px; align-items: center; }
+.history-ask .search-field { flex: 1; }
+.history-ask .search-input { font-size: 1.05em; }
+.history-periods { align-items: center; }
+.history-periods .hint { margin-left: 8px; }
+.history-more-filters > summary { cursor: pointer; color: var(--text-secondary, #9aa); font-size: 0.9em; }
+.history-more-filters[open] > summary { margin-bottom: 8px; }

@@ -541,16 +541,26 @@ To find memories by meaning instead of by their words, see [Semantic search](/gu
 
 #### History in AX Admin
 
-**Persistent Memory → History** (`/memory/history`) shows the same overview in the browser:
+**Persistent Memory → History** (`/memory/history`) shows the same in the browser, with one search box at the top:
 
-- period buttons: **Today**, **Yesterday**, **This week**, **Last week**, **Last 30 days**, **This month**, **Last month** and **Dates** for a range of your own;
-- a field for a topic, a file or a symbol;
-- filters for agent, folder or project, commit and session;
-- per day, the chats with their requests and answers, and the commits;
-- older weeks load while you scroll;
-- **Memories from this period**: a search in the memories written in the chosen period.
+- Ask in your own words, in Dutch or English: "wat heb ik gisteren gedaan?", "why was the ledger total wrong?", a topic, a file, a symbol or a commit.
+- The box searches all history at once: agent turns, commits, chats from every folder, and the memories (decisions, fixes, lessons). Memories are found by their words and, with [semantic search](/guides/semantic-search/) on, by meaning; such a hit says **found by meaning**.
+- A period in the question ("gisteren", "vorige week", "last 3 days") is understood and shows those days.
+- The period buttons narrow the search: **All time** (the default), **Today**, **Yesterday**, **This week**, **Last week**, **Last 30 days**, **This month**, **Last month** and **Dates** for a range of your own.
+- With an empty box, the page lists every chat and commit day by day, newest first; older weeks load while you scroll.
+- **Filters** opens fields for agent, folder or project, commit and session.
 
-![AX Admin History: per day the chats and commits of a period, with filters](/screenshots/ax-admin-page-memory-history.png)
+![AX Admin History: one search box over all history, with the period buttons](/screenshots/ax-admin-page-memory-history.png)
+
+A question, answered from all history and the memories:
+
+![AX Admin History: a question in plain words, with the memories that answer it](/screenshots/ax-admin-detail-history-question.png)
+
+**Code → Search** finds names in the code. A question typed there ("wat is er eergisteren gedaan?") is recognised, and **Search in History** asks it on the History page:
+
+![AX Admin Search: a question is sent to History](/screenshots/ax-admin-detail-search-question.png)
+
+Over MCP, `ax_history` with `format: "json"` returns the answer's JSON as its text, so a long answer kept in the context cache reads back as data through `ax_expand`.
 
 ### Chats from every folder
 

@@ -382,7 +382,9 @@ Sessions:
 
 History:
 
-![ax-admin History: per day the chats and commits of a period, with filters](/screenshots/ax-admin-page-memory-history.png)
+![ax-admin History: one search box over all history, with the period buttons](/screenshots/ax-admin-page-memory-history.png)
+
+![ax-admin History: a question in plain words, answered from chats, commits and memories](/screenshots/ax-admin-detail-history-question.png)
 
 Project memory:
 

@@ -4,6 +4,7 @@ import {
   NO_HIT_FILTER, baseName, facetsOf, filterHits, groupHits, isCodeKind, kindIcon, kindLabel, matchParts, pushRecent, searchFrom, toggled,
   type Facet, type GroupBy, type HitFilter, type SymbolHit,
 } from '../searchModel';
+import { isQuestion } from '../historyModel';
 import { useNavigation, usePersistentState, useQuery } from '../store/hooks';
 import { Segmented } from '../ui/Controls';
 import CountUp from '../ui/CountUp';
@@ -123,7 +124,10 @@ export function SearchPage() {
 
   const searching = query.loading || (draft.trim().length >= MIN_CHARS && draft.trim() !== term);
   const failed = query.result?.isError === true || (query.error !== null && !query.result);
-  const noMatchText = answer && hits.length === 0 && !answer.structured && query.result && !/\(no matches\)/.test(query.result.text) ? query.result.text.trim() : '';
+  const noMatchText = answer && hits.length === 0 && !answer.structured && query.result && !/\(no matches\)/.test(query.result.text) && !/^\[ax (cache hit|context cache)\]/.test(query.result.text.trimStart()) ? query.result.text.trim() : '';
+  // A question in plain words is about history, not a symbol name.
+  const asksHistory = isQuestion(term);
+  const toHistory = () => nav.go('memory-history', term);
 
   return (
     <PageShell className="page--wide page--fill code-page">
@@ -173,6 +177,13 @@ export function SearchPage() {
         </div>
       )}
 
+      {term && asksHistory && hits.length > 0 && (
+        <div className="callout callout--info code-history-hint" role="note">
+          <Icon name="history" /> <span>Asking what was done? History searches all chats, commits and memories.</span>
+          <button type="button" className="btn btn-subtle btn-sm" onClick={toHistory}>Search in History</button>
+        </div>
+      )}
+
       {!term ? (
         <Idle recent={recent} onPick={run} />
       ) : (
@@ -196,8 +207,13 @@ export function SearchPage() {
               ) : (
                 <div data-testid="tool-result" data-outcome="ok" className="code-results-body">
                   {hits.length === 0 ? (
-                    <PageEmpty title={`Nothing found for “${term}”`}>
-                      {noMatchText ? <pre className="code-fallback">{noMatchText}</pre> : <span className="hint">Try a shorter name, or part of it.</span>}
+                    <PageEmpty title={asksHistory ? 'This reads as a question' : `Nothing found for “${term}”`}>
+                      {asksHistory ? (
+                        <>
+                          <span className="hint">Search finds names in the code. Questions about what was done, and when, are answered by History, which searches all chats, commits and memories.</span>
+                          <button type="button" className="btn btn-sm" data-testid="search-in-history" onClick={toHistory}><Icon name="history" /> Search in History</button>
+                        </>
+                      ) : noMatchText ? <Code className="code-fallback" language="markdown" text={noMatchText} /> : <span className="hint">Try a shorter name, or part of it.</span>}
                     </PageEmpty>
                   ) : shown.length === 0 ? (
                     <PageEmpty title="No results with these filters">

@@ -3178,9 +3178,20 @@ async fn recall(ax: &mut Ax, params: Value) -> Result<Value, String> {
     } else {
         crate::smart_output::memory_results(&matches)
     };
-    let mut matches = ax_memory::matches_with_origin(ax.db_pool(), &matches)
+    let found = matches;
+    let mut matches = ax_memory::matches_with_origin(ax.db_pool(), &found)
         .await
         .map_err(|e| e.to_string())?;
+    // A page lists the matches without parsing the text: title and when.
+    for (value, hit) in matches.iter_mut().zip(found.iter()) {
+        if let Some(object) = value.as_object_mut() {
+            object.insert("title".into(), json!(hit.memory.title));
+            object.insert("createdAt".into(), json!(hit.memory.created_at));
+            if let Some(why) = hit.why.as_ref() {
+                object.entry("why").or_insert_with(|| json!(why));
+            }
+        }
+    }
     ax_usage::fill_origins(ax.project_root(), &mut matches).await;
     // The text names the session and turn of each memory that has them, so a
     // reader of the text alone can go on to `ax_sessions get` or `ax_history`.
@@ -3254,7 +3265,13 @@ async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
         let answer =
             ax_usage::work_overview::answer_history(ax.db_pool(), ax.project_root(), &ask).await?;
         let mut value = answer.value;
-        value["text"] = json!(answer.text);
+        // format=json: the text is the JSON itself, so a long answer that is kept
+        // in the context cache still reads back as data through ax_expand.
+        value["text"] = if params.get("format").and_then(Value::as_str) == Some("json") {
+            json!(serde_json::to_string(&value).map_err(|e| e.to_string())?)
+        } else {
+            json!(answer.text)
+        };
         return Ok(value);
     }
     let plan = ax_usage::work_overview::plan_history(

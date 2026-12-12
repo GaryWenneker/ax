@@ -46,3 +46,41 @@ test('empty filters are left out', () => {
   assert.deepEqual(filterArgs({ agent: ' copilot ', folder: '', commit: 'd3a2', session: '' }), { agent: 'copilot', commit: 'd3a2' });
   assert.deepEqual(groupByDay([], []), []);
 });
+
+test('"All time" sends no period, other periods send their days', async () => {
+  const { periodArgs, periodStart, ALL_START } = await import('./historyModel.ts');
+  assert.deepEqual(periodArgs('all', ALL_START, '2026-12-12'), {});
+  assert.deepEqual(periodArgs('last week', '2026-11-30', '2026-12-06'), { since: '2026-11-30', until: '2026-12-06' });
+  assert.equal(periodStart('all', Date.now(), ''), ALL_START);
+});
+
+test('recall matches read with title, excerpt, time and whether meaning found them', async () => {
+  const { parseRecall } = await import('./historyModel.ts');
+  const hits = parseRecall({ matches: [
+    { id: 'a', kind: 'bug_fix', title: 'SQLite lock', excerpt: 'Writers waited', createdAt: 1765400000, why: { signals: ['fts', 'semantic'] } },
+    { id: 'b', kind: 'turn', createdAt: 1765400000000 },
+    { kind: 'x' },
+  ] });
+  assert.equal(hits.length, 2);
+  assert.equal(hits[0]?.byMeaning, true);
+  assert.equal(hits[0]?.createdAt, 1765400000000);
+  assert.equal(hits[1]?.title, 'b');
+  assert.equal(hits[1]?.byMeaning, false);
+  assert.deepEqual(parseRecall(null), []);
+  // The server's lean form carries the signals beside the match.
+  assert.equal(parseRecall({ matches: [{ id: 'c', title: 'T', signals: ['semantic'] }] })[0]?.byMeaning, true);
+});
+
+test('questions and period words are told apart from names to look up', async () => {
+  const { isQuestion, namesPeriod } = await import('./historyModel.ts');
+  assert.equal(isQuestion('wat is er eergisteren gedaan?'), true);
+  assert.equal(isQuestion('wat heb ik gisteren gedaan'), true);
+  assert.equal(isQuestion('what changed last week'), true);
+  assert.equal(isQuestion('release flow for windows arm'), true);
+  assert.equal(isQuestion('parseHistory'), false);
+  assert.equal(isQuestion('callTool api'), false);
+  assert.equal(isQuestion(''), false);
+  assert.equal(namesPeriod('wat heb ik gisteren gedaan?'), true);
+  assert.equal(namesPeriod('afgelopen 3 dagen'), true);
+  assert.equal(namesPeriod('hoe werkt de release?'), false);
+});

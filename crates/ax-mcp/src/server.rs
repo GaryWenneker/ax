@@ -3132,6 +3132,34 @@ mod reuse_integration {
     }
 
     #[tokio::test]
+    async fn history_json_text_and_recall_titles_serve_a_page() {
+        let _home = isolated_home();
+        let (_dir, mut engine) = fixture().await;
+        let history = call(
+            &mut engine,
+            "ax_history",
+            json!({"since":"2026-11-30","until":"2026-12-06","format":"json"}),
+        )
+        .await;
+        // The text is the answer's JSON, so a cached answer still reads back as data.
+        let parsed: Value = serde_json::from_str(text(&history).trim()).expect("json text");
+        assert!(parsed.get("chats").is_some() && parsed.get("commits").is_some());
+        call(
+            &mut engine,
+            "ax_remember",
+            json!({"title":"Ledger total off by a cent","body":"The ledger summed floats."}),
+        )
+        .await;
+        let recall = call(&mut engine, "ax_recall", json!({"query":"ledger total"})).await;
+        let first = &recall["structuredContent"]["matches"][0];
+        assert_eq!(first["title"], "Ledger total off by a cent");
+        assert!(first["createdAt"].as_i64().is_some());
+        assert!(!recall["structuredContent"]
+            .to_string()
+            .contains("summed floats"));
+    }
+
+    #[tokio::test]
     async fn explicit_session_changes_resend_policy_and_text_contains_directive_questions() {
         let _guard = env_lock().await;
         let _home = isolated_home();
