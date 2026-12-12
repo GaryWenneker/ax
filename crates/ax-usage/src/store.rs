@@ -253,6 +253,17 @@ CREATE TABLE IF NOT EXISTS ax_session_migration (
   report_json TEXT NOT NULL,
   PRIMARY KEY (project_id, run_id)
 );
+
+-- File-token cache counters of every ax process, added up. Each process
+-- keeps its cache in memory, so without this a server that never counts tokens
+-- itself (the one AX Admin asks) always reported 0 hits and 0 misses.
+CREATE TABLE IF NOT EXISTS file_token_cache_counters (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  hits INTEGER NOT NULL DEFAULT 0,
+  misses INTEGER NOT NULL DEFAULT 0,
+  evictions INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL
+);
 ";
 
 const MIGRATION_DROP_TOKEN_USAGE: &str = "DROP TABLE IF EXISTS token_usage";
@@ -934,5 +945,34 @@ mod tests {
         // Every additive column already exists: the rerun must still succeed.
         let pool = open_pool_at(&path).await.unwrap();
         pool.close().await;
+    }
+}
+
+#[cfg(test)]
+mod schema_split_tests {
+    use super::*;
+
+    /// The schema runner splits on `;`. A `;` inside a `--` comment cuts a
+    /// statement in two and every usage database open fails.
+    #[test]
+    fn no_schema_comment_holds_a_semicolon() {
+        for schema in [SCHEMA, PRICING_SCHEMA] {
+            for line in schema.lines() {
+                if let Some(comment) = line.trim_start().strip_prefix("--") {
+                    assert!(!comment.contains(';'), "`;` in schema comment: {line}");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_fresh_usage_database_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = open_pool_at(&dir.path().join("usage.db")).await.unwrap();
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM file_token_cache_counters")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(n, 0);
     }
 }

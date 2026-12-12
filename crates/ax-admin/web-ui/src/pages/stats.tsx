@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { Tool } from '../api';
+import { callTool, type Tool } from '../api';
+import { useActiveConnection } from '../activeConnection';
 import Badge from '../components/Badge';
 import { compact } from '../logModel';
 import { ago } from '../memoryModel';
-import { bytes, cacheStatusFrom, freshness, indexStatsFrom, percent, topRows, type Freshness, type Row } from '../statsModel';
+import { bytes, cacheStatusFrom, freshness, indexStatsFrom, lastKnownCurrent, outcomeLine, percent, runOutcomeFrom, topRows, type Freshness, type IndexStats, type Row } from '../statsModel';
 import { languageSlot } from '../filesModel';
-import { useNavigation, useQuery } from '../store/hooks';
+import { useNavigation, useQuery, useToast } from '../store/hooks';
 import CountUp from '../ui/CountUp';
 import Icon from '../ui/Icon';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
@@ -27,13 +28,23 @@ export function useNow(everyMs = 30_000): number {
 
 const FRESH_LABEL: Readonly<Record<Freshness, string>> = { fresh: 'up to date', recent: 'today', stale: 'stale', unknown: 'never indexed' };
 
-/** A pulsing dot and "updated 3 min ago". */
-export function FreshnessPill({ at, now }: { at: number | null; now: number }) {
+/**
+ * A pulsing dot and "checked 3 min ago". Freshness goes by when a sync last
+ * confirmed the index, not by the last change: an index of files nobody edited
+ * is current, however old its newest write.
+ */
+export function FreshnessPill({ stats, now }: { stats: Pick<IndexStats, 'lastUpdated' | 'lastChecked'>; now: number }) {
+  const at = lastKnownCurrent(stats);
   const state = freshness(at, now);
+  const checked = stats.lastChecked !== null && stats.lastChecked > 0 && stats.lastChecked >= (stats.lastUpdated ?? 0);
+  const title = [
+    stats.lastChecked ? `Last checked against the files: ${new Date(stats.lastChecked).toLocaleString(UI_LOCALE)}` : null,
+    stats.lastUpdated ? `Last change in the index: ${new Date(stats.lastUpdated).toLocaleString(UI_LOCALE)}` : null,
+  ].filter(Boolean).join('\n');
   return (
-    <span className={`env-fresh env-fresh--${state}`} title={at ? new Date(at).toLocaleString(UI_LOCALE) : undefined}>
+    <span className={`env-fresh env-fresh--${state}`} title={title || undefined}>
       <span className="env-fresh-dot" aria-hidden="true" />
-      <span>{at ? `Updated ${ago(at, now)}` : 'Not indexed yet'}</span>
+      <span>{at ? `${checked ? 'Checked' : 'Updated'} ${ago(at, now)}` : 'Not indexed yet'}</span>
       <span className="env-fresh-state">{FRESH_LABEL[state]}</span>
     </span>
   );
@@ -135,9 +146,30 @@ export function StatsPage({ tools }: { tools: readonly Tool[] }) {
   const languages = useMemo(() => topRows(stats?.languages ?? [], 9), [stats]);
   const languageTotal = languages.reduce((sum, row) => sum + row.value, 0);
   const edgeTotal = (stats?.edgeKinds ?? []).reduce((sum, row) => sum + row.value, 0);
-  const refreshing = statusQ.refreshing || cacheQ.refreshing;
+  const connection = useActiveConnection();
+  const toast = useToast();
+  const canSync = has('ax_sync');
+  const [syncing, setSyncing] = useState(false);
+  const refreshing = syncing || statusQ.refreshing || cacheQ.refreshing;
 
-  const refresh = () => {
+  // With `ax_sync` allowed, "Refresh now" first checks the index against the
+  // files (a sync only re-reads what changed), then reloads the numbers.
+  // Reloading alone showed the same numbers and looked like it did nothing.
+  const refresh = async () => {
+    if (syncing) return;
+    if (canSync) {
+      setSyncing(true);
+      try {
+        const result = await callTool(connection.id, 'ax_sync', {});
+        const outcome = runOutcomeFrom(result.structuredContent, result.text);
+        if (result.isError) toast('err', `Sync failed: ${result.text.slice(0, 200)}`);
+        else toast('ok', outcome.filesIndexed === 0 ? 'Index checked: no files changed.' : `Index synced: ${outcomeLine(outcome)}.`);
+      } catch (e) {
+        toast('err', e instanceof Error ? `Sync failed: ${e.message}` : 'Sync failed');
+      } finally {
+        setSyncing(false);
+      }
+    }
     void statusQ.refetch();
     void cacheQ.refetch();
   };
@@ -150,9 +182,10 @@ export function StatsPage({ tools }: { tools: readonly Tool[] }) {
         subtitle="Files, symbols and links in the index, their languages, freshness and caches. Refreshes every 30 seconds."
         actions={
           <>
-            {stats && <FreshnessPill at={stats.lastUpdated} now={now} />}
-            <button type="button" className="btn btn-secondary btn-sm" onClick={refresh} aria-busy={refreshing}>
-              <Icon name="refresh" className={refreshing ? 'env-spin' : ''} /> Refresh now
+            {stats && <FreshnessPill stats={stats} now={now} />}
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => void refresh()} aria-busy={refreshing}
+              title={canSync ? 'Sync the files that changed, then reload these numbers' : 'Reload these numbers'}>
+              <Icon name="refresh" className={refreshing ? 'env-spin' : ''} /> {syncing ? 'Syncing…' : 'Refresh now'}
             </button>
           </>
         }

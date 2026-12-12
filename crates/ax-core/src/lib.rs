@@ -290,6 +290,10 @@ impl Ax {
             }
             Err(e) => Err(e),
         };
+        if result.is_ok() {
+            // Before the lock goes: "checked" means this run saw the disk.
+            let _ = self.queries.record_index_check().await;
+        }
         let _ = self.file_lock.release();
         if result.is_ok() {
             let _ = ax_policy::index_policy(self.db.pool(), &self.project_root, false).await;
@@ -348,6 +352,10 @@ impl Ax {
             }
             Err(e) => Err(e),
         };
+        if result.is_ok() {
+            // Before the lock goes: "checked" means this run saw the disk.
+            let _ = self.queries.record_index_check().await;
+        }
         let _ = self.file_lock.release();
         if result.is_ok() {
             let _ = ax_policy::index_policy(self.db.pool(), &self.project_root, false).await;
@@ -1681,5 +1689,42 @@ mod global_skill_cache_tests {
             "a write must change the stamp"
         );
         pool.close().await;
+    }
+}
+
+#[cfg(test)]
+mod index_check_tests {
+    use super::*;
+
+    /// A sync that finds nothing to change still confirms the index current:
+    /// `last_checked` moves, `last_updated` (the newest node write) does not.
+    #[tokio::test]
+    async fn a_sync_without_changes_records_the_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(
+            root.join("src/app.ts"),
+            "export function a() { return 1; }\n",
+        )
+        .unwrap();
+        let mut ax = Ax::init(root).await.unwrap();
+        let quiet = IndexOptions {
+            quiet: true,
+            ..IndexOptions::default()
+        };
+        ax.index_all(quiet.clone(), None).await.unwrap();
+        let first = ax.get_stats().await.unwrap();
+        let first_check = first.last_checked.expect("index_all records a check");
+
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let synced = ax.sync(quiet, None).await.unwrap();
+        assert_eq!(synced.files_indexed, 0);
+        let second = ax.get_stats().await.unwrap();
+        assert_eq!(second.last_updated, first.last_updated, "nothing changed");
+        assert!(
+            second.last_checked.unwrap() > first_check,
+            "but the check moved"
+        );
     }
 }

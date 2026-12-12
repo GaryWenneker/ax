@@ -267,6 +267,68 @@ pub fn token_cache_status() -> TokenCacheStatus {
     }
 }
 
+/// Counter values of this process already added to `file_token_cache_counters`.
+static FLUSHED_HITS: AtomicU64 = AtomicU64::new(0);
+static FLUSHED_MISSES: AtomicU64 = AtomicU64::new(0);
+static FLUSHED_EVICTIONS: AtomicU64 = AtomicU64::new(0);
+
+fn flush_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+/// Adds this process's file-token cache counts since its last flush to the
+/// shared totals in the usage database. Every process that counts tokens (an
+/// `ax tool` call, a stdio MCP server, a hook) calls this when it records a
+/// call, so the totals cover all of them. Never fails a caller.
+pub async fn flush_token_cache_counters(pool: &sqlx::SqlitePool) {
+    let _one = flush_lock().lock().await;
+    let hits = TOKEN_CACHE_HITS.load(Ordering::Relaxed);
+    let misses = TOKEN_CACHE_MISSES.load(Ordering::Relaxed);
+    let evictions = TOKEN_CACHE_EVICTIONS.load(Ordering::Relaxed);
+    let delta = (
+        hits.saturating_sub(FLUSHED_HITS.load(Ordering::Relaxed)),
+        misses.saturating_sub(FLUSHED_MISSES.load(Ordering::Relaxed)),
+        evictions.saturating_sub(FLUSHED_EVICTIONS.load(Ordering::Relaxed)),
+    );
+    if delta == (0, 0, 0) {
+        return;
+    }
+    let written = sqlx::query(
+        "INSERT INTO file_token_cache_counters (id, hits, misses, evictions, updated_at)
+         VALUES (1, ?1, ?2, ?3, ?4)
+         ON CONFLICT(id) DO UPDATE SET hits = hits + excluded.hits,
+             misses = misses + excluded.misses,
+             evictions = evictions + excluded.evictions,
+             updated_at = excluded.updated_at",
+    )
+    .bind(delta.0 as i64)
+    .bind(delta.1 as i64)
+    .bind(delta.2 as i64)
+    .bind(chrono::Utc::now().timestamp_millis())
+    .execute(pool)
+    .await;
+    if written.is_ok() {
+        FLUSHED_HITS.store(hits, Ordering::Relaxed);
+        FLUSHED_MISSES.store(misses, Ordering::Relaxed);
+        FLUSHED_EVICTIONS.store(evictions, Ordering::Relaxed);
+    }
+}
+
+/// The file-token cache counters of every process, after flushing this one's:
+/// `(hits, misses, evictions)`. `None` when the table cannot be read.
+pub async fn shared_token_cache_counters(pool: &sqlx::SqlitePool) -> Option<(u64, u64, u64)> {
+    flush_token_cache_counters(pool).await;
+    let row: Option<(i64, i64, i64)> = sqlx::query_as(
+        "SELECT hits, misses, evictions FROM file_token_cache_counters WHERE id = 1",
+    )
+    .fetch_optional(pool)
+    .await
+    .ok()?;
+    let (h, m, e) = row.unwrap_or((0, 0, 0));
+    Some((h.max(0) as u64, m.max(0) as u64, e.max(0) as u64))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TokenCacheStatus {
     pub entries: usize,
@@ -280,6 +342,33 @@ pub struct TokenCacheStatus {
 
 #[cfg(test)]
 mod tests {
+
+    /// Hits and misses reach the shared table, so a process that never counts
+    /// tokens itself (the server AX Admin asks) still reports them.
+    #[tokio::test]
+    async fn counters_are_shared_through_the_usage_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = crate::store::open_pool_at(&dir.path().join("usage.db"))
+            .await
+            .unwrap();
+        let before = shared_token_cache_counters(&pool).await.unwrap();
+        let file = dir.path().join("shared.rs");
+        std::fs::write(&file, "fn shared() {}\n").unwrap();
+        count_file_tokens(&file).unwrap();
+        count_file_tokens(&file).unwrap();
+        let after = shared_token_cache_counters(&pool).await.unwrap();
+        assert!(
+            after.0 > before.0,
+            "a hit is counted: {before:?} -> {after:?}"
+        );
+        assert!(
+            after.1 > before.1,
+            "a miss is counted: {before:?} -> {after:?}"
+        );
+        // A second read adds nothing twice.
+        let again = shared_token_cache_counters(&pool).await.unwrap();
+        assert!(again.0 >= after.0 && again.1 >= after.1);
+    }
     use super::*;
 
     #[test]

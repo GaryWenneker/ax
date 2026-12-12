@@ -2162,6 +2162,26 @@ test('E6, E9: every operation asks first, runs on the environment, and its new c
   await expect(await search(page, 'remote_fixture')).toContainText('remote_fixture');
 });
 
+test('index stats: Refresh now syncs, the pill says when the index was checked, and stored source never passes 100%', async ({ page }) => {
+  const syncsBefore = await callCount(page, 'ax_sync');
+  await page.goto('/#/activity/stats');
+  const pill = visible(page).locator('.env-fresh');
+  await expect(pill).toBeVisible();
+  await visible(page).getByRole('button', { name: 'Refresh now' }).click();
+  // An admin connection may sync: the button checks the files, then reloads the numbers.
+  await expect(page.getByText(/Index (checked: no files changed|synced: )/)).toBeVisible();
+  await expect(pill).toContainText(/Checked (just now|\d+ (s|sec|min))/);
+  await expect(pill).toContainText('up to date');
+  await expect(visible(page).getByRole('button', { name: 'Refresh now' })).toBeEnabled();
+  const ring = visible(page).getByRole('img', { name: /^Source stored: \d+ percent$/ });
+  if (await ring.count()) {
+    const percentShown = Number((await ring.getAttribute('aria-label'))?.match(/(\d+) percent/)?.[1]);
+    expect(percentShown).toBeLessThanOrEqual(100);
+  }
+  await shot(page, 'index-stats-refresh');
+  expect(await callCount(page, 'ax_sync')).toBe(syncsBefore + 1);
+});
+
 test('A7: removing connections deletes them, another one becomes active, and the last removal returns to the connect screen', async ({ page }) => {
   await page.goto('/');
   const remove = async (name: RegExp) => {

@@ -61,8 +61,10 @@ export interface IndexStats {
   nodes: number;
   edges: number;
   dbSizeBytes: number | null;
-  /** Newest index write, in milliseconds. */
+  /** Newest index write, in milliseconds: when the graph last changed. */
   lastUpdated: number | null;
+  /** Last sync or index, also one that changed nothing: when the index was last confirmed current. */
+  lastChecked: number | null;
   unresolved: number | null;
   resolution: { total: number; resolved: number; unresolved: number } | null;
   source: { stored: number; expected: number } | null;
@@ -106,6 +108,7 @@ export function indexStatsFrom(structured: unknown, text = ''): IndexStats | nul
     edges: edges ?? 0,
     dbSizeBytes: num(pick(s, 'dbSizeBytes', 'db_size_bytes')),
     lastUpdated,
+    lastChecked: toMillis(pick(s, 'lastChecked', 'last_checked')),
     unresolved: num(pick(s, 'unresolvedRefCount', 'unresolved_ref_count')),
     resolution: total !== null && total > 0
       ? { total, resolved: resolved ?? 0, unresolved: num(pick(s, 'resolutionUnresolved', 'resolution_unresolved')) ?? Math.max(0, total - (resolved ?? 0)) }
@@ -219,6 +222,12 @@ export function freshness(at: number | null, now = Date.now()): Freshness {
   if (age < 3_600_000) return 'fresh';
   if (age < 86_400_000) return 'recent';
   return 'stale';
+}
+
+/** When the index was last known current: the later of its last check and its last change. */
+export function lastKnownCurrent(stats: Pick<IndexStats, 'lastUpdated' | 'lastChecked'>): number | null {
+  const times = [stats.lastUpdated, stats.lastChecked].filter((t): t is number => t !== null && t > 0);
+  return times.length > 0 ? Math.max(...times) : null;
 }
 
 /** Share in percent, 0 when there is no whole. */

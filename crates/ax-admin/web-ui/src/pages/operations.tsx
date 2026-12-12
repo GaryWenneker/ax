@@ -405,7 +405,7 @@ export function OperationsPage({ tools }: { tools: readonly Tool[] }) {
         eyebrow="System"
         title="Index & sync"
         subtitle={`Keeps the index of ${connection.name} current. Every operation asks first and runs on the environment; one runs at a time per project and a second one waits.`}
-        actions={stats ? <FreshnessPill at={stats.lastUpdated} now={now} /> : undefined}
+        actions={stats ? <FreshnessPill stats={stats} now={now} /> : undefined}
       />
 
       <div className="env-ops-layout">
