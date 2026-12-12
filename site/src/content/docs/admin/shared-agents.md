@@ -5,6 +5,8 @@ description: "Agent definitions for the IDE: model, tools and state, the file in
 
 Policy > Agents (Pro mode) lists every agent definition with its model, tools and state, and whether its file in `.claude/agents` is written or in conflict. It needs `ax_agents`. See [Agents, schedules and workflows](/guides/agent-orchestration/).
 
+![Agents in the light theme](/screenshots/ax-admin-page-shared-agents-light.png)
+
 ## The list and an agent
 
 Choose an agent to see its definition, runs, schedules and versions on one page. **From a template** and **New agent** add one; **Import agents** takes agent files that policy does not hold yet.

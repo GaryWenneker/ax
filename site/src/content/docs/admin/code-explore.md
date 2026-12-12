@@ -5,6 +5,8 @@ description: "Ask how something works and get the source that matters, with the 
 
 Code > Explore takes a question about the code and answers with the symbols that matter, ranked, with their source and the path between them. It needs `ax_explore`.
 
+![Explore in the light theme](/screenshots/ax-admin-page-code-explore-light.png)
+
 ## Ask
 
 Type a question; the suggestions under the box are examples. Earlier questions stay in the panel on the right.

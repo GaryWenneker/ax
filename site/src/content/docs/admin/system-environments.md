@@ -5,6 +5,8 @@ description: "Every ax on this computer: start, stop, restart, switch."
 
 System > Environments lists every ax on this computer, with folder, port, status, pid, version, uptime and health. It is always shown. See [Environments](/guides/remote-admin/#environments-every-ax-on-this-computer).
 
+![Environments in the light theme](/screenshots/ax-admin-page-system-environments-light.png)
+
 ## The list
 
 Your environments, and other ax on this computer that announce themselves. Start, stop, restart and switch AX Admin to one.

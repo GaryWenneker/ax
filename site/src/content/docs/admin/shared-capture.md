@@ -5,6 +5,8 @@ description: "Turn a sentence such as \"Always \u2026\" into a rule."
 
 Policy > Capture (Pro mode) turns a sentence into a rule. It needs `ax_policy_capture`; saving needs write access. Agents do the same when you state a durable rule in chat.
 
+![Capture in the light theme](/screenshots/ax-admin-page-shared-capture-light.png)
+
 ## Type the rule
 
 Type a sentence the way you would say it. The examples under the box show the kind of sentence that works.

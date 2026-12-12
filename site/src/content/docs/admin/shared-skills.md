@@ -5,6 +5,8 @@ description: "Workflows handed to agents: every skill with its text, triggers an
 
 Policy > Skills lists every skill the connected Ax hands to agents, with its description, triggers and source. It needs `ax_skill`. See [Optional skills and rules](/guides/skills-and-rules/).
 
+![Skills in the light theme](/screenshots/ax-admin-page-shared-skills-light.png)
+
 ## The list
 
 Each skill shows its path, its source and whether it is on. Counters show the total, how many are on and how many always apply.

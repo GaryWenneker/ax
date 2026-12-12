@@ -5,6 +5,8 @@ description: "What runs now, what is blocked, and whether runs can execute here.
 
 Orchestration > Overview answers one question first: can runs execute here? It belongs to the optional module [agent orchestration](/guides/agent-orchestration/#ax-admin-and-remote-mcp) and appears in Pro mode while that module is on (Settings > Optional modules), with the admin grant (`ax_orchestration`).
 
+![Orchestration overview in the light theme](/screenshots/ax-admin-page-agent-overview-light.png)
+
 ## Can runs execute?
 
 The module, the orchestration service, the vendor runtimes and the kill switch, each with its state. **Stop everything** turns the kill switch on.

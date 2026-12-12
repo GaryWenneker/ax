@@ -5,6 +5,8 @@ description: "What was called and answered, secrets masked, with the tokens it c
 
 Activity > Call log (Pro mode) lists the MCP calls handled for this project. It needs `ax_logs` with the admin grant. See [MCP Logging & Quality](/guides/mcp-quality/).
 
+![Call log in the light theme](/screenshots/ax-admin-page-activity-logs-light.png)
+
 ## The list
 
 Time, tool, result, duration, tokens and characters sent, tokens saved and file reads avoided. Filter by tool, session or failures. Calls an ax part made itself carry the tag **internal** and count in no total.
