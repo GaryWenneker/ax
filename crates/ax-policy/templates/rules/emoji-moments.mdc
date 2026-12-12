@@ -1,0 +1,13 @@
+---
+id: emoji-moments
+level: WARNING
+alwaysApply: true
+tags: ["chat", "emoji", "style"]
+priority: 40
+---
+# Emoji only at fixed moments
+
+At most one emoji per answer, at the start of one status line, and only for:
+✅ task done · 🟢 build/tests passed · 🔴 build/tests failed · ⚠️ warning, risk or irreversible step · ✋ waiting for the user's decision or password · 🔄 restart or install.
+
+Never in explanations, code, commits, PRs, docs, or mid-sentence.

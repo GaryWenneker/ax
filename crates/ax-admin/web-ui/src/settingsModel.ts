@@ -1,6 +1,8 @@
 // What the Settings page knows without React: how an `ax_settings` answer is
 // read, which rows a section shows, what changed, and what may be sent.
 
+import { CHAT_KEYS, parseChatStyle, type ChatStyle } from './chatStyleModel.ts';
+
 export type SettingValue = string | number | boolean | null;
 export type SettingKind = 'boolean' | 'integer' | 'number' | 'string' | 'enum' | 'timezone' | 'envName' | 'text';
 /** Where a value is kept: the machine decides, a project only restricts. */
@@ -53,6 +55,8 @@ export interface SettingsData {
   modules: { orchestration: ModuleFacts | null };
   /** Where a personal setting's value comes from (`.ax/settings.json`, `ax.json`, `default`), per key. */
   sources: Record<string, string>;
+  /** Emoji in answers, edited in its own section; `null` from an older server. */
+  chat: ChatStyle | null;
 }
 
 export interface RemoteFacts {
@@ -154,7 +158,8 @@ function parseRemote(raw: unknown): RemoteFacts | null {
 /** Reads the structured answer of `ax_settings`. `null` when it is not one. */
 export function parseSettings(raw: unknown): SettingsData | null {
   if (!isRecord(raw) || !isRecord(raw.settings) || !Array.isArray(raw.schema)) return null;
-  const schema = raw.schema.map(parseDef).filter((def): def is SettingDef => def !== null);
+  // The chat settings have their own section (Chat style), not generic rows.
+  const schema = raw.schema.map(parseDef).filter((def): def is SettingDef => def !== null && !CHAT_KEYS.includes(def.key));
   const settings: Record<string, SettingValue> = {};
   for (const def of schema) {
     const value = raw.settings[def.key];
@@ -173,6 +178,7 @@ export function parseSettings(raw: unknown): SettingsData | null {
     sources: isRecord(raw.sources)
       ? Object.fromEntries(Object.entries(raw.sources).filter((e): e is [string, string] => typeof e[1] === 'string' && e[1] !== ''))
       : {},
+    chat: parseChatStyle(raw),
   };
 }
 

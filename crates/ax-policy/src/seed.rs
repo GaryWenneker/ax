@@ -117,6 +117,10 @@ const TEMPLATES: &[Template] = &[
         body: include_str!("../templates/rules/css-layers.mdc"),
     },
     Template {
+        rel: "rules/emoji-moments.mdc",
+        body: crate::emoji::TEMPLATE,
+    },
+    Template {
         rel: "skills/pnpm-release-age/SKILL.md",
         body: include_str!("../templates/skills/pnpm-release-age/SKILL.md"),
     },
@@ -1171,6 +1175,45 @@ mod tests {
         let second = seed_default_policy(&ax).unwrap();
         assert!(second.created.is_empty(), "{:?}", second.created);
         assert!(second.skipped.is_empty());
+    }
+
+    #[test]
+    fn emoji_moments_is_seeded_once_and_keeps_user_edits() {
+        let dir = tempdir().unwrap();
+        let ax = dir.path().join(".ax");
+        std::fs::create_dir_all(&ax).unwrap();
+        crate::seeding::select_profile(
+            &crate::seeding::Target::project(dir.path()),
+            crate::seeding::Profile::Recommended,
+        )
+        .unwrap();
+        let first = seed_default_policy(&ax).unwrap();
+        assert!(
+            first.created.iter().any(|c| c == "rules/emoji-moments.mdc"),
+            "{:?}",
+            first.created
+        );
+        let path = dir.path().join(".agents/rules/emoji-moments.mdc");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            crate::emoji::TEMPLATE
+        );
+        let second = seed_default_policy(&ax).unwrap();
+        assert!(
+            second.created.is_empty(),
+            "idempotent: {:?}",
+            second.created
+        );
+        let edited =
+            crate::emoji::TEMPLATE.replace("At most one emoji", "At most one emoji (team edit)");
+        std::fs::write(&path, &edited).unwrap();
+        seed_default_policy(&ax).unwrap();
+        crate::seeding::reconcile_upgrading(&crate::seeding::Target::project(dir.path())).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            edited,
+            "a user edit is never overwritten"
+        );
     }
 
     #[test]

@@ -35,6 +35,9 @@ const POLICY_SYNC: &str = "policy.sync";
 const POLICY_REVIEW: &str = "policy.requireReview";
 const POLICY_STORAGE: &str = "policy.storage";
 const POLICY_DIR: &str = "policy.agentsDir";
+// Chat style: emoji only at fixed moments (ax.json `chat`, machine config as fallback).
+const CHAT_EMOJI: &str = "chat.emoji";
+const CHAT_MOMENTS: &str = "chat.emojiMoments";
 // Optional modules: agent orchestration. Machine keys live in ~/.ax/config.json.
 const ORCH_ENABLED: &str = "orchestration.enabled";
 const ORCH_AUTO_START: &str = "orchestration.autoStart";
@@ -760,6 +763,7 @@ fn in_ship_toml(key: &str) -> bool {
     key != BUDGET
         && key != LANGUAGE
         && !key.starts_with("policy.")
+        && !key.starts_with("chat.")
         && !key.starts_with("neural.")
         && !key.starts_with("orchestration.")
 }
@@ -871,6 +875,10 @@ fn current(ship: &ShipConfig, ax_json: &Value, global: Option<&str>) -> Map<Stri
     map.insert(POLICY_REVIEW.into(), json!(review));
     map.insert(POLICY_STORAGE.into(), json!(storage.as_str()));
     map.insert(POLICY_DIR.into(), json!(agents_dir));
+    let global_json = global.and_then(|text| serde_json::from_str::<Value>(text).ok());
+    let style = ax_policy::emoji::EmojiStyle::from_layers(&[Some(ax_json), global_json.as_ref()]);
+    map.insert(CHAT_EMOJI.into(), json!(style.mode.as_str()));
+    map.insert(CHAT_MOMENTS.into(), style.moments_json());
     // Read by the code that enforces them, so an invalid stored value shows
     // as the default that actually applies.
     let neural = ax_neural::config::from_ax_json(ax_json);
@@ -960,6 +968,11 @@ fn apply(
             let mode = one_of(key, value, STORAGES)?;
             object_at(ax_json, "policy")?.insert("storage".into(), json!(mode));
         }
+        CHAT_EMOJI => {
+            let mode = one_of(key, value, ax_policy::emoji::EmojiMode::OPTIONS)?;
+            object_at(ax_json, "chat")?.insert("emoji".into(), json!(mode));
+        }
+        CHAT_MOMENTS => set_moments(key, value, ax_json)?,
         NEURAL_FEEDBACK => {
             let on = boolean(key, value)?;
             neural_section(ax_json, "learning")?.insert("feedback_collection".into(), json!(on));
@@ -1066,6 +1079,45 @@ fn set_budget(key: &str, value: &Value, ax_json: &mut Value) -> Result<(), Strin
             format!("{key} must be a whole number from {MIN_BUDGET} to {MAX_BUDGET}, or null for the default")
         })?;
     object_at(ax_json, "context")?.insert("budgetTokens".into(), json!(tokens));
+    Ok(())
+}
+
+/// `chat.emojiMoments`: a map of moment to one emoji, merged into the stored
+/// one; `null` goes back to the defaults.
+fn set_moments(key: &str, value: &Value, ax_json: &mut Value) -> Result<(), String> {
+    let chat = object_at(ax_json, "chat")?;
+    let given = match value {
+        Value::Null => {
+            chat.remove("emojiMoments");
+            return Ok(());
+        }
+        Value::Object(given) => given,
+        _ => {
+            return Err(format!(
+                "{key} must be an object of moment to emoji, or null"
+            ))
+        }
+    };
+    let known: Vec<&str> = ax_policy::emoji::MOMENTS.iter().map(|m| m.0).collect();
+    let mut stored = chat
+        .get("emojiMoments")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    for (moment, emoji) in given {
+        if !known.contains(&moment.as_str()) {
+            return Err(format!(
+                "{key}: unknown moment {moment:?}: use {}",
+                known.join(", ")
+            ));
+        }
+        let emoji = emoji.as_str().map(str::trim).unwrap_or("");
+        if !ax_policy::emoji::is_single_emoji(emoji) {
+            return Err(format!("{key}.{moment} must be exactly one emoji"));
+        }
+        stored.insert(moment.clone(), json!(emoji));
+    }
+    chat.insert("emojiMoments".into(), Value::Object(stored));
     Ok(())
 }
 
@@ -1199,6 +1251,8 @@ const SCHEMA: &[Def] = &[
     Def { key: POLICY_REVIEW, group: "policy", label: "Review required", description: "A new or changed rule or skill waits for approval before agents receive it.", kind: "boolean", default: || json!(false), options: NO_OPTIONS },
     Def { key: POLICY_STORAGE, group: "policy", label: "Default storage", description: "Where a new rule or skill is kept. Existing ones stay where they are.", kind: "enum", default: || json!("files"), options: STORAGES },
     Def { key: POLICY_DIR, group: "policy", label: "Rules folder", description: "Name of the folder with rules and skills in the project. Saving another name moves that folder on the server machine.", kind: "string", default: || json!(".agents"), options: NO_OPTIONS },
+    Def { key: CHAT_EMOJI, group: "chat", label: "Emoji in answers", description: "Whether agents connected to this project may use emoji in their answers, and when.", kind: "enum", default: || json!("moments"), options: ax_policy::emoji::EmojiMode::OPTIONS },
+    Def { key: CHAT_MOMENTS, group: "chat", label: "Moment emoji", description: "The emoji for each moment, used while emoji in answers is Moments.", kind: "emojiMap", default: || ax_policy::emoji::EmojiStyle::default().moments_json(), options: NO_OPTIONS },
     Def { key: NEURAL_FEEDBACK, group: "neural", label: "Feedback collection", description: "Store what an agent reports after a task: which rules, skills and context it had and how the task ended. Prediction and the statistical graph learn from these rows. They stay in this project's database; text that looks like a secret is refused. Costs a few hundred bytes per report.", kind: "boolean", default: || json!(false), options: NO_OPTIONS },
     Def { key: NEURAL_PREDICTION, group: "neural", label: "Prediction", description: "Predict which rules, skills and context a new task needs from the feedback of earlier tasks like it, and say so in preflight. Needs feedback collection: without stored feedback there is nothing to predict from. Runs on the CPU, no model download.", kind: "boolean", default: || json!(false), options: NO_OPTIONS },
     Def { key: NEURAL_CONFIDENCE, group: "neural", label: "Prediction confidence", description: "How sure a prediction must be before it is shown, from 0 to 1. Lower shows more predictions, with more wrong ones among them.", kind: "number", default: || json!(0.75), options: NO_OPTIONS },
@@ -1252,6 +1306,12 @@ fn schema_json() -> Value {
             if def.key.starts_with("remote.azure_devops.") {
                 entry["when"] = json!({ "key": PROVIDER, "equals": "azure_devops" });
             }
+            if def.key == CHAT_MOMENTS {
+                entry["moments"] = ax_policy::emoji::MOMENTS
+                    .iter()
+                    .map(|(key, _, words)| json!({ "key": key, "label": moment_label(key, words) }))
+                    .collect();
+            }
             if def.key == NEURAL_CONFIDENCE {
                 entry["min"] = json!(0);
                 entry["max"] = json!(1);
@@ -1280,6 +1340,21 @@ fn schema_json() -> Value {
             entry
         })
         .collect()
+}
+
+fn moment_label(key: &str, words: &str) -> String {
+    match key {
+        "passed" => "Build or tests passed".into(),
+        "failed" => "Build or tests failed".into(),
+        "waiting" => "Waiting for your decision or password".into(),
+        _ => {
+            let mut chars = words.chars();
+            chars
+                .next()
+                .map(|c| c.to_uppercase().chain(chars).collect())
+                .unwrap_or_default()
+        }
+    }
 }
 
 /// The bounds the admin shows for an orchestration setting: min, max, unit
@@ -1317,6 +1392,48 @@ mod tests {
 
     fn ship_text(root: &Path) -> Option<String> {
         std::fs::read_to_string(ship_path(root)).ok()
+    }
+
+    #[test]
+    fn chat_emoji_is_stored_in_ax_json_and_changes_the_rule() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = run(dir.path(), json!({})).unwrap();
+        assert_eq!(out["settings"][CHAT_EMOJI], json!("moments"));
+        assert_eq!(
+            out["settings"][CHAT_MOMENTS]["warning"],
+            json!("\u{26A0}\u{FE0F}")
+        );
+        let schema = out["schema"].as_array().unwrap();
+        let map = schema.iter().find(|d| d["key"] == CHAT_MOMENTS).unwrap();
+        assert_eq!(map["type"], json!("emojiMap"));
+        assert_eq!(map["moments"].as_array().unwrap().len(), 6);
+
+        let out = run(
+            dir.path(),
+            json!({"action":"set","values":{CHAT_EMOJI:"off", CHAT_MOMENTS:{"done":"\u{1F389}"}}}),
+        )
+        .unwrap();
+        assert_eq!(out["changed"], json!([CHAT_EMOJI, CHAT_MOMENTS]));
+        assert_eq!(out["settings"][CHAT_MOMENTS]["done"], json!("\u{1F389}"));
+        assert!(
+            ship_text(dir.path()).is_none(),
+            "chat keys never go to ship.toml"
+        );
+        let stored = read_ax_json(dir.path()).unwrap();
+        let style = ax_policy::emoji::EmojiStyle::from_layers(&[Some(&stored)]);
+        assert_eq!(style.mode, ax_policy::emoji::EmojiMode::Off);
+        assert!(style.rule_body().unwrap().contains("Never use emoji"));
+
+        for bad in [
+            json!({"done":"two \u{2705}"}),
+            json!({"nope":"\u{2705}"}),
+            json!("x"),
+        ] {
+            assert!(set_one(dir.path(), CHAT_MOMENTS, bad).is_err());
+        }
+        assert!(set_one(dir.path(), CHAT_EMOJI, json!("loud")).is_err());
+        let out = set_one(dir.path(), CHAT_MOMENTS, Value::Null).unwrap();
+        assert_eq!(out["settings"][CHAT_MOMENTS]["done"], json!("\u{2705}"));
     }
 
     #[test]
@@ -1409,8 +1526,8 @@ mod tests {
         for params in [json!({}), json!({ "action": "get" })] {
             let out = run(dir.path(), params).unwrap();
             let schema = out["schema"].as_array().unwrap();
-            // 23 project rows and 10 rows of the optional orchestration module.
-            assert_eq!(schema.len(), 33);
+            // 25 project rows and 10 rows of the optional orchestration module.
+            assert_eq!(schema.len(), 35);
             for def in schema {
                 let key = def["key"].as_str().unwrap();
                 assert_eq!(out["settings"][key], def["default"], "{key}");
@@ -1421,7 +1538,7 @@ mod tests {
                     );
                 }
             }
-            assert_eq!(out["settings"].as_object().unwrap().len(), 33);
+            assert_eq!(out["settings"].as_object().unwrap().len(), 35);
             assert_eq!(out["settings"][WEB_PORT], json!(7070));
             assert_eq!(out["settings"][GIT_ROOTS], json!(""));
             assert_eq!(out["settings"][VERBOSE], json!(true));

@@ -286,6 +286,8 @@ ax tool ax_logs --args '{"quality": {"offset": 0, "limit": 50}}'
 ax tool ax_logs --args '{"quality": {"callId": 48211}}'
 ```
 
+The page also shows **Rule violations: emoji**: per agent the answers that used an emoji outside the allowed moments, and a list of them (see [Emoji in agent answers](/guides/emoji-moments/)). `ax_logs` with `{"quality": {"violations": "emoji"}}` returns the same.
+
 **Disconnect**, next to Connections, stops using the current environment without removing anything. The connect screen then only lists the saved connections: select one and choose **Connect** (or press Enter). To add, test, edit or remove one, use **Connections** at the top right, the same panel as in the title bar; its **Add connection** also lists the Ax servers found on this computer.
 
 Saved connections stay saved across restarts: names and addresses in `~/.ax-admin/connections.json`, keys in the OS credential store. After a restart, `ax-admin` opens the environment that was active last, also after a Disconnect: Disconnect only lasts until `ax-admin` stops.

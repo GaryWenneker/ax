@@ -830,6 +830,16 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
     },
   },
   {
+    // Settings → Chat style: emoji in agent answers (Moments, Off, Free) and the emoji per moment.
+    name: 'ax-admin-detail-chat-style', route: '/#/system/settings',
+    ready: async (page) => {
+      await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Chat style', exact: true }).click();
+      await expect(page.getByTestId('chat-style')).toBeVisible();
+      await expect(page.getByTestId('chat-moments').locator('input').first()).toBeVisible();
+      await page.waitForTimeout(600);
+    },
+  },
+  {
     // Settings → Answer model: ax's local model and the vendor CLIs of this machine, with their state,
     // a Test button and, for a CLI that is missing, the official install and sign-in commands for this OS.
     name: 'ax-admin-detail-answer-model', route: '/#/system/settings/answer-model',

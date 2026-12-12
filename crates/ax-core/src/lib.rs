@@ -1032,7 +1032,11 @@ impl Ax {
         input: ax_policy::MatchInput,
     ) -> Result<ax_policy::MatchResult, ax_utils::errors::AxError> {
         let extras = self.global_policy_skills().await;
-        ax_policy::match_policy_with_extra_skills(self.db.pool(), &input, extras).await
+        let mut result =
+            ax_policy::match_policy_with_extra_skills(self.db.pool(), &input, extras).await?;
+        // `chat.emoji` decides the emoji-moments rule, seeded file or not.
+        ax_policy::emoji::apply_to_match(&self.project_root, &mut result);
+        Ok(result)
     }
 
     /// Project rules, and skills with the global ones merged in, as preflight matches them.

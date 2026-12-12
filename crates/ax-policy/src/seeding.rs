@@ -38,6 +38,7 @@ const RECOMMENDED: &[&str] = &[
     "rule:utf8-no-bom",
     "rule:generated-files",
     "rule:policy-capture",
+    "rule:emoji-moments",
     "skill:startup",
     "skill:capture",
     "skill:subagents",

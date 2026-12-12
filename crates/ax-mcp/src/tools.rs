@@ -901,13 +901,34 @@ async fn logs_quality(project: &str, quality: &Value) -> Result<Value, String> {
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
     let since = num("since").unwrap_or(now - 30 * 86_400_000).max(0);
+    if let Some(rule) = quality.get("violations").and_then(Value::as_str) {
+        if rule != "emoji" {
+            return Err(format!("violations {rule:?} is not one of emoji"));
+        }
+        let limit = num("limit").unwrap_or(50).clamp(1, 500);
+        let report =
+            ax_usage::rule_violations::report(project, ax_policy::emoji::RULE_ID, since, limit)
+                .await?;
+        let violations: i64 = report.agents.iter().map(|a| a.violations).sum();
+        return Ok(json!({
+            "text": format!("Rule violations: emoji: {violations} in {} turns", report.total),
+            "since": since,
+            "rule": ax_policy::emoji::RULE_ID,
+            "total": report.total,
+            "agents": report.agents,
+            "entries": report.entries,
+        }));
+    }
     if let Some(trend) = quality.get("trend").and_then(Value::as_str) {
         let week = match trend {
             "day" => false,
             "week" => true,
             other => return Err(format!("trend {other:?} is not one of day, week")),
         };
-        let by_agent = quality.get("byAgent").and_then(Value::as_bool).unwrap_or(false);
+        let by_agent = quality
+            .get("byAgent")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let rows = pq::quality_rows_since(project, since, 5_000).await?;
         let refs: Vec<&pq::QualityRow> = rows.iter().collect();
         let overall = pq::averages(&refs);
