@@ -3977,9 +3977,13 @@ async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64);
-    // Chats the hooks missed (another client, a folder without hooks) are found too.
-    let _ =
-        ax_usage::chat_import::import_new_claude_chats(&ax_context::directory::chat_place).await;
+    // Chats the hooks missed (another client, a folder without hooks) are found too; at
+    // most once in CHAT_IMPORT_EVERY_MS, so a page that reads many weeks in a row does not
+    // scan the chat folders for each of them.
+    if chat_import_due(now) {
+        let _ = ax_usage::chat_import::import_new_claude_chats(&ax_context::directory::chat_place)
+            .await;
+    }
     if params.get("conversations").and_then(Value::as_bool) != Some(true) {
         let depth =
             ax_memory::Depth::parse(params.get("depth").and_then(Value::as_str).unwrap_or("hot"))?;
@@ -4062,6 +4066,23 @@ async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             "hits": hits,
         }))
     }
+}
+
+/// How often an `ax_history` read looks for chats the hooks missed.
+const CHAT_IMPORT_EVERY_MS: i64 = 20_000;
+static LAST_CHAT_IMPORT_MS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+/// Whether this read should look for new chats: the first one, then one every
+/// CHAT_IMPORT_EVERY_MS.
+fn chat_import_due(now_ms: i64) -> bool {
+    use std::sync::atomic::Ordering;
+    let last = LAST_CHAT_IMPORT_MS.load(Ordering::Relaxed);
+    if last != 0 && now_ms.saturating_sub(last) < CHAT_IMPORT_EVERY_MS {
+        return false;
+    }
+    LAST_CHAT_IMPORT_MS
+        .compare_exchange(last, now_ms, Ordering::Relaxed, Ordering::Relaxed)
+        .is_ok()
 }
 
 /// A folder History may read a commit from: one a recorded chat ran in during the

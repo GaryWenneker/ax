@@ -665,8 +665,8 @@ async fn call_tool_and_wrap_as(
         push_inbound(name, &args);
     }
     // Calls from ax-admin and upkeep tools reach no agent: logged, never counted.
-    let internal =
-        ax_usage::is_internal_tool(name) || engine.policy_sessions().client_name() == "ax-admin";
+    let admin_client = engine.policy_sessions().client_name() == "ax-admin";
+    let internal = ax_usage::is_internal_tool(name) || admin_client;
     let request_preview = ax_usage::request_preview_of(&args);
     // The user prompt the call carries and the earlier call a follow-up continues.
     let links = ax_usage::call_links::links_from_args(name, &args);
@@ -822,7 +822,13 @@ async fn call_tool_and_wrap_as(
                     }
                 }
             }
-            let cached = ax_usage::cache_project_reply(project_root, name, &annotated).await;
+            // A page in ax-admin needs the whole answer and holds no agent context to keep
+            // small: a stub would cost it one ax_expand round trip per 12,000 characters.
+            let cached = if admin_client {
+                ax_usage::CacheOutcome::Passthrough
+            } else {
+                ax_usage::cache_project_reply(project_root, name, &annotated).await
+            };
             let (model_text, structured, hint, _, _, tokens_saved) = match &cached {
                 ax_usage::CacheOutcome::Stubbed {
                     text: stub,
