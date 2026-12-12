@@ -2110,7 +2110,7 @@ test('10-R14 A1: a rename applied by a click on page text leaves focus where the
   const box = (await heading.boundingBox())!;
   const hit = await page.evaluate(({ x, y }) => {
     const el = document.elementFromPoint(x, y);
-    return el ? el.closest('a, button, input, select, textarea, [tabindex]') === null : false;
+    return el ? el.closest('a, button, input, select, textarea, [tabindex]:not([role="dialog"])') === null : false;
   }, { x: box.x + 4, y: box.y + box.height / 2 });
   expect(hit, 'the point is plain text').toBe(true);
   await page.mouse.click(box.x + 4, box.y + box.height / 2);
@@ -2525,7 +2525,7 @@ test('10-R22 A2: Edit, Check and Save on the Workflows page keep the focus off t
 
   await nodeOn(page, 'pause').click();
   await panel(page).getByRole('textbox', { name: 'Wait (seconds)' }).fill('7');
-  const save = page.locator('.orch-facts button').nth(1);
+  const save = page.getByTestId('workflow-blade').locator('.blade-foot > button').nth(1);
   await expect(save).toHaveText('Save');
   await save.focus();
   await page.keyboard.press('Enter');
@@ -2629,7 +2629,7 @@ test('10-R23 A1, A4: after "Save without them" the focus waits on the editor, an
     }
     await route.continue();
   });
-  const save = page.locator('.orch-facts button').nth(1);
+  const save = page.getByTestId('workflow-blade').locator('.blade-foot > button').nth(1);
   await save.focus();
   await page.keyboard.press('Enter');
   const ask = page.getByRole('dialog', { name: 'Save without the unknown keys?' });

@@ -217,8 +217,9 @@ export function WorkflowDesigner({ doc, onChange, problems, disabled, disabledRe
     shownPanel.current = panelKey;
     const root = rootRef.current;
     const active = document.activeElement;
-    // In a blade, the dialog holds the focus that a removed control lost (ui/Dialog): that counts as no focus.
-    const lost = active === null || active === document.body || active === root || (active instanceof HTMLElement && active.getAttribute('role') === 'dialog');
+    // In a blade, the dialog hands the focus a removed control lost to the designer (ui/Dialog, data-focus-hold):
+    // that counts as no focus. A click on the blade's own text focuses the blade: a choice, left alone.
+    const lost = active === null || active === document.body || active === root;
     if (!moved || !root || !panelFocus.current.inside || !lost) return;
     const panel = root.querySelector<HTMLElement>('.wf-panel');
     if (!panel) return;

@@ -757,7 +757,16 @@ export function WorkflowEditor({ source: initial, version = null, unknownKeys: o
     <Blade title={editId ? `Workflow ${editId}` : 'New workflow'} width="lg" busy={busy} onClose={onCancel ?? onClose} testId="workflow-blade"
       subtitle="Add nodes from the palette, connect them, and configure the selected one. Nodes with the same needs run in parallel; an approval node waits for a person."
       footer={(
-        <div className="blade-foot">
+        <div className="blade-foot blade-foot--notes">
+          {/* What holds Save is said right above it, in the footer the person looks at before saving. */}
+          {(off || busy || pending || idProblem) && (
+            <div className="blade-foot-notes">
+              {off && <OffNote stale={failed !== null} />}
+              {busy && <p className="hint" role="status">{SAVE_WAIT}</p>}
+              {pending && <p className="hint" role="status">{pending}</p>}
+              {idProblem && <p className="hint" role="status">{idProblem}</p>}
+            </div>
+          )}
           <span className="form-actions-gap" />
           <button type="button" className="btn btn-secondary" disabled={!ready || busy || checking.busy} aria-busy={checking.busy} onClick={() => void check(doc, 'check')}>{checking.busy ? 'Checking…' : 'Check'}</button>
           <button type="button" className="btn" disabled={off || !ready || busy || pending !== null || idProblem !== null || (editing && base === null)} aria-busy={busy}
@@ -790,11 +799,7 @@ export function WorkflowEditor({ source: initial, version = null, unknownKeys: o
       {verdict && <p className="hint" role="status">{verdict}</p>}
       {failed && <ReadFailed what={editId || 'The workflows'} failed={failed} />}
       {reloadFailed && <ReadFailed what={editId || 'The workflow'} failed={reloadFailed} />}
-      {off && <OffNote stale={failed !== null} />}
       <OtherRefusal refusal={refusal} what="workflow" advice="The draft is kept. The problems are shown on their nodes and connections and listed below the canvas." />
-      {busy && <p className="hint" role="status">{SAVE_WAIT}</p>}
-      {pending && <p className="hint" role="status">{pending}</p>}
-      {idProblem && <p className="hint" role="status">{idProblem}</p>}
       {askDrop && (
         <ConfirmDialog title="Save without the unknown keys?"
           message={`The stored version has keys this ax does not know: ${keysText}. The new version is stored without them, and they are gone from then on.`}

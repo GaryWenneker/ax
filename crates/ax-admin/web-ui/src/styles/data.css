@@ -146,11 +146,11 @@ td.orch-actions { display: table-cell; }
 .wf-editor-body { gap: 14px; }
 
 /* A detail drawer as a stack of panels: a head row (status, what it starts, its actions), then bordered panels. */
-.drawer-view .detail-stack { gap: 14px; padding-top: 8px; }
-.detail-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
-.detail-head-text { display: inline-flex; align-items: center; gap: 6px; color: var(--text); font-size: var(--fs-sm); }
-.detail-head-action { margin-left: auto; }
-.detail-panel { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--radius); background: color-mix(in srgb, var(--bg-raised) 55%, transparent); }
-.drawer-view .detail-panel > h3 { margin: 0; }
-.detail-panel > p { margin: 0; }
-.detail-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; align-items: start; }
+.drawer-view .sched-stack { gap: 14px; padding-top: 8px; }
+.sched-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
+.sched-head-text { display: inline-flex; align-items: center; gap: 6px; color: var(--text); font-size: var(--fs-sm); }
+.sched-head-action { margin-left: auto; }
+.sched-panel { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--radius); background: color-mix(in srgb, var(--bg-raised) 55%, transparent); }
+.drawer-view .sched-panel > h3 { margin: 0; }
+.sched-panel > p { margin: 0; }
+.sched-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; align-items: start; }

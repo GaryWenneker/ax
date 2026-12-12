@@ -153,14 +153,14 @@ export function NextTimes({ row }: { row: Row }) {
   const query = useQuery(TOOL, planning ? null : { action: 'scheduleNext', id: row.id }, { refreshMs: NEXT_FIRE_REFRESH_MS });
   if (planning) {
     return (
-      <section className="detail-panel" aria-label={`Next fire times of ${row.id}`}>
+      <section className="sched-panel" aria-label={`Next fire times of ${row.id}`}>
         <h3>Next fire times</h3>
         <p className="hint" data-field="next-fire">{planning}</p>
       </section>
     );
   }
   return (
-    <section className="detail-panel" aria-label={`Next fire times of ${row.id}`}>
+    <section className="sched-panel" aria-label={`Next fire times of ${row.id}`}>
       <h3>Next fire times</h3>
       <QueryView query={query} what="the fire times" lines={3} options={{ isEmpty: (data) => nextTimesOf(data).length === 0 }}
         empty={<p className="hint">{noTimeText(row)}</p>}>
@@ -300,7 +300,7 @@ function LastFireFacts({ row }: { row: Row }) {
 function WorkflowScheduleHistory({ id, workflow }: { id: string; workflow: string }) {
   const query = useQuery(TOOL, scheduleHistoryArgs(id), { refreshMs: SCHEDULE_REFRESH_MS });
   return (
-    <section className="detail-panel" aria-label={`History of ${id}`}>
+    <section className="sched-panel" aria-label={`History of ${id}`}>
       <h3>History</h3>
       <QueryView query={query} what="the history" lines={3} options={{ isEmpty: (data) => scheduleWorkflowRuns(data)?.length === 0 }}
         empty={<p className="hint">This schedule has started no workflow run yet.</p>}>
@@ -325,7 +325,7 @@ function ScheduleHistory({ id }: { id: string }) {
   // Read again like the list, so a run started while the drawer is open is shown (review 09-8 F1).
   const query = useQuery(TOOL, scheduleHistoryArgs(id), { refreshMs: SCHEDULE_REFRESH_MS });
   return (
-    <section className="detail-panel" aria-label={`History of ${id}`}>
+    <section className="sched-panel" aria-label={`History of ${id}`}>
       <h3>History</h3>
       <QueryView query={query} what="the history" lines={3} options={{ isEmpty: (data) => runRows(data).length === 0 }}
         empty={<p className="hint">This schedule has started no run yet.</p>}>
@@ -343,24 +343,24 @@ function ScheduleHistory({ id }: { id: string }) {
 export function ScheduleDetail({ row }: { row: Row }) {
   const [duplicating, setDuplicating] = useState(false);
   return (
-    <div className="orch-tab detail-stack">
-      <div className="detail-head">
+    <div className="orch-tab sched-stack">
+      <div className="sched-head">
         <ScheduleStatus row={row} />
-        <button type="button" className="btn btn-secondary btn-sm detail-head-action" onClick={() => setDuplicating(true)}><Codicon name="copy" /> Duplicate</button>
+        <button type="button" className="btn btn-secondary btn-sm sched-head-action" onClick={() => setDuplicating(true)}><Codicon name="copy" /> Duplicate</button>
       </div>
-      <section className="detail-panel" aria-label={`What ${row.id} does`}>
+      <section className="sched-panel" aria-label={`What ${row.id} does`}>
         <h3>What it does</h3>
         <p data-field="description">{String(row.description ?? row.trigger ?? '')}</p>
         <p>Starts: <ScheduleTarget row={row} /></p>
       </section>
-      <div className="detail-grid">
-        <section className="detail-panel" aria-label={`Last fire of ${row.id}`}>
+      <div className="sched-grid">
+        <section className="sched-panel" aria-label={`Last fire of ${row.id}`}>
           <h3>Last fire</h3>
           <LastFireFacts row={row} />
         </section>
         {/* A paused schedule does not fire: its times are not listed as if it will (review 09-8 F5). */}
         {row.enabled === 'paused' ? (
-          <section className="detail-panel" aria-label={`Next fire times of ${row.id}`}>
+          <section className="sched-panel" aria-label={`Next fire times of ${row.id}`}>
             <h3>Next fire times</h3>
             <p className="hint" data-field="next-fire">{PAUSED_TEXT}</p>
           </section>

@@ -12,6 +12,10 @@
 .blade .dialog-foot { display: flex; align-items: center; gap: 12px; padding: 12px 24px; border-top: 1px solid var(--border); background: var(--bg-panel); }
 .blade-foot { display: flex; align-items: center; gap: 12px; width: 100%; min-width: 0; }
 .blade-foot > .form-footer { flex: 1; }
+/* Notes that hold Save sit on their own line above the buttons. */
+.blade-foot--notes { flex-wrap: wrap; justify-content: flex-end; }
+.blade-foot-notes { flex: 1 0 100%; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.blade-foot-notes > p { margin: 0; }
 .dialog-overlay--drawer:has(> .blade) { animation: blade-fade var(--t-med, 160ms) var(--ease-out, ease-out); }
 @keyframes blade-fade { from { background: transparent; } }
 @media (prefers-reduced-motion: reduce) {

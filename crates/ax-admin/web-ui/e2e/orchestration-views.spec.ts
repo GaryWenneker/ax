@@ -2109,6 +2109,8 @@ for (const size of WIDTHS) {
       await row.getByRole('button', { name: /^Open event custom\.e2e-fit/ }).click();
       const drawer = page.getByRole('dialog');
       await expect(drawer.getByLabel('Payload')).toContainText('"env": "prod"');
+      // Measured once the drawer has slid in.
+      await drawer.evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)));
       const drawerBox = await drawer.boundingBox();
       expect(drawerBox && drawerBox.x >= 0 && drawerBox.x + drawerBox.width <= size.width).toBe(true);
       await noSidewaysScroll(page, `event drawer at ${size.width}`);
