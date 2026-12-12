@@ -188,7 +188,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
     vec![
         json!({
             "name": "ax_node",
-            "description": "A symbol from the index: numbered source (up to 400 lines) plus direct callers and callees. Use instead of Read for a function, class or method.",
+            "description": "A symbol's full numbered source (up to 400 lines) plus direct callers and callees. Use instead of Read for a function, class or method.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
