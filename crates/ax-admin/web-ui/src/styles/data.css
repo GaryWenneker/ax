@@ -141,3 +141,4 @@ td.orch-actions { display: table-cell; }
 .drawer-view .orch-log { margin: 0; }
 /* A view that scrolls and pads itself (the workflow run) keeps its own padding. */
 .drawer-view:has(> .wf-run-scroll) { padding: 0; overflow: hidden; }
+.orch-tab > .orch-facts:has(> .orch-tab-action) { justify-content: flex-end; }

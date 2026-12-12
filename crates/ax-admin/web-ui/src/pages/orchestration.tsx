@@ -809,7 +809,7 @@ function LimitTile({ row }: { row: BudgetUsageRow }) {
     // The per-run cap of each agent: no amount of its own, checked after the run.
     return (
       <StatTile label={row.limit} value={<>Per agent</>} badge={<KindBadge kind={row.kind} />} field={`limit:${row.id}`}
-        sub="Each agent's own cap, checked after the run" title={row.used} />
+        sub={<>Each agent's own cap, checked after the run<span className="sr-only"> ({row.limit})</span></>} title={row.used} />
     );
   }
   const used = row.usedValue === null ? <Unknown why="The server did not report it" /> : usd ? `$${row.usedValue.toFixed(2)}` : String(row.usedValue);
@@ -817,11 +817,11 @@ function LimitTile({ row }: { row: BudgetUsageRow }) {
   const share = row.usedValue === null ? 0 : row.usedValue / row.limitValue;
   return (
     <StatTile label={`${limitWho(row)} · ${metric}`} title={row.limit} field={`limit:${row.id}`}
-      value={<>{used}<small>of {of}</small></>}
+      value={<>{used} <small>of {of}</small></>}
       tone={share >= 1 ? 'danger' : share >= 0.8 ? 'warn' : undefined}
       meter={row.usedValue === null ? undefined : { used: row.usedValue, limit: row.limitValue }}
       badge={<KindBadge kind={row.kind} />}
-      sub={<>{row.remaining} left {PERIOD_WORDS[row.period] ?? ''}{row.reservedUsd !== null && row.reservedUsd > 0 ? ` · $${row.reservedUsd.toFixed(2)} reserved` : ''}</>} />
+      sub={<><span className="sr-only">{row.limit}: </span>{row.remaining} left {PERIOD_WORDS[row.period] ?? ''}{row.reservedUsd !== null && row.reservedUsd > 0 ? ` · $${row.reservedUsd.toFixed(2)} reserved` : ''}</>} />
   );
 }
 
@@ -941,7 +941,7 @@ function LimitsList({ value, onAdd, onEdit }: { value: unknown; onAdd: () => voi
     <div data-field="budget-limits" className="orch-limits-list">
       <DataTable label="Limits" what="limits" rows={rows} columns={columns} initialSort="name" rowName={(row) => row.name}
         empty={{ icon: 'credit-card', title: 'No limits yet', text: 'Runs are not limited per period. Add a limit for the project, an agent, a schedule, a workflow or a vendor.',
-          action: <button type="button" className="btn btn-sm" onClick={onAdd}><Codicon name="add" /> Add a limit</button> }}
+          action: <button type="button" className="btn btn-sm" onClick={onAdd}><Codicon name="add" /> Add your first limit</button> }}
         actions={(row) => {
           const limit = byId.get(row.id);
           if (!limit) return null;

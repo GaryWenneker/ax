@@ -2789,14 +2789,16 @@ test('11-A: Budgets shows each limit with its kind, used and remaining, the cost
   try {
     await connect(page);
     await page.goto('/#/agents/budgets');
-    const use = page.getByRole('table', { name: 'Limit use' });
-    const runsRow = use.getByRole('row').filter({ hasText: 'runs per UTC day' });
+    // Each limit is a tile in the "Limit use" group: what it binds, used of its limit with a bar, and its kind.
+    const use = page.getByRole('group', { name: 'Limit use' });
+    const runsRow = use.locator('.stat-tile').filter({ hasText: 'runs per UTC day' });
     await expect(runsRow).toContainText('hard');
     await expect(runsRow).toContainText(/\d+ of 500/);
-    const money = use.getByRole('row').filter({ hasText: 'cost per UTC day' });
+    const money = use.locator('.stat-tile').filter({ hasText: 'cost per UTC day' });
     await expect(money).toContainText('hard');
     await expect(money).toContainText(/\$\d+\.\d\d of \$100\.00/);
-    await expect(use.getByRole('row').filter({ hasText: 'per-run cost cap (post-hoc)' })).toContainText('estimate');
+    await expect(use.locator('.stat-tile').filter({ hasText: 'per-run cost cap (post-hoc)' })).toContainText('estimate');
+    await expect(runsRow.getByRole('meter')).toBeVisible();
     // The limit set by `ax run budget` is listed with its per-run default.
     const limits = page.getByRole('table', { name: 'Limits' });
     await expect(limits.getByRole('row').filter({ hasText: 'project, per UTC day' })).toContainText('$2.00');
@@ -2838,20 +2840,22 @@ test('a-11-B: Budgets adds, changes and removes a weekly agent limit; a refused 
     await expect(card).toBeVisible();
     await expect(page.getByRole('main')).not.toContainText('not available yet');
     // Add: an agent limit per ISO week.
-    await card.getByRole('button', { name: 'Add a limit' }).click();
-    const editor = card.locator('[data-field="budget-limit-editor"]');
+    // The editor is a blade over the page; its Add and Save buttons are in the blade's footer.
+    await page.getByRole('button', { name: 'Add a limit', exact: true }).click();
+    const blade = page.getByTestId('budget-limit-blade');
+    const editor = blade.locator('[data-field="budget-limit-editor"]');
     await editor.getByRole('combobox', { name: 'Scope' }).selectOption('agent');
     // Without its target the form says what is missing and cannot be sent.
     await editor.getByRole('textbox', { name: 'Cost (USD)' }).fill('5');
     await expect(editor.getByRole('alert')).toContainText('An agent limit names the agent.');
-    await expect(editor.getByRole('button', { name: 'Add limit' })).toBeDisabled();
+    await expect(blade.getByRole('button', { name: 'Add limit' })).toBeDisabled();
     await editor.getByRole('textbox', { name: 'Target' }).fill('e2e-budget-agent');
     await editor.getByRole('combobox', { name: 'Period' }).selectOption('week');
     await editor.getByRole('textbox', { name: 'Per-run default (USD)' }).fill('1');
     await noSidewaysScroll(page, 'budgets 11-B editor');
     await axeClean(page, 'budgets 11-B editor');
-    await editor.getByRole('button', { name: 'Add limit' }).click();
-    const add = page.getByRole('dialog');
+    await blade.getByRole('button', { name: 'Add limit' }).click();
+    const add = page.getByRole('dialog', { name: /^Add the limit/ });
     await expect(add).toContainText('Add the limit agent e2e-budget-agent, per ISO week (UTC)?');
     await add.getByRole('button', { name: 'Add limit' }).click();
     const limits = card.getByRole('table', { name: 'Limits' });
@@ -2860,16 +2864,17 @@ test('a-11-B: Budgets adds, changes and removes a weekly agent limit; a refused 
     await expect(row).toContainText('$1.00');
     await expect(row).toContainText('ax.json');
     // Its use is listed with its kind.
-    const use = page.getByRole('table', { name: 'Limit use' });
-    await expect(use.getByRole('row').filter({ hasText: 'agent e2e-budget-agent: cost per ISO week (UTC)' })).toContainText('hard');
+    await expect(blade).toHaveCount(0);
+    const use = page.getByRole('group', { name: 'Limit use' });
+    await expect(use.locator('.stat-tile').filter({ hasText: 'agent e2e-budget-agent: cost per ISO week (UTC)' })).toContainText('hard');
     // The CLI reads the same limit.
     expect(ax('run', 'budget', '--json')).toContain('e2e-budget-agent');
     // Change: the scope, target and period stay; the amount changes.
     await row.getByRole('button', { name: /^Change agent e2e-budget-agent/ }).click();
     await expect(editor.getByRole('combobox', { name: 'Scope' })).toBeDisabled();
     await editor.getByRole('textbox', { name: 'Cost (USD)' }).fill('7.5');
-    await editor.getByRole('button', { name: 'Save limit' }).click();
-    await page.getByRole('dialog').getByRole('button', { name: 'Save limit' }).click();
+    await blade.getByRole('button', { name: 'Save limit' }).click();
+    await page.getByRole('dialog', { name: /^Change the limit .*\?$/ }).getByRole('button', { name: 'Save limit' }).click();
     await expect(row).toContainText('$7.50');
     await page.screenshot({ path: path.join(SHOTS, 'budgets-scoped-1280.jpg'), fullPage: true, type: 'jpeg', quality: 70 });
     // A refusal is in the server's words: the limit is removed elsewhere while the dialog is open.
