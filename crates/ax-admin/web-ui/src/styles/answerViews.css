@@ -53,11 +53,13 @@
 .av-session { font-weight: 500; }
 
 /* Table */
-.av-table-wrap { max-height: min(70vh, 720px); overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
+/* The chat is the one scroll area: a table grows with its rows (no scroll of its own up and down)
+   and only scrolls sideways when its columns do not fit. */
+.av-table-wrap { overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; border: 1px solid var(--border); border-radius: 8px; }
 .av-table-wrap:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
 .av-table { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
 .av-table th, .av-table td { padding: 7px 12px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--border); overflow-wrap: break-word; }
-.av-table th { position: sticky; top: 0; z-index: 1; background: var(--bg-raised); color: var(--text-dim); font-weight: 600; white-space: nowrap; }
+.av-table th { background: var(--bg-raised); color: var(--text-dim); font-weight: 600; white-space: nowrap; }
 .av-table tbody tr:nth-child(even) td { background: color-mix(in srgb, var(--bg-raised) 45%, transparent); }
 .av-table tbody tr:last-child td { border-bottom: 0; }
 .av-when { white-space: nowrap; color: var(--text-dim); font-variant-numeric: tabular-nums; }

@@ -785,6 +785,44 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
       const files = (await ask('welke bestanden heb ik gisteren gewijzigd?', 3)).getByTestId('files-view');
       await expect(files).toBeVisible({ timeout: 30_000 });
       await expect(chat.getByTestId('chat-scope')).toHaveText(/Yesterday/);
+      // One scroll area: the table has no scroll of its own up and down and no clipped column;
+      // the wheel over it scrolls the chat to its very end, and the end is not behind the composer.
+      const table = today.getByTestId('period-table');
+      const fit = await table.evaluate((el) => {
+        const wrap = el.parentElement!;
+        const bubble = el.closest('.chat-bubble')!.getBoundingClientRect();
+        return { ownScroll: wrap.scrollHeight - wrap.clientHeight, right: wrap.getBoundingClientRect().right - bubble.right, overflowY: getComputedStyle(wrap).overflowY };
+      });
+      expect(fit.ownScroll).toBeLessThanOrEqual(1);
+      expect(fit.right).toBeLessThanOrEqual(1);
+      expect(fit.overflowY).not.toBe('auto');
+      const thread = chat.getByTestId('chat-thread');
+      await chat.evaluate((el) => { el.scrollIntoView({ block: 'start' }); });
+      // The table's top row at the top of the thread, and the pointer on it.
+      await table.evaluate((el) => {
+        const t = el.closest('.chat-thread') as HTMLElement;
+        t.scrollTop += el.getBoundingClientRect().top - t.getBoundingClientRect().top - 20;
+      });
+      const box = (await table.boundingBox())!;
+      await page.mouse.move(box.x + box.width / 2, box.y + 20);
+      for (let i = 0; i < 12; i++) await page.mouse.wheel(0, 400);
+      await expect.poll(() => thread.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(2);
+      const hidden = await chat.evaluate((el) => {
+        const msgs = el.querySelectorAll('.chat-msg');
+        const last = msgs[msgs.length - 1]!.getBoundingClientRect();
+        const form = el.querySelector('.chat-composer')!.getBoundingClientRect();
+        return last.bottom - form.top;
+      });
+      expect(hidden).toBeLessThanOrEqual(1);
+      // The composer's focus: the focus lap runs, and no static ring is left after it.
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+      await chat.getByTestId('chat-composer').focus();
+      const row = chat.locator('.chat-compose-row');
+      expect(await row.evaluate((el) => getComputedStyle(el).animationName)).toContain('focus-lap');
+      await page.waitForTimeout(1100);
+      expect(await row.evaluate((el) => getComputedStyle(el).boxShadow)).not.toMatch(/0px 0px 0px 3px/);
+      await page.emulateMedia({ reducedMotion: 'reduce' });
       // Two-sided: your message at the right edge of the thread, ax's answer at the left.
       const edges = await chat.evaluate((el) => {
         const t = el.querySelector('.chat-thread')!.getBoundingClientRect();
@@ -808,6 +846,85 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
         t.scrollTop = g.offsetTop - 12;
       });
       await page.waitForTimeout(600);
+    },
+  },
+  {
+    // Scopes in the chat composer: the question's own period is a dashed chip; "/" opens a picker
+    // (type to filter, arrows, Enter, Escape) with periods, sources, agents, folders, sessions and
+    // files; a chosen scope is a chip you change or remove, and it narrows the search. A topic of its
+    // own is searched over all time unless a period is set, and its answer has no period overview.
+    name: 'ax-admin-detail-history-chat-scopes', route: '/#/memory/history',
+    ready: async (page) => {
+      await mockAnswerModel(page, (args) => ({ reaction: '', text: /border/i.test(String(args.question ?? '')) ? '' : '' }));
+      const calls: Record<string, unknown>[] = [];
+      page.on('request', (r) => {
+        if (r.url().includes('/api/remote/tools/ax_history') && r.method() === 'POST') calls.push(((r.postDataJSON() as { arguments?: Record<string, unknown> }).arguments) ?? {});
+      });
+      const frame = page.locator('.page-frame:not([hidden])');
+      await frame.getByRole('searchbox', { name: 'Search all history' }).fill('wat deed je gisteren');
+      await frame.getByRole('button', { name: 'Search', exact: true }).click();
+      const chat = frame.getByTestId('answer-chat');
+      await expect(chat.getByTestId('period-view')).toBeVisible({ timeout: 30_000 });
+      const chips = chat.getByTestId('scope-chip');
+      await expect(chips.first()).toHaveClass(/is-implicit/);
+      await expect(chips.first()).toContainText('Yesterday');
+      const composer = chat.getByTestId('chat-composer');
+      const send = async (q: string, n: number) => {
+        await composer.fill(q);
+        await composer.press('Enter');
+        await expect(chat.getByTestId('chat-msg-assistant')).toHaveCount(n + 1);
+        await expect(composer).toBeEnabled({ timeout: 30_000 });
+        await expect(chat.getByTestId('chat-msg-assistant').nth(n)).not.toContainText(/is writing/, { timeout: 30_000 });
+        return chat.getByTestId('chat-msg-assistant').nth(n);
+      };
+      // A topic of its own: searched over all time, no period overview under its answer.
+      calls.length = 0;
+      const topic = await send('kan je mij informatie geven over de animatie van de border', 1);
+      await expect.poll(() => calls.filter((c) => /animatie|border/.test(String(c.query ?? ''))).length).toBeGreaterThan(0);
+      expect(calls.filter((c) => /animatie|border/.test(String(c.query ?? ''))).every((c) => !c.since && !c.until)).toBe(true);
+      await expect(topic.getByTestId('period-view')).toHaveCount(0);
+      await expect(topic.getByTestId('commit-row')).toHaveCount(0);
+      // "/" opens the picker at once; type to filter, Enter adds the chip and clears the text.
+      await composer.fill('');
+      await composer.pressSequentially('/yest');
+      await expect(chat.getByTestId('scope-picker')).toBeVisible();
+      await expect(chat.getByTestId('scope-option')).toHaveCount(1);
+      await composer.press('Enter');
+      await expect(chat.getByTestId('scope-picker')).toHaveCount(0);
+      await expect(composer).toHaveValue('');
+      await expect(chips.first()).not.toHaveClass(/is-implicit/);
+      await expect(chips.first()).toContainText('Yesterday');
+      // A source and an agent, chosen with the keyboard; the agents load once, when the picker opens.
+      await composer.pressSequentially('/commits');
+      await composer.press('Enter');
+      await composer.pressSequentially('/agent cla');
+      await expect(chat.getByTestId('scope-option').first()).toContainText('claude', { timeout: 20_000 });
+      await composer.press('ArrowDown');
+      await composer.press('ArrowUp');
+      await composer.press('Enter');
+      await expect(chips).toHaveCount(3);
+      // The chosen scopes narrow the next topic search.
+      calls.length = 0;
+      await send('kan je mij informatie geven over de animatie van de border', 2);
+      await expect.poll(() => calls.filter((c) => /animatie|border/.test(String(c.query ?? ''))).length).toBeGreaterThan(0);
+      const scoped = calls.find((c) => /animatie|border/.test(String(c.query ?? '')))!;
+      expect(scoped.since).toBeTruthy();
+      expect(scoped.agent).toBe('claude');
+      // A chip changes on a click (the picker for its kind) and goes with its remove button.
+      await chips.filter({ hasText: 'claude' }).locator('.scope-chip-main').click();
+      await expect(chat.getByTestId('scope-picker')).toBeVisible();
+      await composer.press('Escape');
+      await expect(chat.getByTestId('scope-picker')).toHaveCount(0);
+      await composer.fill('');
+      await chips.filter({ hasText: 'claude' }).getByTestId('scope-remove').click();
+      await expect(chips).toHaveCount(2);
+      // The picture: the picker open over the composer.
+      await page.mouse.move(5, 5);
+      await composer.pressSequentially('/');
+      await expect(chat.getByTestId('scope-picker')).toBeVisible();
+      await page.setViewportSize({ width: 1440, height: 1000 });
+      await chat.evaluate((el) => { el.scrollIntoView({ block: 'end' }); });
+      await page.waitForTimeout(500);
     },
   },
   {

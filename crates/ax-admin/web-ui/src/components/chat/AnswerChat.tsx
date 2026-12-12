@@ -10,6 +10,8 @@ import Thinking from '../../ui/Thinking';
 import Typewriter from '../../ui/Typewriter';
 import Markdown from '../Markdown';
 import { ANSWER_TOOL, answerStatus } from '../ModelAnswer';
+import ScopePicker from './ScopePicker';
+import { addScope, KIND_ICON, KIND_LABEL, removeScope, scopeOptions, slashAt, withoutSlash, type Scope, type ScopeCatalog, type ScopeOption } from './scopeModel';
 import {
   ask, asMarkdown, busy, contextFor, editAndResend, emptyChat, loadChat, questionOf, quote, reactionCount, regenerate, remove, saveChat,
   chatPeriod, markLooking, settleReply, toggleReaction, update, type Chat, type ChatMessage, type ChatPeriod, type ContextTurn,
@@ -26,6 +28,17 @@ const SILENT_MS = 90_000;
 const LOOKING_AFTER_MS = 4_000;
 
 /** An answer ax writes itself; `view` names a view of the page's own instead of the text. */
+export interface ScopeControl {
+  chosen: readonly Scope[];
+  implicit: Scope | null;
+  catalog: ScopeCatalog;
+  /** Agents, folders and sessions are still loading. */
+  loading: boolean;
+  onChange: (scopes: Scope[]) => void;
+  /** The picker opened: a moment to load the lists once. */
+  onOpen?: () => void;
+}
+
 export interface OwnAnswer { text: string; reaction: string | null; view?: string; /** The period the answer moved the chat to. */ period?: ChatPeriod }
 
 export interface AnswerChatProps {
@@ -36,7 +49,7 @@ export interface AnswerChatProps {
   /** What the page found for the seed is there, so the model can be asked. */
   ready: boolean;
   /** The `ax_answer` arguments (action included) for a question and its earlier turns. */
-  requestFor: (question: string, conversation: ContextTurn[]) => Record<string, unknown>;
+  requestFor: (question: string, conversation: ContextTurn[]) => Record<string, unknown> | Promise<Record<string, unknown>>;
   /** The page answers the first question itself even with a model on (facts ax works out: time spent, files changed). */
   pageFirst?: boolean;
   /** The page's own answer to the first question: when no model is on, and when the model gives no usable answer. */
@@ -58,6 +71,12 @@ export interface AnswerChatProps {
   scope?: readonly string[] | undefined;
   /** The first scope chip is the period: it follows the period the chat's answers moved to. */
   periodChip?: boolean;
+  /**
+   * Scopes you choose for the next questions (period, source, folder, agent, session, file):
+   * chips with a remove button, and "/" in the composer opens a picker. `implicit` is the
+   * question's own period, shown dashed until you set one.
+   */
+  scopes?: ScopeControl | undefined;
   /** With `pageFirst`: the model also writes a short summary on top of the page's answer (grounded; dropped when it fails). */
   summarize?: boolean;
   /**
@@ -65,9 +84,9 @@ export interface AnswerChatProps {
    * shown and copied of it, given the same evidence the model got. Every answer in
    * the chat goes through it: the first, follow-ups, regenerated and resent ones.
    */
-  ground?: ((modelText: string, done: boolean) => string) | undefined;
+  ground?: ((modelText: string, done: boolean, question?: string) => string) | undefined;
   /** A richer view of an answer (citations, sources); `null` shows its Markdown. */
-  renderAnswer?: ((message: ChatMessage, first: boolean, shown: string) => ReactNode | null) | undefined;
+  renderAnswer?: ((message: ChatMessage, first: boolean, shown: string, question: string) => ReactNode | null) | undefined;
   title?: string;
   /** What the model answers from, after "Answers by ax's local model", e.g. "over the top results". */
   about?: string;
@@ -185,7 +204,7 @@ function ChatOptions({ items, onClose }: { items: OptionItem[]; onClose: () => v
  * first question comes from the page's search box; follow-ups from the composer
  * carry the earlier turns. Kept per page in sessionStorage; New chat clears it.
  */
-export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst = false, fallback = null, fallbackFor, ownAnswer, summarize = false, ground, renderAnswer, scope = [], periodChip = false, title = 'Chat with ax', about = '', placeholder = 'Ask a follow-up question…', onNewChat }: AnswerChatProps) {
+export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst = false, fallback = null, fallbackFor, ownAnswer, summarize = false, ground, renderAnswer, scope = [], periodChip = false, title = 'Chat with ax', about = '', placeholder = 'Ask a follow-up question…', onNewChat, scopes }: AnswerChatProps) {
   const { id: connectionId } = useActiveConnection();
   const toast = useToast();
   const [chat, setChat] = useState<Chat>(() => loadChat(sessionStore(), chatKey));
@@ -203,6 +222,26 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
   const pin = useRef<string | null>(null);
   const placed = useRef(0);
   const composer = useRef<HTMLTextAreaElement>(null);
+  const composerForm = useRef<HTMLFormElement>(null);
+  // When the composer sticks to the bottom of the window over the thread, the thread's end gets
+  // that much room below it, so its last lines are never hidden behind the composer.
+  useEffect(() => {
+    const t = thread.current;
+    const f = composerForm.current;
+    if (!t || !f) return;
+    const fit = () => {
+      const fr = f.getBoundingClientRect();
+      const over = Math.min(fr.height + 16, Math.max(0, t.getBoundingClientRect().bottom - fr.top));
+      t.style.setProperty('--composer-over', `${Math.ceil(over)}px`);
+    };
+    fit();
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fit);
+    ro?.observe(f);
+    ro?.observe(t);
+    window.addEventListener('scroll', fit, true);
+    window.addEventListener('resize', fit);
+    return () => { ro?.disconnect(); window.removeEventListener('scroll', fit, true); window.removeEventListener('resize', fit); };
+  }, []);
   const jobs = useRef(new Map<string, { job: string | null; timer: number | null; live: boolean }>());
   const requestRef = useRef(requestFor);
   requestRef.current = requestFor;
@@ -258,7 +297,7 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
       // Earlier answers go along only as far as they passed the grounding check.
       const g = groundRef.current;
       const earlier = contextFor(chatRef.current, replyId).map((t) => (t.role === 'assistant' && g ? { ...t, text: g(t.text, true) } : t));
-      const result = await callTool(connectionId, ANSWER_TOOL, requestRef.current(question.text, earlier));
+      const result = await callTool(connectionId, ANSWER_TOOL, await Promise.resolve(requestRef.current(question.text, earlier)));
       state.job = result.isError ? null : parseStart(result.structuredContent);
     } catch {
       state.job = null;
@@ -280,7 +319,7 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
         }
         if (p.done) {
           const g = groundRef.current;
-          const kept = g ? g(p.text, true) : p.text;
+          const kept = g ? g(p.text, true, question.text) : p.text;
           // Every line dropped by the check (or no text at all) is no answer.
           if (!kept.trim()) { fail(); return; }
           jobs.current.delete(replyId);
@@ -409,7 +448,44 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
     follow(r.questionId);
     void run(r.replyId);
   };
+  // "/" in the composer: the scope picker, filtered by what follows it. Escape closes it for that "/".
+  const [caret, setCaret] = useState(0);
+  const [closedAt, setClosedAt] = useState<number | null>(null);
+  const [activeOption, setActiveOption] = useState(0);
+  const slashRaw = scopes ? slashAt(draft, caret) : null;
+  const slash = slashRaw && slashRaw.start !== closedAt ? slashRaw : null;
+  const scopeChoices = useMemo(() => (slash && scopes ? scopeOptions(slash.query, scopes.catalog, scopes.chosen) : []), [slash?.query, slash !== null, scopes]); // eslint-disable-line react-hooks/exhaustive-deps
+  const slashOpen = slash !== null;
+  useEffect(() => { setActiveOption(0); }, [slash?.query]);
+  useEffect(() => { if (slashOpen) scopes?.onOpen?.(); }, [slashOpen]); // eslint-disable-line react-hooks/exhaustive-deps
+  const pickScope = (o: ScopeOption) => {
+    if (!scopes || !slash) return;
+    scopes.onChange(addScope(scopes.chosen, o.scope));
+    const next = withoutSlash(draft, slash);
+    setDraft(next);
+    setCaret(next.length);
+    focusComposer();
+  };
+  // A chip's own button opens the picker for its kind.
+  const openPicker = (kind: string) => {
+    const base = draft && !/\s$/.test(draft) ? `${draft} ` : draft;
+    const next = `${base}/${kind} `;
+    setClosedAt(null);
+    setDraft(next);
+    setCaret(next.length);
+    focusComposer();
+  };
   const onComposerKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (slash) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const n = scopeChoices.length;
+        if (n) setActiveOption((i) => (i + (e.key === 'ArrowDown' ? 1 : n - 1)) % n);
+        return;
+      }
+      if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey && scopeChoices[activeOption]) { e.preventDefault(); pickScope(scopeChoices[activeOption]!); return; }
+      if (e.key === 'Escape') { e.preventDefault(); setClosedAt(slash.start); return; }
+    }
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); }
     else if (e.key === 'Escape' && editing) { e.preventDefault(); setEditing(null); setDraft(''); }
   };
@@ -444,7 +520,7 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
   const firstQuestion = chat.messages[0]?.id;
   const moved = chatPeriod(chat);
   // A model answer is shown and copied only as far as it passes the grounding check.
-  const shownText = (m: ChatMessage) => (m.role === 'assistant' && !m.byPage && ground ? ground(m.text, m.state !== 'streaming') : m.text);
+  const shownText = (m: ChatMessage) => (m.role === 'assistant' && !m.byPage && ground ? ground(m.text, m.state !== 'streaming', questionOf(chat, m.id)?.text) : m.text);
 
   return (
     <section className={`card chat-card${chat.messages.length > 0 ? ' has-thread' : ''}`} aria-label={title} data-testid="answer-chat">
@@ -490,7 +566,7 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
                 commit(remove(chatRef.current, m.id));
               },
             };
-            const rich = !mine && (m.state === 'done' || m.state === 'streaming' || m.state === 'stopped') ? renderAnswer?.(m, m.replyTo === firstQuestion, shownText(m)) ?? null : null;
+            const rich = !mine && (m.state === 'done' || m.state === 'streaming' || m.state === 'stopped') ? renderAnswer?.(m, m.replyTo === firstQuestion, shownText(m), questionOf(chat, m.id)?.text ?? '') ?? null : null;
             return (
               <article key={m.id} data-msg={m.id} className={`chat-msg chat-msg--${m.role}${grouped ? ' is-grouped' : ''}${editing === m.id ? ' is-editing' : ''}`} data-testid={`chat-msg-${m.role}`} aria-label={mine ? 'Your message' : 'ax\'s answer'} tabIndex={-1}>
                 <div className="chat-avatar" aria-hidden="true">{mine ? <Icon name="account" /> : <AxMark />}</div>
@@ -550,12 +626,28 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
           <button type="button" className="chat-latest" onClick={toLatest} data-testid="chat-latest"><Icon name="arrow-down" /> Jump to latest</button>
         )}
       </div>
-      <form className={`chat-composer${editing ? ' is-editing' : ''}`} onSubmit={send}>
+      <form ref={composerForm} className={`chat-composer${editing ? ' is-editing' : ''}`} onSubmit={send}>
         {editing && (
           <p className="chat-editing"><Icon name="edit" /> Editing your message; sending it again drops what came after it. <button type="button" className="hx-link" onClick={() => { setEditing(null); setDraft(''); }}>Cancel</button></p>
         )}
         <div className="chat-compose-row">
-          {scope.length > 0 && (
+          {scopes ? (
+            <ul className="chat-scope" aria-label="What the question is about" data-testid="chat-scope">
+              {/* fixed-list: the few scopes of the next question */}
+              {[...(scopes.chosen.some((x) => x.kind === 'period') ? [] : [moved ? { kind: 'period' as const, value: moved.label, label: moved.label, since: moved.since, until: moved.until } : scopes.implicit].filter((x): x is Scope => x !== null).map((x) => ({ s: x, implicit: true }))), ...scopes.chosen.map((x) => ({ s: x, implicit: false }))].map(({ s: sc, implicit }) => (
+                <li key={`${sc.kind}:${sc.value}`} className={`chat-scope-chip is-scope${implicit ? ' is-implicit' : ''}`} data-testid="scope-chip" data-kind={sc.kind}>
+                  <button type="button" className="scope-chip-main" title={implicit ? `${KIND_LABEL[sc.kind]} from the question. A question about a topic searches all time; choose a period to keep one.` : `Change the ${KIND_LABEL[sc.kind].toLowerCase()}`} onClick={() => openPicker(KIND_LABEL[sc.kind])}>
+                    <Icon name={KIND_ICON[sc.kind]} /> {sc.label}
+                  </button>
+                  <button type="button" className="scope-chip-x" aria-label={`Remove ${sc.label}`} title="Remove" onClick={() => scopes.onChange(implicit ? addScope(scopes.chosen, { kind: 'period', value: 'All time', label: 'All time', since: null, until: null }) : removeScope(scopes.chosen, sc))} data-testid="scope-remove">
+                    <Icon name="close" />
+                  </button>
+                </li>
+              ))}
+              {scope.slice(periodChip ? 1 : 0).map((s) => <li key={s} className="chat-scope-chip"><Icon name="filter" /> {s}</li>)}
+              <li><button type="button" className="chat-scope-chip scope-add" title="Add a scope (or type /)" onClick={() => openPicker('')} data-testid="scope-add"><Icon name="add" /> Scope</button></li>
+            </ul>
+          ) : scope.length > 0 && (
             <ul className="chat-scope" aria-label="What the question is about" data-testid="chat-scope">
               {/* fixed-list: the few parts of the question's scope */}
               {(periodChip && moved ? [moved.label, ...scope.slice(1)] : scope).map((s) => <li key={s} className="chat-scope-chip"><Icon name="filter" /> {s}</li>)}
@@ -565,7 +657,13 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
             ref={composer}
             rows={1}
             value={draft}
-            onChange={(e) => { setDraft(e.target.value); grow(e.currentTarget); }}
+            onChange={(e) => { if (closedAt !== null && e.target.value[closedAt] !== '/') setClosedAt(null); setDraft(e.target.value); setCaret(e.target.selectionStart ?? e.target.value.length); grow(e.currentTarget); }}
+            onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
+            role={scopes ? 'combobox' : undefined}
+            aria-expanded={scopes ? slashOpen : undefined}
+            aria-controls={slashOpen ? 'chat-scope-picker' : undefined}
+            aria-activedescendant={slashOpen && scopeChoices[activeOption] ? `chat-scope-picker-${activeOption}` : undefined}
+            aria-autocomplete={scopes ? 'list' : undefined}
             onKeyDown={onComposerKey}
             placeholder={writing ? 'ax is writing…' : placeholder}
             aria-label="Message to ax"
@@ -594,7 +692,8 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
               : <button type="submit" className="btn chat-send" disabled={!draft.trim()} aria-label={editing ? 'Send again' : 'Send'} title={editing ? 'Send again' : 'Send'}><Icon name="arrow-up" /></button>}
           </div>
         </div>
-        <p className="chat-hint"><kbd>Enter</kbd> sends · <kbd>Shift</kbd>+<kbd>Enter</kbd> a new line</p>
+        {slash && scopes && <ScopePicker id="chat-scope-picker" options={scopeChoices} active={activeOption} onPick={pickScope} onHover={setActiveOption} loading={scopes.loading} />}
+        <p className="chat-hint"><kbd>Enter</kbd> sends · <kbd>Shift</kbd>+<kbd>Enter</kbd> a new line{scopes ? <> · <kbd>/</kbd> a scope</> : null}</p>
       </form>
       {picker && (
         <EmojiPicker

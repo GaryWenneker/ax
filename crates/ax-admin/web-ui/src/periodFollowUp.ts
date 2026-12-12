@@ -50,3 +50,18 @@ const LAYOUT_WORDS = new Set(`gegroepeerd groepeer groeperen groepeerd group gro
 export function onlyLayoutWords(words: readonly string[]): boolean {
   return words.every((w) => LAYOUT_WORDS.has(w.toLowerCase()));
 }
+
+// Words that point back at what the chat already found ("wat was daarvan het belangrijkste?",
+// "and those?"): such a follow-up stays with the chat's period and evidence.
+const POINTS_BACK = /\b(daarvan|daaruit|daarin|daarover|daarna|ervan|erover|eruit|hiervan|hierover|dat|die|deze|dit|those|these|that|them|of it|about it|from it)\b/i;
+
+/**
+ * A follow-up about a topic of its own ("kan je mij informatie geven over de animatie van de
+ * border?"): words of its own, no period, no layout, and nothing pointing back. It is searched
+ * afresh, over all time unless a period scope is set, not in the chat's period.
+ */
+export function isTopicFollowUp(question: string, topicWords: readonly string[], now: number): boolean {
+  if (topicWords.length === 0 || onlyLayoutWords(topicWords)) return false;
+  if (questionBounds(question, now) || periodFollowUp(question, now) || fileAsk(question)) return false;
+  return !POINTS_BACK.test(question);
+}

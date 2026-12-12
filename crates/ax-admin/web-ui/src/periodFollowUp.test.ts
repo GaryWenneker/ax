@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { onlyLayoutWords, periodFollowUp } from './periodFollowUp.ts';
+import { isTopicFollowUp, onlyLayoutWords, periodFollowUp } from './periodFollowUp.ts';
 
 const NOW = new Date('2026-12-12T12:00:00').getTime();
 const ask = (q: string) => {
@@ -44,4 +44,15 @@ test('a question of layout words only is about the period as a whole', () => {
   assert.equal(onlyLayoutWords(['gegroepeerd', 'alle', 'activiteiten', 'qua', 'functionaliteit', 'tabel']), true);
   assert.equal(onlyLayoutWords(['ledger', 'tabel']), false);
   assert.equal(onlyLayoutWords([]), true);
+});
+
+test('a topic follow-up is searched afresh; one that points back stays with the chat', () => {
+  const topic = (q: string, words: string[]) => isTopicFollowUp(q, words, NOW);
+  assert.equal(topic('kan je mij informatie geven over de animatie van de border', ['informatie', 'animatie', 'border']), true);
+  assert.equal(topic('how does the focus lap work?', ['focus', 'lap', 'work']), true);
+  assert.equal(topic('en wat was daarvan het belangrijkste?', ['belangrijkste']), false);
+  assert.equal(topic('wat gebeurde er vandaag met de border?', ['border']), false);
+  assert.equal(topic('toon dat in een tabel', ['tabel']), false);
+  assert.equal(topic('welke bestanden heb ik gewijzigd?', ['bestanden', 'gewijzigd']), false);
+  assert.equal(topic('wat deed je', []), false);
 });

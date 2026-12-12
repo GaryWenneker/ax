@@ -631,6 +631,12 @@ With an [answer model](/guides/semantic-search/#answers) on, the answer on top i
 
 ![AX Admin History: a follow-up laid out as a sortable table with linked hashes and pull requests](/screenshots/ax-admin-detail-history-chat-table.png)
 
+**Scopes.** The composer's chips say what the next question is about. The question's own period is a dashed chip; click it to choose another, or remove it. Type **/** in the composer for the scope picker: periods, sources (Chats, Commits, Vault, Specs, Rules, Project memory, Code), agents, folders, sessions, and a file or folder you type as a path. Typing filters it, the arrow keys move, **Enter** adds and **Escape** closes. It opens at once; the agents, folders and sessions of the last 30 days load once, the first time. Each chosen scope is a chip you change with a click or remove with its ×, and it narrows the search: the period, agent, session and folder go to `ax_history`, a file is searched for, and the sources choose what the answer is drawn from (Code, Specs and Rules go to Ask ax). A follow-up about a topic of its own ("kan je mij informatie geven over de animatie van de border?") is searched afresh over all time, not in the chat's period, unless you set a period scope; its answer has no period overview or commit rows under it. A follow-up that points back ("en wat was daarvan het belangrijkste?") stays with what the chat found.
+
+The chat has one scroll area: a table in an answer grows with its rows and only scrolls sideways when its columns do not fit, so the wheel over it scrolls the chat, and the end of the chat is never hidden behind the composer. The composer shows the focus lap like the other text boxes, with a faint border tint as the keyboard cue and no ring.
+
+![AX Admin History: the scope chips in the composer and the / picker with periods and sources](/screenshots/ax-admin-detail-history-chat-scopes.png)
+
 ![AX Admin History: the search bar folded to one line, the work grouped by area in a table, and today's work in a table after a question about yesterday](/screenshots/ax-admin-detail-history-chat-gary.png)
 
 ![AX Admin History: a file of the period in a blade with its diff and line numbers](/screenshots/ax-admin-detail-history-chat-files.png)

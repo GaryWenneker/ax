@@ -18,7 +18,7 @@ import Icon from '../ui/Icon';
 import Thinking from '../ui/Thinking';
 import Typewriter from '../ui/Typewriter';
 import { composeAnswer, languageOf } from '../historyAnswer';
-import { answerIntro, answerItems, evidenceForModel, evidenceText, rankChats, rankMemories, topicOf } from '../historyEvidence';
+import { answerIntro, answerItems, evidenceForModel, evidenceText, gatherEvidence, rankChats, rankMemories, remoteOf, searchTerms, topicOf, type Evidence, type Topic } from '../historyEvidence';
 import { isFileQuestion } from '../historyFiles';
 import { isAskAxQuestion } from '../askAx';
 import AskAxAnswer from '../components/AskAxAnswer';
@@ -28,7 +28,8 @@ import { correctionAnswer, layoutAnswer, layoutAsk } from '../followUp';
 import { groupsAnswer, groupsTable } from '../featureGroups';
 import { periodRows, shapeAsk, type Shape } from '../answerViews';
 import PeriodAnswerView, { PeriodReadView } from '../components/answer/PeriodAnswerView';
-import { onlyLayoutWords, periodFollowUp } from '../periodFollowUp';
+import { isTopicFollowUp, onlyLayoutWords, periodFollowUp } from '../periodFollowUp';
+import { scopeArgs, type Scope, type ScopeCatalog } from '../components/chat/scopeModel';
 import { CodeAnswerView, PeriodFilesAnswer } from '../components/answer/FilesAnswerView';
 import { fileAsk } from '../fileAnswers';
 import { HashChip, RefChips, RefText } from '../components/CommitView';
@@ -57,6 +58,34 @@ const NO_FILTERS: Filters = { agent: '', folder: '', commit: '', session: '' };
 
 /** Every call asks for JSON as text, so an answer the server keeps in its context cache reads back as data. */
 const AS_JSON = { format: 'json' } as const;
+
+/** The scopes chosen in History's chat composer, kept for this tab with the question they belong to. */
+const SCOPES_KEY = 'ax-admin:history-chat-scopes';
+function storedScopes(question: string): Scope[] {
+  try {
+    const v = JSON.parse(window.sessionStorage.getItem(SCOPES_KEY) ?? 'null') as { key: string; scopes: Scope[] } | null;
+    return v?.key === question ? v.scopes : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Agents, folders and sessions of the last 30 days for the scope picker: read once, when it first opens. */
+let scopeLists: Promise<Pick<ScopeCatalog, 'agents' | 'folders' | 'sessions'>> | null = null;
+function loadScopeLists(connection: string): Promise<Pick<ScopeCatalog, 'agents' | 'folders' | 'sessions'>> {
+  scopeLists ??= (async () => {
+    const since = new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10);
+    const r = await callTool(connection, 'ax_history', { query: '', limit: 300, since, ...AS_JSON }).catch(() => null);
+    const a = r && !r.isError ? parseHistory(r.structuredContent) : null;
+    const chats = a?.kind === 'overview' ? a.days.flatMap((d) => d.chats) : [];
+    const agents = [...new Set(chats.map((c) => c.agent).filter((x): x is string => !!x))].sort();
+    const folders = [...new Set(chats.map((c) => c.sourceDir ?? c.project).filter((x): x is string => !!x))].sort();
+    const seen = new Set<string>();
+    const sessions = chats.filter((c) => (seen.has(c.session) ? false : (seen.add(c.session), true))).slice(0, 60).map((c) => ({ id: c.session, title: c.title || c.session }));
+    return { agents, folders, sessions };
+  })();
+  return scopeLists;
+}
 
 /** The answer, or why it could not be read: never the raw text of a cached answer. */
 function readHistory(result: { isError: boolean; text: string; structuredContent: unknown } | null): HistoryAnswer | null {
@@ -496,7 +525,49 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
     : answer?.kind === 'overview' ? { days: answer.days } : history.result?.structuredContent;
   const modelMemories = answer?.kind === 'search' ? null : (recall.result && !recall.result.isError ? recall.result.structuredContent : null);
   // `earlierTurns`, not `conversation`: over remote MCP that key is a chat id.
-  const requestFor = (question: string, earlierTurns: ContextTurn[]) => ({ ...startArgs(question, modelHistory, modelMemories), earlierTurns });
+  // Scopes chosen in the composer ("/" or a chip): they narrow the next questions.
+  const [chosen, setChosenState] = useState<Scope[]>(() => storedScopes(text));
+  useEffect(() => { setChosenState(storedScopes(text)); }, [text]);
+  const setChosen = (next: Scope[]) => {
+    setChosenState(next);
+    try { window.sessionStorage.setItem(SCOPES_KEY, JSON.stringify({ key: text, scopes: next })); } catch { /* blocked storage: kept until the page is left */ }
+  };
+  const chosenArgs = scopeArgs(chosen);
+  const chosenPeriod = chosen.find((x) => x.kind === 'period') ?? null;
+  const [lists, setLists] = useState<Pick<ScopeCatalog, 'agents' | 'folders' | 'sessions'> | null>(null);
+  const catalog: ScopeCatalog = useMemo(() => {
+    const now = Date.now();
+    const periods = PERIODS.filter((p) => p !== 'custom').map((p) => ({ label: PERIOD_LABEL[p], since: p === 'all' ? null : periodStart(p, now, ''), until: p === 'all' ? null : periodEnd(p, now, '') }));
+    return { periods, agents: lists?.agents ?? [], folders: lists?.folders ?? [], sessions: lists?.sessions ?? [] };
+  }, [lists]);
+  // A topic follow-up ("kan je mij informatie geven over de animatie van de border?") is searched
+  // afresh: over all time unless a period scope is set, with the other scopes. Its evidence is kept
+  // per question, for the check of its answer and for ax's own answer when the model fails.
+  const topics = useRef(new Map<string, { topic: Topic; evidence: Evidence[]; text: string }>());
+  const isTopic = (q: string) => q.trim() !== text.trim() && isTopicFollowUp(q, topicOf(q).words, Date.now());
+  const topicSearch = async (q: string) => {
+    const topic = topicOf(q);
+    const terms = searchTerms(topic, 4).map((t) => [t, ...chosenArgs.terms].join(' '));
+    const sources = new Set(chosenArgs.sources);
+    const all = sources.size === 0;
+    const results = all || sources.has('chats') || sources.has('commits')
+      ? await Promise.all(terms.map((t) => callTool(connection.id, 'ax_history', { query: t, limit: 20, ...AS_JSON, ...chosenArgs.args, ...filters }).catch(() => null)))
+      : [];
+    const recall = all || sources.has('vault') || sources.has('project-memory')
+      ? await callTool(connection.id, 'ax_recall', { query: topic.terms.slice(0, 8).join(' '), limit: 20, ...(chosenArgs.args.since ? { since: chosenArgs.args.since } : {}), ...(chosenArgs.args.until ? { until: chosenArgs.args.until } : {}) }).catch(() => null)
+      : null;
+    const mems = recall && !recall.isError ? parseRecall(recall.structuredContent) : [];
+    const keep = (e: Evidence) => all || (e.kind === 'commit' ? sources.has('commits') : e.kind === 'memory' ? sources.has('vault') || sources.has('project-memory') : sources.has('chats'));
+    const evidence = gatherEvidence(topic, results.map(readHistory), mems, remoteOf(results.map((r) => (r && !r.isError ? r.structuredContent : null)))).filter(keep);
+    const found = { topic, evidence, text: evidenceText(evidence) };
+    topics.current.set(q.trim(), found);
+    return found;
+  };
+  const requestFor = async (question: string, earlierTurns: ContextTurn[]) => {
+    if (!isTopic(question)) return { ...startArgs(question, modelHistory, modelMemories), earlierTurns };
+    const found = await topicSearch(question);
+    return { ...startArgs(question, evidenceForModel(found.topic, found.evidence), null), earlierTurns };
+  };
   const pageReaction = askQuestion ? '🧭' : fileQuestion ? '📁' : timeQuestion ? '⏱️' : answer?.kind === 'search' ? (grounded.evidence.filter((e) => e.kind === 'commit').length >= 5 ? '🎉' : grounded.evidence.length > 0 ? '🔍' : '🤔') : fallbackReaction(answer, memories);
   const pageReply = askQuestion
     ? <AskAxAnswer question={text} />
@@ -516,7 +587,12 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
   const periodEvidence = useMemo(() => (periodQuestion ? `${pageText}\n${JSON.stringify(history.result?.structuredContent ?? '')}` : null), [periodQuestion, pageText, history.result]);
   const evidence = answer?.kind === 'search' ? evidenceText(grounded.evidence) : periodEvidence;
   // Nothing left after the check is no answer at all (''), so ax's own answer stands in for it.
-  const ground = evidence !== null ? (t: string) => {
+  const ground = evidence !== null ? (t: string, _done: boolean, question?: string) => {
+    const own = question ? topics.current.get(question.trim()) : undefined;
+    if (own) {
+      const c = checkAnswer(t, own.text, own.topic.words.join(' '), languageOf(question!));
+      return c.empty ? '' : c.text;
+    }
     const checked = checkAnswer(t, evidence, answer?.kind === 'search' ? grounded.topic.words.join(' ') : text, lang);
     // "Ik vond niets over …" while ax found the period's work is no answer either.
     return checked.empty || (periodQuestion && NOTHING_FOUND.test(checked.text.trim())) ? '' : checked.text;
@@ -529,6 +605,13 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
   // and topic, unless it names another period; "could not answer" only when there is no data.
   const fallbackFor = (question: string, first: boolean) => {
     if (first) return pageAnswer;
+    // A topic of its own: ax's own answer from what it found for that topic, never the period's overview.
+    const own = topics.current.get(question.trim());
+    if (own) {
+      const items = answerItems(own.evidence);
+      return { text: [answerIntro(own.topic, items, languageOf(question)), ...items.map((i) => `- ${i.text}`)].join('\n'), reaction: null };
+    }
+    if (isTopic(question)) return null;
     const again = questionBounds(question, Date.now());
     if (again && (!named || again.label !== named.label)) return null;
     return answer || timeQuestion ? { text: ownText(question), reaction: null } : null;
@@ -555,8 +638,9 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
   };
   // The days of a period: the page's own answer for its own period, else read from ax.
   const daysOf = async (p: ChatPeriod): Promise<HistoryAnswer | null> => {
-    if (isOwn(p) && answer?.kind === 'overview') return answer;
-    const r = await callTool(connection.id, 'ax_history', { query: '', limit: 200, ...AS_JSON, ...(p.since && p.until ? { since: p.since, until: p.until } : {}), ...filters }).catch(() => null);
+    if (isOwn(p) && answer?.kind === 'overview' && !chosenArgs.args.agent && !chosenArgs.args.folder && !chosenArgs.args.fromSession) return answer;
+    const { since: _s, until: _u, ...narrow } = chosenArgs.args;
+    const r = await callTool(connection.id, 'ax_history', { query: '', limit: 200, ...AS_JSON, ...(p.since && p.until ? { since: p.since, until: p.until } : {}), ...filters, ...narrow }).catch(() => null);
     const parsed = r ? readHistory(r) : null;
     return parsed?.kind === 'overview' ? parsed : null;
   };
@@ -565,7 +649,12 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
   // naming another period), and the same or another period again.
   const ownAnswer = async (question: string, first: boolean, moved: ChatPeriod | null) => {
     const lang = languageOf(question);
-    const current = moved ?? ownPeriod;
+    // A period scope set in the composer wins over the period the chat is about.
+    const current: ChatPeriod = chosenPeriod ? { label: chosenPeriod.label, since: chosenPeriod.since ?? null, until: chosenPeriod.until ?? null } : moved ?? ownPeriod;
+    // Code, specs and rules as the source: Ask ax looks the question up with ax's own tools.
+    if (!first && chosenArgs.sources.some((x) => x === 'code' || x === 'specs' || x === 'rules') && !chosenArgs.sources.some((x) => x === 'chats' || x === 'commits')) return { text: question, reaction: null, view: 'ask' };
+    // A topic of its own goes to the model with its own search (requestFor), not the period's overview.
+    if (!first && isTopic(question)) return null;
     const again: ChatPeriod | null = questionBounds(question, Date.now());
     const pf = periodFollowUp(question, Date.now());
     // The first question is the page's own; only a layout asked in the search box is laid out here.
@@ -610,7 +699,7 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
     if (!pf && isAskAxQuestion(question)) return { text: question, reaction: null, view: 'ask' };
     return null;
   };
-  const renderAnswer = (m: ChatMessage, first: boolean) => {
+  const renderAnswer = (m: ChatMessage, first: boolean, _shown: string, question: string) => {
     if (m.view === 'ask') return <div data-testid="history-reply"><AskAxAnswer question={m.text} /></div>;
     if (m.view?.startsWith('code:')) return <div data-testid="history-reply"><CodeAnswerView symbol={m.view.slice(5)} /></div>;
     if (m.view?.startsWith('files:')) {
@@ -627,7 +716,8 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
     // A period's own answer: ax's words, then what it found as threads and commits.
     if (m.byPage && first && periodQuestion && answer?.kind === 'overview') return <div data-testid="history-reply">{pageReply}<PeriodAnswerView days={answer.days} shape="list" collapsed onSession={links.canSession ? links.toSession : null} /></div>;
     if (m.byPage) return first ? <div data-testid="history-reply">{pageReply}</div> : m.text === pageText ? <div data-testid="history-reply"><Folded>{pageReply}</Folded></div> : null;
-    if (answer?.kind !== 'search') return null;
+    // A topic answer is the model's words alone: no period overview, no rows of the chat's search.
+    if (answer?.kind !== 'search' || (!first && isTopic(question))) return null;
     const reply = { phase: m.state === 'streaming' ? 'streaming' as const : 'done' as const, text: m.text, reaction: null, tokensPerSec: m.tokensPerSec ?? 0 };
     const view = <GroundedAnswer topic={grounded.topic} evidence={grounded.evidence} lang={lang} model={reply} repo={grounded.repo} links={links} />;
     return <div data-testid="history-reply">{first ? view : <Folded>{view}</Folded>}</div>;
@@ -637,7 +727,7 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
       {named && named.period !== period && <p className="ga-period-note hint" data-testid="history-period-note"><Icon name="calendar" /> Using {named.label} from your question{period !== 'all' || named.period === 'all' ? `, not ${PERIOD_LABEL[period]}` : ''}.</p>}
       {waiting
         ? <PageCard className="history-reply hx-reply" title="Answer"><div className="card-body"><Thinking /></div></PageCard>
-        : <AnswerChat chatKey="history" seed={text} ready={!history.error && (answer !== null || timeQuestion)} requestFor={requestFor} pageFirst={timeQuestion || periodQuestion} summarize={periodQuestion} fallback={pageAnswer} fallbackFor={fallbackFor} ownAnswer={ownAnswer} ground={ground} renderAnswer={renderAnswer} periodChip scope={[periodName, ...Object.entries(filters).map(([k, v]) => `${k}: ${v}`)]} title="Answer" />}
+        : <AnswerChat chatKey="history" seed={text} ready={!history.error && (answer !== null || timeQuestion)} requestFor={requestFor} pageFirst={timeQuestion || periodQuestion} summarize={periodQuestion} fallback={pageAnswer} fallbackFor={fallbackFor} ownAnswer={ownAnswer} ground={ground} renderAnswer={renderAnswer} periodChip onNewChat={() => setChosen([])} scopes={{ chosen, implicit: { kind: 'period', value: ownPeriod.label, label: ownPeriod.label, since: ownPeriod.since, until: ownPeriod.until }, catalog, loading: lists === null, onChange: setChosen, onOpen: () => { void loadScopeLists(connection.id).then(setLists); } }} scope={[periodName, ...Object.entries(filters).map(([k, v]) => `${k}: ${v}`)]} title="Answer" />}
       {waiting ? null
         : history.error || !answer ? <Empty icon="warning" title="The history could not be read">{history.error ? history.error.split('\n')[0] : 'The answer was not in the expected form.'} <button type="button" className="btn btn-subtle btn-sm" onClick={() => void history.refetch()}>Try again</button></Empty>
         : answer.kind === 'overview' ? (
