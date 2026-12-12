@@ -117,7 +117,10 @@ pub async fn run(phase: TurnPhase) -> Result<(), String> {
                 let _ = ax_usage::write_active_cursor_session(&chat);
             }
             if parse_input(&value).is_none() && !raw.trim().is_empty() {
-                hook_error("turn start: the hook input names no chat (session_id, conversation_id or sessionId)");
+                hook_error(
+                    input_dir(&value).as_deref(),
+                    "turn start: the hook input names no chat (session_id, conversation_id or sessionId)",
+                );
             }
             if let Some(input) = parse_input(&value) {
                 let place = hook_place(&input);
@@ -125,11 +128,14 @@ pub async fn run(phase: TurnPhase) -> Result<(), String> {
                 // A missing snapshot only means this turn writes no memory.
                 let started = tokio::task::spawn_blocking(move || start_turn_at(&at, &hook)).await;
                 if !matches!(started, Ok(Some(()))) {
-                    hook_error(&format!(
-                        "turn start not recorded: chat {} in {}",
-                        input.conversation,
-                        place.store.display()
-                    ));
+                    hook_error(
+                        Some(&place.store),
+                        &format!(
+                            "turn start not recorded: chat {} in {}",
+                            input.conversation,
+                            place.store.display()
+                        ),
+                    );
                 }
                 if matches!(started, Ok(Some(()))) {
                     register_hook_turn_start_from(&place, &input).await;
@@ -271,12 +277,7 @@ pub(crate) fn parse_input(v: &serde_json::Value) -> Option<HookInput> {
     let conversation = text("conversation_id")
         .or_else(|| text("session_id"))
         .or_else(|| text("sessionId"))?;
-    let root = v
-        .get("workspace_roots")
-        .and_then(|r| r.get(0))
-        .and_then(|r| r.as_str())
-        .map(PathBuf::from)
-        .or_else(|| text("cwd").map(PathBuf::from));
+    let root = input_dir(v);
     Some(HookInput {
         conversation,
         generation: text("generation_id"),
@@ -290,11 +291,71 @@ pub(crate) fn parse_input(v: &serde_json::Value) -> Option<HookInput> {
 /// The `event` of a GitHub Copilot hook payload, which names no event.
 const COPILOT_EVENT: &str = "copilot";
 
-/// One line in `<ax home>/hook-errors.log` when a hook could not record a
-/// turn. The hook itself stays silent and exits 0.
-pub(crate) fn hook_error(message: &str) {
+/// The folder a hook payload names: the first workspace root, else `cwd`.
+fn input_dir(v: &serde_json::Value) -> Option<PathBuf> {
+    v.get("workspace_roots")
+        .and_then(|r| r.get(0))
+        .and_then(|r| r.as_str())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            v.get("cwd")
+                .and_then(|c| c.as_str())
+                .filter(|s| !s.is_empty())
+        })
+        .map(PathBuf::from)
+}
+
+const HOOK_ERRORS_LOG: &str = "hook-errors.log";
+
+/// `<project>/.ax/hook-errors.log` when `dir` lies in an ax project (one
+/// whose `.ax/` already exists), else `<ax home>/hook-errors.log`. The hook
+/// never creates `.ax/` in a folder that is not an ax project.
+pub(crate) fn hook_error_log_path(dir: Option<&Path>) -> PathBuf {
+    dir.and_then(super::find_project_root)
+        .map(|root| ax_context::directory::get_ax_dir(&root))
+        .filter(|ax| ax.is_dir())
+        .map(|ax| ax.join(HOOK_ERRORS_LOG))
+        .unwrap_or_else(home_hook_error_log_path)
+}
+
+fn home_hook_error_log_path() -> PathBuf {
+    ax_usage::usage_db_path().with_file_name(HOOK_ERRORS_LOG)
+}
+
+/// The hook error logs that exist for `root`: the project's first, then the
+/// home fallback (older ax versions and hooks outside a project write there).
+pub(crate) fn hook_error_logs(root: &Path) -> Vec<PathBuf> {
+    let mut logs = Vec::new();
+    for path in [hook_error_log_path(Some(root)), home_hook_error_log_path()] {
+        if path.is_file() && !logs.contains(&path) {
+            logs.push(path);
+        }
+    }
+    logs
+}
+
+/// The newest line of the first hook error log for `root` that has one
+/// (project first, then home).
+pub(crate) fn last_hook_error(root: &Path) -> Option<String> {
+    hook_error_logs(root).iter().find_map(|path| {
+        std::fs::read_to_string(path)
+            .ok()?
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .map(str::to_string)
+    })
+}
+
+/// One line in the project's `.ax/hook-errors.log` (home fallback, see
+/// [`hook_error_log_path`]) when a hook could not record a turn. The hook
+/// itself stays silent and exits 0.
+pub(crate) fn hook_error(dir: Option<&Path>, message: &str) {
+    write_hook_error(&hook_error_log_path(dir), message);
+}
+
+fn write_hook_error(path: &Path, message: &str) {
     use std::io::Write;
-    let path = ax_usage::usage_db_path().with_file_name("hook-errors.log");
     // Milliseconds since 1970 (UTC), so the line needs no date library.
     let line = format!("{} {}\n", now_ms(), message.replace('\n', " "));
     if let Ok(mut file) = std::fs::OpenOptions::new()
@@ -952,6 +1013,42 @@ mod tests {
         let path = root.join(rel);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn hook_errors_go_to_the_project_then_home() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        write(&root, ".ax/ax.db", "");
+        std::fs::create_dir_all(root.join("src/deep")).unwrap();
+        let log = hook_error_log_path(Some(&root.join("src/deep")));
+        assert_eq!(log, root.join(".ax").join(HOOK_ERRORS_LOG));
+        write_hook_error(&log, "turn start not recorded:\nchat x");
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(
+            text.ends_with(" turn start not recorded: chat x\n"),
+            "{text}"
+        );
+        assert_eq!(hook_error_logs(&root).first(), Some(&log));
+        write_hook_error(&log, "second");
+        assert!(last_hook_error(&root).unwrap().ends_with(" second"));
+
+        let plain = tempfile::tempdir().unwrap();
+        assert_eq!(
+            hook_error_log_path(Some(plain.path())),
+            home_hook_error_log_path()
+        );
+        assert_eq!(hook_error_log_path(None), home_hook_error_log_path());
+        assert!(!plain.path().join(".ax").exists());
+    }
+
+    #[test]
+    fn input_dir_prefers_workspace_roots_then_cwd() {
+        let v = serde_json::json!({"workspace_roots": ["/a"], "cwd": "/b"});
+        assert_eq!(input_dir(&v), Some(PathBuf::from("/a")));
+        let v = serde_json::json!({"cwd": "/b"});
+        assert_eq!(input_dir(&v), Some(PathBuf::from("/b")));
+        assert_eq!(input_dir(&serde_json::json!({})), None);
     }
 
     /// A git repo with `.ax/` and one committed file `src/a.rs`.
