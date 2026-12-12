@@ -1205,5 +1205,7 @@ pub async fn import_new_chats(
     Some(report)
 }
 
-#[cfg(test)]
+// The fixtures use the macOS and Linux folder layouts of the vendors (Cursor's
+// project folder names are Unix paths with `-`); Windows layouts are not covered yet.
+#[cfg(all(test, unix))]
 mod tests;

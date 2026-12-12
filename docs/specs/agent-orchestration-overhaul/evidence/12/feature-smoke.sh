@@ -32,7 +32,8 @@ pass() { echo "ok:   $*"; }
 fail() { echo "FAIL: $*"; failures=$((failures + 1)); }
 
 # 1. version
-version="$("$AX" version 2>&1)"
+# The first line names the build; a second line may carry the commit stamp.
+version="$("$AX" version 2>&1 | head -n 1)"
 if [[ "$version" == *"(headless)" ]]; then pass "ax version: $version"; else fail "ax version: $version"; fi
 
 # 2. --help names no orchestration command

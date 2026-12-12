@@ -81,6 +81,17 @@ fn matches(pattern: &str, block: &str) -> bool {
     }
 }
 
+/// An expected rule also counts as delivered by its reminder line (`ref:<id>`):
+/// after the first injection in an agent context, preflight names the rule
+/// instead of sending its body again.
+fn delivers(pattern: &str, block: &str) -> bool {
+    matches(pattern, block)
+        || pattern
+            .strip_prefix("rule:")
+            .zip(block.strip_prefix("ref:"))
+            .is_some_and(|(rule, reference)| matches(rule, reference))
+}
+
 /// Check one preflight reply against a case.
 pub fn check(case: &EvalCase, set_ceiling: Option<f64>, reply: &Value) -> CaseResult {
     let blocks: Vec<String> = reply["blocks"]
@@ -93,7 +104,7 @@ pub fn check(case: &EvalCase, set_ceiling: Option<f64>, reply: &Value) -> CaseRe
     let missing = case
         .expect
         .iter()
-        .filter(|p| !blocks.iter().any(|b| matches(p, b)))
+        .filter(|p| !blocks.iter().any(|b| delivers(p, b)))
         .cloned()
         .collect();
     let forbidden = case
