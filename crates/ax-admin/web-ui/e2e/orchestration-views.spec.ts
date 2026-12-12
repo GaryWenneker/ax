@@ -1936,10 +1936,10 @@ test.describe('09-2 in Tokyo', () => {
       const failed = page.getByRole('region', { name: 'Upcoming', exact: true }).getByRole('alert');
       await expect(failed).toContainText('The upcoming times could not be read');
       await expect(failed).toContainText('e2e refusal of scheduleUpcoming');
-      await expect(page.getByRole('region', { name: 'Upcoming', exact: true }).getByText('No schedule fires')).toHaveCount(0);
+      await expect(page.getByRole('region', { name: 'Upcoming', exact: true }).getByText('Nothing fires this week')).toHaveCount(0);
       answer = 'empty';
       await failed.getByRole('button', { name: 'Try again' }).click();
-      await expect(page.getByRole('region', { name: 'Upcoming', exact: true }).getByText('No schedule fires in the next seven days.')).toBeVisible();
+      await expect(page.getByRole('region', { name: 'Upcoming', exact: true }).getByText('Nothing fires this week')).toBeVisible();
       await page.unrouteAll({ behavior: 'wait' });
     } finally {
       for (const id of ids) dropSchedule(id);
@@ -3084,4 +3084,49 @@ test('with the server stopped a page says the environment cannot be reached, nam
   await expect(shell).toContainText('could not be reached');
   await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible();
   await page.screenshot({ path: path.join(SHOTS, 'unavailable-1280.jpg'), type: 'jpeg', quality: 70 });
+});
+
+// Admin polish: one run started on the agent page is followed through every orchestration page that
+// records it: the Runs list and its drawer (state badge, facts, timeline), the Events list and the audit trail.
+test('polish: a run started on the agent page shows in Runs, its drawer, Events and the audit trail', async ({ page }) => {
+  await connect(page);
+  await page.goto('/#/shared/agents/e2e-writer');
+  await page.getByRole('radiogroup', { name: 'Agent' }).getByRole('radio', { name: 'Run' }).click();
+  await page.getByRole('button', { name: 'Run e2e-writer' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Run e2e-writer' });
+  await dialog.getByRole('textbox', { name: 'Prompt' }).fill('polish e2e run');
+  const run = dialog.getByRole('button', { name: 'Run', exact: true });
+  const although = dialog.getByRole('checkbox', { name: /^Run although/ });
+  if (await although.count()) await although.check();
+  await expect(run).toBeEnabled({ timeout: 15_000 });
+  const started = page.waitForResponse((response) => TOOL.test(response.url())
+    && (response.request().postDataJSON() as { arguments?: { action?: unknown } }).arguments?.action === 'runStart');
+  await run.click();
+  const id = /[0-9a-f]{32}/.exec(await (await started).text())?.[0] ?? '';
+  expect(id).not.toBe('');
+  const short = id.slice(0, 8);
+  await expect(dialog.getByRole('region', { name: 'The started run' })).toBeVisible({ timeout: 10_000 });
+  await dialog.getByRole('button', { name: 'Done' }).click();
+
+  // Runs: the row, then its drawer with the state, the facts and the timeline of state changes.
+  await page.goto('/#/agents/runs');
+  const row = page.getByRole('table', { name: 'Runs' }).getByRole('row').filter({ has: page.getByRole('button', { name: new RegExp(`^Open run ${short}`) }) });
+  await expect(row).toBeVisible({ timeout: 20_000 });
+  await expect(row).toContainText(/completed|failed|running|queued|preparing/);
+  await row.getByRole('button', { name: new RegExp(`^Open run ${short}`) }).click();
+  const drawer = page.getByRole('dialog', { name: new RegExp(`^run ${short}`) });
+  await expect(drawer.locator('[data-field="run.state"]')).toBeVisible();
+  await expect(drawer.getByRole('list', { name: 'State changes' }).getByRole('listitem').first()).toContainText('pending');
+  await noSidewaysScroll(page, 'polish run drawer');
+  await page.keyboard.press('Escape');
+
+  // Events: the run's own event names it as the cause once it finished.
+  await page.goto('/#/agents/events');
+  await expect(page.getByRole('table', { name: 'Events' }).getByRole('row').filter({ hasText: short }).first()).toBeVisible({ timeout: 30_000 });
+
+  // Audit trail: the start is recorded with the run's id.
+  await page.goto('/#/agents/audit');
+  const start = page.getByRole('table', { name: 'Audit trail' }).getByRole('row').filter({ hasText: id });
+  await expect(start.first()).toContainText('run.start');
+  await axeClean(page, 'polish audit trail');
 });

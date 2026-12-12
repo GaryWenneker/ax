@@ -523,7 +523,7 @@ export function RunsPage() {
         <RunsFilters value={server} onApply={setServer} />
         <Listing query={query} what="the runs" degraded={degraded} rows={runRows} keepLastRead
           empty={filtered
-            ? <EmptyState variant="nomatch" title="No runs match" compact action={<button type="button" className="btn btn-secondary btn-sm" onClick={() => { setServer(NO_RUNS_FILTER); if (filter.label) nav.setItem(null); }}>Clear filters</button>}>No run matches these filters.</EmptyState>
+            ? <EmptyState variant="nomatch" title="Nothing matches" compact action={<button type="button" className="btn btn-secondary btn-sm" onClick={() => { setServer(NO_RUNS_FILTER); if (filter.label) nav.setItem(null); }}>Clear filters</button>}>No runs match these filters.</EmptyState>
             : <EmptyState icon="play" title="No runs yet" action={<a className="btn btn-sm" href="#/shared/agents">Run an agent</a>}>A run is recorded here when an agent runs by hand, on a schedule or in a workflow.</EmptyState>}>
           {(data) => (
             <>

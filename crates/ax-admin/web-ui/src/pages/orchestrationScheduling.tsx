@@ -587,7 +587,7 @@ export function EventsPage() {
         <EventSources />
         <Listing query={query} what="the events" rows={eventRows}
           empty={filtered
-            ? <EmptyState variant="nomatch" title="No events match" compact action={<button type="button" className="btn btn-secondary btn-sm" onClick={() => { setDraft(NO_FILTERS); setApplied(NO_FILTERS); }}>Clear filters</button>}>No event matches these filters.</EmptyState>
+            ? <EmptyState variant="nomatch" title="Nothing matches" compact action={<button type="button" className="btn btn-secondary btn-sm" onClick={() => { setDraft(NO_FILTERS); setApplied(NO_FILTERS); }}>Clear filters</button>}>No events match these filters.</EmptyState>
             : <EmptyState icon="pulse" title="No events yet">ax records run, spec, plan, memory and Git commit events; record a custom one with <code>ax event emit custom.&lt;name&gt;</code>.</EmptyState>}>
           {(data) => (
             <DataTable label="Events" what="events" rows={eventRows(data)} columns={EVENT_COLUMNS} initialSort="at" initialDescending limit={EVENT_LIMIT}

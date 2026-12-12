@@ -270,7 +270,7 @@ test('07-07: the runs table sorts, searches, filters, pages and opens a run in a
   expect(asked.at(-1)).toMatchObject({ id: 'alpha-agent', query: 'e2e reason 15' });
   await filters.getByLabel('Search id, agent or reason').fill('nothing like this');
   await filters.getByRole('button', { name: 'Apply filters' }).click();
-  await expect(page.getByRole('main').getByText('No runs match.')).toBeVisible();
+  await expect(page.getByRole('main').getByText('No runs match these filters.')).toBeVisible();
   await filters.getByRole('button', { name: 'Clear filters' }).click();
   await expect(page.getByText('1–25 of 30 runs')).toBeVisible();
   // Sort by seconds ascending: the first row is run 00.
