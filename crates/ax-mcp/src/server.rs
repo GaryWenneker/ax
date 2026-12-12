@@ -695,7 +695,7 @@ async fn call_tool_and_wrap_as(
     if let Some(root) = reuse_root {
         if let Some(hit) = confirmed_reuse_hit(engine, root, &graph_conversation, name, &args).await
         {
-            let (wrapped, text, sent, avoided) = reuse_hit_reply(&hit);
+            let (wrapped, text, _sent, avoided) = reuse_hit_reply(&hit);
             // A failed hit counter only under-reports savings; the reply is already decided.
             let _ = ax_usage::reuse_record_hit(&hit.key, avoided).await;
             if verbose {
@@ -705,8 +705,8 @@ async fn call_tool_and_wrap_as(
                 spawn_record_mcp_call(McpCallRecord {
                     tool: name.to_string(),
                     project: project_root.map(|p| p.display().to_string()),
-                    response_chars: text.len() as i64,
-                    response_tokens_est: sent,
+                    response_chars: sent_text(&wrapped).len() as i64,
+                    response_tokens_est: ax_usage::count_tokens(&sent_text(&wrapped)) as i64,
                     counterfactual_files: None,
                     counterfactual_exact_files: None,
                     counterfactual_tokens_est: Some(hit.original_tokens),
@@ -820,56 +820,55 @@ async fn call_tool_and_wrap_as(
                 }
             }
             let cached = ax_usage::cache_project_reply(project_root, name, &annotated).await;
-            let (model_text, structured, hint, response_tokens, response_chars, tokens_saved) =
-                match &cached {
-                    ax_usage::CacheOutcome::Stubbed {
-                        text: stub,
+            let (model_text, structured, hint, _, _, tokens_saved) = match &cached {
+                ax_usage::CacheOutcome::Stubbed {
+                    text: stub,
+                    id,
+                    original_tokens,
+                    sent_tokens,
+                    removed_tokens,
+                } => {
+                    if let Some(line) = ax_usage::format_context_store_line(
+                        crate::verbose::trace_session().as_deref(),
                         id,
-                        original_tokens,
-                        sent_tokens,
-                        removed_tokens,
-                    } => {
-                        if let Some(line) = ax_usage::format_context_store_line(
-                            crate::verbose::trace_session().as_deref(),
-                            id,
-                            *original_tokens,
-                            *sent_tokens,
-                            *removed_tokens,
-                        ) {
-                            push_line(line);
-                        }
-                        let saved = if est.savings_eligible {
-                            est.tokens_saved_est.saturating_add(*removed_tokens)
-                        } else {
-                            est.tokens_saved_est
-                        };
-                        (
-                            stub.clone(),
-                            Some(json!({
-                                "contextCacheId": id,
-                                "originalTokens": original_tokens,
-                                "sentTokens": sent_tokens,
-                                "removedTokens": removed_tokens,
-                                "tokenMeasurement": if ax_usage::tokenizer_available() { "o200k_base" } else { "estimate" },
-                            })),
-                            None,
-                            *sent_tokens,
-                            stub.len() as i64,
-                            saved,
-                        )
+                        *original_tokens,
+                        *sent_tokens,
+                        *removed_tokens,
+                    ) {
+                        push_line(line);
                     }
-                    ax_usage::CacheOutcome::Passthrough => {
-                        let model_text = annotated.clone();
-                        (
-                            model_text.clone(),
-                            structured,
-                            token_budget_hint(name, est.response_tokens_est),
-                            est.response_tokens_est,
-                            model_text.len() as i64,
-                            est.tokens_saved_est,
-                        )
-                    }
-                };
+                    let saved = if est.savings_eligible {
+                        est.tokens_saved_est.saturating_add(*removed_tokens)
+                    } else {
+                        est.tokens_saved_est
+                    };
+                    (
+                        stub.clone(),
+                        Some(json!({
+                            "contextCacheId": id,
+                            "originalTokens": original_tokens,
+                            "sentTokens": sent_tokens,
+                            "removedTokens": removed_tokens,
+                            "tokenMeasurement": if ax_usage::tokenizer_available() { "o200k_base" } else { "estimate" },
+                        })),
+                        None,
+                        *sent_tokens,
+                        stub.len() as i64,
+                        saved,
+                    )
+                }
+                ax_usage::CacheOutcome::Passthrough => {
+                    let model_text = annotated.clone();
+                    (
+                        model_text.clone(),
+                        structured,
+                        token_budget_hint(name, est.response_tokens_est),
+                        est.response_tokens_est,
+                        model_text.len() as i64,
+                        est.tokens_saved_est,
+                    )
+                }
+            };
             let text_source = json!({ "text": model_text });
             let wrapped = wrap_call_tool_result_parts(
                 &text_source,
@@ -883,6 +882,11 @@ async fn call_tool_and_wrap_as(
             if verbose {
                 push_outbound(name, &wrapped, full, duration_ms);
             }
+            // The log counts exactly what the agent gets: the text with any
+            // token-budget hint appended, measured after wrapping.
+            let sent = sent_text(&wrapped);
+            let (response_chars, response_tokens) =
+                (sent.len() as i64, ax_usage::count_tokens(&sent) as i64);
             let cache_id = match &cached {
                 ax_usage::CacheOutcome::Stubbed { id, .. } => Some(id.clone()),
                 ax_usage::CacheOutcome::Passthrough => None,
@@ -941,7 +945,8 @@ async fn call_tool_and_wrap_as(
                 push_error(name, msg);
             }
             let err_val = json!({ "error": msg });
-            let text = tool_result_text(&err_val);
+            let reply = wrap_call_tool_result(err_val, true);
+            let text = sent_text(&reply);
             if records {
                 spawn_record_mcp_call(McpCallRecord {
                     tool: name.to_string(),
@@ -970,9 +975,24 @@ async fn call_tool_and_wrap_as(
                     noise_ratio: None,
                 });
             }
-            Ok(wrap_call_tool_result(err_val, true))
+            Ok(reply)
         }
     }
+}
+
+/// The text an agent gets from a `tools/call` reply: every text part of
+/// `content`, joined as a client shows them.
+pub(crate) fn sent_text(wrapped: &Value) -> String {
+    wrapped["content"]
+        .as_array()
+        .map(|parts| {
+            parts
+                .iter()
+                .filter_map(|p| p["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default()
 }
 
 /// MCP `tools/call` must return `{ content: [{ type, text }], structuredContent?, isError? }`.
@@ -3651,6 +3671,95 @@ mod event_source_integration {
             "agent calls are still recorded: {rows:?}"
         );
         assert_eq!(session_events(&observer).await, 0, "no session events");
+    }
+
+    /// The call log counts exactly what the agent gets, for every tool: the
+    /// text of every content part, the token-budget hint included (a large
+    /// `ax_rules` reply logged 104 characters less than it sent).
+    #[tokio::test]
+    async fn the_call_log_counts_what_the_agent_gets_for_every_tool() {
+        let _env = crate::test_env::shared().await;
+        let (_dir, engine) = fixture().await;
+        let root = engine.project_root().unwrap().to_path_buf();
+        drop(engine);
+        // Enough policy for an ax_rules reply over the token-budget hint threshold.
+        std::fs::create_dir_all(root.join(".agents/rules")).unwrap();
+        for i in 0..12 {
+            let body =
+                format!("Rule body {i}: ").repeat(1) + &"keep each word measured. ".repeat(220);
+            std::fs::write(
+                root.join(format!(".agents/rules/big-{i}.mdc")),
+                format!("---\nid: big-{i}\nlevel: CRITICAL\nalwaysApply: true\nenabled: true\nstatus: approved\n---\n\n# Big rule {i}\n\n{body}\n"),
+            )
+            .unwrap();
+        }
+        {
+            let ax = ax_core::Ax::init(&root).await.unwrap();
+            ax_policy::index_policy(ax.db_pool(), &root, true)
+                .await
+                .unwrap();
+        }
+        // An agent's client: its calls count tokens (ax-admin's are internal).
+        let mut engine = McpEngine::with_project_root(root.clone());
+        handle_request(
+            &mut engine,
+            "initialize",
+            json!({ "clientInfo": { "name": "claude-code" } }),
+        )
+        .await;
+        engine.set_event_source(EventSource::Agent);
+        let session = crate::chat_session::mint_session();
+        let tools: Vec<(&str, Value)> = vec![
+            ("ax_rules", json!({})),
+            ("ax_status", json!({})),
+            ("ax_search", json!({"query": "observed_fixture"})),
+            ("ax_explore", json!({"query": "observed_fixture"})),
+            ("ax_recall", json!({"query": "fixture"})),
+            ("ax_preflight", json!({"prompt": "change observed_fixture"})),
+            ("ax_node", json!({"name": "no_such_symbol_here"})),
+            ("ax_no_such_tool", json!({})),
+        ];
+        let mut sent: Vec<(String, usize, usize)> = Vec::new();
+        for (name, args) in &tools {
+            let mut args = args.clone();
+            args["session"] = json!(session);
+            let outcome = handle_request(
+                &mut engine,
+                "tools/call",
+                json!({ "name": name, "arguments": args }),
+            )
+            .await;
+            let Ok(reply) = outcome.result else { continue };
+            let text = sent_text(&reply);
+            sent.push((name.to_string(), text.len(), ax_usage::count_tokens(&text)));
+        }
+        assert!(
+            sent.iter()
+                .any(|(n, _, t)| n == "ax_rules" && *t as i64 >= TOKEN_HINT_THRESHOLD),
+            "ax_rules is large enough for the hint: {sent:?}"
+        );
+        let mut rows: Vec<(String, i64, i64)> = Vec::new();
+        for _ in 0..200 {
+            rows = sqlx::query_as(
+                "SELECT tool, response_chars, response_tokens_est FROM mcp_call_log WHERE session_id = ? ORDER BY id",
+            )
+            .bind(&session)
+            .fetch_all(&pool().await)
+            .await
+            .unwrap_or_default();
+            if rows.len() >= sent.len() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        for (name, chars, tokens) in &sent {
+            let row = rows
+                .iter()
+                .find(|(t, _, _)| t == name)
+                .unwrap_or_else(|| panic!("{name} is logged: {rows:?}"));
+            assert_eq!(row.1, *chars as i64, "{name}: logged chars {rows:?}");
+            assert_eq!(row.2, *tokens as i64, "{name}: logged tokens {rows:?}");
+        }
     }
 }
 

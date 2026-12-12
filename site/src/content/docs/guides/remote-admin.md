@@ -232,6 +232,8 @@ An open call shows, in this order:
 - **ax answered**: the start of the answer. The log keeps the first 4,096 bytes of each answer, so a longer answer reads, for example, "log keeps the first 4,000 of 7,127 chars the agent got": the agent got all 7,127, the log kept the start.
 - The session, as a named session link, and the follow-up links.
 
+The characters and tokens of a call are what the agent got: the whole reply text, any token-budget hint included, counted with the o200k tokenizer.
+
 A preflight reply measures its **noise**: the share of the reply with no relation to the prompt. A preflight row carries it as a small badge (**noise 12%**), the open call as a line, and the Call log header shows the average noise of the preflight calls under the current filter (tool and session).
 
 The prompt, the origin call and the noise are stored with every new call (`prompt`, `origin_call_id` and `noise_ratio` in the call log of the usage database). For calls logged before ax stored them, the prompt and the follow-up link are read from the request the call kept (`preflight --prompt …`, `--model-job pf_…`, the JSON arguments), so older rows show them too; nothing is written back. Older calls have no noise figure.
