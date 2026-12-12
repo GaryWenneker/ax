@@ -48,6 +48,8 @@ export interface RangeSource<T> {
   stats: { fetches: number; rows: number };
   /** The rows in view start at the top of the list (within the overscan). */
   atTop: () => boolean;
+  /** Why the page holding row `index` could not be read (it failed or took too long), or null. */
+  failedAt: (index: number) => string | null;
 }
 
 /**
@@ -66,6 +68,19 @@ export function useHeldPin(list: string, newest: number | null, atTop: () => boo
   }, [list, newest, tick]);
   const follow = useCallback(() => setHeld({ list, pin: newest }), [list, newest]);
   return { pin, fresh: newest !== null && pin !== null && newest !== pin, follow };
+}
+
+/** Reads of one list in flight at once; the rest wait their turn, and drop out when they leave the view. */
+export const MAX_READS = 3;
+/** A read that takes longer than this is shown as failed, with Try again, instead of a placeholder for ever. */
+export const READ_TIMEOUT_MS = 15_000;
+
+/** `promise`, or a failure once `ms` passed without an answer. */
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error(`No answer within ${Math.round(ms / 1000)} s`)), ms);
+    promise.then((v) => { window.clearTimeout(timer); resolve(v); }, (e: unknown) => { window.clearTimeout(timer); reject(e); });
+  });
 }
 
 /** How long a jump (a drag of the scrollbar, a fling) waits for the scroll to settle before it reads. */
@@ -96,6 +111,10 @@ export function useRangeSource<T>({ key, resetKey, pageSize, load, seed = null, 
   const timer = useRef<number | null>(null);
   const stats = useRef({ fetches: 0, rows: 0 });
   const live = useRef(key);
+  /** Pages waiting for a free read, oldest first; reads in flight; pages that failed, with why. */
+  const queue = useRef<number[]>([]);
+  const inFlight = useRef(0);
+  const failed = useRef(new Map<number, string>());
 
   const putRows = useCallback((offset: number, rows: readonly T[], all: number) => {
     const c = cache.current;
@@ -114,6 +133,8 @@ export function useRangeSource<T>({ key, resetKey, pageSize, load, seed = null, 
     wanted.current = null;
     flushed.current = null;
     stats.current = { fetches: 0, rows: 0 };
+    queue.current = [];
+    failed.current = new Map();
     if (seed && seed.key === key) putRows(0, seed.rows, seed.total);
   }
   const seedTotal = seed && seed.key === key ? seed.total : null;
@@ -127,32 +148,67 @@ export function useRangeSource<T>({ key, resetKey, pageSize, load, seed = null, 
     setVersion((v) => v + 1);
   }, [seed, key, putRows]);
 
+  // Starts waiting reads while fewer than MAX_READS are in flight. A page that left the view
+  // while it waited is dropped (read again when it comes back), so a fast scroll never builds a
+  // line of reads for rows nobody looks at.
+  const pump = useCallback(() => {
+    const c = cache.current;
+    const forKey = c.key;
+    while (inFlight.current < MAX_READS && queue.current.length > 0) {
+      const page = queue.current.shift()!;
+      const range = wanted.current;
+      const first = range ? Math.floor(range.start / c.pageSize) : 0;
+      const last = range ? Math.floor(Math.max(range.start, range.end - 1) / c.pageSize) : 0;
+      if (!range || page < first - 1 || page > last + 1) { c.unmark(page); continue; }
+      inFlight.current += 1;
+      setLoadingCount((n) => n + 1);
+      stats.current.fetches += 1;
+      let timedOut = false;
+      const read = reader.current(page * c.pageSize, c.pageSize);
+      const done = (result: RangePage<T>) => {
+        if (live.current !== forKey) return;
+        stats.current.rows += result.rows.length;
+        failed.current.delete(page);
+        c.put(page, result.rows);
+        setTotal(result.total);
+        setError(failed.current.size > 0 ? [...failed.current.values()][0]! : null);
+        setVersion((v) => v + 1);
+      };
+      // An answer that comes after the time ran out still fills its rows.
+      read.then((result) => { if (timedOut) done(result); }, () => {});
+      // Tests shorten the time with `window.__axReadTimeoutMs`.
+      const limit = (window as unknown as { __axReadTimeoutMs?: number }).__axReadTimeoutMs ?? READ_TIMEOUT_MS;
+      withTimeout(read, limit).then(done).catch((e: unknown) => {
+        if (live.current !== forKey) return;
+        timedOut = true;
+        c.unmark(page);
+        const why = e instanceof Error ? e.message : 'The environment could not be reached';
+        failed.current.set(page, why);
+        // A failed read is said, never shown as the end of the list.
+        setError(why);
+        setVersion((v) => v + 1);
+      }).finally(() => {
+        inFlight.current = Math.max(0, inFlight.current - 1);
+        setLoadingCount((n) => Math.max(0, n - 1));
+        if (live.current === forKey) pump();
+      });
+    }
+  }, []);
+
   const flush = useCallback(() => {
     timer.current = null;
     const range = wanted.current;
     if (!range || !enabled) return;
     flushed.current = range;
     const c = cache.current;
-    const forKey = c.key;
+    // Nearest the view first; a page that failed waits for Try again.
     for (const page of c.missing(range.start, range.end)) {
+      if (failed.current.has(page)) continue;
       c.markLoading(page);
-      setLoadingCount((n) => n + 1);
-      stats.current.fetches += 1;
-      reader.current(page * c.pageSize, c.pageSize).then((result) => {
-        if (live.current !== forKey) return;
-        stats.current.rows += result.rows.length;
-        c.put(page, result.rows);
-        setTotal(result.total);
-        setError(null);
-        setVersion((v) => v + 1);
-      }).catch((e: unknown) => {
-        if (live.current !== forKey) return;
-        c.unmark(page);
-        // A failed read is said, never shown as the end of the list.
-        setError(e instanceof Error ? e.message : 'The environment could not be reached');
-      }).finally(() => setLoadingCount((n) => Math.max(0, n - 1)));
+      queue.current.push(page);
     }
-  }, [enabled]);
+    pump();
+  }, [enabled, pump]);
 
   const request = useCallback((start: number, end: number) => {
     const next = { start, end };
@@ -174,6 +230,8 @@ export function useRangeSource<T>({ key, resetKey, pageSize, load, seed = null, 
 
   const retry = useCallback(() => {
     setError(null);
+    failed.current = new Map();
+    setVersion((v) => v + 1);
     if (wanted.current) { flushed.current = null; flush(); }
   }, [flush]);
   const reload = useCallback(() => {
@@ -181,6 +239,8 @@ export function useRangeSource<T>({ key, resetKey, pageSize, load, seed = null, 
     cache.current.reset(key);
     live.current = key;
     stats.current = { fetches: 0, rows: 0 };
+    queue.current = [];
+    failed.current = new Map();
     setError(null);
     setVersion((v) => v + 1);
     wanted.current = null;
@@ -201,6 +261,7 @@ export function useRangeSource<T>({ key, resetKey, pageSize, load, seed = null, 
     version,
     stats: stats.current,
     atTop: () => (wanted.current?.start ?? 0) === 0,
+    failedAt: (index: number) => failed.current.get(Math.floor(index / cache.current.pageSize)) ?? null,
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }), [key, resetKey, total, seedTotal, request, loadingCount, error, retry, reload, version]);
 }
@@ -224,6 +285,7 @@ export function useArraySource<T>(key: string, items: readonly T[] | null | unde
     version: 0,
     stats: { fetches: 0, rows: 0 },
     atTop: () => true,
+    failedAt: () => null,
   }), [key, list]);
 }
 
