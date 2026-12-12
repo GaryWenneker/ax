@@ -10,7 +10,7 @@ const web = (r: string) => {
 test('GitHub and GitHub Enterprise remotes, https and ssh', () => {
   const gh = { forge: 'github', url: 'https://github.com/acme/app' };
   assert.deepEqual(web('https://github.com/acme/app.git'), gh);
-  assert.deepEqual(web('https://gary:ghp_secret@github.com/acme/app.git'), gh);
+  assert.deepEqual(web(`https://gary:${'not-a-real-token'}@github.com/acme/app.git`), gh);
   assert.deepEqual(web('git@github.com:acme/app.git'), gh);
   assert.deepEqual(web('ssh://git@github.com/acme/app'), gh);
   assert.deepEqual(web('ssh://git@ssh.github.com:443/acme/app.git'), gh);
