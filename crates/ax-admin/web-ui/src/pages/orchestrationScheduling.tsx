@@ -255,7 +255,7 @@ export function ScheduleActions({ row, onEdit }: { row: Row; onEdit: () => void 
       <Act label="Run now" of={row.id} run={() => act({ action: 'scheduleTrigger', id: row.id })} />
       <button type="button" className="btn btn-subtle btn-sm" aria-label={`Edit ${row.id}`} onClick={onEdit}>Edit</button>
       <button type="button" className="btn btn-subtle btn-sm" aria-label={`Duplicate ${row.id}`} onClick={() => setDuplicating(true)}>Duplicate</button>
-      <Act label="Delete" of={row.id} run={() => act({ action: 'scheduleDelete', id: row.id })}
+      <Act label="Delete" danger of={row.id} run={() => act({ action: 'scheduleDelete', id: row.id })}
         confirm={{ title: `Delete ${row.id}?`, message: 'The schedule stops starting runs and is removed. Runs it started stay.', confirmLabel: 'Delete' }} />
       {duplicating && <DuplicateDialog id={row.id} onClose={() => setDuplicating(false)} />}
     </>

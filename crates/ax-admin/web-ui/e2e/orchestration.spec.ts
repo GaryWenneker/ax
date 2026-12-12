@@ -79,12 +79,12 @@ test('07-01: a refused list shows the server text and Try again, never the empty
   await page.goto('/#/agents/runs');
   const runs = page.getByRole('main');
   await expect(runs.getByRole('alert').filter({ hasText: 'e2e refusal of the runs' })).toBeVisible();
-  await expect(runs.getByText('No runs yet.')).toHaveCount(0);
+  await expect(runs.getByText('No runs yet', { exact: true })).toHaveCount(0);
   // Retry asks again; with the refusal gone the list (empty here) is shown.
   refuse = false;
   await runs.getByRole('button', { name: 'Try again' }).click();
   await expect(runs.getByText('e2e refusal of the runs')).toHaveCount(0);
-  await expect(runs.getByText('No runs yet.')).toBeVisible();
+  await expect(runs.getByText('No runs yet', { exact: true })).toBeVisible();
 });
 
 test('07-01: a refused overview and run detail show their error, not nothing', async ({ page }) => {

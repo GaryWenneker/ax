@@ -37,34 +37,34 @@ const PAGES: readonly { id: string; route: string; action: string; ready: (page:
   {
     id: 'schedules', route: '/#/agents/schedules', action: 'schedules',
     ready: (page) => page.getByRole('table', { name: 'Schedules' }).getByRole('row').filter({ hasText: 'e2e-nightly' }),
-    empty: { data: { schedules: [] }, text: 'No schedules yet.' },
+    empty: { data: { schedules: [] }, text: 'No schedules yet' },
   },
   {
     id: 'workflows', route: '/#/agents/workflows', action: 'workflows',
     ready: (page) => page.getByRole('table', { name: 'Workflow runs' }).getByRole('row').filter({ hasText: 'e2e-release' }),
-    empty: { data: { workflows: [] }, text: 'No workflows yet.' },
+    empty: { data: { workflows: [] }, text: 'No workflows yet' },
   },
   {
     id: 'runs', route: '/#/agents/runs', action: 'runs',
     ready: (page) => page.getByRole('table', { name: 'Runs' }).getByRole('row').filter({ hasText: 'completed' }).first(),
-    empty: { data: { runs: [] }, text: 'No runs yet.' },
+    empty: { data: { runs: [] }, text: 'No runs yet' },
   },
   {
     id: 'events', route: '/#/agents/events', action: 'events',
     ready: (page) => page.getByRole('table', { name: 'Events' }).getByRole('row').filter({ hasText: 'custom.e2e-seeded' }),
-    empty: { data: { events: [] }, text: 'No events yet.' },
+    empty: { data: { events: [] }, text: 'No events yet' },
   },
   { id: 'workers', route: '/#/agents/workers', action: 'workers', ready: (page) => page.locator('[data-field="host"]') },
   {
     id: 'vendors', route: '/#/agents/vendors', action: 'vendors',
     ready: (page) => page.getByRole('table', { name: 'Vendors' }).getByRole('row').nth(1),
-    empty: { data: { matrix: { capabilities: [], vendors: [] }, detected: [] }, text: 'No vendor matrix.' },
+    empty: { data: { matrix: { capabilities: [], vendors: [] }, detected: [] }, text: 'No vendor matrix' },
   },
   { id: 'budgets', route: '/#/agents/budgets', action: 'limits', ready: (page) => page.getByRole('button', { name: 'Add a limit' }) },
   {
     id: 'audit', route: '/#/agents/audit', action: 'audit',
     ready: (page) => page.getByRole('table', { name: 'Audit trail' }).getByRole('row').nth(1),
-    empty: { data: { entries: [] }, text: 'The audit trail is empty.' },
+    empty: { data: { entries: [] }, text: 'Nothing recorded yet' },
   },
   { id: 'agent', route: '/#/shared/agents/e2e-writer', action: 'agent', ready: (page) => page.getByRole('heading', { name: 'What it runs with' }) },
 ];
@@ -3070,12 +3070,12 @@ test('with the server stopped a page says the environment cannot be reached, nam
   await expect(kept).toBeVisible({ timeout: 30_000 });
   await expect(kept).toHaveAttribute('role', 'alert');
   await expect(page.getByRole('table', { name: 'Runs' })).toBeVisible();
-  await expect(page.getByRole('main').getByText('No runs yet.')).toHaveCount(0);
+  await expect(page.getByRole('main').getByText('No runs yet', { exact: true })).toHaveCount(0);
   // A page read for the first time says the environment cannot be reached, with the connection's name.
   await page.evaluate(() => { location.hash = '#/agents/audit'; });
   const view = page.getByRole('main').getByRole('alert').filter({ hasText: `${NAME} could not be reached for the audit trail` });
   await expect(view).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByRole('main').getByText('The audit trail is empty.')).toHaveCount(0);
+  await expect(page.getByRole('main').getByText('Nothing recorded yet', { exact: true })).toHaveCount(0);
   await page.screenshot({ path: path.join(SHOTS, 'unavailable-runs-1280.jpg'), type: 'jpeg', quality: 70 });
   // A fresh load cannot connect at all: the shell says which environment is unavailable.
   await page.reload();

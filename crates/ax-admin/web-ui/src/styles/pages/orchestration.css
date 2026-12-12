@@ -27,4 +27,4 @@
 .orch-limits-clear { padding: 0 var(--card-pad-x) var(--card-pad-y); }
 .orch-host-tiles { margin-bottom: 4px; }
 
-.data-table-table .orch-clip { max-width: 220px; }
+.data-table-table .orch-clip { display: inline-block; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
