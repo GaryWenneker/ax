@@ -300,7 +300,8 @@ The blade asks for:
 - **Skills and rules**: the `ax init --profile`: Clean (the default), Recommended or Full.
 - **IDEs and agents to connect**: **Let ax choose** (the IDEs saved for the project, else the ones found on this computer), or tick them yourself; none ticked connects none.
 - **Monorepo** (`--workspace`), and **Serve it for AX Admin on port** with a free port suggested: this also runs `ax mcp remote init`, which writes `.ax/remote-mcp.json` with an admin key. AX Admin keeps that key in memory to connect and never shows it or sends it to the browser.
-- Git hooks are always installed by `ax init` (after commit, merge and checkout); the status line is not an option yet.
+- Git hooks are always installed by `ax init` (after commit, merge and checkout).
+- **Claude Code status line** (on by default): `ax init` sets Claude Code's status line to [`ax statusline`](/reference/cli/#ax-statusline), which records Claude's plan limits for the Usage page; a status line you already have keeps running first. Untick it and the command gets `--no-statusline`, shown in **What runs**.
 
 Under the options it shows the exact commands for the shell of this computer, starting with `cd` into the folder. **Initialize** runs them and shows their output while they run.
 

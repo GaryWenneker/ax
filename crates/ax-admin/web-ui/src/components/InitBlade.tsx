@@ -63,6 +63,7 @@ export default function InitBlade({ host, folder: initialFolder = '', port: init
   const [serve, setServe] = useState(true);
   const [port, setPort] = useState(initialPort ? String(initialPort) : '');
   const [rerun, setRerun] = useState(false);
+  const [statusline, setStatusline] = useState(true);
   const [needsRerun, setNeedsRerun] = useState(initialized);
   const [problem, setProblem] = useState<string | null>(null);
   const [job, setJob] = useState<InitJob | null>(null);
@@ -104,9 +105,9 @@ export default function InitBlade({ host, folder: initialFolder = '', port: init
 
   const servePort = serve ? Number(port) : null;
   const trimmed = folder.trim();
-  const preview = trimmed ? initCommands(host, trimmed, { profile, workspace, ides: autoIdes ? null : ides, servePort: servePort && Number.isInteger(servePort) ? servePort : null }) : null;
+  const preview = trimmed ? initCommands(host, trimmed, { profile, workspace, ides: autoIdes ? null : ides, servePort: servePort && Number.isInteger(servePort) ? servePort : null, statusline }) : null;
   const running = job?.state === 'running';
-  const dirty = !job && (folder !== initialFolder || profile !== 'clean' || workspace || !autoIdes);
+  const dirty = !job && (folder !== initialFolder || profile !== 'clean' || workspace || !autoIdes || !statusline);
 
   const run = async () => {
     if (!trimmed) { setProblem('Choose the folder to initialize'); folderRef.current?.focus(); return; }
@@ -114,7 +115,7 @@ export default function InitBlade({ host, folder: initialFolder = '', port: init
     setProblem(null);
     setLines([]);
     try {
-      const j = await startInit({ folder: trimmed, profile, workspace, ides: autoIdes ? null : ides, rerun, servePort: serve ? servePort : null });
+      const j = await startInit({ folder: trimmed, profile, workspace, ides: autoIdes ? null : ides, rerun, servePort: serve ? servePort : null, statusline });
       remember(trimmed);
       setLines(j.lines);
       setJob(j);
@@ -224,9 +225,9 @@ export default function InitBlade({ host, folder: initialFolder = '', port: init
                 <input type="checkbox" checked disabled />
                 <span>Git hooks <span className="hint">(ax init always adds ax sync after commit, merge and checkout; a hooks manager keeps its own)</span></span>
               </label>
-              <label className="init-check init-check--fixed">
-                <input type="checkbox" disabled />
-                <span>Status line <span className="hint">(coming in a later ax)</span></span>
+              <label className="init-check">
+                <input type="checkbox" checked={statusline} onChange={(e) => setStatusline(e.target.checked)} />
+                <span>Claude Code status line <span className="hint">(ax statusline records Claude's plan limits for the Usage page; a status line you have keeps running first)</span></span>
               </label>
             </div>
 
