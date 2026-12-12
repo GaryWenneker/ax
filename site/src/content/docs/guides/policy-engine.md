@@ -869,5 +869,6 @@ Install, `ax init`, and `ax policy sync --fix` create a bundled rule or skill on
 
 - [Configuration](/getting-started/configuration/#policy-rules-and-skills) — where policy files live
 - [CLI](/reference/cli/) — full command list including `ax policy`
+- [Agent hooks](/guides/agent-hooks/) — the prompt hook, read guard, stop hook and context hook per agent
 - [MCP Server](/reference/mcp-server/) — policy tools alongside code tools
 - Maintainer architecture notes: [POLICY_ENGINE.md](https://github.com/GaryWenneker/ax/blob/main/docs/POLICY_ENGINE.md) on GitHub

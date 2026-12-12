@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1010 726" width="1010" height="726" role="img" aria-label="Sequence of one agent turn: prompt, prompt hook, ax, agent calls, pre-tool hook, answer, stop hook">
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#c8f560"/></marker>
+<marker id="r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8fd3c7"/></marker></defs>
+<rect width="1010" height="726" rx="12" fill="#141414"/>
+<style>text{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;fill:#e6e6e6}.h{font-size:14px;font-weight:600;fill:#c8f560}.n{font-size:11px;fill:#9a9a9a}</style>
+<rect x="10" y="18" width="210" height="32" rx="7" fill="#1f2a12" stroke="#c8f560" stroke-opacity=".5"/>
+<text class="h" x="115" y="39" text-anchor="middle">You</text>
+<line x1="115" y1="50" x2="115" y2="706" stroke="#4a4a4a" stroke-dasharray="4 5"/>
+<rect x="230" y="18" width="210" height="32" rx="7" fill="#1f2a12" stroke="#c8f560" stroke-opacity=".5"/>
+<text class="h" x="335" y="39" text-anchor="middle">Agent</text>
+<line x1="335" y1="50" x2="335" y2="706" stroke="#4a4a4a" stroke-dasharray="4 5"/>
+<rect x="495" y="18" width="210" height="32" rx="7" fill="#1f2a12" stroke="#c8f560" stroke-opacity=".5"/>
+<text class="h" x="600" y="39" text-anchor="middle">ax hook command</text>
+<line x1="600" y1="50" x2="600" y2="706" stroke="#4a4a4a" stroke-dasharray="4 5"/>
+<rect x="780" y="18" width="210" height="32" rx="7" fill="#1f2a12" stroke="#c8f560" stroke-opacity=".5"/>
+<text class="h" x="885" y="39" text-anchor="middle">ax (local databases)</text>
+<line x1="885" y1="50" x2="885" y2="706" stroke="#4a4a4a" stroke-dasharray="4 5"/>
+<line x1="119" y1="90" x2="329" y2="90" stroke="#c8f560" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="225.0" y="83" text-anchor="middle">prompt</text>
+<text class="n" x="101" y="94" text-anchor="end">1</text>
+<line x1="339" y1="134" x2="594" y2="134" stroke="#c8f560" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="467.5" y="127" text-anchor="middle">prompt submit (JSON on stdin)</text>
+<text class="n" x="321" y="138" text-anchor="end">2</text>
+<line x1="604" y1="178" x2="879" y2="178" stroke="#c8f560" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="742.5" y="171" text-anchor="middle">open the turn, snapshot the work tree</text>
+<text class="n" x="586" y="182" text-anchor="end">3</text>
+<line x1="596" y1="222" x2="341" y2="222" stroke="#8fd3c7" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#r)"/>
+<text x="467.5" y="215" text-anchor="middle">rules + graph context (Claude Code)</text>
+<text class="n" x="321" y="226" text-anchor="end">4</text>
+<line x1="339" y1="266" x2="879" y2="266" stroke="#c8f560" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="610.0" y="259" text-anchor="middle">ax_preflight, ax_explore … (MCP or CLI)</text>
+<text class="n" x="321" y="270" text-anchor="end">5</text>
+<line x1="881" y1="310" x2="341" y2="310" stroke="#8fd3c7" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#r)"/>
+<text x="610.0" y="303" text-anchor="middle">answers, logged in the Call log</text>
+<text class="n" x="321" y="314" text-anchor="end">6</text>
+<line x1="339" y1="354" x2="594" y2="354" stroke="#c8f560" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="467.5" y="347" text-anchor="middle">before Read / Grep / Shell</text>
+<text class="n" x="321" y="358" text-anchor="end">7</text>
+<line x1="596" y1="398" x2="341" y2="398" stroke="#8fd3c7" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#r)"/>
+<text x="467.5" y="391" text-anchor="middle">allow, or “graph first” once</text>
+<text class="n" x="321" y="402" text-anchor="end">8</text>
+<line x1="331" y1="442" x2="121" y2="442" stroke="#c8f560" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="225.0" y="435" text-anchor="middle">answer</text>
+<text class="n" x="101" y="446" text-anchor="end">9</text>
+<line x1="339" y1="486" x2="594" y2="486" stroke="#c8f560" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="467.5" y="479" text-anchor="middle">stop (JSON on stdin)</text>
+<text class="n" x="321" y="490" text-anchor="end">10</text>
+<line x1="604" y1="530" x2="879" y2="530" stroke="#c8f560" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="742.5" y="523" text-anchor="middle">close turn, turn memory, check files</text>
+<text class="n" x="586" y="534" text-anchor="end">11</text>
+<line x1="596" y1="574" x2="341" y2="574" stroke="#8fd3c7" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#r)"/>
+<text x="467.5" y="567" text-anchor="middle">nothing, or one block (Claude Code)</text>
+<text class="n" x="321" y="578" text-anchor="end">12</text>
+<line x1="339" y1="618" x2="594" y2="618" stroke="#c8f560" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="467.5" y="611" text-anchor="middle">status line JSON (Claude Code)</text>
+<text class="n" x="321" y="622" text-anchor="end">13</text>
+<line x1="604" y1="662" x2="879" y2="662" stroke="#c8f560" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="742.5" y="655" text-anchor="middle">plan limits snapshot in usage.db</text>
+<text class="n" x="586" y="666" text-anchor="end">14</text>
+</svg>
