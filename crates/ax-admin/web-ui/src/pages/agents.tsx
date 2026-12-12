@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import SharedPolicy from '../components/SharedPolicy';
 import type { Tool } from '../api';
 import { callTool } from '../api';
 import { useActiveConnection } from '../activeConnection';
@@ -237,6 +238,7 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
           <Icon name="info" /> <span>{editBlocked}</span>
         </div>
       )}
+      <SharedPolicy kind="agent" tools={tools} />
       {/* An empty list is normal for agents: a failed refresh keeps the last answer and says so. */}
       {list.error !== null && list.result !== null && !listFailed && (
         <div className="settings-toast settings-toast--warn edit-note" role="note">
