@@ -5,6 +5,7 @@ import { commitTreeRows, diffStat, parseCommitDetail, statusName } from '../comm
 import { filesHeadline, filesOfPeriod, type PeriodCommit } from '../historyFiles';
 import { checkAnswer } from '../groundedAnswer';
 import { answerIntro, answerItems, evidenceText, gatherEvidence, parseModelAnswer, validModelLines, remoteOf, searchTerms, topicOf, type AnswerItem, type Evidence, type Lang, type Topic } from '../historyEvidence';
+import { FINDING_KIND_NAMES, parseFindings, withFindings } from '../historyRetrieval';
 import { parseHistory, parseRecall, type ChatHit, type HistoryAnswer, type HistoryEntry, type MemoryHit } from '../historyModel';
 import { UI_LOCALE } from '../locale';
 import { memoryOf, sessionDetailFrom } from '../memoryModel';
@@ -19,6 +20,7 @@ import { CommitBlade, HashChip, OutLink, RefChips, RefText } from './CommitView'
 import Markdown from './Markdown';
 import type { ModelReply } from './ModelAnswer';
 import SessionLink from './SessionLink';
+import TurnBlade from './TurnBlade';
 
 const SEARCHES = 4;
 /** The newest commits of a period whose files a files question reads. */
@@ -54,7 +56,9 @@ export function useEvidence(question: string, bounds: Record<string, string>, fi
     const answers = results.map(readHistory);
     const seen = new Set<string>();
     const mems = [...memories, ...extraMemories].filter((m) => (seen.has(m.id) ? false : (seen.add(m.id), true)));
-    return gatherEvidence(topic, answers, mems, remote);
+    // Specs, rules, skills, notes and docs come only as ax_history's findings.
+    const findings = results.flatMap((r) => (r && !r.isError ? parseFindings(r.structuredContent) : []));
+    return withFindings(gatherEvidence(topic, answers, mems, remote), findings);
   }, [waiting, stamp, topic, remote]); // eslint-disable-line react-hooks/exhaustive-deps
   const repo = useMemo(() => remoteToWeb(remote), [remote]);
   // Every search's turns, commits and chats in one list each, for the cards under the answer.
@@ -99,7 +103,7 @@ function SourceCard({ e, repo, links, onOpen, flash }: { e: Evidence; repo: Repo
       <div className="ga-source-body">
         <p className="ga-source-head">
           <Icon name={KIND_ICON[e.kind]} />
-          <span className="ga-kind">{e.memoryKind && e.kind === 'memory' ? e.memoryKind : KIND_LABEL[e.kind]}</span>
+          <span className="ga-kind">{e.memoryKind && e.kind === 'memory' ? FINDING_KIND_NAMES[e.memoryKind] ?? e.memoryKind : KIND_LABEL[e.kind]}</span>
           {e.atMs > 0 && <time className="hint" dateTime={new Date(e.atMs).toISOString()}>{date(e.atMs)}</time>}
           {e.kind === 'commit' && <HashChip hash={e.id} repo={repo} onOpen={() => onOpen({ kind: 'commit', hash: e.id })} />}
           {e.session && <SessionLink id={e.session} max={40} onOpen={() => onOpen({ kind: 'chat', session: e.session!, at: e.atMs, snippet: e.title })} action="Show the chat" />}
@@ -107,7 +111,7 @@ function SourceCard({ e, repo, links, onOpen, flash }: { e: Evidence; repo: Repo
         </p>
         <p className="ga-source-title">
           {e.kind === 'turn' ? <button type="button" className="ga-link" onClick={() => onOpen({ kind: 'turn', id: e.id })}>{e.title}</button>
-            : e.kind === 'memory' && links.canVault ? <button type="button" className="ga-link" onClick={() => links.toMemory(e.id)}>{e.title}</button>
+            : e.kind === 'memory' && links.canVault && !(e.memoryKind && e.memoryKind in FINDING_KIND_NAMES) ? <button type="button" className="ga-link" onClick={() => links.toMemory(e.id)}>{e.title}</button>
               : e.kind === 'commit' ? <RefText text={e.title} repo={repo} /> : e.title}
         </p>
         {e.outcome && e.kind !== 'chat' && <p className="ga-source-text hint">{e.outcome}</p>}
@@ -146,18 +150,6 @@ function ChatBlade({ session, snippet, links, onClose }: { session: string; snip
         {links.canSession && <button type="button" className="btn btn-secondary btn-sm" onClick={() => links.toSession(session)}><Icon name="comment-discussion" /> Open session</button>}
         {links.canLog && <button type="button" className="btn btn-subtle btn-sm" onClick={() => links.toLog(session)}><Icon name="output" /> Its calls</button>}
       </p>
-    </Blade>
-  );
-}
-
-/** One agent turn in a blade: its request and answer. */
-function TurnBlade({ id, links, onClose }: { id: string; links: SessionLinks; onClose: () => void }) {
-  const q = useQuery('ax_memory_manage', { action: 'get', id }, { maxAgeMs: 60_000 });
-  const m = memoryOf(q.result?.structuredContent);
-  return (
-    <Blade title={m?.title ?? 'Agent turn'} onClose={onClose} width="lg" testId="turn-blade" meta={m?.sessionId ? <SessionLink id={m.sessionId} max={60} onOpen={links.canSession ? () => links.toSession(m.sessionId as string) : null} /> : undefined}>
-      {q.loading ? <Thinking label="Reading the turn" /> : m ? <div className="ga-turn-a"><Markdown text={m.body ?? ''} /></div> : <p className="hint">This turn is not in the memory (any more).</p>}
-      {links.canVault && <p className="ga-blade-actions"><button type="button" className="btn btn-subtle btn-sm" onClick={() => links.toMemory(id)}><Icon name="database" /> Open in the Vault</button></p>}
     </Blade>
   );
 }

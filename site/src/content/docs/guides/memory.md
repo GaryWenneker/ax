@@ -555,6 +555,8 @@ How ax gets there:
 3. **Ranking.** What was asked comes first, then the spec or rule, then the commits, then chats, turns, memories and docs. When the search model is on ([Semantic search](/guides/semantic-search/)), the candidates are reranked by meaning with it. The answer says how it ranked: `retrieval: {"mode": "semantic", "model": "multilingual-e5-small"}`, or `"mode": "lexical"` with a `note` saying why (no model on, or the model took longer than 4 seconds). Every answer backend (the local model, Claude Code, Copilot, Codex, Cursor, or ax alone) words the same findings, so they all get this ranking.
 4. **A threshold, never noise.** When nothing passes, the answer says so and names what was searched: `Nothing relevant found about "kubernetes autoscaling". Searched chats and requests, agent turns, Vault, … over all time.` A question that holds no topic at all, such as praise ("heel erg leuk!"), is not searched.
 
+A long message is scored item by item (numbered or bulleted items, else paragraphs); one item is quoted alone, and an item under a line that introduces asks counts as an ask.
+
 A follow-up without a topic of its own ("heel erg leuk, maar ik bedoel natuurlijk hoe laat.") is read as a refinement of the chat's previous question: pass that question as `previous`.
 
 <a id="questions-about-ax-itself"></a>
@@ -696,6 +698,12 @@ The chat has one scroll area: a table in an answer grows with its rows and only 
 A question, answered from all history and the memories:
 
 ![AX Admin History: a question in plain words, with the memories that answer it](/screenshots/ax-admin-detail-history-question.png)
+
+**An agent turn** opens in a blade. Its header has the request as the title (cut at a word, never in the middle of one), then chips for when it was, the agent, and the chat it happened in (a link to the chat by its name), with **Open in the Vault** at the end. Under it come sections, each only when it has something: **Request**, the whole ask; **Answer**, the agent's outcome as Markdown with its bold lead words; **Commits**, each with its hash linked to the forge, its title, the branch it was pushed to when the answer says so, and a card with author, date and size when you point at the hash; and **Files**, each file once as a tree (or a list) with its status letter and lines added and removed. Choose a file to see its diff. ax reads these sections from the turn memory's `Files:`, `Commits:`, `Changes:` and `Outcome:` blocks, so the blocks never show as raw text. A session whose first message starts with a link is named by its words, not by the link.
+
+![AX Admin History: an agent turn in a blade with its request, answer, commit and files](/screenshots/ax-admin-detail-history-turn.png)
+
+**How ax searched.** Under a topic answer a small note says how ax found its sources: *searched by meaning (multilingual-e5-small)* when the search model ranked them, or *searched by words*; point at it for the details. Specs, rules, skills, project notes and docs that ax_history finds join the numbered sources. A question that names no period is asked over all time: the period chip only narrows it when you chose that chip yourself since the last question. A question about ax itself ("hoe laat is deze laatste versie gebouwd", "en wanneer was de laatste index dan gedaan?") is answered from ax's own state as it comes, and a follow-up without a topic of its own ("ik bedoel natuurlijk hoe laat") refines the question before it.
 
 **Code → Search** finds names in the code. A question typed there ("wat is er eergisteren gedaan?") is recognised, and **Search in History** asks it on the History page:
 

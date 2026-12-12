@@ -1,0 +1,26 @@
+/* A History turn in a blade: header chips, then Request, Answer, Commits and Files. */
+.blade .dialog-body > .tb { flex: 1; min-height: 0; overflow: auto; padding: 8px 28px 32px; }
+.tb-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; width: 100%; }
+.tb-chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px; min-height: 26px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg-raised); color: var(--text-dim); font-size: 12.5px; }
+.tb-chip .codicon { font-size: 14px; opacity: .85; }
+.tb-chip--link .session-link, .tb-chip--link a, .tb-chip--link button { font-size: 12.5px; }
+.tb-vault { margin-left: auto; }
+.tb-section { padding: 20px 0 4px; border-top: 1px solid var(--border); }
+.tb-section:first-child { border-top: 0; padding-top: 12px; }
+.tb-heading { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--text-dim); }
+.tb-heading .codicon { font-size: 15px; color: var(--accent-text); }
+.tb-request { padding: 12px 16px; border-left: 3px solid var(--accent); border-radius: 6px; background: var(--bg-raised); font-size: 14.5px; line-height: 1.6; }
+.tb-request > :first-child, .tb-outcome > :first-child { margin-top: 0; }
+.tb-request > :last-child, .tb-outcome > :last-child { margin-bottom: 0; }
+.tb-outcome { font-size: 14px; line-height: 1.65; max-width: 860px; }
+.tb-outcome strong { color: var(--text-hi); }
+.tb-commits { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.tb-commit { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; }
+.tb-commit-subject { flex: 1; min-width: 200px; }
+.tb-branch { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--text-dim); padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border); }
+.tb-card { display: flex; flex-direction: column; gap: 6px; min-width: 260px; max-width: 420px; }
+.tb-card-line { display: inline-flex; align-items: center; gap: 6px; color: var(--text-dim); font-size: 12.5px; }
+.tb-diff { margin-top: 12px; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.tb-diff-head { display: flex; align-items: center; gap: 8px; margin: 0; padding: 6px 8px 6px 12px; border-bottom: 1px solid var(--border); font-size: 12.5px; }
+.tb-diff-head .mono { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tb-diff > .cm-diff, .tb-diff > .hint { padding: 8px 12px; }

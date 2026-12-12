@@ -87,7 +87,8 @@ function oneLine(text: string, max = 90): string {
  */
 export function realSessionName(s: { objective?: string | null; title?: string | null; firstRequest?: string | null }): string | null {
   for (const candidate of [s.objective, s.title, s.firstRequest]) {
-    const line = oneLine(candidate ?? '');
+    // A request that opens with a pasted link names the chat by its words, not by the link.
+    const line = oneLine((candidate ?? '').replace(/^(?:\s*<?https?:\/\/\S+>?)+/, ''));
     if (line && !line.startsWith('<')) return line;
   }
   return null;

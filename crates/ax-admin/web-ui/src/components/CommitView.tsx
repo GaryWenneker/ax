@@ -149,7 +149,7 @@ function FileTree({ files, more, selected, onSelect, repo, hash }: { files: read
 }
 
 /** The diff of one file, or of the whole commit, coloured, with "Show more" when it was cut. */
-function DiffView({ hash, folder, path }: { hash: string; folder: string | null; path: string | null }) {
+export function CommitDiff({ hash, folder, path }: { hash: string; folder: string | null; path: string | null }) {
   const [chars, setChars] = useState(FIRST_DIFF);
   const args = useMemo(() => ({ id: hash, diffChars: chars, ...(path ? { path } : {}), ...(folder ? { folder } : {}) }), [hash, chars, path, folder]);
   const q = useQuery('ax_history', args, { maxAgeMs: 300_000 });
@@ -207,7 +207,7 @@ export function CommitPanel({ commit, folder = null, live = true }: { commit: Co
       {live && (
         <section className="cm-diff-wrap" aria-label={selected ? `Diff of ${selected}` : 'Diff of the commit'}>
           <p className="cm-files-head"><strong className="mono">{selected ?? 'All changes'}</strong></p>
-          <DiffView hash={commit.hash} folder={folder} path={selected} />
+          <CommitDiff hash={commit.hash} folder={folder} path={selected} />
         </section>
       )}
     </div>

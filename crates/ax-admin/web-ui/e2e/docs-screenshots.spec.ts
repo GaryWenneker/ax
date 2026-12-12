@@ -345,6 +345,95 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
     },
   },
   {
+    // History with ax's new retrieval: topic questions over all time with "searched by …", the sticky
+    // period chip not sent when the question names none, and questions about ax itself answered
+    // from its own state, follow-ups without a topic refining the previous question.
+    name: 'ax-admin-detail-history-retrieval', route: '/#/memory/history',
+    ready: async (page) => {
+      await mockAnswerModel(page, () => ({ reaction: '', text: '' }));
+      const frame = page.locator('.page-frame:not([hidden])');
+      const sent: Record<string, unknown>[] = [];
+      page.on('request', (r) => { if (r.url().endsWith('/tools/ax_history') && r.method() === 'POST') { try { sent.push((r.postDataJSON() as { arguments: Record<string, unknown> }).arguments); } catch { /* not JSON */ } } });
+      const search = async (q: string) => {
+        await frame.getByRole('searchbox', { name: 'Search all history' }).fill(q);
+        await frame.getByRole('button', { name: 'Search', exact: true }).click();
+        const chat = frame.getByTestId('answer-chat');
+        await expect(chat.getByTestId('chat-msg-user').first()).toContainText(q.slice(0, 30), { timeout: 30_000 });
+        await expect(chat.getByTestId('chat-msg-assistant').first()).toBeVisible({ timeout: 30_000 });
+        await expect(chat.getByTestId('chat-composer')).toBeEnabled({ timeout: 30_000 });
+      };
+      // A period asked before stays on the chip, but a question without one is asked over all time.
+      await search('wat heb ik gisteren gedaan');
+      await expect(frame.getByRole('radio', { name: 'Yesterday' })).toHaveAttribute('aria-checked', 'true');
+      sent.length = 0;
+      await search('kan je mij informatie geven over de animatie van de border met betrekking tot de styling van de hele ax admin applicatie?');
+      await expect(frame.getByRole('radio', { name: 'All time' })).toHaveAttribute('aria-checked', 'true');
+      const topic = sent.find((a) => String(a.query ?? '').includes('animatie van de border'));
+      expect(topic, 'the topic question reached ax_history').toBeTruthy();
+      expect(topic!.since).toBeUndefined();
+      expect(topic!.previous).toBe('wat heb ik gisteren gedaan');
+      await expect(frame.getByTestId('retrieval-note').first()).toContainText(/searched by (words|meaning)/);
+      await search('geef mij informatie over het animeren van de icons in de sidebar');
+      await expect(frame.getByTestId('retrieval-note').first()).toBeVisible();
+      // About ax itself: answered from its own state, not searched.
+      await search('hoe laat is deze laatste versie gebouwd');
+      const chat = frame.getByTestId('answer-chat');
+      await expect(chat.getByTestId('system-answer')).toContainText(/built|build time/i, { timeout: 30_000 });
+      const follow = async (q: string, n: number) => {
+        await chat.getByTestId('chat-composer').fill(q);
+        await chat.getByTestId('chat-composer').press('Enter');
+        await expect(chat.getByTestId('chat-msg-assistant')).toHaveCount(n + 1, { timeout: 30_000 });
+        await expect(chat.getByTestId('chat-composer')).toBeEnabled({ timeout: 30_000 });
+        return chat.getByTestId('chat-msg-assistant').nth(n);
+      };
+      await expect(await follow('en wanneer was de laatste index dan gedaan?', 1)).toContainText(/indexed|not been indexed/i);
+      sent.length = 0;
+      await expect(await follow('heel erg leuk, maar ik bedoel natuurlijk hoe laat.', 2)).toContainText(/indexed|not been indexed/i);
+      expect(sent.some((a) => a.previous === 'en wanneer was de laatste index dan gedaan?')).toBe(true);
+    },
+  },
+  {
+    // History: an agent turn in its blade: header chips, Request, Answer, the commit linked to its
+    // forge with a hover card, and the files once as a tree; a file opens its diff.
+    name: 'ax-admin-detail-history-turn', route: '/#/memory/history',
+    ready: async (page) => {
+      seedHistory();
+      seedTurnMemory();
+      const frame = page.locator('.page-frame:not([hidden])');
+      await frame.getByRole('radio', { name: 'All time' }).click();
+      await frame.getByRole('searchbox', { name: 'Search all history' }).fill('why was the ledger total wrong?');
+      await frame.getByRole('button', { name: 'Search', exact: true }).click();
+      await expect(frame.locator('.skeleton')).toHaveCount(0, { timeout: 30_000 });
+      await frame.getByRole('button', { name: /^de ledger total klopt niet/ }).first().click();
+      const blade = page.getByTestId('turn-blade');
+      await expect(blade).toBeVisible();
+      // The title is the request, cut at a word; the header holds date, agent, chat and the Vault.
+      await expect(blade.getByRole('heading').first()).toHaveText(/^de ledger total klopt niet/);
+      await expect(blade.getByTestId('turn-meta')).toContainText('Open in the Vault');
+      await expect(blade.getByTestId('turn-request')).toContainText('integer centen');
+      await expect(blade.getByTestId('turn-outcome').locator('strong').first()).toHaveText('Ledger in cents.');
+      // Never the raw blocks.
+      for (const raw of ['Changes:', 'Files:', 'Commits:', 'Outcome:']) await expect(blade).not.toContainText(raw);
+      // The commit links to its forge and shows a hover card.
+      const commit = blade.getByTestId('turn-commit').first();
+      await expect(commit.locator('a.cm-hash')).toHaveAttribute('href', /github\.com\/acme\/ledger\/commit\//);
+      await expect(commit).toContainText('feat/ledger-cents');
+      await commit.locator('a.cm-hash').hover();
+      await expect(page.getByTestId('hover-card')).toContainText('Ledger: total in integer cents');
+      await page.mouse.move(5, 5);
+      // Files once, with their status; a file opens its diff.
+      const files = blade.getByTestId('turn-files');
+      await expect(files).toContainText('ledger_test.rs');
+      await files.getByText('ledger.rs', { exact: true }).click();
+      await expect(blade.getByTestId('turn-diff').getByTestId('commit-diff')).toBeVisible({ timeout: 15_000 });
+      // The body has room on both sides.
+      const box = (await blade.getByTestId('turn-request').boundingBox())!;
+      const pane = (await blade.locator('.dialog-body').boundingBox())!;
+      expect(box.x - pane.x).toBeGreaterThanOrEqual(20);
+      await blade.getByTestId('turn-commits').scrollIntoViewIfNeeded();
+    },
+  },
+  {
     // History: the timeline of a day with one chat open: its requests and answers, the commits
     // that followed, and the link to its session by name.
     name: 'ax-admin-detail-history-chat', route: '/#/memory/history',
@@ -513,9 +602,9 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
       await frame.getByRole('radio', { name: 'All time' }).click();
       await frame.getByRole('searchbox', { name: 'Search all history' }).fill('welke bestanden zijn gisteren aangepast');
       await frame.getByRole('button', { name: 'Search', exact: true }).click();
-      await expect(frame.getByTestId('files-answer')).toBeVisible({ timeout: 30_000 });
-      await expect(frame.getByTestId('history-period-note')).toContainText('Yesterday');
-      await expect(frame.getByTestId('files-answer').getByRole('treeitem').first()).toBeVisible();
+      // The period chip follows the question; the files are a tree in the answer.
+      await expect(frame.getByRole('radio', { name: 'Yesterday' })).toHaveAttribute('aria-checked', 'true');
+      await expect(frame.getByTestId('history-reply').getByText('ledger_test.rs').first()).toBeVisible({ timeout: 30_000 });
       await page.setViewportSize({ width: 1440, height: 1200 });
       await page.waitForTimeout(800);
     },
@@ -1509,6 +1598,44 @@ function seedChatMemories() {
     changed.forEach((file, i) => put.run(`filechange-docs-${i}`, 'file_change', `changed ${file}`, `changed ${file}`, JSON.stringify([file]), 'turn', now + i, now + i, session));
     put.run('turn-docs-relay', 'turn', '<project_claude_message session="session_01Docs" thread_id="cm', '<project_claude_message session="session_01Docs" thread_id="cmsg_01"> Make the call log readable', '[]', 'turn-hook', now + 20, now + 20, session);
     put.run('decision-docs-1', 'decision', 'A slice of JSON is indented by a tolerant tokenizer, never by JSON.parse', 'JSON.parse fails on a slice; the tokenizer keeps going.', '[]', 'manual', now + 30, now + 30, session);
+  } catch { /* History shows what is there */ } finally {
+    db?.close();
+  }
+}
+
+/** A turn memory as the hook writes it: request, Files, Commits, Changes and Outcome blocks. Made once. */
+function seedTurnMemory() {
+  let db: DatabaseSync | null = null;
+  try {
+    const hash = execFileSync('git', ['log', '--format=%h', '-1', '--grep', 'Ledger: total in integer cents'], { cwd: ALPHA_DIR, stdio: 'pipe' }).toString().trim();
+    if (!hash) return;
+    const body = [
+      'de ledger total klopt niet: soms zit hij er een cent naast. reken alles in integer centen en voeg een test toe.',
+      '',
+      'Files: src/ledger.rs, src/ledger_test.rs, docs/money.md',
+      '',
+      'Commits:',
+      `- ${hash} Ledger: total in integer cents, never floats (#42)`,
+      '',
+      'Changes:',
+      'M src/ledger.rs',
+      'A src/ledger_test.rs',
+      '',
+      'Outcome: Fixed, committed as `' + hash + '` and pushed to `feat/ledger-cents`.',
+      '',
+      '**Ledger in cents.** The total now sums integer cents, so it never drifts by a cent:',
+      '',
+      '- `total` adds `Cents` values;',
+      '- a correction reverses a row with a new one.',
+      '',
+      '**Test.** `three_lines_add_up_to_the_cent` checks three lines add up exactly.',
+      '',
+      '**Status: Done.**',
+    ].join('\n');
+    db = new DatabaseSync(path.join(ALPHA_DIR, '.ax', 'ax.db'), { timeout: 15_000 });
+    const at = Math.floor(Date.now() / 1000) - 3_600;
+    db.prepare("INSERT OR IGNORE INTO memories (id, kind, title, body, files, source, created_at, updated_at, session_id, tier) VALUES (?, 'turn', ?, ?, ?, 'turn-hook', ?, ?, ?, 't1')")
+      .run('turn-docs-ledger', 'de ledger total klopt niet: soms zit hij er een cent naast. reken alles in integer centen en voeg een te', body, JSON.stringify(['src/ledger.rs', 'src/ledger_test.rs', 'docs/money.md']), at, at, '7f3c2a91-5d4e-4b8a-9c11-2e6f0a1b3c4d');
   } catch { /* History shows what is there */ } finally {
     db?.close();
   }

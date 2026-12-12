@@ -85,3 +85,9 @@ test('a looked-up session is named by title, first request, latest request, else
   assert.match(sessionNameFromDetail({ requests: [], agent: '', source: 'cli', createdAt: at }), /^CLI session · Dec 11, 2026/);
   assert.equal(sessionNameFromDetail({ requests: [] }), 'Unnamed session');
 });
+
+test('a pasted link at the start of a request is no name: its words are', () => {
+  assert.equal(realSessionName({ objective: ' https://community.example.org/profiles/someone\n\nik wil ax provisionen' }), 'ik wil ax provisionen');
+  assert.equal(realSessionName({ objective: 'https://example.org/x', title: 'Provisioning via Chocolatey' }), 'Provisioning via Chocolatey');
+  assert.equal(realSessionName({ objective: 'see https://example.org/x for it' }), 'see https://example.org/x for it');
+});
