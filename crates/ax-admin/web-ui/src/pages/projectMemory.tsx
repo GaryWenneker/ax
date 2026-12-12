@@ -2,139 +2,307 @@ import { useMemo, useState } from 'react';
 import { useActiveConnection } from '../activeConnection';
 import { callTool } from '../api';
 import Code from '../components/Code';
-import { parseNoteList, parseNote, type NoteSummary } from '../projectMemoryModel';
-import { useQuery } from '../store/hooks';
-import { useGrowing } from '../ui/InfiniteScroll';
+import CodeEditor from '../components/CodeEditor';
+import ConfirmDialog from '../components/ConfirmDialog';
+import Markdown from '../components/Markdown';
+import { useModelReply } from '../components/ModelAnswer';
+import { checkAnswer } from '../groundedAnswer';
+import { UI_LOCALE } from '../locale';
+import {
+  budgetUse, explainPicks, filterNotes, indexChars, parseNote, parseNoteList, parsePreflight, picksEvidence, picksEvidenceText,
+  type NoteSummary, type PreflightPreview,
+} from '../projectMemoryModel';
+import { useQuery, useToast } from '../store/hooks';
+import Blade from '../ui/Blade';
 import Icon from '../ui/Icon';
+import { useGrowing } from '../ui/InfiniteScroll';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
-import '../styles/pages/history.css';
+import Thinking from '../ui/Thinking';
+import '../styles/pages/projectMemory.css';
+
+const count = (n: number) => n.toLocaleString(UI_LOCALE);
+
+type Open = { kind: 'view'; topic: string } | { kind: 'edit'; topic: string } | { kind: 'new' } | null;
 
 /**
- * Project memory: the short index and one note per topic in `.ax/memory/`,
- * which every preflight shows (the notes the prompt is about, within a budget).
- * Read, write and remove notes; decisions stored with a topic add a dated line.
+ * Project memory: the index and one note per topic in `.ax/memory/`, which every
+ * preflight shows (the notes the prompt is about, within a budget). Notes are
+ * per person and stay out of git. A note opens in a blade, rendered; it is
+ * edited or written there too.
  */
 export function ProjectMemoryPage() {
-  const connection = useActiveConnection();
   const list = useQuery('ax_project_memory', { action: 'list' }, { maxAgeMs: 10_000 });
   const parsed = parseNoteList(list.result?.structuredContent);
-  const notes = parsed?.notes ?? [];
-  const grow = useGrowing(notes, 'notes');
-  const [open, setOpen] = useState<string | null>(null);
-  const [editing, setEditing] = useState<{ topic: string; description: string; body: string; isNew: boolean } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [prompt, setPrompt] = useState('');
-  const [preview, setPreview] = useState<string | null>(null);
-
-  const run = async (args: Record<string, unknown>) => {
-    setBusy(true);
-    setError(null);
-    try {
-      const result = await callTool(connection.id, 'ax_project_memory', args);
-      if (result.isError) throw new Error(result.text || 'The environment refused the change');
-      await list.refetch();
-      return result;
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-      return null;
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const startEdit = async (note: NoteSummary) => {
-    const result = await callTool(connection.id, 'ax_project_memory', { action: 'get', topic: note.topic });
-    const full = parseNote(result.structuredContent);
-    setEditing({ topic: note.topic, description: full?.description ?? note.description, body: full?.body ?? '', isNew: false });
-  };
-
-  const save = async () => {
-    if (!editing) return;
-    const done = await run({ action: 'set', topic: editing.topic, body: editing.body, description: editing.description });
-    if (done) { setEditing(null); setOpen(editing.topic); }
-  };
-
-  const remove = async (topic: string) => {
-    if (!window.confirm(`Delete the project memory note "${topic}"? It is removed from .ax/memory.`)) return;
-    await run({ action: 'delete', topic });
-    if (open === topic) setOpen(null);
-  };
-
-  const showPreview = async () => {
-    const result = await callTool(connection.id, 'ax_project_memory', { action: 'preflight', prompt });
-    setPreview(result.text);
-  };
-
-  const budget = parsed?.budgetChars ?? 0;
-  // The folder relative to the project: the full path says little and runs long.
-  const folder = '.ax/memory';
+  const notes = useMemo(() => parsed?.notes ?? [], [parsed]);
+  const indexMarkdown = list.result && !list.result.isError ? list.result.text : '';
+  const [filter, setFilter] = useState('');
+  const shown = useMemo(() => filterNotes(notes, filter), [notes, filter]);
+  const grow = useGrowing(shown, 'notes');
+  const [open, setOpen] = useState<Open>(null);
+  const budget = parsed?.budgetChars || 6000;
   const total = useMemo(() => notes.reduce((n, note) => n + note.chars, 0), [notes]);
+  const always = useMemo(() => indexChars(notes), [notes]);
+  const meter = budgetUse(always, budget);
+  const latest = useMemo(() => notes.map((n) => n.updated).filter(Boolean).sort().at(-1) ?? null, [notes]);
 
   return (
-    <PageShell className="history-page">
+    <PageShell className="pm-page">
       <PageHero
         eyebrow="Persistent Memory"
         title="Project memory"
-        subtitle="A short index and one note per topic that every agent reads at the start of a chat. Kept as Markdown in the project, so the team shares it through git."
-        actions={<button type="button" className="btn btn-sm" onClick={() => setEditing({ topic: '', description: '', body: '', isNew: true })}><Icon name="add" /> New note</button>}
+        subtitle="A short index and one note per topic that every agent reads at the start of a chat in this project. The notes are Markdown in .ax/memory: yours, on this machine, outside git."
+        actions={<button type="button" className="btn btn-sm" onClick={() => setOpen({ kind: 'new' })} data-testid="pm-new"><Icon name="add" /> New note</button>}
       />
-      {error && <PageCard><PageEmpty title="The change was not saved">{error}</PageEmpty></PageCard>}
-      {editing && (
-        <PageCard title={editing.isNew ? 'New note' : `Edit ${editing.topic}`} description="The description is the line in the index. Decisions stored with this topic (ax remember --topic) add a dated line.">
-          <div className="notes-editor">
-            <label>Topic<input value={editing.topic} disabled={!editing.isNew} placeholder="release-flow" onChange={(e) => setEditing({ ...editing, topic: e.target.value })} /></label>
-            <label>Description<input value={editing.description} placeholder="One line on what the note holds" onChange={(e) => setEditing({ ...editing, description: e.target.value })} /></label>
-            <label>Note<textarea rows={14} value={editing.body} onChange={(e) => setEditing({ ...editing, body: e.target.value })} /></label>
-            <div className="history-actions">
-              <button type="button" className="btn btn-sm" disabled={busy || !editing.topic.trim() || !editing.body.trim()} onClick={() => void save()}>Save</button>
-              <button type="button" className="btn btn-subtle btn-sm" onClick={() => setEditing(null)}>Cancel</button>
-              <span className="hint">{editing.body.length} characters</span>
-            </div>
+      <section className="pm-stats" aria-label="Project memory in numbers" data-testid="pm-stats">
+        <div className="pm-stat"><span className="pm-stat-value">{count(notes.length)}</span><span className="pm-stat-label">{notes.length === 1 ? 'note' : 'notes'}</span></div>
+        <div className="pm-stat"><span className="pm-stat-value">{count(total)}</span><span className="pm-stat-label">characters in notes</span></div>
+        <div className="pm-stat"><span className="pm-stat-value">{latest ?? '—'}</span><span className="pm-stat-label">last updated</span></div>
+        <div className="pm-stat pm-stat--meter">
+          <div className="pm-meter-head">
+            <span className="pm-stat-label">Index in every preflight</span>
+            <span className="pm-meter-nums"><strong>{count(meter.used)}</strong> of {count(meter.budget)} characters</span>
           </div>
-        </PageCard>
-      )}
-      <PageCard title="Index" description={`${notes.length} note(s), ${total} characters, in ${folder}. A preflight shows the index and the notes a prompt is about within ${budget} characters, and names the notes it leaves out.`}>
-        {list.loading ? <Skeleton lines={4} /> : list.error ? <PageEmpty title="Project memory could not be read">{list.error}</PageEmpty> : notes.length === 0 ? (
+          <div className={`pm-meter pm-meter--${meter.tone}`} role="meter" aria-label="Preflight budget used by the index" aria-valuemin={0} aria-valuemax={meter.budget} aria-valuenow={meter.used}>
+            <span style={{ width: `${Math.max(meter.share * 100, meter.used > 0 ? 1 : 0)}%` }} />
+          </div>
+          <span className="hint">The rest of the {count(budget)} goes to the notes a prompt is about.</span>
+        </div>
+      </section>
+
+      <PageCard
+        className="pm-notes"
+        title="Notes"
+        description="One per topic. Click a note to read it; decisions stored with a topic (ax remember --topic) add a dated line."
+        actions={notes.length > 0 ? (
+          <div className="search-field pm-filter">
+            <Icon name="search" />
+            <input type="search" className="search-input" aria-label="Filter notes" placeholder="Filter by topic or description" value={filter} onChange={(e) => setFilter(e.target.value)} />
+          </div>
+        ) : undefined}
+      >
+        {list.loading && !parsed ? <Skeleton lines={4} /> : list.error ? <PageEmpty title="Project memory could not be read">{list.error}</PageEmpty> : notes.length === 0 ? (
           <PageEmpty title="No project memory yet">Add a note for what every chat should know: how to release, where things run, decisions that hold.</PageEmpty>
+        ) : shown.length === 0 ? (
+          <PageEmpty title="No note matches">No topic or description holds “{filter}”.</PageEmpty>
         ) : (
-          <ul className="notes-list" data-testid="project-notes">
-            {grow.grown.map((note) => (
-              <li key={note.topic}>
-                <button type="button" className="notes-topic" aria-expanded={open === note.topic} onClick={() => setOpen(open === note.topic ? null : note.topic)}>
-                  <Icon name="notebook" /> <strong>{note.topic}</strong>
-                </button>
-                <span className="notes-description">{note.description || '(no description)'}</span>
-                <span className="hint">updated {note.updated || 'never'} · {note.chars} chars</span>
-                <span className="notes-buttons">
-                  <button type="button" className="btn btn-subtle btn-sm" onClick={() => void startEdit(note)}>Edit</button>
-                  <button type="button" className="btn btn-subtle btn-sm" onClick={() => void remove(note.topic)}>Delete</button>
-                </span>
-                {open === note.topic && <NoteBody topic={note.topic} />}
-              </li>
-            ))}
+          <ul className="pm-list" data-testid="project-notes">
+            {grow.grown.map((note) => <NoteRow key={note.topic} note={note} budget={budget} onOpen={() => setOpen({ kind: 'view', topic: note.topic })} />)}
           </ul>
         )}
         {grow.end}
       </PageCard>
-      <PageCard title="What an agent gets" description="The project memory block a preflight with this prompt would show.">
-        <form className="filter-row" onSubmit={(e) => { e.preventDefault(); void showPreview(); }}>
-          <div className="search-field search-field--grow">
-            <Icon name="search" />
-            <input type="search" className="search-input" aria-label="Prompt" placeholder="A request an agent might receive" value={prompt} onChange={(e) => setPrompt(e.target.value)} />
-          </div>
-          <button type="submit" className="btn btn-sm">Show</button>
-        </form>
-        {preview !== null && <Code className="history-recall" language="markdown" text={preview} data-testid="notes-preview" />}
-      </PageCard>
+
+      {indexMarkdown && notes.length > 0 && (
+        <details className="pm-index card" data-testid="pm-index">
+          <summary><Icon name="chevron-right" className="pm-chev" /><span className="pm-index-title">MEMORY.md</span><span className="hint">The index ax writes from the notes: what every preflight starts with.</span></summary>
+          <div className="pm-index-body"><Markdown text={indexMarkdown} /></div>
+        </details>
+      )}
+
+      <AgentPreview />
+
+      {open?.kind === 'view' && <NoteBlade topic={open.topic} onEdit={() => setOpen({ kind: 'edit', topic: open.topic })} onClose={() => setOpen(null)} onDeleted={() => { setOpen(null); void list.refetch(); }} />}
+      {(open?.kind === 'edit' || open?.kind === 'new') && (
+        <NoteEditor topic={open.kind === 'edit' ? open.topic : null} onClose={() => setOpen(open.kind === 'edit' ? { kind: 'view', topic: open.topic } : null)} onSaved={(topic) => { void list.refetch(); setOpen({ kind: 'view', topic }); }} />
+      )}
     </PageShell>
   );
 }
 
-function NoteBody({ topic }: { topic: string }) {
+function NoteRow({ note, budget, onOpen }: { note: NoteSummary; budget: number; onOpen: () => void }) {
+  const share = budget > 0 ? note.chars / budget : 0;
+  return (
+    <li>
+      <button type="button" className="pm-row" onClick={onOpen} data-testid="pm-note" title={`Open ${note.topic}`}>
+        <Icon name="notebook" className="pm-row-icon" />
+        <span className="pm-row-main">
+          <span className="pm-topic mono">{note.topic}</span>
+          <span className="pm-desc">{note.description || <em className="hint">No description</em>}</span>
+        </span>
+        <span className="pm-row-meta">
+          <span className={`pm-size${share > 0.5 ? ' pm-size--big' : ''}`} title={`${count(note.chars)} characters, ${Math.round(share * 100)}% of the preflight budget`}>{count(note.chars)} chars</span>
+          <span className="pm-updated">{note.updated ? `updated ${note.updated}` : 'never updated'}</span>
+          <Icon name="chevron-right" className="pm-row-go" />
+        </span>
+      </button>
+    </li>
+  );
+}
+
+function NoteBlade({ topic, onEdit, onClose, onDeleted }: { topic: string; onEdit: () => void; onClose: () => void; onDeleted: () => void }) {
+  const connection = useActiveConnection();
+  const toast = useToast();
   const q = useQuery('ax_project_memory', { action: 'get', topic }, { maxAgeMs: 5_000 });
   const note = parseNote(q.result?.structuredContent);
-  if (q.loading) return <Skeleton lines={3} />;
-  if (!note) return <PageEmpty title="The note could not be read">{q.error ?? ''}</PageEmpty>;
-  return <Code className="history-recall notes-body" language="markdown" text={note.body} />;
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const remove = async () => {
+    setBusy(true);
+    try {
+      const r = await callTool(connection.id, 'ax_project_memory', { action: 'delete', topic });
+      if (r.isError) throw new Error(r.text || 'The note was not deleted');
+      toast('ok', `Deleted the note “${topic}”.`);
+      onDeleted();
+    } catch (e) {
+      toast('err', e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+      setConfirm(false);
+    }
+  };
+  return (
+    <Blade
+      title={topic}
+      subtitle={note ? note.description || 'No description' : 'Project memory note'}
+      meta={note ? <><span className="chip mono">.ax/memory/{note.topic}.md</span><span className="chip">{count(note.chars)} chars</span>{note.updated && <span className="chip">updated {note.updated}</span>}</> : undefined}
+      onClose={onClose}
+      testId="pm-note-blade"
+      footer={(close) => (
+        <div className="blade-foot">
+          <button type="button" className="btn btn-danger-subtle btn-sm" onClick={() => setConfirm(true)} disabled={!note}><Icon name="trash" /> Delete</button>
+          <span className="pm-spacer" />
+          <button type="button" className="btn btn-subtle btn-sm" onClick={close}>Close</button>
+          <button type="button" className="btn btn-sm" onClick={onEdit} disabled={!note} data-testid="pm-edit"><Icon name="edit" /> Edit</button>
+        </div>
+      )}
+    >
+      <div className="pm-blade-body">
+        {q.loading && !note ? <Skeleton lines={6} /> : !note ? <PageEmpty title="The note could not be read">{q.error ?? ''}</PageEmpty> : (
+          <div className="pm-note-text"><Markdown text={note.body} /></div>
+        )}
+      </div>
+      {confirm && (
+        <ConfirmDialog title={`Delete “${topic}”?`} message={`The note is removed from .ax/memory and from the index; agents no longer get it. It is not in git, so it cannot be restored.`} confirmLabel="Delete note" busy={busy} onConfirm={() => void remove()} onCancel={() => setConfirm(false)} />
+      )}
+    </Blade>
+  );
+}
+
+function NoteEditor({ topic, onClose, onSaved }: { topic: string | null; onClose: () => void; onSaved: (topic: string) => void }) {
+  const connection = useActiveConnection();
+  const toast = useToast();
+  const q = useQuery('ax_project_memory', topic ? { action: 'get', topic } : null, { maxAgeMs: 5_000 });
+  const note = parseNote(q.result?.structuredContent);
+  const [draft, setDraft] = useState<{ topic: string; description: string; body: string } | null>(topic ? null : { topic: '', description: '', body: '' });
+  const value = draft ?? (note ? { topic: note.topic, description: note.description, body: note.body } : null);
+  const dirty = draft !== null && (topic === null ? Boolean(draft.topic || draft.description || draft.body) : draft.body !== note?.body || draft.description !== note?.description);
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    if (!value) return;
+    setBusy(true);
+    try {
+      const r = await callTool(connection.id, 'ax_project_memory', { action: 'set', topic: value.topic, description: value.description, body: value.body });
+      if (r.isError) throw new Error(r.text || 'The note was not saved');
+      const saved = parseNote(r.structuredContent)?.topic ?? value.topic;
+      toast('ok', `Saved the note “${saved}”.`);
+      onSaved(saved);
+    } catch (e) {
+      toast('err', e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Blade
+      title={topic ? `Edit ${topic}` : 'New note'}
+      subtitle="The description is the note's line in the index."
+      dirty={dirty}
+      busy={busy}
+      what="this note"
+      width="lg"
+      onClose={onClose}
+      testId="pm-editor"
+      footer={(close) => (
+        <div className="blade-foot">
+          <span className="hint">{value ? `${count(value.body.length)} characters` : ''}</span>
+          <span className="pm-spacer" />
+          <button type="button" className="btn btn-subtle btn-sm" onClick={close}>Cancel</button>
+          <button type="button" className="btn btn-sm" disabled={busy || !value || !value.topic.trim() || !value.body.trim()} onClick={() => void save()}>{busy ? 'Saving…' : 'Save'}</button>
+        </div>
+      )}
+    >
+      <div className="pm-blade-body pm-form">
+        {!value ? <Skeleton lines={6} /> : (
+          <>
+            <label className="pm-field">Topic<input value={value.topic} disabled={topic !== null} placeholder="release-flow" onChange={(e) => setDraft({ ...value, topic: e.target.value })} /></label>
+            <label className="pm-field">Description<input value={value.description} placeholder="One line on what the note holds" onChange={(e) => setDraft({ ...value, description: e.target.value })} /></label>
+            <label className="pm-field pm-field--grow">Note (Markdown)<CodeEditor value={value.body} language="markdown" rows={18} onChange={(body) => setDraft({ ...value, body })} aria-label="Note" /></label>
+          </>
+        )}
+      </div>
+    </Blade>
+  );
+}
+
+/**
+ * What an agent gets for a prompt: the exact project memory block of its
+ * preflight, why each note is in or out, and, with an answer model on, that
+ * explanation in words, checked against the same picks.
+ */
+function AgentPreview() {
+  const connection = useActiveConnection();
+  const [prompt, setPrompt] = useState('');
+  const [asked, setAsked] = useState<{ prompt: string; preview: PreflightPreview } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const show = async () => {
+    setBusy(true);
+    try {
+      const r = await callTool(connection.id, 'ax_project_memory', { action: 'preflight', prompt });
+      const preview = parsePreflight(r.structuredContent);
+      if (preview) setAsked({ prompt, preview });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <PageCard className="pm-preview" title="What an agent gets" description="The project memory block a preflight with this prompt shows, exactly, and why each note is in it or not.">
+      <div className="card-body">
+      <form className="pm-preview-form" onSubmit={(e) => { e.preventDefault(); void show(); }}>
+        <div className="search-field search-field--grow">
+          <Icon name="comment" />
+          <input type="search" className="search-input" aria-label="Prompt" placeholder="A request an agent might receive, such as: fix the blade in the admin" value={prompt} onChange={(e) => setPrompt(e.target.value)} />
+        </div>
+        <button type="submit" className="btn btn-sm" disabled={busy}>Show</button>
+      </form>
+      {asked && <PreviewResult key={asked.prompt} prompt={asked.prompt} preview={asked.preview} />}
+      </div>
+    </PageCard>
+  );
+}
+
+function PreviewResult({ prompt, preview }: { prompt: string; preview: PreflightPreview }) {
+  const { block, budgetChars, picks } = preview;
+  const meter = budgetUse(block.length, budgetChars);
+  const lines = explainPicks(picks, budgetChars);
+  const question = `Explain in two or three bullets why these project memory notes are or are not given to an agent for the prompt "${prompt}".`;
+  const model = useModelReply(question, picks.length > 0, picksEvidence(prompt, picks, budgetChars), null);
+  const checked = useMemo(() => (model.phase === 'done' && model.text ? checkAnswer(model.text, picksEvidenceText(prompt, picks, budgetChars), prompt, 'en') : null), [model.phase, model.text, prompt, picks, budgetChars]);
+  return (
+    <div className="pm-preview-result" data-testid="notes-preview">
+      <div className="pm-preview-head">
+        <span className="pm-stat-label">Block</span>
+        <span className="pm-meter-nums"><strong>{count(block.length)}</strong> of {count(budgetChars)} characters</span>
+        <div className={`pm-meter pm-meter--${meter.tone} pm-meter--inline`} role="meter" aria-label="Preflight budget used by this block" aria-valuemin={0} aria-valuemax={budgetChars} aria-valuenow={block.length}><span style={{ width: `${meter.share * 100}%` }} /></div>
+      </div>
+      <Code className="pm-block" language="markdown" text={block || 'No project memory yet.'} />
+      {picks.length > 0 && (
+        <div className="pm-why" data-testid="pm-why">
+          <h3 className="pm-why-title">Why these notes</h3>
+          {model.phase === 'thinking' || model.phase === 'streaming' ? <Thinking label="ax's model is explaining" />
+            : checked && !checked.empty ? (
+              <div className="pm-why-model" data-testid="pm-why-model"><Markdown text={checked.text.replace(/\s*\[\d+(?:,\s*\d+)*\]/g, '')} /><p className="hint"><Icon name="sparkle" /> Worded by ax's local model, checked against the picks below{checked.dropped > 0 ? `; ${checked.dropped} line(s) it could not back were left out` : ''}.</p></div>
+            ) : null}
+          <ul className="pm-picks">
+            {/* fixed-list: one line per note of the project, a handful */}
+            {picks.map((p, i) => (
+              <li key={p.topic} className={`pm-pick pm-pick--${p.reason}`}>
+                <span className="pm-pick-badge">{p.reason === 'match' ? 'shown' : p.reason === 'over_budget' ? 'left out' : 'index only'}</span>
+                <span>{lines[i]}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
 }

@@ -425,6 +425,29 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
     },
   },
   {
+    // Project memory: a note opened in a blade, its Markdown rendered and its code coloured.
+    name: 'ax-admin-detail-project-memory-note', route: '/#/memory/notes',
+    ready: async (page) => {
+      const frame = page.locator('.page-frame:not([hidden])');
+      await frame.getByTestId('pm-note').filter({ hasText: 'admin-ui' }).click();
+      await expect(page.getByTestId('pm-note-blade')).toBeVisible();
+      await expect(page.getByTestId('pm-note-blade').locator('code').first()).toBeVisible();
+      await page.waitForTimeout(500);
+    },
+  },
+  {
+    // Project memory: what an agent gets for a prompt, the exact block and why each note is in or out.
+    name: 'ax-admin-detail-project-memory-preview', route: '/#/memory/notes',
+    ready: async (page) => {
+      const frame = page.locator('.page-frame:not([hidden])');
+      await frame.getByRole('searchbox', { name: 'Prompt' }).fill('release the billing fix');
+      await frame.getByRole('button', { name: 'Show', exact: true }).click();
+      await expect(frame.getByTestId('pm-why')).toBeVisible();
+      await page.setViewportSize({ width: 1440, height: 1500 });
+      await page.waitForTimeout(800);
+    },
+  },
+  {
     // History: "which files changed?" is worked out from the period's commits (the period in
     // the question wins over the All time chip), as a tree with status, lines and commits.
     name: 'ax-admin-detail-history-files', route: '/#/memory/history',
