@@ -439,6 +439,14 @@ async fn run_inner(
         }
     }
 
+    if let Some(location) = seeding.shared_policy.as_deref() {
+        if let Err(e) = crate::commands::shared_policy::add(location, None) {
+            eprintln!(
+                "{}",
+                warn_line(format!("Shared policy not registered: {e}"))
+            );
+        }
+    }
     if seeding.no_hooks {
         println!(
             "{}",

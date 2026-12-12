@@ -30,3 +30,18 @@
 .shared-compare { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; padding: 0 24px 16px; }
 .shared-compare-side { display: grid; gap: 6px; align-content: start; min-width: 0; }
 .shared-compare-side h3 { margin: 0; font-size: 14px; }
+.shared-routes { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; }
+.shared-route {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px;
+  border: 1px solid var(--border-hi, var(--border)); background: transparent; color: inherit; font: inherit; font-size: 13px; cursor: pointer;
+}
+.shared-route.is-on { border-color: var(--accent-text, var(--accent)); color: var(--accent-text, var(--accent)); }
+.shared-route:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+.shared-route-count { font-variant-numeric: tabular-nums; color: var(--text-muted); }
+.shared-sources { display: grid; gap: 20px; padding: 16px 24px; }
+.shared-sources section { display: grid; gap: 8px; min-width: 0; }
+.shared-source-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.shared-source { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; }
+.shared-source-add { display: grid; grid-template-columns: max-content 1fr; gap: 6px 10px; align-items: center; }
+.shared-source-add .btn { grid-column: 2; justify-self: start; }
+.shared-server-toggle { display: inline-flex; gap: 8px; align-items: center; }

@@ -1514,22 +1514,72 @@
       "inputSchema": {
         "properties": {
           "action": {
-            "description": "audit compares hashes. history lists removal events. restore writes one removed rule or skill back; pass id. shared lists agents, skills and rules in the clients' folders (Claude Code, Copilot, Cursor, Codex, ax) with git author and conflicts.",
+            "description": "audit compares hashes. history lists removal events. restore writes one removed rule or skill back; pass id. shared lists agents, skills and rules shared through the repository (the clients' folders), the shared global locations in ~/.ax and the server items passed in external, with source, author and conflicts. export gives this project's rules, skills and agents as file text, for colleagues who pull them from this server. adopt copies one shared item into the project's team policy (never replaces a different file without overwrite). sources lists the shared global locations; source-add registers a folder or git address (location, name), source-remove forgets one (id), source-sync pulls now (id, or all).",
             "enum": [
               "index",
               "audit",
               "history",
               "restore",
-              "shared"
+              "shared",
+              "export",
+              "adopt",
+              "sources",
+              "source-add",
+              "source-remove",
+              "source-sync"
             ],
             "type": "string"
+          },
+          "external": {
+            "description": "shared: items AX Admin pulled from shared ax servers (kind, id, text, sourceId, sourceName, syncedAt)",
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
           },
           "force": {
             "description": "Force re-import from filesystem into database mode",
             "type": "boolean"
           },
           "id": {
-            "description": "Rule id or template path for action=restore",
+            "description": "Rule id or template path for action=restore; item id for adopt; location id for source-remove and source-sync",
+            "type": "string"
+          },
+          "kind": {
+            "description": "adopt: what the item is",
+            "enum": [
+              "rule",
+              "skill",
+              "agent"
+            ],
+            "type": "string"
+          },
+          "location": {
+            "description": "source-add: a folder or git address (no credentials)",
+            "type": "string"
+          },
+          "name": {
+            "description": "source-add: a name for people",
+            "type": "string"
+          },
+          "overwrite": {
+            "description": "adopt: replace a project file with a different text",
+            "type": "boolean"
+          },
+          "path": {
+            "description": "adopt: the item's path inside that global location",
+            "type": "string"
+          },
+          "source": {
+            "description": "adopt: the global location id the item is in (instead of text)",
+            "type": "string"
+          },
+          "sync": {
+            "description": "shared: pull the git locations now instead of when due",
+            "type": "boolean"
+          },
+          "text": {
+            "description": "adopt: the item's file text (server items)",
             "type": "string"
           }
         },

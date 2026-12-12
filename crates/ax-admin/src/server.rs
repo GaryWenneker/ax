@@ -11,7 +11,7 @@ use axum::{
     http::{header, HeaderValue, Method, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post, put},
+    routing::{delete, get, post, put},
     Json, Router,
 };
 use serde::Deserialize;
@@ -173,6 +173,8 @@ pub struct App {
     pub environments: crate::environments::Manager,
     /// `ax init` runs started from here (see `init`).
     pub init_jobs: crate::init::Jobs,
+    /// Saved connections whose team policy is pulled (see `shared_servers`).
+    pub shared_servers: crate::shared_servers::SharedServers,
 }
 
 /// The interface an `App` serves unless it is given one: the embedded
@@ -281,6 +283,7 @@ impl App {
                     .or_else(crate::environments::default_file),
             ),
             init_jobs: crate::init::Jobs::default(),
+            shared_servers: crate::shared_servers::SharedServers::new(&home),
         }))
     }
 
@@ -456,6 +459,16 @@ pub fn router(app: Arc<App>) -> Router {
             put(update_environment).delete(remove_environment),
         )
         .route("/environments/{id}/{action}", post(control_environment))
+        .route("/shared-servers", get(list_shared_servers))
+        .route("/shared-servers/items", get(shared_server_items))
+        .route("/shared-servers/{id}", put(set_shared_server))
+        .route("/shared-servers/{id}/sync", post(sync_shared_server))
+        .route(
+            "/shared-sources",
+            get(list_shared_sources).post(add_shared_source),
+        )
+        .route("/shared-sources/{id}", delete(remove_shared_source))
+        .route("/shared-sources/{id}/sync", post(sync_shared_source))
         .route("/init", get(init_options).post(start_init))
         .route("/init/{id}", get(init_job))
         .route("/init/{id}/connect", post(connect_init))
@@ -1074,6 +1087,230 @@ async fn save_key_connection(app: &Arc<App>, url: url::Url, key: String, name: S
             "info": info_json(&info),
         })),
     ))
+}
+
+/// Pull the team policy of one saved connection into the cache. A failed pull
+/// keeps the items of the last one that worked.
+pub async fn pull_shared_server(
+    app: &App,
+    id: &str,
+) -> Result<crate::shared_servers::Cache, String> {
+    use crate::shared_servers::{items_from_answer, now_ms, Cache};
+    let connection = app.saved(id).await.map_err(|e| e.2)?;
+    let mut cache = app.shared_servers.cache(id).unwrap_or_default();
+    cache.connection_id = connection.id.clone();
+    cache.name = connection.name.clone();
+    cache.url = connection.url.clone();
+    let now = now_ms();
+    cache.tried_at = Some(now);
+    let answer: Result<Value, String> = async {
+        let url = project_url(&connection.url)?;
+        let tokens = app.stored_tokens(&connection).await.map_err(|e| e.2)?;
+        let remote = Remote::new(url, tokens).map_err(|e| ApiError::from(e).2)?;
+        remote
+            .call_tool("ax_policy_index", json!({"action": "export"}))
+            .await
+            .map_err(|e| ApiError::from(e).2)
+    }
+    .await;
+    match answer.and_then(|a| items_from_answer(&a)) {
+        Ok((project, items)) => {
+            cache.items = items;
+            cache.project = project;
+            cache.synced_at = Some(now);
+            cache.error = None;
+        }
+        Err(e) => cache.error = Some(e),
+    }
+    let saved: Cache = cache;
+    app.shared_servers.save_cache(&saved)?;
+    Ok(saved)
+}
+
+/// Pull every shared server now and then (see `shared_servers::PULL_EVERY`).
+pub fn spawn_shared_pulls(app: Arc<App>) {
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        loop {
+            for id in app.shared_servers.enabled_ids() {
+                let _ = pull_shared_server(&app, &id).await;
+            }
+            tokio::time::sleep(crate::shared_servers::PULL_EVERY).await;
+        }
+    });
+}
+
+fn shared_server_json(app: &App, c: &SavedConnection, active: Option<&str>) -> Value {
+    let cache = app.shared_servers.cache(&c.id);
+    json!({
+        "id": c.id,
+        "name": c.name,
+        "url": c.url,
+        "active": active == Some(c.id.as_str()),
+        "enabled": app.shared_servers.enabled(&c.id),
+        "syncedAt": cache.as_ref().and_then(|x| x.synced_at),
+        "triedAt": cache.as_ref().and_then(|x| x.tried_at),
+        "error": cache.as_ref().and_then(|x| x.error.clone()),
+        "project": cache.as_ref().and_then(|x| x.project.clone()),
+        "items": cache.as_ref().map(|x| x.items.len()).unwrap_or(0),
+    })
+}
+
+/// Every saved connection, with whether its team policy is pulled.
+async fn list_shared_servers(State(app): State<Arc<App>>) -> Api {
+    let (list, active) = app
+        .store(|store| (store.list().to_vec(), store.active().map(|c| c.id.clone())))
+        .await?;
+    let rows: Vec<Value> = list
+        .iter()
+        .map(|c| shared_server_json(&app, c, active.as_deref()))
+        .collect();
+    ok(json!({ "servers": rows, "everyMinutes": crate::shared_servers::PULL_EVERY.as_secs() / 60 }))
+}
+
+/// The pulled items of every shared server, for the Shared overview.
+async fn shared_server_items(State(app): State<Arc<App>>) -> Api {
+    ok(json!({ "items": app.shared_servers.external() }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SharedServerInput {
+    enabled: bool,
+}
+
+/// Turn pulling on (and pull now) or off for a saved connection.
+async fn set_shared_server(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    body: axum::body::Bytes,
+) -> Api {
+    let input: SharedServerInput = parse(&body)?;
+    let connection = app.saved(&id).await?;
+    app.shared_servers
+        .set_enabled(&connection.id, input.enabled)
+        .map_err(internal)?;
+    if input.enabled {
+        let _ = pull_shared_server(&app, &connection.id).await;
+    }
+    let active = app
+        .store(|store| store.active().map(|c| c.id.clone()))
+        .await?;
+    ok(shared_server_json(&app, &connection, active.as_deref()))
+}
+
+/// Pull one shared server now.
+async fn sync_shared_server(State(app): State<Arc<App>>, Path(id): Path<String>) -> Api {
+    let connection = app.saved(&id).await?;
+    pull_shared_server(&app, &connection.id)
+        .await
+        .map_err(internal)?;
+    let active = app
+        .store(|store| store.active().map(|c| c.id.clone()))
+        .await?;
+    ok(shared_server_json(&app, &connection, active.as_deref()))
+}
+
+/// Run `ax policy shared …` on this computer: the global locations live in
+/// the user's `~/.ax`, next to AX Admin.
+async fn run_ax_shared(args: Vec<String>) -> Result<String, ApiError> {
+    let program = crate::environments::ax_binary().ok_or_else(|| {
+        ApiError(
+            StatusCode::BAD_GATEWAY,
+            "failed",
+            "ax was not found beside AX Admin or on the PATH".into(),
+        )
+    })?;
+    let out = tokio::time::timeout(
+        Duration::from_secs(90),
+        tokio::process::Command::new(program)
+            .args(["policy", "shared"])
+            .args(&args)
+            .env("NO_COLOR", "1")
+            .stdin(std::process::Stdio::null())
+            .output(),
+    )
+    .await
+    .map_err(|_| {
+        ApiError(
+            StatusCode::GATEWAY_TIMEOUT,
+            "failed",
+            "ax took too long".into(),
+        )
+    })?
+    .map_err(|e| internal(e.to_string()))?;
+    if out.status.success() {
+        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+    }
+    let err = String::from_utf8_lossy(&out.stderr);
+    let line = err
+        .lines()
+        .map(|l| l.trim().trim_start_matches("Error: ").trim())
+        .rfind(|l| !l.is_empty())
+        .unwrap_or("ax policy shared failed")
+        .to_string();
+    Err(ApiError(StatusCode::BAD_REQUEST, "invalid", line))
+}
+
+async fn shared_sources_list() -> Api {
+    let text = run_ax_shared(vec!["list".into(), "--json".into()]).await?;
+    let sources: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!([]));
+    ok(json!({ "sources": sources }))
+}
+
+/// The shared global locations of this computer (`~/.ax/shared-sources.json`).
+async fn list_shared_sources() -> Api {
+    shared_sources_list().await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SharedSourceInput {
+    location: String,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+/// Register a folder or git address (no credentials) as a shared location.
+async fn add_shared_source(body: axum::body::Bytes) -> Api {
+    let input: SharedSourceInput = parse(&body)?;
+    let location = input.location.trim().to_string();
+    if location.is_empty() || location.starts_with('-') {
+        return Err(bad_request("Give a folder or a git address"));
+    }
+    let mut args = vec!["add".to_string()];
+    if let Some(name) = input
+        .name
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty())
+    {
+        args.push("--name".into());
+        args.push(name);
+    }
+    args.push("--".into());
+    args.push(location);
+    run_ax_shared(args).await?;
+    shared_sources_list().await
+}
+
+fn source_id(id: &str) -> Result<String, ApiError> {
+    if id.is_empty()
+        || id.starts_with('-')
+        || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
+        return Err(bad_request("Unknown shared location"));
+    }
+    Ok(id.to_string())
+}
+
+async fn remove_shared_source(Path(id): Path<String>) -> Api {
+    run_ax_shared(vec!["remove".into(), source_id(&id)?]).await?;
+    shared_sources_list().await
+}
+
+async fn sync_shared_source(Path(id): Path<String>) -> Api {
+    run_ax_shared(vec!["sync".into(), source_id(&id)?]).await?;
+    shared_sources_list().await
 }
 
 /// What `ax init` can be asked for, for the form.

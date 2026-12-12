@@ -70,6 +70,19 @@ pub struct SharedItem {
     pub first_seen: i64,
     /// When ax first saw this file's current text (ms).
     pub changed_at: i64,
+    /// How it arrived: `repo` (the project's own folders), `global` (a shared
+    /// folder or team repo registered in `~/.ax`) or `server` (a shared ax server).
+    pub route: String,
+    /// The global source or server it came from; empty for the repository.
+    pub source_id: Option<String>,
+    /// Its name for people, such as "Team policy" or "Server team-ax".
+    pub source_name: Option<String>,
+    /// Where it is: the folder of a global source or the address of a server.
+    pub source_location: Option<String>,
+    /// When that source was last synced (ms).
+    pub synced_at: Option<i64>,
+    /// The same text as the policy ax uses now: already in effect.
+    pub same_as_local: bool,
 }
 
 /// One side of a conflict.
@@ -77,6 +90,11 @@ pub struct SharedItem {
 #[serde(rename_all = "camelCase")]
 pub struct ConflictSide {
     pub label: String,
+    /// `repo`, `global`, `server` or `local` (ax's database).
+    pub route: String,
+    /// The side ax uses now, by precedence: ax's own policy, then the
+    /// repository (committed before personal), then global, then a server.
+    pub in_effect: bool,
     pub path: String,
     pub format: String,
     pub author: Option<String>,
@@ -630,11 +648,64 @@ fn tracked(project_root: &Path, paths: &[String]) -> Option<HashSet<String>> {
     )
 }
 
+/// Where a scanned folder sits among the routes.
+#[derive(Debug, Clone, Default)]
+pub struct Origin {
+    /// `repo`, `global` or `server`.
+    pub route: String,
+    pub source_id: Option<String>,
+    pub source_name: Option<String>,
+    pub source_location: Option<String>,
+    pub synced_at: Option<i64>,
+}
+
+impl Origin {
+    fn repo() -> Self {
+        Self {
+            route: "repo".into(),
+            ..Self::default()
+        }
+    }
+}
+
 /// Every item in the clients' folders, with git provenance. Does not touch
 /// the catalogue state.
 pub fn scan(project_root: &Path) -> Vec<SharedItem> {
+    scan_at(project_root, sources(project_root), &Origin::repo())
+}
+
+/// The folders of a shared global location: the clients' folders, as in a
+/// project, and also plain `rules/`, `skills/` and `agents/` in ax's format.
+fn global_layout(root: &Path) -> Vec<(String, Source)> {
+    let mut list = sources(root);
+    list.push(("rules".into(), Source::AxRules));
+    list.push(("skills".into(), Source::Skills("ax")));
+    list.push(("agents".into(), Source::Agents("ax")));
+    list
+}
+
+/// Every item of a shared global location. Everything in it counts as shared.
+pub fn scan_global(root: &Path, origin: &Origin) -> Vec<SharedItem> {
+    scan_at(root, global_layout(root), origin)
+}
+
+/// The raw text of a file in a shared global location, for adopting it.
+/// `None` for a path outside the location, a link, private or inactive policy.
+pub fn global_file(root: &Path, rel: &str) -> Option<String> {
+    if rel.is_empty()
+        || forbidden(rel)
+        || rel.starts_with('/')
+        || rel.split('/').any(|p| p == ".." || p.is_empty())
+    {
+        return None;
+    }
+    read_small(&root.join(rel))
+}
+
+fn scan_at(project_root: &Path, list: Vec<(String, Source)>, origin: &Origin) -> Vec<SharedItem> {
+    let repo = origin.route == "repo";
     let mut found: Vec<(String, Parsed)> = Vec::new();
-    for (rel, source) in sources(project_root) {
+    for (rel, source) in list {
         let depth = match source {
             Source::Skills(_) => SKILL_DEPTH,
             _ => 2,
@@ -642,6 +713,9 @@ pub fn scan(project_root: &Path) -> Vec<SharedItem> {
         for file in files_under(project_root, &rel, depth) {
             if found.len() >= MAX_ITEMS {
                 break;
+            }
+            if found.iter().any(|(p, _)| p == &file) {
+                continue;
             }
             if AX_BOOTSTRAP_RULES.contains(&file.as_str()) {
                 continue;
@@ -668,7 +742,7 @@ pub fn scan(project_root: &Path) -> Vec<SharedItem> {
         .into_iter()
         .map(|(path, p)| {
             let info = history.get(&path);
-            let shared = tracked.as_ref().is_some_and(|t| t.contains(&path));
+            let shared = !repo || tracked.as_ref().is_some_and(|t| t.contains(&path));
             let by_colleague = shared
                 && info.is_some_and(|i| me.as_deref() != Some(i.email.to_lowercase().as_str()));
             SharedItem {
@@ -692,6 +766,12 @@ pub fn scan(project_root: &Path) -> Vec<SharedItem> {
                 first_seen: 0,
                 changed_at: 0,
                 path,
+                route: origin.route.clone(),
+                source_id: origin.source_id.clone(),
+                source_name: origin.source_name.clone(),
+                source_location: origin.source_location.clone(),
+                synced_at: origin.synced_at,
+                same_as_local: false,
             }
         })
         .collect()
@@ -701,7 +781,13 @@ pub fn scan(project_root: &Path) -> Vec<SharedItem> {
 fn stamp(items: &mut [SharedItem], state: &mut SharedState, now: i64) {
     let mut keep = BTreeMap::new();
     for item in items.iter_mut() {
-        let key = format!("{}:{}:{}", item.kind, item.id, item.path);
+        let key = match &item.source_id {
+            Some(source) => format!(
+                "{}:{}:{}:{}:{}",
+                item.route, source, item.kind, item.id, item.path
+            ),
+            None => format!("{}:{}:{}", item.kind, item.id, item.path),
+        };
         let entry = match state.seen.remove(&key) {
             Some(mut seen) => {
                 if seen.hash != item.hash {
@@ -723,17 +809,41 @@ fn stamp(items: &mut [SharedItem], state: &mut SharedState, now: i64) {
     state.seen = keep;
 }
 
+/// Precedence: lower wins. Ax's own policy, the repository (committed, then
+/// personal), a global location, a server.
+fn rank(route: &str, shared: bool) -> u8 {
+    match route {
+        "local" => 0,
+        "repo" if shared => 1,
+        "repo" => 2,
+        "global" => 3,
+        _ => 4,
+    }
+}
+
 fn side(item: &SharedItem) -> ConflictSide {
+    let base = match (&item.source_name, item.route.as_str()) {
+        (Some(name), "server") => format!("Shared by server {name}"),
+        (Some(name), "global") => format!("{name} (global)"),
+        _ => item.format_label.clone(),
+    };
     ConflictSide {
         label: if item.shared {
             match &item.author {
-                Some(a) => format!("{} — {}", item.format_label, a),
-                None => item.format_label.clone(),
+                Some(a) => format!("{base} — {a}"),
+                None => base,
             }
         } else {
-            format!("{} — personal, not committed", item.format_label)
+            format!("{base} — personal, not committed")
         },
-        path: item.path.clone(),
+        route: item.route.clone(),
+        in_effect: false,
+        path: item
+            .source_location
+            .as_ref()
+            .filter(|_| item.route == "global")
+            .map(|root| format!("{}/{}", root.trim_end_matches('/'), item.path))
+            .unwrap_or_else(|| item.path.clone()),
         format: item.format.clone(),
         author: item.author.clone(),
         date: item.date.clone(),
@@ -765,8 +875,9 @@ pub async fn local_policy(pool: &SqlitePool) -> LocalPolicy {
     out
 }
 
-/// Same id with a different text: between files, or between a file and ax's
-/// database. Identical copies are not a conflict.
+/// Same id with a different text: between files (of any route), or between a
+/// file and ax's database. Identical copies are not a conflict. Each conflict
+/// marks the side ax uses now by precedence; ax never picks for the user.
 pub fn conflicts(items: &[SharedItem], local: &LocalPolicy) -> Vec<SharedConflict> {
     let mut groups: BTreeMap<(String, String), Vec<&SharedItem>> = BTreeMap::new();
     for item in items {
@@ -776,13 +887,42 @@ pub fn conflicts(items: &[SharedItem], local: &LocalPolicy) -> Vec<SharedConflic
             .push(item);
     }
     let mut out = Vec::new();
-    for ((kind, id), group) in groups {
+    for ((kind, id), mut group) in groups {
+        group.sort_by_key(|i| rank(&i.route, i.shared));
         let hashes: HashSet<&str> = group.iter().map(|i| i.hash.as_str()).collect();
+        let db = local.get(&(kind.clone(), id.clone()));
+        let db_hash = db.map(|(body, _)| body_hash(body));
+        let db_side = |body: &str, source: &str| ConflictSide {
+            label: "ax policy on this computer".into(),
+            route: "local".into(),
+            in_effect: true,
+            path: source.to_string(),
+            format: "ax".into(),
+            author: None,
+            date: None,
+            commit: None,
+            body: clip(body),
+        };
         if group.len() > 1 && hashes.len() > 1 {
             let names: Vec<String> = group
                 .iter()
-                .map(|i| format!("{} ({})", i.path, i.format_label))
+                .map(|i| match &i.source_name {
+                    Some(name) => format!("{} ({name})", i.path),
+                    None => format!("{} ({})", i.path, i.format_label),
+                })
                 .collect();
+            let mut sides: Vec<ConflictSide> = group.iter().map(|i| side(i)).collect();
+            match (db, db_hash.as_deref()) {
+                (Some((body, source)), Some(h)) if !hashes.contains(h) => {
+                    sides.insert(0, db_side(body, source));
+                }
+                (Some(_), Some(h)) => {
+                    if let Some(pos) = group.iter().position(|i| i.hash == h) {
+                        sides[pos].in_effect = true;
+                    }
+                }
+                _ => sides[0].in_effect = true,
+            }
             out.push(SharedConflict {
                 kind: kind.clone(),
                 id: id.clone(),
@@ -792,47 +932,52 @@ pub fn conflicts(items: &[SharedItem], local: &LocalPolicy) -> Vec<SharedConflic
                     group.len(),
                     names.join(", ")
                 ),
-                sides: group.iter().map(|i| side(i)).collect(),
+                sides,
             });
             continue;
         }
-        let Some((body, source)) = local.get(&(kind.clone(), id.clone())) else {
+        let (Some((body, source)), Some(h)) = (db, db_hash.as_deref()) else {
             continue;
         };
-        if hashes.contains(body_hash(body).as_str()) {
+        if hashes.contains(h) {
             continue;
         }
         let item = group[0];
         // An ax file and its own database row are one item; they only differ
         // when the database was edited after the file, which is a conflict too.
-        let mut sides = vec![side(item)];
-        sides.push(ConflictSide {
-            label: "ax policy on this computer".into(),
-            path: source.clone(),
-            format: "ax".into(),
-            author: None,
-            date: None,
-            commit: None,
-            body: clip(body),
-        });
+        let sides = vec![side(item), db_side(body, source)];
         let who = item
             .author
             .as_deref()
             .filter(|_| item.by_colleague)
             .map(|a| format!("{a}'s "))
             .unwrap_or_default();
+        let place = match (&item.source_name, item.route.as_str()) {
+            (Some(name), "server") => format!("server {name}"),
+            (Some(name), _) => name.clone(),
+            _ => item.path.clone(),
+        };
         out.push(SharedConflict {
             kind: kind.clone(),
             id: id.clone(),
             reason: "overrides-local".into(),
             summary: format!(
-                "{who}{} `{id}` in {} differs from the {kind} ax uses now",
-                item.format_label, item.path
+                "{who}{} `{id}` in {place} differs from the {kind} ax uses now",
+                item.format_label
             ),
             sides,
         });
     }
     out
+}
+
+/// Mark the items whose text is the policy ax uses now.
+pub fn mark_same_as_local(items: &mut [SharedItem], local: &LocalPolicy) {
+    for item in items.iter_mut() {
+        item.same_as_local = local
+            .get(&(item.kind.clone(), item.id.clone()))
+            .is_some_and(|(body, _)| body_hash(body) == item.hash);
+    }
 }
 
 /// Agent files in `.claude/agents` that ax wrote from its own agents: ax's
@@ -865,9 +1010,111 @@ pub async fn scan_project(pool: &SqlitePool, project_root: &Path) -> Vec<SharedI
     items
 }
 
-/// The catalogue as `ax_policy_index action=shared` returns it.
+/// An item a shared ax server sent (AX Admin pulls and caches them): the raw
+/// text of the file as ax would write it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalItem {
+    pub kind: String,
+    pub id: String,
+    pub text: String,
+    #[serde(default)]
+    pub path: Option<String>,
+    pub source_id: String,
+    pub source_name: String,
+    #[serde(default)]
+    pub source_location: Option<String>,
+    #[serde(default)]
+    pub synced_at: Option<i64>,
+    #[serde(default)]
+    pub author: Option<String>,
+}
+
+/// Where an item of `kind` lives in ax's policy folder, and how it is read.
+fn ax_layout(kind: &str, id: &str) -> Option<(String, Source)> {
+    match kind {
+        "rule" => Some((format!("rules/{id}.md"), Source::AxRules)),
+        "skill" => Some((format!("skills/{id}/SKILL.md"), Source::Skills("ax"))),
+        "agent" => Some((format!("agents/{id}.md"), Source::Agents("ax"))),
+        _ => None,
+    }
+}
+
+/// A name that is safe as a file name: letters, digits, `-`, `_` and `.`, not
+/// starting with a dot.
+pub fn safe_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && !id.starts_with('.')
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// Items from shared servers, read the way ax reads its own files.
+pub fn external_items(list: &[ExternalItem]) -> Vec<SharedItem> {
+    let mut out = Vec::new();
+    for ext in list.iter().take(MAX_ITEMS) {
+        if !safe_id(&ext.id) || ext.text.len() as u64 > MAX_FILE_BYTES {
+            continue;
+        }
+        let Some((rel, source)) = ax_layout(&ext.kind, &ext.id) else {
+            continue;
+        };
+        let Some(p) = parse_item(&rel, &ext.text, source) else {
+            continue;
+        };
+        out.push(SharedItem {
+            kind: p.kind.into(),
+            hash: body_hash(&p.body),
+            id: p.id,
+            description: p.description,
+            format: p.format.into(),
+            format_label: format_label(p.format).into(),
+            path: ext.path.clone().unwrap_or(rel),
+            shared: true,
+            maps: p.read_only.is_none(),
+            read_only_reason: p.read_only,
+            mapped: p.mapped,
+            body: clip(&p.body),
+            by_colleague: ext.author.is_some(),
+            author: ext.author.clone(),
+            author_email: None,
+            date: None,
+            commit: None,
+            subject: None,
+            first_seen: 0,
+            changed_at: 0,
+            route: "server".into(),
+            source_id: Some(ext.source_id.clone()),
+            source_name: Some(ext.source_name.clone()),
+            source_location: ext.source_location.clone(),
+            synced_at: ext.synced_at,
+            same_as_local: false,
+        });
+    }
+    out
+}
+
+/// The catalogue as `ax_policy_index action=shared` returns it, for the
+/// repository only.
 pub async fn catalog(pool: &SqlitePool, project_root: &Path) -> Value {
+    catalog_with(pool, project_root, &[], false).await
+}
+
+/// The catalogue of all three routes: the repository, the shared global
+/// locations registered in `~/.ax` (a git location is pulled when it is due,
+/// or now with `sync`), and the server items AX Admin passes in.
+pub async fn catalog_with(
+    pool: &SqlitePool,
+    project_root: &Path,
+    external: &[ExternalItem],
+    sync: bool,
+) -> Value {
     let mut items = scan_project(pool, project_root).await;
+    let global = crate::shared_sources::scan_all(sync);
+    items.extend(global.items);
+    items.extend(external_items(external));
     let mut state = load_state(project_root);
     let now = now_ms();
     stamp(&mut items, &mut state, now);
@@ -879,8 +1126,15 @@ pub async fn catalog(pool: &SqlitePool, project_root: &Path) -> Value {
     state.scanned_at = now;
     save_state(project_root, &state);
     let local = local_policy(pool).await;
+    mark_same_as_local(&mut items, &local);
+    // What a server holds that this project already uses (bundled skills, the
+    // same rule) adds nothing.
+    let before = items.len();
+    items.retain(|i| !(i.route == "server" && i.same_as_local));
+    let server_same = before - items.len();
     let conflicts = conflicts(&items, &local);
     let count = |kind: &str| items.iter().filter(|i| i.kind == kind).count();
+    let route = |route: &str| items.iter().filter(|i| i.route == route).count();
     json!({
         "head": current,
         "headChangedAt": state.head_changed_at,
@@ -893,9 +1147,233 @@ pub async fn catalog(pool: &SqlitePool, project_root: &Path) -> Value {
             "shared": items.iter().filter(|i| i.shared).count(),
             "byColleagues": items.iter().filter(|i| i.by_colleague).count(),
             "conflicts": conflicts.len(),
+            "repo": route("repo"),
+            "global": route("global"),
+            "server": route("server"),
+            "serverSameAsLocal": server_same,
         },
+        "sources": global.sources,
         "items": items,
         "conflicts": conflicts,
+    })
+}
+
+/// Where adopting an item of `kind` writes it in the project's team policy
+/// folder (`.agents` unless configured otherwise).
+pub fn adopt_path(project_root: &Path, kind: &str, id: &str) -> Option<PathBuf> {
+    if !safe_id(id) {
+        return None;
+    }
+    let base = project_root.join(crate::config::agents_dir_name(project_root));
+    match kind {
+        "rule" => Some(base.join("rules").join(format!("{id}.mdc"))),
+        "skill" => Some(base.join("skills").join(id).join("SKILL.md")),
+        "agent" => Some(base.join("agents").join(format!("{id}.md"))),
+        _ => None,
+    }
+}
+
+/// Copy a shared item into the project's team policy, then import it.
+/// An existing file with another text is never replaced without `overwrite`:
+/// the answer is then `state: "exists"` with the text that is there.
+pub async fn adopt(
+    pool: &SqlitePool,
+    project_root: &Path,
+    kind: &str,
+    id: &str,
+    text: &str,
+    overwrite: bool,
+) -> Result<Value, String> {
+    if text.trim().is_empty() {
+        return Err("Nothing to adopt: the text is empty".into());
+    }
+    if text.len() as u64 > MAX_FILE_BYTES {
+        return Err("The text is too large to adopt".into());
+    }
+    let (rel_parse, source) = ax_layout(kind, id).ok_or("Unknown kind or id")?;
+    let parsed = parse_item(&rel_parse, text, source).ok_or("The text is not a valid ax item")?;
+    if parsed.id != id {
+        return Err(format!("The text names `{}`, not `{id}`", parsed.id));
+    }
+    if let Some(reason) = parsed.read_only {
+        return Err(format!("Ax cannot use it as it is: {reason}"));
+    }
+    let path = adopt_path(project_root, kind, id).ok_or("Unknown kind or id")?;
+    let rel = path
+        .strip_prefix(project_root)
+        .map(|r| r.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_default();
+    if forbidden(&rel) {
+        return Err("That folder is private or inactive policy".into());
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(&path) {
+        if meta.file_type().is_symlink() {
+            return Err(format!("{rel} is a link; ax does not write through it"));
+        }
+        let current = std::fs::read_to_string(&path).unwrap_or_default();
+        if normalized(&current) == normalized(text) {
+            return Ok(json!({"state": "same", "path": rel}));
+        }
+        if !overwrite {
+            return Ok(json!({"state": "exists", "path": rel, "current": clip(&current)}));
+        }
+    }
+    let dir = path.parent().ok_or("No folder")?;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let tmp = dir.join(format!(".adopt.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })?;
+    let imported = if kind == "agent" {
+        crate::agents::index_agents(pool, project_root, true)
+            .await
+            .is_ok()
+    } else {
+        crate::index::import_policy_from_files(pool, project_root, crate::index::ImportMode::Merge)
+            .await
+            .is_ok()
+    };
+    Ok(json!({"state": "written", "path": rel, "imported": imported}))
+}
+
+fn yaml_line(key: &str, value: &str) -> String {
+    let plain = !value.is_empty()
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.' | '/' | ','))
+        && !value.starts_with(' ');
+    if plain {
+        format!("{key}: {value}\n")
+    } else {
+        format!(
+            "{key}: {}\n",
+            serde_json::to_string(value).unwrap_or_default()
+        )
+    }
+}
+
+/// The text of one policy row as a file: the file it came from when it is in
+/// the project (and not private or inactive), else written from the row.
+fn export_text(
+    project_root: &Path,
+    source: &str,
+    fallback: impl FnOnce() -> String,
+) -> Option<(String, Option<String>)> {
+    let src = source.trim().replace('\\', "/");
+    let rel = if Path::new(&src).is_absolute() {
+        let root = project_root.canonicalize().ok()?;
+        let p = Path::new(&src).canonicalize().ok();
+        // Outside the project (global or personal policy of the server's user): skipped.
+        let r = p.as_ref().and_then(|p| p.strip_prefix(&root).ok())?;
+        Some(r.to_string_lossy().replace('\\', "/"))
+    } else if src.is_empty() {
+        None
+    } else {
+        Some(src.trim_start_matches("root:").to_string())
+    };
+    if let Some(rel) = &rel {
+        if forbidden(rel) || rel.split('/').any(|p| p == "..") {
+            return None;
+        }
+        if let Some(text) = read_small(&project_root.join(rel)) {
+            return Some((text, Some(rel.clone())));
+        }
+    }
+    Some((fallback(), rel))
+}
+
+/// The project's rules, skills and agents for colleagues who pull them from
+/// this server (`ax_policy_index action=export`): their file text, never
+/// private or inactive policy, never policy from outside the project.
+pub async fn export(pool: &SqlitePool, project_root: &Path) -> Value {
+    let mut items: Vec<Value> = Vec::new();
+    if let Ok(rows) =
+        sqlx::query("SELECT id, level, always_apply, globs, body, source_path FROM policy_rules")
+            .fetch_all(pool)
+            .await
+    {
+        for row in rows {
+            let id: String = row.try_get(0).unwrap_or_default();
+            let level: String = row.try_get(1).unwrap_or_default();
+            let always: i64 = row.try_get(2).unwrap_or_default();
+            let globs: String = row.try_get(3).unwrap_or_default();
+            let body: String = row.try_get(4).unwrap_or_default();
+            let source: String = row.try_get(5).unwrap_or_default();
+            let Some((text, path)) = export_text(project_root, &source, || {
+                format!(
+                    "---\n{}{}alwaysApply: {}\nglobs: {}\n---\n\n{body}\n",
+                    yaml_line("id", &id),
+                    yaml_line("level", &level),
+                    always != 0,
+                    if globs.trim().is_empty() {
+                        "[]".into()
+                    } else {
+                        globs.clone()
+                    },
+                )
+            }) else {
+                continue;
+            };
+            items.push(json!({"kind": "rule", "id": id, "text": text, "path": path}));
+        }
+    }
+    if let Ok(rows) = sqlx::query("SELECT name, description, body, source_path FROM policy_skills")
+        .fetch_all(pool)
+        .await
+    {
+        for row in rows {
+            let id: String = row.try_get(0).unwrap_or_default();
+            let description: String = row.try_get(1).unwrap_or_default();
+            let body: String = row.try_get(2).unwrap_or_default();
+            let source: String = row.try_get(3).unwrap_or_default();
+            let Some((text, path)) = export_text(project_root, &source, || {
+                format!(
+                    "---\n{}{}---\n\n{body}\n",
+                    yaml_line("name", &id),
+                    yaml_line("description", &description)
+                )
+            }) else {
+                continue;
+            };
+            items.push(json!({"kind": "skill", "id": id, "text": text, "path": path}));
+        }
+    }
+    if let Ok(rows) = sqlx::query(
+        "SELECT name, description, model, tools, body, source_path FROM policy_agents WHERE enabled = 1",
+    )
+    .fetch_all(pool)
+    .await
+    {
+        for row in rows {
+            let id: String = row.try_get(0).unwrap_or_default();
+            let description: String = row.try_get(1).unwrap_or_default();
+            let model: Option<String> = row.try_get(2).unwrap_or_default();
+            let tools: Option<String> = row.try_get(3).unwrap_or_default();
+            let body: String = row.try_get(4).unwrap_or_default();
+            let source: String = row.try_get(5).unwrap_or_default();
+            let Some((text, path)) = export_text(project_root, &source, || {
+                let mut head = yaml_line("name", &id);
+                head.push_str(&yaml_line("description", &description));
+                if let Some(m) = model.as_deref().filter(|m| !m.is_empty()) {
+                    head.push_str(&yaml_line("model", m));
+                }
+                if let Some(t) = tools.as_deref().filter(|t| !t.is_empty()) {
+                    head.push_str(&yaml_line("tools", t));
+                }
+                format!("---\n{head}---\n\n{body}\n")
+            }) else {
+                continue;
+            };
+            items.push(json!({"kind": "agent", "id": id, "text": text, "path": path}));
+        }
+    }
+    items.truncate(MAX_ITEMS);
+    json!({
+        "project": project_root.file_name().map(|n| n.to_string_lossy().to_string()),
+        "exportedAt": now_ms(),
+        "items": items,
     })
 }
 
@@ -1170,6 +1648,12 @@ mod tests {
             by_colleague: false,
             first_seen: 0,
             changed_at: 0,
+            route: "repo".into(),
+            source_id: None,
+            source_name: None,
+            source_location: None,
+            synced_at: None,
+            same_as_local: false,
         };
         let mut items = vec![item("h1")];
         stamp(&mut items, &mut state, 10);
@@ -1180,5 +1664,170 @@ mod tests {
         let mut items = vec![item("h2")];
         stamp(&mut items, &mut state, 30);
         assert_eq!((items[0].first_seen, items[0].changed_at), (10, 30));
+    }
+
+    fn routed(route: &str, id: &str, body: &str, shared: bool) -> SharedItem {
+        SharedItem {
+            kind: "rule".into(),
+            id: id.into(),
+            description: String::new(),
+            format: "ax".into(),
+            format_label: "ax".into(),
+            path: format!("rules/{id}.md"),
+            shared,
+            maps: true,
+            read_only_reason: None,
+            mapped: json!({}),
+            body: body.into(),
+            hash: body_hash(body),
+            author: None,
+            author_email: None,
+            date: None,
+            commit: None,
+            subject: None,
+            by_colleague: false,
+            first_seen: 0,
+            changed_at: 0,
+            route: route.into(),
+            source_id: (route != "repo").then(|| "team".into()),
+            source_name: (route != "repo").then(|| "Team".into()),
+            source_location: None,
+            synced_at: None,
+            same_as_local: false,
+        }
+    }
+
+    #[test]
+    fn precedence_marks_the_side_in_effect_across_routes() {
+        let items = vec![
+            routed("server", "tabs", "Use tabs.", true),
+            routed("global", "tabs", "Use spaces.", true),
+            routed("repo", "tabs", "Use two spaces.", false),
+        ];
+        let found = conflicts(&items, &LocalPolicy::new());
+        assert_eq!(found.len(), 1);
+        let c = &found[0];
+        assert_eq!(c.reason, "same-id");
+        // The personal repository file wins over global and server.
+        let winners: Vec<&str> = c
+            .sides
+            .iter()
+            .filter(|s| s.in_effect)
+            .map(|s| s.route.as_str())
+            .collect();
+        assert_eq!(winners, vec!["repo"]);
+        assert_eq!(c.sides[0].route, "repo");
+        assert!(c.sides.iter().any(|s| s.label == "Shared by server Team"));
+
+        // ax's own policy wins over everything; it is added as a side.
+        let mut local = LocalPolicy::new();
+        local.insert(
+            ("rule".into(), "tabs".into()),
+            ("Use tabs, always.".into(), ".agents/rules/tabs.mdc".into()),
+        );
+        let found = conflicts(&items, &local);
+        let c = &found[0];
+        assert_eq!(c.sides[0].route, "local");
+        assert_eq!(c.sides.iter().filter(|s| s.in_effect).count(), 1);
+        assert!(c.sides[0].in_effect);
+
+        // A global copy that matches ax's own policy is no conflict: it is in use.
+        let mut items = vec![routed("global", "same", "Same text.", true)];
+        let mut local = LocalPolicy::new();
+        local.insert(
+            ("rule".into(), "same".into()),
+            ("Same text.".into(), "x".into()),
+        );
+        assert!(conflicts(&items, &local).is_empty());
+        mark_same_as_local(&mut items, &local);
+        assert!(items[0].same_as_local);
+    }
+
+    #[test]
+    fn server_items_are_read_like_ax_files_and_unsafe_ids_dropped() {
+        let ext = |id: &str, kind: &str, text: &str| ExternalItem {
+            kind: kind.into(),
+            id: id.into(),
+            text: text.into(),
+            path: None,
+            source_id: "srv".into(),
+            source_name: "team-ax".into(),
+            source_location: Some("https://ax.example.com".into()),
+            synced_at: Some(5),
+            author: None,
+        };
+        let items = external_items(&[
+            ext(
+                "review",
+                "agent",
+                "---\nname: review\ndescription: Reviews\n---\nReview it.\n",
+            ),
+            ext("../evil", "rule", "---\nid: x\n---\nx\n"),
+            ext(
+                "deploy",
+                "skill",
+                "---\nname: deploy\ndescription: Ship\n---\nShip it.\n",
+            ),
+            ext("odd", "macro", "x"),
+        ]);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].route, "server");
+        assert_eq!(items[0].kind, "agent");
+        assert_eq!(items[0].source_name.as_deref(), Some("team-ax"));
+        assert_eq!(items[0].synced_at, Some(5));
+        assert_eq!(items[1].id, "deploy");
+        assert!(safe_id("code-review_2.x"));
+        assert!(!safe_id(".hidden"));
+        assert!(!safe_id("a/b"));
+    }
+
+    #[tokio::test]
+    async fn adopt_writes_into_team_policy_and_never_replaces_without_asking() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".ax")).unwrap();
+        crate::config::write_project_policy_storage(
+            dir.path(),
+            crate::config::PolicyStorage::Files,
+        )
+        .unwrap();
+        let db = ax_db::Database::open(&dir.path().join(".ax").join("ax.db"))
+            .await
+            .unwrap();
+        let pool = db.pool().clone();
+        let text = "---\nname: reviewer\ndescription: Reviews changes\n---\nReview the diff.\n";
+        let done = adopt(&pool, dir.path(), "agent", "reviewer", text, false)
+            .await
+            .unwrap();
+        assert_eq!(done["state"], "written");
+        let path = adopt_path(dir.path(), "agent", "reviewer").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        let again = adopt(&pool, dir.path(), "agent", "reviewer", text, false)
+            .await
+            .unwrap();
+        assert_eq!(again["state"], "same");
+        let other = "---\nname: reviewer\ndescription: Reviews\n---\nAnother text.\n";
+        let asked = adopt(&pool, dir.path(), "agent", "reviewer", other, false)
+            .await
+            .unwrap();
+        assert_eq!(asked["state"], "exists");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            text,
+            "not replaced without asking"
+        );
+        let replaced = adopt(&pool, dir.path(), "agent", "reviewer", other, true)
+            .await
+            .unwrap();
+        assert_eq!(replaced["state"], "written");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), other);
+        assert!(
+            adopt(&pool, dir.path(), "agent", "other", text, false)
+                .await
+                .is_err(),
+            "the text names another id"
+        );
+        assert!(adopt(&pool, dir.path(), "rule", "../x", "x", false)
+            .await
+            .is_err());
     }
 }

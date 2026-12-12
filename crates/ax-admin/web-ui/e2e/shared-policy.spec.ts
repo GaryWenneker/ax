@@ -36,18 +36,18 @@ async function connect(page: Page) {
   await expect(page.getByTestId('active-name')).toHaveText('Team project');
 }
 
-const panel = (page: Page) => page.getByRole('region', { name: 'Shared through the repository' });
+const panel = (page: Page) => page.getByRole('region', { name: 'Shared with you' });
 
 test('a colleague’s Copilot agent shows who shared it and where it comes from', async ({ page }) => {
   await connect(page);
   await page.goto('/#/shared/agents');
   const shared = panel(page);
   await expect(shared).toBeVisible();
-  const reviewer = shared.getByRole('button', { name: /^reviewer, Shared by Ada Colleague, GitHub Copilot/ });
+  const reviewer = shared.getByRole('button', { name: /^reviewer, Repository, Shared by Ada Colleague, GitHub Copilot/ });
   await expect(reviewer).toBeVisible();
   await expect(reviewer).toContainText('.github/agents/reviewer.agent.md');
   // A Copilot agent with hand-offs does not map one to one: read-only, with the reason.
-  const planner = shared.getByRole('button', { name: /^planner, Shared by Ada Colleague/ });
+  const planner = shared.getByRole('button', { name: /^planner, Repository, Shared by Ada Colleague/ });
   await expect(planner).toContainText('Read-only');
   await shot(page, 'ax-admin-shared-policy-agents');
   await planner.click();
@@ -62,12 +62,12 @@ test('a colleague’s Copilot agent shows who shared it and where it comes from'
 test('a Cursor rule and a Claude Code skill arrive with their author, and a clash is shown side by side', async ({ page }) => {
   await connect(page);
   await page.goto('/#/shared/skills');
-  await expect(panel(page).getByRole('button', { name: /^release, Shared by Ada Colleague, Claude Code/ })).toBeVisible();
+  await expect(panel(page).getByRole('button', { name: /^release, Repository, Shared by Ada Colleague, Claude Code/ })).toBeVisible();
 
   await page.goto('/#/shared/rules');
   const shared = panel(page);
-  await expect(shared.getByRole('button', { name: /^testing, Shared by Ada Colleague, Cursor/ })).toBeVisible();
-  await expect(shared.getByRole('button', { name: /^style, Shared by you, Cursor/ })).toBeVisible();
+  await expect(shared.getByRole('button', { name: /^testing, Repository, Shared by Ada Colleague, Cursor/ })).toBeVisible();
+  await expect(shared.getByRole('button', { name: /^style, Repository, Shared by you, Cursor/ })).toBeVisible();
   const conflicts = shared.getByRole('list', { name: 'Conflicts' });
   await expect(conflicts).toContainText('style');
   await shot(page, 'ax-admin-shared-policy-rules');
@@ -92,7 +92,7 @@ test('what a colleague commits after your last visit is marked new', async ({ pa
   git('commit', '-qm', 'Add the docs agent');
   await page.waitForTimeout(50);
   await page.reload();
-  const docs = panel(page).getByRole('button', { name: /^docs, Shared by Ada Colleague/ });
+  const docs = panel(page).getByRole('button', { name: /^docs, Repository, Shared by Ada Colleague/ });
   await expect(docs).toBeVisible({ timeout: 40_000 });
   await expect(docs).toContainText('New since your last visit');
   await expect(panel(page)).toContainText('new since your last visit');

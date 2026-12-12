@@ -14,5 +14,6 @@ pub mod mcp;
 pub mod processes;
 pub mod secrets;
 pub mod server;
+pub mod shared_servers;
 pub mod store;
 pub mod update;

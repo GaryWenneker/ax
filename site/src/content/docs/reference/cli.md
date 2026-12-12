@@ -87,6 +87,7 @@ Interactive installer — writes MCP config for detected AI agents (Cursor, Clau
 | `--target <id>` | string | Wire a single agent (e.g. `vscode`, `cursor`); ids are case-insensitive |
 | `--path <dir>` | string | Project root for workspace MCP files (default: current directory). |
 | `--no-statusline` | flag | Do not set Claude Code's status line to [`ax statusline`](#ax-statusline); it stays off on upgrade (also `AX_NO_STATUSLINE=1`) |
+| `--shared-policy` | string | Register a shared global location (a folder or a team policy git address) for every project; see [`ax policy shared`](#ax-policy-shared) |
 | `--mode <mode>` | `full` \| `cli-only` | `full` (default) wires MCP/hooks; `cli-only` (also `cli_only`, any case) seeds IDE instruction files and the same Claude/Cursor agent hooks as `full` (opt out with `AX_CLI_ONLY_NO_HOOKS=1`), without MCP server configs, plugins or daemons (all supported IDEs — see [CLI-only mode](/guides/cli-only/)). Any other value is rejected |
 
 For Claude Code, install also sets the [status line](#ax-statusline) to `ax statusline`, which records Claude's plan limits; a status line you had keeps running first. `ax init` (when it runs the agent installer) and `ax upgrade` do the same; `--no-statusline` or `ax statusline uninstall` turns it off.
@@ -142,6 +143,7 @@ On **first init**, runs a full index. If `.ax/ax.db` already exists, runs an inc
 | `--import <file>` | path | Apply a selection saved with `ax configure --export` |
 | `--non-interactive` | flag | Never prompt. A new project without other options starts clean |
 | `--no-hooks` | flag | Do not add the git hooks that run `ax sync` after commit, merge and checkout. Keep the index fresh with `ax sync` or `ax sync --watch` instead |
+| `--shared-policy` | string | Register a shared global location (a folder or a team policy git address) for every project; see `ax policy shared add` |
 
 **Optional skills and rules.** Bundled skills and rules are optional; see [Optional skills and rules](/guides/skills-and-rules/). On a terminal, a new project is asked for a profile (Custom opens a checklist) and shown the plan before anything is written. Without a terminal a new project is clean. An existing project keeps its selection unless `--profile`, `--select` or `--import` is given.
 
@@ -1966,6 +1968,25 @@ Clone a remote git policy registry into `.ax/policy/vendored/<name>/`, merge its
 ```bash
 ax policy pull https://github.com/acme/ax-org-policy.git
 ax policy pull git@github.com:acme/ax-org-policy.git --name org
+```
+
+### `ax policy shared`
+
+Shared global locations: a folder colleagues fill (a synced drive) or a team policy git repository, read for every project on this computer and shown in [AX Admin](/guides/shared-by-colleagues/#shared-global-locations) with their source. Nothing is copied into a project until you adopt an item there.
+
+| Command | Description |
+|---|---|
+| `ax policy shared add <folder or git address> [--name <name>]` | Register a location. A folder must exist and be absolute, and may not be the disk root or your home folder. A git address is cloned into `~/.ax/shared/<id>`. An address with a password or token in it is refused. |
+| `ax policy shared list [--json]` | The locations, with when each was last synced and the last error |
+| `ax policy shared sync [<id>]` | Pull now (`git pull --ff-only`). Without an id, every location. |
+| `ax policy shared remove <id>` | Forget a location. Its files stay on disk. |
+
+The list is kept in `~/.ax/shared-sources.json`. Git runs without prompts, using your SSH key or credential helper. `ax init --shared-policy <location>` and `ax install --shared-policy <location>` register a location while setting up.
+
+```bash
+ax policy shared add ~/Drive/team-policy --name "Team drive"
+ax policy shared add git@github.com:acme/ax-policy.git
+ax policy shared list
 ```
 
 ### `ax policy export [path]`

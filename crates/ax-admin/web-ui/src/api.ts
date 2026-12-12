@@ -589,3 +589,102 @@ export async function connectInit(id: string, name?: string): Promise<void> {
 export async function freePort(): Promise<number | null> {
   return num((await request('GET', '/environments/free-port')).port);
 }
+
+/** A saved connection as a shared ax server: whether its team policy is pulled, and the last pull. */
+export interface SharedServer {
+  id: string;
+  name: string;
+  url: string;
+  active: boolean;
+  enabled: boolean;
+  syncedAt: number | null;
+  triedAt: number | null;
+  error: string | null;
+  project: string | null;
+  items: number;
+}
+
+/** A shared global location of this computer (`~/.ax/shared-sources.json`). */
+export interface SharedSource {
+  id: string;
+  name: string;
+  kind: 'folder' | 'git' | string;
+  path: string;
+  remote: string | null;
+  lastSynced: number | null;
+  lastError: string | null;
+}
+
+const optNum = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+const optStr = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
+
+function sharedServerFrom(v: unknown): SharedServer | null {
+  if (typeof v !== 'object' || v === null) return null;
+  const o = v as Record<string, unknown>;
+  if (typeof o.id !== 'string') return null;
+  return {
+    id: o.id,
+    name: typeof o.name === 'string' ? o.name : o.id,
+    url: typeof o.url === 'string' ? o.url : '',
+    active: o.active === true,
+    enabled: o.enabled === true,
+    syncedAt: optNum(o.syncedAt),
+    triedAt: optNum(o.triedAt),
+    error: optStr(o.error),
+    project: optStr(o.project),
+    items: optNum(o.items) ?? 0,
+  };
+}
+
+function sharedSourcesFrom(data: Fields): SharedSource[] {
+  const list = Array.isArray(data.sources) ? data.sources : [];
+  return list.flatMap((v): SharedSource[] => {
+    if (typeof v !== 'object' || v === null) return [];
+    const o = v as Record<string, unknown>;
+    if (typeof o.id !== 'string') return [];
+    return [{
+      id: o.id,
+      name: typeof o.name === 'string' ? o.name : o.id,
+      kind: typeof o.kind === 'string' ? o.kind : 'folder',
+      path: typeof o.path === 'string' ? o.path : '',
+      remote: optStr(o.remote),
+      lastSynced: optNum(o.lastSynced),
+      lastError: optStr(o.lastError),
+    }];
+  });
+}
+
+export async function listSharedServers(): Promise<SharedServer[]> {
+  const data = await request('GET', '/shared-servers');
+  return (Array.isArray(data.servers) ? data.servers : []).map(sharedServerFrom).filter((s): s is SharedServer => s !== null);
+}
+
+export async function setSharedServer(id: string, enabled: boolean): Promise<SharedServer | null> {
+  return sharedServerFrom(await request('PUT', `/shared-servers/${encodeURIComponent(id)}`, { enabled }));
+}
+
+export async function syncSharedServer(id: string): Promise<SharedServer | null> {
+  return sharedServerFrom(await request('POST', `/shared-servers/${encodeURIComponent(id)}/sync`));
+}
+
+/** The cached items of every shared server, as `ax_policy_index action=shared` takes them. */
+export async function sharedServerItems(): Promise<Record<string, unknown>[]> {
+  const data = await request('GET', '/shared-servers/items');
+  return Array.isArray(data.items) ? (data.items.filter((x) => typeof x === 'object' && x !== null) as Record<string, unknown>[]) : [];
+}
+
+export async function listSharedSources(): Promise<SharedSource[]> {
+  return sharedSourcesFrom(await request('GET', '/shared-sources'));
+}
+
+export async function addSharedSource(location: string, name?: string): Promise<SharedSource[]> {
+  return sharedSourcesFrom(await request('POST', '/shared-sources', name ? { location, name } : { location }));
+}
+
+export async function removeSharedSource(id: string): Promise<SharedSource[]> {
+  return sharedSourcesFrom(await request('DELETE', `/shared-sources/${encodeURIComponent(id)}`));
+}
+
+export async function syncSharedSource(id: string): Promise<SharedSource[]> {
+  return sharedSourcesFrom(await request('POST', `/shared-sources/${encodeURIComponent(id)}/sync`));
+}

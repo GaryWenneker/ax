@@ -27,10 +27,24 @@ export interface SharedItem {
   byColleague: boolean;
   firstSeen: number;
   changedAt: number;
+  /** How it arrived: the repository, a shared global location, or a shared ax server. */
+  route: SharedRoute;
+  sourceId: string | null;
+  sourceName: string | null;
+  sourceLocation: string | null;
+  syncedAt: number | null;
+  /** The same text as the policy ax uses now. */
+  sameAsLocal: boolean;
 }
+
+export type SharedRoute = 'repo' | 'global' | 'server';
 
 export interface ConflictSide {
   label: string;
+  /** `repo`, `global`, `server` or `local` (ax's own policy). */
+  route: string;
+  /** The side ax uses now, by precedence. */
+  inEffect: boolean;
   path: string;
   format: string;
   author: string | null;
@@ -47,11 +61,25 @@ export interface SharedConflict {
   sides: ConflictSide[];
 }
 
+export interface CatalogSource {
+  id: string;
+  name: string;
+  kind: string;
+  path: string;
+  remote: string | null;
+  lastSynced: number | null;
+  lastError: string | null;
+  items: number;
+  exists: boolean;
+}
+
 export interface SharedCatalog {
   head: string | null;
   headChangedAt: number | null;
   items: SharedItem[];
   conflicts: SharedConflict[];
+  /** The shared global locations, with when each was synced. */
+  sources: CatalogSource[];
 }
 
 const KINDS: readonly SharedKind[] = ['rule', 'skill', 'agent'];
@@ -85,6 +113,27 @@ function itemFrom(v: unknown): SharedItem | null {
     byColleague: v.byColleague === true,
     firstSeen: num(v.firstSeen),
     changedAt: num(v.changedAt),
+    route: v.route === 'global' || v.route === 'server' ? v.route : 'repo',
+    sourceId: str(v.sourceId),
+    sourceName: str(v.sourceName),
+    sourceLocation: str(v.sourceLocation),
+    syncedAt: typeof v.syncedAt === 'number' ? v.syncedAt : null,
+    sameAsLocal: v.sameAsLocal === true,
+  };
+}
+
+function sourceFrom(v: unknown): CatalogSource | null {
+  if (!isObj(v) || typeof v.id !== 'string') return null;
+  return {
+    id: v.id,
+    name: str(v.name) ?? v.id,
+    kind: str(v.kind) ?? 'folder',
+    path: str(v.path) ?? '',
+    remote: str(v.remote),
+    lastSynced: typeof v.lastSynced === 'number' ? v.lastSynced : null,
+    lastError: str(v.lastError),
+    items: num(v.items),
+    exists: v.exists !== false,
   };
 }
 
@@ -92,6 +141,8 @@ function sideFrom(v: unknown): ConflictSide | null {
   if (!isObj(v)) return null;
   return {
     label: str(v.label) ?? '',
+    route: str(v.route) ?? 'repo',
+    inEffect: v.inEffect === true,
     path: str(v.path) ?? '',
     format: str(v.format) ?? '',
     author: str(v.author),
@@ -112,7 +163,8 @@ export function catalogFrom(content: unknown): SharedCatalog | null {
       return [{ kind: c.kind as SharedKind, id: c.id, reason: str(c.reason) ?? '', summary: str(c.summary) ?? '', sides }];
     })
     : [];
-  return { head: str(content.head), headChangedAt: typeof content.headChangedAt === 'number' ? content.headChangedAt : null, items, conflicts };
+  const sources = Array.isArray(content.sources) ? content.sources.map(sourceFrom).filter((x): x is CatalogSource => x !== null) : [];
+  return { head: str(content.head), headChangedAt: typeof content.headChangedAt === 'number' ? content.headChangedAt : null, items, conflicts, sources };
 }
 
 /** Items of one kind: colleagues' first, then newest change, then id. */
@@ -129,6 +181,8 @@ export function conflictsOf(catalog: SharedCatalog | null, kind: SharedKind): Sh
 
 /** The chip that says whose it is. */
 export function ownerLabel(item: SharedItem): string {
+  // A global location or a server without git history has no owner to name.
+  if (item.route !== 'repo' && !item.author) return '';
   if (!item.shared) return 'Personal, not committed';
   if (item.byColleague && item.author) return `Shared by ${item.author}`;
   if (item.author) return 'Shared by you';
@@ -141,7 +195,55 @@ export function isNew(item: SharedItem, lastVisit: number | null): boolean {
 }
 
 export function conflictFor(conflicts: readonly SharedConflict[], item: SharedItem): SharedConflict | null {
-  return conflicts.find((c) => c.id === item.id && c.sides.some((s) => s.path === item.path)) ?? null;
+  return conflicts.find((c) => c.kind === item.kind && c.id === item.id
+    && c.sides.some((s) => (s.route === item.route || (s.route === '' && item.route === 'repo')) && (s.path === item.path || s.path.endsWith(`/${item.path}`)))) ?? null;
+}
+
+/** The route as a short badge text. */
+export function routeLabel(item: Pick<SharedItem, 'route' | 'sourceName'>): string {
+  if (item.route === 'server') return `Shared by server ${item.sourceName ?? ''}`.trim();
+  if (item.route === 'global') return item.sourceName ? `Global: ${item.sourceName}` : 'Global';
+  return 'Repository';
+}
+
+export const ROUTE_ICON: Record<SharedRoute, string> = { repo: 'repo', global: 'globe', server: 'server' };
+
+/** Items of one route, or all. */
+export function byRoute(items: readonly SharedItem[], route: SharedRoute | 'all'): SharedItem[] {
+  return route === 'all' ? [...items] : items.filter((i) => i.route === route);
+}
+
+/** How many items each route holds. */
+export function routeCounts(items: readonly SharedItem[]): Record<SharedRoute | 'all', number> {
+  const out = { all: items.length, repo: 0, global: 0, server: 0 };
+  for (const i of items) out[i.route] += 1;
+  return out;
+}
+
+/** "just now", "5 min ago", "3 h ago", "2 d ago", or "never". */
+export function syncedText(ms: number | null, now: number): string {
+  if (ms === null) return 'never';
+  const secs = Math.max(0, Math.round((now - ms) / 1000));
+  if (secs < 60) return 'just now';
+  if (secs < 3600) return `${Math.floor(secs / 60)} min ago`;
+  if (secs < 86_400) return `${Math.floor(secs / 3600)} h ago`;
+  return `${Math.floor(secs / 86_400)} d ago`;
+}
+
+/** Whether an item can be adopted into the project: from a global location or a server, usable as it is, not already in use. */
+export function canAdopt(item: SharedItem): boolean {
+  return item.route !== 'repo' && item.maps && !item.sameAsLocal;
+}
+
+/** The arguments of `ax_policy_index action=adopt` for an item; server items carry their text. */
+export function adoptArgs(item: SharedItem, external: readonly Record<string, unknown>[], overwrite: boolean): Record<string, unknown> | null {
+  const base = { action: 'adopt', kind: item.kind, id: item.id, ...(overwrite ? { overwrite: true } : {}) };
+  if (item.route === 'global' && item.sourceId) return { ...base, source: item.sourceId, path: item.path };
+  if (item.route === 'server') {
+    const match = external.find((x) => x.sourceId === item.sourceId && x.kind === item.kind && x.id === item.id);
+    return match && typeof match.text === 'string' ? { ...base, text: match.text } : null;
+  }
+  return null;
 }
 
 /** A git date (ISO) as an English date, or the empty text. */
@@ -151,6 +253,9 @@ export function dateText(iso: string | null): string {
   if (Number.isNaN(d.getTime())) return '';
   return d.toLocaleDateString(UI_LOCALE, { year: 'numeric', month: 'short', day: 'numeric' });
 }
+
+/** "1 item", "3 items". */
+export const itemsText = (n: number) => `${n} ${n === 1 ? 'item' : 'items'}`;
 
 export const shortCommit = (commit: string | null) => (commit ? commit.slice(0, 7) : '');
 
