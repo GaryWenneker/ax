@@ -191,19 +191,20 @@ export function PreflightQualityPage({ pages }: { pages: readonly PageId[] }) {
   );
 }
 
-/** Answers that broke the emoji rule (Settings › Chat style) in the period: per agent, then the latest. */
+/** Answers with emoji Settings › Chat style does not allow, in the period: per agent, then the latest. Hidden when there are none. */
 function EmojiViolationsCard({ since, pages }: { since: number; pages: readonly PageId[] }) {
   const links = useSessionLinks(pages);
   const args = useMemo(() => ({ quality: { violations: 'emoji', since, limit: 50 } }), [since]);
   const q = useQuery('ax_logs', args, { maxAgeMs: 30_000, refreshMs: 60_000 });
   const data = useMemo(() => (q.result?.isError ? null : emojiViolationsFrom(q.result?.structuredContent)), [q.result]);
+  // Nothing to show: the card stays away rather than explain an empty table.
+  if (data && data.total === 0 && data.entries.length === 0) return null;
   return (
-    <PageCard className="pq-violations-card" body title="Answers that broke the emoji rule" description="Your chat style (Settings › Chat style) allows an emoji only at the start of a status line. ax checks every answer an agent wrote against that rule; these are the turns that broke it, per agent, so you can see whether agents follow the rules ax gives them.">
+    <PageCard className="pq-violations-card" body title="Answers with emoji you did not allow"
+      description="Settings › Chat style says when an agent may use an emoji: only one, at the start of a status line such as “✅ done”. After every turn ax reads the agent's answer and counts the emoji it used for itself outside that. Quoted text and code do not count. When a row shows up here, the agent ignored the rule: turn the chat style to Off or Free if you do not mind, or keep it and expect fewer as agents pick it up.">
       <div data-testid="pq-violations">
         {q.loading && !q.result ? <Skeleton lines={3} /> : !data ? (
           <p className="hint" data-testid="pq-violations-unavailable">Emoji violations could not be read from this environment.</p>
-        ) : data.total === 0 && data.entries.length === 0 ? (
-          <p className="hint" data-testid="pq-violations-empty">No emoji violations in this period.</p>
         ) : (
           <>
             <div className="stat-strip pq-violation-agents" aria-label="Emoji violations per agent">
@@ -217,7 +218,7 @@ function EmojiViolationsCard({ since, pages }: { since: number; pages: readonly 
             </div>
             <VirtualItems items={data.entries} what="violations">{(shown) => (
               <table className="log-table pq-violations">
-                <thead><tr><th scope="col">Time</th><th scope="col">Agent</th><th scope="col" className="num">Violations</th><th scope="col">Sample</th><th scope="col">Session / turn</th></tr></thead>
+                <thead><tr><th scope="col">Time</th><th scope="col">Agent</th><th scope="col" className="num">Emoji too many</th><th scope="col">Where in the answer</th><th scope="col">Session / turn</th></tr></thead>
                 <tbody>
                   {shown.map((e) => (
                     <tr key={e.id} className="log-row" data-testid="pq-violation">
