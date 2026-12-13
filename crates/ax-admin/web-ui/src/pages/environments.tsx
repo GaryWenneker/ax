@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
-  activateConnection, ApiError, controlEnvironment, createEnvironment, freePort, listEnvironments, removeEnvironment, updateEnvironment,
+  activateConnection, ApiError, connectLocal, discoverLocal, controlEnvironment, createEnvironment, freePort, listEnvironments, removeEnvironment, updateEnvironment,
   type EnvironmentList, type LocalEnvironment,
 } from '../api';
 import { folderCommands, folderConfigPath, managedCommands, shellName, shortPath, type HostInfo } from '../commands';
@@ -11,6 +11,7 @@ import CopyBlock from '../components/CopyBlock';
 import DataTable, { type DataColumn } from '../components/DataTable';
 import { actionsFor, connectTarget, healthText, metaOf, ordered, splitStopped, stateBadge, stateSentence, uptime, useLabel } from '../environmentsModel';
 import Blade from '../ui/Blade';
+import { ActiveConnectionContext } from '../activeConnection';
 import InitBlade from '../components/InitBlade';
 import Icon from '../ui/Icon';
 import { VirtualItems } from '../ui/VirtualList';
@@ -54,6 +55,8 @@ export function EnvironmentsView({ compact = false }: { compact?: boolean }) {
   const [removing, setRemoving] = useState<LocalEnvironment | null>(null);
   const [blade, setBlade] = useState<BladeState | null>(null);
   const [connect, setConnect] = useState<{ env: LocalEnvironment; url: string } | null>(null);
+  // The folder of the connection in use: offered wherever a folder is asked for, so it is not typed again.
+  const activeFolder = useContext(ActiveConnectionContext)?.folder ?? null;
   const [initFor, setInitFor] = useState<{ folder?: string | undefined; port?: number | undefined; initialized?: boolean | undefined } | null>(null);
 
   const load = useCallback(async () => {
@@ -96,7 +99,25 @@ export function EnvironmentsView({ compact = false }: { compact?: boolean }) {
 
   const use = async (env: LocalEnvironment) => {
     const target = connectTarget(env);
-    if (target.kind === 'add') { setConnect({ env, url: target.url }); return; }
+    if (target.kind === 'add') {
+      // A project served here whose configuration AX Admin can add a key to: connect without asking for one.
+      const own = (await discoverLocal()).find((s) => s.url === target.url && s.canMakeKey && !s.saved);
+      if (!own) { setConnect({ env, url: target.url }); return; }
+      setBusy((b) => ({ ...b, [keyOf(env)]: 'use' }));
+      setNote({ kind: 'ok', text: `Making an API key for ${env.name}; it restarts once to load it…` });
+      try {
+        await connectLocal(own.serverId, own.url, env.name);
+        window.dispatchEvent(new Event(CONNECTIONS_CHANGED));
+        setNote({ kind: 'ok', text: `AX Admin now uses ${env.name}, with a new API key it keeps for you.` });
+      } catch (e) {
+        setNote({ kind: 'err', text: describe(e) });
+        setConnect({ env, url: target.url });
+      } finally {
+        setBusy((b) => { const { [keyOf(env)]: _, ...rest } = b; return rest; });
+        await load();
+      }
+      return;
+    }
     if (target.kind !== 'use') return;
     setBusy((b) => ({ ...b, [keyOf(env)]: 'use' }));
     try {
@@ -185,6 +206,8 @@ export function EnvironmentsView({ compact = false }: { compact?: boolean }) {
     )}</VirtualItems>
   );
 
+  /** A new environment starts at the folder of the connection in use, unless that one is listed already. */
+  const addFresh = (): BladeState => (activeFolder && !saved.some((e) => e.folder === activeFolder) ? { mode: 'add', prefill: { folder: activeFolder } } : { mode: 'add' });
   const addPrefill = (e: LocalEnvironment) => setBlade({ mode: 'add', prefill: { name: e.name, folder: e.folder ?? undefined, port: e.port, config: e.config ?? undefined } });
 
   /**
@@ -232,7 +255,7 @@ export function EnvironmentsView({ compact = false }: { compact?: boolean }) {
     : 'Add the folder where ax runs and the port it uses.';
   const emptyAction = runningFound
     ? <button type="button" className="btn btn-sm" onClick={() => addPrefill(runningFound)}><Icon name="add" /> Add {runningFound.name}</button>
-    : <button type="button" className="btn btn-sm" onClick={() => setBlade({ mode: 'add' })}><Icon name="add" /> Add environment</button>;
+    : <button type="button" className="btn btn-sm" onClick={() => setBlade(addFresh())}><Icon name="add" /> Add environment</button>;
   const empty = { icon: 'server-environment', title: 'No environments in your list yet', text: emptyText, action: emptyAction };
   const description = host ? `Folders where ax runs, each on its own port. Commands are for ${shellName(host)}.` : 'Folders where ax runs, each on its own port.';
   const foundSplit = splitStopped(found);
@@ -245,8 +268,8 @@ export function EnvironmentsView({ compact = false }: { compact?: boolean }) {
         {...(compact ? {} : { description })}
         actions={<>
           <button type="button" className="btn btn-subtle btn-sm env-icon-btn" onClick={() => void load()} aria-label="Refresh environments" title="Refresh"><Icon name="refresh" /></button>
-          <button type="button" className="btn btn-subtle btn-sm" onClick={() => setInitFor({})} data-testid="env-init"><Icon name="rocket" /> Initialize a project…</button>
-          <button type="button" className="btn btn-sm" onClick={() => setBlade({ mode: 'add' })} data-testid="env-add"><Icon name="add" /> Add environment</button>
+          <button type="button" className="btn btn-subtle btn-sm" onClick={() => setInitFor(activeFolder ? { folder: activeFolder, initialized: true } : {})} data-testid="env-init"><Icon name="rocket" /> Initialize a project…</button>
+          <button type="button" className="btn btn-sm" onClick={() => setBlade(addFresh())} data-testid="env-add"><Icon name="add" /> Add environment</button>
         </>}
       >
         <div className="env-body" data-testid="environments">
@@ -321,12 +344,12 @@ export function EnvironmentsView({ compact = false }: { compact?: boolean }) {
       )}
       {initFor && host && (
         <InitBlade host={host} folder={initFor.folder ?? ''} port={initFor.port ?? data?.suggestedPort ?? null} initialized={initFor.initialized ?? false}
-          known={[...saved, ...found].flatMap((e) => (e.folder ? [e.folder] : []))}
+          known={[...(activeFolder ? [activeFolder] : []), ...[...saved, ...found].flatMap((e) => (e.folder ? [e.folder] : []))]}
           onClose={() => { setInitFor(null); void load(); }}
           onDone={(text) => setNote({ kind: 'ok', text })} />
       )}
       {connect && (
-        <Blade title={`Connect to ${connect.env.name}`} subtitle="Paste the API key that ax mcp remote init or key printed." onClose={() => setConnect(null)} testId="env-connect">
+        <Blade title={`Connect to ${connect.env.name}`} subtitle="Connect makes an API key for a project served here; or paste the key that ax mcp remote init or key printed." onClose={() => setConnect(null)} testId="env-connect">
           <div className="env-connect-body"><ConnectionForm submitLabel="Connect" initialUrl={connect.url} initialName={connect.env.name}
             onSaved={() => { setConnect(null); window.dispatchEvent(new Event(CONNECTIONS_CHANGED)); }}
             onChanged={() => window.dispatchEvent(new Event(CONNECTIONS_CHANGED))}

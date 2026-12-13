@@ -59,6 +59,16 @@ test('home folders are shortened for display on macOS and Linux only', () => {
   assert.equal(shortPath(WIN, 'C:\\Users\\me\\x'), 'C:\\Users\\me\\x');
 });
 
+test('initCommands shows the keep, extra-ids, custom, import and team-policy variants', () => {
+  const mac = MAC;
+  assert.match(initCommands(mac, '/p', { profile: 'existing', workspace: false, ides: null, servePort: null }), /ax init \. --non-interactive --profile existing$/);
+  assert.match(initCommands(mac, '/p', { profile: 'recommended', workspace: false, ides: null, servePort: null, select: ['capture', ' old-coder '], sharedPolicy: '/team/policy' }), /--profile recommended --select capture,old-coder --shared-policy \/team\/policy$/);
+  const custom = initCommands(mac, '/p', { profile: 'custom', workspace: false, ides: null, servePort: null, select: ['capture'] });
+  assert.match(custom, /--non-interactive --select capture$/);
+  assert.doesNotMatch(custom, /--profile/);
+  assert.match(initCommands(mac, '/p', { profile: 'import', workspace: false, ides: null, servePort: null, importFile: '/sel.json', select: ['x'] }), /--non-interactive --import \/sel\.json$/);
+});
+
 test('initCommands starts in the folder, answers the IDE question and never forces', () => {
   const mac = hostFrom({ os: 'macos', shell: 'posix', home: '/Users/a', axProgram: 'ax', adminProgram: 'ax-admin', separator: '/' });
   const text = initCommands(mac, '/Users/a/my app', { profile: 'clean', workspace: false, ides: ['claude', 'cursor'], servePort: 7444 });

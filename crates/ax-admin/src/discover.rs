@@ -76,6 +76,10 @@ pub struct Discovered {
     pub public_url: String,
     pub project_id: String,
     pub running: bool,
+    /// The project folder, from the configuration the server was started with.
+    pub folder: Option<String>,
+    /// Started from a configuration file AX Admin can add an API key to and restart.
+    pub can_make_key: bool,
 }
 
 /// A parsed announcement.
@@ -143,6 +147,11 @@ fn parse(id: &str, bytes: &[u8]) -> Option<Server> {
     };
     let label = label.strip_prefix("https://").unwrap_or(label);
     let server = short(label.trim_end_matches('/'), 80);
+    let start = file.start.as_ref().and_then(|s| usable_start(s, &origin));
+    let roots = start
+        .as_ref()
+        .map(|s| project_roots(&s.config_path))
+        .unwrap_or_default();
     let projects = file
         .projects
         .iter()
@@ -172,10 +181,11 @@ fn parse(id: &str, bytes: &[u8]) -> Option<Server> {
                 ),
                 project_id: p.id.clone(),
                 running: false,
+                folder: roots.get(&p.id).cloned(),
+                can_make_key: start.is_some(),
             })
         })
         .collect();
-    let start = file.start.as_ref().and_then(|s| usable_start(s, &origin));
     Some(Server {
         id: id.to_owned(),
         pid: file.pid,
@@ -183,6 +193,107 @@ fn parse(id: &str, bytes: &[u8]) -> Option<Server> {
         start,
         projects,
     })
+}
+
+/// Project id → root folder from a remote MCP configuration file (`projects[].root`).
+fn project_roots(config: &Path) -> std::collections::HashMap<String, String> {
+    const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
+    let mut roots = std::collections::HashMap::new();
+    let Ok(meta) = std::fs::metadata(config) else {
+        return roots;
+    };
+    if !meta.is_file() || meta.len() > MAX_CONFIG_BYTES {
+        return roots;
+    }
+    let Some(value) = std::fs::read(config)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+    else {
+        return roots;
+    };
+    for p in value["projects"].as_array().into_iter().flatten().take(MAX_PROJECTS) {
+        if let (Some(id), Some(root)) = (p["id"].as_str(), p["root"].as_str()) {
+            let root = Path::new(root);
+            let root = if root.is_absolute() {
+                root.to_path_buf()
+            } else {
+                // A relative root is relative to the configuration's folder.
+                config.parent().map(|d| d.join(root)).unwrap_or_default()
+            };
+            if root.is_absolute() {
+                let root = root.canonicalize().unwrap_or(root);
+                roots.insert(id.to_owned(), short(&root.display().to_string(), 4096));
+            }
+        }
+    }
+    roots
+}
+
+/// Every announced project, without asking the servers whether they answer
+/// (for the folder of an address). Blocking: reads the announcement files.
+pub fn announced(dir: &Path) -> Vec<Discovered> {
+    read_dir(dir).into_iter().flat_map(|s| s.projects).collect()
+}
+
+/// Adds a new admin API key for `project` to the configuration server `id` was
+/// started with (`ax mcp remote key`, run with the server's own `ax`), and
+/// returns the key. The server loads it on its next start: restart it with
+/// [`restart_in`]. The key is never written anywhere else.
+pub async fn make_key(dir: &Path, id: &str, project: &str) -> Result<String, StartError> {
+    if !valid_id(id) {
+        return Err(StartError::Unknown);
+    }
+    let server = {
+        let (dir, id) = (dir.to_owned(), id.to_owned());
+        tokio::task::spawn_blocking(move || read_one(&dir, &id))
+            .await
+            .ok()
+            .flatten()
+            .ok_or(StartError::Unknown)?
+    };
+    if !server.projects.iter().any(|p| p.project_id == project) {
+        return Err(StartError::Unknown);
+    }
+    let start = server.start.ok_or_else(|| {
+        StartError::NotStartable(
+            "This server was not started from a configuration file, so AX Admin cannot add a key to it. Paste a key instead."
+                .into(),
+        )
+    })?;
+    let key_id = format!("ax-admin-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    let run = tokio::process::Command::new(&start.ax_binary)
+        .arg("mcp")
+        .arg("remote")
+        .arg("key")
+        .arg("--config")
+        .arg(&start.config_path)
+        .args(["--id", &key_id, "--grant", "admin", "--project", project, "--json"])
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    let out = tokio::time::timeout(Duration::from_secs(30), run)
+        .await
+        .map_err(|_| StartError::Failed("Making the API key took too long.".into()))?
+        .map_err(|e| StartError::Failed(format!("Could not run ax to make the API key: {e}")))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let line = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("");
+        return Err(StartError::Failed(format!(
+            "ax could not make the API key{}",
+            if line.is_empty() { String::new() } else { format!(": {}", short(line.trim(), 300)) }
+        )));
+    }
+    key_from_output(&out.stdout)
+        .ok_or_else(|| StartError::Failed("ax made no API key (unexpected output).".into()))
+}
+
+/// The token in the `--json` output of `ax mcp remote key`.
+fn key_from_output(stdout: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(stdout);
+    let line = text.lines().rev().find(|l| l.trim_start().starts_with('{'))?;
+    let value: serde_json::Value = serde_json::from_str(line).ok()?;
+    let token = value["token"].as_str()?.trim();
+    (!token.is_empty() && value["added"].as_bool() == Some(true)).then(|| token.to_owned())
 }
 
 fn read_one(dir: &Path, id: &str) -> Option<Server> {
@@ -567,6 +678,84 @@ mod tests {
         value["start"] =
             json!({"axBinary": binary, "configPath": config, "bind": "127.0.0.1", "port": port});
         serde_json::to_vec(&value).unwrap()
+    }
+
+    #[test]
+    fn the_folder_comes_from_the_configuration_the_server_started_with() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("proj");
+        std::fs::create_dir_all(&project).unwrap();
+        let config = dir.path().join("remote-mcp.json");
+        std::fs::write(
+            &config,
+            serde_json::to_vec(&json!({"projects": [{"id": "alpha", "root": project}, {"id": "beta", "root": "rel"}]})).unwrap(),
+        )
+        .unwrap();
+        let binary = dir.path().join("ax");
+        let server = parse(ID, &with_start("http://127.0.0.1:7081", 7081, &binary, &config)).unwrap();
+        let alpha = &server.projects[0];
+        assert!(alpha.can_make_key);
+        assert_eq!(
+            alpha.folder.as_deref(),
+            Some(project.canonicalize().unwrap().display().to_string().as_str())
+        );
+        // Without start details nothing can be read or keyed.
+        let plain = parse(
+            ID,
+            &file("http://127.0.0.1:7081", "http://127.0.0.1:7081/projects/alpha/mcp"),
+        )
+        .unwrap();
+        assert_eq!(plain.projects[0].folder, None);
+        assert!(!plain.projects[0].can_make_key);
+        let roots = project_roots(&config);
+        assert!(roots["beta"].ends_with("rel"), "{roots:?}");
+        assert!(project_roots(&dir.path().join("missing.json")).is_empty());
+    }
+
+    #[test]
+    fn only_an_added_key_is_taken_from_the_output() {
+        assert_eq!(
+            key_from_output(b"note\n{\"token\":\"axk_1\",\"added\":true}\n").as_deref(),
+            Some("axk_1")
+        );
+        assert_eq!(key_from_output(b"{\"token\":\"axk_1\",\"added\":false}"), None);
+        assert_eq!(key_from_output(b"{\"token\":\"\",\"added\":true}"), None);
+        assert_eq!(key_from_output(b"not json"), None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn make_key_runs_the_servers_own_ax_with_the_project() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("remote-mcp.json");
+        std::fs::write(&config, "{}").unwrap();
+        let args = dir.path().join("args.txt");
+        let binary = dir.path().join("ax");
+        std::fs::write(
+            &binary,
+            format!(
+                "#!/bin/sh\necho \"$@\" > '{}'\necho '{{\"token\":\"axk_secret\",\"added\":true}}'\n",
+                args.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(
+            dir.path().join(format!("{ID}.json")),
+            with_start("http://127.0.0.1:7081", 7081, &binary, &config),
+        )
+        .unwrap();
+        let token = make_key(dir.path(), ID, "alpha").await.unwrap();
+        assert_eq!(token, "axk_secret");
+        let ran = std::fs::read_to_string(&args).unwrap();
+        assert!(ran.starts_with("mcp remote key --config "), "{ran}");
+        assert!(ran.contains("--grant admin --project alpha --json"), "{ran}");
+        assert!(ran.contains("--id ax-admin-"), "{ran}");
+        assert!(matches!(
+            make_key(dir.path(), ID, "beta").await,
+            Err(StartError::Unknown)
+        ));
     }
 
     #[test]

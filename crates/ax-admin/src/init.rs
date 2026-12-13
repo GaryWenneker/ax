@@ -36,7 +36,10 @@ pub const IDES: &[(&str, &str)] = &[
     ("continue", "Continue"),
     ("jetbrains", "JetBrains"),
 ];
-pub const PROFILES: &[&str] = &["clean", "recommended", "full"];
+/// What `ax init` does with the project's skills and rules (`ax_policy::seeding::Profile`):
+/// `existing` keeps the selection and every rule and skill already there, `custom` enables
+/// exactly the ids given, `import` applies a selection saved with `ax configure --export`.
+pub const PROFILES: &[&str] = &["existing", "clean", "recommended", "full", "custom", "import"];
 const MAX_LINES: usize = 4000;
 
 fn yes() -> bool {
@@ -68,6 +71,15 @@ pub struct Request {
     /// out: on, as `ax init` does; `false` passes `--no-statusline`.
     #[serde(default)]
     pub statusline: Option<bool>,
+    /// Skill and rule ids: on top of the profile, or (profile `custom`) exactly these.
+    #[serde(default)]
+    pub select: Vec<String>,
+    /// Profile `import`: the file `ax configure --export` wrote.
+    #[serde(default)]
+    pub import: Option<String>,
+    /// A team policy folder or git repository to register (`--shared-policy`).
+    #[serde(default)]
+    pub shared_policy: Option<String>,
 }
 
 /// What will run, checked.
@@ -80,8 +92,20 @@ pub struct Plan {
     pub ides: Option<Vec<String>>,
     pub serve_port: Option<u16>,
     pub statusline: bool,
+    pub select: Vec<String>,
+    pub import: Option<PathBuf>,
+    pub shared_policy: Option<String>,
     pub config: PathBuf,
     pub existing: bool,
+}
+
+/// A skill or rule id as the catalog writes them.
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.:/".contains(c))
 }
 
 #[derive(Debug, PartialEq)]
@@ -128,16 +152,59 @@ pub fn plan(req: &Request, home: Option<&Path>) -> Result<Plan, PlanError> {
             ));
         }
     }
-    let profile = req
-        .profile
-        .clone()
-        .unwrap_or_else(|| "clean".into())
-        .to_lowercase();
+    let existing = folder.join(".ax").exists();
+    // Left out: keep what an existing project has; a new one starts clean.
+    let profile = match req.profile.as_deref().map(str::trim) {
+        None | Some("") => (if existing { "existing" } else { "clean" }).to_string(),
+        Some("keep") => "existing".into(),
+        Some(p) => p.to_lowercase(),
+    };
     if !PROFILES.contains(&profile.as_str()) {
         return Err(PlanError::Invalid(format!(
-            "Unknown profile {profile}: use clean, recommended or full."
+            "Unknown profile {profile}: use {}.",
+            PROFILES.join(", ")
         )));
     }
+    let mut select: Vec<String> = Vec::new();
+    for id in req.select.iter().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        if !valid_id(id) {
+            return Err(PlanError::Invalid(format!("{id} is not a skill or rule id.")));
+        }
+        if !select.iter().any(|s| s == id) {
+            select.push(id.to_string());
+        }
+    }
+    if profile == "custom" && select.is_empty() {
+        return Err(PlanError::Invalid(
+            "Name the skills and rules to enable (their ids, separated by commas).".into(),
+        ));
+    }
+    let import = if profile == "import" {
+        let raw = req.import.as_deref().map(str::trim).unwrap_or("");
+        let file = PathBuf::from(raw);
+        if raw.is_empty() || !file.is_absolute() || !file.is_file() {
+            return Err(PlanError::Invalid(
+                "Give the full path of a selection file saved with ax configure --export.".into(),
+            ));
+        }
+        if !select.is_empty() {
+            return Err(PlanError::Invalid(
+                "An imported selection takes no extra ids; add them to the file.".into(),
+            ));
+        }
+        Some(file)
+    } else {
+        None
+    };
+    let shared_policy = match req.shared_policy.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(s) if s.chars().any(char::is_control) || s.starts_with('-') => {
+            return Err(PlanError::Invalid(
+                "The team policy location is not a folder or git address.".into(),
+            ))
+        }
+        Some(s) => Some(s.to_string()),
+    };
     let ides = match &req.ides {
         None => None,
         Some(list) => {
@@ -158,7 +225,6 @@ pub fn plan(req: &Request, home: Option<&Path>) -> Result<Plan, PlanError> {
             return Err(PlanError::Invalid("Choose a port from 1024 up.".into()));
         }
     }
-    let existing = folder.join(".ax").exists();
     if existing && !req.rerun {
         return Err(PlanError::Initialized(format!(
             "{} is already an ax project. Tick “Re-run on an existing project” to run ax init again; it only syncs and leaves .ax as it is.",
@@ -174,6 +240,9 @@ pub fn plan(req: &Request, home: Option<&Path>) -> Result<Plan, PlanError> {
         ides,
         serve_port: req.serve_port,
         statusline: req.statusline != Some(false),
+        select,
+        import,
+        shared_policy,
         existing,
     })
 }
@@ -185,9 +254,27 @@ impl Plan {
             "init".to_string(),
             self.folder.display().to_string(),
             "--non-interactive".into(),
-            "--profile".into(),
-            self.profile.clone(),
         ];
+        match (self.profile.as_str(), &self.import) {
+            ("import", Some(file)) => {
+                args.push("--import".into());
+                args.push(file.display().to_string());
+            }
+            // Exactly these ids: `--select` without a profile.
+            ("custom", _) => {}
+            (profile, _) => {
+                args.push("--profile".into());
+                args.push(profile.to_string());
+            }
+        }
+        if !self.select.is_empty() {
+            args.push("--select".into());
+            args.push(self.select.join(","));
+        }
+        if let Some(location) = &self.shared_policy {
+            args.push("--shared-policy".into());
+            args.push(location.clone());
+        }
         if self.workspace {
             args.push("--workspace".into());
         }
@@ -513,6 +600,9 @@ mod tests {
             rerun: false,
             serve_port: None,
             statusline: None,
+            select: vec![],
+            import: None,
+            shared_policy: None,
         }
     }
 
@@ -640,6 +730,117 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn an_existing_project_keeps_its_skills_and_rules_unless_told_otherwise() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".ax")).unwrap();
+        let r = Request {
+            rerun: true,
+            ..req(dir.path())
+        };
+        let p = plan(&r, None).unwrap();
+        assert_eq!(p.profile, "existing");
+        assert_eq!(
+            &p.init_args()[2..],
+            ["--non-interactive", "--profile", "existing"]
+        );
+        let keep = plan(
+            &Request {
+                profile: Some("keep".into()),
+                ..r.clone()
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(keep.profile, "existing");
+        let clean = plan(
+            &Request {
+                profile: Some("clean".into()),
+                ..r
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(clean.profile, "clean");
+    }
+
+    #[test]
+    fn the_other_variants_become_their_own_arguments() {
+        let dir = tempfile::tempdir().unwrap();
+        let extra = plan(
+            &Request {
+                profile: Some("recommended".into()),
+                select: vec!["old-coder".into(), " capture ".into(), "old-coder".into()],
+                shared_policy: Some("git@example.com:team/policy.git".into()),
+                ..req(dir.path())
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            &extra.init_args()[2..],
+            [
+                "--non-interactive",
+                "--profile",
+                "recommended",
+                "--select",
+                "old-coder,capture",
+                "--shared-policy",
+                "git@example.com:team/policy.git"
+            ]
+        );
+        let custom = plan(
+            &Request {
+                profile: Some("custom".into()),
+                select: vec!["capture".into()],
+                ..req(dir.path())
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            &custom.init_args()[2..],
+            ["--non-interactive", "--select", "capture"]
+        );
+        let file = dir.path().join("selection.json");
+        std::fs::write(&file, "{}").unwrap();
+        let import = plan(
+            &Request {
+                profile: Some("import".into()),
+                import: Some(file.display().to_string()),
+                ..req(dir.path())
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            &import.init_args()[2..],
+            [
+                "--non-interactive".to_string(),
+                "--import".into(),
+                file.display().to_string()
+            ]
+        );
+        let bad = |r: Request| matches!(plan(&r, None), Err(PlanError::Invalid(_)));
+        assert!(bad(Request {
+            profile: Some("custom".into()),
+            ..req(dir.path())
+        }));
+        assert!(bad(Request {
+            profile: Some("import".into()),
+            import: Some("relative.json".into()),
+            ..req(dir.path())
+        }));
+        assert!(bad(Request {
+            select: vec!["no spaces".into()],
+            ..req(dir.path())
+        }));
+        assert!(bad(Request {
+            shared_policy: Some("--force".into()),
+            ..req(dir.path())
+        }));
+    }
+
     #[test]
     fn shown_quotes_for_the_shell() {
         let args = vec!["init".to_string(), "/tmp/my project".to_string()];

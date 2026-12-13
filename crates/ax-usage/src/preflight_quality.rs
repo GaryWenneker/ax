@@ -24,6 +24,10 @@
 //!   injected item: context the agent needed and preflight did not give.
 //!   The missing share is missing / (missing + used items).
 //! - **Size and latency**: tokens and characters the agent got, milliseconds.
+//! - **Policy share** = characters of always-apply rules and skills /
+//!   characters injected. Those go with every turn whatever the prompt, and a
+//!   later call cannot show they were followed, so they are sized here but not
+//!   scored for relevance or noise (kind `policy`).
 //!
 //! Protocol lines (`<ax_chat>`, `<ax_ctx>`, `<ax_left_out>`, `<ax_budget>`, …)
 //! are counted in the size but not scored. Reads and edits an agent makes with
@@ -112,7 +116,7 @@ impl InjectItem {
     }
 
     pub fn scored(&self) -> bool {
-        self.kind != "meta"
+        self.kind != "meta" && self.kind != "policy"
     }
 }
 
@@ -205,6 +209,8 @@ pub fn parse_inject(text: &str) -> Vec<InjectItem> {
     let mut items: Vec<InjectItem> = Vec::new();
     let mut open: Option<InjectItem> = None;
     let mut mode = Mode::Top;
+    // Inside `## Rules (always apply)` / `## Skills (always apply)` of the policy.
+    let mut always = false;
     let close = |open: &mut Option<InjectItem>, items: &mut Vec<InjectItem>| {
         if let Some(item) = open.take() {
             items.push(item);
@@ -261,12 +267,19 @@ pub fn parse_inject(text: &str) -> Vec<InjectItem> {
                 if line.starts_with("</ax_policy") {
                     close(&mut open, &mut items);
                     mode = Mode::Top;
+                    always = false;
                     continue;
+                }
+                if line.starts_with("## ") {
+                    always = line.contains("(always apply)");
                 }
                 if let Some(item) = heading_item(line) {
                     close(&mut open, &mut items);
                     let mut item = item;
                     item.chars = len as i64;
+                    if always && (item.kind == "rule" || item.kind == "skill") {
+                        item.kind = "policy".into();
+                    }
                     open = Some(item);
                 } else if let Some(item) = open.as_mut() {
                     item.chars += len as i64;
@@ -279,7 +292,10 @@ pub fn parse_inject(text: &str) -> Vec<InjectItem> {
         if let Some(tag) = opening_tag(line) {
             close(&mut open, &mut items);
             match tag {
-                "ax_policy" => mode = Mode::Policy,
+                "ax_policy" => {
+                    mode = Mode::Policy;
+                    always = false;
+                }
                 "ax_policy_refs" => mode = Mode::Refs,
                 "ax_session_context" => mode = Mode::Ctx,
                 _ => {
@@ -590,6 +606,10 @@ pub struct Quality {
     pub turn_calls: i64,
     /// Fetches whose reply found nothing: not counted as missing.
     pub empty_fetches: i64,
+    /// Characters of always-apply rules and skills (kind `policy`): sized, not scored.
+    pub policy_chars: i64,
+    /// `policy_chars` / characters injected.
+    pub policy_share: Option<f64>,
     /// False when nothing after the call shows what the agent did with it:
     /// no later ax call in its turn and no `used` list. Most agents read and
     /// edit with their own tools, which the call log does not see; such a
@@ -701,6 +721,11 @@ pub fn score(
         .map(|v| v.chars)
         .sum();
     let missing_count = missing.len() as i64;
+    let policy_chars: i64 = verdicts
+        .iter()
+        .filter(|v| v.kind == "policy")
+        .map(|v| v.chars)
+        .sum();
     let observed = !later.is_empty() || !reported.is_empty();
     let quality = Quality {
         relevance: (observed && !scored.is_empty())
@@ -718,6 +743,9 @@ pub fn score(
         missing_tokens: missing.iter().map(|m| m.tokens).sum(),
         turn_calls: later.len() as i64,
         empty_fetches,
+        policy_chars,
+        policy_share: (injected > 0)
+            .then(|| round3((policy_chars as f64 / injected as f64).min(1.0))),
         observed,
     };
     (quality, verdicts, missing)
@@ -801,6 +829,8 @@ pub struct Averages {
     pub missing: Option<f64>,
     pub tokens: Option<f64>,
     pub duration_ms: Option<f64>,
+    /// Average share of always-apply policy in what was injected (every call, observed or not).
+    pub policy: Option<f64>,
     /// Calls whose items were read from the kept 4 KB only.
     pub partial_calls: i64,
     /// Calls whose turn shows what the agent did (see [`Quality::observed`]);
@@ -834,6 +864,7 @@ pub fn averages(rows: &[&QualityRow]) -> Averages {
         tokens: mean(rows.iter().map(|r| r.tokens as f64)).map(f64::round),
         duration_ms: mean(rows.iter().filter_map(|r| r.duration_ms.map(|d| d as f64)))
             .map(f64::round),
+        policy: mean(rows.iter().filter_map(|r| r.quality.policy_share)),
         partial_calls: rows.iter().filter(|r| r.partial).count() as i64,
         observed_calls: rows.iter().filter(|r| r.quality.observed).count() as i64,
     }

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { emojiViolationsFrom, kindLabel, linePath, pct, qualityDetailFrom, qualityPageFrom, qualityTrendFrom, seriesOf, sortItems, tone, worstCalls, type QualityRow } from './preflightQualityModel.ts';
+import { emojiViolationsFrom, kindLabel, linePath, scaleTop, slicesOf, trendExplanation, pct, qualityDetailFrom, qualityPageFrom, qualityTrendFrom, seriesOf, sortItems, tone, worstCalls, type QualityRow } from './preflightQualityModel.ts';
 
 const row = { id: 7, at: 1000, sessionId: 's1', agent: 'claude', transport: 'cli', tokens: 900, chars: 3600, durationMs: 80, partial: false, relevance: 0.25, noise: 0.7, missingRatio: 0.5, items: 8, usedItems: 2, injectedChars: 3600, noiseChars: 2520, duplicateChars: 0, missing: 2, missingTokens: 400, turnCalls: 6 };
 
@@ -27,9 +27,9 @@ test('the trend is sorted by time and agent', () => {
 
 test('series break where an agent made no calls', () => {
   const { starts, series } = seriesOf([
-    { start: 1, agent: 'a', calls: 1, relevance: 0.2, noise: null, missing: null, tokens: null, durationMs: null, partialCalls: 0 },
-    { start: 2, agent: 'b', calls: 1, relevance: 0.4, noise: null, missing: null, tokens: null, durationMs: null, partialCalls: 0 },
-    { start: 3, agent: 'a', calls: 2, relevance: 0.6, noise: null, missing: null, tokens: null, durationMs: null, partialCalls: 0 },
+    { start: 1, agent: 'a', calls: 1, relevance: 0.2, noise: null, missing: null, tokens: null, durationMs: null, partialCalls: 0, observedCalls: 1, policy: null },
+    { start: 2, agent: 'b', calls: 1, relevance: 0.4, noise: null, missing: null, tokens: null, durationMs: null, partialCalls: 0, observedCalls: 1, policy: null },
+    { start: 3, agent: 'a', calls: 2, relevance: 0.6, noise: null, missing: null, tokens: null, durationMs: null, partialCalls: 0, observedCalls: 1, policy: null },
   ], 'relevance');
   assert.deepEqual(starts, [1, 2, 3]);
   assert.deepEqual(series.map((s) => s.name), ['a', 'b']);
@@ -96,4 +96,32 @@ test('an answer without the violation fields is not read as violations', () => {
   }
   const empty = emojiViolationsFrom({ total: 0, agents: [], entries: [] });
   assert.deepEqual(empty, { rule: 'emoji-moments', since: 0, total: 0, agents: [], entries: [] });
+});
+
+test('the trend spans every slice of the period and fits its axis to the values', () => {
+  const DAY = 86_400_000;
+  const since = Date.UTC(2026, 11, 1);
+  const days = slicesOf(since, since + 4 * DAY + 5, 'day');
+  assert.equal(days.length, 5);
+  assert.equal(days[0], since);
+  const weeks = slicesOf(since, since + 20 * DAY, 'week');
+  assert.equal(new Date(weeks[0]!).getUTCDay(), 1, 'weeks start on Monday');
+  assert.equal(scaleTop([0, 0.04, null]), 0.1);
+  assert.equal(scaleTop([0.2]), 0.25);
+  assert.equal(scaleTop([0.9]), 1);
+  assert.equal(scaleTop([]), 0.1);
+  const { starts, series } = seriesOf([
+    { start: days[1]!, agent: 'a', calls: 3, observedCalls: 1, relevance: 0.2, noise: null, missing: null, tokens: null, durationMs: null, partialCalls: 0, policy: null },
+  ], 'relevance', days);
+  assert.equal(starts.length, 5, 'days without calls stay on the axis');
+  assert.deepEqual(series[0]?.points.map((p) => p.value), [null, 0.2, null, null, null]);
+  assert.equal(series[0]?.points[1]?.observed, 1);
+});
+
+test('the trend explains how many calls have a score and why the rest have none', () => {
+  const text = trendExplanation({ calls: 200, observedCalls: 50, relevance: 0, noise: 0.5, missing: 1, tokens: 100, durationMs: 10, partialCalls: 0, policy: 0.6 }, 'relevance');
+  assert.match(text, /^50 of 200 calls \(25%\) have a score\./);
+  assert.match(text, /other 150 the agent made no ax call after preflight/);
+  assert.match(text, /Always-apply rules and skills are 60%/);
+  assert.equal(trendExplanation({ calls: 0, observedCalls: 0, relevance: null, noise: null, missing: null, tokens: null, durationMs: null, partialCalls: 0, policy: null }, 'noise'), 'No preflight calls in this period.');
 });

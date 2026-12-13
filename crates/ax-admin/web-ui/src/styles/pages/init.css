@@ -15,3 +15,6 @@
 .start-ax-folder { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .start-ax-folder .settings-input { flex: 1; min-width: 240px; }
 .start-ax pre { max-height: 220px; overflow: auto; }
+.init-sub { display: grid; gap: 4px; padding: 6px 0 0 22px; min-width: 0; }
+.init-sub .settings-input { max-width: 520px; }
+.init-warn { color: var(--warn); padding-left: 22px; }
