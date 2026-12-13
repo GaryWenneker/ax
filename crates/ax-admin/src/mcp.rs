@@ -238,6 +238,45 @@ impl Remote {
         &self.url
     }
 
+    /// Opens the server's live-change stream (`/projects/<id>/events`, next to
+    /// the `/mcp` address): Server-Sent Events naming the topics that changed.
+    /// The answer streams for as long as both sides keep it open.
+    pub async fn events(&self) -> Result<reqwest::Response, McpError> {
+        let mut url = self.url.clone();
+        let path = url.path().trim_end_matches('/');
+        let Some(base) = path.strip_suffix("/mcp") else {
+            return Err(McpError::Protocol("this server has no live changes".into()));
+        };
+        url.set_path(&format!("{base}/events"));
+        let token = self
+            .tokens
+            .token(false)
+            .await
+            .map_err(McpError::Credential)?;
+        let response = self
+            .http
+            .get(url)
+            .bearer_auth(token)
+            .header("accept", "text/event-stream")
+            .header(EVENT_SOURCE_HEADER, OBSERVER)
+            .send()
+            .await
+            .map_err(|e| {
+                if e.is_timeout() {
+                    McpError::Timeout
+                } else {
+                    McpError::Unreachable
+                }
+            })?;
+        if !response.status().is_success() {
+            return Err(McpError::Protocol(format!(
+                "live changes answered {}",
+                response.status()
+            )));
+        }
+        Ok(response)
+    }
+
     async fn post(
         &self,
         token: &str,

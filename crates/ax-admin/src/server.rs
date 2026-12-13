@@ -475,6 +475,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/remote/health", get(remote_health))
         .route("/remote/info", get(remote_info))
         .route("/remote/tools/{name}", post(call_tool))
+        .route("/remote/events", get(remote_events))
         .fallback(|| async {
             ApiError(
                 StatusCode::NOT_FOUND,
@@ -1810,6 +1811,51 @@ struct CallInput {
     connection: String,
     #[serde(default)]
     arguments: Option<Value>,
+}
+
+#[derive(Deserialize)]
+struct EventsQuery {
+    connection: String,
+}
+
+/// The active environment's live changes, passed through as Server-Sent
+/// Events, so the page updates the parts that changed when they change. The
+/// stream ends when the environment is switched or the server goes away; the
+/// page then connects again.
+async fn remote_events(
+    State(app): State<Arc<App>>,
+    axum::extract::Query(query): axum::extract::Query<EventsQuery>,
+) -> Result<Response, ApiError> {
+    let (connection, remote) = app.active_remote().await?;
+    if connection.id != query.connection {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "connection_changed",
+            format!(
+                "{} is the active environment now. Reload to continue.",
+                connection.name
+            ),
+        ));
+    }
+    let mut upstream = remote.events().await.map_err(ApiError::from)?;
+    let body = async_stream::stream! {
+        loop {
+            match upstream.chunk().await {
+                Ok(Some(bytes)) => yield Ok::<_, std::io::Error>(bytes),
+                Ok(None) => break,
+                Err(e) => {
+                    yield Err(std::io::Error::other(e.to_string()));
+                    break;
+                }
+            }
+        }
+    };
+    Ok(Response::builder()
+        .header("content-type", "text/event-stream")
+        .header("cache-control", "no-cache")
+        .header("x-accel-buffering", "no")
+        .body(Body::from_stream(body))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()))
 }
 
 async fn call_tool(

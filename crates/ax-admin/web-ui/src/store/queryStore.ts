@@ -164,6 +164,22 @@ export class QueryStore {
     }
   }
 
+  /**
+   * Reads again the queries on screen whose tool `follows` says changed (the live feed). Results
+   * not on screen are only marked old, so they are read when next shown. A read already under way is
+   * left to finish, and one more follows it, so the last change is never missed.
+   */
+  refreshLive(follows: (tool: string) => boolean): void {
+    for (const key of [...this.entries.keys()]) {
+      const tool = toolOfKey(key);
+      if (!follows(tool)) continue;
+      const entry = this.get(key);
+      this.entries.set(key, { ...entry, at: 0 });
+      const args = this.args.get(key);
+      if (args && this.listeners.has(key)) void this.fetch(tool, args, { force: true, fresh: true }).catch(() => {});
+    }
+  }
+
   /** Every cached result of one tool, newest first (for search across pages). */
   resultsOf(tool: string): Result[] {
     return [...this.entries.entries()]

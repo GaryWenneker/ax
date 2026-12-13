@@ -384,6 +384,7 @@ pub fn router(state: RemoteState) -> Router {
             "/projects/{project}/mcp",
             axum::routing::post(post).delete(delete),
         )
+        .route("/projects/{project}/events", get(events))
         .layer(DefaultBodyLimit::max(128 * 1024))
         .with_state(state);
     match provider {
@@ -2039,6 +2040,50 @@ fn client_tool_permitted(
         _ => "context:read",
     };
     client.allows(scope)
+}
+
+/// The project's live changes as Server-Sent Events (see `remote::live`): one
+/// `change` event per settled burst of writes, naming the topics that changed.
+/// The caller authenticates as for `/mcp`; a lagging reader gets a `change` for
+/// every topic, so it reads everything once instead of missing something.
+async fn events(
+    State(state): State<RemoteState>,
+    Path(project_id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    use axum::response::sse::{Event, KeepAlive, Sse};
+    let (_principal, project, _client) = match authorize(&state, &headers, &project_id).await {
+        Ok(v) => v,
+        Err(e) => return *e,
+    };
+    let mut rx = match super::live::subscribe(&project.root) {
+        Ok(rx) => rx,
+        Err(e) => {
+            tracing::warn!(target: "ax_mcp::live", "{e}");
+            return error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Live changes are not available",
+            );
+        }
+    };
+    let stream = async_stream::stream! {
+        yield Ok::<Event, std::convert::Infallible>(Event::default().event("ready").data("{}"));
+        loop {
+            let change = match rx.recv().await {
+                Ok(change) => change,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => super::live::Change {
+                    topics: vec!["usage", "history", "graph", "memory", "policy", "settings", "global"],
+                    at: 0,
+                },
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            };
+            let data = serde_json::to_string(&change).unwrap_or_else(|_| "{}".into());
+            yield Ok(Event::default().event("change").data(data));
+        }
+    };
+    Sse::new(stream)
+        .keep_alive(KeepAlive::new().interval(std::time::Duration::from_secs(20)))
+        .into_response()
 }
 
 async fn post(
