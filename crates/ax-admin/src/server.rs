@@ -1163,7 +1163,7 @@ async fn connect_local(
         .await?
     };
     if let Some(id) = known {
-        activate_connection(State(app.clone()), Path(id.clone())).await?;
+        let _active = activate_connection(State(app.clone()), Path(id.clone())).await?;
         let connection = app.saved(&id).await?;
         return ok(json!({"connection": connection_json(&connection, Some(&id))}));
     }
