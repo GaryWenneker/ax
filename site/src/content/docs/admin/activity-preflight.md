@@ -13,6 +13,18 @@ Relevance (share of injected items the agent used), noise, missing context, toke
 
 ![The Preflight quality page](/screenshots/ax-admin-page-activity-preflight.png)
 
+## Reading the trend
+
+The trend draws every day or week of the period. A shaded column is a slice where no call has a score: the agent made no ax call after preflight and sent no used list, so ax cannot see what it used. Under the axis a bar shows the calls of each slice, the scored part bright. The scale stops at the next step above the highest value (10%, 25%, 50% or 100%), and the note under the chart says how many calls have a score.
+
+![The trend with gaps, calls per day and the note](/screenshots/ax-admin-detail-preflight-trend.png)
+
+## Always-apply policy
+
+Rules and skills that apply to every turn are sent with each preflight whatever the prompt. They are counted apart as **always-apply policy**, a share of what preflight injected, and do not count as unused noise. **With a score** says how many calls have a relevance.
+
+![The figures: calls, with a score, relevance, noise, missing and always-apply policy](/screenshots/ax-admin-detail-preflight-stats.png)
+
 ## A call
 
 A call opens with each injected item marked used or unused.
