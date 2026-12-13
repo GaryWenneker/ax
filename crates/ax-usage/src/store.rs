@@ -222,6 +222,10 @@ CREATE TABLE IF NOT EXISTS ax_session (
 );
 CREATE INDEX IF NOT EXISTS idx_ax_session_updated
   ON ax_session(project_id, updated_at_ms DESC);
+-- Call log rows name a session without its project, so the Usage summary looks up
+-- each call's agent and title by session_id alone.
+CREATE INDEX IF NOT EXISTS idx_ax_session_session
+  ON ax_session(session_id);
 
 CREATE TABLE IF NOT EXISTS rule_violation (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
