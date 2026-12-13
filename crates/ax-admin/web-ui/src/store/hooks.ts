@@ -26,8 +26,26 @@ export interface Query {
  * missing or older than `maxAgeMs`. `refreshMs` reloads it on an interval
  * while the page is visible. `args === null` means "not yet" (no call).
  */
+/**
+ * Every read on screen stays live: without its own `refreshMs` a query is read again every
+ * `LIVE_REFRESH_MS` while its page is the visible one and the window is in front, so the page shows
+ * changes as they happen (ui/liveChanges marks them). Tools that compute something heavy or answer a
+ * question the user typed are not repeated on their own; `refreshMs: 0` turns it off for one query.
+ */
+export const LIVE_REFRESH_MS = 20_000;
+const NOT_LIVE = /^ax_(answer|ask|report|insights|explore|context|index|sync|neural_|impact|path|cycles|ship|guard|preflight|search|node|callers|callees|affected|diagnostics|optimization_advice|tool_economics|lsp|policy_capture|remember|durable|expand|stash)/;
+
+export function liveRefreshMs(tool: string, refreshMs: number | undefined): number {
+  if (refreshMs !== undefined) return refreshMs;
+  return NOT_LIVE.test(tool) ? 0 : LIVE_REFRESH_MS;
+}
+
 export function useQuery(tool: string, args: Record<string, unknown> | null, opts: { maxAgeMs?: number; refreshMs?: number; enabled?: boolean } = {}): Query {
   const store = useStore();
+  const nav = useContext(NavigationContext);
+  /** A page kept mounted in the background does not read again; it catches up when shown. */
+  const pageActive = nav ? nav.active : true;
+  const refreshMs = pageActive ? liveRefreshMs(tool, opts.refreshMs) : 0;
   const enabled = opts.enabled !== false && args !== null;
   const key = args === null ? '' : queryKey(tool, args);
   const entry = useSyncExternalStore(
@@ -39,16 +57,18 @@ export function useQuery(tool: string, args: Record<string, unknown> | null, opt
 
   useEffect(() => {
     if (!enabled || !argsRef) return;
+    // Also when the page comes back into view: a read older than its age limit is read again.
+    if (!pageActive) return;
     void store.fetch(tool, argsRef, maxAgeMs === undefined ? {} : { maxAgeMs }).catch(() => {});
-  }, [store, tool, argsRef, enabled, maxAgeMs]);
+  }, [store, tool, argsRef, enabled, maxAgeMs, pageActive]);
 
   useEffect(() => {
-    if (!enabled || !argsRef || !opts.refreshMs) return undefined;
+    if (!enabled || !argsRef || !refreshMs) return undefined;
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') void store.fetch(tool, argsRef, { force: true }).catch(() => {});
-    }, opts.refreshMs);
+    }, refreshMs);
     return () => window.clearInterval(timer);
-  }, [store, tool, argsRef, enabled, opts.refreshMs]);
+  }, [store, tool, argsRef, enabled, refreshMs]);
 
   const refetch = useCallback(
     () => (argsRef ? store.fetch(tool, argsRef, { force: true }).catch(() => null) : Promise.resolve(null)),
