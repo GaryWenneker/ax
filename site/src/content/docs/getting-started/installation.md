@@ -5,7 +5,11 @@ description: Install headless ax on Linux, macOS, Windows and WSL2, then run ax 
 
 You install one program, `ax`. It is headless: the CLI and the MCP server. The visual interface comes with it: run `ax admin`. The installer downloads a published binary for your operating system and CPU. You do not clone the repository or build ax for this.
 
+![The installed ax: one program, headless](/screenshots/cli-installer-version.png)
+
 ax is a **native Rust binary**. No Node.js and no Rust toolchain are required.
+
+![ax doctor --capabilities: what the one binary can do](/screenshots/cli-doctor-capabilities.png)
 
 <small>Every release archive carries a GitHub artifact attestation. See [Check where an archive was built](#check-where-an-archive-was-built).</small>
 
@@ -22,11 +26,15 @@ ax is a **native Rust binary**. No Node.js and no Rust toolchain are required.
 
 Headless ax is `ax`: CLI and MCP server, without a built-in interface, desktop client or self-update. It is released for Linux, macOS and Windows, on x64 and arm64: Linux from v10.1.1, macOS and Windows from v10.1.3. In WSL2 it is the Linux binary. Use it on a workstation, a server, a Vercel Sandbox, an Azure Container Apps job, a CI runner or another machine without a screen.
 
+![install-slim.sh installing the newest release](/screenshots/cli-installer-run.png)
+
 ```bash
 curl -fsSL https://getax.wenneker.io/install-slim.sh | sh
 ```
 
 The same command works in a Linux shell, in a WSL2 distribution and in the macOS Terminal. On Windows itself, run this in PowerShell:
+
+![The install commands on getax.wenneker.io](/screenshots/home-install-desktop.png)
 
 ```powershell
 irm https://getax.wenneker.io/install-slim.ps1 | iex
@@ -34,7 +42,11 @@ irm https://getax.wenneker.io/install-slim.ps1 | iex
 
 The installer picks the binary for the system and CPU and puts it in `/usr/local/bin` as root, otherwise in `~/.local/bin`; on Windows in `%LOCALAPPDATA%\ax-slim\bin`, which it adds to your user `PATH`. It does not configure agents and does not create an `~/.ax` install tree. Headless ax never updates itself: run the installer again to upgrade. On a machine that still runs the full ax, it replaces the full ax (see below), and it tells you when another `ax` comes first on `PATH`. Options such as `--version`, `--bin-dir` and `--uninstall` are in [Headless ax](/guides/headless-ax/#install).
 
+![install-slim.sh --help: --version, --bin-dir and --uninstall](/screenshots/cli-installer-help.png)
+
 With [Chocolatey](https://community.chocolatey.org/packages/ax-agent) on Windows, the package is `ax-agent`:
+
+![The PowerShell installer on Windows](/screenshots/install-slim-ps1-rollback.png)
 
 ```powershell
 choco install ax-agent -y
@@ -44,6 +56,10 @@ choco upgrade ax-agent -y
 Chocolatey installs `ax.exe` in its own package folder and puts an `ax` shim on `PATH`; `choco uninstall ax-agent` removes both. Each release is packaged automatically and is listed on Chocolatey once its moderators have approved that version. Use one way to install per machine: Chocolatey or `install-slim.ps1`.
 
 With [Homebrew](https://brew.sh) on macOS and Linux, from the tap `garywenneker/ax`:
+
+![ax doctor --help: checks after any way of installing](/screenshots/cli-help-doctor.png)
+
+![The install commands on a phone](/screenshots/home-install-mobile.png)
 
 ```bash
 brew install garywenneker/ax/ax
@@ -61,9 +77,15 @@ The formula installs the same release archive as `install-slim.sh`, checked agai
 
 Ax is numbered by year, with a build number inside the year: `2026.1.0`, `2026.2.0`, `2026.3.0`, and `2027.1.0` for the first build of the next year. New builds come out between larger changes, and each build raises the build number by one. A fix on top of a build raises the last part (`2026.3.1`). Headless ax and `ax-admin` carry the same number. `ax version` prints it, for example `ax 2026.1.0 (headless)`. To install a specific build, pass `--version v2026.1.0`.
 
+![Settings > Status: the version of ax and the interface](/screenshots/ax-admin-page-system-settings-section-status.png)
+
+![install-slim.sh --version: one specific build](/screenshots/cli-installer-pinned.png)
+
 ### Containers and the cloud
 
 To run it in the cloud without installing anything locally, deploy it as a hosted remote MCP server for one repository:
+
+![ax mcp remote --help: the hosted remote MCP server](/screenshots/cli-help-mcp-remote.png)
 
 <div class="ax-deploy-row">
 <a class="ax-deploy" data-provider="azure" href="https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fgetax.wenneker.io%2Fdeploy%2Fazure%2Fcontainer-apps%2Fazuredeploy.json" target="_blank" rel="noopener noreferrer">Deploy to Azure</a>
@@ -73,6 +95,8 @@ To run it in the cloud without installing anything locally, deploy it as a hoste
 
 See [Deploy to the cloud](/guides/headless-ax/#deploy-to-the-cloud) for what each button creates and the API key it needs, and [Headless ax](/guides/headless-ax/) for options, container images, an Azure job that indexes once, and Vercel Sandbox.
 
+![ax mcp remote serve --help: the server a cloud deploy runs](/screenshots/cli-help-mcp-remote-serve.png)
+
 <a id="ax-admin-separate-application"></a>
 
 <a id="2-install-ax-admin-on-windows-macos-and-linux"></a>
@@ -81,13 +105,19 @@ See [Deploy to the cloud](/guides/headless-ax/#deploy-to-the-cloud) for what eac
 
 The visual interface comes with headless ax. Start it with:
 
+![The interface served by ax admin](/screenshots/ax-admin-in-ax.png)
+
 ```bash
 ax admin
 ```
 
 The first start downloads the pages of the interface (about 0.8 MB) from the release of your ax version and checks them. Later starts need no network. The interface opens in your browser on `http://127.0.0.1:7080/`.
 
+![ax admin --help](/screenshots/cli-help-admin.png)
+
 It manages an Ax through its remote MCP address, so that Ax must run `ax mcp remote serve`. See [ax-admin](/guides/remote-admin/) for the connect screen and the pages, [`ax admin` in headless ax](/guides/remote-admin/#ax-admin-in-headless-ax) for the options and a computer without internet, and [Remote MCP](/guides/remote-mcp/) for the server side. On a computer without `ax`, see [Separate ax-admin program (optional)](/guides/remote-admin/#separate-ax-admin-program-optional).
+
+![The connect screen: the remote MCP address of an Ax](/screenshots/ax-admin-connect.png)
 
 <a id="3-macos-and-windows-ax-today"></a>
 <a id="3-the-full-ax"></a>
@@ -103,17 +133,23 @@ The full ax, with the built-in Command Center, is not released any more. On a ma
 The installers replace the full ax, stop its programs, remove its program folders (`~/.ax/current` and `~/.ax/versions`, or `%LOCALAPPDATA%\ax\current` on Windows) and run `ax init --all`, so agent hooks and MCP configurations start headless ax. Projects, memories and settings stay. Headless ax uses the same database schema and brings an older database up to date when it opens it. See [Headless ax and ax-admin](/guides/phase-out/).
 :::
 
+![ax upgrade --help](/screenshots/cli-help-upgrade.png)
+
 <a id="2-run-ax-install"></a>
 
 ## 3. Run ax install
 
 Connect ax to the editor or agent you already use:
 
+![ax install --help](/screenshots/cli-help-install.png)
+
 ```bash
 ax install
 ```
 
 This is the step that wires ax in. `install-slim.sh` and `install-slim.ps1` only install the binary, so you run `ax install` yourself. The command:
+
+![ax install --yes](/screenshots/cli-install-yes.png)
 
 - Detects **Claude Code**, **Cursor**, **Codex CLI**, **opencode**, **Hermes Agent**, **Gemini CLI**, **Antigravity IDE**, and **Kiro**.
 - Writes each agent's MCP config (`ax serve --mcp`).
@@ -122,11 +158,17 @@ This is the step that wires ax in. `install-slim.sh` and `install-slim.ps1` only
 
 `ax install` connects your agent. It does not set up a project. After `ax install`, run `ax init` in each directory where you want to use ax.
 
+![ax init in a project, the step after ax install](/screenshots/cli-init.png)
+
 Restart your agent after this so it loads the MCP config.
+
+![~/.ax/config.json, created by ax install](/screenshots/cli-config-scaffold.png)
 
 ### CLI-only (no MCP)
 
 If your agent must not load MCP — or you want instruction files without server configs:
+
+![ax install --mode cli-only](/screenshots/cli-install-cli-only.png)
 
 ```bash
 ax install --mode cli-only
@@ -134,11 +176,15 @@ ax install --mode cli-only
 
 That seeds Cursor, VS Code/Copilot, Windsurf, Continue, Claude, Gemini, Cline/Antigravity, and shared `AGENTS.md` rules/skills. It does **not** write MCP JSON, plugins, daemons, or IDE hooks. See [CLI-only mode](/guides/cli-only/).
 
+![The skills it seeds, listed by ax policy skills](/screenshots/cli-policy-skills.png)
+
 <a id="from-the-command-center"></a>
 
 ### One agent at a time
 
 To connect one IDE or agent, name it with `--target`:
+
+![ax install --target cursor](/screenshots/cli-install-target.png)
 
 ```bash
 ax install --target cursor
@@ -146,6 +192,8 @@ ax install --target vscode
 ```
 
 Ids are case-insensitive and the flag can be repeated. `ax install --all` configures every supported agent, not only the detected ones. `ax uninstall` removes the ax entries from the agent MCP configuration files again. After each run the command reports what it wrote; reload the IDE window or restart the agent so it picks up the change. See [`ax install`](/reference/cli/#ax--ax-install) for every flag and [Integrations](/reference/integrations/) for the file each agent uses.
+
+![ax install --yes --all](/screenshots/cli-install-all.png)
 
 ### Non-interactive (scripting / CI)
 
@@ -169,6 +217,8 @@ ax install --yes --path ~/code/my-app         # workspace MCP files for that pro
 
 After `ax install`, run `ax init` in each directory where you want to use ax:
 
+![ax init --help](/screenshots/cli-help-init.png)
+
 ```bash
 cd your-project
 ax init
@@ -176,11 +226,19 @@ ax init
 
 Do this again in every other directory where you want ax. You do not run `ax init --all`.
 
+![ax status in the next project](/screenshots/cli-status.png)
+
 `ax init` creates `.ax/` (SQLite index + lock file) and runs a full index in one step. It also creates `.agents/rules/` and `.agents/skills/` with the default rules and skills of the [policy engine](/guides/policy-engine/). It asks which stacks and which IDEs to set up. Both choices are saved in `ax.json` and pre-checked on the next run. Unchecking an IDE you chose before removes ax from it. See [`ax init`](/reference/cli/#ax-init-path) for details.
+
+![What ax init created: .ax and the agents folder](/screenshots/cli-init-files.png)
+
+![ax.json after ax init: the stacks and IDEs chosen](/screenshots/cli-init-axjson.png)
 
 ## Supported platforms
 
 Every release ships six headless ax binaries: Linux, macOS and Windows, each on x64 and arm64. Headless ax is also published as container images. `ax admin` brings the visual interface on each of them.
+
+![ax version: the headless build](/screenshots/cli-version.png)
 
 | Program and platform | Architectures | Install |
 |---|---|---|
@@ -190,6 +248,8 @@ Every release ships six headless ax binaries: Linux, macOS and Windows, each on 
 | ax, headless: Windows | x64, arm64 | `install-slim.ps1` ([guide](/guides/headless-ax/#windows)) |
 
 The headless ax binaries for Linux are static and run on any distribution.
+
+![ax mcp remote status on a machine without a screen](/screenshots/cli-remote-status.png)
 
 WSL2 notes:
 
@@ -201,6 +261,10 @@ WSL2 notes:
 
 Every archive on every platform carries a GitHub artifact attestation and a Sigstore signature; the Windows programs carry no Authenticode signature. The installers check the signature themselves when [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) is installed or the GitHub CLI is signed in; set `AX_VERIFY=require` to refuse an install they cannot check:
 
+![ax mcp remote key --help](/screenshots/cli-help-mcp-remote-key.png)
+
+![AX_VERIFY=require refuses an install it cannot check](/screenshots/cli-installer-verify.png)
+
 ```bash
 curl -fsSL https://getax.wenneker.io/install-slim.sh | AX_VERIFY=require sh
 ```
@@ -210,6 +274,8 @@ See [Signatures and privacy](/reference/code-signing/#what-the-installers-check)
 ### Download an archive by hand
 
 The installers download from [GitHub Releases](https://github.com/GaryWenneker/ax/releases/latest) and check the archive against the release's `SHA256SUMS`. To fetch an archive yourself, take the one for your program, system and CPU:
+
+![An archive downloaded, checked against SHA256SUMS and run](/screenshots/cli-download-by-hand.png)
 
 | Program | Archives |
 |---|---|
@@ -226,6 +292,8 @@ tar -xzf ax-slim-linux-x64.tar.gz
 
 Each `ax-slim-…` archive holds one folder with one program, `ax` (or `ax.exe`). Put it in a directory on your `PATH`. The release also has archives of the [separate ax-admin program](/guides/remote-admin/#separate-ax-admin-program-optional), for a computer without `ax`.
 
+![install-admin.sh --help: the separate ax-admin program](/screenshots/cli-installer-admin-help.png)
+
 #### Check where an archive was built
 
 Every release archive carries a GitHub artifact attestation: signed build provenance that ties it to the Release workflow run and the `main` commit it was built from. With the [GitHub CLI](https://cli.github.com/):
@@ -236,6 +304,10 @@ gh attestation verify ax-slim-linux-x64.tar.gz --repo GaryWenneker/ax
 
 The command fails for an archive that was not built by that workflow, or that was changed afterwards. Every archive also has a Sigstore signature (`<archive>.sigstore.json`) that `cosign` checks; see [Signatures and privacy](/reference/code-signing/).
 
+![The tools of the checked ax](/screenshots/cli-tool-list.png)
+
+![ax uninstall --help](/screenshots/cli-help-uninstall.png)
+
 ## Uninstall
 
 ```bash
@@ -245,11 +317,15 @@ ax uninit [path]      # remove .ax/ from a project (asks first; --yes in scripts
 
 To remove the headless binary itself, run its installer with `--uninstall`:
 
+![install-slim.sh --uninstall](/screenshots/cli-installer-uninstall.png)
+
 ```bash
 curl -fsSL https://getax.wenneker.io/install-slim.sh | sh -s -- --uninstall
 ```
 
 `ax admin` keeps saved connections in `~/.ax-admin` and the pages it downloaded in `~/.ax-admin/ui/`. Remove that folder too if you no longer need them.
+
+![ax admin connections: what ~/.ax-admin holds](/screenshots/cli-admin-connections.png)
 
 Installed with Chocolatey, remove it with Chocolatey:
 
@@ -258,6 +334,10 @@ choco uninstall ax-agent -y
 ```
 
 Installed with Homebrew, remove it with Homebrew:
+
+![Saved connections in ax admin, kept in ~/.ax-admin](/screenshots/ax-admin-connections.png)
+
+![ax uninit --help](/screenshots/cli-help-uninit.png)
 
 ```bash
 brew uninstall ax
@@ -278,6 +358,10 @@ ax admin version
 
 `ax version` ends in `(headless)`. `ax admin version` names the version of the interface in your `ax`. ax does not update itself: run the installer again to upgrade. The interface comes along with each new `ax`. To install a specific release, pass `--version` (`-Version` in PowerShell) or set `AX_VERSION`:
 
+![ax statusline --help](/screenshots/cli-help-statusline.png)
+
+![ax admin version](/screenshots/cli-admin-version.png)
+
 ```bash
 curl -fsSL https://getax.wenneker.io/install-slim.sh | sh -s -- --version v2026.1.0
 ```
@@ -291,3 +375,8 @@ $env:AX_VERSION = 'v2026.1.0'; irm https://getax.wenneker.io/install-slim.ps1 | 
 Building from source is for when you need the current `main` tree instead of a published binary. A beginning install does not need this. See [Build it yourself](/guides/headless-ax/#build-it-yourself) for headless ax.
 
 **Problems with an installation?** See [Troubleshooting](/troubleshooting/).
+
+![Environments: the Ax an install connects to](/screenshots/ax-admin-page-system-environments.png)
+
+
+![ax doctor: the first check when an installation misbehaves](/screenshots/cli-doctor.png)

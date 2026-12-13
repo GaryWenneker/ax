@@ -5,6 +5,8 @@ description: Where to go once ax is installed and indexing.
 
 You've got ax installed and a graph built. Here's where to go next.
 
+![ax impact --help: one of the next commands to try](/screenshots/cli-help-impact.png)
+
 ## Understand the model
 
 - [How It Works](/core-concepts/how-it-works/) — extraction, storage, resolution, sync, policy, and memory.
@@ -61,6 +63,8 @@ You've got ax installed and a graph built. Here's where to go next.
 ## Full ax (not released)
 
 These pages describe parts that only the full ax has. They stay available for installations that still run the full ax.
+
+![Architecture in AX Admin, part of headless ax](/screenshots/ax-admin-page-code-architecture.png)
 
 - [Command Center](/guides/command-center/) — policy, graph, memory, logging, and the /ship quality-gate dashboard of the full ax.
 - [Share Command Center](/guides/share/) — LAN token share, PWA, live action stream.
