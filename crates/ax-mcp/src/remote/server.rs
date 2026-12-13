@@ -193,6 +193,9 @@ pub struct RemoteState {
     /// Per (principal id, project id): the engine of its stateless requests.
     /// Kept apart from `sessions`, so modern traffic never uses up the legacy cap.
     modern: Arc<Mutex<HashMap<HandleOwner, ModernEngine>>>,
+    /// Spare engines for an observer's reads (ax-admin), per principal and
+    /// project: see [`observer_lane`].
+    observer_lanes: Arc<Mutex<HashMap<HandleOwner, Vec<Arc<Mutex<SessionEngine>>>>>>,
     /// Per principal id: when its rate window opened and the requests in it.
     modern_rate: Arc<std::sync::Mutex<HashMap<String, (Instant, u32)>>>,
     modern_rate_limit: u32,
@@ -242,6 +245,7 @@ impl RemoteState {
             verifier,
             sessions: Arc::new(Mutex::new(HashMap::new())),
             modern: Arc::new(Mutex::new(HashMap::new())),
+            observer_lanes: Arc::new(Mutex::new(HashMap::new())),
             modern_rate: Arc::default(),
             modern_rate_limit: MODERN_REQUESTS_PER_MINUTE,
             handles: Arc::default(),
@@ -2225,6 +2229,7 @@ async fn post_request(
     let mut timeout = TOOL_TIMEOUT;
     let mut mutation = None;
     let mut shared = None;
+    let engine = observer_lane(&state, &principal, &project, event_source, &request, engine).await;
     let (mut engine, permit) = match engine.clone().try_lock_owned() {
         Ok(guard) => (guard, permit),
         Err(_) => {
@@ -3072,6 +3077,60 @@ async fn modern_engine(
             engine: engine.clone(),
         },
     );
+    engine
+}
+
+/// Spare engines an observer's reads may use beside its session's own.
+const OBSERVER_LANES: usize = 3;
+
+/// The engine a request runs on. One connection's calls share one engine and
+/// run one after another. A page in ax-admin asks for several figures at once,
+/// so an observer's read-only call that finds its engine busy runs on a spare
+/// one instead (up to [`OBSERVER_LANES`]). Its reads record nothing and keep no
+/// chat, so no state is split. Writes and agents' calls stay on their engine.
+async fn observer_lane(
+    state: &RemoteState,
+    principal: &Principal,
+    project: &Project,
+    source: crate::event_source::EventSource,
+    request: &JsonRpcRequest,
+    engine: Arc<Mutex<SessionEngine>>,
+) -> Arc<Mutex<SessionEngine>> {
+    if source != crate::event_source::EventSource::Observer || request.method != "tools/call" {
+        return engine;
+    }
+    let params = request.params.as_ref();
+    let name = params
+        .and_then(|p| p.get("name"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let args = params
+        .and_then(|p| p.get("arguments"))
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    if !crate::event_source::read_only_call(name, &args) || engine.try_lock().is_ok() {
+        return engine;
+    }
+    let mut lanes = state.observer_lanes.lock().await;
+    if lanes.len() >= MAX_SESSIONS {
+        lanes.retain(|_, lane| lane.iter().any(|e| Arc::strong_count(e) > 1));
+    }
+    let lane = lanes
+        .entry((principal.id.clone(), project.id.clone()))
+        .or_default();
+    if let Some(free) = lane.iter().find(|e| e.try_lock().is_ok()) {
+        return free.clone();
+    }
+    if lane.len() < OBSERVER_LANES {
+        let mut spare = McpEngine::for_remote(project.root.clone());
+        spare.set_event_source(source);
+        let spare = Arc::new(Mutex::new(SessionEngine {
+            engine: spare,
+            current_chat: None,
+        }));
+        lane.push(spare.clone());
+        return spare;
+    }
     engine
 }
 
