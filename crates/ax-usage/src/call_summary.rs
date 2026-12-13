@@ -63,11 +63,26 @@ pub struct CallRow {
     pub cache_hit: bool,
     /// The lookup found nothing (`(no matches)` in the answer).
     pub no_match: bool,
+    /// The repo area most of the answer's file paths are in (`crates/ax-usage`,
+    /// `site`), when the answer names files.
+    pub area: Option<String>,
+    /// The language most of those files are in (`Rust`, `TypeScript`).
+    pub language: Option<String>,
     /// Tokens of the request the agent wrote, when the log kept it.
     pub request_tokens: Option<i64>,
 }
 
 impl CallRow {
+    /// The area this call's saving is filed under; `(no files)` without paths.
+    pub fn area_key(&self) -> &str {
+        self.area.as_deref().unwrap_or("(no files)")
+    }
+
+    /// The language this call's saving is filed under.
+    pub fn language_key(&self) -> &str {
+        self.language.as_deref().unwrap_or("(no files)")
+    }
+
     /// Which kind of saving this call is; see the module docs.
     pub fn kind(&self) -> &'static str {
         if self.cache_hit {
@@ -137,6 +152,9 @@ pub struct Bucket {
     pub saved_by_tool: std::collections::BTreeMap<String, i64>,
     pub saved_by_agent: std::collections::BTreeMap<String, i64>,
     pub saved_by_transport: std::collections::BTreeMap<String, i64>,
+    /// By the repo area and the language of the files the answer named.
+    pub saved_by_area: std::collections::BTreeMap<String, i64>,
+    pub saved_by_language: std::collections::BTreeMap<String, i64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -216,6 +234,9 @@ pub struct CallSummary {
     pub by_agent: Vec<SavingGroup>,
     /// The `TOP_SESSIONS` sessions that saved most, then `other`.
     pub by_session: Vec<SavingGroup>,
+    /// By the repo area and the language of the files the answers named.
+    pub by_area: Vec<SavingGroup>,
+    pub by_language: Vec<SavingGroup>,
     pub flow: TokenFlow,
 }
 
@@ -277,6 +298,7 @@ pub fn summarize(rows: &[CallRow], internal_calls: i64, buckets: usize) -> CallS
     let mut savers: Vec<i64> = Vec::new();
     let (mut kinds, mut transports, mut agents, mut sessions) =
         (Groups::new(), Groups::new(), Groups::new(), Groups::new());
+    let (mut areas, mut languages) = (Groups::new(), Groups::new());
     for row in rows {
         let saved = row.saved();
         s.from = Some(s.from.map_or(row.at, |f| f.min(row.at)));
@@ -312,6 +334,8 @@ pub fn summarize(rows: &[CallRow], internal_calls: i64, buckets: usize) -> CallS
         t.without_ax += row.without_ax();
         t.saved += saved;
         add_to(&mut kinds, row.kind(), None, row, saved);
+        add_to(&mut areas, row.area_key(), None, row, saved);
+        add_to(&mut languages, row.language_key(), None, row, saved);
         add_to(&mut transports, &row.transport, None, row, saved);
         add_to(
             &mut agents,
@@ -364,7 +388,109 @@ pub fn summarize(rows: &[CallRow], internal_calls: i64, buckets: usize) -> CallS
     s.by_transport = most_saved(transports);
     s.by_agent = most_saved(agents);
     s.by_session = top_and_other(most_saved(sessions), TOP_SESSIONS);
+    s.by_area = most_saved(areas);
+    s.by_language = most_saved(languages);
     s
+}
+
+/// A path's repo area: the first two segments under a folder that holds
+/// packages (`crates/ax-usage`, `packages/web`), else the first segment;
+/// `(root)` for a file at the top.
+pub fn area_of(path: &str) -> String {
+    let parts: Vec<&str> = path.trim_start_matches("./").split('/').collect();
+    match parts.as_slice() {
+        [_] | [] => "(root)".into(),
+        [first, second, _, ..]
+            if matches!(
+                *first,
+                "crates" | "packages" | "apps" | "libs" | "services" | "plugins"
+            ) =>
+        {
+            format!("{first}/{second}")
+        }
+        [first, ..] => (*first).to_string(),
+    }
+}
+
+/// The language of a file, by its extension.
+pub fn language_of(path: &str) -> Option<String> {
+    let ext = path.rsplit_once('.')?.1.to_ascii_lowercase();
+    let name = match ext.as_str() {
+        "rs" => "Rust",
+        "ts" | "tsx" | "mts" | "cts" => "TypeScript",
+        "js" | "jsx" | "mjs" | "cjs" => "JavaScript",
+        "py" => "Python",
+        "go" => "Go",
+        "java" | "kt" => "JVM",
+        "cs" => "C#",
+        "c" | "h" | "cc" | "cpp" | "hpp" => "C/C++",
+        "swift" => "Swift",
+        "rb" => "Ruby",
+        "php" => "PHP",
+        "md" | "mdx" => "Markdown",
+        "css" | "scss" | "html" | "astro" | "vue" | "svelte" => "Web markup",
+        "json" | "toml" | "yaml" | "yml" => "Config",
+        "sh" | "bash" | "zsh" | "ps1" => "Shell",
+        "sql" => "SQL",
+        _ => return None,
+    };
+    Some(name.into())
+}
+
+/// The file paths an answer names (`dir/file.ext`, as in `path:12-40` or
+/// `path::Symbol`), each once.
+pub fn paths_in(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for raw in text.split(|c: char| {
+        c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']' | '`' | '"' | '\'' | ',')
+    }) {
+        let token = raw.split("::").next().unwrap_or("");
+        let token = token
+            .split(':')
+            .next()
+            .unwrap_or("")
+            .trim_end_matches(['.', ';']);
+        if !token.contains('/') || token.contains("//") || token.starts_with('/') && token.len() < 3
+        {
+            continue;
+        }
+        let Some((_, ext)) = token.rsplit_once('.') else {
+            continue;
+        };
+        if ext.is_empty() || ext.len() > 6 || !ext.chars().all(|c| c.is_ascii_alphanumeric()) {
+            continue;
+        }
+        if language_of(token).is_none() {
+            continue;
+        }
+        let token = token.to_string();
+        if !out.contains(&token) {
+            out.push(token);
+        }
+    }
+    out
+}
+
+/// The value most `items` share; ties go to the first seen.
+fn most_common(items: impl Iterator<Item = String>) -> Option<String> {
+    let mut counts: Vec<(String, usize)> = Vec::new();
+    for item in items {
+        match counts.iter_mut().find(|(k, _)| *k == item) {
+            Some((_, n)) => *n += 1,
+            None => counts.push((item, 1)),
+        }
+    }
+    let best = counts.iter().map(|(_, n)| *n).max()?;
+    counts.into_iter().find(|(_, n)| *n == best).map(|(k, _)| k)
+}
+
+/// The main area and language of an answer, from the paths it names.
+pub fn area_and_language(text: &str) -> (Option<String>, Option<String>) {
+    let paths = paths_in(text);
+    (
+        most_common(paths.iter().map(|p| area_of(p))),
+        most_common(paths.iter().filter_map(|p| language_of(p))),
+    )
 }
 
 /// The middle value of sorted `values`; with an even count the mean of the
@@ -414,6 +540,12 @@ fn timeline(rows: &[CallRow], count: usize) -> Vec<Bucket> {
             *b.saved_by_transport
                 .entry(row.transport.clone())
                 .or_default() += saved;
+            *b.saved_by_area
+                .entry(row.area_key().to_string())
+                .or_default() += saved;
+            *b.saved_by_language
+                .entry(row.language_key().to_string())
+                .or_default() += saved;
         }
     }
     out
@@ -426,8 +558,7 @@ macro_rules! columns {
          (SELECT s.agent FROM ax_session s WHERE s.session_id = mcp_call_log.session_id LIMIT 1), \
          session_id, \
          (SELECT s.title FROM ax_session s WHERE s.session_id = mcp_call_log.session_id LIMIT 1), \
-         CASE WHEN response_preview LIKE '[ax cache hit]%' THEN 1 \
-              WHEN response_preview LIKE '%(no matches)%' THEN 2 ELSE 0 END, \
+         response_preview, \
          request_preview"
     };
 }
@@ -454,7 +585,7 @@ pub async fn call_log_summary(
         Option<String>,
         Option<String>,
         Option<String>,
-        i64,
+        Option<String>,
         Option<String>,
     );
     let (rows, internal): (Vec<Row>, i64) = match scope {
@@ -522,28 +653,34 @@ pub async fn call_log_summary(
                 agent,
                 session_id,
                 session_title,
-                answer_mark,
+                answer,
                 request,
-            )| CallRow {
-                id,
-                at,
-                tool,
-                ok,
-                duration_ms,
-                response_tokens: response,
-                savings_eligible: eligible,
-                tokens_saved: saved,
-                counterfactual_files: files,
-                counterfactual_tokens: without,
-                transport,
-                agent: agent.filter(|a| !a.is_empty()),
-                session_id: session_id.filter(|s| !s.is_empty()),
-                session_title: session_title.filter(|t| !t.is_empty()),
-                cache_hit: answer_mark == 1,
-                no_match: answer_mark == 2,
-                request_tokens: request
-                    .filter(|r| !r.is_empty())
-                    .map(|r| crate::tokenizer::count_tokens(&r) as i64),
+            )| {
+                let answer = answer.unwrap_or_default();
+                let (area, language) = area_and_language(&answer);
+                CallRow {
+                    id,
+                    at,
+                    tool,
+                    ok,
+                    duration_ms,
+                    response_tokens: response,
+                    savings_eligible: eligible,
+                    tokens_saved: saved,
+                    counterfactual_files: files,
+                    counterfactual_tokens: without,
+                    transport,
+                    agent: agent.filter(|a| !a.is_empty()),
+                    session_id: session_id.filter(|s| !s.is_empty()),
+                    session_title: session_title.filter(|t| !t.is_empty()),
+                    cache_hit: answer.starts_with("[ax cache hit]"),
+                    no_match: answer.contains("(no matches)"),
+                    area,
+                    language,
+                    request_tokens: request
+                        .filter(|r| !r.is_empty())
+                        .map(|r| crate::tokenizer::count_tokens(&r) as i64),
+                }
             },
         )
         .collect();
@@ -675,6 +812,8 @@ mod tests {
                 &b.saved_by_tool,
                 &b.saved_by_agent,
                 &b.saved_by_transport,
+                &b.saved_by_area,
+                &b.saved_by_language,
             ] {
                 assert_eq!(
                     split.values().sum::<i64>(),
@@ -749,6 +888,28 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_is_filed_under_the_area_and_language_most_of_its_files_share() {
+        let answer = "Search: fetch (3)\n- crates/ax-usage/src/a.rs::f — crates/ax-usage/src/a.rs:1-9 (Function)\n\
+                      - crates/ax-usage/src/b.rs:4-8\n- site/src/x.ts::g — site/src/x.ts:2-3";
+        assert_eq!(
+            paths_in(answer),
+            vec![
+                "crates/ax-usage/src/a.rs",
+                "crates/ax-usage/src/b.rs",
+                "site/src/x.ts"
+            ]
+        );
+        assert_eq!(
+            area_and_language(answer),
+            (Some("crates/ax-usage".into()), Some("Rust".into()))
+        );
+        assert_eq!(area_of("README.md"), "(root)");
+        assert_eq!(area_of("scripts/npm-shim.js"), "scripts");
+        assert_eq!(area_and_language("(no matches)"), (None, None));
+        assert!(paths_in("see https://example.com/a.js").is_empty());
+    }
+
+    #[test]
     fn a_lookup_that_found_nothing_is_its_own_kind() {
         let row = CallRow {
             no_match: true,
@@ -778,6 +939,8 @@ mod tests {
         for (name, groups) in [
             ("kind", &s.by_kind),
             ("transport", &s.by_transport),
+            ("area", &s.by_area),
+            ("language", &s.by_language),
             ("agent", &s.by_agent),
             ("session", &s.by_session),
         ] {

@@ -503,8 +503,9 @@ export function budgetMoney(usd: number | null, settings: BudgetSettings | null)
 export interface SummaryToolSaving { tool: string; calls: number; sent: number; withoutAx: number; saved: number; percent: number }
 export interface SummaryToolUse { tool: string; calls: number; errors: number; tokens: number; saved: number }
 /** How a slice's saved tokens split; each split adds up to the slice's `saved`. Empty from an older ax. */
-export type ChartSplit = 'kind' | 'tool' | 'agent' | 'transport';
-export const CHART_SPLITS: readonly ChartSplit[] = ['kind', 'tool', 'agent', 'transport'];
+export type ChartSplit = 'area' | 'language' | 'tool' | 'kind' | 'agent' | 'transport';
+/** Area first: most saving is "files not read", and where those files are is the split that tells most. */
+export const CHART_SPLITS: readonly ChartSplit[] = ['area', 'language', 'tool', 'kind', 'agent', 'transport'];
 export interface SummaryBucket { start: number; end: number; saved: number; sent: number; calls: number; savedBy: Record<ChartSplit, Record<string, number>> }
 
 /** The Usage page's figures for one period, totalled by ax over every call of it. */
@@ -532,6 +533,9 @@ export interface CallSummary {
   byTransport: SavingGroup[];
   byAgent: SavingGroup[];
   bySession: SavingGroup[];
+  /** By the repo area and the language of the files the answers named. */
+  byArea: SavingGroup[];
+  byLanguage: SavingGroup[];
   flow: TokenFlow | null;
 }
 
@@ -540,9 +544,9 @@ export interface SavingGroup { key: string; label: string; calls: number; sent: 
 /** Tokens by direction: inbound into the agent's context, outbound from the agent. */
 export interface TokenFlow { inboundSent: number; inboundWithoutAx: number; outboundRequest: number; outboundKnownCalls: number }
 
-export type Breakdown = 'kind' | 'flow' | 'tool' | 'agent' | 'session' | 'transport';
-export const BREAKDOWNS: readonly Breakdown[] = ['kind', 'flow', 'tool', 'agent', 'session', 'transport'];
-const BREAKDOWN_LABELS: Record<Breakdown, string> = { kind: 'Kind', flow: 'In / out', tool: 'Tool', agent: 'Agent', session: 'Session', transport: 'MCP / CLI' };
+export type Breakdown = 'area' | 'language' | 'kind' | 'flow' | 'tool' | 'agent' | 'session' | 'transport';
+export const BREAKDOWNS: readonly Breakdown[] = ['area', 'language', 'tool', 'kind', 'flow', 'agent', 'session', 'transport'];
+const BREAKDOWN_LABELS: Record<Breakdown, string> = { area: 'Area', language: 'Language', kind: 'Kind', flow: 'In / out', tool: 'Tool', agent: 'Agent', session: 'Session', transport: 'MCP / CLI' };
 export const breakdownLabel = (b: Breakdown): string => BREAKDOWN_LABELS[b];
 
 const GROUP_LABELS: Record<string, string> = {
@@ -554,6 +558,8 @@ const GROUP_LABELS: Record<string, string> = {
   cli: 'CLI',
   unknown: 'Unknown (call without a session)',
   none: 'No session',
+  '(no files)': 'No files named',
+  '(root)': 'Top folder',
 };
 
 /** A readable name for a group key: the server's label, a known key, or the key itself. */
@@ -650,12 +656,14 @@ export function callSummaryFrom(structured: unknown): CallSummary | null {
     busiest: rows(s.busiest).filter((t) => str(t.tool)).map((t) => ({ tool: str(t.tool), calls: n(t.calls), errors: n(t.errors), tokens: n(t.tokens), saved: n(t.saved) })),
     timeline: rows(s.timeline).map((b) => ({
       start: n(b.start), end: n(b.end), saved: n(b.saved), sent: n(b.sent), calls: n(b.calls),
-      savedBy: { kind: counts(b.savedByKind), tool: counts(b.savedByTool), agent: counts(b.savedByAgent), transport: counts(b.savedByTransport) },
+      savedBy: { area: counts(b.savedByArea), language: counts(b.savedByLanguage), kind: counts(b.savedByKind), tool: counts(b.savedByTool), agent: counts(b.savedByAgent), transport: counts(b.savedByTransport) },
     })),
     byKind: groupsFrom(s.byKind),
     byTransport: groupsFrom(s.byTransport),
     byAgent: groupsFrom(s.byAgent),
     bySession: groupsFrom(s.bySession),
+    byArea: groupsFrom(s.byArea),
+    byLanguage: groupsFrom(s.byLanguage),
     flow: flowFrom(s.flow),
   };
 }

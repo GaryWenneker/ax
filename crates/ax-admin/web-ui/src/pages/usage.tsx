@@ -192,10 +192,10 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
   const canEditBudget = proMode && has('ax_budget') && budget?.settings != null;
   const logs = has('ax_logs');
   const subscription = budget?.settings?.billing === 'subscription';
-  const [storedBreakdown, setBreakdown] = usePersistentState<Breakdown>('usage:breakdown', 'kind');
-  const breakdown: Breakdown = BREAKDOWNS.includes(storedBreakdown) ? storedBreakdown : 'kind';
-  const [storedSplit, setChartSplit] = usePersistentState<ChartSplit>('usage:chart-split', 'kind');
-  const chartSplit: ChartSplit = CHART_SPLITS.includes(storedSplit) ? storedSplit : 'kind';
+  const [storedBreakdown, setBreakdown] = usePersistentState<Breakdown>('usage:breakdown-v2', 'area');
+  const breakdown: Breakdown = BREAKDOWNS.includes(storedBreakdown) ? storedBreakdown : 'area';
+  const [storedSplit, setChartSplit] = usePersistentState<ChartSplit>('usage:chart-split-v2', 'area');
+  const chartSplit: ChartSplit = CHART_SPLITS.includes(storedSplit) ? storedSplit : 'area';
   /** Drill-downs: a tool opens the call log on that tool, a session the Sessions page on it. */
   const openTool = (tool: string) => nav.go('activity-logs', `tool:${tool}`);
   const openSession = (id: string) => nav.go('memory-sessions', id);
@@ -292,7 +292,7 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
                   groups={groupsFor(s, breakdown)}
                   summary={s}
                   what={breakdownLabel(breakdown).toLowerCase()}
-                  mono={breakdown === 'tool' || breakdown === 'session'}
+                  mono={breakdown === 'tool' || breakdown === 'session' || breakdown === 'area'}
                   open={breakdown === 'tool' ? openTool : breakdown === 'session' ? openSession : undefined}
                 />
               )}
@@ -421,6 +421,8 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
 
 /** Month-to-date list-price cost next to the budget, in the budget's currency. */
 const BREAKDOWN_HINTS: Record<Breakdown, string> = {
+  area: 'Where in the repo the files are that ax answered from instead: the folder most of an answer\'s files sit in.',
+  language: 'The language of the files ax answered from, by the most common one in each answer.',
   kind: 'How each counting call saved: files it did not read or a repeated call from the chat cache. A lookup that found nothing, or an answer that named no files, saves nothing: its tokens are plain use.',
   flow: 'Inbound is what ax put into the agent\'s context; outbound is what the agent wrote to ask.',
   tool: 'Only calls that count toward savings, per tool.',
@@ -433,6 +435,8 @@ const breakdownHint = (b: Breakdown): string => BREAKDOWN_HINTS[b];
 function groupsFor(s: CallSummary, b: Breakdown): SavingGroup[] {
   switch (b) {
     case 'kind': return s.byKind;
+    case 'area': return s.byArea;
+    case 'language': return s.byLanguage;
     case 'tool': return toolGroups(s.perTool);
     case 'agent': return s.byAgent;
     case 'session': return s.bySession;
