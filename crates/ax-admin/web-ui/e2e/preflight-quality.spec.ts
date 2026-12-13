@@ -137,8 +137,8 @@ test('preflight quality: trend, every call in a virtual list, a call in a blade'
   await expect(chart).toContainText('relevance per week');
   await pq.getByRole('radio', { name: 'Daily' }).click();
   await pq.getByRole('radio', { name: 'By agent' }).click();
-  // Every slice of the period is drawn, with its calls as a bar and a gap where no call has a
-  // score; a note under the chart says how many calls have one and why the rest do not.
+  // Every slice of the period is drawn, with its calls as a bar; the line bridges days without a
+  // score with a dashed piece; a note under the chart says how many calls have one and why the rest do not.
   await expect(chart.locator('.pq-calls-bar').first()).toBeVisible();
   await expect(pq.getByTestId('pq-trend-note')).toContainText('calls');
   await expect(pq.getByTestId('pq-scored')).toBeVisible();
@@ -148,6 +148,15 @@ test('preflight quality: trend, every call in a virtual list, a call in a blade'
     await pq.locator('.pq-trend-card').screenshot({ path: path.join(SHOTS, 'ax-admin-detail-preflight-trend.png') });
     await pq.getByTestId('pq-stats').screenshot({ path: path.join(SHOTS, 'ax-admin-detail-preflight-stats.png') });
   }
+
+  // On a short window the page scrolls down to the list, which keeps a height of its own.
+  const size = page.viewportSize();
+  await page.setViewportSize({ width: 1440, height: 640 });
+  await page.locator('.content').evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  await expect(pq.getByTestId('pq-list')).toBeInViewport();
+  expect(await pq.locator('.pq-scroll').evaluate((el) => el.clientHeight)).toBeGreaterThanOrEqual(300);
+  await page.locator('.content').evaluate((el) => { el.scrollTop = 0; });
+  if (size) await page.setViewportSize(size);
 
   // The list: the scrollbar spans every call from the start, only the window is drawn.
   const list = pq.getByTestId('pq-list');

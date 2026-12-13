@@ -38,8 +38,13 @@ export interface QualityRow {
   missing: number;
   missingTokens: number;
   turnCalls: number;
-  /** Later ax calls or a used list show what the agent did: the call has scores. */
+  /** Later ax calls, a used list or the agent's transcript show what the agent did: the call has scores. */
   observed: boolean;
+  /** What the scores rest on: `transcript`, `ax calls` or `none`. */
+  evidence: string;
+  /** Files the turn read and edited with the agent's own tools (from its transcript). */
+  readFiles: number;
+  editedFiles: number;
   /** Share of the reply that was always-apply rules and skills (sized, not scored). */
   policyShare: number | null;
 }
@@ -73,6 +78,9 @@ export function qualityRowFrom(v: unknown): QualityRow | null {
     missingTokens: int(f.missingTokens),
     turnCalls: int(f.turnCalls),
     observed: f.observed === true || num(f.relevance) !== null,
+    evidence: str(f.evidence) ?? (f.observed === true ? 'ax calls' : 'none'),
+    readFiles: int(f.readFiles),
+    editedFiles: int(f.editedFiles),
     policyShare: num(f.policyShare),
   };
 }
@@ -100,13 +108,15 @@ export interface Averages {
   partialCalls: number;
   /** Calls with scores: the others left no trace of what the agent used. */
   observedCalls: number;
+  /** Calls scored from the agent's own transcript of the turn (reads, edits, searches, text). */
+  transcriptCalls: number;
   /** Average share of always-apply policy in what was injected. */
   policy: number | null;
 }
 
 function averagesFrom(v: unknown): Averages {
   const f = fields(v);
-  return { calls: int(f.calls), relevance: num(f.relevance), noise: num(f.noise), missing: num(f.missing), tokens: num(f.tokens), durationMs: num(f.durationMs), partialCalls: int(f.partialCalls), observedCalls: num(f.observedCalls) ?? int(f.calls), policy: num(f.policy) };
+  return { calls: int(f.calls), relevance: num(f.relevance), noise: num(f.noise), missing: num(f.missing), tokens: num(f.tokens), durationMs: num(f.durationMs), partialCalls: int(f.partialCalls), observedCalls: num(f.observedCalls) ?? int(f.calls), transcriptCalls: int(f.transcriptCalls), policy: num(f.policy) };
 }
 
 export interface TrendBucket extends Averages { start: number; agent: string }
@@ -188,7 +198,7 @@ export function metricLabel(m: Metric): string {
 
 /** What a metric means, one line, for titles and the legend. */
 export function metricHint(m: Metric): string {
-  if (m === 'relevance') return 'Share of injected items the agent used later in the same turn. Higher is better.';
+  if (m === 'relevance') return 'Share of injected items the agent used in the same turn: read or edited their file, or repeated their terms. Higher is better.';
   if (m === 'noise') return 'Share of injected characters that went unused or were sent twice. Lower is better.';
   return 'Share of the context the agent needed that it had to fetch itself. Lower is better.';
 }
@@ -229,10 +239,13 @@ export function slicesOf(since: number, now: number, bucket: 'day' | 'week'): nu
   return out;
 }
 
-/** The top of the value axis: the smallest of 10, 25, 50 and 100% that holds every value. */
+/** Steps the value axis tops out at: round shares, so the four grid lines read as round numbers. */
+const SCALE_TOPS = [0.05, 0.1, 0.2, 0.4, 0.6, 0.8, 1] as const;
+
+/** The top of the value axis: the smallest round share that holds the highest value with a little headroom. */
 export function scaleTop(values: readonly (number | null)[]): number {
   const max = Math.max(0, ...values.filter((v): v is number => v !== null));
-  return [0.1, 0.25, 0.5].find((top) => max <= top) ?? 1;
+  return SCALE_TOPS.find((top) => max * 1.1 <= top) ?? 1;
 }
 
 /**
@@ -244,17 +257,20 @@ export function trendExplanation(overall: Averages, metric: Metric): string {
   if (calls === 0) return 'No preflight calls in this period.';
   const share = Math.round((observedCalls / calls) * 100);
   const unscored = calls - observedCalls;
-  const base = `${observedCalls.toLocaleString(UI_LOCALE)} of ${calls.toLocaleString(UI_LOCALE)} calls (${share}%) have a score.`;
+  const fromTranscript = overall.transcriptCalls > 0
+    ? ` ${overall.transcriptCalls.toLocaleString(UI_LOCALE)} of them are scored from the agent's own transcript: the files it read and edited, its searches and its text.`
+    : '';
+  const base = `${observedCalls.toLocaleString(UI_LOCALE)} of ${calls.toLocaleString(UI_LOCALE)} calls (${share}%) have a score.${fromTranscript}`;
   const why = unscored > 0
-    ? ` In the other ${unscored.toLocaleString(UI_LOCALE)} the agent made no ax call after preflight and sent no used list, so ax cannot see what it used; those days show as gaps.`
+    ? ` The other ${unscored.toLocaleString(UI_LOCALE)} have no transcript ax can read (another agent, a test run, or a transcript that was cleaned up) and no ax call after preflight; the line skips those days with a dashed bridge.`
     : '';
   const policy = overall.policy !== null && overall.policy > 0
     ? ` Always-apply rules and skills are ${pct(overall.policy)} of what preflight sends; they go with every turn and are not scored.`
     : '';
   const reading = metric === 'relevance'
-    ? ' Relevance only counts an item as used when a later ax call opens, expands or names it, so an agent that answers straight from preflight scores low.'
+    ? ' An item counts as used when the turn read or edited its file, named it, or repeated one of its own code terms (a rule about `ModalShell` is used when the agent writes ModalShell). Rule names sent without a body are not rated.'
     : metric === 'missing'
-      ? ' Missing counts the ax fetches after preflight that matched nothing it sent.'
+      ? ' Missing counts the files the agent read and the searches it ran that nothing preflight sent covered, plus ax fetches that matched nothing.'
       : '';
   return `${base}${why}${reading}${policy}`;
 }
@@ -274,6 +290,21 @@ export function seriesOf(trend: readonly TrendBucket[], metric: Metric, slices?:
     }),
   }));
   return { starts, series };
+}
+
+/**
+ * The dashed bridges over gaps: from the last point with a value to the next one,
+ * so a line does not stop dead at a day nobody scored.
+ */
+export function bridgePath(values: readonly (number | null)[], x: (i: number) => number, y: (v: number) => number): string {
+  let out = '';
+  let last: number | null = null;
+  values.forEach((v, i) => {
+    if (v === null) return;
+    if (last !== null && i - last > 1) out += `M${x(last).toFixed(1)},${y(values[last]!).toFixed(1)} L${x(i).toFixed(1)},${y(v).toFixed(1)} `;
+    last = i;
+  });
+  return out.trim();
 }
 
 /** An SVG path through the points that have a value; a gap starts a new piece. */

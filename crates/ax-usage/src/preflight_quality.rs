@@ -30,16 +30,27 @@
 //!   scored for relevance or noise (kind `policy`).
 //!
 //! Protocol lines (`<ax_chat>`, `<ax_ctx>`, `<ax_left_out>`, `<ax_budget>`, …)
-//! are counted in the size but not scored. Reads and edits an agent makes with
-//! its own tools (not through ax) are not in the call log, so they count only
-//! when the agent also used `ax_guard`, a graph tool or the next preflight's
-//! `used` list.
+//! are counted in the size but not scored. Rule pointers (`ref`, a name with
+//! no body) count for noise but not for relevance: preflight sends them as
+//! "still applies, not about this prompt".
+//!
+//! **What the agent did.** Most agents read, search and edit with their own
+//! tools and answer straight from the preflight; the call log does not see
+//! that. When the agent's transcript has the turn ([`crate::agent_activity`]),
+//! its reads, edits, searches and text count too: an item is used when the
+//! turn read, edited or named its file, or named its id (a rule
+//! `modal-forms` also as `modal forms`). Files the agent read and searches it
+//! made that no injected item covered count as missing. A turn with neither
+//! a transcript nor a later ax call has no score (`evidence` = `none`).
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{Row as _, SqlitePool};
+
+use crate::agent_activity::{self, Anchor, CallStamp};
+pub use crate::agent_activity::TurnActivity;
 
 /// A turn ends at the next preflight of its session, or this long after the call.
 pub const TURN_MAX_MS: i64 = 2 * 3_600_000;
@@ -192,6 +203,11 @@ fn ctx_entry(line: &str) -> Option<(String, Vec<String>)> {
 /// Text between items (the `# Ax context` header, section headings) belongs
 /// to no item.
 pub fn parse_inject(text: &str) -> Vec<InjectItem> {
+    parse_sections(text).into_iter().map(|(item, _)| item).collect()
+}
+
+/// [`parse_inject`] with the text of each item.
+pub fn parse_sections(text: &str) -> Vec<(InjectItem, String)> {
     #[derive(PartialEq)]
     enum Mode {
         Top,
@@ -206,12 +222,12 @@ pub fn parse_inject(text: &str) -> Vec<InjectItem> {
         /// Inside another tag until its close.
         Block(String),
     }
-    let mut items: Vec<InjectItem> = Vec::new();
-    let mut open: Option<InjectItem> = None;
+    let mut items: Vec<(InjectItem, String)> = Vec::new();
+    let mut open: Option<(InjectItem, String)> = None;
     let mut mode = Mode::Top;
     // Inside `## Rules (always apply)` / `## Skills (always apply)` of the policy.
     let mut always = false;
-    let close = |open: &mut Option<InjectItem>, items: &mut Vec<InjectItem>| {
+    let close = |open: &mut Option<(InjectItem, String)>, items: &mut Vec<(InjectItem, String)>| {
         if let Some(item) = open.take() {
             items.push(item);
         }
@@ -225,7 +241,7 @@ pub fn parse_inject(text: &str) -> Vec<InjectItem> {
                 } else if let Some(rest) = line.strip_prefix("- ") {
                     let id = rest.split([' ', '(']).next().unwrap_or("");
                     if !id.is_empty() {
-                        items.push(InjectItem::new("ref", id, len));
+                        items.push((InjectItem::new("ref", id, len), line.to_string()));
                     }
                 }
                 continue;
@@ -236,13 +252,15 @@ pub fn parse_inject(text: &str) -> Vec<InjectItem> {
                 } else if let Some((id, files)) = ctx_entry(line) {
                     let mut item = InjectItem::new("ctx", &id, len);
                     item.files = files;
-                    items.push(item);
+                    items.push((item, line.to_string()));
                 }
                 continue;
             }
             Mode::Block(tag) => {
-                if let Some(item) = open.as_mut() {
+                if let Some((item, body)) = open.as_mut() {
                     item.chars += len as i64;
+                    body.push_str(line);
+                    body.push('\n');
                 }
                 if line.contains(&format!("</{tag}>")) {
                     close(&mut open, &mut items);
@@ -254,7 +272,7 @@ pub fn parse_inject(text: &str) -> Vec<InjectItem> {
                 if let Some(rest) = line.strip_prefix("- ") {
                     let id = rest.split_whitespace().next().unwrap_or("");
                     if !id.is_empty() {
-                        items.push(InjectItem::new("memory", id, len));
+                        items.push((InjectItem::new("memory", id, len), line.to_string()));
                     }
                     continue;
                 }
@@ -280,9 +298,11 @@ pub fn parse_inject(text: &str) -> Vec<InjectItem> {
                     if always && (item.kind == "rule" || item.kind == "skill") {
                         item.kind = "policy".into();
                     }
-                    open = Some(item);
-                } else if let Some(item) = open.as_mut() {
+                    open = Some((item, format!("{line}\n")));
+                } else if let Some((item, body)) = open.as_mut() {
                     item.chars += len as i64;
+                    body.push_str(line);
+                    body.push('\n');
                 }
                 continue;
             }
@@ -306,9 +326,9 @@ pub fn parse_inject(text: &str) -> Vec<InjectItem> {
                     };
                     let item = InjectItem::new(kind, tag, len);
                     if line.contains(&format!("</{tag}>")) {
-                        items.push(item);
+                        items.push((item, line.to_string()));
                     } else {
-                        open = Some(item);
+                        open = Some((item, format!("{line}\n")));
                         mode = Mode::Block(tag.to_string());
                     }
                 }
@@ -324,7 +344,7 @@ pub fn parse_inject(text: &str) -> Vec<InjectItem> {
             close(&mut open, &mut items);
             let mut item = item;
             item.chars = len as i64;
-            open = Some(item);
+            open = Some((item, format!("{line}\n")));
             continue;
         }
         if let Some(title) = line.strip_prefix("## ") {
@@ -337,15 +357,17 @@ pub fn parse_inject(text: &str) -> Vec<InjectItem> {
                 .trim()
                 .to_ascii_lowercase()
                 .replace(' ', "_");
-            open = Some(InjectItem::new("block", &id, len));
+            open = Some((InjectItem::new("block", &id, len), format!("{line}\n")));
             continue;
         }
-        if let Some(item) = open.as_mut() {
+        if let Some((item, body)) = open.as_mut() {
             item.chars += len as i64;
+            body.push_str(line);
+            body.push('\n');
         }
     }
     close(&mut open, &mut items);
-    items.retain(|i| !i.id.is_empty());
+    items.retain(|(i, _)| !i.id.is_empty());
     items
 }
 
@@ -556,6 +578,116 @@ fn use_of(item: &InjectItem, call: &LaterCall, targets: &[String]) -> Option<&'s
     None
 }
 
+fn id_forms(id: &str) -> Vec<String> {
+    let id = id.to_lowercase();
+    let mut out = vec![id.clone()];
+    if id.contains('-') {
+        out.push(id.replace('-', " "));
+        out.push(id.replace('-', "_"));
+    }
+    out
+}
+
+/// Whether a transcript path is the agent's own scratch, not project context.
+fn scratch_path(path: &str) -> bool {
+    path.starts_with("/tmp/")
+        || path.starts_with("/private/")
+        || path.contains("/.claude/")
+        || path.contains("/.ax/")
+        || path.contains("/tool-results/")
+}
+
+/// What the agent's transcript shows of one turn: what it did, and the
+/// distinctive terms of each item preflight sent (see [`item_terms`]).
+#[derive(Debug, Clone, Default)]
+pub struct TurnEvidence {
+    pub activity: TurnActivity,
+    /// Item key (`kind:id`, lowercased) → its distinctive terms.
+    pub terms: HashMap<String, Vec<String>>,
+}
+
+/// Terms of an item's text an agent's actions would repeat when it followed
+/// the item: `code spans` and file paths, lowercased. A term in more than two
+/// items of the reply is too common to show which item was used.
+pub fn item_terms(inject: &str) -> HashMap<String, Vec<String>> {
+    let sections = parse_sections(inject);
+    let mut per_item: Vec<(String, BTreeSet<String>)> = Vec::new();
+    for (item, body) in &sections {
+        let mut terms = BTreeSet::new();
+        for (i, span) in body.split('`').enumerate() {
+            if i % 2 == 1 {
+                let t = span.trim().to_lowercase();
+                if (4..=80).contains(&t.len())
+                    && !t.chars().all(|c| c.is_ascii_digit() || c == '.')
+                    && t.chars().any(|c| c.is_alphabetic())
+                {
+                    terms.insert(t);
+                }
+            }
+        }
+        for word in body.split_whitespace() {
+            let w = word.trim_matches(|c: char| !(c.is_alphanumeric() || c == '/' || c == '.' || c == '_' || c == '-'));
+            if w.len() >= 6 && w.contains('/') && w.rsplit('/').next().is_some_and(|b| b.contains('.')) {
+                terms.insert(w.to_lowercase());
+            }
+        }
+        per_item.push((item.key().to_lowercase(), terms));
+    }
+    let mut df: HashMap<String, usize> = HashMap::new();
+    for (_, terms) in &per_item {
+        for t in terms {
+            *df.entry(t.clone()).or_default() += 1;
+        }
+    }
+    per_item
+        .into_iter()
+        .map(|(key, terms)| {
+            let kept = terms.into_iter().filter(|t| df.get(t).copied().unwrap_or(0) <= 2).collect();
+            (key, kept)
+        })
+        .collect()
+}
+
+/// How the agent's own turn used an item, if it did.
+fn use_in_turn(item: &InjectItem, ev: &TurnEvidence) -> Option<String> {
+    if let Some(how) = use_in_activity(item, &ev.activity) {
+        return Some(how.to_string());
+    }
+    let terms = ev.terms.get(&item.key().to_lowercase())?;
+    terms
+        .iter()
+        .find(|t| ev.activity.text.contains(t.as_str()))
+        .map(|t| format!("used `{}`", ax_utils_truncate(t, 40)))
+}
+
+fn use_in_activity(item: &InjectItem, turn: &TurnActivity) -> Option<&'static str> {
+    match item.kind.as_str() {
+        "ctx" | "source" => {
+            for f in &item.files {
+                if turn.edited.iter().any(|p| names_file(&p.to_lowercase(), f)) {
+                    return Some("edited its file");
+                }
+            }
+            for f in &item.files {
+                if turn.read.iter().any(|p| names_file(&p.to_lowercase(), f)) {
+                    return Some("read its file");
+                }
+            }
+            if item.files.iter().any(|f| names_file(&turn.text, f)) {
+                return Some("named its file");
+            }
+            None
+        }
+        "rule" | "ref" | "skill" | "memory" => {
+            let id = item.id.to_lowercase();
+            let distinctive = id.len() >= 6 || id.contains('-');
+            (distinctive && id_forms(&id).iter().any(|f| turn.text.contains(f.as_str())))
+                .then_some("named in the turn")
+        }
+        _ => None,
+    }
+}
+
 /// One injected item with whether the turn used it.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -616,6 +748,12 @@ pub struct Quality {
     /// turn has no relevance, noise or missing figure (it used to score 0 %
     /// relevance and 100 % noise).
     pub observed: bool,
+    /// What the scores rest on: `transcript` (the agent's own record of the
+    /// turn), `ax calls` (later ax calls and the `used` list only) or `none`.
+    pub evidence: String,
+    /// Files the turn read and edited with the agent's own tools (transcript only).
+    pub read_files: i64,
+    pub edited_files: i64,
 }
 
 fn round3(v: f64) -> f64 {
@@ -634,7 +772,10 @@ pub fn score(
     later: &[LaterCall],
     reported: &[String],
     total_chars: i64,
+    evidence: Option<&TurnEvidence>,
 ) -> (Quality, Vec<ItemVerdict>, Vec<MissingFetch>) {
+    let evidence = evidence.filter(|e| !e.activity.is_empty());
+    let turn = evidence.map(|e| &e.activity);
     let targets: Vec<Vec<String>> = later.iter().map(|c| call_targets(&c.request)).collect();
     let earlier_bodies: HashSet<String> = earlier
         .iter()
@@ -669,6 +810,9 @@ pub fn score(
                             || reported.contains(&format!("skill:{}", item.id.to_lowercase())))))
             {
                 how = Some("reported used".into());
+            }
+            if how.is_none() {
+                how = evidence.and_then(|e| use_in_turn(item, e));
             }
         }
         verdicts.push(ItemVerdict {
@@ -706,8 +850,42 @@ pub fn score(
             tokens: call.tokens,
         });
     }
+    // Reads and searches with the agent's own tools that no injected item covered.
+    if let Some(t) = turn {
+        let covered = |path: &str| {
+            let path = path.to_lowercase();
+            items
+                .iter()
+                .any(|i| i.files.iter().any(|f| names_file(&path, f)))
+        };
+        for path in &t.read {
+            if scratch_path(path) || covered(path) {
+                continue;
+            }
+            if fetched.insert(("Read".into(), path.to_lowercase())) {
+                missing.push(MissingFetch {
+                    call_id: 0,
+                    tool: "Read".into(),
+                    target: ax_utils_truncate(path, 120),
+                    tokens: 0,
+                });
+            }
+        }
+        for search in &t.searches {
+            if fetched.insert(("Grep".into(), search.to_lowercase())) {
+                missing.push(MissingFetch {
+                    call_id: 0,
+                    tool: "Search".into(),
+                    target: ax_utils_truncate(search, 120),
+                    tokens: 0,
+                });
+            }
+        }
+    }
     let scored: Vec<&ItemVerdict> = verdicts.iter().filter(|v| v.scored).collect();
-    let used = scored.iter().filter(|v| v.used).count() as i64;
+    // Rule pointers count for noise, not for relevance.
+    let rated: Vec<&&ItemVerdict> = scored.iter().filter(|v| v.kind != "ref").collect();
+    let used = rated.iter().filter(|v| v.used).count() as i64;
     let item_chars: i64 = verdicts.iter().map(|v| v.chars).sum();
     let injected = if total_chars > 0 {
         total_chars.max(item_chars)
@@ -726,15 +904,22 @@ pub fn score(
         .filter(|v| v.kind == "policy")
         .map(|v| v.chars)
         .sum();
-    let observed = !later.is_empty() || !reported.is_empty();
+    let observed = !later.is_empty() || !reported.is_empty() || turn.is_some();
+    let source = if turn.is_some() {
+        "transcript"
+    } else if observed {
+        "ax calls"
+    } else {
+        "none"
+    };
     let quality = Quality {
-        relevance: (observed && !scored.is_empty())
-            .then(|| round3(used as f64 / scored.len() as f64)),
+        relevance: (observed && !rated.is_empty())
+            .then(|| round3(used as f64 / rated.len() as f64)),
         noise: (observed && injected > 0)
             .then(|| round3((noise_chars as f64 / injected as f64).min(1.0))),
         missing_ratio: (observed && used + missing_count > 0)
             .then(|| round3(missing_count as f64 / (used + missing_count) as f64)),
-        items: scored.len() as i64,
+        items: rated.len() as i64,
         used_items: used,
         injected_chars: injected,
         noise_chars,
@@ -747,6 +932,9 @@ pub fn score(
         policy_share: (injected > 0)
             .then(|| round3((policy_chars as f64 / injected as f64).min(1.0))),
         observed,
+        evidence: source.into(),
+        read_files: turn.map_or(0, |t| t.read.len() as i64),
+        edited_files: turn.map_or(0, |t| t.edited.len() as i64),
     };
     (quality, verdicts, missing)
 }
@@ -836,6 +1024,8 @@ pub struct Averages {
     /// Calls whose turn shows what the agent did (see [`Quality::observed`]);
     /// relevance, noise and missing average over these only.
     pub observed_calls: i64,
+    /// Calls scored from the agent's own transcript of the turn.
+    pub transcript_calls: i64,
 }
 
 /// One slice of the trend: calls of one agent in one day or week.
@@ -867,6 +1057,7 @@ pub fn averages(rows: &[&QualityRow]) -> Averages {
         policy: mean(rows.iter().filter_map(|r| r.quality.policy_share)),
         partial_calls: rows.iter().filter(|r| r.partial).count() as i64,
         observed_calls: rows.iter().filter(|r| r.quality.observed).count() as i64,
+        transcript_calls: rows.iter().filter(|r| r.quality.evidence == "transcript").count() as i64,
     }
 }
 
@@ -1059,7 +1250,8 @@ async fn score_row(
     pool: &SqlitePool,
     manifest: bool,
     project: &str,
-    row: PreflightRow,
+    mut row: PreflightRow,
+    anchor: Option<&Anchor>,
 ) -> Result<(QualityRow, Vec<ItemVerdict>, Vec<MissingFetch>, Option<i64>), String> {
     let (items, partial) = items_of(row.manifest.as_deref(), row.preview.as_deref());
     let (later, reported, next, earlier) = match row.session_id.as_deref() {
@@ -1072,7 +1264,15 @@ async fn score_row(
         None => (Vec::new(), Vec::new(), None, Vec::new()),
     };
     let total = if partial { 0 } else { row.chars };
-    let (quality, verdicts, missing) = score(&items, &earlier, &later, &reported, total);
+    let evidence = anchor.map(|a| TurnEvidence {
+        activity: a.turn.as_ref().clone(),
+        terms: a.inject.as_deref().map(item_terms).unwrap_or_default(),
+    });
+    // The transport is a stand-in for an agent the session did not name.
+    if let Some(a) = anchor.filter(|_| matches!(row.agent.as_str(), "mcp" | "cli" | "hook")) {
+        row.agent = a.agent.to_string();
+    }
+    let (quality, verdicts, missing) = score(&items, &earlier, &later, &reported, total, evidence.as_ref());
     Ok((
         QualityRow {
             id: row.id,
@@ -1135,12 +1335,42 @@ pub async fn quality_window_in(
         .fetch_all(pool)
         .await
         .map_err(|e| e.to_string())?;
+    let rows: Vec<PreflightRow> = rows
+        .iter()
+        .map(preflight_row)
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+    let (anchors, matched) = transcript_turns(&rows).await;
     let mut out = Vec::with_capacity(rows.len());
-    for row in &rows {
-        let row = preflight_row(row).map_err(|e| e.to_string())?;
-        out.push(score_row(pool, manifest, project, row).await?.0);
+    for row in rows {
+        let anchor = matched.get(&row.id).map(|&i| &anchors[i]);
+        out.push(score_row(pool, manifest, project, row, anchor).await?.0);
     }
     Ok(out)
+}
+
+/// The transcript preflights around `rows`, and which row each one made.
+async fn transcript_turns(
+    rows: &[PreflightRow],
+) -> (Vec<Anchor>, std::collections::HashMap<i64, usize>) {
+    let Some(first) = rows.iter().map(|r| r.at).min() else {
+        return (Vec::new(), Default::default());
+    };
+    let since = first - 3_600_000;
+    let anchors = tokio::task::spawn_blocking(move || agent_activity::anchors_since(since))
+        .await
+        .unwrap_or_default();
+    let calls: Vec<CallStamp> = rows
+        .iter()
+        .map(|r| CallStamp {
+            id: r.id,
+            at: r.at,
+            duration_ms: r.duration_ms.unwrap_or(0),
+            session: r.session_id.clone(),
+        })
+        .collect();
+    let matched = agent_activity::match_calls(&calls, &anchors);
+    (anchors, matched)
 }
 
 /// Every scored preflight call since `since` (the newest `cap`), for the trend.
@@ -1185,8 +1415,10 @@ pub async fn quality_call_in(
     };
     let row = preflight_row(&row).map_err(|e| e.to_string())?;
     let (session, at) = (row.session_id.clone(), row.at);
+    let (anchors, matched) = transcript_turns(std::slice::from_ref(&row)).await;
+    let anchor = matched.get(&row.id).map(|&i| &anchors[i]);
     let (row, injected, missing_fetches, next_preflight) =
-        score_row(pool, manifest, project, row).await?;
+        score_row(pool, manifest, project, row, anchor).await?;
     let turn = match session {
         Some(session) => turn_of(pool, &session, at).await,
         None => None,

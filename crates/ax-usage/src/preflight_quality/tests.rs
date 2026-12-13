@@ -116,7 +116,7 @@ Forms open in a modal.
     );
     assert!(!items[0].scored() && !items[1].scored() && items[2].scored());
     let later = vec![call(1, "ax_search", "{\"query\": \"unrelated\"}", 50)];
-    let (q, verdicts, _) = score(&items, &[], &later, &[], 0);
+    let (q, verdicts, _) = score(&items, &[], &later, &[], 0, None);
     // One scored item, unused: relevance 0 and its characters are the noise; the
     // always-apply policy is neither, but its share is reported.
     assert_eq!(q.items, 1);
@@ -195,9 +195,10 @@ fn call(id: i64, tool: &str, request: &str, tokens: i64) -> LaterCall {
 fn a_turn_with_no_later_call_is_not_scored() {
     // The agent may have used every item with its own tools: nothing shows it.
     let items = parse_inject(REPLY);
-    let (q, _, missing) = score(&items, &[], &[], &[], 0);
+    let (q, _, missing) = score(&items, &[], &[], &[], 0, None);
     assert!(!q.observed);
-    assert_eq!(q.items, 9);
+    assert_eq!(q.evidence, "none");
+    assert_eq!(q.items, 7, "two rule pointers count for noise, not relevance");
     assert_eq!((q.relevance, q.noise, q.missing_ratio), (None, None, None));
     assert!(missing.is_empty());
     assert!(q.injected_chars > 0, "the size is still measured");
@@ -207,9 +208,10 @@ fn a_turn_with_no_later_call_is_not_scored() {
 fn nothing_used_scores_zero_relevance_and_all_noise() {
     let items = parse_inject(REPLY);
     let later = [call(30, "ax_status", "{}", 50)];
-    let (q, verdicts, missing) = score(&items, &[], &later, &[], 0);
+    let (q, verdicts, missing) = score(&items, &[], &later, &[], 0, None);
     assert!(q.observed);
-    assert_eq!(q.items, 9, "meta lines are not scored");
+    assert_eq!(q.items, 7, "meta lines and rule pointers are not rated");
+    assert_eq!(q.evidence, "ax calls");
     assert_eq!(q.used_items, 0);
     assert_eq!(q.relevance, Some(0.0));
     assert!(q.noise.unwrap() > 0.8, "{q:?}");
@@ -233,7 +235,7 @@ fn each_way_of_using_an_item_counts() {
         ),
         call(14, "ax_skill", "skill old-coder", 900),
     ];
-    let (q, verdicts, missing) = score(&items, &[], &later, &["rule:build-gate".into()], 0);
+    let (q, verdicts, missing) = score(&items, &[], &later, &["rule:build-gate".into()], 0, None);
     let how = |key: &str| {
         verdicts
             .iter()
@@ -254,8 +256,8 @@ fn each_way_of_using_an_item_counts() {
     );
     assert_eq!(how("rule:build-gate").as_deref(), Some("reported used"));
     assert_eq!(how("rule:docs-map"), None);
-    assert_eq!(q.used_items, 6);
-    assert_eq!(q.relevance, Some(round3(6.0 / 9.0)));
+    assert_eq!(q.used_items, 5, "the used rule pointer is not rated");
+    assert_eq!(q.relevance, Some(round3(5.0 / 7.0)));
     assert!(
         missing.is_empty(),
         "every fetch matched something: {missing:?}"
@@ -288,7 +290,7 @@ fn fetches_that_match_nothing_are_missing_once_each() {
         // A fetch of what was injected: a use, not missing.
         call(25, "ax_recall", "{\"cue\": \"mem_9999zzzz\"}", 80),
     ];
-    let (q, _, missing) = score(&items, &[], &later, &[], 0);
+    let (q, _, missing) = score(&items, &[], &later, &[], 0, None);
     assert_eq!(
         missing
             .iter()
@@ -311,7 +313,7 @@ fn fetches_that_found_nothing_are_not_missing() {
         none,
         call(41, "ax_search", "{\"query\": \"sync_changed\"}", 60),
     ];
-    let (q, _, missing) = score(&items, &[], &later, &[], 0);
+    let (q, _, missing) = score(&items, &[], &later, &[], 0, None);
     assert_eq!(
         missing.iter().map(|m| m.call_id).collect::<Vec<_>>(),
         vec![41]
@@ -329,7 +331,7 @@ fn repeats_in_one_reply_and_bodies_sent_again_are_duplicates() {
     let body = "x".repeat(300);
     let text = format!("<ax_policy>\n### [CRITICAL] a\n{body}\n### [CRITICAL] a\n{body}\n### [CRITICAL] b\nshort\n</ax_policy>\n");
     let items = parse_inject(&text);
-    let (q, verdicts, _) = score(&items, &[], &[], &[], 0);
+    let (q, verdicts, _) = score(&items, &[], &[], &[], 0, None);
     assert_eq!(verdicts.iter().filter(|v| v.duplicate).count(), 1);
     assert!(q.duplicate_chars >= 300);
 
@@ -347,6 +349,7 @@ fn repeats_in_one_reply_and_bodies_sent_again_are_duplicates() {
         &[call(1, "ax_rules", "{\"name\": \"a\"}", 10)],
         &[],
         0,
+        None,
     );
     let a = verdicts.iter().find(|v| v.id == "a").unwrap();
     assert!(a.used && a.duplicate);
@@ -362,8 +365,8 @@ fn noise_is_measured_against_what_the_agent_got() {
     let items = parse_inject(REPLY);
     let all: i64 = items.iter().map(|i| i.chars).sum();
     let later = [call(1, "ax_status", "{}", 10)];
-    let (alone, _, _) = score(&items, &[], &later, &[], 0);
-    let (bigger, _, _) = score(&items, &[], &later, &[], all * 2);
+    let (alone, _, _) = score(&items, &[], &later, &[], 0, None);
+    let (bigger, _, _) = score(&items, &[], &later, &[], all * 2, None);
     assert_eq!(alone.injected_chars, all);
     assert_eq!(bigger.injected_chars, all * 2);
     assert!(bigger.noise.unwrap() < alone.noise.unwrap());
@@ -598,4 +601,98 @@ async fn real_copy() {
             d.missing_fetches.iter().map(|m| format!("{} {}", m.tool, m.target)).collect::<Vec<_>>(),
         );
     }
+}
+
+fn turn_of(read: &[&str], edited: &[&str], searches: &[&str], text: &str) -> TurnEvidence {
+    TurnEvidence { terms: HashMap::new(), activity: TurnActivity {
+        read: read.iter().map(|s| s.to_string()).collect(),
+        edited: edited.iter().map(|s| s.to_string()).collect(),
+        searches: searches.iter().map(|s| s.to_string()).collect(),
+        tool_calls: (read.len() + edited.len() + searches.len()) as i64,
+        text: text.to_lowercase(),
+    } }
+}
+
+#[test]
+fn a_transcript_turn_scores_a_call_without_later_ax_calls() {
+    let items = parse_inject(REPLY);
+    let turn = turn_of(
+        &["/Users/x/repo/crates/ax-admin/src/server.rs", "/Users/x/repo/crates/other/src/lib.rs"],
+        &[],
+        &["fn main /Users/x/repo"],
+        "I keep Modal Forms in mind and follow old-coder.",
+    );
+    let (q, verdicts, missing) = score(&items, &[], &[], &[], 0, Some(&turn));
+    assert!(q.observed);
+    assert_eq!(q.evidence, "transcript");
+    assert_eq!((q.read_files, q.edited_files), (2, 0));
+    let how = |key: &str| {
+        verdicts
+            .iter()
+            .find(|v| format!("{}:{}", v.kind, v.id) == key)
+            .and_then(|v| v.how.clone())
+    };
+    assert_eq!(how("source:crates/ax-admin/src/server.rs:10-40").as_deref(), Some("read its file"));
+    assert_eq!(how("skill:old-coder").as_deref(), Some("named in the turn"));
+    assert_eq!(how("ref:modal-forms").as_deref(), Some("named in the turn"), "spaced form");
+    assert_eq!(how("rule:docs-map"), None);
+    assert!(q.relevance.unwrap() > 0.0);
+    let targets: Vec<&str> = missing.iter().map(|m| m.tool.as_str()).collect();
+    assert_eq!(targets, vec!["Read", "Search"], "the uncovered read and the search: {missing:?}");
+    assert!(missing[0].target.contains("other/src/lib.rs"));
+}
+
+#[test]
+fn an_edit_beats_a_read_and_scratch_reads_are_not_missing() {
+    let items = parse_inject(REPLY);
+    let turn = turn_of(
+        &["/r/crates/ax-admin/src/server.rs", "/private/tmp/x/scratch.txt", "/Users/g/.claude/memory/a.md"],
+        &["/r/crates/ax-admin/src/server.rs"],
+        &[],
+        "",
+    );
+    let (q, verdicts, missing) = score(&items, &[], &[], &[], 0, Some(&turn));
+    let v = verdicts.iter().find(|v| v.kind == "source").unwrap();
+    assert_eq!(v.how.as_deref(), Some("edited its file"));
+    assert!(missing.is_empty(), "{missing:?}");
+    assert_eq!(q.missing_ratio, Some(0.0));
+}
+
+#[test]
+fn an_empty_transcript_turn_is_no_evidence() {
+    let items = parse_inject(REPLY);
+    let turn = TurnEvidence::default();
+    let (q, _, _) = score(&items, &[], &[], &[], 0, Some(&turn));
+    assert_eq!(q.evidence, "none");
+    assert_eq!(q.relevance, None);
+}
+
+#[test]
+fn a_rule_counts_as_used_when_the_turn_repeats_one_of_its_own_terms() {
+    let inject = "<ax_policy>\n## Rules (matched for this prompt)\n### [CRITICAL] modal-forms\nUse `ModalShell` from `components/ModalShell.tsx`.\n### [CRITICAL] web-ui-rebuild\nRun `npm run build` then `cargo build --release -p ax-cli`.\n### [CRITICAL] other\nNothing `special-term-x` here.\n</ax_policy>\n";
+    let items = parse_inject(inject);
+    let terms = item_terms(inject);
+    assert!(terms["rule:modal-forms"].contains(&"modalshell".to_string()), "{terms:?}");
+    let ev = TurnEvidence {
+        terms,
+        activity: TurnActivity {
+            tool_calls: 1,
+            text: "edit {\"new_string\":\"<modalshell title=x>\"}\n".into(),
+            ..TurnActivity::default()
+        },
+    };
+    let (q, verdicts, _) = score(&items, &[], &[], &[], 0, Some(&ev));
+    let how = |id: &str| verdicts.iter().find(|v| v.id == id).and_then(|v| v.how.clone());
+    assert_eq!(how("modal-forms").as_deref(), Some("used `modalshell`"));
+    assert_eq!(how("web-ui-rebuild"), None);
+    assert_eq!(how("other"), None);
+    assert_eq!(q.used_items, 1);
+    assert_eq!(q.relevance, Some(round3(1.0 / 3.0)));
+}
+
+#[test]
+fn a_term_in_many_items_shows_nothing() {
+    let inject = "<ax_policy>\n### [CRITICAL] a\n`ax_preflight` first\n### [CRITICAL] b\n`ax_preflight` again\n### [CRITICAL] c\nand `ax_preflight`\n</ax_policy>\n";
+    let terms = item_terms(inject);
+    assert!(terms.values().all(|t| t.is_empty()), "{terms:?}");
 }
