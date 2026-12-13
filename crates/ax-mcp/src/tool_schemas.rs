@@ -269,6 +269,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                         "description": "Totals instead of a page: tokens saved, sent and without ax, per tool, busiest tools and a timeline, over every call of the period. Internal calls are left out.",
                         "properties": {
                             "since": { "type": "number", "description": "Every call at or after this time (Unix milliseconds)" },
+                            "until": { "type": "number", "description": "Before this time (Unix ms)" },
                             "latest": { "type": "number", "description": "The latest this many calls" },
                             "buckets": { "type": "number", "description": "Time slices of the timeline (default 24)" }
                         }

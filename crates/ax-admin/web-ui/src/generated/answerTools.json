@@ -355,6 +355,10 @@
           },
           "sessionId": {
             "type": "string"
+          },
+          "wait": {
+            "description": "false: answer now; a stale import runs on",
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -1002,6 +1006,10 @@
               },
               "since": {
                 "description": "Every call at or after this time (Unix milliseconds)",
+                "type": "number"
+              },
+              "until": {
+                "description": "Before this time (Unix ms)",
                 "type": "number"
               }
             },

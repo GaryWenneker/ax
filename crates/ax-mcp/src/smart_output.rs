@@ -115,29 +115,66 @@ pub fn generated_markdown(block: &str, tag: &str, heading: &str) -> String {
     block.to_owned()
 }
 
+/// Title and body of a memory as the person said them. A turn stored with its
+/// envelope (`<relay …>`, `<task-notification>`, `<agent-message …>`) shows the tag
+/// line as title and the coordinator's boilerplate as summary, which tells the agent
+/// nothing about whether the hit is the one it needs.
+pub fn spoken_memory(title: &str, body: &str) -> (String, String) {
+    if !body.trim_start().starts_with('<') && !title.trim_start().starts_with('<') {
+        return (title.to_string(), body.to_string());
+    }
+    let spoken = ax_usage::envelope::unwrap(body).text;
+    if spoken.trim().is_empty() {
+        return (title.to_string(), body.to_string());
+    }
+    let title = if title.trim_start().starts_with('<') {
+        ax_usage::envelope::cut_at_word(spoken.lines().next().unwrap_or(""), 80)
+    } else {
+        title.to_string()
+    };
+    (title, spoken)
+}
+
 pub fn memory_results(matches: &[ax_memory::MemoryMatch]) -> String {
     let mut text =
         String::from("## Relevant memories\n\nUse `ax_recall` with `id` for full content.\n");
     for m in matches {
-        let summary: String = m.memory.body.chars().take(240).collect();
+        let (title, body) = spoken_memory(&m.memory.title, &m.memory.body);
+        let summary: String = body.chars().take(240).collect();
         text.push_str(&format!(
             "\n- {} [{}] {} — {}{}\n",
             m.memory.id,
             m.memory.kind,
-            m.memory.title.replace('\n', " "),
+            title.replace('\n', " "),
             summary.replace('\n', " "),
-            if m.memory.body.chars().count() > 240 {
+            if body.chars().count() > 240 {
                 "… (full content available by ID)"
             } else {
                 ""
             }
         ));
         if !m.memory.files.is_empty() {
-            text.push_str(&format!("  Files: {}\n", m.memory.files.join(", ")));
+            let shown: Vec<&str> = m
+                .memory
+                .files
+                .iter()
+                .take(RECALL_FILES_SHOWN)
+                .map(String::as_str)
+                .collect();
+            let more = m.memory.files.len().saturating_sub(RECALL_FILES_SHOWN);
+            text.push_str(&format!("  Files: {}", shown.join(", ")));
+            if more > 0 {
+                text.push_str(&format!(" (+{more} more, full list by ID)"));
+            }
+            text.push('\n');
         }
     }
     text
 }
+
+/// Files listed under one recalled memory; `ax_recall` with `id` lists them all.
+/// A turn that touched 200 files put 11 KB into one recall on 2026-12-13.
+const RECALL_FILES_SHOWN: usize = 8;
 
 pub fn recall_metadata(value: &Value) -> Value {
     let entries: Vec<Value> = value.get("matches").and_then(Value::as_array).into_iter().flatten().map(|entry| {
@@ -157,6 +194,49 @@ pub fn recall_metadata(value: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_relayed_turn_shows_the_persons_words() {
+        let body = "<relay from=\"coordinator\" session=\"s\" current-time=\"t\">\n  The messages below are picked by the coordinator session.\n  <cited id=\"c\" author=\"user\" name=\"Gary\" at=\"t\" where=\"timeline\">\n      Ik wil minstens twee screenshots per twee alinea's.\n  </cited>\n</relay>";
+        let (title, text) = spoken_memory(
+            "<relay from=\"coordinator\" session=\"s\" current-tim",
+            body,
+        );
+        assert_eq!(title, "Ik wil minstens twee screenshots per twee alinea's.");
+        assert!(text.starts_with("Ik wil minstens twee screenshots"));
+        let (title, text) = spoken_memory("Fix the cache", "Plain body");
+        assert_eq!(
+            (title.as_str(), text.as_str()),
+            ("Fix the cache", "Plain body")
+        );
+    }
+
+    #[test]
+    fn recall_lists_at_most_eight_files_per_memory() {
+        let memory = ax_memory::types::MemoryRow {
+            id: "t1".into(),
+            kind: "turn".into(),
+            title: "turn".into(),
+            body: "body".into(),
+            tags: vec![],
+            files: (0..30).map(|i| format!("src/f{i}.rs")).collect(),
+            confidence: 1.0,
+            source: "turn-hook".into(),
+            enabled: true,
+            created_at: 0,
+            updated_at: 0,
+            tier: "t1".into(),
+        };
+        let text = memory_results(&[ax_memory::MemoryMatch {
+            memory,
+            score: 1.0,
+            why: None,
+        }]);
+        assert!(
+            text.contains("src/f7.rs (+22 more, full list by ID)"),
+            "{text}"
+        );
+        assert!(!text.contains("src/f8.rs"));
+    }
     #[test]
     fn policy_bodies_and_embedded_markup_are_preserved() {
         let body = "## Rules\nNever omit exceptions. <ax_policy>example</ax_policy>\n";

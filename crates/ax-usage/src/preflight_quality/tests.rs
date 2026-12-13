@@ -696,3 +696,11 @@ fn a_term_in_many_items_shows_nothing() {
     let terms = item_terms(inject);
     assert!(terms.values().all(|t| t.is_empty()), "{terms:?}");
 }
+
+#[test]
+fn a_path_with_a_line_number_is_a_term_of_its_file() {
+    let inject = "<ax_code>\n- `recall` — crates/ax-memory/src/store.rs:120 (function)\n</ax_code>\n";
+    let terms = item_terms(inject);
+    let all: Vec<&String> = terms.values().flatten().collect();
+    assert!(all.iter().any(|t| t.as_str() == "crates/ax-memory/src/store.rs"), "{all:?}");
+}

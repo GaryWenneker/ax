@@ -38,6 +38,9 @@ pub struct Pointer {
     pub id: String,
     pub level: String,
     pub title: String,
+    /// An always-apply rule: its title stays in the inject; other pointers
+    /// are only named in the left-out line.
+    pub always: bool,
 }
 
 /// What the gate decided for the policy.
@@ -63,6 +66,69 @@ pub struct Gate {
     pub shown: BTreeSet<String>,
     /// Why each rule or skill was kept: `rule:<id>` → `words+topics`.
     pub reasons: Vec<(String, String)>,
+    /// The prompt asks for a change (or names files): rules about how to change
+    /// code go with it. A question gets their names only.
+    pub change: bool,
+}
+
+/// Words a question opens with, Dutch and English. A prompt that is a question
+/// (and names no open files) gets rules about how to make a change by name
+/// only: Preflight quality showed their bodies unused in question turns.
+const QUESTION_WORDS: &[&str] = &[
+    "wat", "wanneer", "welke", "welk", "waar", "waarom", "hoe", "wie", "waarmee", "waarvoor",
+    "what", "when", "which", "where", "why", "how", "who", "whose",
+];
+
+/// A question also when it says "can you change", "kun je ... maken": a
+/// request phrased as a question still asks for a change.
+const CHANGE_WORDS: &[&str] = &[
+    "maak",
+    "maken",
+    "bouw",
+    "bouwen",
+    "voeg",
+    "toevoegen",
+    "pas",
+    "aanpassen",
+    "fix",
+    "fixen",
+    "wijzig",
+    "wijzigen",
+    "verander",
+    "schrijf",
+    "schrijven",
+    "verwijder",
+    "verwijderen",
+    "implementeer",
+    "refactor",
+    "herstel",
+    "repareer",
+    "verbeter",
+    "add",
+    "make",
+    "change",
+    "write",
+    "remove",
+    "delete",
+    "implement",
+    "rename",
+    "create",
+    "edit",
+    "polish",
+];
+
+/// Whether `prompt` asks for a change rather than an answer: anything that is
+/// not a plain question (one ending in `?` or opening with a question word)
+/// without a verb of change.
+pub fn asks_for_change(prompt: &str) -> bool {
+    let lower = prompt.trim().to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let question =
+        lower.ends_with('?') || words.first().is_some_and(|w| QUESTION_WORDS.contains(w));
+    !question || words.iter().any(|w| CHANGE_WORDS.contains(w))
 }
 
 fn empty_result() -> MatchResult {
@@ -91,6 +157,7 @@ impl Gate {
             query: Query::new(prompt, files),
             enabled,
             feedback,
+            change: asks_for_change(prompt) || !files.is_empty(),
             ..Self::default()
         }
     }
@@ -153,6 +220,17 @@ impl Gate {
     /// prompt; header and closing lines stay. `None` (and a left-out entry)
     /// when no entry is left.
     pub fn filter_lines(&mut self, name: &str, text: &str, fetch: &str) -> Option<String> {
+        self.filter_lines_at(name, text, fetch, relevance::THRESHOLD)
+    }
+
+    /// [`Gate::filter_lines`] with the score an entry needs to stay.
+    pub fn filter_lines_at(
+        &mut self,
+        name: &str,
+        text: &str,
+        fetch: &str,
+        min: f32,
+    ) -> Option<String> {
         if !self.enabled {
             return Some(text.to_string());
         }
@@ -168,7 +246,7 @@ impl Gate {
                 labels: vec![trimmed],
                 ..Item::default()
             };
-            if self.score(name, &item).related() {
+            if self.score(name, &item).score >= min {
                 kept.push(line);
                 entries += 1;
             }
@@ -309,6 +387,25 @@ impl Gate {
         });
         let (mut critical_bodies, mut promoted) = (0usize, 0usize);
         for (score, rule) in scored {
+            // A question: a rule about how to make a change goes by name only
+            // (a glob or every-answer rule scores 1.0 and stays).
+            // A question: only the rule about the answer itself keeps its body;
+            // every other rule, always-apply and glob ones too, goes by name
+            // (Preflight quality: unused in question turns).
+            if !self.change && rule.id != ax_policy::emoji::RULE_ID {
+                if rule.always_apply {
+                    sel.pointers.push(Pointer {
+                        title: title_of(&rule.body),
+                        always: true,
+                        id: rule.id,
+                        level: rule.level,
+                    });
+                    continue;
+                }
+                let fetch = format!("ax_rules name={}", rule.id);
+                self.leave_out(format!("rule {}", rule.id), fetch);
+                continue;
+            }
             let related = score >= relevance::THRESHOLD;
             match (related, critical(&rule)) {
                 (true, true) if critical_bodies < MAX_CRITICAL_BODIES => {
@@ -322,6 +419,7 @@ impl Gate {
                 (true, false) => sel.optional.rules.push(rule),
                 (_, true) => sel.pointers.push(Pointer {
                     title: title_of(&rule.body),
+                    always: rule.always_apply,
                     id: rule.id,
                     level: rule.level,
                 }),
@@ -366,6 +464,7 @@ impl Gate {
                     id: s.name.clone(),
                     level: "skill".into(),
                     title: ax_utils::truncate_chars(&s.description, 90, "…"),
+                    always: s.always_apply,
                 }),
                 (false, false) => {
                     self.leave_out(
@@ -775,6 +874,18 @@ pub fn turn_is_current(created_at: i64, score: f32, now_ms: i64) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_plain_question_is_no_change() {
+        use super::asks_for_change;
+        assert!(!asks_for_change("Wat deed commit c80055961 in ax?"));
+        assert!(!asks_for_change(
+            "Welke regel heb ik ingesteld voor screenshots"
+        ));
+        assert!(asks_for_change("start"));
+        assert!(asks_for_change("admin polish: budgets page layout"));
+        assert!(asks_for_change("Kun je de usage-pagina aanpassen?"));
+    }
+
     use super::*;
 
     fn rule_row(
@@ -943,4 +1054,48 @@ mod tests {
         assert!(!turn_is_current(now - 30 * 24 * 3_600_000, 0.4, now));
         assert!(turn_is_current(now - 30 * 24 * 3_600_000, 0.7, now));
     }
+}
+
+/// The policy text for a prompt hook: the same choice preflight makes (bodies
+/// of the rules the prompt concerns, names of the rest in one line), so an
+/// agent that never calls preflight does not get every always-apply rule in
+/// full on each prompt (Preflight quality: tens of KB unused per turn).
+pub async fn hook_policy(
+    ax: &ax_core::Ax,
+    prompt: &str,
+    files: &[String],
+    result: &MatchResult,
+) -> String {
+    if !gate_enabled(ax.project_root()) || prompt.trim().is_empty() {
+        return result.inject.clone();
+    }
+    let rows = ax.policy_rows().await.ok();
+    let (rule_rows, skill_rows) = rows
+        .as_ref()
+        .map(|(r, k)| (r.as_slice(), k.as_slice()))
+        .unwrap_or((&[], &[]));
+    let mut gate = Gate::new(prompt, files, load_feedback(ax.project_root()), true);
+    let sel = gate.select_policy(result, rule_rows, skill_rows);
+    for p in &sel.pointers {
+        gate.leave_out(format!("rule {}", p.id), format!("ax_rules name={}", p.id));
+    }
+    for r in &sel.optional.rules {
+        gate.leave_out(format!("rule {}", r.id), format!("ax_rules name={}", r.id));
+    }
+    for s in &sel.optional.skills {
+        gate.leave_out(
+            format!("skill {}", s.name),
+            format!("ax_skill name={}", s.name),
+        );
+    }
+    let mut out = String::new();
+    if !sel.required.rules.is_empty() || !sel.required.skills.is_empty() {
+        out.push_str(&ax_policy::format_inject_block(
+            &sel.required.rules,
+            &sel.required.skills,
+            usize::MAX,
+        ));
+    }
+    out.push_str(&gate.left_out_line());
+    out
 }

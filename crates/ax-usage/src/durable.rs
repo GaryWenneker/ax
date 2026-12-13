@@ -393,6 +393,100 @@ fn snippet(body: &str, lower: &str, at: usize) -> String {
     text
 }
 
+/// A chat by the id a conversation search shows: `<session>#<entry>` is that entry in
+/// full with the two entries before and after it; a bare `<session>` lists what was
+/// asked in it, oldest first. None when no store holds the session.
+pub async fn read_chat(id: &str) -> Option<String> {
+    let (session, entry) = match id.split_once('#') {
+        Some((s, e)) => (s.trim(), e.trim().parse::<i64>().ok()),
+        None => (id.trim(), None),
+    };
+    if session.len() < 8 || session.contains(char::is_whitespace) {
+        return None;
+    }
+    let when = |secs: i64| {
+        chrono::DateTime::from_timestamp(secs, 0)
+            .map(|t| {
+                t.with_timezone(&chrono::Local)
+                    .format("%Y-%m-%d %H:%M")
+                    .to_string()
+            })
+            .unwrap_or_default()
+    };
+    for (_, pool) in crate::project_store::all_history_pools().await {
+        let rows: Vec<(i64, String, String, i64)> = match entry {
+            Some(entry) => sqlx::query_as(
+                "SELECT e.id, e.kind, e.body, e.created_at FROM ax_durable_entry e
+                 JOIN ax_durable_scope s ON s.conversation = e.conversation_id
+                 WHERE s.session = ?1 AND e.kind IN ('user', 'assistant')
+                   AND e.id BETWEEN ?2 - 40 AND ?2 + 40
+                 ORDER BY e.id",
+            )
+            .bind(session)
+            .bind(entry)
+            .fetch_all(&pool)
+            .await
+            .unwrap_or_default(),
+            None => sqlx::query_as(
+                "SELECT e.id, e.kind, e.body, e.created_at FROM ax_durable_entry e
+                 JOIN ax_durable_scope s ON s.conversation = e.conversation_id
+                 WHERE s.session = ?1 AND e.kind = 'user'
+                 ORDER BY e.id LIMIT 60",
+            )
+            .bind(session)
+            .fetch_all(&pool)
+            .await
+            .unwrap_or_default(),
+        };
+        if rows.is_empty() {
+            continue;
+        }
+        let mut out = String::new();
+        match entry {
+            Some(entry) => {
+                let at = rows.iter().position(|r| r.0 >= entry).unwrap_or(0);
+                let from = at.saturating_sub(2);
+                let to = (at + 3).min(rows.len());
+                out.push_str(&format!("Chat {session}, around entry #{entry}:\n"));
+                for (id, kind, body, created) in &rows[from..to] {
+                    // A relayed message shows the person's words, not its envelope.
+                    let body = crate::envelope::unwrap(body.trim()).text;
+                    let text: String = if *id == entry {
+                        body.chars().take(4_000).collect()
+                    } else {
+                        let short: String = body.chars().take(400).collect();
+                        short.split_whitespace().collect::<Vec<_>>().join(" ")
+                    };
+                    out.push_str(&format!(
+                        "\n{} {kind} #{id}:\n{}\n",
+                        when(*created),
+                        text.trim()
+                    ));
+                }
+            }
+            None => {
+                out.push_str(&format!(
+                    "Chat {session}: what was asked, oldest first (`{session}#<entry>` reads one in full):\n"
+                ));
+                for (id, _, body, created) in &rows {
+                    let short: String = crate::envelope::unwrap(body.trim())
+                        .text
+                        .chars()
+                        .take(200)
+                        .collect();
+                    out.push_str(&format!(
+                        "{} #{id}: {}\n",
+                        when(*created),
+                        short.split_whitespace().collect::<Vec<_>>().join(" ")
+                    ));
+                }
+            }
+        }
+        return Some(out.trim_end().to_string());
+    }
+    None
+}
+
 /// One line per hit: when, session, kind, entry id and the text around the match.
 pub fn format_conversation_hits(hits: &[Value]) -> String {
     if hits.is_empty() {
@@ -415,7 +509,8 @@ pub fn format_conversation_hits(hits: &[Value]) -> String {
             hit["snippet"].as_str().unwrap_or(""),
         ));
     }
-    out.trim_end().to_string()
+    out.push_str("(`id` = `<chat>#<entry>` reads an entry in full, with the entries around it.)");
+    out
 }
 
 /// MCP conversations are namespaced by project, independently of hook session IDs.

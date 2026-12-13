@@ -52,6 +52,12 @@ const FILLER_PHRASES: &[&str] = &[
 
 /// Words that frame a question or fill a sentence: they say nothing about the topic.
 const STOP_WORDS: &[&str] = &[
+    // Dutch verbs of asking and saying: "wat heb ik je gevraagd over X" is about X.
+    "gevraagd",
+    "vroeg",
+    "gezegd",
+    "zei",
+    "verteld",
     // Dutch
     "geef",
     "geeft",
@@ -341,6 +347,10 @@ pub struct Topic {
     /// The content words, in the question's order ("animatie border styling admin").
     pub words: Vec<String>,
     pub concepts: Vec<Concept>,
+    /// One strong concept is enough: the search inside a period the person named,
+    /// before that period is given up for all time.
+    #[serde(skip)]
+    pub relaxed: bool,
 }
 
 impl Topic {
@@ -363,6 +373,7 @@ impl Topic {
         match strong {
             0 => 0,
             1 => 1,
+            _ if self.relaxed => 1,
             n => (n.div_ceil(2)).max(2).min(n),
         }
     }
@@ -434,7 +445,11 @@ pub fn clean_topic(question: &str) -> Topic {
             break;
         }
     }
-    Topic { words, concepts }
+    Topic {
+        words,
+        concepts,
+        relaxed: false,
+    }
 }
 
 fn form_matches(form: &str, word: &str) -> bool {
@@ -1224,6 +1239,7 @@ fn fts_match(topic: &Topic) -> Option<String> {
     match groups.len() {
         0 => None,
         1 => Some(groups[0].clone()),
+        _ if topic.relaxed => Some(groups.join(" OR ")),
         _ => {
             let mut pairs = Vec::new();
             for i in 0..groups.len() {
@@ -1251,8 +1267,11 @@ async fn memory_findings(pool: &SqlitePool, topic: &Topic) -> Vec<Finding> {
         return Vec::new();
     }
     let marks = vec!["?"; kinds.len()].join(", ");
-    let sql =
-        format!("SELECT id, kind, title, body, created_at FROM memories WHERE kind IN ({marks})");
+    // A memory switched off (`ax memory disable`) is out of every answer, history too.
+    let sql = format!(
+        "SELECT id, kind, title, body, created_at FROM memories
+         WHERE kind IN ({marks}) AND COALESCE(enabled, 1) = 1"
+    );
     let mut query =
         sqlx::query_as::<_, (String, String, String, String, i64)>(sqlx::AssertSqlSafe(sql));
     for kind in &kinds {
@@ -1982,6 +2001,31 @@ mod tests {
     }
 
     #[test]
+    fn a_verb_of_asking_is_no_topic_word() {
+        let topic = clean_topic("Wat heb ik je gevraagd over de embedding-modellen?");
+        let terms: Vec<&str> = topic.concepts.iter().map(|c| c.term.as_str()).collect();
+        assert!(!terms.iter().any(|t| t.starts_with("gevraag")), "{terms:?}");
+        assert!(terms.iter().any(|t| t.starts_with("embedd")), "{terms:?}");
+    }
+
+    #[test]
+    fn a_relaxed_topic_takes_a_text_that_holds_one_of_its_words() {
+        let topic = clean_topic("embedding modellen");
+        let text = "ja, de modellen mag je gewoon ergens neerzetten zodat ze te downloaden zijn";
+        assert!(relevance(&topic, text).is_none());
+        let relaxed = Topic {
+            relaxed: true,
+            ..topic.clone()
+        };
+        let rel = relevance(&relaxed, text).expect("one word is enough when relaxed");
+        assert!(!rel.complete, "it holds only part of the topic");
+        let strict = fts_match(&topic).unwrap();
+        assert!(strict.contains(" AND "), "{strict}");
+        let loose = fts_match(&relaxed).unwrap();
+        assert!(!loose.contains(" AND "), "{loose}");
+    }
+
+    #[test]
     fn a_long_message_splits_into_its_items() {
         let items = segments(MULTI_ASK);
         assert_eq!(items.len(), 8, "{items:#?}");
@@ -2034,6 +2078,31 @@ mod tests {
             .take(n)
             .map(|f| format!("{:?} {} {}", f.kind, f.id, f.title))
             .collect()
+    }
+
+    #[tokio::test]
+    async fn a_switched_off_memory_is_not_a_finding() {
+        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::query(
+            "CREATE TABLE memories (id TEXT, kind TEXT, title TEXT, body TEXT,
+             created_at INTEGER, enabled INTEGER)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        for (id, enabled) in [("on", 1), ("off", 0)] {
+            sqlx::query("INSERT INTO memories VALUES (?, 'decision', ?, ?, 1, ?)")
+                .bind(id)
+                .bind(format!("embedding models download {id}"))
+                .bind("embedding models come from the models-1 release")
+                .bind(enabled)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let found = memory_findings(&pool, &clean_topic("embedding models download")).await;
+        let ids: Vec<&str> = found.iter().map(|f| f.id.as_str()).collect();
+        assert_eq!(ids, ["on"], "{ids:?}");
     }
 
     #[tokio::test]

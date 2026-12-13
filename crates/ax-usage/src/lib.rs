@@ -131,7 +131,7 @@ pub use domain_log::{
 };
 pub use durable::{
     add_turns_from_conversations, durable_project_apply, format_conversation_hits,
-    note_project_tool_if_open, search_conversations, ConversationSearch,
+    note_project_tool_if_open, read_chat, search_conversations, ConversationSearch,
 };
 pub use log_brand::{format_ax_mcp_trace, format_ax_tagged, AX_LOG_ICON};
 pub use mcp_audit::{

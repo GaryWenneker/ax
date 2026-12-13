@@ -17,6 +17,14 @@ const MAX_CHARS: usize = 2_000;
 const SPREAD: f32 = 0.08;
 /// Reciprocal-rank fusion constant.
 const RRF_K: f64 = 60.0;
+/// A hit must stand this many standard deviations above the query's mean
+/// similarity over all memories. E5-style models put every passage at a cosine
+/// of 0.75-0.85 to any query, so a fixed floor lets unrelated memories in: on
+/// Gary's vault (2026-12-13) "kafka", a word no memory holds, returned eight
+/// memories at 0.81-0.83 and every Dutch question got four "Candidate:" rows.
+const MIN_STANDOUT_SIGMA: f32 = 3.0;
+/// Below this many scored memories the spread says nothing: only the floor applies.
+const MIN_ROWS_FOR_STANDOUT: usize = 30;
 
 const CANDIDATES: &str = "FROM memories m
     WHERE COALESCE(m.enabled, 1) = 1
@@ -178,12 +186,14 @@ async fn rank(
         "SELECT e.entity_id, e.embedding FROM neural_embedding e
          JOIN memories m ON m.id = e.entity_id
          WHERE e.entity_kind = 'memory' AND e.model_id = ? AND e.dim = ?
+           AND m.title NOT LIKE 'Candidate:%'
            AND m.id IN (SELECT m.id {CANDIDATES})"
     )))
     .bind(spec.id)
     .bind(q.len() as i64)
     .fetch(pool);
     let mut hits = Vec::new();
+    let mut background = Background::default();
     while let Some(row) = rows.try_next().await.map_err(|e| e.to_string())? {
         let blob: Vec<u8> = row.get("embedding");
         let Some(v) = ax_memory::embed::blob_to_embedding(&blob) else {
@@ -193,6 +203,7 @@ async fn rank(
             continue;
         }
         let score = ax_memory::embed::cosine(q, &v);
+        background.add(score);
         if score >= spec.min_score {
             hits.push(Hit {
                 id: row.get("entity_id"),
@@ -200,12 +211,66 @@ async fn rank(
             });
         }
     }
+    let floor = background.standout_floor();
+    if std::env::var_os("AX_SEMANTIC_PROFILE").is_some() {
+        eprintln!(
+            "semantic rank: rows={} mean={:.3} sd={:.3} floor={:.3} top={:.3}",
+            background.n,
+            background.mean(),
+            background.sd(),
+            floor,
+            hits.iter().map(|h| h.score).fold(0.0_f32, f32::max)
+        );
+    }
+    hits.retain(|h| h.score >= floor);
     if !near_best {
         hits.sort_by(|a, b| b.score.total_cmp(&a.score));
         hits.truncate(limit);
         return Ok(hits);
     }
     Ok(select(hits, limit))
+}
+
+/// Running mean and spread of one query's similarity to every memory.
+#[derive(Default)]
+struct Background {
+    n: usize,
+    sum: f64,
+    sum_sq: f64,
+}
+
+impl Background {
+    fn add(&mut self, score: f32) {
+        let s = f64::from(score);
+        self.n += 1;
+        self.sum += s;
+        self.sum_sq += s * s;
+    }
+
+    fn mean(&self) -> f32 {
+        if self.n == 0 {
+            return 0.0;
+        }
+        (self.sum / self.n as f64) as f32
+    }
+
+    fn sd(&self) -> f32 {
+        if self.n < 2 {
+            return 0.0;
+        }
+        let mean = self.sum / self.n as f64;
+        ((self.sum_sq / self.n as f64 - mean * mean).max(0.0)).sqrt() as f32
+    }
+
+    /// The score a hit needs to count as about this query rather than about
+    /// anything: [`MIN_STANDOUT_SIGMA`] above the mean. 0.0 (no gate) with too
+    /// few memories to measure a spread.
+    fn standout_floor(&self) -> f32 {
+        if self.n < MIN_ROWS_FOR_STANDOUT {
+            return 0.0;
+        }
+        self.mean() + MIN_STANDOUT_SIGMA * self.sd()
+    }
 }
 
 /// Best first; only hits close to the best one, at most `limit`.
@@ -391,6 +456,37 @@ mod tests {
             .unwrap()
             .signals
             .contains(&"semantic".to_string()));
+    }
+
+    fn background(scores: &[f32]) -> Background {
+        let mut b = Background::default();
+        for s in scores {
+            b.add(*s);
+        }
+        b
+    }
+
+    #[test]
+    fn a_query_about_nothing_in_the_vault_keeps_no_hit() {
+        // "kafka" on 2026-12-13: every memory between 0.74 and 0.83.
+        let scores: Vec<f32> = (0..200).map(|i| 0.74 + (i % 10) as f32 * 0.01).collect();
+        let b = background(&scores);
+        assert!(0.83 < b.standout_floor(), "floor {}", b.standout_floor());
+    }
+
+    #[test]
+    fn a_memory_that_is_about_the_query_stands_out() {
+        let mut scores: Vec<f32> = (0..200).map(|i| 0.74 + (i % 10) as f32 * 0.01).collect();
+        scores.push(0.93);
+        let b = background(&scores);
+        assert!(0.93 >= b.standout_floor(), "floor {}", b.standout_floor());
+        assert!(0.83 < b.standout_floor());
+    }
+
+    #[test]
+    fn a_small_vault_has_no_standout_gate() {
+        let b = background(&[0.8, 0.81, 0.82]);
+        assert_eq!(b.standout_floor(), 0.0);
     }
 
     #[test]

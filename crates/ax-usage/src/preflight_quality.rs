@@ -627,6 +627,11 @@ pub fn item_terms(inject: &str) -> HashMap<String, Vec<String>> {
         }
         for word in body.split_whitespace() {
             let w = word.trim_matches(|c: char| !(c.is_alphanumeric() || c == '/' || c == '.' || c == '_' || c == '-'));
+            // `crates/a/b.rs:120`: the file, not the line, is what a read names.
+            let w = match w.rsplit_once(':') {
+                Some((path, line)) if line.chars().all(|c| c.is_ascii_digit()) => path,
+                _ => w,
+            };
             if w.len() >= 6 && w.contains('/') && w.rsplit('/').next().is_some_and(|b| b.contains('.')) {
                 terms.insert(w.to_lowercase());
             }

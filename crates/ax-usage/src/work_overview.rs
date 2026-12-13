@@ -331,9 +331,9 @@ pub fn commits_in_period(
     until_ms: i64,
     limit: usize,
 ) -> Vec<OverviewCommit> {
-    let Ok(output) = std::process::Command::new("git")
-        .current_dir(root)
-        .args([
+    let log = |merges: bool| -> Option<String> {
+        let mut cmd = std::process::Command::new("git");
+        cmd.current_dir(root).args([
             "log",
             "--all",
             "-n",
@@ -341,18 +341,33 @@ pub fn commits_in_period(
             "--format=%h%x09%ct%x09%s",
             &format!("--since=@{}", since_ms.div_euclid(1000)),
             &format!("--until=@{}", until_ms.div_euclid(1000)),
-        ])
-        .output()
-    else {
+        ]);
+        if merges {
+            cmd.arg("--merges");
+        }
+        let output = cmd.output().ok()?;
+        output
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+    };
+    let Some(mut text) = log(false) else {
         return Vec::new();
     };
-    if !output.status.success() {
-        return Vec::new();
+    // A busy day has more commits than `limit`, and the newest win. Merges are the
+    // pull requests of the day: "which PRs were merged yesterday" must see every one.
+    if text.lines().count() >= limit.max(1) {
+        if let Some(merges) = log(true) {
+            text.push('\n');
+            text.push_str(&merges);
+        }
     }
     let mut seen = std::collections::BTreeSet::new();
+    let mut hashes = std::collections::BTreeSet::new();
     let remote = ax_memory::commit_show::repo_remote(root);
-    let mut commits: Vec<OverviewCommit> = String::from_utf8_lossy(&output.stdout)
+    let mut commits: Vec<OverviewCommit> = text
         .lines()
+        .filter(|line| hashes.insert(line.split('\t').next().unwrap_or("").to_string()))
         .filter_map(|line| {
             let mut parts = line.splitn(3, '\t');
             let (hash, secs, subject) = (parts.next()?, parts.next()?, parts.next()?);
@@ -548,6 +563,71 @@ pub fn format_overview(
 mod tests {
     use super::*;
     use crate::session_registry::{record_turn_start_with, TurnStart};
+
+    #[test]
+    fn a_capped_day_keeps_every_merged_pull_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let git = |args: &[&str], at: &str| {
+            let ok = std::process::Command::new("git")
+                .current_dir(root)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@t")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@t")
+                .env("GIT_AUTHOR_DATE", at)
+                .env("GIT_COMMITTER_DATE", at)
+                .output()
+                .unwrap()
+                .status
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q", "-b", "main"], "2026-12-12T08:00:00Z");
+        git(
+            &["commit", "-q", "--allow-empty", "-m", "start"],
+            "2026-12-12T08:00:00Z",
+        );
+        git(&["checkout", "-q", "-b", "feature"], "2026-12-12T08:00:00Z");
+        git(
+            &["commit", "-q", "--allow-empty", "-m", "the feature"],
+            "2026-12-12T09:00:00Z",
+        );
+        git(&["checkout", "-q", "main"], "2026-12-12T09:00:00Z");
+        git(
+            &[
+                "merge",
+                "-q",
+                "--no-ff",
+                "feature",
+                "-m",
+                "Merge pull request #558 from me/feature",
+            ],
+            "2026-12-12T09:30:00Z",
+        );
+        for hour in 10..14 {
+            git(
+                &[
+                    "commit",
+                    "-q",
+                    "--allow-empty",
+                    "-m",
+                    &format!("later {hour}"),
+                ],
+                &format!("2026-12-12T{hour}:00:00Z"),
+            );
+        }
+        let since = 1_797_033_600_000; // 2026-12-12T00:00:00Z
+        let until = since + 86_400_000;
+        let commits = commits_in_period(root, since, until, 3);
+        let subjects: Vec<&str> = commits.iter().map(|c| c.subject.as_str()).collect();
+        assert!(
+            subjects.contains(&"Merge pull request #558 from me/feature"),
+            "{subjects:?}"
+        );
+        assert!(subjects.contains(&"later 13"));
+    }
 
     #[tokio::test]
     async fn a_period_lists_each_chat_with_requests_and_answers() {
@@ -1710,6 +1790,29 @@ pub async fn answer_topic(
     let mut found = search_topic(sources, topic, since_ms, until_ms).await;
     let mut period = period_words(since_ms, until_ms);
     // A spec or doc holds at any time; the period found nothing that happened in it.
+    let happened = found
+        .findings
+        .iter()
+        .any(|f| !crate::topic_search::timeless(f.kind));
+    if !happened && period.is_some() {
+        // The person named the period: what in it holds part of the topic comes
+        // before all time. "Wat heb ik je gisterochtend gevraagd over de
+        // embedding-modellen?" found nothing with both words on 2026-12-12 and
+        // listed today's echoes of the question; that morning's message said
+        // "modellen" only (2026-12-13 end-to-end run).
+        let relaxed = crate::topic_search::Topic {
+            relaxed: true,
+            ..topic.clone()
+        };
+        let near = search_topic(sources, &relaxed, since_ms, until_ms).await;
+        let near_happened = near
+            .findings
+            .iter()
+            .any(|f| !crate::topic_search::timeless(f.kind));
+        if near_happened {
+            found = near;
+        }
+    }
     let happened = found
         .findings
         .iter()
