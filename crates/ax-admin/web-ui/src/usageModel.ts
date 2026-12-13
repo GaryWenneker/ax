@@ -640,3 +640,21 @@ export function apiValueMultiple(spentUsd: number, plan: SubscriptionPlan | null
   // Below a tenth it would read as "0×": too small to say anything.
   return multiple >= 0.1 ? multiple : null;
 }
+
+/**
+ * USD per input token at the reference model's price, from the month's savings
+ * (costSavedUsd is tokensSaved priced at that rate). Null when it cannot be told.
+ */
+export function inputUsdPerToken(m: MonthSavings | null): number | null {
+  if (!m || !(m.tokensSaved > 0) || !(m.costSavedUsd > 0)) return null;
+  return m.costSavedUsd / m.tokensSaved;
+}
+
+/** One segment of the savings bar: a kind's share of what was saved. */
+export interface SavingShare { key: string; label: string; saved: number; percent: number }
+
+/** The kinds that saved something, as shares of the period's saving (most first). */
+export function savingShares(groups: SavingGroup[], saved: number): SavingShare[] {
+  if (!(saved > 0)) return [];
+  return groups.filter((g) => g.saved > 0).map((g) => ({ key: g.key, label: g.label, saved: g.saved, percent: (g.saved / saved) * 100 }));
+}

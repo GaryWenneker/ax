@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import {
   adviceFrom, budgetDraftFrom, budgetDraftProblem, budgetFrom, budgetResetArgs, budgetSetArgs, economicsFrom, hasMonthUsage, hasSessionUse, meterReading, money,
   IMPORT_NOW_ARGS, agentName, importFrom, monthSavingsFrom, monthUsageFrom, noSavingsReason, overBudgetUsd, sourceFinding,
-  apiValueMultiple, budgetMoney, callSummaryFrom, groupLabel, toolGroups, inBudgetCurrency, percentOf, summaryArgs,
+  apiValueMultiple, budgetMoney, callSummaryFrom, groupLabel, inputUsdPerToken, savingShares, toolGroups, inBudgetCurrency, percentOf, summaryArgs,
 } from './usageModel.ts';
 
 test('the budget takes its numbers from the report text', () => {
@@ -371,4 +371,18 @@ test('the savings breakdowns are read with readable names, and an older ax gives
   assert.deepEqual(old?.byKind, []);
   assert.equal(old?.flow, null);
   assert.equal(groupLabel('copilot', ''), 'copilot');
+});
+
+test('the savings tile prices tokens at the reference input rate and splits the saving by kind', () => {
+  const month = { calls: 1, graphCalls: 1, callsWithSavings: 1, cliCalls: 0, tokensSaved: 1_000_000, withoutAxTokens: 1_100_000, sentTokens: 100_000, costSavedUsd: 3, referenceModel: 'claude-sonnet', topTools: [] };
+  assert.equal(inputUsdPerToken(month), 0.000003);
+  assert.equal(inputUsdPerToken({ ...month, tokensSaved: 0 }), null);
+  assert.equal(inputUsdPerToken(null), null);
+  const groups = [
+    { key: 'files', label: 'Files not read', calls: 2, sent: 1, withoutAx: 9, saved: 75, percent: 0 },
+    { key: 'cache', label: 'Cache', calls: 1, sent: 1, withoutAx: 9, saved: 25, percent: 0 },
+    { key: 'answer', label: 'Smaller', calls: 1, sent: 1, withoutAx: 1, saved: 0, percent: 0 },
+  ];
+  assert.deepEqual(savingShares(groups, 100).map((x) => [x.key, x.percent]), [['files', 75], ['cache', 25]]);
+  assert.deepEqual(savingShares(groups, 0), []);
 });

@@ -14,7 +14,7 @@ import { AdviceItem, BudgetReset, ImportNow, MonthSavingsFacts, MonthUsageBlock,
 import {
   adviceFrom, apiValueMultiple, budgetDraftFrom, budgetDraftProblem, budgetFrom, budgetMoney, budgetSetArgs, callSummaryFrom, economicsFrom, hasMonthUsage, hasSessionUse, importFrom,
   meterReading, money, monthSavingsFrom, monthUsageFrom, overBudgetUsd, percentOf, summaryArgs,
-  BREAKDOWNS, breakdownLabel, toolGroups, type Breakdown, type CallSummary, type SavingGroup,
+  BREAKDOWNS, breakdownLabel, inputUsdPerToken, savingShares, toolGroups, type BudgetSettings, type Breakdown, type CallSummary, type SavingGroup,
   type Billing, type Budget, type BudgetCurrency, type BudgetDraft, type Economics, type SubscriptionPlan,
 } from '../usageModel';
 import { useModeAllows, useNavigation, usePersistentState, useQuery, useStore, useToast } from '../store/hooks';
@@ -92,6 +92,41 @@ function Tile({ icon, value, label, hint, tone, index }: { icon: string; value: 
       <span className="env-tile-value num">{value}</span>
       <span className="env-tile-label">{label}</span>
       {hint && <span className="env-tile-hint" title={hint}>{hint}</span>}
+    </div>
+  );
+}
+
+/**
+ * The first tile: what was saved, what was used, what it would have been
+ * without ax (tokens, and money at the reference input price), and the saving
+ * split by kind. Clicking the bar opens the full split below.
+ */
+function SavingsTile({ summary, rate, model, settings, onSplit }: { summary: CallSummary | null; rate: number | null; model: string; settings: BudgetSettings | null; onSplit: () => void }) {
+  const saved = summary?.saved ?? 0;
+  const without = summary?.withoutAx ?? 0;
+  const used = summary?.sent ?? 0;
+  const shares = savingShares(summary?.byKind ?? [], saved);
+  return (
+    <div className="env-tile env-tile--ok usage-savings-tile">
+      <span className="env-tile-icon" aria-hidden="true"><Icon name="pass" /></span>
+      <span className="env-tile-value num">{compact(saved)}</span>
+      <span className="env-tile-label">tokens saved ({pct(saved, without)}%)</span>
+      <dl className="usage-savings-facts">
+        <div><dt>Used</dt><dd className="num">{compact(used)}{rate !== null && <span className="hint"> · {budgetMoney(used * rate, settings)}</span>}</dd></div>
+        <div><dt>Without ax</dt><dd className="num">{compact(without)}{rate !== null && <span className="hint"> · {budgetMoney(without * rate, settings)}</span>}</dd></div>
+        <div><dt>Saved</dt><dd className="num ok-text">{compact(saved)}{rate !== null && <span className="hint"> · {budgetMoney(saved * rate, settings)}</span>}</dd></div>
+      </dl>
+      {shares.length > 0 && (
+        <button type="button" className="usage-split-bar" onClick={onSplit} title="Open the full split">
+          <span className="usage-split-track" aria-hidden="true">
+            {shares.map((x) => <span key={x.key} className={`usage-split-seg usage-split-seg--${x.key}`} style={{ width: `${x.percent}%` }} />)}
+          </span>
+          <span className="usage-split-legend">
+            {shares.map((x) => <span key={x.key}><i className={`usage-split-dot usage-split-seg--${x.key}`} />{x.label} {Math.round(x.percent)}%</span>)}
+          </span>
+        </button>
+      )}
+      {rate !== null && model && <span className="env-tile-hint">Money at the input price of {model}.</span>}
     </div>
   );
 }
@@ -188,8 +223,7 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
       {logs && (
         <>
           <div className="env-hero usage-hero" role="group" aria-label="Savings in numbers">
-            <Tile index={0} icon="pass" tone="ok" value={compact(s?.saved ?? 0)} label="tokens saved" hint={`${pct(s?.saved ?? 0, s?.withoutAx ?? 0)}% of ${compact(s?.withoutAx ?? 0)} without ax`} />
-            <Tile index={1} icon="output" value={compact(s?.sent ?? 0)} label="actually sent" hint={`by ${(s?.countingCalls ?? 0).toLocaleString(UI_LOCALE)} graph ${s?.countingCalls === 1 ? 'answer that counts' : 'answers that count'}`} />
+            <SavingsTile summary={s} rate={inputUsdPerToken(monthSavings)} model={monthSavings?.referenceModel ?? ''} settings={budget?.settings ?? null} onSplit={() => document.querySelector('.usage-a-tools')?.scrollIntoView({ behavior: 'smooth', block: 'center' })} />
             <Tile index={2} icon="graph" value={compact(s?.savedPerCall ?? 0)} label="saved per call" hint={`median ${compact(s?.medianSaved ?? 0)} of the calls that saved`} />
             <Tile index={3} icon="files" value={compact(s?.filesAvoided ?? 0)} label="file reads avoided" hint="files the graph answers pointed to" />
             <Tile index={4} icon="pie-chart" value={shareLabel(s?.savingCalls ?? 0, s?.calls ?? 0)} label="calls that save" hint={`${(s?.savingCalls ?? 0).toLocaleString(UI_LOCALE)} of ${(s?.calls ?? 0).toLocaleString(UI_LOCALE)} calls`} />

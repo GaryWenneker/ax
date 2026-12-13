@@ -924,7 +924,19 @@ fieldset.drawer-editor { border: 0; margin: 0; min-width: 0; }
 /* ---------- Usage: budget and savings ---------- */
 .usage-dash { gap: 10px; }
 .usage-dash .page-hero .segmented-item { font-size: var(--fs-xs); }
-.usage-hero { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; }
+.usage-hero { grid-template-columns: minmax(0, 2.2fr) repeat(4, minmax(0, 1fr)); gap: 10px; }
+.usage-dash .usage-savings-tile { row-gap: 4px; }
+.usage-savings-facts { flex-basis: 100%; margin: 2px 0 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px 12px; font-size: var(--fs-xs); }
+.usage-savings-facts dt { color: var(--text-dim); text-transform: uppercase; letter-spacing: .06em; font-size: 10px; }
+.usage-savings-facts dd { margin: 0; color: var(--text-hi); }
+.usage-split-bar { flex-basis: 100%; display: grid; gap: 4px; padding: 0; border: 0; background: none; color: inherit; text-align: left; cursor: pointer; }
+.usage-split-track { display: flex; height: 6px; border-radius: 3px; overflow: hidden; background: var(--border); }
+.usage-split-seg--files { background: var(--ok); }
+.usage-split-seg--cache { background: var(--accent); }
+.usage-split-seg--answer { background: var(--warn); }
+.usage-split-legend { display: flex; flex-wrap: wrap; gap: 2px 12px; font-size: var(--fs-xs); color: var(--text); }
+.usage-split-legend > span { display: inline-flex; align-items: center; gap: 5px; }
+.usage-split-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; }
 .usage-dash .env-tile { min-height: 0; padding: 9px 14px; flex-direction: row; flex-wrap: wrap; align-items: baseline; column-gap: 8px; }
 .usage-dash .env-tile-icon { margin: 0; font-size: 14px; }
 .usage-dash .env-tile-value { font-size: 22px; }
@@ -1091,6 +1103,7 @@ fieldset.drawer-editor { border: 0; margin: 0; min-width: 0; }
   .usage-board > .usage-a-chart, .usage-board > .usage-a-tools { grid-column: 1 / -1; }
   .usage-a-chart .usage-chart-plot { min-height: 220px; }
   .usage-hero { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
+  .usage-hero > .usage-savings-tile { grid-column: span 2; }
 }
 @media (max-width: 640px) {
   .page--fill.usage-dash > .usage-board, .page--fill.usage-dash > .usage-board--nolog { grid-template-columns: 1fr; }
