@@ -41,9 +41,13 @@ Rules and skills that apply to every turn are sent with each preflight whatever 
 
 Your chat style (Settings › Chat style) allows an emoji only at the start of a status line. ax checks every answer an agent wrote against that rule, and this card lists the turns that broke it, per agent, with a sample and a link to the turn. It shows whether agents follow the rules ax gives them.
 
+![Answers that broke the emoji rule, per agent and turn](/screenshots/ax-admin-detail-preflight-violations.png)
+
 ## Every preflight call
 
-One row for each time an agent asked ax for context, newest first, with its relevance, noise and missing share, tokens and time taken.
+One row for each time an agent asked ax for context, newest first, with its relevance, noise and missing share, tokens and time taken. The list scrolls with the page.
+
+![Every preflight call, scrolled into view](/screenshots/ax-admin-detail-preflight-calls.png)
 
 ## A call
 
