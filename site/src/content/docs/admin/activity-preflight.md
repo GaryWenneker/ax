@@ -42,11 +42,9 @@ Rules and skills that apply to every turn are sent with each preflight whatever 
 
 ## Try a prompt
 
-Type what you would ask an agent and press **Run preflight** (or ⌘ Enter). ax runs `ax_preflight` for that prompt as a new chat would and shows exactly what it sends the agent: the rules, skills, memories and history blocks, in colour, with the tokens and characters it costs, how long it took and which blocks it holds. The test opens no turn and is not counted as a preflight call in the list or the trend.
+Type what you would ask an agent and press **Run preflight** (or ⌘ Enter). ax runs `ax_preflight` for that prompt as a new chat would and shows exactly what it sends the agent: the rules, skills, memories and history blocks, in colour, with the tokens and characters it costs, how long it took and which blocks it holds. The test opens no turn and is not counted as a preflight call in the list or the trend. The same comes from `ax_logs`, shown below the picture.
 
 ![Try a prompt: a test prompt with what ax sends for it](/screenshots/ax-admin-detail-preflight-probe.png)
-
-The same comes from `ax_logs`:
 
 ```bash
 ax tool ax_logs --args '{"quality": {"probe": "why does the Usage page load slowly?"}}'
