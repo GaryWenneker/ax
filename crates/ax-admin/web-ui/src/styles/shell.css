@@ -1418,3 +1418,11 @@ details[open] > summary > .pf-chevron { transform: rotate(90deg); }
 .usage-period-more--on { border-color: var(--accent); color: var(--accent); }
 .usage-period-range { display: inline-flex; align-items: center; gap: 6px; }
 .usage-period-range input { width: auto; padding-block: 3px; font-size: 12px; color-scheme: dark; }
+
+/* Usage: a series pointed at in the chart, its legend or the breakdown lights up in all three. */
+.usage-chart--linked .usage-bar-saved { opacity: 0.3; transition: opacity 0.15s ease, filter 0.15s ease; }
+.usage-chart--linked .usage-bar-saved.usage-bar-saved--linked { opacity: 1; filter: brightness(1.25); }
+.usage-legend--linked { color: var(--text-hi); }
+.usage-table tbody tr { transition: background-color 0.15s ease; }
+.usage-table tbody tr.usage-row--linked { background: color-mix(in srgb, var(--ok) 14%, transparent); }
+.usage-table tbody tr.usage-row--linked > th { color: var(--text-hi); }
