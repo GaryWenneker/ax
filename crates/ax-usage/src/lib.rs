@@ -55,6 +55,7 @@ mod spec_documents;
 mod spec_hierarchy;
 mod spec_registry;
 mod store;
+pub mod subscription_plan;
 mod tokenizer;
 mod tool_trace;
 mod transcript_import;
@@ -78,7 +79,7 @@ pub use budget::{
     parse_settings, parse_settings_with_diagnostics, price_band, project_budget,
     project_budget_since, save_global_budget, save_global_budget_reset, save_project_budget,
     save_project_budget_reset, save_project_context_budget, simulate, validate_budget_patch,
-    working_schedule, Billing, BudgetDecision, BudgetLevel, BudgetMode, BudgetSectionPatch,
+    working_schedule, with_detected_plan, Billing, BillingSource, BudgetDecision, BudgetLevel, BudgetMode, BudgetSectionPatch,
     BudgetSettings, BudgetSnapshot, Currency, CycleStats, DailyPlan, DaySpend, PriceBand,
     Simulation,
 };

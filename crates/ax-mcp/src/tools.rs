@@ -1011,6 +1011,9 @@ fn budget_settings_json(settings: &ax_usage::BudgetSettings, root: &std::path::P
         "currency": currency,
         "usdPerEur": settings.usd_per_eur,
         "billing": settings.billing.as_str(),
+        // configured, detected (a plan found on this machine) or default.
+        "billingSource": settings.billing_source.as_str(),
+        "plan": settings.plan,
         "workingDays": settings.working_days,
         "warningPercent": settings.warning_percent,
         "criticalPercent": settings.critical_percent,

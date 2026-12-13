@@ -9,12 +9,12 @@ import {
   type SavingsBucket, type SavingsPeriod,
 } from '../logModel';
 import { ClaudeVsAxCard, PlanLimitsCard, TopThreadsCard } from '../components/planLimits';
-import { LIMIT_RANGES, limitsArgs, planLimitsFrom, type LimitRange } from '../planLimitsModel';
+import { LIMIT_RANGES, limitsArgs, planLimitsFrom, type LimitRange, type PlanLimits } from '../planLimitsModel';
 import { AdviceItem, BudgetReset, ImportNow, MonthSavingsFacts, MonthUsageBlock, NoSavingsNote, TranscriptSources } from '../components/usageCards';
 import {
-  adviceFrom, budgetDraftFrom, budgetDraftProblem, budgetFrom, budgetMoney, budgetSetArgs, callSummaryFrom, economicsFrom, hasMonthUsage, hasSessionUse, importFrom,
+  adviceFrom, apiValueMultiple, budgetDraftFrom, budgetDraftProblem, budgetFrom, budgetMoney, budgetSetArgs, callSummaryFrom, economicsFrom, hasMonthUsage, hasSessionUse, importFrom,
   meterReading, money, monthSavingsFrom, monthUsageFrom, overBudgetUsd, percentOf, summaryArgs,
-  type Billing, type Budget, type BudgetCurrency, type BudgetDraft, type Economics,
+  type Billing, type Budget, type BudgetCurrency, type BudgetDraft, type Economics, type SubscriptionPlan,
 } from '../usageModel';
 import { useModeAllows, useNavigation, usePersistentState, useQuery, useStore, useToast } from '../store/hooks';
 import { Segmented, Switch } from '../ui/Controls';
@@ -160,8 +160,12 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
     ? `${latest ? `Latest ${summary.calls.toLocaleString(UI_LOCALE)} calls` : `${periodLabel(period)}: all ${summary.calls.toLocaleString(UI_LOCALE)} calls`}, from ${when(summary.from)} to ${when(summary.to)}`
     : logsQ.result && !summary ? 'This ax answers no period totals; update ax to see them' : 'No calls in this period';
   const s = summary;
-  const budgetTile = subscription
-    ? { value: budget?.month ? budgetMoney(budget.month.spentUsd, budget.settings) : '–', label: 'API value', hint: 'this month at list prices; you pay a subscription' }
+  const plan = budget?.settings?.plan ?? null;
+  const week = planWeek(limits);
+  const budgetTile = subscription && week
+    ? { value: `${Math.round(week.usedPercentage)}%`, label: 'of the plan week', hint: `${plan ? plan.name : 'your plan'}, according to Claude${budget?.month ? `; API value ${budgetMoney(budget.month.spentUsd, budget.settings)}` : ''}` }
+    : subscription
+    ? { value: budget?.month ? budgetMoney(budget.month.spentUsd, budget.settings) : '–', label: 'API value', hint: plan ? `this month at list prices; you pay ${plan.name}` : 'this month at list prices; you pay a subscription' }
     : { value: budgetReading ? budgetReading.value : '–', label: budgetReading && budgetReading.label !== 'used' ? budgetReading.label : 'budget used', hint: budget?.amount ? `${budget.percentUsed != null ? `${Math.round(budget.percentUsed)}% ` : ''}of ${budget.amount} this month at list prices` : 'no monthly budget set' };
 
   return (
@@ -189,7 +193,7 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
             <Tile
               index={5}
               icon="credit-card"
-              tone={!subscription && budgetReading && budgetReading.tone !== 'ok' ? budgetReading.tone : undefined}
+              tone={subscription ? (week ? meterReading(week.usedPercentage).tone : undefined) : budgetReading && budgetReading.tone !== 'ok' ? budgetReading.tone : undefined}
               value={budgetTile.value}
               label={budgetTile.label}
               hint={budgetTile.hint}
@@ -280,7 +284,7 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
           <PageCard
             title="Budget"
             description={subscription
-              ? 'You pay a subscription: this month\'s model calls at API list prices, for reference. Nothing is compared with the budget.'
+              ? `You pay ${plan ? plan.name : 'a subscription'}: usage is the share of the plan's limits Claude reports. API list prices are shown for reference only.`
               : 'This month\'s model calls at API list prices, against this project\'s budget.'}
             className="usage-a-budget"
             actions={canEditBudget ? (
@@ -295,15 +299,18 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
             <div className="card-body usage-scroll">
               {budgetQ.loading ? <Skeleton lines={4} /> : !budget ? <PageEmpty title="No budget information" /> : (
                 <div className="usage-budget-body">
-                  {budget.percentUsed !== null && !subscription ? <Meter percent={budget.percentUsed} /> : <Icon name="credit-card" className="budget-icon" />}
+                  {subscription ? (week ? <Meter percent={week.usedPercentage} /> : <Icon name="credit-card" className="budget-icon" />) : budget.percentUsed !== null ? <Meter percent={budget.percentUsed} /> : <Icon name="credit-card" className="budget-icon" />}
                   <div className="budget-text">
                     <div className="detail-badges">
                       <Badge icon={budget.decision === 'allow' ? 'pass' : budget.decision === 'deny' ? 'error' : 'warning'} label={budget.decision} tone={budget.decision === 'allow' ? 'ok' : budget.decision === 'deny' ? 'danger' : 'warn'} />
                       <Badge icon={budget.enforced ? 'lock' : 'unlock'} label={budget.enforced ? 'enforced' : 'advice only'} />
                       {budget.settings && !budget.settings.enabled && <Badge icon="info" label="no budget set" />}
                       {budget.settings && <Badge icon="info" label={subscription ? 'subscription' : 'API billing'} />}
+                      {budget.settings?.billingSource === 'detected' && plan && <Badge icon="search" label={`found in ${plan.source}`} />}
                     </div>
-                    {budget.amount && <p className="budget-amount">Budget <strong>{budget.amount}</strong> per month</p>}
+                    {subscription ? (
+                      <PlanFacts plan={plan} week={week} budget={budget} />
+                    ) : budget.amount && <p className="budget-amount">Budget <strong>{budget.amount}</strong> per month</p>}
                     <BudgetMonthFigures budget={budget} />
                     {budget.month && budget.month.resetAt !== null && (
                       <p className="hint usage-reset">
@@ -373,6 +380,35 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
 }
 
 /** Month-to-date list-price cost next to the budget, in the budget's currency. */
+/** The week window Claude reported for the plan, if a reading arrived. */
+function planWeek(limits: PlanLimits | null) {
+  return limits?.windows.find((w) => w.window === 'seven_day') ?? null;
+}
+
+/** On a subscription: the plan, what it costs, and how much of its limits Claude says is used. */
+function PlanFacts({ plan, week, budget }: { plan: SubscriptionPlan | null; week: ReturnType<typeof planWeek>; budget: Budget }) {
+  const multiple = budget.month ? apiValueMultiple(budget.month.spentUsd, plan) : null;
+  return (
+    <>
+      <p className="budget-amount">
+        You pay <strong>{plan ? plan.name : 'a subscription'}</strong>
+        {plan?.monthlyUsd != null && <>, <strong>{budgetMoney(plan.monthlyUsd, budget.settings)}</strong> per month</>}
+      </p>
+      {week ? (
+        <p className="hint">
+          Claude reports <strong className="num">{Math.round(week.usedPercentage)}%</strong> of this week's limit used
+          {week.resetsAt !== null ? `, resets ${new Date(week.resetsAt).toLocaleString(UI_LOCALE, { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` : ''}.
+        </p>
+      ) : (
+        <p className="hint">No plan-limit reading from Claude yet, so there is no share of the plan to show.</p>
+      )}
+      {multiple !== null && (
+        <p className="hint">The same calls through the API would cost <strong className="num">{multiple.toLocaleString(UI_LOCALE, { maximumFractionDigits: 1 })}×</strong> what the plan costs.</p>
+      )}
+    </>
+  );
+}
+
 function BudgetMonthFigures({ budget }: { budget: Budget }) {
   const m = budget.month;
   if (!m) return null;

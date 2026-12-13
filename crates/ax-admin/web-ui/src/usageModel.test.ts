@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import {
   adviceFrom, budgetDraftFrom, budgetDraftProblem, budgetFrom, budgetResetArgs, budgetSetArgs, economicsFrom, hasMonthUsage, hasSessionUse, meterReading, money,
   IMPORT_NOW_ARGS, agentName, importFrom, monthSavingsFrom, monthUsageFrom, noSavingsReason, overBudgetUsd, sourceFinding,
-  budgetMoney, callSummaryFrom, inBudgetCurrency, percentOf, summaryArgs,
+  apiValueMultiple, budgetMoney, callSummaryFrom, inBudgetCurrency, percentOf, summaryArgs,
 } from './usageModel.ts';
 
 test('the budget takes its numbers from the report text', () => {
@@ -320,4 +320,30 @@ test('periods ask ax for every call since a time, or for the latest calls', () =
   assert.deepEqual(summaryArgs('latest-500', now), { summary: { latest: 500, buckets: 24 } });
   assert.deepEqual(summaryArgs('today', now), { summary: { since: new Date(2026, 11, 12).getTime(), buckets: 24 } });
   assert.deepEqual(summaryArgs('week', now), { summary: { since: now - 7 * 24 * 3600_000, buckets: 28 } });
+});
+
+test('a plan found on the machine is read with where billing came from', () => {
+  const b = budgetFrom({
+    decision: 'allow',
+    settings: {
+      enabled: true, monthly: 60, currency: 'EUR', usdPerEur: 1.08, billing: 'subscription', workingDays: 22,
+      billingSource: 'detected', plan: { vendor: 'claude', name: 'Claude Max 20x', monthlyUsd: 200, source: '~/.claude.json' },
+    },
+    month: { spentUsd: 1708, projectedUsd: 3000, budgetUsd: 64.8, remainingUsd: -1643, usagePercent: 2636, workingDays: 22, elapsedWorkingDays: 9, fxKnown: true, resetAt: null, spentBeforeResetUsd: 0 },
+  }, '');
+  assert.equal(b?.settings?.billingSource, 'detected');
+  assert.equal(b?.settings?.plan?.name, 'Claude Max 20x');
+  assert.equal(b?.percentUsed, null, 'no "over budget" share on a subscription');
+  assert.equal(apiValueMultiple(1708, b?.settings?.plan ?? null), 8.54);
+  const old = budgetFrom({ decision: 'allow', settings: { enabled: true, monthly: 60, currency: 'USD', billing: 'api', workingDays: 22 } }, '');
+  assert.equal(old?.settings?.plan, null);
+  assert.equal(old?.settings?.billingSource, 'configured');
+});
+
+test('the API value is a multiple of the plan price only with a price and spend', () => {
+  const plan = { vendor: 'claude', name: 'Claude Team', monthlyUsd: null, source: '' };
+  assert.equal(apiValueMultiple(100, plan), null);
+  assert.equal(apiValueMultiple(0, { ...plan, monthlyUsd: 20 }), null);
+  assert.equal(apiValueMultiple(100, null), null);
+  assert.equal(apiValueMultiple(50, { ...plan, monthlyUsd: 20 }), 2.5);
 });

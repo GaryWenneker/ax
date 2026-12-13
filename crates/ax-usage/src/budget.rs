@@ -25,6 +25,28 @@ pub enum Billing {
     Subscription,
 }
 
+/// Where `billing` came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BillingSource {
+    /// No config set it and no plan was found: the default, api.
+    #[default]
+    Default,
+    /// `budget.billing` in a config file.
+    Configured,
+    /// Not configured; ax found a subscription plan on this machine.
+    Detected,
+}
+
+impl BillingSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BillingSource::Default => "default",
+            BillingSource::Configured => "configured",
+            BillingSource::Detected => "detected",
+        }
+    }
+}
+
 impl Billing {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -58,6 +80,10 @@ pub struct BudgetSettings {
     pub usd_per_eur: Option<f64>,
     /// `budget.billing`: api (default) or subscription.
     pub billing: Billing,
+    /// Whether `billing` was configured, found from a plan, or the default.
+    pub billing_source: BillingSource,
+    /// The subscription plan found on this machine (`~/.claude.json`), if any.
+    pub plan: Option<crate::subscription_plan::SubscriptionPlan>,
     pub warning_percent: f64,
     pub critical_percent: f64,
     pub hard_limit_percent: f64,
@@ -88,6 +114,8 @@ impl Default for BudgetSettings {
             currency: Currency::Usd,
             usd_per_eur: None,
             billing: Billing::Api,
+            billing_source: BillingSource::Default,
+            plan: None,
             warning_percent: 75.0,
             critical_percent: 90.0,
             hard_limit_percent: 100.0,
@@ -411,7 +439,10 @@ fn apply_json(
         }
         if let Some(v) = string_field(budget, "billing", p, diags) {
             match parse_billing(&v) {
-                Some(billing) => settings.billing = billing,
+                Some(billing) => {
+                    settings.billing = billing;
+                    settings.billing_source = BillingSource::Configured;
+                }
                 None => diags.push(format!(
                     "budget.billing = {v:?} is not api or subscription; ignored"
                 )),
@@ -499,7 +530,27 @@ pub fn load_settings_with_diagnostics(
     let global = global_config_path().and_then(|p| std::fs::read_to_string(p).ok());
     // `.ax/settings.json` (personal keys) laid over the shared `ax.json`.
     let project = project_root.and_then(crate::local_settings::merged_project_json);
-    parse_settings_with_diagnostics(global.as_deref(), project.as_deref())
+    let (settings, diags) = parse_settings_with_diagnostics(global.as_deref(), project.as_deref());
+    (
+        with_detected_plan(settings, crate::subscription_plan::detect_claude_plan()),
+        diags,
+    )
+}
+
+/// Lays a plan found on this machine over the settings: with no
+/// `budget.billing` configured, a subscription plan makes billing
+/// `subscription`, because list prices are then not money spent. A configured
+/// billing always wins.
+pub fn with_detected_plan(
+    mut settings: BudgetSettings,
+    plan: Option<crate::subscription_plan::SubscriptionPlan>,
+) -> BudgetSettings {
+    if plan.is_some() && settings.billing_source == BillingSource::Default {
+        settings.billing = Billing::Subscription;
+        settings.billing_source = BillingSource::Detected;
+    }
+    settings.plan = plan;
+    settings
 }
 
 pub fn global_config_path() -> Option<std::path::PathBuf> {
@@ -1885,6 +1936,43 @@ mod tests {
 #[cfg(test)]
 mod billing_tests {
     use super::*;
+
+    fn max20() -> Option<crate::subscription_plan::SubscriptionPlan> {
+        Some(crate::subscription_plan::SubscriptionPlan {
+            vendor: "claude".into(),
+            name: "Claude Max 20x".into(),
+            monthly_usd: Some(200.0),
+            source: "~/.claude.json".into(),
+        })
+    }
+
+    #[test]
+    fn a_plan_found_on_the_machine_makes_unconfigured_billing_a_subscription() {
+        let plain = parse_settings(Some(r#"{"budget":{"monthly":60}}"#), None);
+        assert_eq!(plain.billing_source, BillingSource::Default);
+        let detected = with_detected_plan(plain, max20());
+        assert_eq!(detected.billing, Billing::Subscription);
+        assert_eq!(detected.billing_source, BillingSource::Detected);
+        assert_eq!(detected.plan.as_ref().unwrap().name, "Claude Max 20x");
+    }
+
+    #[test]
+    fn configured_billing_wins_over_a_plan_found_on_the_machine() {
+        let api = parse_settings(Some(r#"{"budget":{"monthly":60,"billing":"api"}}"#), None);
+        assert_eq!(api.billing_source, BillingSource::Configured);
+        let kept = with_detected_plan(api, max20());
+        assert_eq!(kept.billing, Billing::Api);
+        assert_eq!(kept.billing_source, BillingSource::Configured);
+        assert!(kept.plan.is_some(), "the plan is still reported");
+    }
+
+    #[test]
+    fn without_a_plan_billing_stays_the_api_default() {
+        let plain = with_detected_plan(parse_settings(None, None), None);
+        assert_eq!(plain.billing, Billing::Api);
+        assert_eq!(plain.billing_source, BillingSource::Default);
+        assert!(plain.plan.is_none());
+    }
 
     #[test]
     fn billing_is_read_from_the_project_file_and_defaults_to_api() {

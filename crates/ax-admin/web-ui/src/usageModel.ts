@@ -25,6 +25,17 @@ export type BudgetCurrency = 'USD' | 'EUR';
 /** How model calls are paid: per token through the API, or a fixed plan. */
 export type Billing = 'api' | 'subscription';
 
+/** A subscription plan ax found on this machine (e.g. in ~/.claude.json). */
+export interface SubscriptionPlan {
+  vendor: string;
+  name: string;
+  /** Public monthly list price in USD; null when ax does not know it. */
+  monthlyUsd: number | null;
+  source: string;
+}
+/** configured: budget.billing set; detected: a plan found on this machine; default: neither. */
+export type BillingSource = 'configured' | 'detected' | 'default';
+
 export interface BudgetSettings {
   enabled: boolean;
   monthly: number;
@@ -32,6 +43,8 @@ export interface BudgetSettings {
   usdPerEur: number | null;
   /** api (default): list prices are spend. subscription: they are an API-equivalent value only. */
   billing: Billing;
+  billingSource?: BillingSource;
+  plan?: SubscriptionPlan | null;
   workingDays: number;
   /** When the budget was last reset, in Unix milliseconds; null or absent when it was not. */
   resetAt?: number | null;
@@ -51,6 +64,15 @@ export interface BudgetMonth {
   spentBeforeResetUsd: number;
 }
 
+function planFrom(v: unknown): SubscriptionPlan | null {
+  const p = fields(v);
+  const name = str(p.name);
+  if (!name) return null;
+  return { vendor: str(p.vendor), name, monthlyUsd: num(p.monthlyUsd), source: str(p.source) };
+}
+
+const BILLING_SOURCES: readonly BillingSource[] = ['configured', 'detected', 'default'];
+
 function settingsFrom(v: unknown): BudgetSettings | null {
   const s = fields(v);
   if (typeof s.enabled !== 'boolean') return null;
@@ -60,6 +82,8 @@ function settingsFrom(v: unknown): BudgetSettings | null {
     currency: s.currency === 'EUR' ? 'EUR' : 'USD',
     usdPerEur: num(s.usdPerEur),
     billing: s.billing === 'subscription' ? 'subscription' : 'api',
+    billingSource: BILLING_SOURCES.includes(s.billingSource as BillingSource) ? (s.billingSource as BillingSource) : 'configured',
+    plan: planFrom(s.plan),
     workingDays: num(s.workingDays) ?? 22,
     resetAt: num(s.resetAt),
   };
@@ -546,4 +570,13 @@ export function summaryArgs(period: 'latest-100' | 'latest-500' | 'today' | 'wee
 /** `part / whole` as a whole percentage; 0 when there is no whole. */
 export function percentOf(part: number, whole: number): number {
   return whole > 0 ? Math.round((part / whole) * 100) : 0;
+}
+
+/**
+ * What the month's calls would have cost through the API, as a multiple of
+ * what the plan costs. Null without a plan price or without spend.
+ */
+export function apiValueMultiple(spentUsd: number, plan: SubscriptionPlan | null): number | null {
+  if (!plan || plan.monthlyUsd === null || plan.monthlyUsd <= 0 || !(spentUsd > 0)) return null;
+  return spentUsd / plan.monthlyUsd;
 }
