@@ -805,7 +805,9 @@ function SavingsChart({ buckets, split }: { buckets: readonly SummaryBucket[]; s
             const base = PAD.top + plotH;
             let top = base - sentH;
             return (
-              <g key={b.start} className={hover === i ? 'usage-bar usage-bar--on' : 'usage-bar'}>
+              // Keyed by place, so a slice that grows is the same element and its change shows; only the
+              // newest slice is marked live, as the older ones only shift along when time moves on.
+              <g key={i} className={hover === i ? 'usage-bar usage-bar--on' : 'usage-bar'} data-live-bar={i === buckets.length - 1 ? '' : undefined}>
                 <rect className="usage-bar-sent" x={x + slot * 0.18} width={slot * 0.64} y={base - sentH} height={sentH} />
                 {(values[i] ?? []).map((v, k) => {
                   const h = (v / leftMax) * plotH;

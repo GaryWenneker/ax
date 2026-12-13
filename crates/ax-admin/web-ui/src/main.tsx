@@ -10,8 +10,10 @@ import './theme';
 import './accent';
 import App from './App';
 import { installFocusKeeper } from './ui/focusKeeper';
+import { installLiveChanges } from './ui/liveChanges';
 
 installFocusKeeper();
+installLiveChanges();
 
 const root = document.getElementById('root');
 if (root) {
