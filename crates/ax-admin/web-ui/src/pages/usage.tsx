@@ -204,7 +204,7 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
 
   const span = summary && summary.from !== null && summary.to !== null
     ? `${latest ? `Latest ${summary.calls.toLocaleString(UI_LOCALE)} calls` : `${period === 'custom' ? `${range.from} to ${range.to}` : periodLabel(period)}: all ${summary.calls.toLocaleString(UI_LOCALE)} calls`}, from ${when(summary.from)} to ${when(summary.to)}`
-    : logsQ.result && !summary ? 'This ax answers no period totals; update ax to see them' : 'No calls in this period';
+    : logsQ.loading ? 'Totalling every call of this period…' : logsQ.result && !summary ? 'This ax answers no period totals; update ax to see them' : 'No calls in this period';
   const s = summary;
   const plan = budget?.settings?.plan ?? null;
   const week = planUse(limits, plan);
