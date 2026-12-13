@@ -798,7 +798,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
             "inputSchema": { "type": "object", "properties": {
                 "sessionId": { "type": "string" },
                 "import": { "type": "boolean" },
-                "wait": { "type": "boolean", "description": "false: answer at once with the figures as they are while a stale transcript import runs on" },
+                "wait": { "type": "boolean", "description": "false: answer now; a stale import runs on" },
                 "action": { "type": "string", "enum": ["usage", "limits"], "description": "usage (default) or limits" },
                 "range": { "type": "string", "description": "limits: 24h, 7d, 30d (default), 90d or all" } } }
         }),
