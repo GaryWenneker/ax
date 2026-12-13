@@ -160,6 +160,9 @@ pub struct BudgetSnapshot {
     pub working_days: u32,
     pub elapsed_working_days: u32,
     pub remaining_working_days: u32,
+    /// Weekend days this month, up to today, with spend. They count as worked
+    /// days in the projection, so weekend work does not inflate the run rate.
+    pub weekend_days_used: u32,
     pub current_spend_usd: f64,
     pub projected_spend_usd: f64,
     pub monthly_budget_usd: Option<f64>,
@@ -931,6 +934,19 @@ pub fn project_budget_since(
         .copied()
         .filter(|d| count_from.is_none_or(|from| *d >= from))
         .collect();
+    // Weekend days with spend are worked days too: leaving them out would
+    // spread their spend over the weekdays alone and overstate the run rate.
+    let month_end_day = last_day(month);
+    let weekend_used: Vec<NaiveDate> = month
+        .iter_days()
+        .take_while(|d| *d <= today.min(month_end_day))
+        .filter(|d| !is_weekday(*d))
+        .filter(|d| count_from.is_none_or(|from| *d >= from))
+        .filter(|d| spend_on(spend, *d) > 0.0)
+        .collect();
+    let mut counted = counted;
+    counted.extend(weekend_used.iter().copied());
+    counted.sort();
     let counted_n = counted.len() as u32;
     let remaining_n = (schedule.len() as u32).saturating_sub(elapsed_n);
     let month_end = last_day(month);
@@ -982,6 +998,7 @@ pub fn project_budget_since(
         working_days: schedule.len() as u32,
         elapsed_working_days: elapsed_n,
         remaining_working_days: remaining_n,
+        weekend_days_used: weekend_used.len() as u32,
         current_spend_usd: current,
         projected_spend_usd: projected,
         monthly_budget_usd: budget,
@@ -1007,6 +1024,7 @@ pub fn budget_month_json(snapshot: &BudgetSnapshot) -> Value {
         "usagePercent": snapshot.usage_percent,
         "workingDays": snapshot.working_days,
         "elapsedWorkingDays": snapshot.elapsed_working_days,
+        "weekendDaysUsed": snapshot.weekend_days_used,
         "fxKnown": snapshot.fx_known,
         "resetAt": snapshot.reset_at_ms,
         "spentBeforeResetUsd": snapshot.spend_before_reset_usd,
@@ -1397,6 +1415,31 @@ mod reset_tests {
     }
 
     #[test]
+    fn weekend_days_with_spend_count_as_worked_days() {
+        // $3 on Monday 2nd, $3 on Saturday 7th; today Sunday 8th.
+        let spend = [
+            DaySpend {
+                date: day(2),
+                usd: 3.0,
+            },
+            DaySpend {
+                date: day(7),
+                usd: 3.0,
+            },
+        ];
+        let snap = project_budget(&usd(100.0), day(1), day(8), &spend);
+        assert_eq!(snap.elapsed_working_days, 5);
+        assert_eq!(snap.weekend_days_used, 1);
+        assert_eq!(snap.current_spend_usd, 6.0);
+        // run rate: 6 / 6 worked days * (6 + 16) = 22; trailing: 6 + 0.6 * 16 = 15.6.
+        assert!(
+            (snap.projected_spend_usd - 18.8).abs() < 1e-9,
+            "{}",
+            snap.projected_spend_usd
+        );
+    }
+
+    #[test]
     fn the_trailing_average_does_not_reach_back_before_the_reset() {
         // One working day since the reset, $6 on it; 6 working days remain.
         let spend = [DaySpend {
@@ -1413,15 +1456,27 @@ mod reset_tests {
     }
 
     #[test]
-    fn a_reset_on_a_day_with_no_working_day_since_projects_the_counted_spend() {
-        // Reset on Saturday 21st, today Sunday 22nd.
+    fn a_reset_on_a_weekend_projects_from_the_weekend_day_with_spend() {
+        // Reset on Saturday 21st, today Sunday 22nd; $3 spent on the Saturday.
         let spend = [DaySpend {
             date: day(21),
             usd: 3.0,
         }];
         let snap = project_budget_since(&usd(100.0), day(1), day(22), &spend, Some(day(21)));
         assert_eq!(snap.current_spend_usd, 3.0);
-        assert_eq!(snap.projected_spend_usd, 3.0);
+        assert_eq!(snap.weekend_days_used, 1);
+        // One worked day since the reset, 6 working days left: 3 + 3 * 6 = 21.
+        assert!(
+            (snap.projected_spend_usd - 21.0).abs() < 1e-9,
+            "{}",
+            snap.projected_spend_usd
+        );
+    }
+
+    #[test]
+    fn a_reset_on_a_weekend_without_spend_projects_the_counted_spend() {
+        let snap = project_budget_since(&usd(100.0), day(1), day(22), &[], Some(day(21)));
+        assert_eq!(snap.projected_spend_usd, 0.0);
     }
 
     #[test]

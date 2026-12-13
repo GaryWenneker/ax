@@ -9,7 +9,7 @@ import {
   type SavingsBucket, type SavingsPeriod,
 } from '../logModel';
 import { ClaudeVsAxCard, PlanLimitsCard, TopThreadsCard } from '../components/planLimits';
-import { LIMIT_RANGES, limitsArgs, planLimitsFrom, type LimitRange, type PlanLimits } from '../planLimitsModel';
+import { LIMIT_RANGES, limitTone, limitsArgs, pctLabel, planLimitsFrom, type LimitRange, type PlanLimits } from '../planLimitsModel';
 import { AdviceItem, BudgetReset, ImportNow, MonthSavingsFacts, MonthUsageBlock, NoSavingsNote, TranscriptSources } from '../components/usageCards';
 import {
   adviceFrom, apiValueMultiple, budgetDraftFrom, budgetDraftProblem, budgetFrom, budgetMoney, budgetSetArgs, callSummaryFrom, economicsFrom, hasMonthUsage, hasSessionUse, importFrom,
@@ -200,12 +200,15 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
   const s = summary;
   const plan = budget?.settings?.plan ?? null;
   const week = planWeek(limits);
+  const apiMultiple = budget?.month ? apiValueMultiple(budget.month.spentUsd, plan) : null;
   const budgetTile = subscription && week
-    ? { value: `${Math.round(week.usedPercentage)}%`, label: 'of the plan week', hint: `${plan ? plan.name : 'your plan'}, according to Claude${budget?.month ? `; API value ${budgetMoney(budget.month.spentUsd, budget.settings)}` : ''}` }
+    ? { value: `${Math.round(week.usedPercentage)}%`, label: 'of the plan week', hint: `${plan ? plan.name : 'your plan'}, according to Claude${budget?.month ? `; worth ${budgetMoney(budget.month.spentUsd, budget.settings)} at API prices` : ''}` }
+    : subscription && budget?.month
+    ? { value: budgetMoney(budget.month.spentUsd, budget.settings), label: 'worth at API prices', hint: `this month${apiMultiple !== null ? `, ${apiMultiple.toLocaleString(UI_LOCALE, { maximumFractionDigits: 1 })}× ${plan ? plan.name : 'the plan'}` : ''}; you pay the plan price` }
     : { value: budgetReading ? budgetReading.value : '–', label: budgetReading && budgetReading.label !== 'used' ? budgetReading.label : 'budget used', hint: budget?.amount ? `${budget.percentUsed != null ? `${Math.round(budget.percentUsed)}% ` : ''}of ${budget.amount} this month at list prices` : 'no monthly budget set' };
 
   return (
-    <PageShell className="page--wide page--fill usage-dash">
+    <PageShell className="page--wide usage-dash">
       <PageHero
         eyebrow="Activity"
         title="Usage"
@@ -228,7 +231,7 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
             <Tile
               index={5}
               icon="credit-card"
-              tone={subscription && week ? meterReading(week.usedPercentage).tone : budgetReading && budgetReading.tone !== 'ok' ? budgetReading.tone : undefined}
+              tone={subscription ? (week ? meterReading(week.usedPercentage).tone : undefined) : budgetReading && budgetReading.tone !== 'ok' ? budgetReading.tone : undefined}
               value={budgetTile.value}
               label={budgetTile.label}
               hint={budgetTile.hint}
@@ -244,7 +247,7 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
         </>
       )}
 
-      <div className={`usage-board${logs ? '' : ' usage-board--nolog'}${has('ax_cost') ? ' usage-board--limits' : ''}`}>
+      <div className="usage-board">
         {has('ax_cost') && (
           <>
             <PlanLimitsCard limits={limits} loading={limitsQ.loading && !limitsQ.result} unsupported={limitsUnsupported} range={limitRange} onRange={setLimitRange} className="usage-a-limits" />
@@ -300,7 +303,7 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
           <PageCard
             title="Budget"
             description={subscription
-              ? 'Your plan as Claude reports it, next to this month\'s API list-price value against your budget.'
+              ? 'What you pay, and what the same calls are worth at API prices.'
               : 'This month\'s model calls at API list prices, against this project\'s budget.'}
             className="usage-a-budget"
             actions={canEditBudget ? (
@@ -314,31 +317,20 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
           >
             <div className="card-body usage-scroll">
               {budgetQ.loading ? <Skeleton lines={4} /> : !budget ? <PageEmpty title="No budget information" /> : (
-                <div className={subscription ? 'budget-split' : undefined}>
-                  {subscription && (
-                    <section className="usage-budget-body" aria-label="Plan">
-                      {week ? <Meter percent={week.usedPercentage} /> : <Icon name="credit-card" className="budget-icon" />}
-                      <div className="budget-text">
-                        <h3 className="usage-subhead">Plan</h3>
-                        <div className="detail-badges">
-                          <Badge icon="info" label="subscription" />
-                          {budget.settings?.billingSource === 'detected' && plan && <Badge icon="search" label={`found in ${plan.source}`} />}
-                        </div>
-                        <PlanFacts plan={plan} week={week} budget={budget} />
-                      </div>
-                    </section>
-                  )}
+                subscription ? (
+                  <SubscriptionBudget budget={budget} plan={plan} week={week} canEdit={canEditBudget} onUndo={() => setResetting('undo')} />
+                ) : (
+                  <>
                   <section className="usage-budget-body" aria-label="API budget">
                     {budget.percentUsed !== null ? <Meter percent={budget.percentUsed} /> : <Icon name="credit-card" className="budget-icon" />}
                     <div className="budget-text">
-                      {subscription && <h3 className="usage-subhead">API budget</h3>}
                       <div className="detail-badges">
                         <Badge icon={budget.decision === 'allow' ? 'pass' : budget.decision === 'deny' ? 'error' : 'warning'} label={budget.decision} tone={budget.decision === 'allow' ? 'ok' : budget.decision === 'deny' ? 'danger' : 'warn'} />
                         <Badge icon={budget.enforced ? 'lock' : 'unlock'} label={budget.enforced ? 'enforced' : 'advice only'} />
                         {budget.settings && !budget.settings.enabled && <Badge icon="info" label="no budget set" />}
-                        {budget.settings && !subscription && <Badge icon="info" label="API billing" />}
+                        {budget.settings && <Badge icon="info" label="API billing" />}
                       </div>
-                      {budget.amount && <p className="budget-amount">Budget <strong>{budget.amount}</strong> per month{subscription ? ' at API list prices' : ''}</p>}
+                      {budget.amount && <p className="budget-amount">Budget <strong>{budget.amount}</strong> per month</p>}
                       <BudgetMonthFigures budget={budget} />
                       {budget.month && budget.month.resetAt !== null && (
                         <p className="hint usage-reset">
@@ -348,9 +340,10 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
                       )}
                     </div>
                   </section>
-                </div>
+                  </>
+                )
               )}
-              {budget?.note && <p className="hint usage-note">{budget.note}</p>}
+              {budget?.note && !subscription && <p className="hint usage-note">{budget.note}</p>}
             </div>
           </PageCard>
         )}
@@ -486,27 +479,75 @@ function planWeek(limits: PlanLimits | null) {
   return limits?.windows.find((w) => w.window === 'seven_day') ?? null;
 }
 
-/** On a subscription: the plan, what it costs, and how much of its limits Claude says is used. */
-function PlanFacts({ plan, week, budget }: { plan: SubscriptionPlan | null; week: ReturnType<typeof planWeek>; budget: Budget }) {
-  const multiple = budget.month ? apiValueMultiple(budget.month.spentUsd, plan) : null;
+/**
+ * On a subscription: what you pay, the plan's week as Claude reports it, and
+ * this month's calls at API list prices, with the API budget as advice. One
+ * comparison per line, so no two multiples compete.
+ */
+function SubscriptionBudget({ budget, plan, week, canEdit, onUndo }: {
+  budget: Budget; plan: SubscriptionPlan | null; week: ReturnType<typeof planWeek>; canEdit: boolean; onUndo: () => void;
+}) {
+  const m = budget.month;
+  const settings = budget.settings;
+  const multiple = m ? apiValueMultiple(m.spentUsd, plan) : null;
+  const over = m ? overBudgetUsd(m.remainingUsd) : null;
+  const tone = week ? limitTone(week.usedPercentage) : 'ok';
   return (
-    <>
-      <p className="budget-amount">
-        You pay <strong>{plan ? plan.name : 'a subscription'}</strong>
-        {plan?.monthlyUsd != null && <>, <strong>{budgetMoney(plan.monthlyUsd, budget.settings)}</strong> per month</>}
-      </p>
-      {week ? (
-        <p className="hint">
-          Claude reports <strong className="num">{Math.round(week.usedPercentage)}%</strong> of this week's limit used
-          {week.resetsAt !== null ? `, resets ${new Date(week.resetsAt).toLocaleString(UI_LOCALE, { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` : ''}.
+    <div className="budget-sub">
+      <section className="budget-plan" aria-label="Plan">
+        <div className="budget-plan-head">
+          <span className="budget-kicker">You pay</span>
+          <strong className="budget-plan-name">{plan ? plan.name : 'a subscription'}</strong>
+          {plan?.monthlyUsd != null && <span className="budget-plan-price num"><strong>{budgetMoney(plan.monthlyUsd, settings)}</strong> per month</span>}
+          {settings?.billingSource === 'detected' && plan && <span className="hint">found in {plan.source}</span>}
+        </div>
+        {week ? (
+          <div className={`budget-week budget-week--${tone}`}>
+            <span className="budget-kicker">This week</span>
+            <span className="limit-bar" aria-hidden="true"><span style={{ width: `${Math.min(100, Math.max(0, week.usedPercentage))}%` }} /></span>
+            <strong className="num">{pctLabel(week.usedPercentage)}</strong>
+            <span className="hint">{week.resetsAt !== null ? `resets ${new Date(week.resetsAt).toLocaleString(UI_LOCALE, { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` : 'according to Claude'}</span>
+          </div>
+        ) : (
+          <p className="hint">No reading from Claude yet. ax asks Claude for the plan's use every 10 minutes while it runs.</p>
+        )}
+      </section>
+      {m && (
+        <dl className="budget-rows">
+          <div>
+            <dt>Worth at API prices, this month</dt>
+            <dd><strong className="num">{budgetMoney(m.spentUsd, settings)}</strong>{multiple !== null && <span className="hint"> {multiple.toLocaleString(UI_LOCALE, { maximumFractionDigits: 1 })}× the plan price</span>}</dd>
+          </div>
+          <div>
+            <dt>Projected for the month</dt>
+            <dd><strong className="num">{budgetMoney(m.projectedUsd, settings)}</strong></dd>
+          </div>
+          {budget.amount && (
+            <div>
+              <dt>API budget (advice)</dt>
+              <dd>
+                <span className="num">{budget.amount}</span> per month
+                {budget.percentUsed !== null && <span className="hint">, {Math.round(budget.percentUsed).toLocaleString(UI_LOCALE)}% reached{over !== null ? `, ${budgetMoney(over, settings)} past it` : ''}</span>}
+              </dd>
+            </div>
+          )}
+          <div>
+            <dt>Days with use</dt>
+            <dd className="num">
+              {m.elapsedWorkingDays} of {m.workingDays} working days
+              {m.weekendDaysUsed > 0 && <span className="hint"> and {m.weekendDaysUsed} weekend {m.weekendDaysUsed === 1 ? 'day' : 'days'}</span>}
+            </dd>
+          </div>
+        </dl>
+      )}
+      {m && m.resetAt !== null && (
+        <p className="hint usage-reset">
+          <Icon name="history" /> Counting since {when(m.resetAt)}. {budgetMoney(m.spentBeforeResetUsd, settings)} before that this month is not counted.
+          {canEdit && <button type="button" className="btn btn-subtle btn-sm" onClick={onUndo}>Undo reset</button>}
         </p>
-      ) : (
-        <p className="hint">No plan-limit reading from Claude yet, so there is no share of the plan to show.</p>
       )}
-      {multiple !== null && (
-        <p className="hint">The same calls through the API would cost <strong className="num">{multiple.toLocaleString(UI_LOCALE, { maximumFractionDigits: 1 })}×</strong> what the plan costs.</p>
-      )}
-    </>
+      <p className="hint">The plan price is what you pay. The API amounts are what the same calls would cost without a plan; ax never blocks a call for them.</p>
+    </div>
   );
 }
 

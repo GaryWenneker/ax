@@ -1,8 +1,8 @@
 import { compact } from '../logModel';
 import { UI_LOCALE } from '../locale.ts';
 import {
-  LIMIT_RANGES, cacheReadShare, limitRangeLabel, limitRangeWords, limitTone, pctLabel, sparkline, threadTitle,
-  type Compare, type LimitRange, type LimitWindow, type PlanLimits, type Threads,
+  LIMIT_RANGES, cacheReadShare, limitRangeLabel, limitRangeWords, limitTone, pctLabel, quotaName, sparkline, threadTitle, vendorName, vendorPlanName,
+  type Compare, type LimitRange, type LimitWindow, type PlanLimits, type Threads, type VendorPlan,
 } from '../planLimitsModel';
 import Code from './Code';
 import { Segmented } from '../ui/Controls';
@@ -46,6 +46,34 @@ function Sparkline({ window: w, range }: { window: LimitWindow; range: LimitRang
   );
 }
 
+/** A vendor's quotas, such as Copilot's premium requests, one bar each. */
+function VendorRows({ vendor }: { vendor: VendorPlan }) {
+  return (
+    <>
+      <h4 className="limit-vendor">{vendorName(vendor.vendor)}{vendor.plan && <span className="hint"> {vendorPlanName(vendor.plan)}</span>}</h4>
+      <ul className="limit-list" aria-label={`${vendorName(vendor.vendor)} quotas`}>
+        {/* fixed-list: a vendor's quotas, at most a handful */}
+        {vendor.quotas.map((q) => {
+          const tone = q.usedPercentage === null ? 'ok' : limitTone(q.usedPercentage);
+          return (
+            <li key={q.quota} className={`limit-row limit-row--${tone}`} data-window={q.quota}>
+              <span className="limit-name">{quotaName(q.quota)}</span>
+              <span className="limit-pct num">{q.unlimited ? '∞' : q.usedPercentage === null ? '–' : pctLabel(q.usedPercentage)}</span>
+              <span className="limit-bar" aria-hidden="true"><span style={{ width: `${q.unlimited ? 0 : Math.min(100, Math.max(0, q.usedPercentage ?? 0))}%` }} /></span>
+              <span className="limit-reset hint">
+                {q.unlimited ? 'unlimited on this plan'
+                  : q.entitlement !== null && q.remaining !== null ? `${Math.round(q.remaining).toLocaleString(UI_LOCALE)} of ${Math.round(q.entitlement).toLocaleString(UI_LOCALE)} left` : ''}
+                {q.resetsAt !== null && !q.unlimited ? `${q.entitlement !== null ? ', ' : ''}resets ${resetLabel(q.resetsAt)}` : ''}
+              </span>
+              <span className="limit-when hint">read {ago(vendor.capturedAt)}</span>
+            </li>
+          );
+        })}
+      </ul>
+    </>
+  );
+}
+
 function StatuslineHint({ limits }: { limits: PlanLimits | null }) {
   const state = limits?.statusline.state ?? 'unknown';
   if (state === 'ax') return <p className="hint">The status line runs ax; readings arrive after Claude Code's next response.</p>;
@@ -70,18 +98,22 @@ export function PlanLimitsCard({ limits, loading, unsupported, range, onRange, c
 }) {
   return (
     <PageCard
-      title="Plan limits (according to Claude)"
-      description="Share of each limit used, as Claude Code reports it to ax statusline."
+      title="Plan limits"
+      description="Share of each plan limit used, as the vendor reports it."
       className={className}
       actions={<Segmented label="Limits history" value={range} options={LIMIT_RANGES} render={limitRangeLabel} onChange={onRange} />}
     >
       <div className="card-body usage-scroll">
         {loading ? <Skeleton lines={3} /> : unsupported ? (
           <PageEmpty title="This ax records no plan limits"><span className="hint">Update ax to see Claude's limits here.</span></PageEmpty>
-        ) : !limits || limits.windows.length === 0 ? (
-          <PageEmpty title="No readings from Claude yet"><StatuslineHint limits={limits} /></PageEmpty>
+        ) : !limits || (limits.windows.length === 0 && limits.vendors.length === 0) ? (
+          <div className="limit-empty">
+            <p><strong>No readings yet.</strong> <span className="hint">While it runs, ax asks Claude (with your Claude Code sign-in) and GitHub Copilot (with your gh sign-in) every 10 minutes.</span></p>
+            <StatuslineHint limits={limits} />
+          </div>
         ) : (
           <>
+            {limits.windows.length > 0 && <h4 className="limit-vendor">Claude</h4>}
             <ul className="limit-list" aria-label="Plan limits">
               {/* fixed-list: the plan's limit windows, at most a handful (5h, week, per-model week) */}
               {limits.windows.map((w) => {
@@ -95,15 +127,16 @@ export function PlanLimitsCard({ limits, loading, unsupported, range, onRange, c
                       {w.resetsAt === null ? 'no reset time sent' : w.resetPassed ? `reset ${resetLabel(w.resetsAt)}; waiting for a new reading` : `resets ${resetLabel(w.resetsAt)}`}
                     </span>
                     <Sparkline window={w} range={range} />
-                    <span className="limit-when hint">read {ago(w.capturedAt)}{w.model ? ` · ${w.model}` : ''}</span>
+                    <span className="limit-when hint">read {ago(w.capturedAt)}{w.source === 'claude-api' ? ' from Claude' : w.model ? ` · ${w.model}` : ''}</span>
                   </li>
                 );
               })}
             </ul>
-            <p className="hint">
+            {limits.vendors.map((v) => <VendorRows key={v.vendor} vendor={v} />)}
+            {limits.windows.length > 0 && <p className="hint">
               {limits.snapshots.toLocaleString(UI_LOCALE)} {limits.snapshots === 1 ? 'reading' : 'readings'} in {limitRangeWords(range)}. Dashed lines are resets. Claude Code only sends the windows your plan has
               {limits.windows.some((w) => w.window === 'five_hour') ? '' : '; it sent no 5-hour window'}.
-            </p>
+            </p>}
           </>
         )}
       </div>
@@ -126,36 +159,36 @@ export function ClaudeVsAxCard({ compare, loading, className }: { compare: Compa
       <div className="card-body usage-scroll">
         {loading ? <Skeleton lines={4} /> : !compare || !ax ? <PageEmpty title="Nothing to compare" /> : (
           <>
-            <div className="compare-cols">
-              <section aria-label="According to Claude">
-                <h4>According to Claude</h4>
-                {compare.claude ? (
-                  <dl className="usage-facts">
-                    <div><dt>Week used</dt><dd className="num"><strong>{pctLabel(compare.claude.usedPercentage)}</strong> of the limit</dd></div>
-                    {compare.claude.resetsAt !== null && <div><dt>Resets</dt><dd>{resetLabel(compare.claude.resetsAt)}</dd></div>}
-                    <div><dt>Tokens</dt><dd className="hint">not reported: Claude Code sends a share of the limit</dd></div>
-                  </dl>
-                ) : <p className="hint">No reading yet.</p>}
-              </section>
-              <section aria-label="According to ax">
-                <h4>According to ax</h4>
-                <dl className="usage-facts">
-                  <div><dt>Tokens</dt><dd className="num"><strong>{compact(ax.tokens)}</strong> with cache reads</dd></div>
-                  <div><dt>Without cache reads</dt><dd className="num"><strong>{compact(ax.tokensWithoutCacheRead)}</strong></dd></div>
-                  <div><dt>Cache reads</dt><dd className="num">{compact(ax.cacheRead)} ({Math.round(share * 100)}%)</dd></div>
-                  <div><dt>Model calls</dt><dd className="num">{ax.calls.toLocaleString(UI_LOCALE)}</dd></div>
-                </dl>
-              </section>
+            <div className="compare-stats">
+              <div className="compare-stat">
+                <span className="compare-kicker">According to Claude</span>
+                <strong className="num">{compare.claude ? pctLabel(compare.claude.usedPercentage) : '–'}</strong>
+                <span className="hint">{compare.claude ? `of the week limit${compare.claude.resetsAt !== null ? `, resets ${resetLabel(compare.claude.resetsAt)}` : ''}` : 'no reading yet'}</span>
+              </div>
+              <div className="compare-stat">
+                <span className="compare-kicker">According to ax</span>
+                <strong className="num">{compact(ax.tokensWithoutCacheRead)}</strong>
+                <span className="hint">tokens without cache reads, {ax.calls.toLocaleString(UI_LOCALE)} model calls</span>
+              </div>
             </div>
-            <h4 className="compare-why">Why the figures differ</h4>
-            <ul className="compare-why-list">
-              <li><strong>A share, not tokens.</strong> Claude reports how much of the plan's limit is used. The limit is not a published token count, so a percentage cannot be turned into tokens.</li>
-              <li><strong>Cache reads.</strong> {compact(ax.cacheRead)} of ax's {compact(ax.tokens)} tokens are cache reads ({Math.round(share * 100)}%). They count toward ax's total but weigh far less against a limit than new input.</li>
-              <li><strong>Sessions without a transcript on this machine.</strong> Cloud and remote sessions, and other computers, use the same limit but leave no transcript here.
-                {compare.statuslineSessions > 0 && <> Of the {compare.statuslineSessions.toLocaleString(UI_LOCALE)} sessions that reported to the status line this week, {compare.sessionsWithoutTranscript.toLocaleString(UI_LOCALE)} have no transcript ax read.</>}
-              </li>
-              <li><strong>API list prices.</strong> The cost on this page is what the calls would cost through the API. A subscription is a fixed price; the limit, not the list price, is what runs out.</li>
-            </ul>
+            <div className="compare-split" role="img" aria-label={`${compact(ax.tokens)} tokens: ${Math.round(share * 100)}% cache reads`}>
+              <span className="compare-split-new" style={{ flexGrow: Math.max(ax.tokensWithoutCacheRead, 1) }} />
+              <span className="compare-split-cache" style={{ flexGrow: Math.max(ax.cacheRead, 0) }} />
+            </div>
+            <p className="hint compare-legend">
+              <span><span className="usage-swatch compare-swatch-new" /> new input, output and cache writes {compact(ax.tokensWithoutCacheRead)}</span>
+              <span><span className="usage-swatch compare-swatch-cache" /> cache reads {compact(ax.cacheRead)} ({Math.round(share * 100)}%)</span>
+            </p>
+            <details className="usage-how compare-why">
+              <summary>Why Claude and ax differ</summary>
+              <ul className="compare-why-list">
+                <li><strong>A share, not tokens.</strong> Claude reports how much of the plan's limit is used. The limit is not a published token count, so a percentage cannot be turned into tokens.</li>
+                <li><strong>Cache reads.</strong> They count toward ax's total but weigh far less against a limit than new input.</li>
+                <li><strong>Sessions without a transcript on this machine.</strong> Cloud and remote sessions, and other computers, use the same limit but leave no transcript here.
+                  {compare.statuslineSessions > 0 && <> Of the {compare.statuslineSessions.toLocaleString(UI_LOCALE)} sessions that reported to the status line this week, {compare.sessionsWithoutTranscript.toLocaleString(UI_LOCALE)} have no transcript ax read.</>}
+                </li>
+              </ul>
+            </details>
           </>
         )}
       </div>
@@ -176,19 +209,19 @@ export function TopThreadsCard({ threads, compare, loading, className }: { threa
         {loading ? <Skeleton lines={5} /> : !threads || rows.length === 0 ? <PageEmpty title="No Claude Code sessions in this window" /> : (
           <>
             <VirtualItems items={rows} what="threads">{(shown) => (
-              <ul className="thread-list" aria-label="Top threads">
+              <ol className="thread-list" aria-label="Top threads">
                 {shown.map((t) => (
                   <li key={t.sessionId} className="thread-row">
                     <span className="thread-name" title={`${threadTitle(t)}\nSession ${t.sessionId}${t.project ? `\n${t.project}` : ''}`}>
                       <span className="thread-title">{threadTitle(t)}</span>
-                      <span className="thread-id mono">{t.sessionId.slice(0, 8)}</span>
+                      <span className="thread-id mono">{t.project ? t.project.split('/').filter(Boolean).pop() : t.sessionId.slice(0, 8)}</span>
                     </span>
-                    <span className="thread-bar" aria-hidden="true"><span style={{ width: `${Math.round(t.share * 100)}%` }} /></span>
+                    <span className="thread-bar" aria-hidden="true"><span style={{ width: `${Math.round((t.tokens / Math.max(1, rows[0]?.tokens ?? 1)) * 100)}%` }} /></span>
                     <span className="thread-tokens num">{compact(t.tokens)}</span>
                     <span className="thread-share num">{t.share > 0 && t.share < 0.01 ? '<1%' : `${Math.round(t.share * 100)}%`}</span>
                   </li>
                 ))}
-              </ul>
+              </ol>
             )}</VirtualItems>
             {threads.otherThreads > 0 && <p className="hint">{threads.otherThreads.toLocaleString(UI_LOCALE)} more {threads.otherThreads === 1 ? 'session' : 'sessions'}: {compact(threads.otherTokens)} tokens.</p>}
             <p className="hint thread-unseen">

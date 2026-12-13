@@ -58,6 +58,8 @@ export interface BudgetMonth {
   usagePercent: number | null;
   workingDays: number;
   elapsedWorkingDays: number;
+  /** Weekend days this month with use; the projection counts them as worked days. */
+  weekendDaysUsed: number;
   fxKnown: boolean;
   /** The reset that applies to this month; spend before it is not in `spentUsd`. */
   resetAt: number | null;
@@ -101,6 +103,7 @@ function monthFrom(v: unknown): BudgetMonth | null {
     usagePercent: num(m.usagePercent),
     workingDays: num(m.workingDays) ?? 0,
     elapsedWorkingDays: num(m.elapsedWorkingDays) ?? 0,
+    weekendDaysUsed: num(m.weekendDaysUsed) ?? 0,
     fxKnown: m.fxKnown !== false,
     resetAt: num(m.resetAt),
     spentBeforeResetUsd: num(m.spentBeforeResetUsd) ?? 0,

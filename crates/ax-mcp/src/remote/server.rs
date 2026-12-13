@@ -3639,6 +3639,9 @@ async fn serve_with_launch(
             }
         }
     });
+    // Plan usage from Claude and GitHub Copilot, for the Usage page; the
+    // Claude desktop app never runs `ax statusline`.
+    let plan_fetch = ax_usage::vendor_quota::spawn_background();
     // Remote IDE/browser clients need a current graph without waiting for a
     // first tool call. Only explicitly registered projects are watched.
     let sync_tasks: Vec<_> = config
@@ -3729,6 +3732,7 @@ async fn serve_with_launch(
         tracing::warn!("remote MCP stopped while an index operation was still running");
     }
     heartbeat.abort();
+    plan_fetch.abort();
     drop(announcement);
     if let Err(error) =
         ax_global_db::remote_mcp_publications::stop_lease(&catalogue, &snapshot.id, &instance).await

@@ -56,6 +56,7 @@ mod spec_hierarchy;
 mod spec_registry;
 mod store;
 pub mod subscription_plan;
+pub mod vendor_quota;
 mod tokenizer;
 mod tool_trace;
 mod transcript_import;

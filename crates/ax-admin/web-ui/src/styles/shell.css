@@ -951,23 +951,39 @@ fieldset.drawer-editor { border: 0; margin: 0; min-width: 0; }
 .usage-how > summary:hover, .usage-how[open] > summary { color: var(--text); }
 .usage-how .usage-facts { margin-top: 6px; max-width: 110ch; }
 
-.usage-board { display: grid; gap: 12px; align-items: stretch; grid-template-columns: repeat(4, minmax(0, 1fr)); }
-.page--fill.usage-dash > .usage-board {
-  flex: 1; min-height: 0;
-  grid-template-rows: minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1fr);
-  /* Tokens and cost also says where its figures come from, so it gets two rows. */
-  grid-template-areas: "chart chart budget budget" "tools tools cost detail" "tools tools busy advice";
+/*
+ * The board: a 12-column grid with fixed row heights that follow the window
+ * height. Every card fills its cell; what does not fit scrolls inside the card,
+ * and the chart redraws at the card's size.
+ */
+.usage-board {
+  --usage-row: clamp(300px, 44vh, 460px);
+  display: grid; gap: 12px; grid-template-columns: repeat(12, minmax(0, 1fr));
+  grid-auto-rows: var(--usage-row); grid-auto-flow: row dense;
 }
-.page--fill.usage-dash > .usage-board--nolog { grid-template-rows: minmax(0, 1fr); grid-template-areas: "budget cost advice advice"; }
-.page--fill.usage-dash > .usage-board--limits {
-  grid-template-rows: minmax(0, 1.25fr) minmax(0, 1.15fr) minmax(0, 1fr) minmax(0, 1fr);
-  /* Budget spans both right columns, so the plan, its share and the figures fit without scrolling. */
-  grid-template-areas: "limits limits compare threads" "chart chart budget budget" "tools tools cost detail" "tools tools busy advice";
+.usage-board > .card { grid-column: span 4; height: 100%; }
+.usage-board > .usage-a-limits { order: 1; }
+.usage-board > .usage-a-compare { order: 2; }
+.usage-board > .usage-a-threads { order: 3; }
+.usage-board > .usage-a-chart { order: 4; grid-column: span 7; }
+.usage-board > .usage-a-budget { order: 5; grid-column: span 5; }
+.usage-board > .usage-a-tools { order: 6; grid-column: span 7; }
+.usage-board > .usage-a-cost { order: 7; grid-column: span 5; }
+.usage-board > .usage-a-detail { order: 8; }
+.usage-board > .usage-a-busy { order: 9; }
+.usage-board > .usage-a-advice { order: 10; }
+@media (max-width: 1279px) {
+  .usage-board > .card { grid-column: span 6; }
+  .usage-board > .usage-a-chart, .usage-board > .usage-a-tools { grid-column: 1 / -1; }
+  .usage-board > .usage-a-budget { order: 3; grid-column: span 6; }
+  .usage-board > .usage-a-threads { order: 4; }
+  .usage-board > .usage-a-chart { order: 5; }
+  .usage-board > .usage-a-cost { order: 7; grid-column: span 6; }
 }
-.page--fill.usage-dash > .usage-board--nolog.usage-board--limits { grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); grid-template-areas: "limits limits compare threads" "budget cost advice advice"; }
-.usage-a-limits { grid-area: limits; }
-.usage-a-compare { grid-area: compare; }
-.usage-a-threads { grid-area: threads; }
+@media (max-width: 760px) {
+  .usage-board { --usage-row: 380px; }
+  .usage-board > .card, .usage-board > .usage-a-budget, .usage-board > .usage-a-cost { grid-column: 1 / -1; }
+}
 .limit-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
 .limit-row { display: grid; grid-template-columns: minmax(64px, auto) minmax(80px, 1fr) auto; grid-template-areas: "name bar pct" "reset reset when" "spark spark spark"; align-items: center; column-gap: 12px; row-gap: 4px; }
 .limit-name { grid-area: name; font-weight: 600; }
@@ -979,34 +995,58 @@ fieldset.drawer-editor { border: 0; margin: 0; min-width: 0; }
 .limit-row--danger .limit-pct { color: var(--danger, #f85149); }
 .limit-reset { grid-area: reset; }
 .limit-when { grid-area: when; text-align: right; }
-.limit-spark { grid-area: spark; width: 100%; height: 48px; margin-top: 2px; border-bottom: 1px solid var(--border); }
+.limit-spark { grid-area: spark; width: 100%; height: 32px; margin-top: 2px; border-bottom: 1px solid var(--border); }
 .limit-spark-line { fill: none; stroke: var(--accent); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
 .limit-spark-grid { stroke: var(--border); stroke-dasharray: 2 3; vector-effect: non-scaling-stroke; }
 .limit-spark-reset { stroke: var(--text-muted, #888); stroke-dasharray: 3 3; vector-effect: non-scaling-stroke; }
 .limit-setup { display: grid; gap: 6px; text-align: left; }
-.compare-cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-.compare-cols h4, .compare-why { margin: 0 0 4px; font-size: .85rem; text-transform: uppercase; letter-spacing: .04em; color: var(--text-muted); }
+.limit-empty { display: grid; gap: 8px; font-size: var(--fs-sm); }
+.limit-empty > p { margin: 0; }
+.limit-vendor { margin: 0 0 6px; font-size: .8rem; text-transform: uppercase; letter-spacing: .06em; color: var(--text-dim); }
+.limit-list + .limit-vendor { margin-top: 12px; }
+.compare-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.compare-stat { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.compare-stat > strong { font-family: var(--font-display); font-size: 1.6rem; font-weight: 600; color: var(--text-hi); line-height: 1.1; }
+.compare-kicker, .budget-kicker { font-family: var(--font-mono); font-size: 10px; letter-spacing: .1em; text-transform: uppercase; color: var(--text-dim); }
+.compare-split { display: flex; height: 8px; margin-top: 12px; border-radius: 4px; overflow: hidden; background: var(--border); }
+.compare-split > span { display: block; min-width: 2px; }
+.compare-split-new, .compare-swatch-new { background: var(--accent); }
+.compare-split-cache, .compare-swatch-cache { background: color-mix(in srgb, var(--text-dim) 45%, transparent); }
+.compare-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 6px 0 0; }
+.compare-legend > span { display: inline-flex; align-items: center; gap: 6px; }
 .compare-why { margin-top: 10px; }
-.compare-why-list { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-size: .9rem; }
+.budget-sub { display: flex; flex-direction: column; gap: 12px; }
+.budget-sub > p { margin: 0; }
+.budget-plan { display: flex; flex-direction: column; gap: 8px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
+.budget-plan > p { margin: 0; }
+.budget-plan-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.budget-plan-head .budget-kicker { flex-basis: 100%; }
+.budget-plan-name { font-family: var(--font-display); font-size: 1.35rem; color: var(--text-hi); }
+.budget-plan-price { color: var(--text); }
+.budget-week { display: grid; grid-template-columns: auto minmax(60px, 1fr) auto auto; align-items: center; gap: 10px; }
+.budget-week .limit-bar > span { background: var(--ok); }
+.budget-week--warn .limit-bar > span { background: var(--warn); }
+.budget-week--danger .limit-bar > span { background: var(--danger); }
+.budget-rows { margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px 20px; font-size: var(--fs-sm); }
+.budget-rows > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.budget-rows dt { font-family: var(--font-mono); font-size: 10px; letter-spacing: .1em; text-transform: uppercase; color: var(--text-dim); }
+.budget-rows dd { margin: 0; color: var(--text); }
+.budget-rows dd strong { font-family: var(--font-display); font-size: 1.1rem; color: var(--text-hi); }
+.compare-why-list { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 4px; font-size: .9rem; }
 .thread-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
-.thread-row { display: grid; grid-template-columns: minmax(0, 1fr) 56px 40px; grid-template-areas: "name name name" "bar tokens share"; align-items: center; gap: 8px; }
-.thread-name { grid-area: name; min-width: 0; display: flex; gap: 6px; align-items: baseline; }
+.thread-list { counter-reset: thread; }
+.thread-row { display: grid; grid-template-columns: 16px minmax(0, 1fr) clamp(36px, 22%, 90px) 52px 34px; grid-template-areas: "rank name bar tokens share"; align-items: center; gap: 8px; padding: 3px 0; font-size: var(--fs-sm); counter-increment: thread; }
+.thread-row::before { grid-area: rank; content: counter(thread); color: var(--text-dim); font-family: var(--font-mono); font-size: 10px; text-align: right; }
+.thread-name { grid-area: name; min-width: 0; display: flex; flex-direction: column; gap: 0; line-height: 1.25; }
 .thread-row .thread-bar { grid-area: bar; }
 .thread-tokens { grid-area: tokens; }
 .thread-share { grid-area: share; }
 .thread-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.thread-id { flex: none; font-size: .75rem; color: var(--text-muted); }
+.thread-id { font-size: 10px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .thread-bar { height: 6px; border-radius: 3px; background: var(--surface-2, rgba(127,127,127,.15)); overflow: hidden; }
 .thread-bar > span { display: block; height: 100%; background: var(--accent); }
 .thread-tokens, .thread-share { text-align: right; }
 .thread-unseen { margin-top: 8px; }
-.usage-a-chart { grid-area: chart; }
-.usage-a-tools { grid-area: tools; }
-.usage-a-detail { grid-area: detail; }
-.usage-a-budget { grid-area: budget; }
-.usage-a-cost { grid-area: cost; }
-.usage-a-busy { grid-area: busy; }
-.usage-a-advice { grid-area: advice; }
 .usage-board > .card { display: flex; flex-direction: column; min-height: 0; overflow: hidden; animation: rise-in var(--t-slow) var(--ease-out) both; }
 .usage-board > .card > .card-body { flex: 1; min-height: 0; padding-top: 8px; }
 .usage-scroll { overflow-y: auto; overscroll-behavior: contain; }
@@ -1016,9 +1056,6 @@ fieldset.drawer-editor { border: 0; margin: 0; min-width: 0; }
 .usage-a-budget .usage-budget-body { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 16px; align-items: start; }
 .usage-a-budget .budget-text { min-width: 0; gap: 6px; }
 .usage-a-budget .meter { width: 96px; height: 96px; }
-.budget-split { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px 24px; }
-.budget-split > section + section { border-left: 1px solid var(--border); padding-left: 24px; }
-@media (max-width: 900px) { .budget-split > section + section { border-left: 0; padding-left: 0; } }
 .usage-a-budget .budget-text > p { margin: 0; }
 .usage-a-budget .usage-facts--grid { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
 .usage-bars .tool-bar { grid-template-columns: minmax(80px, 1.2fr) minmax(40px, 1.4fr) 44px auto; gap: 8px; padding: 4px 4px; }
@@ -1098,27 +1135,18 @@ fieldset.drawer-editor { border: 0; margin: 0; min-width: 0; }
 .dot--cache-write { background: var(--warn); }
 .usage-budget-switch { flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; }
 
-/* Below this height the cards would be a few lines tall, so the page scrolls instead. */
-@media (max-width: 1080px), (max-height: 960px) {
-  .page-frame--active > .page--fill.usage-dash { flex: 0 0 auto; overflow: visible; }
-  .page--fill.usage-dash > .usage-board, .page--fill.usage-dash > .usage-board--nolog { grid-template-rows: none; grid-template-areas: none; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .usage-board > .card { grid-area: auto; max-height: 460px; }
-  .usage-board > .usage-a-chart, .usage-board > .usage-a-tools { grid-column: 1 / -1; }
-  .usage-a-chart .usage-chart-plot { min-height: 220px; }
+@media (max-width: 1080px) {
   .usage-hero { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
   .usage-hero > .usage-savings-tile { grid-column: span 2; }
 }
-@media (max-width: 640px) {
-  .page--fill.usage-dash > .usage-board, .page--fill.usage-dash > .usage-board--nolog { grid-template-columns: 1fr; }
-}
 
-/* Usage on one screen: a compact header leaves the height to the cards. */
-.page--fill.usage-dash .page-hero { gap: 4px; }
-.page--fill.usage-dash .page-hero-sub { display: none; }
-.page--fill.usage-dash .page-hero-title { font-size: 28px; }
-.page--fill.usage-dash .usage-chart-plot { min-height: 120px; }
-.page--fill.usage-dash .usage-budget-body .meter { width: 72px; height: 72px; }
-.page--fill.usage-dash .usage-a-chart .card-head, .page--fill.usage-dash .usage-board > .card > .card-head { padding-bottom: 4px; }
+/* Usage: a compact header leaves the height to the cards. */
+.usage-dash .page-hero { gap: 4px; }
+.usage-dash .page-hero-sub { display: none; }
+.usage-dash .page-hero-title { font-size: 28px; }
+.usage-dash .usage-chart-plot { min-height: 120px; }
+.usage-dash .usage-budget-body .meter { width: 72px; height: 72px; }
+.usage-dash .usage-board > .card > .card-head { padding-bottom: 4px; }
 
 /* Rules and skills from another scope: read-only here, said once, quietly. */
 .policy-readonly { display: flex; gap: 8px; align-items: flex-start; margin: 12px 0 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--text-dim); font-size: var(--fs-xs); }
@@ -1371,3 +1399,6 @@ details[open] > summary > .pf-chevron { transform: rotate(90deg); }
 .history-import-preview.vlist { list-style: none; margin: 0; padding: 0; max-height: min(60vh, 560px); overflow-y: auto; }
 .history-import-row { display: flex; flex-direction: column; gap: 2px; padding: 6px 4px; border-bottom: 1px solid var(--border); min-height: 56px; box-sizing: border-box; justify-content: center; }
 .history-import-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Usage cards keep their head short: two lines of description at most. */
+.usage-board > .card > .card-head .card-desc { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }

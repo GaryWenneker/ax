@@ -272,6 +272,22 @@ CREATE TABLE IF NOT EXISTS claude_plan_limit (
 );
 CREATE INDEX IF NOT EXISTS idx_claude_plan_limit_window ON claude_plan_limit(window, captured_at_ms);
 
+-- Plan quotas of other coding-agent vendors (GitHub Copilot, ...), as the
+-- vendor reports them: one row per quota per snapshot.
+CREATE TABLE IF NOT EXISTS vendor_quota (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  captured_at_ms INTEGER NOT NULL,
+  vendor TEXT NOT NULL,
+  plan TEXT,
+  quota TEXT NOT NULL,
+  used_percentage REAL,
+  entitlement REAL,
+  remaining REAL,
+  unlimited INTEGER NOT NULL DEFAULT 0,
+  resets_at_ms INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_vendor_quota ON vendor_quota(vendor, quota, captured_at_ms);
+
 -- One row per `ax sessions repair` run that changed something.
 CREATE TABLE IF NOT EXISTS ax_session_migration (
   project_id TEXT NOT NULL,

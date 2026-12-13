@@ -393,6 +393,8 @@ pub async fn limits_report_with(
                 "resetsAt": r.resets_at_ms,
                 "capturedAt": r.captured_at_ms,
                 "sessionId": r.session_id,
+                // ax asked Claude itself, or Claude Code's status line sent it.
+                "source": if r.session_id.as_deref() == Some(crate::vendor_quota::CLAUDE_SOURCE) { "claude-api" } else { "statusline" },
                 "model": r.model_name,
                 "claudeVersion": r.claude_version,
                 // The window reset after this reading: Claude Code has not sent a new one yet.
@@ -409,8 +411,9 @@ pub async fn limits_report_with(
     let ax = ax_window_tokens(pool, from, to).await?;
     let seen_sessions: Vec<String> = sqlx::query_scalar(
         "SELECT DISTINCT session_id FROM claude_plan_limit
-         WHERE session_id IS NOT NULL AND captured_at_ms >= ? AND captured_at_ms <= ?",
+         WHERE session_id IS NOT NULL AND session_id != ? AND captured_at_ms >= ? AND captured_at_ms <= ?",
     )
+    .bind(crate::vendor_quota::CLAUDE_SOURCE)
     .bind(from)
     .bind(to)
     .fetch_all(pool)
@@ -454,6 +457,7 @@ pub async fn limits_report_with(
             "sessionsWithoutTranscript": without_transcript,
         },
         "threads": threads,
+        "vendors": crate::vendor_quota::latest_vendor_quotas(pool).await.unwrap_or_else(|_| json!([])),
     }))
 }
 
