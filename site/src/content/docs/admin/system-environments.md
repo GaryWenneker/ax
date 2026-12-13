@@ -47,6 +47,14 @@ A connection keeps the folder of its project, so **Start ax**, **Initialize** an
 
 ![Initialize a project](/screenshots/ax-admin-init-blade.png)
 
+Click the **Folder** field to choose the folder: AX Admin lists the folders of this computer, and you click through them as in a file dialog. Recent and known folders are one click away above the list, a project that already has `.ax` is marked **ax project**, a git repository **git**, and **Go to a path** opens a folder you type.
+
+![Choose the project folder](/screenshots/ax-admin-init-folder-picker.png)
+
+**Output** shows the run the way a terminal should: the command with its prompt, each step with a coloured mark, the next steps as a card with the commands in colour, and the result in green at the end. **Copy** takes the raw output.
+
+![The output of ax init, step by step](/screenshots/ax-admin-init-output.png)
+
 ![A project initialized](/screenshots/ax-admin-init-done.png)
 
 ## Re-run on a project

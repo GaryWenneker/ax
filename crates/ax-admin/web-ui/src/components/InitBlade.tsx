@@ -3,6 +3,8 @@ import { ApiError, connectInit, freePort, initJob, initOptions, startInit, type 
 import { initCommands, type HostInfo } from '../commands';
 import Badge from './Badge';
 import Code from './Code';
+import FolderPicker from './FolderPicker';
+import TerminalOutput from './TerminalOutput';
 import Blade from '../ui/Blade';
 import Icon from '../ui/Icon';
 import '../styles/pages/init.css';
@@ -89,10 +91,12 @@ export default function InitBlade({ host, folder: initialFolder = '', port: init
   const [job, setJob] = useState<InitJob | null>(null);
   const [lines, setLines] = useState<string[]>([]);
   const [connecting, setConnecting] = useState(false);
-  const folderRef = useRef<HTMLInputElement>(null);
+  const folderRef = useRef<HTMLButtonElement>(null);
+  const [picking, setPicking] = useState(false);
   const outRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => { folderRef.current?.focus(); }, []);
+  const [folderIsAx, setFolderIsAx] = useState(initialized);
   useEffect(() => {
     let live = true;
     void initOptions().then((o) => { if (live) setOptions(o); }).catch((e) => { if (live) setProblem(describe(e)); });
@@ -202,9 +206,13 @@ export default function InitBlade({ host, folder: initialFolder = '', port: init
           <fieldset disabled={!!job && job.state !== 'failed'} className="init-fields">
             <div className="admin-field">
               <label className="admin-field-label" htmlFor={`${ids}-folder`}>Folder</label>
-              <input ref={folderRef} id={`${ids}-folder`} className="settings-input settings-input--mono" list={`${ids}-folders`} value={folder} placeholder={host.shell === 'powershell' ? 'C:\\Users\\me\\project' : '/Users/me/project'} onChange={(e) => { setFolder(e.target.value); setNeedsRerun(false); setRerun(false); }} spellCheck={false} autoComplete="off" aria-describedby={`${ids}-folder-hint`} />
-              <datalist id={`${ids}-folders`}>{suggestions.map((f) => <option key={f} value={f} />)}</datalist>
-              <span className="admin-field-hint" id={`${ids}-folder-hint`}>The full path of the project folder on this computer. Recent and known folders are offered as you type.</span>
+              <button ref={folderRef} type="button" id={`${ids}-folder`} className={`fp-field${trimmed ? '' : ' fp-field--empty'}`} onClick={() => setPicking(true)} aria-describedby={`${ids}-folder-hint`} data-testid="init-folder" data-folder={trimmed}>
+                <Icon name={folderIsAx ? 'folder-active' : 'folder'} className="fp-icon" />
+                <span className="fp-field-path mono">{trimmed || 'Choose a folder…'}</span>
+                {trimmed && folderIsAx && <span className="chip fp-chip--ax">ax project</span>}
+                <span className="fp-field-action">{trimmed ? 'Change' : 'Browse'}</span>
+              </button>
+              <span className="admin-field-hint" id={`${ids}-folder-hint`}>The project folder on this computer. Click to browse; recent and known folders are one click away.</span>
             </div>
 
             <div className="admin-field" role="radiogroup" aria-label="Skills, rules and policy">
@@ -293,6 +301,19 @@ export default function InitBlade({ host, folder: initialFolder = '', port: init
           </fieldset>
         </form>
 
+        {picking && (
+          <FolderPicker start={trimmed || null} shortcuts={suggestions}
+            onClose={() => setPicking(false)}
+            onPick={({ path, ax }) => {
+              setPicking(false);
+              setFolder(path);
+              setFolderIsAx(ax);
+              setNeedsRerun(ax);
+              setRerun(false);
+              if (!profileTouched) setProfile(ax ? 'existing' : 'clean');
+              setProblem(null);
+            }} />
+        )}
         <section aria-label="Commands" className="init-commands">
           <h4 className="env-subtitle">What runs</h4>
           {preview ? <Code text={preview} language="shell" /> : <p className="hint">Choose a folder to see the commands.</p>}
@@ -303,7 +324,7 @@ export default function InitBlade({ host, folder: initialFolder = '', port: init
           <section aria-label="Output" className="init-output">
             <h4 className="env-subtitle">Output</h4>
             <div ref={outRef} className="init-log" data-testid="init-output" role="log" aria-live="polite">
-              <Code text={lines.join('\n') || 'Starting…'} language="plaintext" copy={lines.length > 0} />
+              <TerminalOutput lines={lines} running={running} title="ax init" />
             </div>
             {job?.state === 'done' && (
               <p className="settings-toast settings-toast--ok" role="status">
