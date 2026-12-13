@@ -288,7 +288,7 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
                     <div className="detail-badges">
                       <Badge icon={budget.decision === 'allow' ? 'pass' : budget.decision === 'deny' ? 'error' : 'warning'} label={budget.decision} tone={budget.decision === 'allow' ? 'ok' : budget.decision === 'deny' ? 'danger' : 'warn'} />
                       <Badge icon={budget.enforced ? 'lock' : 'unlock'} label={budget.enforced ? 'enforced' : 'advice only'} />
-                      {budget.settings && !budget.settings.enabled && <Badge icon="info" label="no budget set" />}
+                      {budget.settings && !budget.settings.enabled && !subscription && <Badge icon="info" label="no budget set" />}
                       {budget.settings && <Badge icon="info" label={subscription ? 'subscription' : 'API billing'} />}
                       {budget.settings?.billingSource === 'detected' && plan && <Badge icon="search" label={`found in ${plan.source}`} />}
                     </div>

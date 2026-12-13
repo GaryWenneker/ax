@@ -346,6 +346,7 @@ test('the API value is a multiple of the plan price only with a price and spend'
   assert.equal(apiValueMultiple(0, { ...plan, monthlyUsd: 20 }), null);
   assert.equal(apiValueMultiple(100, null), null);
   assert.equal(apiValueMultiple(50, { ...plan, monthlyUsd: 20 }), 2.5);
+  assert.equal(apiValueMultiple(0.1, { ...plan, monthlyUsd: 200 }), null, 'too small to show as a multiple');
 });
 
 test('the savings breakdowns are read with readable names, and an older ax gives none', () => {

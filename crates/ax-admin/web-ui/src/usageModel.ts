@@ -636,5 +636,7 @@ export function percentOf(part: number, whole: number): number {
  */
 export function apiValueMultiple(spentUsd: number, plan: SubscriptionPlan | null): number | null {
   if (!plan || plan.monthlyUsd === null || plan.monthlyUsd <= 0 || !(spentUsd > 0)) return null;
-  return spentUsd / plan.monthlyUsd;
+  const multiple = spentUsd / plan.monthlyUsd;
+  // Below a tenth it would read as "0×": too small to say anything.
+  return multiple >= 0.1 ? multiple : null;
 }
