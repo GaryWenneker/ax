@@ -1486,11 +1486,10 @@ async fn list_folders(axum::extract::Query(q): axum::extract::Query<FoldersQuery
         None => home.clone().unwrap_or_else(|| PathBuf::from("/")),
     };
     let hidden = q.hidden;
-    let listing = tokio::task::spawn_blocking(move || {
-        crate::folders::list(&dir, hidden, home.as_deref())
-    })
-    .await
-    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "failed", e.to_string()))?;
+    let listing =
+        tokio::task::spawn_blocking(move || crate::folders::list(&dir, hidden, home.as_deref()))
+            .await
+            .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "failed", e.to_string()))?;
     match listing {
         Ok(l) => ok(serde_json::to_value(l).unwrap_or(Value::Null)),
         Err(e @ crate::folders::ListError::NotFound(_)) => {

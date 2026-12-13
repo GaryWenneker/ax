@@ -758,7 +758,9 @@ fn a_path_with_a_line_number_is_a_term_of_its_file() {
 #[tokio::test]
 #[ignore]
 async fn bench_rows_since_on_a_real_database() {
-    let Ok(path) = std::env::var("AX_PQ_BENCH_DB") else { return };
+    let Ok(path) = std::env::var("AX_PQ_BENCH_DB") else {
+        return;
+    };
     let pool = sqlx::SqlitePool::connect(&format!("sqlite://{path}?mode=ro"))
         .await
         .unwrap();
@@ -766,7 +768,9 @@ async fn bench_rows_since_on_a_real_database() {
     let since = chrono::Utc::now().timestamp_millis() - 30 * 86_400_000;
     for _ in 0..2 {
         let t = std::time::Instant::now();
-        let rows = super::quality_rows_since_in(&pool, &project, since, 20_000).await.unwrap();
+        let rows = super::quality_rows_since_in(&pool, &project, since, 20_000)
+            .await
+            .unwrap();
         eprintln!("rows {} in {:?}", rows.len(), t.elapsed());
     }
 }
