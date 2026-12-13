@@ -612,8 +612,13 @@ async fn pi_economics_tool(ax: &Ax, params: Value) -> Result<Value, String> {
     // The month's model use comes from agent transcripts. Read them here, so a
     // machine where nobody runs `ax costs` still has figures to show.
     let forced = params.get("import").and_then(Value::as_bool) == Some(true);
+    // `wait: false` answers with the figures as they are while a stale import runs
+    // on: AX Admin's live feed refreshes the card when the import writes usage.db.
+    let no_wait = params.get("wait").and_then(Value::as_bool) == Some(false);
     let wait = if forced {
         ax_usage::IMPORT_FORCED_WAIT
+    } else if no_wait {
+        std::time::Duration::ZERO
     } else {
         ax_usage::IMPORT_READ_WAIT
     };

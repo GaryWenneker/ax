@@ -27,6 +27,8 @@ import '../styles/pages/environment.css';
 import { VirtualItems } from '../ui/VirtualList';
 import { UI_LOCALE } from '../locale.ts';
 
+// The cost card answers at once; an import still running refreshes it through the live feed.
+const COST_ARGS = { wait: false };
 const NO_ARGS = {};
 const CURRENCIES: readonly BudgetCurrency[] = ['USD', 'EUR'];
 const BILLINGS: readonly Billing[] = ['subscription', 'api'];
@@ -155,7 +157,7 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
   const has = (name: string) => tools.some((t) => t.name === name);
   const proMode = useModeAllows('pro');
   const budgetQ = useQuery('ax_budget', has('ax_budget') ? NO_ARGS : null, { refreshMs: 60_000 });
-  const costQ = useQuery(has('ax_cost') ? 'ax_cost' : 'ax_tool_economics', has('ax_cost') || has('ax_tool_economics') ? NO_ARGS : null, { refreshMs: 60_000 });
+  const costQ = useQuery(has('ax_cost') ? 'ax_cost' : 'ax_tool_economics', has('ax_cost') || has('ax_tool_economics') ? COST_ARGS : null, { refreshMs: 60_000 });
   const adviceQ = useQuery('ax_optimization_advice', has('ax_optimization_advice') ? NO_ARGS : null, { refreshMs: 120_000 });
   const [storedPeriod, setPeriod] = usePersistentState<SavingsPeriod>('usage:savings-period', 'latest-500');
   const period: SavingsPeriod = ALL_SAVINGS_PERIODS.includes(storedPeriod) ? storedPeriod : 'latest-500';

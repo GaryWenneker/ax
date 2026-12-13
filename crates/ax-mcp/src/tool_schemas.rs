@@ -183,6 +183,7 @@ pub(crate) fn advertise_fresh(tools: &mut [Value]) {
         }
     }
 }
+                "wait": { "type": "boolean", "description": "false: answer at once with the figures as they are while a stale transcript import runs on" },
 
 pub(crate) fn extra_tools() -> Vec<Value> {
     vec![
