@@ -356,7 +356,7 @@ ax tool ax_logs --args '{"quality": {"offset": 0, "limit": 50}}'
 ax tool ax_logs --args '{"quality": {"callId": 48211}}'
 ```
 
-The page also shows **Answers with emoji you did not allow** when there are any: per agent the answers that used an emoji outside the allowed moments (quoted text and code not counted), and a list of them (see [Emoji in agent answers](/guides/emoji-moments/)). `ax_logs` with `{"quality": {"violations": "emoji"}}` returns the same.
+**Try a prompt** on the page runs `ax_preflight` for a prompt you type, as a new chat would, and shows exactly what ax sends the agent with its tokens and time. It opens no turn and is not counted. `ax_logs` with `{"quality": {"probe": "<prompt>"}}` returns the same.
 
 ![Emoji rule violations from ax_logs](/screenshots/cli-logs-emoji.png)
 

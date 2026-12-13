@@ -771,7 +771,7 @@ fn statusline_state_json(state: &ax_installer::statusline::StatuslineState) -> V
 }
 
 /// Read-only page of this project's MCP call log. No arguments or result bodies.
-async fn logs_tool(ax: &Ax, params: Value) -> Result<Value, String> {
+async fn logs_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
     let limit = ax_usage::mcp_call_log_limit(params.get("limit").and_then(Value::as_i64));
     let before = params.get("before").and_then(Value::as_i64);
     let tool = params
@@ -793,6 +793,9 @@ async fn logs_tool(ax: &Ax, params: Value) -> Result<Value, String> {
         return logs_summary(&project, summary).await;
     }
     if let Some(quality) = params.get("quality").filter(|v| !v.is_null()) {
+        if let Some(prompt) = quality.get("probe").and_then(Value::as_str) {
+            return quality_probe(ax, prompt, quality.get("files")).await;
+        }
         return logs_quality(&project, quality).await;
     }
     if let Some(id) = params.get("callId").and_then(Value::as_i64) {
@@ -898,6 +901,38 @@ async fn logs_summary(project: &str, summary: &Value) -> Result<Value, String> {
         figures.calls, figures.saved, figures.without_ax, figures.counting_calls
     );
     Ok(json!({ "text": text, "summary": figures }))
+}
+
+/// `ax_logs` with `quality.probe`: what `ax_preflight` gives a new chat for
+/// this prompt, without a turn. It runs as a fresh agent would (no chat of the
+/// caller is read or counted) and is not a preflight call in the quality list.
+async fn quality_probe(ax: &mut Ax, prompt: &str, files: Option<&Value>) -> Result<Value, String> {
+    let prompt = prompt.trim();
+    if prompt.is_empty() {
+        return Err("probe needs a prompt".into());
+    }
+    let started = std::time::Instant::now();
+    let mut params = json!({ "prompt": prompt });
+    if let Some(files) = files.filter(|f| f.is_array()) {
+        params["files"] = files.clone();
+    }
+    let reply = preflight_as(ax, params, None).await?;
+    let ms = started.elapsed().as_millis() as i64;
+    let inject = reply.get("inject").and_then(Value::as_str).unwrap_or("");
+    let tokens = ax_usage::count_tokens(inject) as i64;
+    Ok(json!({
+        "text": format!("Preflight for this prompt: {tokens} tokens in {ms} ms"),
+        "probe": {
+            "prompt": prompt,
+            "inject": inject,
+            "tokens": tokens,
+            "chars": inject.chars().count(),
+            "ms": ms,
+            "blocks": reply.get("blocks").cloned().unwrap_or(Value::Null),
+            "rules": reply.get("rules").cloned().unwrap_or(Value::Null),
+            "skills": reply.get("skills").cloned().unwrap_or(Value::Null),
+        },
+    }))
 }
 
 /// `ax_logs` with `quality`: how good the context of each preflight call was

@@ -40,11 +40,17 @@ Rules and skills that apply to every turn are sent with each preflight whatever 
 
 ![The figures: calls, with a score, relevance, noise, missing and always-apply policy](/screenshots/ax-admin-detail-preflight-stats.png)
 
-## Answers with emoji you did not allow
+## Try a prompt
 
-Settings › Chat style says when an agent may use an emoji: only one, at the start of a status line such as "✅ done". After every turn ax reads the agent's answer and counts the emoji it used for itself outside that. Quoted text, the rule's own list of emoji and code do not count, so an answer that explains the rule is not flagged. The card shows up only when an agent broke the rule in the period: per agent the emoji too many, and the line of the answer where it happened, linked to its session.
+Type what you would ask an agent and press **Run preflight** (or ⌘ Enter). ax runs `ax_preflight` for that prompt as a new chat would and shows exactly what it sends the agent: the rules, skills, memories and history blocks, in colour, with the tokens and characters it costs, how long it took and which blocks it holds. The test opens no turn and is not counted as a preflight call in the list or the trend.
 
-![Settings › Chat style, the setting this card checks](/screenshots/ax-admin-detail-chat-style.png)
+![Try a prompt: a test prompt with what ax sends for it](/screenshots/ax-admin-detail-preflight-probe.png)
+
+The same comes from `ax_logs`:
+
+```bash
+ax tool ax_logs --args '{"quality": {"probe": "why does the Usage page load slowly?"}}'
+```
 
 ## Every preflight call
 
