@@ -13,7 +13,7 @@ Savings for a period (last 100 or 500 calls, today, 7 days) with the exact time 
 
 ![The Usage page](/screenshots/ax-admin-page-activity-usage.png)
 
-Every card has a fixed height that follows the window height; what does not fit scrolls inside the card. **Tokens over time** draws the sent tokens per time slice with the saved tokens stacked on top in colour, split by **Kind**, **Tool**, **Agent** or **MCP / CLI** (a switch on the card; up to five series and "Other"). Hover a bar for each part; the line is the running total saved.
+Every card has a fixed height that follows the window height; what does not fit scrolls inside the card. **Tokens over time** draws the sent tokens per time slice with the saved tokens stacked on top in colour, split by **Kind**, **Tool**, **Agent** or **MCP / CLI** (a switch on the card; up to five series and "Other"). Hover a bar for each part; the line is the running total saved. Point at a coloured part, a legend entry or a row of **Where the savings come from** and the same series lights up in all three, when both cards are split the same way.
 
 ![Tokens over time, saved tokens split by tool](/screenshots/ax-admin-detail-usage-chart-split.png)
 

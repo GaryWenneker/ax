@@ -74,4 +74,4 @@
 .pq-probe-actions { display: flex; align-items: center; gap: var(--space-3, 12px); }
 .pq-probe-result { display: grid; gap: var(--space-3, 12px); min-width: 0; }
 .pq-probe-blocks { display: flex; flex-wrap: wrap; gap: 6px; }
-.pq-probe-inject { max-height: 60vh; overflow: auto; }
+.pq-probe-inject { max-height: 420px; overflow: auto; }

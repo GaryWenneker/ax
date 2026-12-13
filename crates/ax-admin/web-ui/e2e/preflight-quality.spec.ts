@@ -213,6 +213,34 @@ test('preflight quality: trend, every call in a virtual list, a call in a blade'
   await expect(page).toHaveURL(/#\/activity\/logs\/pq-session-1/);
 });
 
+
+test('preflight quality: try a prompt shows what ax sends, without a preflight call', async ({ page }) => {
+  test.setTimeout(120_000);
+  seedCalls();
+  await connectAdmin(page);
+  if (SHOTS) await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/#/activity/preflight-quality');
+  const pq = frame(page);
+  await expect(pq.getByTestId('pq-list')).toBeVisible({ timeout: 30_000 });
+  const before = await pq.getByTestId('pq-list').getAttribute('aria-rowcount');
+  // Try a prompt: ax answers with what a new chat would get, and that is no preflight call of the list.
+  const probe = pq.getByTestId('pq-probe');
+  await probe.getByRole('textbox', { name: 'Prompt to test' }).fill('How does the call log count tokens?');
+  await probe.getByTestId('pq-probe-run').click();
+  const result = probe.getByTestId('pq-probe-result');
+  await expect(result).toBeVisible({ timeout: 60_000 });
+  await expect(result.locator('.stat-label').first()).toHaveText('tokens');
+  await page.reload();
+  await expect(pq.getByTestId('pq-list')).toHaveAttribute('aria-rowcount', before ?? '', { timeout: 30_000 });
+  await probe.getByTestId('pq-probe-run').click();
+  await expect(result).toBeVisible({ timeout: 60_000 });
+  if (SHOTS) {
+    await probe.evaluate((el) => el.closest('.card')?.scrollIntoView({ block: 'start' }));
+    await still(page);
+    await pq.locator('.pq-probe-card').screenshot({ path: path.join(SHOTS, 'ax-admin-detail-preflight-probe.png') });
+  }
+});
+
 /** Entrance animations (pillar fade-in, blade slide-in) have finished, so a screenshot shows the final frame. */
 async function still(page: Page) {
   await page.waitForLoadState('networkidle').catch(() => undefined);
