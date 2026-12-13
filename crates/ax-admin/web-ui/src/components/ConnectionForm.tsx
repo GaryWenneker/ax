@@ -244,6 +244,7 @@ export default function ConnectionForm({ editing, submitLabel, onSaved, onChange
                       disabled={keying !== null || starting !== null}
                       onClick={() => void connectWithNewKey(server)}
                       title="AX Admin adds an API key to this server's configuration, restarts it and connects"
+                      aria-label={`Connect to ${server.name} with a new API key`}
                       data-testid="local-connect"
                     >
                       {keying === server.url ? 'Connecting…' : 'Connect'}

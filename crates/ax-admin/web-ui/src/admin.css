@@ -139,7 +139,7 @@
 .admin-split-side > .admin-list { max-height: 70vh; padding: 6px; }
 .admin-split-side > .admin-list .admin-row { border-radius: var(--radius-sm, 4px); }
 .admin-split-none { padding: 12px var(--card-pad-x); color: var(--text-dim); font-size: var(--fs-sm); }
-@media (max-width: 900px) { .admin-split { grid-template-columns: 1fr; } .admin-split > .admin-list, .admin-split-side { border-right: 0; border-bottom: 1px solid var(--border); } .admin-split > .admin-list, .admin-split-side > .admin-list { max-height: 32vh; } }
+@media (max-width: 900px) { .admin-split { grid-template-columns: minmax(0, 1fr); } .admin-split > .admin-list, .admin-split-side { border-right: 0; border-bottom: 1px solid var(--border); } .admin-split > .admin-list, .admin-split-side > .admin-list { max-height: 32vh; } }
 
 .admin-ops { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; padding: var(--card-pad-y) var(--card-pad-x); }
 .admin-op { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--border); background: var(--bg-panel); }

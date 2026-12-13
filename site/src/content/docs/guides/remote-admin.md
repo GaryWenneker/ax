@@ -406,7 +406,7 @@ The arrow at the end of a row on the connect screen (in the table: **Open**) sho
 
 ### When ax isn't running
 
-When the ax AX Admin looks at does not answer, every page shows **ax isn't running · Start ax**. AX Admin notices it while you stay on a page: it looks at the environment's `/health` every 10 seconds while the tab is visible (one light request, no MCP call), waits longer, up to a minute, while ax stays away, and removes the banner by itself when ax answers again, also when it was started somewhere else. The banner sits above the usual "is unavailable" message, with the folder and the port. **Start ax** starts that environment the same way **Start** on the Environments page does and connects again once it answers; when it fails, the banner shows why, with the last lines of its log. An ax managed by launchd, systemd, a Windows service or ax-stack is not started from here: the banner names the manager instead. For a port on this computer that is not in the list yet, the banner asks for the folder first and adds it to Environments.
+When the ax AX Admin looks at does not answer, every page shows **ax isn't running · Start ax**. AX Admin notices it while you stay on a page: it looks at the environment's `/health` every 10 seconds while the tab is visible (one light request, no MCP call), waits longer, up to a minute, while ax stays away, and removes the banner by itself when ax answers again, also when it was started somewhere else. The banner sits above the usual "is unavailable" message, with the folder and the port. **Start ax** starts that environment the same way **Start** on the Environments page does and connects again once it answers; when it fails, the banner shows why, with the last lines of its log. An ax managed by launchd, systemd, a Windows service or ax-stack is not started from here: the banner names the manager instead. For a port on this computer that is not in the list yet, the banner uses the folder saved with the connection, and asks for it only when the connection has none; the folder is then added to Environments.
 
 ![ax isn't running · Start ax, with the folder and port of the environment](/screenshots/ax-admin-start-ax.png)
 
@@ -421,7 +421,7 @@ The blade asks for:
 ![ax init --help: the options the blade sets for you](/screenshots/cli-help-init.png)
 
 - **Folder**: the full path, with the folders you initialized before and the ones AX Admin knows as suggestions.
-- **Skills and rules**: the `ax init --profile`: Clean (the default), Recommended or Full.
+- **Skills, rules and policy**: what `ax init` does with the bundled skills and rules. **Keep what is there** (`--profile existing`, the default for a folder that already has `.ax`) changes nothing: the selection and every rule, skill and policy file stay. **Clean** (the default for a new folder), **Recommended** and **Full** set a bundled selection; rules and skills you wrote yourself stay either way. **Only these** enables exactly the ids you list (`--select`), **Import a saved selection** reads a file from `ax configure --export` (`--import`), and **Also enable** adds ids to any choice. **Team policy** adds a shared policy folder or git repository (`--shared-policy`).
 - **IDEs and agents to connect**: **Let ax choose** (the IDEs saved for the project, else the ones found on this computer), or tick them yourself; none ticked connects none.
 - **Monorepo** (`--workspace`), and **Serve it for AX Admin on port** with a free port suggested: this also runs `ax mcp remote init`, which writes `.ax/remote-mcp.json` with an admin key. AX Admin keeps that key in memory to connect and never shows it or sends it to the browser.
 - **Git hooks** (on by default): the hooks that run `ax sync` after commit, merge and checkout. Untick it to pass `ax init --no-hooks`; keep the index fresh with `ax sync` or `ax sync --watch` instead.
@@ -441,7 +441,7 @@ When it is done, **Start and connect** adds the folder to Environments (or uses 
 
 Safety:
 
-- A folder that already has `.ax` is refused unless you tick **Re-run on an existing project**. `ax init` then only syncs: `.ax`, `ax.db` and an existing `.ax/remote-mcp.json` stay as they are. AX Admin never passes `--force`.
+- A folder that already has `.ax` is refused unless you tick **Re-run on an existing project**. The choice then switches to **Keep what is there**, so a re-run keeps your skills, rules and policy; pick another choice only to replace the bundled selection. `.ax`, `ax.db` and an existing `.ax/remote-mcp.json` stay as they are. AX Admin never passes `--force`.
 - The folder must be an existing absolute path; the root of the disk and your home folder are refused.
 - Init runs through AX Admin's own loopback API with its request token, like Start and Stop, and only on this computer.
 

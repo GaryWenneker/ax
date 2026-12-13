@@ -82,13 +82,39 @@ test('an existing project is refused until re-run is ticked, and .ax stays as it
   await blade.getByTestId('init-run').click();
   await expect(blade.getByRole('alert')).toContainText('already an ax project');
   await blade.getByLabel(/Re-run on an existing project/).check();
+  // A re-run keeps the skills, rules and policy that are there unless another choice is made.
+  await expect(blade.getByRole('radio', { name: /Keep what is there/ })).toBeChecked();
+  const commands = blade.getByRole('region', { name: 'Commands' });
+  await expect(commands).toContainText('--profile existing');
+  await expect(commands).not.toContainText('--profile clean');
   await shot(page, 'ax-admin-init-rerun');
+  await blade.getByRole('radio', { name: /Keep what is there/ }).scrollIntoViewIfNeeded();
+  await shot(page, 'ax-admin-init-keep');
   await blade.getByTestId('init-run').click();
   await expect(blade.getByTestId('init-output')).toContainText('Done.', { timeout: 120_000 });
   await expect(blade.getByTestId('init-output')).toContainText('is already there; ax keeps it as it is');
   expect(readFileSync(`${FOLDER}/.ax/remote-mcp.json`, 'utf8')).toBe(config);
   expect(statSync(`${FOLDER}/.ax/ax.db`).ino).toBe(dbBefore);
   await page.keyboard.press('Escape');
+});
+
+test('a local ax without a saved key connects with a key AX Admin makes', async ({ page, request }) => {
+  const opts = await api(request);
+  const list = await (await request.get('/api/connections')).json() as { connections: { id: string }[] };
+  for (const c of list.connections) expect((await request.delete(`/api/connections/${c.id}`, opts)).ok()).toBe(true);
+  await page.goto('/');
+  await expect(page.getByTestId('connect-screen')).toBeVisible();
+  const connect = page.getByTestId('local-connect').first();
+  await expect(connect).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId('connect-screen')).toContainText(FOLDER);
+  await shot(page, 'ax-admin-connect-local');
+  await connect.click();
+  await expect(page.getByRole('navigation', { name: 'Main navigation' })).toBeVisible({ timeout: 120_000 });
+  // The new connection keeps the project folder, so Start ax and Initialize need no path.
+  const after = await (await request.get('/api/connections')).json() as { connections: { folder: string | null; auth: string }[] };
+  expect(after.connections).toHaveLength(1);
+  expect(after.connections[0]?.folder).toBe(FOLDER);
+  expect(after.connections[0]?.auth).toBe('api_key');
 });
 
 async function control(request: APIRequestContext, action: 'start' | 'stop') {
@@ -118,6 +144,7 @@ test('when ax is not running, every page offers Start ax', async ({ page, reques
   const banner = page.getByTestId('start-ax');
   await expect(banner).toContainText("ax isn't running", { timeout: 30_000 });
   await expect(banner).toContainText(FOLDER);
+  await expect(banner.locator('input')).toHaveCount(0);
   await shot(page, 'ax-admin-start-ax');
   await banner.getByTestId('start-ax-start').click();
   await expect(banner).toBeHidden({ timeout: 90_000 });

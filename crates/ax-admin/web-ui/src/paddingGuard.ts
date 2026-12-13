@@ -36,7 +36,12 @@ export function paddingViolations(min = 8, panels = '.card, .dialog'): PaddingVi
     for (let a: Element | null = self ? el : el.parentElement; a && a !== stop; a = a.parentElement) {
       const cs = getComputedStyle(a);
       if (cs.overflowX !== 'visible' || cs.overflowY !== 'visible') {
-        const c = a.getBoundingClientRect();
+        const b = a.getBoundingClientRect();
+        // The holder of the text cuts it where its padding starts: that is where an ellipsis is drawn.
+        const own = self && a === el;
+        const pl = own ? parseFloat(cs.paddingLeft) || 0 : 0;
+        const pr = own ? parseFloat(cs.paddingRight) || 0 : 0;
+        const c = new DOMRect(b.left + pl, b.top, Math.max(0, b.width - pl - pr), b.height);
         // Cut by a sideways scroller that has more to show: the rest is one scroll away, and a
         // scroller's edge is not padding to keep. Only the parts it does not cut are measured.
         const scrolls = (cs.overflowX === 'auto' || cs.overflowX === 'scroll') && a.scrollWidth > a.clientWidth + 1;
