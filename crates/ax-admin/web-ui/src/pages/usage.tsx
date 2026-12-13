@@ -273,7 +273,7 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
             className="usage-a-budget"
             actions={canEditBudget ? (
               <>
-                {budget?.settings?.enabled && budget.month && budget.month.resetAt === null && (
+                {!subscription && budget?.settings?.enabled && budget.month && budget.month.resetAt === null && (
                   <button type="button" className="btn btn-subtle btn-sm" onClick={() => setResetting('reset')}><Icon name="refresh" /> Reset</button>
                 )}
                 <button type="button" className="btn btn-subtle btn-sm" onClick={() => setEditing(true)}><Icon name="edit" /> Edit budget</button>
