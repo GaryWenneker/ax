@@ -211,7 +211,12 @@ fn project_roots(config: &Path) -> std::collections::HashMap<String, String> {
     else {
         return roots;
     };
-    for p in value["projects"].as_array().into_iter().flatten().take(MAX_PROJECTS) {
+    for p in value["projects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(MAX_PROJECTS)
+    {
         if let (Some(id), Some(root)) = (p["id"].as_str(), p["root"].as_str()) {
             let root = Path::new(root);
             let root = if root.is_absolute() {
@@ -260,14 +265,25 @@ pub async fn make_key(dir: &Path, id: &str, project: &str) -> Result<String, Sta
                 .into(),
         )
     })?;
-    let key_id = format!("ax-admin-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    let key_id = format!(
+        "ax-admin-{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..8]
+    );
     let run = tokio::process::Command::new(&start.ax_binary)
         .arg("mcp")
         .arg("remote")
         .arg("key")
         .arg("--config")
         .arg(&start.config_path)
-        .args(["--id", &key_id, "--grant", "admin", "--project", project, "--json"])
+        .args([
+            "--id",
+            &key_id,
+            "--grant",
+            "admin",
+            "--project",
+            project,
+            "--json",
+        ])
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true)
         .output();
@@ -277,10 +293,18 @@ pub async fn make_key(dir: &Path, id: &str, project: &str) -> Result<String, Sta
         .map_err(|e| StartError::Failed(format!("Could not run ax to make the API key: {e}")))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
-        let line = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("");
+        let line = err
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("");
         return Err(StartError::Failed(format!(
             "ax could not make the API key{}",
-            if line.is_empty() { String::new() } else { format!(": {}", short(line.trim(), 300)) }
+            if line.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", short(line.trim(), 300))
+            }
         )));
     }
     key_from_output(&out.stdout)
@@ -290,7 +314,10 @@ pub async fn make_key(dir: &Path, id: &str, project: &str) -> Result<String, Sta
 /// The token in the `--json` output of `ax mcp remote key`.
 fn key_from_output(stdout: &[u8]) -> Option<String> {
     let text = String::from_utf8_lossy(stdout);
-    let line = text.lines().rev().find(|l| l.trim_start().starts_with('{'))?;
+    let line = text
+        .lines()
+        .rev()
+        .find(|l| l.trim_start().starts_with('{'))?;
     let value: serde_json::Value = serde_json::from_str(line).ok()?;
     let token = value["token"].as_str()?.trim();
     (!token.is_empty() && value["added"].as_bool() == Some(true)).then(|| token.to_owned())
@@ -692,17 +719,31 @@ mod tests {
         )
         .unwrap();
         let binary = dir.path().join("ax");
-        let server = parse(ID, &with_start("http://127.0.0.1:7081", 7081, &binary, &config)).unwrap();
+        let server = parse(
+            ID,
+            &with_start("http://127.0.0.1:7081", 7081, &binary, &config),
+        )
+        .unwrap();
         let alpha = &server.projects[0];
         assert!(alpha.can_make_key);
         assert_eq!(
             alpha.folder.as_deref(),
-            Some(project.canonicalize().unwrap().display().to_string().as_str())
+            Some(
+                project
+                    .canonicalize()
+                    .unwrap()
+                    .display()
+                    .to_string()
+                    .as_str()
+            )
         );
         // Without start details nothing can be read or keyed.
         let plain = parse(
             ID,
-            &file("http://127.0.0.1:7081", "http://127.0.0.1:7081/projects/alpha/mcp"),
+            &file(
+                "http://127.0.0.1:7081",
+                "http://127.0.0.1:7081/projects/alpha/mcp",
+            ),
         )
         .unwrap();
         assert_eq!(plain.projects[0].folder, None);
@@ -718,7 +759,10 @@ mod tests {
             key_from_output(b"note\n{\"token\":\"axk_1\",\"added\":true}\n").as_deref(),
             Some("axk_1")
         );
-        assert_eq!(key_from_output(b"{\"token\":\"axk_1\",\"added\":false}"), None);
+        assert_eq!(
+            key_from_output(b"{\"token\":\"axk_1\",\"added\":false}"),
+            None
+        );
         assert_eq!(key_from_output(b"{\"token\":\"\",\"added\":true}"), None);
         assert_eq!(key_from_output(b"not json"), None);
     }
@@ -750,7 +794,10 @@ mod tests {
         assert_eq!(token, "axk_secret");
         let ran = std::fs::read_to_string(&args).unwrap();
         assert!(ran.starts_with("mcp remote key --config "), "{ran}");
-        assert!(ran.contains("--grant admin --project alpha --json"), "{ran}");
+        assert!(
+            ran.contains("--grant admin --project alpha --json"),
+            "{ran}"
+        );
         assert!(ran.contains("--id ax-admin-"), "{ran}");
         assert!(matches!(
             make_key(dir.path(), ID, "beta").await,

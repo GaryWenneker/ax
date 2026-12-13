@@ -87,10 +87,7 @@ fn result_text(block: &Value) -> String {
 fn hook_text(content: &str) -> String {
     if let Some(at) = content.find("Full output saved to: ") {
         let rest = &content[at + "Full output saved to: ".len()..];
-        let path: String = rest
-            .chars()
-            .take_while(|c| !c.is_whitespace())
-            .collect();
+        let path: String = rest.chars().take_while(|c| !c.is_whitespace()).collect();
         if let Ok(full) = std::fs::read_to_string(path.trim_end_matches(['.', ')'])) {
             return full;
         }
@@ -126,7 +123,12 @@ fn preflight_call(name: &str, input: &Value) -> Option<Option<String>> {
         return Some(session(input));
     }
     if input.get("toolName").and_then(Value::as_str) == Some("ax_preflight") {
-        return Some(input.get("arguments").and_then(session).or_else(|| session(input)));
+        return Some(
+            input
+                .get("arguments")
+                .and_then(session)
+                .or_else(|| session(input)),
+        );
     }
     let command = input.get("command").and_then(Value::as_str).unwrap_or("");
     if command.contains("ax preflight") || command.contains("ax turn begin") {
@@ -143,11 +145,17 @@ fn preflight_call(name: &str, input: &Value) -> Option<Option<String>> {
 }
 
 fn path_of(input: &Value) -> Option<String> {
-    ["file_path", "notebook_path", "path", "target_file", "filePath"]
-        .iter()
-        .find_map(|k| input.get(*k).and_then(Value::as_str))
-        .filter(|p| !p.is_empty())
-        .map(str::to_string)
+    [
+        "file_path",
+        "notebook_path",
+        "path",
+        "target_file",
+        "filePath",
+    ]
+    .iter()
+    .find_map(|k| input.get(*k).and_then(Value::as_str))
+    .filter(|p| !p.is_empty())
+    .map(str::to_string)
 }
 
 /// Record one tool call of the agent.
@@ -161,8 +169,8 @@ fn record_tool(turn: &mut TurnActivity, name: &str, input: &Value) {
                 turn.read.insert(p);
             }
         }
-        "edit" | "multiedit" | "write" | "notebookedit" | "str_replace" | "create" | "edit_file"
-        | "write_file" | "strreplace" | "search_replace" | "apply_patch" => {
+        "edit" | "multiedit" | "write" | "notebookedit" | "str_replace" | "create"
+        | "edit_file" | "write_file" | "strreplace" | "search_replace" | "apply_patch" => {
             if let Some(p) = path_of(input) {
                 turn.edited.insert(p);
             }
@@ -173,7 +181,8 @@ fn record_tool(turn: &mut TurnActivity, name: &str, input: &Value) {
                 .find_map(|k| input.get(*k).and_then(Value::as_str))
                 .unwrap_or("");
             let path = path_of(input).unwrap_or_default();
-            turn.searches.push(format!("{pattern} {path}").trim().to_string());
+            turn.searches
+                .push(format!("{pattern} {path}").trim().to_string());
         }
         _ => {}
     }
@@ -230,9 +239,7 @@ pub fn parse_claude(text: &str) -> Vec<Anchor> {
     // Anchors of the open turn, waiting for the turn to end.
     let mut open: Vec<Pending> = Vec::new();
     let mut turn = TurnActivity::default();
-    let close = |open: &mut Vec<Pending>,
-                 turn: &mut TurnActivity,
-                 out: &mut Vec<Anchor>| {
+    let close = |open: &mut Vec<Pending>, turn: &mut TurnActivity, out: &mut Vec<Anchor>| {
         if open.is_empty() {
             *turn = TurnActivity::default();
             return;
@@ -281,10 +288,9 @@ pub fn parse_claude(text: &str) -> Vec<Anchor> {
             if let Some(Value::Array(blocks)) = line.get("message").and_then(|m| m.get("content")) {
                 for block in blocks {
                     let id = block.get("tool_use_id").and_then(Value::as_str);
-                    if let Some(p) = open
-                        .iter_mut()
-                        .find(|p| p.inject.is_none() && p.tool_use_id.as_deref() == id && id.is_some())
-                    {
+                    if let Some(p) = open.iter_mut().find(|p| {
+                        p.inject.is_none() && p.tool_use_id.as_deref() == id && id.is_some()
+                    }) {
                         p.inject = Some(capped(&result_text(block)));
                     }
                 }
@@ -313,7 +319,10 @@ pub fn parse_claude(text: &str) -> Vec<Anchor> {
                             at,
                             session,
                             hook: false,
-                            tool_use_id: block.get("id").and_then(Value::as_str).map(str::to_string),
+                            tool_use_id: block
+                                .get("id")
+                                .and_then(Value::as_str)
+                                .map(str::to_string),
                             inject: None,
                         });
                         turn.tool_calls += 1;
@@ -358,10 +367,11 @@ pub fn anchors_in(projects: &Path, since: i64) -> Vec<Anchor> {
         let Some(stamp) = crate::chat_sources::file_stamp(&path) else {
             continue;
         };
-        let cached = cache()
-            .lock()
-            .ok()
-            .and_then(|c| c.get(&path).filter(|(s, _)| *s == stamp).map(|(_, a)| Arc::clone(a)));
+        let cached = cache().lock().ok().and_then(|c| {
+            c.get(&path)
+                .filter(|(s, _)| *s == stamp)
+                .map(|(_, a)| Arc::clone(a))
+        });
         let anchors = match cached {
             Some(a) => a,
             None => {
@@ -474,11 +484,17 @@ mod tests {
         assert_eq!(a.session.as_deref(), Some("axs_1"));
         assert!(!a.hook);
         assert!(a.turn.read.contains("/repo/crates/a/src/x.rs"));
-        assert!(!a.turn.read.contains("/repo/other.rs"), "the next turn is not this one");
+        assert!(
+            !a.turn.read.contains("/repo/other.rs"),
+            "the next turn is not this one"
+        );
         assert!(a.turn.edited.contains("/repo/web/y.tsx"));
         assert_eq!(a.turn.searches, vec!["trend /repo/web".to_string()]);
         assert!(a.turn.text.contains("modal-forms"));
-        assert!(!a.turn.text.contains("### [critical]"), "the preflight reply is not something the agent did");
+        assert!(
+            !a.turn.text.contains("### [critical]"),
+            "the preflight reply is not something the agent did"
+        );
         assert_eq!(a.inject.as_deref(), Some("### [CRITICAL] modal-forms"));
         assert_eq!(a.turn.tool_calls, 4);
     }
@@ -503,8 +519,10 @@ mod tests {
 
     #[test]
     fn a_turn_without_a_preflight_gives_no_anchor() {
-        let t = line(serde_json::json!({"type":"assistant","timestamp":"2026-12-13T10:00:03Z","message":{"content":[
-            {"type":"tool_use","name":"Read","input":{"file_path":"/r/a.rs"}}]}}));
+        let t = line(
+            serde_json::json!({"type":"assistant","timestamp":"2026-12-13T10:00:03Z","message":{"content":[
+            {"type":"tool_use","name":"Read","input":{"file_path":"/r/a.rs"}}]}}),
+        );
         assert!(parse_claude(&t).is_empty());
     }
 
@@ -527,12 +545,31 @@ mod tests {
             anchor(100_000, None),
         ];
         let calls = vec![
-            CallStamp { id: 1, at: 2_000, duration_ms: 500, session: Some("b".into()) },
-            CallStamp { id: 2, at: 2_100, duration_ms: 500, session: None },
-            CallStamp { id: 3, at: 60_000, duration_ms: 100, session: None },
+            CallStamp {
+                id: 1,
+                at: 2_000,
+                duration_ms: 500,
+                session: Some("b".into()),
+            },
+            CallStamp {
+                id: 2,
+                at: 2_100,
+                duration_ms: 500,
+                session: None,
+            },
+            CallStamp {
+                id: 3,
+                at: 60_000,
+                duration_ms: 100,
+                session: None,
+            },
         ];
         let m = match_calls(&calls, &anchors);
-        assert_eq!(m.get(&1), Some(&1), "its own session wins over a nearer one");
+        assert_eq!(
+            m.get(&1),
+            Some(&1),
+            "its own session wins over a nearer one"
+        );
         assert_eq!(m.get(&2), Some(&0), "the other call takes the anchor left");
         assert_eq!(m.get(&3), None, "no anchor in its window");
     }
@@ -540,7 +577,12 @@ mod tests {
     #[test]
     fn a_call_never_takes_an_anchor_of_another_session() {
         let anchors = vec![anchor(1_000, Some("x"))];
-        let calls = vec![CallStamp { id: 1, at: 1_200, duration_ms: 0, session: Some("y".into()) }];
+        let calls = vec![CallStamp {
+            id: 1,
+            at: 1_200,
+            duration_ms: 0,
+            session: Some("y".into()),
+        }];
         assert!(match_calls(&calls, &anchors).is_empty());
     }
 }

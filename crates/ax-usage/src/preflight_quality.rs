@@ -49,8 +49,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{Row as _, SqlitePool};
 
-use crate::agent_activity::{self, Anchor, CallStamp};
 pub use crate::agent_activity::TurnActivity;
+use crate::agent_activity::{self, Anchor, CallStamp};
 
 /// A turn ends at the next preflight of its session, or this long after the call.
 pub const TURN_MAX_MS: i64 = 2 * 3_600_000;
@@ -203,7 +203,10 @@ fn ctx_entry(line: &str) -> Option<(String, Vec<String>)> {
 /// Text between items (the `# Ax context` header, section headings) belongs
 /// to no item.
 pub fn parse_inject(text: &str) -> Vec<InjectItem> {
-    parse_sections(text).into_iter().map(|(item, _)| item).collect()
+    parse_sections(text)
+        .into_iter()
+        .map(|(item, _)| item)
+        .collect()
 }
 
 /// [`parse_inject`] with the text of each item.
@@ -626,13 +629,18 @@ pub fn item_terms(inject: &str) -> HashMap<String, Vec<String>> {
             }
         }
         for word in body.split_whitespace() {
-            let w = word.trim_matches(|c: char| !(c.is_alphanumeric() || c == '/' || c == '.' || c == '_' || c == '-'));
+            let w = word.trim_matches(|c: char| {
+                !(c.is_alphanumeric() || c == '/' || c == '.' || c == '_' || c == '-')
+            });
             // `crates/a/b.rs:120`: the file, not the line, is what a read names.
             let w = match w.rsplit_once(':') {
                 Some((path, line)) if line.chars().all(|c| c.is_ascii_digit()) => path,
                 _ => w,
             };
-            if w.len() >= 6 && w.contains('/') && w.rsplit('/').next().is_some_and(|b| b.contains('.')) {
+            if w.len() >= 6
+                && w.contains('/')
+                && w.rsplit('/').next().is_some_and(|b| b.contains('.'))
+            {
                 terms.insert(w.to_lowercase());
             }
         }
@@ -647,7 +655,10 @@ pub fn item_terms(inject: &str) -> HashMap<String, Vec<String>> {
     per_item
         .into_iter()
         .map(|(key, terms)| {
-            let kept = terms.into_iter().filter(|t| df.get(t).copied().unwrap_or(0) <= 2).collect();
+            let kept = terms
+                .into_iter()
+                .filter(|t| df.get(t).copied().unwrap_or(0) <= 2)
+                .collect();
             (key, kept)
         })
         .collect()
@@ -1062,7 +1073,10 @@ pub fn averages(rows: &[&QualityRow]) -> Averages {
         policy: mean(rows.iter().filter_map(|r| r.quality.policy_share)),
         partial_calls: rows.iter().filter(|r| r.partial).count() as i64,
         observed_calls: rows.iter().filter(|r| r.quality.observed).count() as i64,
-        transcript_calls: rows.iter().filter(|r| r.quality.evidence == "transcript").count() as i64,
+        transcript_calls: rows
+            .iter()
+            .filter(|r| r.quality.evidence == "transcript")
+            .count() as i64,
     }
 }
 
@@ -1277,7 +1291,14 @@ async fn score_row(
     if let Some(a) = anchor.filter(|_| matches!(row.agent.as_str(), "mcp" | "cli" | "hook")) {
         row.agent = a.agent.to_string();
     }
-    let (quality, verdicts, missing) = score(&items, &earlier, &later, &reported, total, evidence.as_ref());
+    let (quality, verdicts, missing) = score(
+        &items,
+        &earlier,
+        &later,
+        &reported,
+        total,
+        evidence.as_ref(),
+    );
     Ok((
         QualityRow {
             id: row.id,

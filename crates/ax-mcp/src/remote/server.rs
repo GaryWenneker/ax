@@ -185,6 +185,8 @@ impl RecentIds {
 }
 
 type HandleOwner = (String, String);
+/// The spare engines of one principal on one project (see `observer_lane`).
+type ObserverLane = Vec<Arc<Mutex<SessionEngine>>>;
 #[derive(Clone)]
 pub struct RemoteState {
     config: Arc<RemoteConfig>,
@@ -195,7 +197,7 @@ pub struct RemoteState {
     modern: Arc<Mutex<HashMap<HandleOwner, ModernEngine>>>,
     /// Spare engines for an observer's reads (ax-admin), per principal and
     /// project: see [`observer_lane`].
-    observer_lanes: Arc<Mutex<HashMap<HandleOwner, Vec<Arc<Mutex<SessionEngine>>>>>>,
+    observer_lanes: Arc<Mutex<HashMap<HandleOwner, ObserverLane>>>,
     /// Per principal id: when its rate window opened and the requests in it.
     modern_rate: Arc<std::sync::Mutex<HashMap<String, (Instant, u32)>>>,
     modern_rate_limit: u32,

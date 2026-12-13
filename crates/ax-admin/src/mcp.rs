@@ -292,7 +292,11 @@ impl Remote {
         body: &Value,
         timeout: Duration,
     ) -> Result<Reply, McpError> {
-        let _slot = self.slots.acquire().await.map_err(|_| McpError::Unreachable)?;
+        let _slot = self
+            .slots
+            .acquire()
+            .await
+            .map_err(|_| McpError::Unreachable)?;
         let mut request = self
             .http
             .post(self.url.clone())

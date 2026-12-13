@@ -112,7 +112,11 @@ Forms open in a modal.
     let items = parse_inject(reply);
     assert_eq!(
         kinds(&items),
-        ["policy:english-only", "policy:old-coder", "rule:modal-forms"]
+        [
+            "policy:english-only",
+            "policy:old-coder",
+            "rule:modal-forms"
+        ]
     );
     assert!(!items[0].scored() && !items[1].scored() && items[2].scored());
     let later = vec![call(1, "ax_search", "{\"query\": \"unrelated\"}", 50)];
@@ -125,9 +129,17 @@ Forms open in a modal.
     assert_eq!(q.policy_chars, policy);
     assert_eq!(q.noise_chars, items[2].chars);
     assert!(q.policy_share.unwrap() > 0.5, "{q:?}");
-    assert!(verdicts.iter().filter(|v| v.kind == "policy").all(|v| !v.scored && !v.used));
+    assert!(verdicts
+        .iter()
+        .filter(|v| v.kind == "policy")
+        .all(|v| !v.scored && !v.used));
     // A later reply without an always section scores its rules again.
-    assert_eq!(kinds(&parse_inject("<ax_policy>\n### [CRITICAL] a-rule\nbody\n</ax_policy>\n")), ["rule:a-rule"]);
+    assert_eq!(
+        kinds(&parse_inject(
+            "<ax_policy>\n### [CRITICAL] a-rule\nbody\n</ax_policy>\n"
+        )),
+        ["rule:a-rule"]
+    );
 }
 
 #[test]
@@ -198,7 +210,10 @@ fn a_turn_with_no_later_call_is_not_scored() {
     let (q, _, missing) = score(&items, &[], &[], &[], 0, None);
     assert!(!q.observed);
     assert_eq!(q.evidence, "none");
-    assert_eq!(q.items, 7, "two rule pointers count for noise, not relevance");
+    assert_eq!(
+        q.items, 7,
+        "two rule pointers count for noise, not relevance"
+    );
     assert_eq!((q.relevance, q.noise, q.missing_ratio), (None, None, None));
     assert!(missing.is_empty());
     assert!(q.injected_chars > 0, "the size is still measured");
@@ -604,20 +619,26 @@ async fn real_copy() {
 }
 
 fn turn_of(read: &[&str], edited: &[&str], searches: &[&str], text: &str) -> TurnEvidence {
-    TurnEvidence { terms: HashMap::new(), activity: TurnActivity {
-        read: read.iter().map(|s| s.to_string()).collect(),
-        edited: edited.iter().map(|s| s.to_string()).collect(),
-        searches: searches.iter().map(|s| s.to_string()).collect(),
-        tool_calls: (read.len() + edited.len() + searches.len()) as i64,
-        text: text.to_lowercase(),
-    } }
+    TurnEvidence {
+        terms: HashMap::new(),
+        activity: TurnActivity {
+            read: read.iter().map(|s| s.to_string()).collect(),
+            edited: edited.iter().map(|s| s.to_string()).collect(),
+            searches: searches.iter().map(|s| s.to_string()).collect(),
+            tool_calls: (read.len() + edited.len() + searches.len()) as i64,
+            text: text.to_lowercase(),
+        },
+    }
 }
 
 #[test]
 fn a_transcript_turn_scores_a_call_without_later_ax_calls() {
     let items = parse_inject(REPLY);
     let turn = turn_of(
-        &["/Users/x/repo/crates/ax-admin/src/server.rs", "/Users/x/repo/crates/other/src/lib.rs"],
+        &[
+            "/Users/x/repo/crates/ax-admin/src/server.rs",
+            "/Users/x/repo/crates/other/src/lib.rs",
+        ],
         &[],
         &["fn main /Users/x/repo"],
         "I keep Modal Forms in mind and follow old-coder.",
@@ -632,13 +653,24 @@ fn a_transcript_turn_scores_a_call_without_later_ax_calls() {
             .find(|v| format!("{}:{}", v.kind, v.id) == key)
             .and_then(|v| v.how.clone())
     };
-    assert_eq!(how("source:crates/ax-admin/src/server.rs:10-40").as_deref(), Some("read its file"));
+    assert_eq!(
+        how("source:crates/ax-admin/src/server.rs:10-40").as_deref(),
+        Some("read its file")
+    );
     assert_eq!(how("skill:old-coder").as_deref(), Some("named in the turn"));
-    assert_eq!(how("ref:modal-forms").as_deref(), Some("named in the turn"), "spaced form");
+    assert_eq!(
+        how("ref:modal-forms").as_deref(),
+        Some("named in the turn"),
+        "spaced form"
+    );
     assert_eq!(how("rule:docs-map"), None);
     assert!(q.relevance.unwrap() > 0.0);
     let targets: Vec<&str> = missing.iter().map(|m| m.tool.as_str()).collect();
-    assert_eq!(targets, vec!["Read", "Search"], "the uncovered read and the search: {missing:?}");
+    assert_eq!(
+        targets,
+        vec!["Read", "Search"],
+        "the uncovered read and the search: {missing:?}"
+    );
     assert!(missing[0].target.contains("other/src/lib.rs"));
 }
 
@@ -646,7 +678,11 @@ fn a_transcript_turn_scores_a_call_without_later_ax_calls() {
 fn an_edit_beats_a_read_and_scratch_reads_are_not_missing() {
     let items = parse_inject(REPLY);
     let turn = turn_of(
-        &["/r/crates/ax-admin/src/server.rs", "/private/tmp/x/scratch.txt", "/Users/g/.claude/memory/a.md"],
+        &[
+            "/r/crates/ax-admin/src/server.rs",
+            "/private/tmp/x/scratch.txt",
+            "/Users/g/.claude/memory/a.md",
+        ],
         &["/r/crates/ax-admin/src/server.rs"],
         &[],
         "",
@@ -672,7 +708,10 @@ fn a_rule_counts_as_used_when_the_turn_repeats_one_of_its_own_terms() {
     let inject = "<ax_policy>\n## Rules (matched for this prompt)\n### [CRITICAL] modal-forms\nUse `ModalShell` from `components/ModalShell.tsx`.\n### [CRITICAL] web-ui-rebuild\nRun `npm run build` then `cargo build --release -p ax-cli`.\n### [CRITICAL] other\nNothing `special-term-x` here.\n</ax_policy>\n";
     let items = parse_inject(inject);
     let terms = item_terms(inject);
-    assert!(terms["rule:modal-forms"].contains(&"modalshell".to_string()), "{terms:?}");
+    assert!(
+        terms["rule:modal-forms"].contains(&"modalshell".to_string()),
+        "{terms:?}"
+    );
     let ev = TurnEvidence {
         terms,
         activity: TurnActivity {
@@ -682,7 +721,12 @@ fn a_rule_counts_as_used_when_the_turn_repeats_one_of_its_own_terms() {
         },
     };
     let (q, verdicts, _) = score(&items, &[], &[], &[], 0, Some(&ev));
-    let how = |id: &str| verdicts.iter().find(|v| v.id == id).and_then(|v| v.how.clone());
+    let how = |id: &str| {
+        verdicts
+            .iter()
+            .find(|v| v.id == id)
+            .and_then(|v| v.how.clone())
+    };
     assert_eq!(how("modal-forms").as_deref(), Some("used `modalshell`"));
     assert_eq!(how("web-ui-rebuild"), None);
     assert_eq!(how("other"), None);
@@ -699,8 +743,13 @@ fn a_term_in_many_items_shows_nothing() {
 
 #[test]
 fn a_path_with_a_line_number_is_a_term_of_its_file() {
-    let inject = "<ax_code>\n- `recall` — crates/ax-memory/src/store.rs:120 (function)\n</ax_code>\n";
+    let inject =
+        "<ax_code>\n- `recall` — crates/ax-memory/src/store.rs:120 (function)\n</ax_code>\n";
     let terms = item_terms(inject);
     let all: Vec<&String> = terms.values().flatten().collect();
-    assert!(all.iter().any(|t| t.as_str() == "crates/ax-memory/src/store.rs"), "{all:?}");
+    assert!(
+        all.iter()
+            .any(|t| t.as_str() == "crates/ax-memory/src/store.rs"),
+        "{all:?}"
+    );
 }

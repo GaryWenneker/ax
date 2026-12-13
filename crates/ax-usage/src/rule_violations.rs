@@ -135,7 +135,11 @@ pub async fn report_kept_in(
             violations,
         })
         .collect();
-    agents.sort_by(|a, b| b.violations.cmp(&a.violations).then_with(|| a.agent.cmp(&b.agent)));
+    agents.sort_by(|a, b| {
+        b.violations
+            .cmp(&a.violations)
+            .then_with(|| a.agent.cmp(&b.agent))
+    });
     Ok(ViolationReport {
         total: agents.iter().map(|a| a.turns).sum(),
         agents,
@@ -203,7 +207,11 @@ mod tests {
         let kept = report_kept_in(&pool, "/p", "emoji-moments", 5, 10, |_| false)
             .await
             .unwrap();
-        assert_eq!((kept.total, kept.agents.len(), kept.entries.len()), (0, 0, 0), "rows the detector no longer flags drop out");
+        assert_eq!(
+            (kept.total, kept.agents.len(), kept.entries.len()),
+            (0, 0, 0),
+            "rows the detector no longer flags drop out"
+        );
         assert!(report_in(&pool, "/other", "emoji-moments", 0, 10)
             .await
             .unwrap()

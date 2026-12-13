@@ -872,6 +872,50 @@ pub fn turn_is_current(created_at: i64, score: f32, now_ms: i64) -> bool {
     now_ms - created_ms <= RECENT_TURN_MS || score >= 0.65
 }
 
+/// The policy text for a prompt hook: the same choice preflight makes (bodies
+/// of the rules the prompt concerns, names of the rest in one line), so an
+/// agent that never calls preflight does not get every always-apply rule in
+/// full on each prompt (Preflight quality: tens of KB unused per turn).
+pub async fn hook_policy(
+    ax: &ax_core::Ax,
+    prompt: &str,
+    files: &[String],
+    result: &MatchResult,
+) -> String {
+    if !gate_enabled(ax.project_root()) || prompt.trim().is_empty() {
+        return result.inject.clone();
+    }
+    let rows = ax.policy_rows().await.ok();
+    let (rule_rows, skill_rows) = rows
+        .as_ref()
+        .map(|(r, k)| (r.as_slice(), k.as_slice()))
+        .unwrap_or((&[], &[]));
+    let mut gate = Gate::new(prompt, files, load_feedback(ax.project_root()), true);
+    let sel = gate.select_policy(result, rule_rows, skill_rows);
+    for p in &sel.pointers {
+        gate.leave_out(format!("rule {}", p.id), format!("ax_rules name={}", p.id));
+    }
+    for r in &sel.optional.rules {
+        gate.leave_out(format!("rule {}", r.id), format!("ax_rules name={}", r.id));
+    }
+    for s in &sel.optional.skills {
+        gate.leave_out(
+            format!("skill {}", s.name),
+            format!("ax_skill name={}", s.name),
+        );
+    }
+    let mut out = String::new();
+    if !sel.required.rules.is_empty() || !sel.required.skills.is_empty() {
+        out.push_str(&ax_policy::format_inject_block(
+            &sel.required.rules,
+            &sel.required.skills,
+            usize::MAX,
+        ));
+    }
+    out.push_str(&gate.left_out_line());
+    out
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1054,48 +1098,4 @@ mod tests {
         assert!(!turn_is_current(now - 30 * 24 * 3_600_000, 0.4, now));
         assert!(turn_is_current(now - 30 * 24 * 3_600_000, 0.7, now));
     }
-}
-
-/// The policy text for a prompt hook: the same choice preflight makes (bodies
-/// of the rules the prompt concerns, names of the rest in one line), so an
-/// agent that never calls preflight does not get every always-apply rule in
-/// full on each prompt (Preflight quality: tens of KB unused per turn).
-pub async fn hook_policy(
-    ax: &ax_core::Ax,
-    prompt: &str,
-    files: &[String],
-    result: &MatchResult,
-) -> String {
-    if !gate_enabled(ax.project_root()) || prompt.trim().is_empty() {
-        return result.inject.clone();
-    }
-    let rows = ax.policy_rows().await.ok();
-    let (rule_rows, skill_rows) = rows
-        .as_ref()
-        .map(|(r, k)| (r.as_slice(), k.as_slice()))
-        .unwrap_or((&[], &[]));
-    let mut gate = Gate::new(prompt, files, load_feedback(ax.project_root()), true);
-    let sel = gate.select_policy(result, rule_rows, skill_rows);
-    for p in &sel.pointers {
-        gate.leave_out(format!("rule {}", p.id), format!("ax_rules name={}", p.id));
-    }
-    for r in &sel.optional.rules {
-        gate.leave_out(format!("rule {}", r.id), format!("ax_rules name={}", r.id));
-    }
-    for s in &sel.optional.skills {
-        gate.leave_out(
-            format!("skill {}", s.name),
-            format!("ax_skill name={}", s.name),
-        );
-    }
-    let mut out = String::new();
-    if !sel.required.rules.is_empty() || !sel.required.skills.is_empty() {
-        out.push_str(&ax_policy::format_inject_block(
-            &sel.required.rules,
-            &sel.required.skills,
-            usize::MAX,
-        ));
-    }
-    out.push_str(&gate.left_out_line());
-    out
 }

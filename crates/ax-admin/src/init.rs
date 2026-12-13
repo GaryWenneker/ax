@@ -39,7 +39,14 @@ pub const IDES: &[(&str, &str)] = &[
 /// What `ax init` does with the project's skills and rules (`ax_policy::seeding::Profile`):
 /// `existing` keeps the selection and every rule and skill already there, `custom` enables
 /// exactly the ids given, `import` applies a selection saved with `ax configure --export`.
-pub const PROFILES: &[&str] = &["existing", "clean", "recommended", "full", "custom", "import"];
+pub const PROFILES: &[&str] = &[
+    "existing",
+    "clean",
+    "recommended",
+    "full",
+    "custom",
+    "import",
+];
 const MAX_LINES: usize = 4000;
 
 fn yes() -> bool {
@@ -166,9 +173,16 @@ pub fn plan(req: &Request, home: Option<&Path>) -> Result<Plan, PlanError> {
         )));
     }
     let mut select: Vec<String> = Vec::new();
-    for id in req.select.iter().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+    for id in req
+        .select
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
         if !valid_id(id) {
-            return Err(PlanError::Invalid(format!("{id} is not a skill or rule id.")));
+            return Err(PlanError::Invalid(format!(
+                "{id} is not a skill or rule id."
+            )));
         }
         if !select.iter().any(|s| s == id) {
             select.push(id.to_string());
@@ -844,9 +858,15 @@ mod tests {
     #[test]
     fn shown_quotes_for_the_shell() {
         let args = vec!["init".to_string(), "/tmp/my project".to_string()];
+        // PowerShell on Windows sets a variable as its own statement.
+        let expected = if cfg!(windows) {
+            "$env:AX_INIT_IDES='claude cursor'; ax init '/tmp/my project'"
+        } else {
+            "AX_INIT_IDES='claude cursor' ax init '/tmp/my project'"
+        };
         assert_eq!(
             shown("ax", &args, Some(("AX_INIT_IDES", "claude cursor"))),
-            "AX_INIT_IDES='claude cursor' ax init '/tmp/my project'"
+            expected
         );
     }
 

@@ -2,6 +2,7 @@
 
 mod activity;
 mod advice;
+pub mod agent_activity;
 mod background;
 mod budget;
 pub mod budget_limits;
@@ -31,7 +32,6 @@ pub mod offline;
 mod output_format;
 mod period;
 pub mod plan_limits;
-pub mod agent_activity;
 pub mod preflight_quality;
 mod pricing;
 mod pricing_fetch;
@@ -57,11 +57,11 @@ mod spec_hierarchy;
 mod spec_registry;
 mod store;
 pub mod subscription_plan;
-pub mod vendor_quota;
 mod tokenizer;
 mod tool_trace;
 mod transcript_import;
 mod turn_lifecycle;
+pub mod vendor_quota;
 mod working_context;
 
 pub use activity::{
@@ -81,9 +81,9 @@ pub use budget::{
     parse_settings, parse_settings_with_diagnostics, price_band, project_budget,
     project_budget_since, save_global_budget, save_global_budget_reset, save_project_budget,
     save_project_budget_reset, save_project_context_budget, simulate, validate_budget_patch,
-    working_schedule, with_detected_plan, Billing, BillingSource, BudgetDecision, BudgetLevel, BudgetMode, BudgetSectionPatch,
-    BudgetSettings, BudgetSnapshot, Currency, CycleStats, DailyPlan, DaySpend, PriceBand,
-    Simulation,
+    with_detected_plan, working_schedule, Billing, BillingSource, BudgetDecision, BudgetLevel,
+    BudgetMode, BudgetSectionPatch, BudgetSettings, BudgetSnapshot, Currency, CycleStats,
+    DailyPlan, DaySpend, PriceBand, Simulation,
 };
 pub use cache_status::{
     cache_group_key, format_cache_status_lines, format_context_store_line, load_cache_status,

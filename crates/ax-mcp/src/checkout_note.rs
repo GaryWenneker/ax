@@ -33,7 +33,8 @@ pub struct Checkout {
 }
 
 fn cache() -> &'static Mutex<HashMap<PathBuf, (Option<Checkout>, Instant)>> {
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, (Option<Checkout>, Instant)>>> = OnceLock::new();
+    type Cached = (Option<Checkout>, Instant);
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Cached>>> = OnceLock::new();
     CACHE.get_or_init(Default::default)
 }
 

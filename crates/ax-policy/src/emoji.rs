@@ -609,7 +609,9 @@ mod tests {
         let s = scan(&text, &moments());
         assert_eq!(s.violations, 0);
         assert!(
-            started.elapsed() < std::time::Duration::from_millis(20),
+            // A linear scan takes about 1 ms; a quadratic one takes seconds. The
+            // margin leaves room for a loaded CI runner in a debug build.
+            started.elapsed() < std::time::Duration::from_millis(250),
             "{:?}",
             started.elapsed()
         );

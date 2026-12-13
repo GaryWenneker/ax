@@ -1608,14 +1608,8 @@ async fn connect_init(
     let url = url.replace(&format!(":{port}/"), &format!(":{}/", env.port));
     let url = project_url(&url).map_err(bad_request)?;
     let name = connection_name(name.or(Some(env.name.clone())), &url)?;
-    let (status, Json(mut answer)) = save_key_connection(
-        &app,
-        url,
-        token,
-        name,
-        Some(folder.display().to_string()),
-    )
-    .await?;
+    let (status, Json(mut answer)) =
+        save_key_connection(&app, url, token, name, Some(folder.display().to_string())).await?;
     answer["environment"] = json!(env.id);
     Ok((status, Json(answer)))
 }
