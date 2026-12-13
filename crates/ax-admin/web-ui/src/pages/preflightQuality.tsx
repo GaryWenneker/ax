@@ -10,7 +10,7 @@ import { ago } from '../memoryModel';
 import type { PageId } from '../pages';
 import {
   DAY_MS, METRICS, emojiViolationsFrom, PERIODS, kindLabel, linePath, metricHint, metricLabel, pct, qualityDetailFrom, qualityPageFrom,
-  qualityTrendFrom, rowMetric, seriesOf, sortItems, tone, type Metric, type Period, type QualityRow, type QualityTrend,
+  qualityTrendFrom, rowMetric, scaleTop, seriesOf, slicesOf, sortItems, tone, trendExplanation, type Metric, type Period, type QualityRow, type QualityTrend,
 } from '../preflightQualityModel';
 import { useNavigation, usePersistentState, useQuery } from '../store/hooks';
 import { useSessionLinks } from '../useSessionLinks';
@@ -93,6 +93,8 @@ export function PreflightQualityPage({ pages }: { pages: readonly PageId[] }) {
             </span>
           );
         })}
+        <span className="stat" title="Calls whose turn shows what the agent used: later ax calls or a used list" data-testid="pq-scored"><span className="stat-value num">{overall ? overall.observedCalls.toLocaleString(UI_LOCALE) : '–'}</span><span className="stat-label">with a score</span></span>
+        <span className="stat" title="Share of what preflight sends that is always-apply rules and skills: sent every turn, not scored" data-testid="pq-policy"><span className="stat-value num">{pct(overall?.policy ?? null)}</span><span className="stat-label">always-apply policy</span></span>
         <span className="stat"><span className="stat-value num">{overall?.tokens != null ? compact(overall.tokens) : '–'}</span><span className="stat-label">tokens per call</span></span>
         <span className="stat"><span className="stat-value num">{duration(overall?.durationMs ?? null)}</span><span className="stat-label">average</span></span>
         {trendQuery.refreshing && <span className="stat-refresh"><span className="spinner" /> refreshing</span>}
@@ -101,7 +103,7 @@ export function PreflightQualityPage({ pages }: { pages: readonly PageId[] }) {
       <PageCard
         className="pq-trend-card"
         title="Trend"
-        description={`${metricHint(metric)}${overall && overall.partialCalls > 0 ? ` ${overall.partialCalls.toLocaleString(UI_LOCALE)} older calls were scored from the first 4 KB the log kept.` : ''}`}
+        description={metricHint(metric)}
         actions={
           <div className="pq-controls">
             <Segmented label="Metric" value={metric} options={METRICS} onChange={setMetric} render={metricLabel} />
@@ -115,7 +117,15 @@ export function PreflightQualityPage({ pages }: { pages: readonly PageId[] }) {
           <PageEmpty title="The trend could not be read"><span className="hint">{trendQuery.result?.text || trendQuery.error || 'This environment has no preflight quality: a newer ax adds it to ax_logs.'}</span></PageEmpty>
         ) : trend.trend.length === 0 ? (
           <PageEmpty title="No preflight calls in this period" />
-        ) : <TrendChart trend={trend} metric={metric} />}
+        ) : (
+          <div className="card-content pq-trend-body">
+            <TrendChart trend={trend} metric={metric} since={since} />
+            <p className="hint pq-trend-note" data-testid="pq-trend-note">
+              {trendExplanation(trend.overall, metric)}
+              {trend.overall.partialCalls > 0 ? ` ${trend.overall.partialCalls.toLocaleString(UI_LOCALE)} older calls were scored from the first 4 KB the log kept.` : ''}
+            </p>
+          </div>
+        )}
       </PageCard>
 
       <EmojiViolationsCard since={since} pages={pages} />
@@ -185,7 +195,7 @@ function EmojiViolationsCard({ since, pages }: { since: number; pages: readonly 
   const q = useQuery('ax_logs', args, { maxAgeMs: 30_000, refreshMs: 60_000 });
   const data = useMemo(() => (q.result?.isError ? null : emojiViolationsFrom(q.result?.structuredContent)), [q.result]);
   return (
-    <PageCard className="pq-violations-card" title="Rule violations: emoji" description="Answers with an emoji the chat style does not allow. Per agent: turns with a violation, and the violations counted." >
+    <PageCard className="pq-violations-card" body title="Rule violations: emoji" description="Answers with an emoji the chat style does not allow. Per agent: turns with a violation, and the violations counted.">
       <div data-testid="pq-violations">
         {q.loading && !q.result ? <Skeleton lines={3} /> : !data ? (
           <p className="hint" data-testid="pq-violations-unavailable">Emoji violations could not be read from this environment.</p>
@@ -251,51 +261,86 @@ function useSize<T extends HTMLElement>(): [RefObject<T>, { w: number; h: number
   return [ref, size];
 }
 
-const PAD = { left: 40, right: 16, top: 10, bottom: 24 };
+const PAD = { left: 44, right: 16, top: 12, bottom: 24 };
+/** Height of the strip under the plot with the calls per slice. */
+const STRIP = 34;
 
-/** One line per agent (or one for all) of one metric, 0 to 100%, per day or week. */
-function TrendChart({ trend, metric }: { trend: QualityTrend; metric: Metric }) {
+/**
+ * One metric per day or week, one line per agent (or one for all), over every slice of the period.
+ * A slice without a score is a gap, not a point at 0. Under the plot a strip shows the calls of each
+ * slice, the scored part solid, so a gap explains itself. The value axis fits the values (10, 25, 50
+ * or 100%), so a low line is still readable.
+ */
+function TrendChart({ trend, metric, since }: { trend: QualityTrend; metric: Metric; since: number }) {
   const [hover, setHover] = useState<number | null>(null);
   const [box, size] = useSize<HTMLDivElement>();
-  const { starts, series } = useMemo(() => seriesOf(trend.trend, metric), [trend, metric]);
+  const slices = useMemo(() => slicesOf(since, Date.now(), trend.bucket), [since, trend.bucket]);
+  const { starts, series } = useMemo(() => seriesOf(trend.trend, metric, slices), [trend, metric, slices]);
   const W = size.w;
   const H = size.h;
   const plotW = W - PAD.left - PAD.right;
-  const plotH = H - PAD.top - PAD.bottom;
+  const plotH = H - PAD.top - PAD.bottom - STRIP;
   const slot = plotW / Math.max(1, starts.length);
   const x = (i: number) => PAD.left + i * slot + slot / 2;
-  const y = (v: number) => PAD.top + plotH - v * plotH;
+  const top = scaleTop(series.flatMap((s) => s.points.map((p) => p.value)));
+  const y = (v: number) => PAD.top + plotH - (Math.min(v, top) / top) * plotH;
   const label = (ms: number) => new Date(ms).toLocaleDateString(UI_LOCALE, { day: 'numeric', month: 'short', timeZone: 'UTC' });
   const xCount = Math.max(2, Math.min(7, Math.floor(plotW / 90)));
   const xTicks = [...new Set(Array.from({ length: Math.min(xCount, starts.length) }, (_, k) => Math.round((k * (starts.length - 1)) / Math.max(1, Math.min(xCount, starts.length) - 1))))];
-  const ticks = axisTicks(1, 4).filter((t) => t <= 1);
+  const ticks = [0, top / 2, top];
+  // Calls per slice, all agents together, for the strip.
+  const perSlice = starts.map((_, k) => series.reduce((acc, s) => ({ calls: acc.calls + (s.points[k]?.calls ?? 0), observed: acc.observed + (s.points[k]?.observed ?? 0) }), { calls: 0, observed: 0 }));
+  const most = Math.max(1, ...perSlice.map((c) => c.calls));
+  const stripTop = PAD.top + plotH + 6;
+  const stripH = STRIP - 10;
+  const barW = Math.max(1, Math.min(18, slot * 0.6));
+  const scoredAny = series.some((s) => s.points.some((p) => p.value !== null));
   return (
     <figure className="usage-chart pq-chart" data-testid="pq-trend">
       <div className="usage-chart-legend hint">
         {/* fixed-list: one legend entry per agent */}
         {series.map((s, i) => <span key={s.name}><span className={`pq-swatch pq-series-${i % 6}`} /> {s.name}</span>)}
-        <span className="usage-chart-legend-note">{metricLabel(metric).toLowerCase()} per {trend.bucket}</span>
+        <span><span className="pq-swatch pq-swatch--scored" /> calls with a score</span>
+        <span><span className="pq-swatch pq-swatch--calls" /> calls without</span>
+        <span className="usage-chart-legend-note">{metricLabel(metric).toLowerCase()} per {trend.bucket}, axis to {Math.round(top * 100)}%</span>
       </div>
-      <div className="usage-chart-plot" ref={box} onMouseLeave={() => setHover(null)}>
+      <div className="usage-chart-plot pq-chart-plot" ref={box} onMouseLeave={() => setHover(null)}>
         <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`${metricLabel(metric)} per ${trend.bucket}${series.length > 1 ? ' by agent' : ''}`}>
-          {[0, ...ticks].map((t) => (
+          {ticks.map((t) => (
             <g key={t}>
               <line className="usage-grid-line" x1={PAD.left} x2={W - PAD.right} y1={y(t)} y2={y(t)} />
               <text className="usage-axis" x={PAD.left - 6} y={y(t) + 3} textAnchor="end">{Math.round(t * 100)}%</text>
             </g>
           ))}
+          {/* fixed-list: one shaded column per slice without a score */}
+          {perSlice.map((c, k) => (c.observed === 0 ? <rect key={`gap-${k}`} className="pq-gap" x={PAD.left + k * slot} width={slot} y={PAD.top} height={plotH} /> : null))}
+          {!scoredAny && <text className="usage-axis pq-empty-note" x={PAD.left + plotW / 2} y={PAD.top + plotH / 2} textAnchor="middle">No call in this period has a score for {metricLabel(metric).toLowerCase()}</text>}
           {series.map((s, i) => (
             <g key={s.name} className={`pq-series-${i % 6}`}>
               <path className="pq-line" d={linePath(s.points.map((p) => p.value), x, y)} />
-              {s.points.map((p, k) => (p.value === null ? null : <circle key={k} className="pq-dot" cx={x(k)} cy={y(p.value)} r={hover === k ? 4 : 2.5} />))}
+              {s.points.map((p, k) => (p.value === null ? null : <circle key={k} className="pq-dot" cx={x(k)} cy={y(p.value)} r={hover === k ? 4.5 : 3} />))}
             </g>
           ))}
+          <line className="usage-axis-line" x1={PAD.left} x2={W - PAD.right} y1={PAD.top + plotH} y2={PAD.top + plotH} />
+          {/* fixed-list: the calls of each slice, scored part solid */}
+          {perSlice.map((c, k) => {
+            if (c.calls === 0) return null;
+            const h = Math.max(2, (c.calls / most) * stripH);
+            const hs = c.observed === 0 ? 0 : Math.max(1, (c.observed / most) * stripH);
+            const bx = x(k) - barW / 2;
+            return (
+              <g key={`n-${k}`}>
+                <rect className="pq-calls-bar" x={bx} width={barW} y={stripTop + stripH - h} height={h} rx={1} />
+                {hs > 0 && <rect className="pq-scored-bar" x={bx} width={barW} y={stripTop + stripH - hs} height={hs} rx={1} />}
+              </g>
+            );
+          })}
+          <text className="usage-axis" x={PAD.left - 6} y={stripTop + stripH} textAnchor="end">calls</text>
           {starts.map((start, k) => (
-            <rect key={start} className="usage-bar-hit" x={PAD.left + k * slot} width={slot} y={PAD.top} height={plotH} tabIndex={0}
-              aria-label={`${label(start)}: ${series.map((s) => `${s.name} ${pct(s.points[k]?.value ?? null)}`).join(', ')}`}
+            <rect key={start} className="usage-bar-hit" x={PAD.left + k * slot} width={slot} y={PAD.top} height={plotH + STRIP} tabIndex={0}
+              aria-label={`${label(start)}: ${perSlice[k]?.calls ?? 0} calls, ${perSlice[k]?.observed ?? 0} with a score; ${series.map((s) => `${s.name} ${pct(s.points[k]?.value ?? null)}`).join(', ')}`}
               onMouseEnter={() => setHover(k)} onFocus={() => setHover(k)} onBlur={() => setHover(null)} />
           ))}
-          <line className="usage-axis-line" x1={PAD.left} x2={W - PAD.right} y1={PAD.top + plotH} y2={PAD.top + plotH} />
           {xTicks.map((k) => {
             const s = starts[k];
             return s === undefined ? null : <text key={k} className="usage-axis" x={x(k)} y={H - 6} textAnchor="middle">{label(s)}</text>;
@@ -304,9 +349,10 @@ function TrendChart({ trend, metric }: { trend: QualityTrend; metric: Metric }) 
         {hover !== null && starts[hover] !== undefined && (
           <div className={`usage-tip${x(hover) > W * 0.66 ? ' usage-tip--left' : ''}`} style={{ left: x(hover) }} role="status">
             <strong>{trend.bucket === 'week' ? `Week of ${label(starts[hover]!)}` : label(starts[hover]!)}</strong>
+            <span className="hint">{perSlice[hover]?.calls ?? 0} calls, {perSlice[hover]?.observed ?? 0} with a score</span>
             {/* fixed-list: one line per agent */}
             {series.map((s, i) => (
-              <span key={s.name}><span className={`pq-swatch pq-series-${i % 6}`} /> {s.name}: {pct(s.points[hover]?.value ?? null)} <span className="hint">({s.points[hover]?.calls ?? 0} calls)</span></span>
+              <span key={s.name}><span className={`pq-swatch pq-series-${i % 6}`} /> {s.name}: {s.points[hover]?.value === null ? 'no score' : pct(s.points[hover]?.value ?? null)} <span className="hint">({s.points[hover]?.observed ?? 0} of {s.points[hover]?.calls ?? 0} calls scored)</span></span>
             ))}
           </div>
         )}

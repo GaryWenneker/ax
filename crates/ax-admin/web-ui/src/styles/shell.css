@@ -805,7 +805,7 @@ fieldset.drawer-editor { border: 0; margin: 0; min-width: 0; }
 .log-table th.num, .log-table td.num { text-align: right; white-space: nowrap; }
 .log-table td { padding: 6px 10px; border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent); color: var(--text); vertical-align: middle; }
 .log-table th:first-child, .log-table td:first-child { padding-left: var(--card-pad-x); }
-.log-table th:last-child, .log-table td:last-child { padding-right: calc(var(--card-pad-x) - 6px); }
+.log-table th:last-child, .log-table td:last-child { padding-right: var(--card-pad-x); }
 .log-row { cursor: pointer; animation: stagger-in var(--t-slow) var(--ease-out) both; transition: background var(--t-fast); }
 .log-row:hover td { background: var(--bg-hover); }
 .log-row.is-open td { background: color-mix(in srgb, var(--accent-text) 6%, var(--bg-panel)); border-bottom-color: transparent; }

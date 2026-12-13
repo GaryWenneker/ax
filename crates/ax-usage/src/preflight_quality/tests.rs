@@ -5,7 +5,7 @@ const REPLY: &str = "# Ax context
 Project: `/p/app`
 
 <ax_policy note=\"Team rules\">
-## Rules (always apply)
+## Rules (matched for this prompt)
 
 ### [CRITICAL] build-gate
 
@@ -20,7 +20,7 @@ Run the build after every commit.
 # Docs map
 Where the docs live.
 
-## Skills (always apply)
+## Skills (matched for this prompt)
 
 ### skill: old-coder
 
@@ -83,6 +83,51 @@ fn a_reply_splits_into_its_items() {
     // Every item is counted: the items never take more than the reply.
     let sum: i64 = items.iter().map(|i| i.chars).sum();
     assert!(sum <= REPLY.len() as i64 + 1, "{sum} > {}", REPLY.len());
+}
+
+#[test]
+fn always_apply_policy_is_sized_but_not_scored() {
+    let reply = "<ax_policy note=\"x\">
+## Rules (always apply)
+
+### [CRITICAL] english-only
+
+# English only
+Write English.
+
+## Skills (always apply)
+
+### skill: old-coder
+
+A long loop body that goes with every turn.
+
+## Rules (matched for this prompt)
+
+### [CRITICAL] modal-forms
+
+# Modals
+Forms open in a modal.
+</ax_policy>
+";
+    let items = parse_inject(reply);
+    assert_eq!(
+        kinds(&items),
+        ["policy:english-only", "policy:old-coder", "rule:modal-forms"]
+    );
+    assert!(!items[0].scored() && !items[1].scored() && items[2].scored());
+    let later = vec![call(1, "ax_search", "{\"query\": \"unrelated\"}", 50)];
+    let (q, verdicts, _) = score(&items, &[], &later, &[], 0);
+    // One scored item, unused: relevance 0 and its characters are the noise; the
+    // always-apply policy is neither, but its share is reported.
+    assert_eq!(q.items, 1);
+    assert_eq!(q.relevance, Some(0.0));
+    let policy: i64 = items[..2].iter().map(|i| i.chars).sum();
+    assert_eq!(q.policy_chars, policy);
+    assert_eq!(q.noise_chars, items[2].chars);
+    assert!(q.policy_share.unwrap() > 0.5, "{q:?}");
+    assert!(verdicts.iter().filter(|v| v.kind == "policy").all(|v| !v.scored && !v.used));
+    // A later reply without an always section scores its rules again.
+    assert_eq!(kinds(&parse_inject("<ax_policy>\n### [CRITICAL] a-rule\nbody\n</ax_policy>\n")), ["rule:a-rule"]);
 }
 
 #[test]

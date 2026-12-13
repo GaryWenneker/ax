@@ -10,8 +10,11 @@ import './theme';
 import './accent';
 import App from './App';
 import { installFocusKeeper } from './ui/focusKeeper';
+import { paddingViolations } from './paddingGuard';
 
 installFocusKeeper();
+// The padding guard of e2e/padding.spec.ts, for the browser console of a dev build.
+if (import.meta.env.DEV) (window as unknown as { __axPaddingViolations: typeof paddingViolations }).__axPaddingViolations = paddingViolations;
 
 const root = document.getElementById('root');
 if (root) {

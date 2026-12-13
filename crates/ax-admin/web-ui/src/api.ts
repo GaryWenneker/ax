@@ -15,6 +15,8 @@ export interface Connection {
   auth: 'api_key' | 'oauth';
   clientId: string | null;
   write: boolean;
+  /** The project folder on this computer, when AX Admin knows it. */
+  folder: string | null;
   active: boolean;
 }
 
@@ -67,6 +69,7 @@ function connectionFrom(value: unknown): Connection {
     auth: c.auth === 'oauth' ? 'oauth' : 'api_key',
     clientId: typeof c.clientId === 'string' ? c.clientId : null,
     write: c.write === true,
+    folder: typeof c.folder === 'string' && c.folder ? c.folder : null,
     active: c.active === true,
   };
 }
@@ -165,6 +168,10 @@ export interface LocalServer {
   running: boolean;
   /** A connection with this address is already saved. */
   saved: boolean;
+  /** The project folder, from the server's configuration. */
+  folder: string | null;
+  /** AX Admin can add an API key to its configuration itself (it was started from one). */
+  canMakeKey: boolean;
 }
 
 function localServersFrom(value: unknown): LocalServer[] {
@@ -172,7 +179,7 @@ function localServersFrom(value: unknown): LocalServer[] {
   return value.flatMap((item): LocalServer[] => {
     const s = fields(item);
     if (typeof s.url !== 'string' || typeof s.name !== 'string' || typeof s.serverId !== 'string') return [];
-    return [{ serverId: s.serverId, name: s.name, url: s.url, publicUrl: text(s.publicUrl), running: s.running === true, saved: s.saved === true }];
+    return [{ serverId: s.serverId, name: s.name, url: s.url, publicUrl: text(s.publicUrl), running: s.running === true, saved: s.saved === true, folder: typeof s.folder === 'string' && s.folder ? s.folder : null, canMakeKey: s.canMakeKey === true }];
   });
 }
 
@@ -184,6 +191,15 @@ export async function startLocal(serverId: string): Promise<LocalServer[]> {
 /** Restarts a running local server on the `ax` program now on disk; answers with the refreshed list. */
 export async function restartLocal(serverId: string): Promise<LocalServer[]> {
   return localServersFrom((await request('POST', `/discover/${encodeURIComponent(serverId)}/restart`, {})).servers);
+}
+
+/**
+ * Connects to a project served on this computer without a pasted key: AX Admin adds a new admin
+ * key to the server's configuration, restarts it so it loads the key, and saves the connection.
+ * An address that is already saved becomes the active connection.
+ */
+export async function connectLocal(serverId: string, url: string, name?: string): Promise<Connection> {
+  return connectionFrom((await request('POST', `/discover/${encodeURIComponent(serverId)}/connect`, { url, ...(name ? { name } : {}) })).connection);
 }
 
 /** Remote MCP servers running on this computer. Never fails: none found is an empty list. */
@@ -535,13 +551,13 @@ export interface InitOptions { profiles: string[]; ides: { id: string; label: st
 export async function initOptions(): Promise<InitOptions> {
   const d = await request('GET', '/init');
   return {
-    profiles: Array.isArray(d.profiles) ? d.profiles.filter((p): p is string => typeof p === 'string') : ['clean', 'recommended', 'full'],
+    profiles: Array.isArray(d.profiles) ? d.profiles.filter((p): p is string => typeof p === 'string') : ['existing', 'clean', 'recommended', 'full', 'custom', 'import'],
     ides: Array.isArray(d.ides) ? d.ides.flatMap((x) => { const f = fields(x); return typeof f.id === 'string' ? [{ id: f.id, label: text(f.label) || f.id }] : []; }) : [],
     axFound: d.axFound !== false,
   };
 }
 
-export interface InitRequest { folder: string; profile: string; workspace: boolean; hooks: boolean; ides: string[] | null; rerun: boolean; servePort: number | null; statusline: boolean }
+export interface InitRequest { folder: string; profile: string; workspace: boolean; hooks: boolean; ides: string[] | null; rerun: boolean; servePort: number | null; statusline: boolean; select?: string[]; import?: string | null; sharedPolicy?: string | null }
 
 export interface InitJob {
   id: string;

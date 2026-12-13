@@ -1,3 +1,4 @@
+import { UI_LOCALE } from './locale.ts';
 // Preflight quality: what `ax_logs` with `quality` returns, read into typed
 // rows, and the small pure helpers the page draws with. The scores are
 // defined in ax-usage (src/preflight_quality.rs) and on the Remote admin page
@@ -37,6 +38,10 @@ export interface QualityRow {
   missing: number;
   missingTokens: number;
   turnCalls: number;
+  /** Later ax calls or a used list show what the agent did: the call has scores. */
+  observed: boolean;
+  /** Share of the reply that was always-apply rules and skills (sized, not scored). */
+  policyShare: number | null;
 }
 
 export function qualityRowFrom(v: unknown): QualityRow | null {
@@ -67,6 +72,8 @@ export function qualityRowFrom(v: unknown): QualityRow | null {
     missing: int(f.missing),
     missingTokens: int(f.missingTokens),
     turnCalls: int(f.turnCalls),
+    observed: f.observed === true || num(f.relevance) !== null,
+    policyShare: num(f.policyShare),
   };
 }
 
@@ -91,11 +98,15 @@ export interface Averages {
   tokens: number | null;
   durationMs: number | null;
   partialCalls: number;
+  /** Calls with scores: the others left no trace of what the agent used. */
+  observedCalls: number;
+  /** Average share of always-apply policy in what was injected. */
+  policy: number | null;
 }
 
 function averagesFrom(v: unknown): Averages {
   const f = fields(v);
-  return { calls: int(f.calls), relevance: num(f.relevance), noise: num(f.noise), missing: num(f.missing), tokens: num(f.tokens), durationMs: num(f.durationMs), partialCalls: int(f.partialCalls) };
+  return { calls: int(f.calls), relevance: num(f.relevance), noise: num(f.noise), missing: num(f.missing), tokens: num(f.tokens), durationMs: num(f.durationMs), partialCalls: int(f.partialCalls), observedCalls: num(f.observedCalls) ?? int(f.calls), policy: num(f.policy) };
 }
 
 export interface TrendBucket extends Averages { start: number; agent: string }
@@ -197,20 +208,69 @@ export function bucketMetric(b: Averages, m: Metric): number | null {
   return m === 'relevance' ? b.relevance : m === 'noise' ? b.noise : b.missing;
 }
 
-export interface Series { name: string; points: { start: number; value: number | null; calls: number }[] }
+export interface Series { name: string; points: { start: number; value: number | null; calls: number; observed: number }[] }
+
+const WEEK_MS = 7 * 86_400_000;
+
+/** The start of the slice `at` falls in, UTC, as ax-usage counts them (weeks start on Monday). */
+export function sliceStart(at: number, bucket: 'day' | 'week'): number {
+  const DAY = 86_400_000;
+  const day = Math.floor(at / DAY) * DAY;
+  if (bucket === 'day') return day;
+  const weekday = (((Math.floor(at / DAY) + 3) % 7) + 7) % 7;
+  return day - weekday * DAY;
+}
+
+/** Every slice from `since` to `now`, so a day without calls shows as a gap, not as missing from the axis. */
+export function slicesOf(since: number, now: number, bucket: 'day' | 'week'): number[] {
+  const step = bucket === 'day' ? 86_400_000 : WEEK_MS;
+  const out: number[] = [];
+  for (let t = sliceStart(since, bucket); t <= now && out.length < 800; t += step) out.push(t);
+  return out;
+}
+
+/** The top of the value axis: the smallest of 10, 25, 50 and 100% that holds every value. */
+export function scaleTop(values: readonly (number | null)[]): number {
+  const max = Math.max(0, ...values.filter((v): v is number => v !== null));
+  return [0.1, 0.25, 0.5].find((top) => max <= top) ?? 1;
+}
+
+/**
+ * One sentence on what the trend can and cannot show for `metric`: how many calls have a score,
+ * and why the others have none.
+ */
+export function trendExplanation(overall: Averages, metric: Metric): string {
+  const { calls, observedCalls } = overall;
+  if (calls === 0) return 'No preflight calls in this period.';
+  const share = Math.round((observedCalls / calls) * 100);
+  const unscored = calls - observedCalls;
+  const base = `${observedCalls.toLocaleString(UI_LOCALE)} of ${calls.toLocaleString(UI_LOCALE)} calls (${share}%) have a score.`;
+  const why = unscored > 0
+    ? ` In the other ${unscored.toLocaleString(UI_LOCALE)} the agent made no ax call after preflight and sent no used list, so ax cannot see what it used; those days show as gaps.`
+    : '';
+  const policy = overall.policy !== null && overall.policy > 0
+    ? ` Always-apply rules and skills are ${pct(overall.policy)} of what preflight sends; they go with every turn and are not scored.`
+    : '';
+  const reading = metric === 'relevance'
+    ? ' Relevance only counts an item as used when a later ax call opens, expands or names it, so an agent that answers straight from preflight scores low.'
+    : metric === 'missing'
+      ? ' Missing counts the ax fetches after preflight that matched nothing it sent.'
+      : '';
+  return `${base}${why}${reading}${policy}`;
+}
 
 /**
  * One line per agent (or one for all) of one metric, over the same slices:
  * a slice an agent made no calls in has no value, so its line breaks there.
  */
-export function seriesOf(trend: readonly TrendBucket[], metric: Metric): { starts: number[]; series: Series[] } {
-  const starts = [...new Set(trend.map((b) => b.start))].sort((a, b) => a - b);
+export function seriesOf(trend: readonly TrendBucket[], metric: Metric, slices?: readonly number[]): { starts: number[]; series: Series[] } {
+  const starts = [...new Set([...(slices ?? []), ...trend.map((b) => b.start)])].sort((a, b) => a - b);
   const names = [...new Set(trend.map((b) => b.agent))].sort();
   const series = names.map((name) => ({
     name,
     points: starts.map((start) => {
       const b = trend.find((x) => x.start === start && x.agent === name);
-      return { start, value: b ? bucketMetric(b, metric) : null, calls: b?.calls ?? 0 };
+      return { start, value: b ? bucketMetric(b, metric) : null, calls: b?.calls ?? 0, observed: b?.observedCalls ?? 0 };
     }),
   }));
   return { starts, series };
@@ -238,6 +298,7 @@ export function kindLabel(kind: string): string {
     case 'source': return 'Source';
     case 'ctx': return 'Cached answer';
     case 'meta': return 'Protocol';
+    case 'policy': return 'Always-apply policy';
     default: return 'Block';
   }
 }

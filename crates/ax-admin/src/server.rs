@@ -447,6 +447,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/discover", get(discover_local))
         .route("/discover/{server}/start", post(start_local))
         .route("/discover/{server}/restart", post(restart_local))
+        .route("/discover/{server}/connect", post(connect_local))
         .route("/update", get(update_status).post(start_update))
         .route("/host", get(host_info))
         .route(
@@ -539,6 +540,7 @@ fn connection_json(connection: &SavedConnection, active: Option<&str>) -> Value 
         "auth": connection.auth,
         "clientId": connection.client_id,
         "write": connection.write,
+        "folder": connection.folder,
         "active": active == Some(connection.id.as_str()),
     })
 }
@@ -558,6 +560,8 @@ async fn discover_local(State(app): State<Arc<App>>) -> Api {
             "url": d.url,
             "publicUrl": d.public_url,
             "projectId": d.project_id,
+            "folder": d.folder,
+            "canMakeKey": d.can_make_key,
             "saved": saved.iter().any(|url| same_address(url, &d.url)),
         })).collect::<Vec<_>>(),
     }))
@@ -715,6 +719,7 @@ fn same_address(a: &str, b: &str) -> bool {
 }
 
 async fn list_connections(State(app): State<Arc<App>>) -> Api {
+    fill_folders(&app).await;
     let (connections, active) = app
         .store(|store| (store.list().to_vec(), store.active_id().map(str::to_owned)))
         .await?;
@@ -1037,11 +1042,159 @@ async fn create_connection(State(app): State<Arc<App>>, body: axum::body::Bytes)
     let url = project_url(input.url.as_deref().unwrap_or("")).map_err(bad_request)?;
     let key = api_key(input.auth)?;
     let name = connection_name(input.name, &url)?;
-    save_key_connection(&app, url, key, name).await
+    let folder = folder_of_url(&app, url.as_str()).await;
+    save_key_connection(&app, url, key, name, folder).await
+}
+
+/// The project folder of an address served on this computer: from the
+/// announcement of the server (its configuration's project root), else from a
+/// local environment on that port.
+async fn folder_of_url(app: &App, url: &str) -> Option<String> {
+    if let Some(dir) = app.runtime_dir.clone() {
+        let found = tokio::task::spawn_blocking(move || crate::discover::announced(&dir))
+            .await
+            .unwrap_or_default();
+        if let Some(folder) = found
+            .iter()
+            .find(|d| same_address(&d.url, url))
+            .and_then(|d| d.folder.clone())
+        {
+            return Some(folder);
+        }
+    }
+    let parsed = url::Url::parse(url).ok()?;
+    let local = match parsed.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+        None => false,
+    };
+    let port = parsed.port()?;
+    if !local {
+        return None;
+    }
+    app.environments
+        .list()
+        .await
+        .ok()?
+        .into_iter()
+        .find(|e| e.port == port)
+        .map(|e| e.folder.display().to_string())
+}
+
+/// Saved connections made before AX Admin kept the folder get it once it is known.
+async fn fill_folders(app: &App) {
+    let Ok(missing) = app
+        .store(|store| {
+            store
+                .list()
+                .iter()
+                .filter(|c| c.folder.is_none())
+                .map(|c| (c.id.clone(), c.url.clone()))
+                .collect::<Vec<_>>()
+        })
+        .await
+    else {
+        return;
+    };
+    for (id, url) in missing {
+        if let Some(folder) = folder_of_url(app, &url).await {
+            let result = app
+                .store(move |store| store.update(&id, |c| c.folder = Some(folder)))
+                .await;
+            if let Ok(Err(e)) = result {
+                warn("the folder of a connection was not saved", &e);
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ConnectLocalInput {
+    url: String,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+/// Connects to a project of an ax served on this computer without a pasted key:
+/// AX Admin adds a new admin API key to the server's configuration, restarts the
+/// server so it loads the key, and saves the connection with the key and folder.
+/// An address that is already saved is made the active connection instead.
+async fn connect_local(
+    State(app): State<Arc<App>>,
+    Path(server): Path<String>,
+    body: axum::body::Bytes,
+) -> Api {
+    use crate::discover::StartError;
+    let input: ConnectLocalInput = parse(&body)?;
+    let Some(dir) = app.runtime_dir.clone() else {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "unknown_server",
+            StartError::Unknown.message(),
+        ));
+    };
+    let found = {
+        let dir = dir.clone();
+        tokio::task::spawn_blocking(move || crate::discover::announced(&dir))
+            .await
+            .unwrap_or_default()
+    };
+    let Some(project) = found
+        .into_iter()
+        .find(|d| d.server_id == server && same_address(&d.url, &input.url))
+    else {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "unknown_server",
+            StartError::Unknown.message(),
+        ));
+    };
+    let known = {
+        let url = project.url.clone();
+        app.store(move |store| {
+            store
+                .list()
+                .iter()
+                .find(|c| same_address(&c.url, &url))
+                .map(|c| c.id.clone())
+        })
+        .await?
+    };
+    if let Some(id) = known {
+        activate_connection(State(app.clone()), Path(id.clone())).await?;
+        let connection = app.saved(&id).await?;
+        return ok(json!({"connection": connection_json(&connection, Some(&id))}));
+    }
+    let map = |e: StartError| match e {
+        StartError::Unknown => ApiError(StatusCode::NOT_FOUND, "unknown_server", e.message()),
+        StartError::NotStartable(_) => ApiError(StatusCode::CONFLICT, "not_startable", e.message()),
+        StartError::Failed(_) => ApiError(StatusCode::BAD_GATEWAY, "start_failed", e.message()),
+    };
+    let token = {
+        let _one = app.starting.lock().await;
+        let token = crate::discover::make_key(&dir, &server, &project.project_id)
+            .await
+            .map_err(map)?;
+        crate::discover::restart_in(&dir, &server, &app.log_dir)
+            .await
+            .map_err(map)?;
+        token
+    };
+    let url = project_url(&project.url).map_err(bad_request)?;
+    let name = connection_name(input.name.or(Some(project.name.clone())), &url)?;
+    save_key_connection(&app, url, token, name, project.folder.clone()).await
 }
 
 /// Probe `url` with `key` and save it as the active connection.
-async fn save_key_connection(app: &Arc<App>, url: url::Url, key: String, name: String) -> Api {
+async fn save_key_connection(
+    app: &Arc<App>,
+    url: url::Url,
+    key: String,
+    name: String,
+    folder: Option<String>,
+) -> Api {
     // Nothing is stored until the server has accepted the address and key.
     let (remote, info) = probe(url.clone(), Arc::new(StaticToken(key.clone()))).await?;
     let connection = SavedConnection {
@@ -1051,6 +1204,7 @@ async fn save_key_connection(app: &Arc<App>, url: url::Url, key: String, name: S
         auth: AuthKind::ApiKey,
         client_id: None,
         write: false,
+        folder,
     };
     let secrets = app.secrets.clone();
     let id = connection.id.clone();
@@ -1453,7 +1607,14 @@ async fn connect_init(
     let url = url.replace(&format!(":{port}/"), &format!(":{}/", env.port));
     let url = project_url(&url).map_err(bad_request)?;
     let name = connection_name(name.or(Some(env.name.clone())), &url)?;
-    let (status, Json(mut answer)) = save_key_connection(&app, url, token, name).await?;
+    let (status, Json(mut answer)) = save_key_connection(
+        &app,
+        url,
+        token,
+        name,
+        Some(folder.display().to_string()),
+    )
+    .await?;
     answer["environment"] = json!(env.id);
     Ok((status, Json(answer)))
 }
@@ -1704,6 +1865,7 @@ async fn complete_login(State(app): State<Arc<App>>, Path(id): Path<String>) -> 
     let Some(login) = app.pending.lock().await.remove(&id) else {
         return Err(unknown_sign_in());
     };
+    let folder = folder_of_url(&app, &login.url).await;
     let connection = SavedConnection {
         id: uuid::Uuid::new_v4().to_string(),
         name: login.name,
@@ -1711,6 +1873,7 @@ async fn complete_login(State(app): State<Arc<App>>, Path(id): Path<String>) -> 
         auth: AuthKind::Oauth,
         client_id: Some(login.client_id),
         write: login.write,
+        folder,
     };
     let url = project_url(&connection.url).map_err(internal)?;
     let (remote, info) = match probe(url, app.logins.tokens(&connection.url)).await {
