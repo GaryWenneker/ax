@@ -240,12 +240,27 @@ export function slicesOf(since: number, now: number, bucket: 'day' | 'week'): nu
 }
 
 /** Steps the value axis tops out at: round shares, so the four grid lines read as round numbers. */
-const SCALE_TOPS = [0.05, 0.1, 0.2, 0.4, 0.6, 0.8, 1] as const;
+/** Round steps for the value axis, as shares: the first that fits the values in four steps is used. */
+const SCALE_STEPS = [0.0025, 0.005, 0.01, 0.02, 0.025, 0.05, 0.1, 0.2, 0.25] as const;
 
-/** The top of the value axis: the smallest round share that holds the highest value with a little headroom. */
+/**
+ * The value axis for `values`: a round step and the ticks from 0 up to the first step above the
+ * highest value plus a tenth of headroom, so the line fills the plot whatever its height. All
+ * values 0 (or none) give a 1% axis, so a flat line sits at the bottom and is not mistaken for a
+ * high one.
+ */
+export function scaleAxis(values: readonly (number | null)[]): { top: number; ticks: number[] } {
+  const max = Math.min(1, Math.max(0, ...values.filter((v): v is number => v !== null)));
+  const want = max > 0 ? max * 1.1 : 0.01;
+  const step = SCALE_STEPS.find((s) => s * 4 >= want) ?? 0.25;
+  const top = Math.min(1, Math.max(step, Math.ceil(want / step - 1e-9) * step));
+  const ticks = Array.from({ length: Math.round(top / step) + 1 }, (_, k) => Number((k * step).toFixed(4)));
+  return { top: Number(top.toFixed(4)), ticks };
+}
+
+/** The top of the value axis for `values` (see `scaleAxis`). */
 export function scaleTop(values: readonly (number | null)[]): number {
-  const max = Math.max(0, ...values.filter((v): v is number => v !== null));
-  return SCALE_TOPS.find((top) => max * 1.1 <= top) ?? 1;
+  return scaleAxis(values).top;
 }
 
 /**

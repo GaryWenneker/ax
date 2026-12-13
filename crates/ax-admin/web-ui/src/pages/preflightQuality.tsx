@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, useEffect, type CSSProperties, type RefObject } from 'react';
+import { useCallback, useMemo, useRef, useState, useEffect, type CSSProperties, type RefObject } from 'react';
 import { useActiveConnection } from '../activeConnection';
 import { callTool } from '../api';
 import Badge from '../components/Badge';
@@ -10,7 +10,7 @@ import { ago } from '../memoryModel';
 import type { PageId } from '../pages';
 import {
   DAY_MS, METRICS, emojiViolationsFrom, PERIODS, bridgePath, kindLabel, linePath, metricHint, metricLabel, pct, qualityDetailFrom, qualityPageFrom,
-  qualityTrendFrom, rowMetric, scaleTop, seriesOf, slicesOf, sortItems, tone, trendExplanation, type Metric, type Period, type QualityRow, type QualityTrend,
+  qualityTrendFrom, rowMetric, scaleAxis, seriesOf, slicesOf, sortItems, tone, trendExplanation, type Metric, type Period, type QualityRow, type QualityTrend,
 } from '../preflightQualityModel';
 import { useNavigation, usePersistentState, useQuery } from '../store/hooks';
 import { useSessionLinks } from '../useSessionLinks';
@@ -18,7 +18,7 @@ import Blade from '../ui/Blade';
 import { Segmented } from '../ui/Controls';
 import Icon from '../ui/Icon';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
-import { PlaceholderBar, RangeError, VirtualItems, placeholderWidth, useRangeSource, useVirtualWindow, virtualAttrs } from '../ui/VirtualList';
+import { PlaceholderBar, RangeError, VirtualItems, placeholderWidth, scrollParentOf, useRangeSource, useVirtualWindow, virtualAttrs } from '../ui/VirtualList';
 import { rangeOf } from '../virtualModel';
 import { UI_LOCALE } from '../locale';
 import '../styles/pages/preflightQuality.css';
@@ -75,6 +75,9 @@ export function PreflightQualityPage({ pages }: { pages: readonly PageId[] }) {
   });
   const count = source.total ?? page?.total ?? 0;
   const win = useVirtualWindow({ count, estimate: ROW_PX, measure: 'rows', onRange: source.request, resetKey: String(since) });
+  // The list has no scrollbar of its own: the page scrolls it, so the window follows the page.
+  const { scrollerRef } = win;
+  const pageScroller = useCallback((el: HTMLElement | null) => scrollerRef(el ? scrollParentOf(el) : null), [scrollerRef]);
   const open = nav.item ? Number(nav.item) : null;
   const overall = trend?.overall;
 
@@ -130,12 +133,12 @@ export function PreflightQualityPage({ pages }: { pages: readonly PageId[] }) {
 
       <EmojiViolationsCard since={since} pages={pages} />
 
-      <PageCard className="pq-list-card" title="Preflight calls" description="Newest first. Open a call to see each injected item marked used or unused, and what the agent fetched later that preflight did not give.">
+      <PageCard className="pq-list-card" title="Every preflight call" description="One row for each time an agent asked ax for context (ax_preflight), newest first: how much of what ax sent it used (relevance), how much it did not use (noise), and what it had to find itself (missing). Open a row to see each item ax sent, marked used or unused.">
         <div className="pq-body" data-testid="pq-body">
           {first.loading && !page ? <Skeleton lines={8} /> : !page ? (
             <PageEmpty title="The preflight calls could not be read"><span className="hint">{first.result?.text || first.error}</span></PageEmpty>
           ) : count === 0 ? <PageEmpty title="No preflight calls in this period" /> : (
-            <div ref={win.scrollerRef} className="log-scroll pq-scroll vlist" {...virtualAttrs(source, win)}>
+            <div ref={pageScroller} className="log-scroll pq-scroll vlist" {...virtualAttrs(source, win)}>
               <table className="log-table pq-table" data-testid="pq-list" aria-rowcount={count + 1}>
                 <thead>
                   <tr>
@@ -195,7 +198,7 @@ function EmojiViolationsCard({ since, pages }: { since: number; pages: readonly 
   const q = useQuery('ax_logs', args, { maxAgeMs: 30_000, refreshMs: 60_000 });
   const data = useMemo(() => (q.result?.isError ? null : emojiViolationsFrom(q.result?.structuredContent)), [q.result]);
   return (
-    <PageCard className="pq-violations-card" body title="Rule violations: emoji" description="Answers with an emoji the chat style does not allow. Per agent: turns with a violation, and the violations counted.">
+    <PageCard className="pq-violations-card" body title="Answers that broke the emoji rule" description="Your chat style (Settings › Chat style) allows an emoji only at the start of a status line. ax checks every answer an agent wrote against that rule; these are the turns that broke it, per agent, so you can see whether agents follow the rules ax gives them.">
       <div data-testid="pq-violations">
         {q.loading && !q.result ? <Skeleton lines={3} /> : !data ? (
           <p className="hint" data-testid="pq-violations-unavailable">Emoji violations could not be read from this environment.</p>
@@ -263,7 +266,7 @@ function useSize<T extends HTMLElement>(): [RefObject<T>, { w: number; h: number
 
 const PAD = { left: 44, right: 16, top: 12, bottom: 24 };
 /** Height of the strip under the plot with the calls per slice. */
-const STRIP = 52;
+const STRIP = 92;
 
 /**
  * One metric per day or week, one line per agent (or one for all), over every slice of the period.
@@ -282,17 +285,16 @@ function TrendChart({ trend, metric, since }: { trend: QualityTrend; metric: Met
   const plotH = H - PAD.top - PAD.bottom - STRIP;
   const slot = plotW / Math.max(1, starts.length);
   const x = (i: number) => PAD.left + i * slot + slot / 2;
-  const top = scaleTop(series.flatMap((s) => s.points.map((p) => p.value)));
+  const { top, ticks } = scaleAxis(series.flatMap((s) => s.points.map((p) => p.value)));
   const y = (v: number) => PAD.top + plotH - (Math.min(v, top) / top) * plotH;
   const label = (ms: number) => new Date(ms).toLocaleDateString(UI_LOCALE, { day: 'numeric', month: 'short', timeZone: 'UTC' });
   const xCount = Math.max(2, Math.min(7, Math.floor(plotW / 90)));
   const xTicks = [...new Set(Array.from({ length: Math.min(xCount, starts.length) }, (_, k) => Math.round((k * (starts.length - 1)) / Math.max(1, Math.min(xCount, starts.length) - 1))))];
-  const ticks = [0, top / 4, top / 2, (top * 3) / 4, top];
   // Calls per slice, all agents together, for the strip.
   const perSlice = starts.map((_, k) => series.reduce((acc, s) => ({ calls: acc.calls + (s.points[k]?.calls ?? 0), observed: acc.observed + (s.points[k]?.observed ?? 0) }), { calls: 0, observed: 0 }));
   const most = Math.max(1, ...perSlice.map((c) => c.calls));
-  const stripTop = PAD.top + plotH + 6;
-  const stripH = STRIP - 10;
+  const stripTop = PAD.top + plotH + 18;
+  const stripH = STRIP - 22;
   const barW = Math.max(3, Math.min(22, slot * 0.7));
   const scoredAny = series.some((s) => s.points.some((p) => p.value !== null));
   return (
@@ -309,7 +311,7 @@ function TrendChart({ trend, metric, since }: { trend: QualityTrend; metric: Met
           {ticks.map((t) => (
             <g key={t}>
               <line className="usage-grid-line" x1={PAD.left} x2={W - PAD.right} y1={y(t)} y2={y(t)} />
-              <text className="usage-axis" x={PAD.left - 6} y={y(t) + 3} textAnchor="end">{Number((t * 100).toFixed(1))}%</text>
+              <text className="usage-axis" x={PAD.left - 6} y={y(t) + 3} textAnchor="end">{Number((t * 100).toFixed(2))}%</text>
             </g>
           ))}
           {!scoredAny && <text className="usage-axis pq-empty-note" x={PAD.left + plotW / 2} y={PAD.top + plotH / 2} textAnchor="middle">No call in this period has a score for {metricLabel(metric).toLowerCase()}</text>}
@@ -334,6 +336,8 @@ function TrendChart({ trend, metric, since }: { trend: QualityTrend; metric: Met
               </g>
             );
           })}
+          <line className="usage-grid-line" x1={PAD.left} x2={W - PAD.right} y1={stripTop} y2={stripTop} />
+          <text className="usage-axis" x={PAD.left - 6} y={stripTop + 3} textAnchor="end">{compact(most)}</text>
           <text className="usage-axis" x={PAD.left - 6} y={stripTop + stripH} textAnchor="end">calls</text>
           {starts.map((start, k) => (
             <rect key={start} className="usage-bar-hit" x={PAD.left + k * slot} width={slot} y={PAD.top} height={plotH + STRIP} tabIndex={0}
