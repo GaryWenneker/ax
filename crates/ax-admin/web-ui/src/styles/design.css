@@ -526,3 +526,30 @@ input[type='checkbox'], input[type='radio'] { accent-color: var(--accent); }
   .live-grew { animation: none; filter: brightness(1.3); }
   .tool-bar-track > span, .usage-pct-bar > span, .limit-bar > span, .compare-split > span, .thread-bar > span { transition: none; }
 }
+
+/* Charts and bars come in quietly: bars grow from their base, lines draw from left to right, card
+   rows and bar tracks ease in. A chart plays again only when the user picks another period or split
+   (its elements are keyed by that choice); a live update moves what is there (see liveChanges.ts). */
+@media (prefers-reduced-motion: no-preference) {
+  .usage-bar > rect:not(.usage-bar-hit) {
+    transform-box: fill-box; transform-origin: 50% 100%;
+    animation: chart-bar-in 0.6s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+    animation-delay: calc(var(--i, 0) * 16ms);
+  }
+  @keyframes chart-bar-in { from { transform: scaleY(0); opacity: 0.25; } }
+  .chart-draw { stroke-dasharray: 1; stroke-dashoffset: 1; animation: chart-draw 1.1s 0.2s ease-out forwards; }
+  @keyframes chart-draw { to { stroke-dashoffset: 0; } }
+  .pq-dot { transform-box: fill-box; transform-origin: center; animation: chart-dot-in 0.35s ease-out both; animation-delay: calc(0.3s + var(--i, 0) * 25ms); }
+  @keyframes chart-dot-in { from { transform: scale(0); opacity: 0; } }
+  .tool-bar-track > span, .usage-pct-bar > span, .limit-bar > span, .thread-bar > span, .compare-split > span {
+    transform-origin: left center; animation: hbar-in 0.7s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+  }
+  @keyframes hbar-in { from { transform: scaleX(0); } }
+  .usage-bar > rect:not(.usage-bar-hit) { transition: filter 0.18s ease, opacity 0.18s ease; }
+  .usage-bar--on > rect:not(.usage-bar-hit) { filter: brightness(1.3); }
+  .usage-chart-plot svg:has(.usage-bar--on) .usage-bar:not(.usage-bar--on) > rect:not(.usage-bar-hit) { opacity: 0.55; }
+  .usage-dash .card { transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease; }
+  .usage-dash .card:hover { border-color: color-mix(in srgb, var(--accent) 22%, var(--border, transparent)); box-shadow: 0 6px 24px -14px color-mix(in srgb, var(--accent) 40%, transparent); }
+  .usage-table tbody tr, .usage-bars li { transition: background-color 0.15s ease; }
+  .usage-chart-legend > span { transition: opacity 0.2s ease; }
+}

@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, useEffect, type RefObject } from 'react';
+import { useMemo, useRef, useState, useEffect, type CSSProperties, type RefObject } from 'react';
 import { useActiveConnection } from '../activeConnection';
 import { callTool } from '../api';
 import Badge from '../components/Badge';
@@ -115,7 +115,7 @@ export function PreflightQualityPage({ pages }: { pages: readonly PageId[] }) {
           <PageEmpty title="The trend could not be read"><span className="hint">{trendQuery.result?.text || trendQuery.error || 'This environment has no preflight quality: a newer ax adds it to ax_logs.'}</span></PageEmpty>
         ) : trend.trend.length === 0 ? (
           <PageEmpty title="No preflight calls in this period" />
-        ) : <TrendChart trend={trend} metric={metric} />}
+        ) : <TrendChart key={`${metric}|${trend.bucket}`} trend={trend} metric={metric} />}
       </PageCard>
 
       <EmojiViolationsCard since={since} pages={pages} />
@@ -286,8 +286,8 @@ function TrendChart({ trend, metric }: { trend: QualityTrend; metric: Metric }) 
           ))}
           {series.map((s, i) => (
             <g key={s.name} className={`pq-series-${i % 6}`}>
-              <path className="pq-line" d={linePath(s.points.map((p) => p.value), x, y)} />
-              {s.points.map((p, k) => (p.value === null ? null : <circle key={k} className="pq-dot" cx={x(k)} cy={y(p.value)} r={hover === k ? 4 : 2.5} />))}
+              <path className="pq-line chart-draw" d={linePath(s.points.map((p) => p.value), x, y)} pathLength={1} style={{ animationDelay: `${i * 120}ms` }} />
+              {s.points.map((p, k) => (p.value === null ? null : <circle key={k} className="pq-dot" style={{ '--i': k } as CSSProperties} cx={x(k)} cy={y(p.value)} r={hover === k ? 4 : 2.5} />))}
             </g>
           ))}
           {starts.map((start, k) => (

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type RefObject } from 'react';
 import type { Tool } from '../api';
 import { callTool } from '../api';
 import { useActiveConnection } from '../activeConnection';
@@ -271,7 +271,7 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
             actions={<Segmented label="Split saved tokens by" value={chartSplit} options={CHART_SPLITS} render={breakdownLabel} onChange={setChartSplit} />}
           >
             <div className="card-body usage-chart-body">
-              {logsQ.loading ? <Skeleton lines={5} /> : !s || s.calls === 0 ? <PageEmpty title="No calls in this period" /> : <SavingsChart buckets={s.timeline} split={chartSplit} />}
+              {logsQ.loading ? <Skeleton lines={5} /> : !s || s.calls === 0 ? <PageEmpty title="No calls in this period" /> : <SavingsChart buckets={s.timeline} split={chartSplit} play={`${period}|${chartSplit}|${period === 'custom' ? `${range.from}|${range.to}` : ''}`} />}
             </div>
           </PageCard>
         )}
@@ -783,7 +783,7 @@ const PAD = { left: 46, right: 50, top: 10, bottom: 24 };
 /** Saved tokens stay green; each series a clearly different green or teal, "Other" grey-green. */
 const SERIES_COLORS = ['#3fb950', '#a6f4b0', '#1b7c3a', '#2fc5b0', '#d2e95a', '#6f8f78'];
 
-function SavingsChart({ buckets, split }: { buckets: readonly SummaryBucket[]; split: ChartSplit }) {
+function SavingsChart({ buckets, split, play }: { buckets: readonly SummaryBucket[]; split: ChartSplit; play: string }) {
   const [hover, setHover] = useState<number | null>(null);
   const named = chartSeries(buckets, split);
   // An older ax sends no split: one "Saved" series.
@@ -845,7 +845,7 @@ function SavingsChart({ buckets, split }: { buckets: readonly SummaryBucket[]; s
             return (
               // Keyed by place, so a slice that grows is the same element and its change shows; only the
               // newest slice is marked live, as the older ones only shift along when time moves on.
-              <g key={i} className={hover === i ? 'usage-bar usage-bar--on' : 'usage-bar'} data-live-bar={i === buckets.length - 1 ? '' : undefined}>
+              <g key={`${play}:${i}`} className={hover === i ? 'usage-bar usage-bar--on' : 'usage-bar'} style={{ '--i': i } as CSSProperties} data-live-bar={i === buckets.length - 1 ? '' : undefined}>
                 <rect className="usage-bar-sent" x={x + slot * 0.18} width={slot * 0.64} y={base - sentH} height={sentH} />
                 {(values[i] ?? []).map((v, k) => {
                   const h = (v / leftMax) * plotH;
@@ -867,7 +867,8 @@ function SavingsChart({ buckets, split }: { buckets: readonly SummaryBucket[]; s
               </g>
             );
           })}
-          <path className="usage-line" d={line} />
+          {/* Keyed by the period and split: a new choice draws the running total in again; a live update only moves it. */}
+          <path key={play} className="usage-line chart-draw" d={line} pathLength={1} />
           <line className="usage-axis-line" x1={PAD.left} x2={W - PAD.right} y1={PAD.top + plotH} y2={PAD.top + plotH} />
           {xTicks.map((i) => {
             const b = buckets[i];
