@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { bridgePath, emojiViolationsFrom, kindLabel, linePath, scaleTop, slicesOf, trendExplanation, pct, qualityDetailFrom, qualityPageFrom, qualityTrendFrom, seriesOf, sortItems, tone, worstCalls, type QualityRow } from './preflightQualityModel.ts';
+import { bridgePath, emojiViolationsFrom, kindLabel, linePath, scaleAxis, scaleTop, slicesOf, trendExplanation, pct, qualityDetailFrom, qualityPageFrom, qualityTrendFrom, seriesOf, sortItems, tone, worstCalls, type QualityRow } from './preflightQualityModel.ts';
 
 const row = { id: 7, at: 1000, sessionId: 's1', agent: 'claude', transport: 'cli', tokens: 900, chars: 3600, durationMs: 80, partial: false, relevance: 0.25, noise: 0.7, missingRatio: 0.5, items: 8, usedItems: 2, injectedChars: 3600, noiseChars: 2520, duplicateChars: 0, missing: 2, missingTokens: 400, turnCalls: 6 };
 
@@ -106,12 +106,17 @@ test('the trend spans every slice of the period and fits its axis to the values'
   assert.equal(days[0], since);
   const weeks = slicesOf(since, since + 20 * DAY, 'week');
   assert.equal(new Date(weeks[0]!).getUTCDay(), 1, 'weeks start on Monday');
-  assert.equal(scaleTop([0, 0.04, null]), 0.05);
-  assert.equal(scaleTop([0.05]), 0.1, 'headroom above the highest value');
-  assert.equal(scaleTop([0.2]), 0.4);
+  assert.equal(scaleTop([0, 0.04, null]), 0.06, 'the axis stops at the round step just above the highest value');
+  assert.equal(scaleTop([0.05]), 0.06, 'headroom above the highest value');
+  assert.equal(scaleTop([0.2]), 0.3);
   assert.equal(scaleTop([0.5]), 0.6);
   assert.equal(scaleTop([0.95]), 1);
-  assert.equal(scaleTop([]), 0.05);
+  assert.equal(scaleTop([]), 0.01, 'no value: a 1% axis');
+  assert.equal(scaleTop([0, 0]), 0.01, 'a flat 0 line sits at the bottom of a small axis');
+  assert.equal(scaleTop([0.002]), 0.0025);
+  assert.deepEqual(scaleAxis([0.14]).ticks, [0, 0.05, 0.1, 0.15, 0.2]);
+  assert.deepEqual(scaleAxis([0.65]).ticks, [0, 0.2, 0.4, 0.6, 0.8]);
+  assert.ok(scaleAxis([0.33]).ticks.length <= 5, 'at most four steps');
   const { starts, series } = seriesOf([
     { start: days[1]!, agent: 'a', calls: 3, observedCalls: 1, relevance: 0.2, noise: null, missing: null, tokens: null, durationMs: null, partialCalls: 0, transcriptCalls: 0, policy: null },
   ], 'relevance', days);

@@ -149,24 +149,25 @@ test('preflight quality: trend, every call in a virtual list, a call in a blade'
     await pq.getByTestId('pq-stats').screenshot({ path: path.join(SHOTS, 'ax-admin-detail-preflight-stats.png') });
   }
 
-  // On a short window the page scrolls down to the list, which keeps a height of its own.
+  // On a short window the page scrolls down through the list: the list has no scrollbar of its own.
   const size = page.viewportSize();
   await page.setViewportSize({ width: 1440, height: 640 });
   await page.locator('.content').evaluate((el) => { el.scrollTop = el.scrollHeight; });
   await expect(pq.getByTestId('pq-list')).toBeInViewport();
-  expect(await pq.locator('.pq-scroll').evaluate((el) => el.clientHeight)).toBeGreaterThanOrEqual(300);
+  expect(await pq.locator('.pq-scroll').evaluate((el) => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1);
   await page.locator('.content').evaluate((el) => { el.scrollTop = 0; });
   if (size) await page.setViewportSize(size);
 
   // The list: the scrollbar spans every call from the start, only the window is drawn.
   const list = pq.getByTestId('pq-list');
   await expect(list).toHaveAttribute('aria-rowcount', String(CALLS + 1));
-  const scroller = pq.locator('.pq-scroll');
+  const scroller = page.locator('.content');
   const drawn = await pq.getByTestId('pq-row').count();
   expect(drawn).toBeGreaterThan(0);
   expect(drawn).toBeLessThan(CALLS);
   const { scrollHeight, clientHeight } = await scroller.evaluate((el) => ({ scrollHeight: el.scrollHeight, clientHeight: el.clientHeight }));
   expect(scrollHeight).toBeGreaterThan(CALLS * 30);
+  expect(await pq.getByText('Answers that broke the emoji rule').count()).toBe(1);
   expect(scrollHeight).toBeGreaterThan(clientHeight * 2);
   await expect(pq.getByText(/load more/i)).toHaveCount(0);
   await expect(pq.getByTestId('pq-row').first()).toContainText(`Seeded preflight prompt ${CALLS - 1}`);
@@ -180,7 +181,8 @@ test('preflight quality: trend, every call in a virtual list, a call in a blade'
   await scroller.evaluate((el) => { el.scrollTop = 0; });
   await expect(pq.getByTestId('pq-row').first()).toContainText(`Seeded preflight prompt ${CALLS - 1}`, { timeout: 20_000 });
   const rowHeight = await pq.getByTestId('pq-row').first().evaluate((el) => el.getBoundingClientRect().height);
-  await scroller.evaluate((el, h) => { el.scrollTop = h * 12; }, rowHeight);
+  const listTop = await list.evaluate((el) => el.getBoundingClientRect().top - (document.querySelector('.content')?.getBoundingClientRect().top ?? 0) + (document.querySelector('.content')?.scrollTop ?? 0));
+  await scroller.evaluate((el, at) => { el.scrollTop = at; }, listTop + rowHeight * 12);
 
   // A call that expanded its cache entry, explored something missing and opened a rule.
   const row = pq.getByTestId('pq-row').filter({ hasText: 'Seeded preflight prompt 105' });

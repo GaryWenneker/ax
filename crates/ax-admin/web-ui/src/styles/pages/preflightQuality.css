@@ -1,6 +1,8 @@
 /* Preflight quality: the page scrolls; the calls are a virtual list with a height of its own. */
-.pq-page > .pq-list-card { display: flex; flex-direction: column; overflow: hidden; }
-.pq-page .pq-list-card > .pq-body { flex: 0 0 auto; height: clamp(320px, 70vh, 760px); }
+.pq-page > .pq-list-card { display: flex; flex-direction: column; }
+/* The call list grows with the page and scrolls with it: no scrollbar of its own. */
+.pq-page .pq-list-card > .pq-body { flex: 0 0 auto; height: auto; }
+.pq-page .pq-list-card .pq-scroll { overflow: visible; height: auto; max-height: none; flex: 0 0 auto; }
 .pq-list-card > .pq-body, .pq-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .pq-controls { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
 .pq-c-time { white-space: nowrap; }
@@ -54,7 +56,7 @@
 
 /* Trend: gaps for slices without a score, a strip of calls per slice, and a note on what it can show. */
 .pq-trend-body { padding-top: 4px; }
-.pq-trend-card .pq-chart-plot { min-height: 280px; height: 280px; }
+.pq-trend-card .pq-chart-plot { min-height: 340px; height: 340px; }
 .pq-bridge { fill: none; stroke: var(--pq-c); stroke-width: 1.5; stroke-dasharray: 3 4; opacity: 0.55; pointer-events: none; }
 .pq-calls-bar { fill: color-mix(in srgb, var(--text-dim) 45%, transparent); }
 .pq-scored-bar { fill: var(--accent); }
