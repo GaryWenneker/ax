@@ -502,7 +502,10 @@ export function budgetMoney(usd: number | null, settings: BudgetSettings | null)
 /** One tool's share of the period's savings (server-side `ax_logs` summary). */
 export interface SummaryToolSaving { tool: string; calls: number; sent: number; withoutAx: number; saved: number; percent: number }
 export interface SummaryToolUse { tool: string; calls: number; errors: number; tokens: number; saved: number }
-export interface SummaryBucket { start: number; end: number; saved: number; sent: number; calls: number }
+/** How a slice's saved tokens split; each split adds up to the slice's `saved`. Empty from an older ax. */
+export type ChartSplit = 'kind' | 'tool' | 'agent' | 'transport';
+export const CHART_SPLITS: readonly ChartSplit[] = ['kind', 'tool', 'agent', 'transport'];
+export interface SummaryBucket { start: number; end: number; saved: number; sent: number; calls: number; savedBy: Record<ChartSplit, Record<string, number>> }
 
 /** The Usage page's figures for one period, totalled by ax over every call of it. */
 export interface CallSummary {
@@ -579,6 +582,41 @@ export function toolGroups(perTool: SummaryToolSaving[]): SavingGroup[] {
   return perTool.map((t) => ({ key: t.tool, label: t.tool, calls: t.calls, sent: t.sent, withoutAx: t.withoutAx, saved: t.saved, percent: t.percent }));
 }
 
+function counts(v: unknown): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const [k, val] of Object.entries(fields(v))) {
+    const x = num(val);
+    if (x !== null && x !== 0) out[k] = x;
+  }
+  return out;
+}
+
+export interface ChartSeries { key: string; label: string; total: number }
+
+/**
+ * The saved-token series the chart stacks for one split: the biggest `max - 1`
+ * keys over all slices, and the rest as "Other". Biggest first.
+ */
+export function chartSeries(buckets: readonly SummaryBucket[], split: ChartSplit, max = 6): ChartSeries[] {
+  const totals = new Map<string, number>();
+  for (const b of buckets) for (const [k, v] of Object.entries(b.savedBy[split])) totals.set(k, (totals.get(k) ?? 0) + v);
+  const sorted = [...totals.entries()].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  if (sorted.length === 0) return [];
+  const keep = sorted.length <= max ? sorted : sorted.slice(0, max - 1);
+  const rest = sorted.slice(keep.length).reduce((sum, [, v]) => sum + v, 0);
+  const series = keep.map(([key, total]) => ({ key, label: groupLabel(key, ''), total }));
+  return rest > 0 ? [...series, { key: OTHER_SERIES, label: 'Other', total: rest }] : series;
+}
+export const OTHER_SERIES = '\u0000other';
+
+/** A slice's saved tokens per series; the "Other" series takes what the named ones leave. */
+export function seriesValues(b: SummaryBucket, split: ChartSplit, series: readonly ChartSeries[]): number[] {
+  const by = b.savedBy[split];
+  const named = series.filter((x) => x.key !== OTHER_SERIES).map((x) => Math.max(0, by[x.key] ?? 0));
+  const known = named.reduce((a, v) => a + v, 0);
+  return series.map((x, i) => (x.key === OTHER_SERIES ? Math.max(0, b.saved - known) : named[i] ?? 0));
+}
+
 /** `ax_logs` with `summary`: `{ summary: {...} }`; null from an older ax that answers a page instead. */
 export function callSummaryFrom(structured: unknown): CallSummary | null {
   const raw = fields(structured).summary;
@@ -609,7 +647,10 @@ export function callSummaryFrom(structured: unknown): CallSummary | null {
       return { tool: str(t.tool), calls: n(t.calls), sent: n(t.sent), withoutAx, saved, percent: withoutAx > 0 ? (saved / withoutAx) * 100 : 0 };
     }),
     busiest: rows(s.busiest).filter((t) => str(t.tool)).map((t) => ({ tool: str(t.tool), calls: n(t.calls), errors: n(t.errors), tokens: n(t.tokens), saved: n(t.saved) })),
-    timeline: rows(s.timeline).map((b) => ({ start: n(b.start), end: n(b.end), saved: n(b.saved), sent: n(b.sent), calls: n(b.calls) })),
+    timeline: rows(s.timeline).map((b) => ({
+      start: n(b.start), end: n(b.end), saved: n(b.saved), sent: n(b.sent), calls: n(b.calls),
+      savedBy: { kind: counts(b.savedByKind), tool: counts(b.savedByTool), agent: counts(b.savedByAgent), transport: counts(b.savedByTransport) },
+    })),
     byKind: groupsFrom(s.byKind),
     byTransport: groupsFrom(s.byTransport),
     byAgent: groupsFrom(s.byAgent),

@@ -1402,3 +1402,6 @@ details[open] > summary > .pf-chevron { transform: rotate(90deg); }
 
 /* Usage cards keep their head short: two lines of description at most. */
 .usage-board > .card > .card-head .card-desc { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+
+.budget-week .limit-bar { grid-area: auto; }
+.limit-reset, .limit-when { font-size: var(--fs-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }

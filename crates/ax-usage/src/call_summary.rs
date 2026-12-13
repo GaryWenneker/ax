@@ -125,6 +125,13 @@ pub struct Bucket {
     pub saved: i64,
     pub sent: i64,
     pub calls: i64,
+    /// The slice's saved tokens split the ways the page splits them: by kind
+    /// (`files`, `cache`, `answer`), tool, agent and transport. Each adds up
+    /// to `saved`; a key with nothing saved is left out.
+    pub saved_by_kind: std::collections::BTreeMap<String, i64>,
+    pub saved_by_tool: std::collections::BTreeMap<String, i64>,
+    pub saved_by_agent: std::collections::BTreeMap<String, i64>,
+    pub saved_by_transport: std::collections::BTreeMap<String, i64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -210,10 +217,12 @@ pub struct CallSummary {
 type Groups = std::collections::BTreeMap<String, SavingGroup>;
 
 fn add_to(groups: &mut Groups, key: &str, label: Option<&String>, row: &CallRow, saved: i64) {
-    let g = groups.entry(key.to_string()).or_insert_with(|| SavingGroup {
-        key: key.to_string(),
-        ..Default::default()
-    });
+    let g = groups
+        .entry(key.to_string())
+        .or_insert_with(|| SavingGroup {
+            key: key.to_string(),
+            ..Default::default()
+        });
     if g.label.is_none() {
         g.label = label.cloned();
     }
@@ -299,7 +308,13 @@ pub fn summarize(rows: &[CallRow], internal_calls: i64, buckets: usize) -> CallS
         t.saved += saved;
         add_to(&mut kinds, row.kind(), None, row, saved);
         add_to(&mut transports, &row.transport, None, row, saved);
-        add_to(&mut agents, row.agent.as_deref().unwrap_or("unknown"), None, row, saved);
+        add_to(
+            &mut agents,
+            row.agent.as_deref().unwrap_or("unknown"),
+            None,
+            row,
+            saved,
+        );
         add_to(
             &mut sessions,
             row.session_id.as_deref().unwrap_or("none"),
@@ -382,9 +397,19 @@ fn timeline(rows: &[CallRow], count: usize) -> Vec<Bucket> {
     for row in rows {
         let i = (((row.at - from) / width) as usize).min(count - 1);
         let b = &mut out[i];
-        b.saved += row.saved();
+        let saved = row.saved();
+        b.saved += saved;
         b.sent += row.response_tokens;
         b.calls += 1;
+        if saved != 0 {
+            *b.saved_by_kind.entry(row.kind().to_string()).or_default() += saved;
+            *b.saved_by_tool.entry(row.tool.clone()).or_default() += saved;
+            let agent = row.agent.as_deref().unwrap_or("unknown").to_string();
+            *b.saved_by_agent.entry(agent).or_default() += saved;
+            *b.saved_by_transport
+                .entry(row.transport.clone())
+                .or_default() += saved;
+        }
     }
     out
 }
@@ -637,6 +662,20 @@ mod tests {
         assert_eq!(s.timeline.len(), 4);
         assert_eq!(s.timeline.iter().map(|b| b.calls).sum::<i64>(), 5);
         assert_eq!(s.timeline.iter().map(|b| b.saved).sum::<i64>(), s.saved);
+        for b in &s.timeline {
+            for split in [
+                &b.saved_by_kind,
+                &b.saved_by_tool,
+                &b.saved_by_agent,
+                &b.saved_by_transport,
+            ] {
+                assert_eq!(
+                    split.values().sum::<i64>(),
+                    b.saved,
+                    "every split adds up to the slice"
+                );
+            }
+        }
         assert_eq!(s.timeline.iter().map(|b| b.sent).sum::<i64>(), s.tokens);
         assert!(summarize(&[], 0, 4).timeline.is_empty());
     }
@@ -719,11 +758,20 @@ mod tests {
             ("agent", &s.by_agent),
             ("session", &s.by_session),
         ] {
-            assert_eq!(groups.iter().map(|g| g.saved).sum::<i64>(), s.saved, "{name}");
+            assert_eq!(
+                groups.iter().map(|g| g.saved).sum::<i64>(),
+                s.saved,
+                "{name}"
+            );
             assert_eq!(groups.iter().map(|g| g.sent).sum::<i64>(), s.sent, "{name}");
-            assert_eq!(groups.iter().map(|g| g.calls).sum::<i64>(), s.counting_calls, "{name}");
+            assert_eq!(
+                groups.iter().map(|g| g.calls).sum::<i64>(),
+                s.counting_calls,
+                "{name}"
+            );
         }
-        let key = |groups: &[SavingGroup], k: &str| groups.iter().find(|g| g.key == k).cloned().unwrap();
+        let key =
+            |groups: &[SavingGroup], k: &str| groups.iter().find(|g| g.key == k).cloned().unwrap();
         assert_eq!(key(&s.by_kind, "files").saved, 86_421);
         assert_eq!(key(&s.by_kind, "cache").saved, 26_782);
         assert_eq!(key(&s.by_kind, "answer").saved, 61_951);
@@ -731,10 +779,16 @@ mod tests {
         assert_eq!(key(&s.by_transport, "cli").saved, 86_421);
         assert_eq!(key(&s.by_agent, "claude").saved, 86_421);
         assert_eq!(key(&s.by_agent, "unknown").calls, 3);
-        assert_eq!(key(&s.by_session, "s1").label.as_deref(), Some("Fix budget"));
+        assert_eq!(
+            key(&s.by_session, "s1").label.as_deref(),
+            Some("Fix budget")
+        );
         assert_eq!(s.flow.inbound_sent, s.sent);
         assert_eq!(s.flow.inbound_without_ax, s.without_ax);
-        assert_eq!((s.flow.outbound_request, s.flow.outbound_known_calls), (12, 1));
+        assert_eq!(
+            (s.flow.outbound_request, s.flow.outbound_known_calls),
+            (12, 1)
+        );
     }
 
     #[test]

@@ -61,9 +61,9 @@ function VendorRows({ vendor }: { vendor: VendorPlan }) {
               <span className="limit-pct num">{q.unlimited ? '∞' : q.usedPercentage === null ? '–' : pctLabel(q.usedPercentage)}</span>
               <span className="limit-bar" aria-hidden="true"><span style={{ width: `${q.unlimited ? 0 : Math.min(100, Math.max(0, q.usedPercentage ?? 0))}%` }} /></span>
               <span className="limit-reset hint">
-                {q.unlimited ? 'unlimited on this plan'
+                {q.unlimited ? 'unlimited on this plan' : q.entitlement === 0 ? 'not in this plan'
                   : q.entitlement !== null && q.remaining !== null ? `${Math.round(q.remaining).toLocaleString(UI_LOCALE)} of ${Math.round(q.entitlement).toLocaleString(UI_LOCALE)} left` : ''}
-                {q.resetsAt !== null && !q.unlimited ? `${q.entitlement !== null ? ', ' : ''}resets ${resetLabel(q.resetsAt)}` : ''}
+                {q.resetsAt !== null && !q.unlimited && q.entitlement !== 0 ? `${q.entitlement !== null ? ', ' : ''}resets ${resetLabel(q.resetsAt)}` : ''}
               </span>
               <span className="limit-when hint">read {ago(vendor.capturedAt)}</span>
             </li>

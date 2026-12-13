@@ -78,6 +78,7 @@ test('vendor quotas and the source of a Claude reading are read', () => {
   assert.equal(p.vendors.length, 1);
   assert.equal(vendorName(p.vendors[0]!.vendor), 'GitHub Copilot');
   assert.equal(vendorPlanName(p.vendors[0]!.plan), 'Pro+');
+  assert.equal(vendorPlanName('individual'), 'Individual');
   assert.equal(quotaName(p.vendors[0]!.quotas[0]!.quota), 'Premium requests');
   assert.equal(p.vendors[0]!.quotas[1]!.unlimited, true);
   assert.equal(p.vendors[0]!.quotas[1]!.usedPercentage, null);

@@ -211,7 +211,7 @@ export function threadTitle(t: Thread): string {
 
 const VENDOR_NAMES: Record<string, string> = { copilot: 'GitHub Copilot' };
 const QUOTA_NAMES: Record<string, string> = { premium_interactions: 'Premium requests', chat: 'Chat', completions: 'Code completions' };
-const PLAN_NAMES: Record<string, string> = { individual: 'Pro', individual_pro: 'Pro+', business: 'Business', enterprise: 'Enterprise', free: 'Free' };
+const PLAN_NAMES: Record<string, string> = { individual: 'Individual', individual_pro: 'Pro+', business: 'Business', enterprise: 'Enterprise', free: 'Free' };
 
 /** "GitHub Copilot", or the vendor's own key. */
 export const vendorName = (v: string): string => VENDOR_NAMES[v] ?? v;

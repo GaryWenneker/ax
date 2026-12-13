@@ -103,7 +103,8 @@ pub fn parse_copilot_user(value: &Value) -> Option<VendorQuota> {
             let unlimited = q.get("unlimited").and_then(Value::as_bool).unwrap_or(false);
             let entitlement = num("entitlement");
             let remaining = num("remaining");
-            let used = if unlimited {
+            // A quota with no entitlement is not part of the plan: no share.
+            let used = if unlimited || entitlement == Some(0.0) {
                 None
             } else if let Some(left) = num("percent_remaining") {
                 Some((100.0 - left).clamp(0.0, 100.0))
@@ -446,6 +447,11 @@ mod tests {
         assert_eq!(by("chat").used_percentage, None);
         assert!(by("chat").unlimited);
         assert_eq!(by("chat").resets_at_ms, Some(1_798_761_600_000));
+        let none = parse_copilot_user(&json!({
+            "quota_snapshots": { "premium_interactions": { "entitlement": 0, "remaining": 0, "percent_remaining": 0.0, "unlimited": false } }
+        }))
+        .unwrap();
+        assert_eq!(none.quotas[0].used_percentage, None);
         assert!(parse_copilot_user(&json!({ "login": "x" })).is_none());
     }
 

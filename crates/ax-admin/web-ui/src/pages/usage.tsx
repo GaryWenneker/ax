@@ -6,7 +6,7 @@ import Badge from '../components/Badge';
 import ConfirmDialog from '../components/ConfirmDialog';
 import {
   SAVINGS_PERIODS, axisTicks, compact, cumulativeSaved, periodLabel,
-  type SavingsBucket, type SavingsPeriod,
+  type SavingsPeriod,
 } from '../logModel';
 import { ClaudeVsAxCard, PlanLimitsCard, TopThreadsCard } from '../components/planLimits';
 import { LIMIT_RANGES, limitTone, limitsArgs, pctLabel, planLimitsFrom, type LimitRange, type PlanLimits } from '../planLimitsModel';
@@ -14,7 +14,7 @@ import { AdviceItem, BudgetReset, ImportNow, MonthSavingsFacts, MonthUsageBlock,
 import {
   adviceFrom, apiValueMultiple, budgetDraftFrom, budgetDraftProblem, budgetFrom, budgetMoney, budgetSetArgs, callSummaryFrom, economicsFrom, hasMonthUsage, hasSessionUse, importFrom,
   meterReading, money, monthSavingsFrom, monthUsageFrom, overBudgetUsd, percentOf, summaryArgs,
-  BREAKDOWNS, breakdownLabel, inputUsdPerToken, savingShares, toolGroups, type BudgetSettings, type Breakdown, type CallSummary, type SavingGroup,
+  BREAKDOWNS, CHART_SPLITS, OTHER_SERIES, breakdownLabel, chartSeries, inputUsdPerToken, seriesValues, type ChartSeries, type ChartSplit, type SummaryBucket, savingShares, toolGroups, type BudgetSettings, type Breakdown, type CallSummary, type SavingGroup,
   type Billing, type Budget, type BudgetCurrency, type BudgetDraft, type Economics, type SubscriptionPlan,
 } from '../usageModel';
 import { useModeAllows, useNavigation, usePersistentState, useQuery, useStore, useToast } from '../store/hooks';
@@ -192,6 +192,8 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
   const subscription = budget?.settings?.billing === 'subscription';
   const [storedBreakdown, setBreakdown] = usePersistentState<Breakdown>('usage:breakdown', 'kind');
   const breakdown: Breakdown = BREAKDOWNS.includes(storedBreakdown) ? storedBreakdown : 'kind';
+  const [storedSplit, setChartSplit] = usePersistentState<ChartSplit>('usage:chart-split', 'kind');
+  const chartSplit: ChartSplit = CHART_SPLITS.includes(storedSplit) ? storedSplit : 'kind';
   const latest = period === 'latest-100' || period === 'latest-500';
 
   const span = summary && summary.from !== null && summary.to !== null
@@ -256,9 +258,14 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
           </>
         )}
         {logs && (
-          <PageCard title="Tokens over time" description="Saved and sent per time slice, and the running total of saved tokens." className="usage-a-chart">
+          <PageCard
+            title="Tokens over time"
+            description={`Sent and saved per time slice; saved split by ${breakdownLabel(chartSplit).toLowerCase()}. The line is the running total saved.`}
+            className="usage-a-chart"
+            actions={<Segmented label="Split saved tokens by" value={chartSplit} options={CHART_SPLITS} render={breakdownLabel} onChange={setChartSplit} />}
+          >
             <div className="card-body usage-chart-body">
-              {logsQ.loading ? <Skeleton lines={5} /> : !s || s.calls === 0 ? <PageEmpty title="No calls in this period" /> : <SavingsChart buckets={s.timeline} />}
+              {logsQ.loading ? <Skeleton lines={5} /> : !s || s.calls === 0 ? <PageEmpty title="No calls in this period" /> : <SavingsChart buckets={s.timeline} split={chartSplit} />}
             </div>
           </PageCard>
         )}
@@ -707,8 +714,15 @@ const PAD = { left: 46, right: 50, top: 10, bottom: 24 };
  * the left, with the running total of saved tokens as a line on the right axis.
  * Drawn at the real pixel size so the axis text stays sharp and unstretched.
  */
-function SavingsChart({ buckets }: { buckets: readonly SavingsBucket[] }) {
+const SERIES_COLORS = ['#3fb950', '#d29922', '#a371f7', '#f0883e', '#db61a2', '#8b949e'];
+
+function SavingsChart({ buckets, split }: { buckets: readonly SummaryBucket[]; split: ChartSplit }) {
   const [hover, setHover] = useState<number | null>(null);
+  const named = chartSeries(buckets, split);
+  // An older ax sends no split: one "Saved" series.
+  const series: ChartSeries[] = named.length > 0 ? named : [{ key: OTHER_SERIES, label: 'Saved', total: buckets.reduce((a, b) => a + b.saved, 0) }];
+  const values = buckets.map((b) => seriesValues(b, split, series));
+  const color = (i: number) => (series[i]?.key === OTHER_SERIES && series.length > 1 ? SERIES_COLORS[5]! : SERIES_COLORS[i % 5]!);
   const [box, size] = useSize<HTMLDivElement>();
   if (buckets.length === 0) return null;
   const W = size.w;
@@ -737,7 +751,9 @@ function SavingsChart({ buckets }: { buckets: readonly SavingsBucket[] }) {
   return (
     <figure className="usage-chart">
       <div className="usage-chart-legend hint">
-        <span><span className="usage-swatch usage-swatch--saved" /> Saved</span>
+        {series.map((x, i) => (
+          <span key={x.key} title={`${x.total.toLocaleString(UI_LOCALE)} saved`}><span className="usage-swatch" style={{ background: color(i) }} /> {x.label}</span>
+        ))}
         <span><span className="usage-swatch usage-swatch--sent" /> Sent</span>
         <span className="usage-chart-legend-note">tokens per slice, left axis</span>
         <span><span className="usage-swatch usage-swatch--line" /> Saved so far</span>
@@ -757,12 +773,16 @@ function SavingsChart({ buckets }: { buckets: readonly SavingsBucket[] }) {
           {buckets.map((b, i) => {
             const x = PAD.left + i * slot;
             const sentH = (b.sent / leftMax) * plotH;
-            const savedH = (b.saved / leftMax) * plotH;
             const base = PAD.top + plotH;
+            let top = base - sentH;
             return (
               <g key={b.start} className={hover === i ? 'usage-bar usage-bar--on' : 'usage-bar'}>
                 <rect className="usage-bar-sent" x={x + slot * 0.18} width={slot * 0.64} y={base - sentH} height={sentH} />
-                <rect className="usage-bar-saved" x={x + slot * 0.18} width={slot * 0.64} y={base - sentH - savedH} height={savedH} />
+                {(values[i] ?? []).map((v, k) => {
+                  const h = (v / leftMax) * plotH;
+                  top -= h;
+                  return h > 0 ? <rect key={k} className="usage-bar-saved" style={{ fill: color(k) }} x={x + slot * 0.18} width={slot * 0.64} y={top} height={h} /> : null;
+                })}
                 <rect
                   className="usage-bar-hit"
                   x={x}
@@ -790,7 +810,11 @@ function SavingsChart({ buckets }: { buckets: readonly SavingsBucket[] }) {
         {shown && hover !== null && (
           <div className={`usage-tip${tipLeft > W * 0.66 ? ' usage-tip--left' : ''}`} style={{ left: tipLeft }} role="status">
             <strong>{label(shown.start)} – {label(shown.end)}</strong>
-            <span><span className="usage-swatch usage-swatch--saved" /> {shown.saved.toLocaleString(UI_LOCALE)} saved</span>
+            <span><strong>{shown.saved.toLocaleString(UI_LOCALE)}</strong> saved</span>
+            {series.map((x, k) => {
+              const v = values[hover]?.[k] ?? 0;
+              return v > 0 ? <span key={x.key}><span className="usage-swatch" style={{ background: color(k) }} /> {x.label}: {v.toLocaleString(UI_LOCALE)}</span> : null;
+            })}
             <span><span className="usage-swatch usage-swatch--sent" /> {shown.sent.toLocaleString(UI_LOCALE)} sent</span>
             <span>{shown.calls.toLocaleString(UI_LOCALE)} {shown.calls === 1 ? 'call' : 'calls'}</span>
             <span className="hint">{(running[hover] ?? 0).toLocaleString(UI_LOCALE)} saved so far</span>

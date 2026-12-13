@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   adviceFrom, budgetDraftFrom, budgetDraftProblem, budgetFrom, budgetResetArgs, budgetSetArgs, economicsFrom, hasMonthUsage, hasSessionUse, meterReading, money,
-  IMPORT_NOW_ARGS, agentName, importFrom, monthSavingsFrom, monthUsageFrom, noSavingsReason, overBudgetUsd, sourceFinding,
+  IMPORT_NOW_ARGS, chartSeries, seriesValues, agentName, importFrom, monthSavingsFrom, monthUsageFrom, noSavingsReason, overBudgetUsd, sourceFinding,
   apiValueMultiple, budgetMoney, callSummaryFrom, groupLabel, inputUsdPerToken, savingShares, toolGroups, inBudgetCurrency, percentOf, summaryArgs,
 } from './usageModel.ts';
 
@@ -385,4 +385,19 @@ test('the savings tile prices tokens at the reference input rate and splits the 
   ];
   assert.deepEqual(savingShares(groups, 100).map((x) => [x.key, x.percent]), [['files', 75], ['cache', 25]]);
   assert.deepEqual(savingShares(groups, 0), []);
+});
+
+test('the chart splits each slice\'s saved tokens, biggest series first, the rest as Other', () => {
+  const s = callSummaryFrom({ summary: { calls: 2, timeline: [
+    { start: 0, end: 1, saved: 100, sent: 5, calls: 1, savedByKind: { files: 70, cache: 30 }, savedByTool: { ax_explore: 60, ax_node: 25, ax_search: 15 }, savedByAgent: {}, savedByTransport: { mcp: 100 } },
+    { start: 1, end: 2, saved: 50, sent: 5, calls: 1, savedByKind: { files: 50 }, savedByTool: { ax_explore: 50 }, savedByAgent: {}, savedByTransport: { cli: 50 } },
+  ] } })!;
+  const kind = chartSeries(s.timeline, 'kind');
+  assert.deepEqual(kind.map((x) => [x.key, x.total]), [['files', 120], ['cache', 30]]);
+  assert.equal(kind[0]!.label, 'Files not read');
+  assert.deepEqual(seriesValues(s.timeline[0]!, 'kind', kind), [70, 30]);
+  const tool = chartSeries(s.timeline, 'tool', 2);
+  assert.deepEqual(tool.map((x) => x.label), ['ax_explore', 'Other']);
+  assert.deepEqual(seriesValues(s.timeline[0]!, 'tool', tool), [60, 40]);
+  assert.deepEqual(chartSeries(s.timeline, 'agent'), []);
 });
