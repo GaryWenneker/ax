@@ -936,9 +936,10 @@ async fn logs_quality(project: &str, quality: &Value) -> Result<Value, String> {
         agents.sort();
         agents.dedup();
         let text = format!(
-            "{} preflight calls ({} with a turn that shows what the agent used): relevance {}, noise {}, missing {}",
+            "{} preflight calls ({} with a score, {} from the agent's transcript): relevance {}, noise {}, missing {}",
             overall.calls,
             overall.observed_calls,
+            overall.transcript_calls,
             share(overall.relevance),
             share(overall.noise),
             share(overall.missing)

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { emojiViolationsFrom, kindLabel, linePath, scaleTop, slicesOf, trendExplanation, pct, qualityDetailFrom, qualityPageFrom, qualityTrendFrom, seriesOf, sortItems, tone, worstCalls, type QualityRow } from './preflightQualityModel.ts';
+import { bridgePath, emojiViolationsFrom, kindLabel, linePath, scaleTop, slicesOf, trendExplanation, pct, qualityDetailFrom, qualityPageFrom, qualityTrendFrom, seriesOf, sortItems, tone, worstCalls, type QualityRow } from './preflightQualityModel.ts';
 
 const row = { id: 7, at: 1000, sessionId: 's1', agent: 'claude', transport: 'cli', tokens: 900, chars: 3600, durationMs: 80, partial: false, relevance: 0.25, noise: 0.7, missingRatio: 0.5, items: 8, usedItems: 2, injectedChars: 3600, noiseChars: 2520, duplicateChars: 0, missing: 2, missingTokens: 400, turnCalls: 6 };
 
@@ -27,9 +27,9 @@ test('the trend is sorted by time and agent', () => {
 
 test('series break where an agent made no calls', () => {
   const { starts, series } = seriesOf([
-    { start: 1, agent: 'a', calls: 1, relevance: 0.2, noise: null, missing: null, tokens: null, durationMs: null, partialCalls: 0, observedCalls: 1, policy: null },
-    { start: 2, agent: 'b', calls: 1, relevance: 0.4, noise: null, missing: null, tokens: null, durationMs: null, partialCalls: 0, observedCalls: 1, policy: null },
-    { start: 3, agent: 'a', calls: 2, relevance: 0.6, noise: null, missing: null, tokens: null, durationMs: null, partialCalls: 0, observedCalls: 1, policy: null },
+    { start: 1, agent: 'a', calls: 1, relevance: 0.2, noise: null, missing: null, tokens: null, durationMs: null, partialCalls: 0, observedCalls: 1, transcriptCalls: 0, policy: null },
+    { start: 2, agent: 'b', calls: 1, relevance: 0.4, noise: null, missing: null, tokens: null, durationMs: null, partialCalls: 0, observedCalls: 1, transcriptCalls: 0, policy: null },
+    { start: 3, agent: 'a', calls: 2, relevance: 0.6, noise: null, missing: null, tokens: null, durationMs: null, partialCalls: 0, observedCalls: 1, transcriptCalls: 0, policy: null },
   ], 'relevance');
   assert.deepEqual(starts, [1, 2, 3]);
   assert.deepEqual(series.map((s) => s.name), ['a', 'b']);
@@ -106,12 +106,14 @@ test('the trend spans every slice of the period and fits its axis to the values'
   assert.equal(days[0], since);
   const weeks = slicesOf(since, since + 20 * DAY, 'week');
   assert.equal(new Date(weeks[0]!).getUTCDay(), 1, 'weeks start on Monday');
-  assert.equal(scaleTop([0, 0.04, null]), 0.1);
-  assert.equal(scaleTop([0.2]), 0.25);
-  assert.equal(scaleTop([0.9]), 1);
-  assert.equal(scaleTop([]), 0.1);
+  assert.equal(scaleTop([0, 0.04, null]), 0.05);
+  assert.equal(scaleTop([0.05]), 0.1, 'headroom above the highest value');
+  assert.equal(scaleTop([0.2]), 0.4);
+  assert.equal(scaleTop([0.5]), 0.6);
+  assert.equal(scaleTop([0.95]), 1);
+  assert.equal(scaleTop([]), 0.05);
   const { starts, series } = seriesOf([
-    { start: days[1]!, agent: 'a', calls: 3, observedCalls: 1, relevance: 0.2, noise: null, missing: null, tokens: null, durationMs: null, partialCalls: 0, policy: null },
+    { start: days[1]!, agent: 'a', calls: 3, observedCalls: 1, relevance: 0.2, noise: null, missing: null, tokens: null, durationMs: null, partialCalls: 0, transcriptCalls: 0, policy: null },
   ], 'relevance', days);
   assert.equal(starts.length, 5, 'days without calls stay on the axis');
   assert.deepEqual(series[0]?.points.map((p) => p.value), [null, 0.2, null, null, null]);
@@ -119,9 +121,19 @@ test('the trend spans every slice of the period and fits its axis to the values'
 });
 
 test('the trend explains how many calls have a score and why the rest have none', () => {
-  const text = trendExplanation({ calls: 200, observedCalls: 50, relevance: 0, noise: 0.5, missing: 1, tokens: 100, durationMs: 10, partialCalls: 0, policy: 0.6 }, 'relevance');
+  const text = trendExplanation({ calls: 200, observedCalls: 50, relevance: 0, noise: 0.5, missing: 1, tokens: 100, durationMs: 10, partialCalls: 0, transcriptCalls: 30, policy: 0.6 }, 'relevance');
   assert.match(text, /^50 of 200 calls \(25%\) have a score\./);
-  assert.match(text, /other 150 the agent made no ax call after preflight/);
+  assert.match(text, /30 of them are scored from the agent's own transcript/);
+  assert.match(text, /other 150 have no transcript ax can read/);
+  assert.match(text, /repeated one of its own code terms/);
   assert.match(text, /Always-apply rules and skills are 60%/);
-  assert.equal(trendExplanation({ calls: 0, observedCalls: 0, relevance: null, noise: null, missing: null, tokens: null, durationMs: null, partialCalls: 0, policy: null }, 'noise'), 'No preflight calls in this period.');
+  assert.equal(trendExplanation({ calls: 0, observedCalls: 0, relevance: null, noise: null, missing: null, tokens: null, durationMs: null, partialCalls: 0, transcriptCalls: 0, policy: null }, 'noise'), 'No preflight calls in this period.');
+});
+
+test('bridgePath dashes over the gaps of a line and nowhere else', () => {
+  const x = (i: number) => i * 10;
+  const y = (v: number) => v * 100;
+  assert.equal(bridgePath([0.1, null, null, 0.3, 0.4, null, 0.2], x, y), 'M0.0,10.0 L30.0,30.0 M40.0,40.0 L60.0,20.0');
+  assert.equal(bridgePath([0.1, 0.2], x, y), '');
+  assert.equal(bridgePath([null, 0.1, null], x, y), '');
 });

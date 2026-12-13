@@ -135,8 +135,9 @@ kbd {
  * List pages fill the window: title, numbers and filters stay put, and the
  * list and the detail each scroll inside their own container.
  */
-.page-frame--active > .page--fill { flex: 1 1 0; min-height: 0; overflow: hidden; padding-bottom: 20px; }
-.page--fill > .master-detail { flex: 1; min-height: 0; align-items: stretch; }
+/* When the fixed part is taller than the window, the page scrolls instead of cutting the list off. */
+.page-frame--active > .page--fill { flex: 1 1 0; min-height: 0; overflow-x: hidden; overflow-y: auto; padding-bottom: 20px; }
+.page--fill > .master-detail { flex: 1 0 auto; min-height: 360px; height: 0; align-items: stretch; }
 .page--fill .master { max-height: none; min-height: 0; overflow: hidden; }
 .page--fill .master > .policy-list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .log-body { display: flex; flex-direction: column; min-height: 0; }

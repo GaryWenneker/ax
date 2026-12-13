@@ -31,6 +31,7 @@ pub mod offline;
 mod output_format;
 mod period;
 pub mod plan_limits;
+pub mod agent_activity;
 pub mod preflight_quality;
 mod pricing;
 mod pricing_fetch;
