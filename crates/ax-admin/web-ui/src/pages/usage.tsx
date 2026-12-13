@@ -48,7 +48,7 @@ export const HOW_CALCULATED: readonly (readonly [figure: string, formula: string
   ['Model calls and tokens', 'One model call is one API response in a Claude Code (chat and subagent), Cursor or Copilot transcript on this machine, counted once by its message id. Tokens are what the response reported: input, output, cache read and cache write.'],
   ['Cost at API list prices', 'Per call: input × input price + output × output price + cache read × cache-read price + cache write × cache-write price, with the model\'s price from the synced catalog (USD per million tokens). On a subscription this is what the calls would cost through the API, not what you pay.'],
   ['Currency', 'Prices are in USD. A euro budget converts every amount with its own rate: euros = dollars / USD per EUR. Without a rate, amounts stay in USD.'],
-  ['Budget', 'Month-to-date cost at list prices against the monthly budget; projected = spend so far / working days passed × working days in the month. On a subscription nothing is compared with the budget.'],
+  ['Budget', 'Month-to-date cost at list prices against the monthly budget; projected = spend so far / working days passed × working days in the month. On a subscription the plan\'s share comes from Claude; the list-price value is still shown against the budget, as a comparison.'],
   ['Savings worth', 'Tokens saved this month × the input price of the reference model.'],
 ];
 
@@ -202,8 +202,6 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
   const week = planWeek(limits);
   const budgetTile = subscription && week
     ? { value: `${Math.round(week.usedPercentage)}%`, label: 'of the plan week', hint: `${plan ? plan.name : 'your plan'}, according to Claude${budget?.month ? `; API value ${budgetMoney(budget.month.spentUsd, budget.settings)}` : ''}` }
-    : subscription
-    ? { value: budget?.month ? budgetMoney(budget.month.spentUsd, budget.settings) : '–', label: 'API value', hint: plan ? `this month at list prices; you pay ${plan.name}` : 'this month at list prices; you pay a subscription' }
     : { value: budgetReading ? budgetReading.value : '–', label: budgetReading && budgetReading.label !== 'used' ? budgetReading.label : 'budget used', hint: budget?.amount ? `${budget.percentUsed != null ? `${Math.round(budget.percentUsed)}% ` : ''}of ${budget.amount} this month at list prices` : 'no monthly budget set' };
 
   return (
@@ -230,7 +228,7 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
             <Tile
               index={5}
               icon="credit-card"
-              tone={subscription ? (week ? meterReading(week.usedPercentage).tone : undefined) : budgetReading && budgetReading.tone !== 'ok' ? budgetReading.tone : undefined}
+              tone={subscription && week ? meterReading(week.usedPercentage).tone : budgetReading && budgetReading.tone !== 'ok' ? budgetReading.tone : undefined}
               value={budgetTile.value}
               label={budgetTile.label}
               hint={budgetTile.hint}
@@ -302,12 +300,12 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
           <PageCard
             title="Budget"
             description={subscription
-              ? 'Your plan, and how much of it Claude says is used.'
+              ? 'Your plan as Claude reports it, next to this month\'s API list-price value against your budget.'
               : 'This month\'s model calls at API list prices, against this project\'s budget.'}
             className="usage-a-budget"
             actions={canEditBudget ? (
               <>
-                {!subscription && budget?.settings?.enabled && budget.month && budget.month.resetAt === null && (
+                {budget?.settings?.enabled && budget.month && budget.month.resetAt === null && (
                   <button type="button" className="btn btn-subtle btn-sm" onClick={() => setResetting('reset')}><Icon name="refresh" /> Reset</button>
                 )}
                 <button type="button" className="btn btn-subtle btn-sm" onClick={() => setEditing(true)}><Icon name="edit" /> Edit budget</button>
@@ -316,31 +314,43 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
           >
             <div className="card-body usage-scroll">
               {budgetQ.loading ? <Skeleton lines={4} /> : !budget ? <PageEmpty title="No budget information" /> : (
-                <div className="usage-budget-body">
-                  {subscription ? (week ? <Meter percent={week.usedPercentage} /> : <Icon name="credit-card" className="budget-icon" />) : budget.percentUsed !== null ? <Meter percent={budget.percentUsed} /> : <Icon name="credit-card" className="budget-icon" />}
-                  <div className="budget-text">
-                    <div className="detail-badges">
-                      {/* On a plan nothing is compared with a budget, so allow/advice only say nothing. */}
-                      {!subscription && <Badge icon={budget.decision === 'allow' ? 'pass' : budget.decision === 'deny' ? 'error' : 'warning'} label={budget.decision} tone={budget.decision === 'allow' ? 'ok' : budget.decision === 'deny' ? 'danger' : 'warn'} />}
-                      {!subscription && <Badge icon={budget.enforced ? 'lock' : 'unlock'} label={budget.enforced ? 'enforced' : 'advice only'} />}
-                      {budget.settings && !budget.settings.enabled && !subscription && <Badge icon="info" label="no budget set" />}
-                      {budget.settings && <Badge icon="info" label={subscription ? 'subscription' : 'API billing'} />}
-                      {budget.settings?.billingSource === 'detected' && plan && <Badge icon="search" label={`found in ${plan.source}`} />}
+                <div className={subscription ? 'budget-split' : undefined}>
+                  {subscription && (
+                    <section className="usage-budget-body" aria-label="Plan">
+                      {week ? <Meter percent={week.usedPercentage} /> : <Icon name="credit-card" className="budget-icon" />}
+                      <div className="budget-text">
+                        <h3 className="usage-subhead">Plan</h3>
+                        <div className="detail-badges">
+                          <Badge icon="info" label="subscription" />
+                          {budget.settings?.billingSource === 'detected' && plan && <Badge icon="search" label={`found in ${plan.source}`} />}
+                        </div>
+                        <PlanFacts plan={plan} week={week} budget={budget} />
+                      </div>
+                    </section>
+                  )}
+                  <section className="usage-budget-body" aria-label="API budget">
+                    {budget.percentUsed !== null ? <Meter percent={budget.percentUsed} /> : <Icon name="credit-card" className="budget-icon" />}
+                    <div className="budget-text">
+                      {subscription && <h3 className="usage-subhead">API budget</h3>}
+                      <div className="detail-badges">
+                        <Badge icon={budget.decision === 'allow' ? 'pass' : budget.decision === 'deny' ? 'error' : 'warning'} label={budget.decision} tone={budget.decision === 'allow' ? 'ok' : budget.decision === 'deny' ? 'danger' : 'warn'} />
+                        <Badge icon={budget.enforced ? 'lock' : 'unlock'} label={budget.enforced ? 'enforced' : 'advice only'} />
+                        {budget.settings && !budget.settings.enabled && <Badge icon="info" label="no budget set" />}
+                        {budget.settings && !subscription && <Badge icon="info" label="API billing" />}
+                      </div>
+                      {budget.amount && <p className="budget-amount">Budget <strong>{budget.amount}</strong> per month{subscription ? ' at API list prices' : ''}</p>}
+                      <BudgetMonthFigures budget={budget} />
+                      {budget.month && budget.month.resetAt !== null && (
+                        <p className="hint usage-reset">
+                          <Icon name="history" /> Counting since {when(budget.month.resetAt)}. {budgetMoney(budget.month.spentBeforeResetUsd, budget.settings)} before that this month is not counted.
+                          {canEditBudget && <button type="button" className="btn btn-subtle btn-sm" onClick={() => setResetting('undo')}>Undo reset</button>}
+                        </p>
+                      )}
                     </div>
-                    {subscription ? (
-                      <PlanFacts plan={plan} week={week} budget={budget} />
-                    ) : budget.amount && <p className="budget-amount">Budget <strong>{budget.amount}</strong> per month</p>}
-                    <BudgetMonthFigures budget={budget} />
-                    {budget.month && budget.month.resetAt !== null && (
-                      <p className="hint usage-reset">
-                        <Icon name="history" /> Counting since {when(budget.month.resetAt)}. {budgetMoney(budget.month.spentBeforeResetUsd, budget.settings)} before that this month is not counted.
-                        {canEditBudget && <button type="button" className="btn btn-subtle btn-sm" onClick={() => setResetting('undo')}>Undo reset</button>}
-                      </p>
-                    )}
-                  </div>
+                  </section>
                 </div>
               )}
-              {budget?.note && !subscription && <p className="hint usage-note">{budget.note}</p>}
+              {budget?.note && <p className="hint usage-note">{budget.note}</p>}
             </div>
           </PageCard>
         )}
@@ -504,13 +514,12 @@ function BudgetMonthFigures({ budget }: { budget: Budget }) {
   const m = budget.month;
   if (!m) return null;
   const settings = budget.settings;
-  const subscription = settings?.billing === 'subscription';
-  const over = subscription ? null : overBudgetUsd(m.remainingUsd);
+  const over = overBudgetUsd(m.remainingUsd);
   return (
     <dl className="usage-facts usage-facts--grid">
-      <div><dt>{subscription ? 'API value so far' : 'Spent (list prices)'}</dt><dd className="num">{budgetMoney(m.spentUsd, settings)}</dd></div>
-      <div><dt>{subscription ? 'API value, month' : 'Projected'}</dt><dd className="num">{budgetMoney(m.projectedUsd, settings)}</dd></div>
-      {subscription ? null : over !== null
+      <div><dt>Spent (list prices)</dt><dd className="num">{budgetMoney(m.spentUsd, settings)}</dd></div>
+      <div><dt>Projected</dt><dd className="num">{budgetMoney(m.projectedUsd, settings)}</dd></div>
+      {over !== null
         ? <div><dt>Over by</dt><dd className="num danger-text">{budgetMoney(over, settings)}</dd></div>
         : m.remainingUsd !== null && <div><dt>Left</dt><dd className="num">{budgetMoney(m.remainingUsd, settings)}</dd></div>}
       <div><dt>Working days</dt><dd className="num">{m.elapsedWorkingDays} of {m.workingDays}</dd></div>

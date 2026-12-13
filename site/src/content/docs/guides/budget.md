@@ -35,7 +35,7 @@ Set `budget.billing` to say which applies:
 
 `ax_budget` `action: "set"` takes `billing: "api"` or `"subscription"`; the Edit budget form on the Usage page has the same choice.
 
-When `budget.billing` is not set, ax looks for a Claude plan on the machine: `~/.claude.json` holds the signed-in Claude Code account. ax reads only its billing type, organization type and rate-limit tier (never a token, name or address). A Pro or Max plan paid through a subscription makes billing `subscription`; `ax_budget` reports `billingSource: "detected"` and the plan (`Claude Max 20x`, $200 a month). A `budget.billing` you set always wins.
+When `budget.billing` is not set, ax looks for a Claude plan on the machine: `~/.claude.json` holds the signed-in Claude Code account. ax reads only its billing type, organization type and rate-limit tier (never a token, name or address). A Pro or Max plan paid through a subscription makes billing `subscription` (ax-admin then shows the plan and the API budget side by side); `ax_budget` reports `billingSource: "detected"` and the plan (`Claude Max 20x`, $200 a month). A `budget.billing` you set always wins.
 
 ![The Budget card names the plan found on the machine](/screenshots/ax-admin-detail-usage-budget-plan.png)
 

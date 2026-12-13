@@ -275,7 +275,7 @@ test('a euro budget converts every USD amount with its own rate; without one it 
   assert.equal(budgetMoney(216, eur), money(200, 'EUR'));
 });
 
-test('on a subscription the budget has no share used, and billing round-trips through the editor', () => {
+test('on a subscription the API budget share is still shown, and billing round-trips through the editor', () => {
   const structured = {
     decision: 'allow',
     settings: { enabled: true, monthly: 180, currency: 'EUR', usdPerEur: 1.08, billing: 'subscription', workingDays: 22 },
@@ -283,7 +283,7 @@ test('on a subscription the budget has no share used, and billing round-trips th
   };
   const b = budgetFrom(structured, '');
   assert.equal(b?.settings?.billing, 'subscription');
-  assert.equal(b?.percentUsed, null);
+  assert.equal(b?.percentUsed, 459, 'the API budget stays visible next to the plan');
   const api = budgetFrom({ ...structured, settings: { ...structured.settings, billing: undefined } }, '');
   assert.equal(api?.settings?.billing, 'api');
   assert.equal(api?.percentUsed, 459);
@@ -333,7 +333,7 @@ test('a plan found on the machine is read with where billing came from', () => {
   }, '');
   assert.equal(b?.settings?.billingSource, 'detected');
   assert.equal(b?.settings?.plan?.name, 'Claude Max 20x');
-  assert.equal(b?.percentUsed, null, 'no "over budget" share on a subscription');
+  assert.equal(b?.percentUsed, 2636, 'the API budget share stays next to the plan');
   assert.equal(apiValueMultiple(1708, b?.settings?.plan ?? null), 8.54);
   const old = budgetFrom({ decision: 'allow', settings: { enabled: true, monthly: 60, currency: 'USD', billing: 'api', workingDays: 22 } }, '');
   assert.equal(old?.settings?.plan, null);

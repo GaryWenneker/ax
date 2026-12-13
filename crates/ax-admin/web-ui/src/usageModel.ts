@@ -121,8 +121,8 @@ export function budgetFrom(structured: unknown, text: string): Budget | null {
     decision: decision || 'unknown',
     enforced: f.enforced === true,
     note: str(f.note),
-    // On a subscription list prices are not spend, so there is no share of the budget.
-    percentUsed: settings?.billing === 'subscription' ? null : fromText ?? (settings?.enabled ? month?.usagePercent ?? null : null),
+    // Also on a subscription: the API list-price value is shown against the budget next to the plan.
+    percentUsed: fromText ?? (settings?.enabled ? month?.usagePercent ?? null : null),
     amount: amount?.[1]?.trim() || (settings?.enabled && settings.monthly > 0 ? money(settings.monthly, settings.currency) : ''),
     settings,
     month,

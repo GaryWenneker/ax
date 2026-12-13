@@ -9,7 +9,7 @@ Activity > Usage (Pro mode) is the dashboard of what ax cost and saved. It needs
 
 ## Savings
 
-Savings for a period (last 100 or 500 calls, today, 7 days) with the exact time span, totalled over every call of the period.
+Savings for a period (last 100 or 500 calls, today, 7 days) with the exact time span, totalled over every call of the period. The first tile shows the tokens used, the tokens without ax and the tokens saved, each also in money at the input price of the reference model, and a bar with the saving split by kind; a click on the bar opens the full split.
 
 ![The Usage page](/screenshots/ax-admin-page-activity-usage.png)
 
@@ -39,7 +39,7 @@ Tokens and cost this month per model.
 
 ## Budget on a subscription
 
-When you are signed in to Claude Code with a plan (Pro or Max), ax finds the plan in `~/.claude.json` and treats your usage as a subscription, unless you set `budget.billing` yourself. The Budget card then names the plan and its monthly price, shows the share of the week's limit Claude reports, and gives the API list-price value only as a comparison ("the same calls through the API would cost 8.5x what the plan costs"). Nothing is "over budget" on a plan.
+When you are signed in to Claude Code with a plan (Pro or Max), ax finds the plan in `~/.claude.json` and treats your usage as a subscription, unless you set `budget.billing` yourself. The Budget card then shows two parts side by side. **Plan** names the plan and its monthly price, the share of the week's limit Claude reports, and what the same calls would cost through the API as a multiple of the plan price. **API budget** keeps the month's list-price spend against your budget, with its ring, projection and "over by", so you see both.
 
 ![The Budget card on a subscription](/screenshots/ax-admin-detail-usage-budget-plan.png)
 

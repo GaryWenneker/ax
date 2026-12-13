@@ -1016,6 +1016,9 @@ fieldset.drawer-editor { border: 0; margin: 0; min-width: 0; }
 .usage-a-budget .usage-budget-body { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 16px; align-items: start; }
 .usage-a-budget .budget-text { min-width: 0; gap: 6px; }
 .usage-a-budget .meter { width: 96px; height: 96px; }
+.budget-split { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px 24px; }
+.budget-split > section + section { border-left: 1px solid var(--border); padding-left: 24px; }
+@media (max-width: 900px) { .budget-split > section + section { border-left: 0; padding-left: 0; } }
 .usage-a-budget .budget-text > p { margin: 0; }
 .usage-a-budget .usage-facts--grid { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
 .usage-bars .tool-bar { grid-template-columns: minmax(80px, 1.2fr) minmax(40px, 1.4fr) 44px auto; gap: 8px; padding: 4px 4px; }
