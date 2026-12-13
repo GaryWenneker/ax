@@ -74,10 +74,60 @@ pub fn detect_claude_plan() -> Option<SubscriptionPlan> {
     claude_plan_from_account(&root)
 }
 
+/// Where ax keeps the plan names it read from vendors (no tokens): `~/.ax/vendor-plans.json`.
+pub fn vendor_plans_path() -> Option<std::path::PathBuf> {
+    ax_utils::paths::home_dir().map(|h| h.join(".ax").join("vendor-plans.json"))
+}
+
+/// The GitHub Copilot plan from the file ax writes after asking GitHub
+/// (`{"copilot": {"plan": "individual", ...}}`). A free plan is not a
+/// subscription. GitHub's plan keys carry no price, so none is given.
+pub fn copilot_plan_from_cache(root: &Value) -> Option<SubscriptionPlan> {
+    let plan = root
+        .get("copilot")?
+        .get("plan")?
+        .as_str()?
+        .trim()
+        .to_ascii_lowercase();
+    let name = match plan.as_str() {
+        "" | "free" => return None,
+        "individual" => "GitHub Copilot (individual)".to_string(),
+        "individual_pro" => "GitHub Copilot Pro+".to_string(),
+        "business" => "GitHub Copilot Business".to_string(),
+        "enterprise" => "GitHub Copilot Enterprise".to_string(),
+        other => format!("GitHub Copilot ({})", other.replace('_', " ")),
+    };
+    Some(SubscriptionPlan {
+        vendor: "copilot".into(),
+        name,
+        monthly_usd: None,
+        source: "GitHub".into(),
+    })
+}
+
+/// The plan of the user running ax: Claude's from `~/.claude.json` first,
+/// else the GitHub Copilot plan ax last read from GitHub.
+pub fn detect_plan() -> Option<SubscriptionPlan> {
+    detect_claude_plan().or_else(|| {
+        let text = std::fs::read_to_string(vendor_plans_path()?).ok()?;
+        copilot_plan_from_cache(&serde_json::from_str(&text).ok()?)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_copilot_plan_from_the_cache_is_a_subscription_unless_free() {
+        let plan = copilot_plan_from_cache(&json!({ "copilot": { "plan": "business" } })).unwrap();
+        assert_eq!(plan.vendor, "copilot");
+        assert_eq!(plan.name, "GitHub Copilot Business");
+        assert_eq!(plan.monthly_usd, None);
+        assert!(copilot_plan_from_cache(&json!({ "copilot": { "plan": "free" } })).is_none());
+        assert!(copilot_plan_from_cache(&json!({})).is_none());
+    }
 
     fn account(fields: Value) -> Value {
         json!({ "oauthAccount": fields, "other": 1 })
@@ -106,13 +156,19 @@ mod tests {
             "organizationRateLimitTier": "default_claude_max_5x"
         })))
         .unwrap();
-        assert_eq!((five.name.as_str(), five.monthly_usd), ("Claude Max 5x", Some(100.0)));
+        assert_eq!(
+            (five.name.as_str(), five.monthly_usd),
+            ("Claude Max 5x", Some(100.0))
+        );
         let pro = claude_plan_from_account(&account(json!({
             "billingType": "apple_subscription",
             "organizationType": "claude_pro"
         })))
         .unwrap();
-        assert_eq!((pro.name.as_str(), pro.monthly_usd), ("Claude Pro", Some(20.0)));
+        assert_eq!(
+            (pro.name.as_str(), pro.monthly_usd),
+            ("Claude Pro", Some(20.0))
+        );
     }
 
     #[test]

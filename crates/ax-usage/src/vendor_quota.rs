@@ -356,6 +356,28 @@ async fn claude_changed(pool: &SqlitePool, windows: &[LimitWindow], now_ms: i64)
     false
 }
 
+/// Keep the vendor's plan name in `~/.ax/vendor-plans.json`, so the budget
+/// settings (read without a database) know the plan. No token goes there.
+fn remember_plan(q: &VendorQuota, now_ms: i64) {
+    let Some(path) = crate::subscription_plan::vendor_plans_path() else {
+        return;
+    };
+    let mut root: Value = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_else(|| json!({}));
+    if !root.is_object() {
+        root = json!({});
+    }
+    root[q.vendor.as_str()] = json!({ "plan": q.plan, "capturedAt": now_ms });
+    if let Ok(text) = serde_json::to_string_pretty(&root) {
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, text).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
+    }
+}
+
 /// One round: ask every vendor and store what came back. Errors are logged
 /// per vendor; one vendor failing does not stop the other.
 pub async fn fetch_once(now_ms: i64) {
@@ -384,6 +406,7 @@ pub async fn fetch_once(now_ms: i64) {
     }
     match fetch_copilot().await {
         Ok(Some(q)) if !q.quotas.is_empty() => {
+            remember_plan(&q, now_ms);
             if let Err(error) = record_vendor(&pool, &q, now_ms).await {
                 tracing::warn!(target: "ax_usage::vendor_quota", "copilot: {error}");
             }

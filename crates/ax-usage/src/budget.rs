@@ -535,7 +535,7 @@ pub fn load_settings_with_diagnostics(
     let project = project_root.and_then(crate::local_settings::merged_project_json);
     let (settings, diags) = parse_settings_with_diagnostics(global.as_deref(), project.as_deref());
     (
-        with_detected_plan(settings, crate::subscription_plan::detect_claude_plan()),
+        with_detected_plan(settings, crate::subscription_plan::detect_plan()),
         diags,
     )
 }

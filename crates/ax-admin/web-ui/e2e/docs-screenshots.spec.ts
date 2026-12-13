@@ -95,6 +95,30 @@ test.beforeAll(() => {
  * database of the harness (AX_USAGE_DB, its temp directory) under the project id a real
  * `ax preflight` registers; the commits are empty commits dated back. Made once.
  */
+function seedPlanReadings() {
+  const usage = process.env.AX_USAGE_DB ?? '';
+  if (!usage) return;
+  const now = Date.now();
+  const hour = 3_600_000;
+  const resetWeek = now + 2.6 * 24 * hour;
+  const resetMonth = new Date(new Date(now).getFullYear(), new Date(now).getMonth() + 1, 1).getTime();
+  let db: DatabaseSync | null = null;
+  try {
+    db = new DatabaseSync(usage, { timeout: 15_000 });
+    if ((db.prepare("SELECT COUNT(*) AS n FROM claude_plan_limit WHERE session_id = 'ax:usage-api'").get() as { n: number }).n > 0) return;
+    const week = db.prepare("INSERT INTO claude_plan_limit (captured_at_ms, window, used_percentage, resets_at_ms, session_id) VALUES (?, ?, ?, ?, 'ax:usage-api')");
+    // A week that fills over five days, and a 5-hour window now.
+    [[120, 8], [96, 21], [72, 34], [48, 47], [24, 58], [2, 63]].forEach(([h, pct]) => week.run(now - h! * hour, 'seven_day', pct!, resetWeek));
+    week.run(now - 2 * hour, 'five_hour', 22, now + 3 * hour);
+    const quota = db.prepare("INSERT INTO vendor_quota (captured_at_ms, vendor, plan, quota, used_percentage, entitlement, remaining, unlimited, resets_at_ms) VALUES (?, 'copilot', 'individual_pro', ?, ?, ?, ?, ?, ?)");
+    quota.run(now - hour, 'premium_interactions', 41, 1500, 885, 0, resetMonth);
+    quota.run(now - hour, 'chat', null, 0, 0, 1, resetMonth);
+    quota.run(now - hour, 'completions', null, 0, 0, 1, resetMonth);
+  } finally {
+    db?.close();
+  }
+}
+
 function seedHistory() {
   const usage = process.env.AX_USAGE_DB ?? '';
   if (!usage || fs.existsSync(path.join(ALPHA_DIR, '.ax-docs-history'))) return;
@@ -1592,9 +1616,32 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
     // Usage, the Budget card on a subscription: the plan ax found in ~/.claude.json.
     name: 'ax-admin-detail-usage-budget-plan', route: '/#/activity/usage',
     ready: async (page) => {
-      const plan = page.locator('.page-frame:not([hidden]) .budget-amount').filter({ hasText: /You pay Claude Max 20x/ });
+      const plan = page.locator('.page-frame:not([hidden]) .budget-plan-name').filter({ hasText: /Claude Max 20x/ });
       await expect(plan).toBeVisible({ timeout: 30_000 });
       await plan.evaluate((el) => el.closest('.card')?.scrollIntoView({ block: 'center' }));
+    },
+  },
+  {
+    // Usage, Tokens over time with the saved tokens split by tool.
+    name: 'ax-admin-detail-usage-chart-split', route: '/#/activity/usage',
+    ready: async (page) => {
+      const card = page.locator('.page-frame:not([hidden]) .usage-a-chart');
+      await expect(card.locator('.usage-bar-saved').first()).toBeVisible({ timeout: 30_000 });
+      await card.getByRole('radio', { name: 'Tool' }).click();
+      await expect(card.locator('.usage-chart-legend')).toContainText('ax_', { timeout: 10_000 });
+      await card.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+    },
+  },
+  {
+    // Usage, Plan limits: Claude's week and GitHub Copilot's quotas, as ax read them from the vendors.
+    name: 'ax-admin-detail-usage-plan-limits', route: '/#/activity/usage',
+    ready: async (page) => {
+      seedPlanReadings();
+      await page.reload();
+      await settled(page);
+      const card = page.locator('.page-frame:not([hidden]) .usage-a-limits');
+      await expect(card.getByText('Premium requests')).toBeVisible({ timeout: 30_000 });
+      await card.evaluate((el) => el.scrollIntoView({ block: 'center' }));
     },
   },
   {

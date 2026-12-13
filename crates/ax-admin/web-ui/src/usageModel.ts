@@ -548,7 +548,8 @@ export const breakdownLabel = (b: Breakdown): string => BREAKDOWN_LABELS[b];
 const GROUP_LABELS: Record<string, string> = {
   files: 'Files not read',
   cache: 'Repeated call, from the chat cache',
-  answer: 'Smaller answer than the files',
+  nomatch: 'Lookup found nothing',
+  answer: 'Answer that named no files',
   mcp: 'MCP',
   cli: 'CLI',
   unknown: 'Unknown (call without a session)',

@@ -1405,3 +1405,8 @@ details[open] > summary > .pf-chevron { transform: rotate(90deg); }
 
 .budget-week .limit-bar { grid-area: auto; }
 .limit-reset, .limit-when { font-size: var(--fs-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+
+/* Drill-downs on the Usage page: a name that opens more detail elsewhere. */
+.usage-board .link-button { appearance: none; background: none; border: 0; padding: 0; margin: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.usage-board .link-button:hover, .usage-board .link-button:focus-visible { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+.usage-board .thread-title.link-button { display: block; }

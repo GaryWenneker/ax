@@ -18,8 +18,9 @@
 //!
 //! The breakdowns split the same counting calls, so each one adds up to the
 //! period totals: by kind (`files`: the answer replaced reading files, `cache`:
-//! a repeated graph call answered from the chat cache, `answer`: any other
-//! graph answer), by transport (MCP or CLI), by agent (from the session the
+//! a repeated graph call answered from the chat cache, `nomatch`: a lookup that
+//! found nothing, `answer`: any other graph answer that named no files; the
+//! last two save nothing, because no file would have been read), by transport (MCP or CLI), by agent (from the session the
 //! call joined; `unknown` when the call carries no session) and by session.
 //! `flow` separates the directions: inbound is what ax's answers put into the
 //! agent's context (sent, and without ax); outbound is what the agent wrote to
@@ -60,6 +61,8 @@ pub struct CallRow {
     pub session_title: Option<String>,
     /// The answer was `[ax cache hit]`: a repeated graph call.
     pub cache_hit: bool,
+    /// The lookup found nothing (`(no matches)` in the answer).
+    pub no_match: bool,
     /// Tokens of the request the agent wrote, when the log kept it.
     pub request_tokens: Option<i64>,
 }
@@ -71,6 +74,8 @@ impl CallRow {
             "cache"
         } else if self.counterfactual_files.unwrap_or(0) > 0 {
             "files"
+        } else if self.no_match {
+            "nomatch"
         } else {
             "answer"
         }
@@ -421,7 +426,8 @@ macro_rules! columns {
          (SELECT s.agent FROM ax_session s WHERE s.session_id = mcp_call_log.session_id LIMIT 1), \
          session_id, \
          (SELECT s.title FROM ax_session s WHERE s.session_id = mcp_call_log.session_id LIMIT 1), \
-         COALESCE(response_preview LIKE '[ax cache hit]%', 0) != 0, \
+         CASE WHEN response_preview LIKE '[ax cache hit]%' THEN 1 \
+              WHEN response_preview LIKE '%(no matches)%' THEN 2 ELSE 0 END, \
          request_preview"
     };
 }
@@ -448,7 +454,7 @@ pub async fn call_log_summary(
         Option<String>,
         Option<String>,
         Option<String>,
-        bool,
+        i64,
         Option<String>,
     );
     let (rows, internal): (Vec<Row>, i64) = match scope {
@@ -516,7 +522,7 @@ pub async fn call_log_summary(
                 agent,
                 session_id,
                 session_title,
-                cache_hit,
+                answer_mark,
                 request,
             )| CallRow {
                 id,
@@ -533,7 +539,8 @@ pub async fn call_log_summary(
                 agent: agent.filter(|a| !a.is_empty()),
                 session_id: session_id.filter(|s| !s.is_empty()),
                 session_title: session_title.filter(|t| !t.is_empty()),
-                cache_hit,
+                cache_hit: answer_mark == 1,
+                no_match: answer_mark == 2,
                 request_tokens: request
                     .filter(|r| !r.is_empty())
                     .map(|r| crate::tokenizer::count_tokens(&r) as i64),
@@ -739,6 +746,22 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(other.calls, 0);
+    }
+
+    #[test]
+    fn a_lookup_that_found_nothing_is_its_own_kind() {
+        let row = CallRow {
+            no_match: true,
+            ..Default::default()
+        };
+        assert_eq!(row.kind(), "nomatch");
+        let files = CallRow {
+            no_match: true,
+            counterfactual_files: Some(2),
+            ..Default::default()
+        };
+        assert_eq!(files.kind(), "files");
+        assert_eq!(CallRow::default().kind(), "answer");
     }
 
     #[test]

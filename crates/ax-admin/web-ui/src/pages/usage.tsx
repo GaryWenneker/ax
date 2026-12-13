@@ -67,14 +67,16 @@ function Meter({ percent }: { percent: number }) {
   );
 }
 
-function Bars({ rows, unit }: { rows: { label: string; value: number; hint?: string }[]; unit: string }) {
+function Bars({ rows, unit, open }: { rows: { label: string; value: number; hint?: string }[]; unit: string; open?: (label: string) => void }) {
   const max = Math.max(1, ...rows.map((r) => r.value));
   return (
     <VirtualItems items={rows} what="rows">{(shown) => (<ul className="tool-bars usage-bars">
       {shown.map((row, index) => (
         <li key={row.label} style={{ animationDelay: `${index * 30}ms` }}>
           <span className="tool-bar">
-            <span className="tool-bar-name mono">{row.label}</span>
+            {open
+              ? <button type="button" className="tool-bar-name mono link-button" title={`Open the calls of ${row.label} in the call log`} onClick={() => open(row.label)}>{row.label}</button>
+              : <span className="tool-bar-name mono">{row.label}</span>}
             <span className="tool-bar-track"><span style={{ width: `${Math.round((row.value / max) * 100)}%` }} /></span>
             <span className="tool-bar-num num">{compact(row.value)}</span>
             <span className="tool-bar-meta">{row.hint ?? unit}</span>
@@ -194,6 +196,9 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
   const breakdown: Breakdown = BREAKDOWNS.includes(storedBreakdown) ? storedBreakdown : 'kind';
   const [storedSplit, setChartSplit] = usePersistentState<ChartSplit>('usage:chart-split', 'kind');
   const chartSplit: ChartSplit = CHART_SPLITS.includes(storedSplit) ? storedSplit : 'kind';
+  /** Drill-downs: a tool opens the call log on that tool, a session the Sessions page on it. */
+  const openTool = (tool: string) => nav.go('activity-logs', `tool:${tool}`);
+  const openSession = (id: string) => nav.go('memory-sessions', id);
   const latest = period === 'latest-100' || period === 'latest-500';
 
   const span = summary && summary.from !== null && summary.to !== null
@@ -201,10 +206,10 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
     : logsQ.result && !summary ? 'This ax answers no period totals; update ax to see them' : 'No calls in this period';
   const s = summary;
   const plan = budget?.settings?.plan ?? null;
-  const week = planWeek(limits);
+  const week = planUse(limits, plan);
   const apiMultiple = budget?.month ? apiValueMultiple(budget.month.spentUsd, plan) : null;
   const budgetTile = subscription && week
-    ? { value: `${Math.round(week.usedPercentage)}%`, label: 'of the plan week', hint: `${plan ? plan.name : 'your plan'}, according to Claude${budget?.month ? `; worth ${budgetMoney(budget.month.spentUsd, budget.settings)} at API prices` : ''}` }
+    ? { value: `${Math.round(week.usedPercentage)}%`, label: week.vendor === 'Claude' ? 'of the plan week' : `${week.label.toLowerCase()} used`, hint: `${plan ? plan.name : 'your plan'}, according to ${week.vendor}${budget?.month ? `; worth ${budgetMoney(budget.month.spentUsd, budget.settings)} at API prices` : ''}` }
     : subscription && budget?.month
     ? { value: budgetMoney(budget.month.spentUsd, budget.settings), label: 'worth at API prices', hint: `this month${apiMultiple !== null ? `, ${apiMultiple.toLocaleString(UI_LOCALE, { maximumFractionDigits: 1 })}× ${plan ? plan.name : 'the plan'}` : ''}; you pay the plan price` }
     : { value: budgetReading ? budgetReading.value : '–', label: budgetReading && budgetReading.label !== 'used' ? budgetReading.label : 'budget used', hint: budget?.amount ? `${budget.percentUsed != null ? `${Math.round(budget.percentUsed)}% ` : ''}of ${budget.amount} this month at list prices` : 'no monthly budget set' };
@@ -254,7 +259,7 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
           <>
             <PlanLimitsCard limits={limits} loading={limitsQ.loading && !limitsQ.result} unsupported={limitsUnsupported} range={limitRange} onRange={setLimitRange} className="usage-a-limits" />
             <ClaudeVsAxCard compare={limits?.compare ?? null} loading={limitsQ.loading && !limitsQ.result} className="usage-a-compare" />
-            <TopThreadsCard threads={limits?.threads ?? null} compare={limits?.compare ?? null} loading={limitsQ.loading && !limitsQ.result} className="usage-a-threads" />
+            <TopThreadsCard threads={limits?.threads ?? null} compare={limits?.compare ?? null} loading={limitsQ.loading && !limitsQ.result} className="usage-a-threads" onOpen={openSession} />
           </>
         )}
         {logs && (
@@ -283,7 +288,13 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
               ) : breakdown === 'flow' ? (
                 <FlowFacts summary={s} />
               ) : (
-                <SavingsTable groups={groupsFor(s, breakdown)} summary={s} what={breakdownLabel(breakdown).toLowerCase()} mono={breakdown === 'tool' || breakdown === 'session'} />
+                <SavingsTable
+                  groups={groupsFor(s, breakdown)}
+                  summary={s}
+                  what={breakdownLabel(breakdown).toLowerCase()}
+                  mono={breakdown === 'tool' || breakdown === 'session'}
+                  open={breakdown === 'tool' ? openTool : breakdown === 'session' ? openSession : undefined}
+                />
               )}
             </div>
           </PageCard>
@@ -384,7 +395,7 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
           <PageCard title="Busiest tools" description={`All ${(s?.calls ?? 0).toLocaleString(UI_LOCALE)} calls in this period, by tool, with the tokens their answers sent.`} className="usage-a-busy">
             <div className="card-body usage-scroll">
               {logsQ.loading ? <Skeleton lines={5} /> : !s || s.busiest.length === 0 ? <PageEmpty title="No calls yet" /> : (
-                <Bars rows={s.busiest.map((t) => ({ label: t.tool, value: t.calls, hint: `${compact(t.tokens)} tok` }))} unit="calls" />
+                <Bars rows={s.busiest.map((t) => ({ label: t.tool, value: t.calls, hint: `${compact(t.tokens)} tok` }))} unit="calls" open={openTool} />
               )}
             </div>
           </PageCard>
@@ -410,7 +421,7 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
 
 /** Month-to-date list-price cost next to the budget, in the budget's currency. */
 const BREAKDOWN_HINTS: Record<Breakdown, string> = {
-  kind: 'How each counting call saved: files it did not read, a repeated call from the chat cache, or a smaller answer.',
+  kind: 'How each counting call saved: files it did not read or a repeated call from the chat cache. A lookup that found nothing, or an answer that named no files, saves nothing: its tokens are plain use.',
   flow: 'Inbound is what ax put into the agent\'s context; outbound is what the agent wrote to ask.',
   tool: 'Only calls that count toward savings, per tool.',
   agent: 'Per agent, from the session the call joined.',
@@ -431,7 +442,7 @@ function groupsFor(s: CallSummary, b: Breakdown): SavingGroup[] {
 }
 
 /** One breakdown as a table; it adds up to the period's totals in the footer. */
-function SavingsTable({ groups, summary, what, mono }: { groups: SavingGroup[]; summary: CallSummary; what: string; mono: boolean }) {
+function SavingsTable({ groups, summary, what, mono, open }: { groups: SavingGroup[]; summary: CallSummary; what: string; mono: boolean; open?: ((key: string) => void) | undefined }) {
   if (groups.length === 0) return <PageEmpty title="This ax does not split savings this way yet" />;
   return (
     <VirtualItems items={groups} what={what}>{(shown) => (
@@ -442,7 +453,9 @@ function SavingsTable({ groups, summary, what, mono }: { groups: SavingGroup[]; 
         <tbody>
           {shown.map((g) => (
             <tr key={g.key}>
-              <th scope="row" className={mono ? 'mono usage-group' : 'usage-group'} title={g.key}>{g.label}</th>
+              <th scope="row" className={mono ? 'mono usage-group' : 'usage-group'} title={g.key}>
+                {open && g.key !== 'none' && g.key !== 'other' ? <button type="button" className="link-button" onClick={() => open(g.key)}>{g.label}</button> : g.label}
+              </th>
               <td className="num">{g.calls.toLocaleString(UI_LOCALE)}</td>
               <td className="num">{compact(g.sent)}</td>
               <td className="num">{compact(g.withoutAx)}</td>
@@ -481,18 +494,29 @@ function FlowFacts({ summary }: { summary: CallSummary }) {
   );
 }
 
-/** The week window Claude reported for the plan, if a reading arrived. */
-function planWeek(limits: PlanLimits | null) {
-  return limits?.windows.find((w) => w.window === 'seven_day') ?? null;
+/** How much of the plan is used, as its vendor reports it: Claude's week, or Copilot's premium requests this month. */
+interface PlanUse { label: string; usedPercentage: number; resetsAt: number | null; vendor: string }
+
+function planUse(limits: PlanLimits | null, plan: SubscriptionPlan | null): PlanUse | null {
+  if (plan?.vendor === 'copilot') {
+    const q = limits?.vendors.find((v) => v.vendor === 'copilot')?.quotas.find((x) => x.quota === 'premium_interactions');
+    return q && !q.unlimited && q.usedPercentage !== null && (q.entitlement ?? 0) > 0
+      ? { label: 'Premium requests', usedPercentage: q.usedPercentage, resetsAt: q.resetsAt, vendor: 'GitHub' }
+      : null;
+  }
+  const w = limits?.windows.find((x) => x.window === 'seven_day');
+  return w ? { label: 'This week', usedPercentage: w.usedPercentage, resetsAt: w.resetsAt, vendor: 'Claude' } : null;
 }
 
+const vendorWord = (plan: SubscriptionPlan | null): string => (plan?.vendor === 'copilot' ? 'GitHub' : 'Claude');
+
 /**
- * On a subscription: what you pay, the plan's week as Claude reports it, and
+ * On a subscription: what you pay, the plan's use as its vendor reports it, and
  * this month's calls at API list prices, with the API budget as advice. One
  * comparison per line, so no two multiples compete.
  */
 function SubscriptionBudget({ budget, plan, week, canEdit, onUndo }: {
-  budget: Budget; plan: SubscriptionPlan | null; week: ReturnType<typeof planWeek>; canEdit: boolean; onUndo: () => void;
+  budget: Budget; plan: SubscriptionPlan | null; week: PlanUse | null; canEdit: boolean; onUndo: () => void;
 }) {
   const m = budget.month;
   const settings = budget.settings;
@@ -510,13 +534,13 @@ function SubscriptionBudget({ budget, plan, week, canEdit, onUndo }: {
         </div>
         {week ? (
           <div className={`budget-week budget-week--${tone}`}>
-            <span className="budget-kicker">This week</span>
+            <span className="budget-kicker">{week.label}</span>
             <span className="limit-bar" aria-hidden="true"><span style={{ width: `${Math.min(100, Math.max(0, week.usedPercentage))}%` }} /></span>
             <strong className="num">{pctLabel(week.usedPercentage)}</strong>
-            <span className="hint">{week.resetsAt !== null ? `resets ${new Date(week.resetsAt).toLocaleString(UI_LOCALE, { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` : 'according to Claude'}</span>
+            <span className="hint">{week.resetsAt !== null ? `resets ${new Date(week.resetsAt).toLocaleString(UI_LOCALE, { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` : `according to ${week.vendor}`}</span>
           </div>
         ) : (
-          <p className="hint">No reading from Claude yet. ax asks Claude for the plan's use every 10 minutes while it runs.</p>
+          <p className="hint">No reading from {vendorWord(plan)} yet. ax asks {vendorWord(plan)} for the plan's use every 10 minutes while it runs.</p>
         )}
       </section>
       {m && (
@@ -714,7 +738,8 @@ const PAD = { left: 46, right: 50, top: 10, bottom: 24 };
  * the left, with the running total of saved tokens as a line on the right axis.
  * Drawn at the real pixel size so the axis text stays sharp and unstretched.
  */
-const SERIES_COLORS = ['#3fb950', '#d29922', '#a371f7', '#f0883e', '#db61a2', '#8b949e'];
+/** Saved tokens stay green; each series a clearly different green or teal, "Other" grey-green. */
+const SERIES_COLORS = ['#3fb950', '#a6f4b0', '#1b7c3a', '#2fc5b0', '#d2e95a', '#6f8f78'];
 
 function SavingsChart({ buckets, split }: { buckets: readonly SummaryBucket[]; split: ChartSplit }) {
   const [hover, setHover] = useState<number | null>(null);

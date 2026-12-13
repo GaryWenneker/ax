@@ -197,7 +197,7 @@ export function ClaudeVsAxCard({ compare, loading, className }: { compare: Compa
 }
 
 /** ax's sessions by token share, like Claude's own thread view. */
-export function TopThreadsCard({ threads, compare, loading, className }: { threads: Threads | null; compare: Compare | null; loading: boolean; className: string }) {
+export function TopThreadsCard({ threads, compare, loading, className, onOpen }: { threads: Threads | null; compare: Compare | null; loading: boolean; className: string; onOpen?: (sessionId: string) => void }) {
   const rows = threads?.top ?? [];
   return (
     <PageCard
@@ -213,7 +213,9 @@ export function TopThreadsCard({ threads, compare, loading, className }: { threa
                 {shown.map((t) => (
                   <li key={t.sessionId} className="thread-row">
                     <span className="thread-name" title={`${threadTitle(t)}\nSession ${t.sessionId}${t.project ? `\n${t.project}` : ''}`}>
-                      <span className="thread-title">{threadTitle(t)}</span>
+                      {onOpen
+                        ? <button type="button" className="thread-title link-button" title={`Open session ${t.sessionId}`} onClick={() => onOpen(t.sessionId)}>{threadTitle(t)}</button>
+                        : <span className="thread-title">{threadTitle(t)}</span>}
                       <span className="thread-id mono">{t.project ? t.project.split('/').filter(Boolean).pop() : t.sessionId.slice(0, 8)}</span>
                     </span>
                     <span className="thread-bar" aria-hidden="true"><span style={{ width: `${Math.round((t.tokens / Math.max(1, rows[0]?.tokens ?? 1)) * 100)}%` }} /></span>
