@@ -37,6 +37,8 @@
   --warn: #f5c35b;
   --danger: #ff7a7a;
   --info: #7cc7ff;
+  /* Tokens ax sent into the agent's context: a cost, so a warm red against the green savings. */
+  --sent: #ff5d4d;
 
   /* Type */
   --font-display: 'Oxanium Variable', 'Oxanium', system-ui, sans-serif;
@@ -120,6 +122,7 @@
   --warn: #805200;
   --danger: #b3261e;
   --info: #0b5c96;
+  --sent: #c8321f;
 }
 :root[data-theme='light'][data-accent='vscode'] { --accent: #0b5cad; --accent-dim: #2a73c0; --accent-ink: #ffffff; }
 :root[data-theme='light'][data-accent='cursor'] { --accent: #1f6578; --accent-dim: #33798c; --accent-ink: #ffffff; }

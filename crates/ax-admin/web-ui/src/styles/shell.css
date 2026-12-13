@@ -774,7 +774,7 @@ fieldset.drawer-editor { border: 0; margin: 0; min-width: 0; }
 
 .log-savings { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
 .log-savings-bar { display: flex; height: 6px; gap: 2px; }
-.log-savings-sent { background: var(--info); min-width: 2px; }
+.log-savings-sent { background: var(--sent); min-width: 2px; }
 .log-savings-saved { background: var(--ok); }
 .log-savings-none { margin-top: 10px; }
 
@@ -785,11 +785,11 @@ fieldset.drawer-editor { border: 0; margin: 0; min-width: 0; }
 .savings-head .meter { width: 104px; height: 104px; flex-shrink: 0; }
 .savings-chart { margin: 0; }
 .savings-chart svg { display: block; width: 100%; height: 96px; }
-.savings-sent { fill: color-mix(in srgb, var(--info) 55%, transparent); }
+.savings-sent { fill: color-mix(in srgb, var(--sent) 70%, transparent); }
 .savings-saved { fill: color-mix(in srgb, var(--ok) 70%, transparent); }
 .savings-caption { display: flex; justify-content: space-between; gap: 12px; margin-top: 4px; font-size: 11px; }
 .dot--saved { background: var(--ok); }
-.dot--sent { background: var(--info); }
+.dot--sent { background: var(--sent); }
 
 /* ---------- Call log: one wide table, details open in place ---------- */
 .page--fill.log-page > .log-card { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
@@ -1071,14 +1071,14 @@ fieldset.drawer-editor { border: 0; margin: 0; min-width: 0; }
 .usage-chart-plot > svg { position: absolute; inset: 0; display: block; }
 .usage-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; flex-shrink: 0; }
 .usage-swatch--saved { background: color-mix(in srgb, var(--ok) 75%, transparent); }
-.usage-swatch--sent { background: color-mix(in srgb, var(--info) 60%, transparent); }
+.usage-swatch--sent { background: color-mix(in srgb, var(--sent) 80%, transparent); }
 .usage-swatch--line { height: 2px; border-radius: 1px; background: var(--text-hi); }
 .usage-grid-line { stroke: var(--border); stroke-width: 1; stroke-dasharray: 2 4; }
 .usage-axis-line { stroke: var(--border-hi, var(--border)); stroke-width: 1; }
 .usage-axis { fill: var(--text-dim); font-family: var(--font-mono); font-size: 10px; }
-.usage-bar-sent { fill: color-mix(in srgb, var(--info) 55%, transparent); }
+.usage-bar-sent { fill: color-mix(in srgb, var(--sent) 70%, transparent); }
 .usage-bar-saved { fill: color-mix(in srgb, var(--ok) 70%, transparent); }
-.usage-bar--on .usage-bar-sent { fill: var(--info); }
+.usage-bar--on .usage-bar-sent { fill: var(--sent); }
 .usage-bar--on .usage-bar-saved { fill: var(--ok); }
 .usage-bar-hit { fill: transparent; cursor: crosshair; outline: none; }
 .usage-bar--on .usage-bar-hit { fill: color-mix(in srgb, var(--text-hi) 5%, transparent); }
