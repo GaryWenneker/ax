@@ -5,7 +5,7 @@ import { useActiveConnection } from '../activeConnection';
 import Badge from '../components/Badge';
 import ConfirmDialog from '../components/ConfirmDialog';
 import {
-  SAVINGS_PERIODS, axisTicks, compact, cumulativeSaved, periodLabel,
+  SAVINGS_PERIODS, MORE_SAVINGS_PERIODS, ALL_SAVINGS_PERIODS, latestCount, axisTicks, compact, cumulativeSaved, periodLabel,
   type SavingsPeriod,
 } from '../logModel';
 import { ClaudeVsAxCard, PlanLimitsCard, TopThreadsCard } from '../components/planLimits';
@@ -158,9 +158,10 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
   const costQ = useQuery(has('ax_cost') ? 'ax_cost' : 'ax_tool_economics', has('ax_cost') || has('ax_tool_economics') ? NO_ARGS : null, { refreshMs: 60_000 });
   const adviceQ = useQuery('ax_optimization_advice', has('ax_optimization_advice') ? NO_ARGS : null, { refreshMs: 120_000 });
   const [storedPeriod, setPeriod] = usePersistentState<SavingsPeriod>('usage:savings-period', 'latest-500');
-  const period: SavingsPeriod = SAVINGS_PERIODS.includes(storedPeriod) ? storedPeriod : 'latest-500';
+  const period: SavingsPeriod = ALL_SAVINGS_PERIODS.includes(storedPeriod) ? storedPeriod : 'latest-500';
+  const [range, setRange] = usePersistentState<{ from: string; to: string }>('usage:savings-range', { from: isoDay(Date.now() - 30 * 86_400_000), to: isoDay(Date.now()) });
   // ax totals the period over every call; the page no longer adds up one page of the log.
-  const logArgs = useMemo(() => summaryArgs(period, Date.now()), [period]);
+  const logArgs = useMemo(() => summaryArgs(period, Date.now(), range), [period, range]);
   const logsQ = useQuery('ax_logs', has('ax_logs') ? logArgs : null, { refreshMs: 30_000 });
   const [storedRange, setLimitRange] = usePersistentState<LimitRange>('usage:limits-range', '30d');
   const limitRange: LimitRange = LIMIT_RANGES.includes(storedRange) ? storedRange : '30d';
@@ -199,10 +200,10 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
   /** Drill-downs: a tool opens the call log on that tool, a session the Sessions page on it. */
   const openTool = (tool: string) => nav.go('activity-logs', `tool:${tool}`);
   const openSession = (id: string) => nav.go('memory-sessions', id);
-  const latest = period === 'latest-100' || period === 'latest-500';
+  const latest = latestCount(period) !== null;
 
   const span = summary && summary.from !== null && summary.to !== null
-    ? `${latest ? `Latest ${summary.calls.toLocaleString(UI_LOCALE)} calls` : `${periodLabel(period)}: all ${summary.calls.toLocaleString(UI_LOCALE)} calls`}, from ${when(summary.from)} to ${when(summary.to)}`
+    ? `${latest ? `Latest ${summary.calls.toLocaleString(UI_LOCALE)} calls` : `${period === 'custom' ? `${range.from} to ${range.to}` : periodLabel(period)}: all ${summary.calls.toLocaleString(UI_LOCALE)} calls`}, from ${when(summary.from)} to ${when(summary.to)}`
     : logsQ.result && !summary ? 'This ax answers no period totals; update ax to see them' : 'No calls in this period';
   const s = summary;
   const plan = budget?.settings?.plan ?? null;
@@ -222,7 +223,7 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
         subtitle="Budget, tokens and what the graph saved agents from reading. Every card scrolls on its own."
         actions={logs ? (
           <>
-            <Segmented label="Savings period" value={period} options={SAVINGS_PERIODS} render={periodLabel} onChange={setPeriod} />
+            <PeriodPicker period={period} onPeriod={setPeriod} range={range} onRange={setRange} />
             <button type="button" className="btn btn-subtle btn-sm" onClick={() => nav.go('activity-logs')}>Call log <Icon name="arrow-right" /></button>
           </>
         ) : undefined}
@@ -443,6 +444,43 @@ function groupsFor(s: CallSummary, b: Breakdown): SavingGroup[] {
     case 'transport': return s.byTransport;
     case 'flow': return [];
   }
+}
+
+const isoDay = (ms: number): string => {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
+/**
+ * The period every card that totals calls follows: the common choices as buttons, the rest
+ * (other call counts, this month, 90 days, this year, 2 years, a custom range) in a list next to
+ * them, and two dates for the custom range.
+ */
+function PeriodPicker({ period, onPeriod, range, onRange }: {
+  period: SavingsPeriod; onPeriod: (p: SavingsPeriod) => void; range: { from: string; to: string }; onRange: (r: { from: string; to: string }) => void;
+}) {
+  const more = MORE_SAVINGS_PERIODS.includes(period);
+  return (
+    <div className="usage-period">
+      <Segmented label="Period" value={more ? ('' as SavingsPeriod) : period} options={SAVINGS_PERIODS} render={periodLabel} onChange={onPeriod} />
+      <select className={`settings-input usage-period-more${more ? ' usage-period-more--on' : ''}`} aria-label="More periods" value={more ? period : ''} onChange={(e) => e.target.value && onPeriod(e.target.value as SavingsPeriod)}>
+        <option value="">More…</option>
+        <optgroup label="Calls">
+          {MORE_SAVINGS_PERIODS.filter((p) => latestCount(p) !== null).map((p) => <option key={p} value={p}>{periodLabel(p)}</option>)}
+        </optgroup>
+        <optgroup label="Time">
+          {MORE_SAVINGS_PERIODS.filter((p) => latestCount(p) === null).map((p) => <option key={p} value={p}>{periodLabel(p)}</option>)}
+        </optgroup>
+      </select>
+      {period === 'custom' && (
+        <span className="usage-period-range">
+          <input type="date" className="settings-input" aria-label="From" value={range.from} max={range.to} onChange={(e) => e.target.value && onRange({ ...range, from: e.target.value })} />
+          <span className="hint">to</span>
+          <input type="date" className="settings-input" aria-label="To" value={range.to} min={range.from} onChange={(e) => e.target.value && onRange({ ...range, to: e.target.value })} />
+        </span>
+      )}
+    </div>
+  );
 }
 
 /** One breakdown as a table; it adds up to the period's totals in the footer. */

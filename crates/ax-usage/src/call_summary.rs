@@ -37,6 +37,8 @@ pub enum CallScope {
     Latest(i64),
     /// Every call at or after this Unix ms.
     Since(i64),
+    /// Every call at or after the first Unix ms and before the second.
+    Between(i64, i64),
 }
 
 /// One row of the call log, as far as the summary needs it.
@@ -558,7 +560,9 @@ macro_rules! columns {
          (SELECT s.agent FROM ax_session s WHERE s.session_id = mcp_call_log.session_id LIMIT 1), \
          session_id, \
          (SELECT s.title FROM ax_session s WHERE s.session_id = mcp_call_log.session_id LIMIT 1), \
-         response_preview, \
+         CASE WHEN savings_eligible != 0 OR COALESCE(tokens_saved_est, 0) > 0 \
+                   OR COALESCE(counterfactual_tokens_est, 0) > response_tokens_est \
+              THEN response_preview END, \
          request_preview"
     };
 }
@@ -612,23 +616,30 @@ pub async fn call_log_summary(
             .map_err(|e| e.to_string())?;
             (rows, internal)
         }
-        CallScope::Since(from_ms) => {
+        CallScope::Since(_) | CallScope::Between(..) => {
+            let (from_ms, until_ms) = match scope {
+                CallScope::Between(from, until) => (from, until),
+                CallScope::Since(from) => (from, i64::MAX),
+                CallScope::Latest(_) => unreachable!(),
+            };
             let rows = sqlx::query_as(concat!(
                 "SELECT ",
                 columns!(),
-                " FROM mcp_call_log WHERE project = ? AND internal = 0 AND created_at >= ? ORDER BY id DESC"
+                " FROM mcp_call_log WHERE project = ? AND internal = 0 AND created_at >= ? AND created_at < ? ORDER BY id DESC"
             ))
             .bind(project)
             .bind(from_ms)
+            .bind(until_ms)
             .fetch_all(&pool)
             .await
             .map_err(|e| e.to_string())?;
             let internal: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM mcp_call_log
-                 WHERE project = ? AND internal != 0 AND created_at >= ?",
+                 WHERE project = ? AND internal != 0 AND created_at >= ? AND created_at < ?",
             )
             .bind(project)
             .bind(from_ms)
+            .bind(until_ms)
             .fetch_one(&pool)
             .await
             .map_err(|e| e.to_string())?;

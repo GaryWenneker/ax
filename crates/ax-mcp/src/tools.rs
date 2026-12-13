@@ -854,14 +854,19 @@ async fn logs_tool(ax: &Ax, params: Value) -> Result<Value, String> {
 }
 
 /// `ax_logs` with `summary`: the Usage page's figures over every call of a
-/// period (`since`, Unix ms) or of the latest `latest` calls, computed here
+/// period (`since`, Unix ms, with an optional `until`) or of the latest `latest` calls, computed here
 /// instead of from one page of the log.
 async fn logs_summary(project: &str, summary: &Value) -> Result<Value, String> {
     use ax_usage::call_summary::{call_log_summary, CallScope};
     let since = summary.get("since").and_then(Value::as_i64);
     let latest = summary.get("latest").and_then(Value::as_i64);
+    let until = summary.get("until").and_then(Value::as_i64);
     let scope = match (since, latest) {
-        (Some(ms), None) => CallScope::Since(ms),
+        (Some(ms), None) => match until {
+            Some(end) if end > ms => CallScope::Between(ms, end),
+            Some(_) => return Err("summary until must be after since".into()),
+            None => CallScope::Since(ms),
+        },
         (None, Some(n)) if n > 0 => CallScope::Latest(n),
         _ => {
             return Err(

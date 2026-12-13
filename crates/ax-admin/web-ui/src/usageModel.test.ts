@@ -320,6 +320,16 @@ test('periods ask ax for every call since a time, or for the latest calls', () =
   assert.deepEqual(summaryArgs('latest-500', now), { summary: { latest: 500, buckets: 24 } });
   assert.deepEqual(summaryArgs('today', now), { summary: { since: new Date(2026, 11, 12).getTime(), buckets: 24 } });
   assert.deepEqual(summaryArgs('week', now), { summary: { since: now - 7 * 24 * 3600_000, buckets: 28 } });
+  assert.deepEqual(summaryArgs('latest-5000', now), { summary: { latest: 5000, buckets: 48 } });
+  assert.deepEqual(summaryArgs('this-month', now), { summary: { since: new Date(2026, 11, 1).getTime(), buckets: 30 } });
+  assert.deepEqual(summaryArgs('this-year', now), { summary: { since: new Date(2026, 0, 1).getTime(), buckets: 52 } });
+  assert.deepEqual(summaryArgs('all', now), { summary: { since: 0, buckets: 60 } });
+  assert.deepEqual(
+    summaryArgs('custom', now, { from: '2026-11-01', to: '2026-11-30' }),
+    { summary: { since: new Date(2026, 10, 1).getTime(), until: new Date(2026, 11, 1).getTime(), buckets: 30 } },
+    'a custom range runs through the end of its last day',
+  );
+  assert.deepEqual(summaryArgs('custom', now, { from: '2026-12-05', to: '2026-12-01' }), { summary: { since: now - 7 * 24 * 3600_000, buckets: 28 } }, 'a reversed range falls back to 7 days');
 });
 
 test('a plan found on the machine is read with where billing came from', () => {

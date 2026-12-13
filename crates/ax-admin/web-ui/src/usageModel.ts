@@ -3,6 +3,7 @@
 
 type Fields = Record<string, unknown>;
 import { UI_LOCALE } from './locale.ts';
+import { latestCount, periodStart, type SavingsPeriod } from './logModel.ts';
 const fields = (v: unknown): Fields => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Fields) : {});
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
@@ -668,14 +669,34 @@ export function callSummaryFrom(structured: unknown): CallSummary | null {
   };
 }
 
-/** Which calls a period covers, as `ax_logs` `summary` arguments. Today starts at local midnight; 7 days is the last 168 hours. */
-export function summaryArgs(period: 'latest-100' | 'latest-500' | 'today' | 'week', now: number): Record<string, unknown> {
-  switch (period) {
-    case 'latest-100': return { summary: { latest: 100, buckets: 24 } };
-    case 'latest-500': return { summary: { latest: 500, buckets: 24 } };
-    case 'today': return { summary: { since: new Date(new Date(now).setHours(0, 0, 0, 0)).getTime(), buckets: 24 } };
-    case 'week': return { summary: { since: now - 7 * 24 * 3600_000, buckets: 28 } };
+/**
+ * Which calls a period covers, as `ax_logs` `summary` arguments. Today, this month and this year
+ * follow the local calendar; the others count back from now. A custom range runs from the start of
+ * its first day to the end of its last (`range`, local `YYYY-MM-DD`). The timeline gets more slices
+ * the longer the period, so a year still shows its weeks.
+ */
+export function summaryArgs(period: SavingsPeriod, now: number, range?: { from: string; to: string }): Record<string, unknown> {
+  const n = latestCount(period);
+  if (n !== null) return { summary: { latest: n, buckets: n >= 1000 ? 48 : 24 } };
+  if (period === 'custom') {
+    const from = range ? localDay(range.from) : null;
+    const to = range ? localDay(range.to) : null;
+    if (from === null || to === null || to < from) return { summary: { since: now - 7 * 24 * 3600_000, buckets: 28 } };
+    const until = to + 24 * 3600_000;
+    const days = Math.round((until - from) / (24 * 3600_000));
+    return { summary: { since: from, until, buckets: Math.min(60, Math.max(12, days)) } };
   }
+  const since = periodStart(period, now) ?? 0;
+  const buckets = period === 'today' ? 24 : period === 'week' ? 28 : period === 'year' || period === 'this-year' ? 52 : period === 'two-years' || period === 'all' ? 60 : 30;
+  return { summary: { since, buckets } };
+}
+
+/** Local midnight of `YYYY-MM-DD`, or null when it is not a date. */
+export function localDay(text: string): number | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+  if (!m) return null;
+  const t = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime();
+  return Number.isNaN(t) ? null : t;
 }
 
 /** `part / whole` as a whole percentage; 0 when there is no whole. */

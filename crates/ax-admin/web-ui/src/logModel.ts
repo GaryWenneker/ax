@@ -235,16 +235,55 @@ export function savingsOverTime(entries: readonly LogEntry[], buckets = 24): Sav
 }
 
 /** Which calls the savings card covers. */
-export type SavingsPeriod = 'latest-100' | 'latest-500' | 'today' | 'week';
+export type SavingsPeriod =
+  | 'latest-100' | 'latest-500' | 'latest-1000' | 'latest-5000'
+  | 'today' | 'week' | 'month' | 'this-month' | 'quarter' | 'year' | 'this-year' | 'two-years' | 'all' | 'custom';
 
-export const SAVINGS_PERIODS: readonly SavingsPeriod[] = ['latest-100', 'latest-500', 'today', 'week'];
+/** The choices shown as buttons; the rest sit in the "More" list next to them. */
+export const SAVINGS_PERIODS: readonly SavingsPeriod[] = ['latest-500', 'today', 'week', 'month', 'year', 'all'];
+export const MORE_SAVINGS_PERIODS: readonly SavingsPeriod[] = ['latest-100', 'latest-1000', 'latest-5000', 'this-month', 'quarter', 'this-year', 'two-years', 'custom'];
+export const ALL_SAVINGS_PERIODS: readonly SavingsPeriod[] = [...SAVINGS_PERIODS, ...MORE_SAVINGS_PERIODS];
+
+/** The number of calls of a "latest" period, or null for a period of time. */
+export function latestCount(period: SavingsPeriod): number | null {
+  const m = /^latest-(\d+)$/.exec(period);
+  return m ? Number(m[1]) : null;
+}
+
+const DAY = 24 * 3600_000;
+
+/** Where a period of time starts (Unix ms, local calendar for today, this month and this year); null for a count of calls or a custom range. */
+export function periodStart(period: SavingsPeriod, now: number): number | null {
+  const d = new Date(now);
+  switch (period) {
+    case 'today': return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    case 'week': return now - 7 * DAY;
+    case 'month': return now - 30 * DAY;
+    case 'this-month': return new Date(d.getFullYear(), d.getMonth(), 1).getTime();
+    case 'quarter': return now - 90 * DAY;
+    case 'year': return now - 365 * DAY;
+    case 'this-year': return new Date(d.getFullYear(), 0, 1).getTime();
+    case 'two-years': return now - 730 * DAY;
+    case 'all': return 0;
+    default: return null;
+  }
+}
 
 export function periodLabel(period: SavingsPeriod): string {
+  const n = latestCount(period);
+  if (n !== null) return `Last ${n.toLocaleString('en-US')} calls`;
   switch (period) {
-    case 'latest-100': return 'Last 100 calls';
-    case 'latest-500': return 'Last 500 calls';
     case 'today': return 'Today';
     case 'week': return '7 days';
+    case 'month': return '30 days';
+    case 'this-month': return 'This month';
+    case 'quarter': return '90 days';
+    case 'year': return '12 months';
+    case 'this-year': return 'This year';
+    case 'two-years': return '2 years';
+    case 'all': return 'All time';
+    case 'custom': return 'Custom range…';
+    default: return period;
   }
 }
 
@@ -262,12 +301,12 @@ export function savingsWindow(loaded: readonly LogEntry[], period: SavingsPeriod
   const sorted = [...loaded].sort((a, b) => b.at - a.at);
   let entries: LogEntry[];
   let truncated = false;
-  if (period === 'latest-100' || period === 'latest-500') {
-    const n = period === 'latest-100' ? 100 : 500;
+  const n = latestCount(period);
+  if (n !== null) {
     entries = sorted.slice(0, n);
     truncated = sorted.length < n && hasMore;
   } else {
-    const start = period === 'today' ? new Date(new Date(now).setHours(0, 0, 0, 0)).getTime() : now - 7 * 24 * 3600_000;
+    const start = periodStart(period, now) ?? 0;
     entries = sorted.filter((e) => e.at >= start);
     const oldest = sorted[sorted.length - 1];
     truncated = hasMore && oldest !== undefined && oldest.at > start;
