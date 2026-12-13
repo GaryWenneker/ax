@@ -1589,6 +1589,24 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
     },
   },
   {
+    // Usage, the Budget card on a subscription: the plan ax found in ~/.claude.json.
+    name: 'ax-admin-detail-usage-budget-plan', route: '/#/activity/usage',
+    ready: async (page) => {
+      const plan = page.locator('.page-frame:not([hidden]) .budget-amount').filter({ hasText: /You pay Claude Max 20x/ });
+      await expect(plan).toBeVisible({ timeout: 30_000 });
+      await plan.evaluate((el) => el.closest('.card')?.scrollIntoView({ block: 'center' }));
+    },
+  },
+  {
+    // Usage, the savings split by kind: files not read, cache hits, smaller answers.
+    name: 'ax-admin-detail-usage-breakdown', route: '/#/activity/usage',
+    ready: async (page) => {
+      const card = page.locator('.page-frame:not([hidden])').getByRole('heading', { name: 'Where the savings come from' });
+      await expect(card).toBeVisible({ timeout: 30_000 });
+      await card.evaluate((el) => el.closest('.card')?.scrollIntoView({ block: 'center' }));
+    },
+  },
+  {
     name: 'ax-admin-detail-workflow-designer', route: '/#/agents/workflows',
     ready: async (page) => {
       const row = page.getByRole('row').filter({ hasText: 'e2e-release' }).first();

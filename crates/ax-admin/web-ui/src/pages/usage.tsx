@@ -14,6 +14,7 @@ import { AdviceItem, BudgetReset, ImportNow, MonthSavingsFacts, MonthUsageBlock,
 import {
   adviceFrom, apiValueMultiple, budgetDraftFrom, budgetDraftProblem, budgetFrom, budgetMoney, budgetSetArgs, callSummaryFrom, economicsFrom, hasMonthUsage, hasSessionUse, importFrom,
   meterReading, money, monthSavingsFrom, monthUsageFrom, overBudgetUsd, percentOf, summaryArgs,
+  BREAKDOWNS, breakdownLabel, toolGroups, type Breakdown, type CallSummary, type SavingGroup,
   type Billing, type Budget, type BudgetCurrency, type BudgetDraft, type Economics, type SubscriptionPlan,
 } from '../usageModel';
 import { useModeAllows, useNavigation, usePersistentState, useQuery, useStore, useToast } from '../store/hooks';
@@ -154,6 +155,8 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
   const canEditBudget = proMode && has('ax_budget') && budget?.settings != null;
   const logs = has('ax_logs');
   const subscription = budget?.settings?.billing === 'subscription';
+  const [storedBreakdown, setBreakdown] = usePersistentState<Breakdown>('usage:breakdown', 'kind');
+  const breakdown: Breakdown = BREAKDOWNS.includes(storedBreakdown) ? storedBreakdown : 'kind';
   const latest = period === 'latest-100' || period === 'latest-500';
 
   const span = summary && summary.from !== null && summary.to !== null
@@ -226,38 +229,19 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
         )}
 
         {logs && (
-          <PageCard title="Savings per tool" description="Only calls that count toward savings." className="usage-a-tools">
+          <PageCard
+            title="Where the savings come from"
+            description={breakdownHint(breakdown)}
+            className="usage-a-tools"
+            actions={<Segmented label="Split savings by" value={breakdown} options={BREAKDOWNS} render={breakdownLabel} onChange={setBreakdown} />}
+          >
             <div className="card-body usage-scroll">
-              {logsQ.loading ? <Skeleton lines={5} /> : !s || s.perTool.length === 0 ? (
+              {logsQ.loading ? <Skeleton lines={5} /> : !s || s.countingCalls === 0 ? (
                 <PageEmpty title="No savings measured in this period"><span className="hint">Savings are counted for graph answers that replace reading files, such as explore, node and search.</span></PageEmpty>
+              ) : breakdown === 'flow' ? (
+                <FlowFacts summary={s} />
               ) : (
-                <VirtualItems items={s.perTool} what="tools">{(shown) => (<table className="usage-table">
-                  <thead>
-                    <tr><th scope="col">Tool</th><th scope="col">Calls</th><th scope="col">Sent</th><th scope="col">Without ax</th><th scope="col">Saved</th><th scope="col">% saved</th></tr>
-                  </thead>
-                  <tbody>
-                    {shown.map((t) => (
-                      <tr key={t.tool}>
-                        <th scope="row" className="mono">{t.tool}</th>
-                        <td className="num">{t.calls.toLocaleString(UI_LOCALE)}</td>
-                        <td className="num">{compact(t.sent)}</td>
-                        <td className="num">{compact(t.withoutAx)}</td>
-                        <td className="num ok-text">{compact(t.saved)}</td>
-                        <td className="num"><span className="usage-pct"><span className="usage-pct-bar"><span style={{ width: `${Math.round(Math.min(100, t.percent))}%` }} /></span>{Math.round(t.percent)}%</span></td>
-                      </tr>
-                    ))}
-                  </tbody>
-                  <tfoot>
-                    <tr>
-                      <th scope="row">All</th>
-                      <td className="num">{s.countingCalls.toLocaleString(UI_LOCALE)}</td>
-                      <td className="num">{compact(s.sent)}</td>
-                      <td className="num">{compact(s.withoutAx)}</td>
-                      <td className="num ok-text">{compact(s.saved)}</td>
-                      <td className="num">{pct(s.saved, s.withoutAx)}%</td>
-                    </tr>
-                  </tfoot>
-                </table>)}</VirtualItems>
+                <SavingsTable groups={groupsFor(s, breakdown)} summary={s} what={breakdownLabel(breakdown).toLowerCase()} mono={breakdown === 'tool' || breakdown === 'session'} />
               )}
             </div>
           </PageCard>
@@ -284,7 +268,7 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
           <PageCard
             title="Budget"
             description={subscription
-              ? `You pay ${plan ? plan.name : 'a subscription'}: usage is the share of the plan's limits Claude reports. API list prices are shown for reference only.`
+              ? 'Your plan, and how much of it Claude says is used.'
               : 'This month\'s model calls at API list prices, against this project\'s budget.'}
             className="usage-a-budget"
             actions={canEditBudget ? (
@@ -380,6 +364,78 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
 }
 
 /** Month-to-date list-price cost next to the budget, in the budget's currency. */
+const BREAKDOWN_HINTS: Record<Breakdown, string> = {
+  kind: 'How each counting call saved: files it did not read, a repeated call from the chat cache, or a smaller answer.',
+  flow: 'Inbound is what ax put into the agent\'s context; outbound is what the agent wrote to ask.',
+  tool: 'Only calls that count toward savings, per tool.',
+  agent: 'Per agent, from the session the call joined.',
+  session: 'The sessions that saved most in this period.',
+  transport: 'Calls through the MCP server against calls from the ax command line.',
+};
+const breakdownHint = (b: Breakdown): string => BREAKDOWN_HINTS[b];
+
+function groupsFor(s: CallSummary, b: Breakdown): SavingGroup[] {
+  switch (b) {
+    case 'kind': return s.byKind;
+    case 'tool': return toolGroups(s.perTool);
+    case 'agent': return s.byAgent;
+    case 'session': return s.bySession;
+    case 'transport': return s.byTransport;
+    case 'flow': return [];
+  }
+}
+
+/** One breakdown as a table; it adds up to the period's totals in the footer. */
+function SavingsTable({ groups, summary, what, mono }: { groups: SavingGroup[]; summary: CallSummary; what: string; mono: boolean }) {
+  if (groups.length === 0) return <PageEmpty title="This ax does not split savings this way yet" />;
+  return (
+    <VirtualItems items={groups} what={what}>{(shown) => (
+      <table className="usage-table">
+        <thead>
+          <tr><th scope="col">{what.charAt(0).toUpperCase() + what.slice(1)}</th><th scope="col">Calls</th><th scope="col">Sent</th><th scope="col">Without ax</th><th scope="col">Saved</th><th scope="col">Share of saved</th></tr>
+        </thead>
+        <tbody>
+          {shown.map((g) => (
+            <tr key={g.key}>
+              <th scope="row" className={mono ? 'mono usage-group' : 'usage-group'} title={g.key}>{g.label}</th>
+              <td className="num">{g.calls.toLocaleString(UI_LOCALE)}</td>
+              <td className="num">{compact(g.sent)}</td>
+              <td className="num">{compact(g.withoutAx)}</td>
+              <td className="num ok-text">{compact(g.saved)}</td>
+              <td className="num"><span className="usage-pct"><span className="usage-pct-bar"><span style={{ width: `${Math.round(Math.min(100, pct(g.saved, summary.saved)))}%` }} /></span>{pct(g.saved, summary.saved)}%</span></td>
+            </tr>
+          ))}
+        </tbody>
+        <tfoot>
+          <tr>
+            <th scope="row">All</th>
+            <td className="num">{summary.countingCalls.toLocaleString(UI_LOCALE)}</td>
+            <td className="num">{compact(summary.sent)}</td>
+            <td className="num">{compact(summary.withoutAx)}</td>
+            <td className="num ok-text">{compact(summary.saved)}</td>
+            <td className="num">100%</td>
+          </tr>
+        </tfoot>
+      </table>
+    )}</VirtualItems>
+  );
+}
+
+/** Tokens by direction: inbound into the agent's context, outbound from the agent. */
+function FlowFacts({ summary }: { summary: CallSummary }) {
+  const f = summary.flow;
+  if (!f) return <PageEmpty title="This ax does not split savings this way yet" />;
+  return (
+    <dl className="usage-facts usage-facts--grid">
+      <div><dt>Inbound without ax</dt><dd className="num">{compact(f.inboundWithoutAx)}</dd></div>
+      <div><dt>Inbound with ax</dt><dd className="num">{compact(f.inboundSent)}</dd></div>
+      <div><dt>Inbound saved</dt><dd className="num ok-text">{compact(f.inboundWithoutAx - f.inboundSent)} ({pct(f.inboundWithoutAx - f.inboundSent, f.inboundWithoutAx)}%)</dd></div>
+      <div><dt>Outbound, the agent's requests</dt><dd className="num">{f.outboundKnownCalls > 0 ? `${compact(f.outboundRequest)} over ${f.outboundKnownCalls.toLocaleString(UI_LOCALE)} calls` : 'not kept for these calls'}</dd></div>
+      <div className="usage-facts-wide"><dt>Why outbound saves nothing</dt><dd>ax saves on what the agent reads. What the agent writes (its question to ax, its own answer) is not smaller with ax, so every saving is inbound. The call log keeps the request only for newer calls.</dd></div>
+    </dl>
+  );
+}
+
 /** The week window Claude reported for the plan, if a reading arrived. */
 function planWeek(limits: PlanLimits | null) {
   return limits?.windows.find((w) => w.window === 'seven_day') ?? null;

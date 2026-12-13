@@ -521,6 +521,59 @@ export interface CallSummary {
   perTool: SummaryToolSaving[];
   busiest: SummaryToolUse[];
   timeline: SummaryBucket[];
+  /** Breakdowns of the counting calls; each adds up to the totals. Empty from an older ax. */
+  byKind: SavingGroup[];
+  byTransport: SavingGroup[];
+  byAgent: SavingGroup[];
+  bySession: SavingGroup[];
+  flow: TokenFlow | null;
+}
+
+/** One group of a savings breakdown. */
+export interface SavingGroup { key: string; label: string; calls: number; sent: number; withoutAx: number; saved: number; percent: number }
+/** Tokens by direction: inbound into the agent's context, outbound from the agent. */
+export interface TokenFlow { inboundSent: number; inboundWithoutAx: number; outboundRequest: number; outboundKnownCalls: number }
+
+export type Breakdown = 'kind' | 'flow' | 'tool' | 'agent' | 'session' | 'transport';
+export const BREAKDOWNS: readonly Breakdown[] = ['kind', 'flow', 'tool', 'agent', 'session', 'transport'];
+const BREAKDOWN_LABELS: Record<Breakdown, string> = { kind: 'Kind', flow: 'In / out', tool: 'Tool', agent: 'Agent', session: 'Session', transport: 'MCP / CLI' };
+export const breakdownLabel = (b: Breakdown): string => BREAKDOWN_LABELS[b];
+
+const GROUP_LABELS: Record<string, string> = {
+  files: 'Files not read',
+  cache: 'Repeated call, from the chat cache',
+  answer: 'Smaller answer than the files',
+  mcp: 'MCP',
+  cli: 'CLI',
+  unknown: 'Unknown (call without a session)',
+  none: 'No session',
+};
+
+/** A readable name for a group key: the server's label, a known key, or the key itself. */
+export function groupLabel(key: string, label: string): string {
+  return label || GROUP_LABELS[key] || key;
+}
+
+function groupsFrom(v: unknown): SavingGroup[] {
+  const list = Array.isArray(v) ? v.map(fields) : [];
+  return list.filter((g) => str(g.key)).map((g) => {
+    const withoutAx = num(g.withoutAx) ?? 0;
+    const saved = num(g.saved) ?? 0;
+    const key = str(g.key);
+    return { key, label: groupLabel(key, str(g.label)), calls: num(g.calls) ?? 0, sent: num(g.sent) ?? 0, withoutAx, saved, percent: withoutAx > 0 ? (saved / withoutAx) * 100 : 0 };
+  });
+}
+
+function flowFrom(v: unknown): TokenFlow | null {
+  const f = fields(v);
+  const sent = num(f.inboundSent);
+  if (sent === null) return null;
+  return { inboundSent: sent, inboundWithoutAx: num(f.inboundWithoutAx) ?? 0, outboundRequest: num(f.outboundRequest) ?? 0, outboundKnownCalls: num(f.outboundKnownCalls) ?? 0 };
+}
+
+/** The tool breakdown in the shape of the other breakdowns. */
+export function toolGroups(perTool: SummaryToolSaving[]): SavingGroup[] {
+  return perTool.map((t) => ({ key: t.tool, label: t.tool, calls: t.calls, sent: t.sent, withoutAx: t.withoutAx, saved: t.saved, percent: t.percent }));
 }
 
 /** `ax_logs` with `summary`: `{ summary: {...} }`; null from an older ax that answers a page instead. */
@@ -554,6 +607,11 @@ export function callSummaryFrom(structured: unknown): CallSummary | null {
     }),
     busiest: rows(s.busiest).filter((t) => str(t.tool)).map((t) => ({ tool: str(t.tool), calls: n(t.calls), errors: n(t.errors), tokens: n(t.tokens), saved: n(t.saved) })),
     timeline: rows(s.timeline).map((b) => ({ start: n(b.start), end: n(b.end), saved: n(b.saved), sent: n(b.sent), calls: n(b.calls) })),
+    byKind: groupsFrom(s.byKind),
+    byTransport: groupsFrom(s.byTransport),
+    byAgent: groupsFrom(s.byAgent),
+    bySession: groupsFrom(s.bySession),
+    flow: flowFrom(s.flow),
   };
 }
 

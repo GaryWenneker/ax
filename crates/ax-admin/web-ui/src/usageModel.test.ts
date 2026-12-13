@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import {
   adviceFrom, budgetDraftFrom, budgetDraftProblem, budgetFrom, budgetResetArgs, budgetSetArgs, economicsFrom, hasMonthUsage, hasSessionUse, meterReading, money,
   IMPORT_NOW_ARGS, agentName, importFrom, monthSavingsFrom, monthUsageFrom, noSavingsReason, overBudgetUsd, sourceFinding,
-  apiValueMultiple, budgetMoney, callSummaryFrom, inBudgetCurrency, percentOf, summaryArgs,
+  apiValueMultiple, budgetMoney, callSummaryFrom, groupLabel, toolGroups, inBudgetCurrency, percentOf, summaryArgs,
 } from './usageModel.ts';
 
 test('the budget takes its numbers from the report text', () => {
@@ -346,4 +346,28 @@ test('the API value is a multiple of the plan price only with a price and spend'
   assert.equal(apiValueMultiple(0, { ...plan, monthlyUsd: 20 }), null);
   assert.equal(apiValueMultiple(100, null), null);
   assert.equal(apiValueMultiple(50, { ...plan, monthlyUsd: 20 }), 2.5);
+});
+
+test('the savings breakdowns are read with readable names, and an older ax gives none', () => {
+  const s = callSummaryFrom({ summary: {
+    calls: 3, saved: 300, withoutAx: 400, sent: 100, countingCalls: 3,
+    perTool: [{ tool: 'ax_node', calls: 3, sent: 100, withoutAx: 400, saved: 300 }],
+    byKind: [{ key: 'files', calls: 2, sent: 60, withoutAx: 300, saved: 240 }, { key: 'cache', calls: 1, sent: 40, withoutAx: 100, saved: 60 }],
+    byTransport: [{ key: 'mcp', calls: 3, sent: 100, withoutAx: 400, saved: 300 }],
+    byAgent: [{ key: 'unknown', calls: 3, sent: 100, withoutAx: 400, saved: 300 }],
+    bySession: [{ key: 's1', label: 'Fix budget', calls: 3, sent: 100, withoutAx: 400, saved: 300 }],
+    flow: { inboundSent: 100, inboundWithoutAx: 400, outboundRequest: 12, outboundKnownCalls: 1 },
+  } });
+  assert.equal(s?.byKind[0]?.label, 'Files not read');
+  assert.equal(s?.byKind[0]?.percent, 80);
+  assert.equal(s?.byKind[1]?.label, 'Repeated call, from the chat cache');
+  assert.equal(s?.byTransport[0]?.label, 'MCP');
+  assert.equal(s?.byAgent[0]?.label, 'Unknown (call without a session)');
+  assert.equal(s?.bySession[0]?.label, 'Fix budget');
+  assert.deepEqual(s?.flow, { inboundSent: 100, inboundWithoutAx: 400, outboundRequest: 12, outboundKnownCalls: 1 });
+  assert.equal(toolGroups(s?.perTool ?? [])[0]?.label, 'ax_node');
+  const old = callSummaryFrom({ summary: { calls: 1 } });
+  assert.deepEqual(old?.byKind, []);
+  assert.equal(old?.flow, null);
+  assert.equal(groupLabel('copilot', ''), 'copilot');
 });

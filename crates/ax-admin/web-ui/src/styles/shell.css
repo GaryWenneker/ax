@@ -944,12 +944,13 @@ fieldset.drawer-editor { border: 0; margin: 0; min-width: 0; }
   flex: 1; min-height: 0;
   grid-template-rows: minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1fr);
   /* Tokens and cost also says where its figures come from, so it gets two rows. */
-  grid-template-areas: "chart chart budget cost" "tools tools detail cost" "tools tools busy advice";
+  grid-template-areas: "chart chart budget budget" "tools tools cost detail" "tools tools busy advice";
 }
 .page--fill.usage-dash > .usage-board--nolog { grid-template-rows: minmax(0, 1fr); grid-template-areas: "budget cost advice advice"; }
 .page--fill.usage-dash > .usage-board--limits {
-  grid-template-rows: minmax(0, 1.4fr) minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1fr);
-  grid-template-areas: "limits limits compare threads" "chart chart budget cost" "tools tools detail cost" "tools tools busy advice";
+  grid-template-rows: minmax(0, 1.25fr) minmax(0, 1.15fr) minmax(0, 1fr) minmax(0, 1fr);
+  /* Budget spans both right columns, so the plan, its share and the figures fit without scrolling. */
+  grid-template-areas: "limits limits compare threads" "chart chart budget budget" "tools tools cost detail" "tools tools busy advice";
 }
 .page--fill.usage-dash > .usage-board--nolog.usage-board--limits { grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); grid-template-areas: "limits limits compare threads" "budget cost advice advice"; }
 .usage-a-limits { grid-area: limits; }
@@ -999,6 +1000,12 @@ fieldset.drawer-editor { border: 0; margin: 0; min-width: 0; }
 .usage-scroll { overflow-y: auto; overscroll-behavior: contain; }
 .usage-board .advice-list { padding: 0; }
 .usage-bars { padding: 0; }
+.usage-group { max-width: 28ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.usage-a-budget .usage-budget-body { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 16px; align-items: start; }
+.usage-a-budget .budget-text { min-width: 0; gap: 6px; }
+.usage-a-budget .meter { width: 96px; height: 96px; }
+.usage-a-budget .budget-text > p { margin: 0; }
+.usage-a-budget .usage-facts--grid { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
 .usage-bars .tool-bar { grid-template-columns: minmax(80px, 1.2fr) minmax(40px, 1.4fr) 44px auto; gap: 8px; padding: 4px 4px; }
 
 /* Chart: drawn at its real pixel size, so the plot box sets the height. */

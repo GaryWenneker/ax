@@ -15,6 +15,15 @@
 //! `saved / withoutAx`; `savedPerCall` is `saved / countingCalls`; the median
 //! is over the calls with `saved(c) > 0`; `callsThatSave` is that number of
 //! calls over all non-internal calls of the period.
+//!
+//! The breakdowns split the same counting calls, so each one adds up to the
+//! period totals: by kind (`files`: the answer replaced reading files, `cache`:
+//! a repeated graph call answered from the chat cache, `answer`: any other
+//! graph answer), by transport (MCP or CLI), by agent (from the session the
+//! call joined; `unknown` when the call carries no session) and by session.
+//! `flow` separates the directions: inbound is what ax's answers put into the
+//! agent's context (sent, and without ax); outbound is what the agent wrote to
+//! ask (the request, counted where the call log keeps it).
 
 use serde::Serialize;
 
@@ -30,7 +39,7 @@ pub enum CallScope {
 }
 
 /// One row of the call log, as far as the summary needs it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct CallRow {
     pub id: i64,
     pub at: i64,
@@ -42,9 +51,31 @@ pub struct CallRow {
     pub tokens_saved: Option<i64>,
     pub counterfactual_files: Option<i64>,
     pub counterfactual_tokens: Option<i64>,
+    /// `mcp` or `cli`.
+    pub transport: String,
+    /// The agent of the session the call joined, when known.
+    pub agent: Option<String>,
+    pub session_id: Option<String>,
+    /// The session's title, when it has one.
+    pub session_title: Option<String>,
+    /// The answer was `[ax cache hit]`: a repeated graph call.
+    pub cache_hit: bool,
+    /// Tokens of the request the agent wrote, when the log kept it.
+    pub request_tokens: Option<i64>,
 }
 
 impl CallRow {
+    /// Which kind of saving this call is; see the module docs.
+    pub fn kind(&self) -> &'static str {
+        if self.cache_hit {
+            "cache"
+        } else if self.counterfactual_files.unwrap_or(0) > 0 {
+            "files"
+        } else {
+            "answer"
+        }
+    }
+
     /// Tokens this call saved; see the module docs.
     pub fn saved(&self) -> i64 {
         match (self.tokens_saved, self.counterfactual_tokens) {
@@ -106,6 +137,36 @@ pub struct BestCall {
     pub files: Option<i64>,
 }
 
+/// One group of a breakdown: the counting calls that share `key`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavingGroup {
+    pub key: String,
+    /// A readable name where the key is an id (a session's title).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub calls: i64,
+    pub sent: i64,
+    pub without_ax: i64,
+    pub saved: i64,
+}
+
+/// Tokens by direction, over the counting calls.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenFlow {
+    /// Into the agent's context: what ax's answers sent.
+    pub inbound_sent: i64,
+    /// Into the agent's context without ax: the files it would have read.
+    pub inbound_without_ax: i64,
+    /// Out of the agent: the requests it wrote, over the calls whose request was kept.
+    pub outbound_request: i64,
+    pub outbound_known_calls: i64,
+}
+
+/// How many sessions `by_session` lists; the rest are one `other` group.
+pub const TOP_SESSIONS: usize = 20;
+
 /// What the Usage page shows for one period.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -137,6 +198,56 @@ pub struct CallSummary {
     pub busiest: Vec<ToolUseRow>,
     /// Oldest first; empty without calls.
     pub timeline: Vec<Bucket>,
+    /// Most saved first; see the module docs.
+    pub by_kind: Vec<SavingGroup>,
+    pub by_transport: Vec<SavingGroup>,
+    pub by_agent: Vec<SavingGroup>,
+    /// The `TOP_SESSIONS` sessions that saved most, then `other`.
+    pub by_session: Vec<SavingGroup>,
+    pub flow: TokenFlow,
+}
+
+type Groups = std::collections::BTreeMap<String, SavingGroup>;
+
+fn add_to(groups: &mut Groups, key: &str, label: Option<&String>, row: &CallRow, saved: i64) {
+    let g = groups.entry(key.to_string()).or_insert_with(|| SavingGroup {
+        key: key.to_string(),
+        ..Default::default()
+    });
+    if g.label.is_none() {
+        g.label = label.cloned();
+    }
+    g.calls += 1;
+    g.sent += row.response_tokens;
+    g.without_ax += row.without_ax();
+    g.saved += saved;
+}
+
+fn most_saved(groups: Groups) -> Vec<SavingGroup> {
+    let mut out: Vec<SavingGroup> = groups.into_values().collect();
+    out.sort_by(|a, b| b.saved.cmp(&a.saved).then_with(|| a.key.cmp(&b.key)));
+    out
+}
+
+/// The first `top` groups, and the rest summed as `other`.
+fn top_and_other(mut groups: Vec<SavingGroup>, top: usize) -> Vec<SavingGroup> {
+    if groups.len() <= top {
+        return groups;
+    }
+    let rest = groups.split_off(top);
+    let mut other = SavingGroup {
+        key: "other".into(),
+        label: Some(format!("{} other sessions", rest.len())),
+        ..Default::default()
+    };
+    for g in rest {
+        other.calls += g.calls;
+        other.sent += g.sent;
+        other.without_ax += g.without_ax;
+        other.saved += g.saved;
+    }
+    groups.push(other);
+    groups
 }
 
 /// The summary of `rows` (any order), with `buckets` time slices. Rows marked
@@ -150,6 +261,8 @@ pub fn summarize(rows: &[CallRow], internal_calls: i64, buckets: usize) -> CallS
     let mut per_tool: std::collections::BTreeMap<&str, ToolSavingRow> = Default::default();
     let mut busiest: std::collections::BTreeMap<&str, ToolUseRow> = Default::default();
     let mut savers: Vec<i64> = Vec::new();
+    let (mut kinds, mut transports, mut agents, mut sessions) =
+        (Groups::new(), Groups::new(), Groups::new(), Groups::new());
     for row in rows {
         let saved = row.saved();
         s.from = Some(s.from.map_or(row.at, |f| f.min(row.at)));
@@ -184,6 +297,22 @@ pub fn summarize(rows: &[CallRow], internal_calls: i64, buckets: usize) -> CallS
         t.sent += row.response_tokens;
         t.without_ax += row.without_ax();
         t.saved += saved;
+        add_to(&mut kinds, row.kind(), None, row, saved);
+        add_to(&mut transports, &row.transport, None, row, saved);
+        add_to(&mut agents, row.agent.as_deref().unwrap_or("unknown"), None, row, saved);
+        add_to(
+            &mut sessions,
+            row.session_id.as_deref().unwrap_or("none"),
+            row.session_title.as_ref(),
+            row,
+            saved,
+        );
+        s.flow.inbound_sent += row.response_tokens;
+        s.flow.inbound_without_ax += row.without_ax();
+        if let Some(request) = row.request_tokens {
+            s.flow.outbound_request += request;
+            s.flow.outbound_known_calls += 1;
+        }
         if saved > 0 {
             savers.push(saved);
             let better = s.best.as_ref().is_none_or(|b| saved > b.saved);
@@ -211,6 +340,10 @@ pub fn summarize(rows: &[CallRow], internal_calls: i64, buckets: usize) -> CallS
     s.busiest
         .sort_by(|a, b| b.calls.cmp(&a.calls).then_with(|| a.tool.cmp(&b.tool)));
     s.timeline = timeline(rows, buckets);
+    s.by_kind = most_saved(kinds);
+    s.by_transport = most_saved(transports);
+    s.by_agent = most_saved(agents);
+    s.by_session = top_and_other(most_saved(sessions), TOP_SESSIONS);
     s
 }
 
@@ -259,7 +392,12 @@ fn timeline(rows: &[CallRow], count: usize) -> Vec<Bucket> {
 macro_rules! columns {
     () => {
         "id, created_at, tool, ok != 0, duration_ms, response_tokens_est, savings_eligible != 0, \
-         tokens_saved_est, counterfactual_files, counterfactual_tokens_est"
+         tokens_saved_est, counterfactual_files, counterfactual_tokens_est, transport, \
+         (SELECT s.agent FROM ax_session s WHERE s.session_id = mcp_call_log.session_id LIMIT 1), \
+         session_id, \
+         (SELECT s.title FROM ax_session s WHERE s.session_id = mcp_call_log.session_id LIMIT 1), \
+         COALESCE(response_preview LIKE '[ax cache hit]%', 0) != 0, \
+         request_preview"
     };
 }
 
@@ -281,6 +419,12 @@ pub async fn call_log_summary(
         Option<i64>,
         Option<i64>,
         Option<i64>,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        bool,
+        Option<String>,
     );
     let (rows, internal): (Vec<Row>, i64) = match scope {
         CallScope::Latest(n) => {
@@ -332,7 +476,24 @@ pub async fn call_log_summary(
     let rows: Vec<CallRow> = rows
         .into_iter()
         .map(
-            |(id, at, tool, ok, duration_ms, response, eligible, saved, files, without)| CallRow {
+            |(
+                id,
+                at,
+                tool,
+                ok,
+                duration_ms,
+                response,
+                eligible,
+                saved,
+                files,
+                without,
+                transport,
+                agent,
+                session_id,
+                session_title,
+                cache_hit,
+                request,
+            )| CallRow {
                 id,
                 at,
                 tool,
@@ -343,6 +504,14 @@ pub async fn call_log_summary(
                 tokens_saved: saved,
                 counterfactual_files: files,
                 counterfactual_tokens: without,
+                transport,
+                agent: agent.filter(|a| !a.is_empty()),
+                session_id: session_id.filter(|s| !s.is_empty()),
+                session_title: session_title.filter(|t| !t.is_empty()),
+                cache_hit,
+                request_tokens: request
+                    .filter(|r| !r.is_empty())
+                    .map(|r| crate::tokenizer::count_tokens(&r) as i64),
             },
         )
         .collect();
@@ -372,6 +541,8 @@ mod tests {
             tokens_saved: saved,
             counterfactual_files: without.map(|_| 2),
             counterfactual_tokens: without,
+            transport: "mcp".into(),
+            ..Default::default()
         }
     }
 
@@ -529,5 +700,56 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(other.calls, 0);
+    }
+
+    #[test]
+    fn every_breakdown_adds_up_to_the_period_totals() {
+        let mut rows = week();
+        rows[0].transport = "cli".into();
+        rows[0].agent = Some("claude".into());
+        rows[0].session_id = Some("s1".into());
+        rows[0].session_title = Some("Fix budget".into());
+        rows[1].cache_hit = true;
+        rows[1].request_tokens = Some(12);
+        rows[2].counterfactual_files = Some(0);
+        let s = summarize(&rows, 0, 4);
+        for (name, groups) in [
+            ("kind", &s.by_kind),
+            ("transport", &s.by_transport),
+            ("agent", &s.by_agent),
+            ("session", &s.by_session),
+        ] {
+            assert_eq!(groups.iter().map(|g| g.saved).sum::<i64>(), s.saved, "{name}");
+            assert_eq!(groups.iter().map(|g| g.sent).sum::<i64>(), s.sent, "{name}");
+            assert_eq!(groups.iter().map(|g| g.calls).sum::<i64>(), s.counting_calls, "{name}");
+        }
+        let key = |groups: &[SavingGroup], k: &str| groups.iter().find(|g| g.key == k).cloned().unwrap();
+        assert_eq!(key(&s.by_kind, "files").saved, 86_421);
+        assert_eq!(key(&s.by_kind, "cache").saved, 26_782);
+        assert_eq!(key(&s.by_kind, "answer").saved, 61_951);
+        assert_eq!(s.by_kind[0].key, "files", "most saved first");
+        assert_eq!(key(&s.by_transport, "cli").saved, 86_421);
+        assert_eq!(key(&s.by_agent, "claude").saved, 86_421);
+        assert_eq!(key(&s.by_agent, "unknown").calls, 3);
+        assert_eq!(key(&s.by_session, "s1").label.as_deref(), Some("Fix budget"));
+        assert_eq!(s.flow.inbound_sent, s.sent);
+        assert_eq!(s.flow.inbound_without_ax, s.without_ax);
+        assert_eq!((s.flow.outbound_request, s.flow.outbound_known_calls), (12, 1));
+    }
+
+    #[test]
+    fn sessions_beyond_the_top_are_summed_as_other() {
+        let rows: Vec<CallRow> = (0..(TOP_SESSIONS as i64 + 5))
+            .map(|i| CallRow {
+                session_id: Some(format!("s{i:02}")),
+                ..row(i, i * 10, "ax_node", 10, Some(100 + i), Some(110 + i))
+            })
+            .collect();
+        let s = summarize(&rows, 0, 2);
+        assert_eq!(s.by_session.len(), TOP_SESSIONS + 1);
+        let other = s.by_session.last().unwrap();
+        assert_eq!(other.key, "other");
+        assert_eq!(other.calls, 5);
+        assert_eq!(s.by_session.iter().map(|g| g.saved).sum::<i64>(), s.saved);
     }
 }
