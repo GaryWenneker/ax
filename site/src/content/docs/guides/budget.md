@@ -31,9 +31,13 @@ Set `budget.billing` to say which applies:
 ```
 
 - `api` (the default): list prices are spend and are compared with the budget as above.
-- `subscription`: nothing is compared with the budget. `ax_budget` answers **allow**, no budget banner is shown, and ax-admin labels the figures **API value** instead of spent, without a ring or an "over by".
+- `subscription`: nothing is blocked or warned for the budget. `ax_budget` answers **allow**, no budget banner is shown, and ax-admin shows the figures as what the calls are worth at API prices, with the budget as advice and without a ring.
 
 `ax_budget` `action: "set"` takes `billing: "api"` or `"subscription"`; the Edit budget form on the Usage page has the same choice.
+
+When `budget.billing` is not set, ax looks for a Claude plan on the machine: `~/.claude.json` holds the signed-in Claude Code account. ax reads only its billing type, organization type and rate-limit tier (never a token, name or address). A Pro or Max plan paid through a subscription makes billing `subscription` (ax-admin then shows what you pay and the plan's week first, and the API value and API budget below it as advice); `ax_budget` reports `billingSource: "detected"` and the plan (`Claude Max 20x`, $200 a month). A `budget.billing` you set always wins.
+
+![The Budget card names the plan found on the machine](/screenshots/ax-admin-detail-usage-budget-plan.png)
 
 ### Model prices
 
@@ -76,6 +80,7 @@ A reset restarts the comparison with the budget from that moment. Spend from ear
 - `--undo` removes it, and the whole month counts again.
 - A reset lasts until the end of its month. From the first day of the next month it has no effect.
 - The projection uses the working days since the reset, not the whole month.
+- Weekend days with spend count as worked days in the projection, before and after a reset.
 - A usage event counts when it happened at or after the reset. An imported session without priced events counts when it started at or after the reset; one that started before and ran past it is counted as before.
 
 In ax-admin the Usage page has a **Reset** button on the Budget card. `ax_budget` takes `action: "reset"`, with `undo: true` to remove it.

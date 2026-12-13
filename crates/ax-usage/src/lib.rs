@@ -2,6 +2,7 @@
 
 mod activity;
 mod advice;
+pub mod agent_activity;
 mod background;
 mod budget;
 pub mod budget_limits;
@@ -55,10 +56,12 @@ mod spec_documents;
 mod spec_hierarchy;
 mod spec_registry;
 mod store;
+pub mod subscription_plan;
 mod tokenizer;
 mod tool_trace;
 mod transcript_import;
 mod turn_lifecycle;
+pub mod vendor_quota;
 mod working_context;
 
 pub use activity::{
@@ -78,9 +81,9 @@ pub use budget::{
     parse_settings, parse_settings_with_diagnostics, price_band, project_budget,
     project_budget_since, save_global_budget, save_global_budget_reset, save_project_budget,
     save_project_budget_reset, save_project_context_budget, simulate, validate_budget_patch,
-    working_schedule, Billing, BudgetDecision, BudgetLevel, BudgetMode, BudgetSectionPatch,
-    BudgetSettings, BudgetSnapshot, Currency, CycleStats, DailyPlan, DaySpend, PriceBand,
-    Simulation,
+    with_detected_plan, working_schedule, Billing, BillingSource, BudgetDecision, BudgetLevel,
+    BudgetMode, BudgetSectionPatch, BudgetSettings, BudgetSnapshot, Currency, CycleStats,
+    DailyPlan, DaySpend, PriceBand, Simulation,
 };
 pub use cache_status::{
     cache_group_key, format_cache_status_lines, format_context_store_line, load_cache_status,
@@ -128,7 +131,7 @@ pub use domain_log::{
 };
 pub use durable::{
     add_turns_from_conversations, durable_project_apply, format_conversation_hits,
-    note_project_tool_if_open, search_conversations, ConversationSearch,
+    note_project_tool_if_open, read_chat, search_conversations, ConversationSearch,
 };
 pub use log_brand::{format_ax_mcp_trace, format_ax_tagged, AX_LOG_ICON};
 pub use mcp_audit::{

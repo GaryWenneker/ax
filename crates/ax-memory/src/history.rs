@@ -223,9 +223,49 @@ pub fn is_history_question(prompt: &str) -> bool {
         return true;
     }
     // "wat heb ik vorige week gedaan": a period with only words that frame it.
+    // "Wat heb ik je gisterochtend gevraagd over …": a period and a verb of what was
+    // asked, said or decided then.
     let now = chrono::Utc::now().timestamp_millis();
-    period_in_question(&lower, now).is_some_and(|(_, rest)| is_period_only(&rest))
+    period_in_question(&lower, now).is_some_and(|(_, rest)| {
+        is_period_only(&rest) || {
+            let words: Vec<&str> = rest.split(|c: char| !c.is_alphanumeric()).collect();
+            PAST_VERBS.iter().any(|v| words.contains(v))
+        }
+    })
 }
+
+/// Verbs of what was asked, said, decided or done: with a named period, a question
+/// about that time.
+const PAST_VERBS: &[&str] = &[
+    "gevraagd",
+    "vroeg",
+    "gezegd",
+    "zei",
+    "besloten",
+    "besloot",
+    "afgesproken",
+    "gedaan",
+    "gewerkt",
+    "gemaakt",
+    "gebouwd",
+    "gemerged",
+    "gemerget",
+    "aangepast",
+    "veranderd",
+    "gewijzigd",
+    "opgeleverd",
+    "asked",
+    "said",
+    "told",
+    "decided",
+    "agreed",
+    "did",
+    "built",
+    "merged",
+    "changed",
+    "worked",
+    "shipped",
+];
 
 fn looks_like_path(query: &str) -> bool {
     !query.contains(char::is_whitespace) && (query.contains('/') || query.contains('.'))
@@ -634,6 +674,22 @@ fn day_start(day: chrono::NaiveDate) -> Option<i64> {
 /// Relative periods a person names, in English and Dutch, longest first so
 /// "last week" wins over "week".
 const PERIODS: &[(&str, &str)] = &[
+    // A part of a day: "gisterochtend" was a topic word, so "what did I ask you
+    // yesterday morning" searched all time (2026-12-13 end-to-end run).
+    ("yesterday morning", "-1d@m"),
+    ("yesterday afternoon", "-1d@a"),
+    ("yesterday evening", "-1d@e"),
+    ("gisterochtend", "-1d@m"),
+    ("gistermorgen", "-1d@m"),
+    ("gistermiddag", "-1d@a"),
+    ("gisteravond", "-1d@e"),
+    ("this morning", "0d@m"),
+    ("this afternoon", "0d@a"),
+    ("this evening", "0d@e"),
+    ("vanochtend", "0d@m"),
+    ("vanmorgen", "0d@m"),
+    ("vanmiddag", "0d@a"),
+    ("vanavond", "0d@e"),
     ("the day before yesterday", "-2d"),
     ("eergisteren", "-2d"),
     ("yesterday", "-1d"),
@@ -675,6 +731,19 @@ pub fn named_period(text: &str, now_ms: i64) -> Option<(i64, i64)> {
         return days(n);
     }
     let code = PERIODS.iter().find(|(phrase, _)| lower == *phrase)?.1;
+    if let Some((day, part)) = code.split_once('@') {
+        let back = if day == "-1d" { 1 } else { 0 };
+        let start = day_start(today - chrono::Duration::days(back))?;
+        // Morning until noon, afternoon until six, evening until midnight.
+        let (from, to) = match part {
+            "m" => (0, 12),
+            "a" => (12, 18),
+            _ => (18, 24),
+        };
+        let hour = 60 * 60 * 1000;
+        let end = (start + to * hour - 1).min(if back == 0 { now_ms } else { i64::MAX });
+        return Some((start + from * hour, end));
+    }
     let week_start = today - chrono::Duration::days(today.weekday().num_days_from_monday() as i64);
     let month_start = today.with_day(1)?;
     match code {
@@ -803,6 +872,44 @@ mod period_tests {
             .earliest()
             .unwrap()
             .timestamp_millis()
+    }
+
+    #[test]
+    fn a_period_with_a_verb_of_asking_is_a_history_question() {
+        assert!(is_history_question(
+            "Wat heb ik je gisterochtend gevraagd over de embedding-modellen?"
+        ));
+        assert!(is_history_question(
+            "Welke pull requests zijn er gisteren op main gemerged?"
+        ));
+        assert!(!is_history_question("Fix de bug in de recall van gisteren"));
+    }
+
+    #[test]
+    fn a_part_of_a_day_is_a_period() {
+        // Sunday 2026-12-13, 10:30.
+        let now = at(2026, 12, 13, 10) + 30 * 60 * 1000;
+        assert_eq!(
+            named_period("gisterochtend", now),
+            Some((at(2026, 12, 12, 0), at(2026, 12, 12, 12) - 1))
+        );
+        assert_eq!(
+            named_period("gisteravond", now),
+            Some((at(2026, 12, 12, 18), at(2026, 12, 13, 0) - 1))
+        );
+        assert_eq!(
+            named_period("vanochtend", now),
+            Some((at(2026, 12, 13, 0), now))
+        );
+        let (period, rest) = period_in_question(
+            "Wat heb ik je gisterochtend gevraagd over de embedding-modellen?",
+            now,
+        )
+        .unwrap();
+        assert_eq!(period, (at(2026, 12, 12, 0), at(2026, 12, 12, 12) - 1));
+        assert!(!rest.contains("gisterochtend"), "{rest}");
+        let (period, _) = period_in_question("what did I ask yesterday morning", now).unwrap();
+        assert_eq!(period.0, at(2026, 12, 12, 0));
     }
 
     #[test]

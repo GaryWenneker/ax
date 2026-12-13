@@ -26,6 +26,7 @@ import {
   type Navigation, type Toast,
 } from './store/hooks';
 import { QueryStore } from './store/queryStore';
+import { useLiveFeed } from './store/liveFeed';
 import CommandPalette, { type Command } from './ui/CommandPalette';
 import { dialogOpen } from './ui/Dialog';
 import ModelJobs from './components/ModelJobs';
@@ -121,6 +122,7 @@ export default function Shell(props: Props) {
       }
     }, storage(), `ax-admin:cache:${connectionId}`);
   }, [connectionId, changed]);
+  useLiveFeed(store, connectionId);
 
   // ---------- Mode ----------
   const [mode, setModeState] = useState<Mode>(readMode);
@@ -318,7 +320,7 @@ export default function Shell(props: Props) {
   };
 
   const active = useMemo<ActiveConnection | null>(
-    () => (ready ? { id: ready.connection.id, name: ready.connection.name, url: ready.connection.url, changed } : null),
+    () => (ready ? { id: ready.connection.id, name: ready.connection.name, url: ready.connection.url, folder: ready.connection.folder, changed } : null),
     [ready, changed],
   );
   // Admin access follows the server's own marking of its tools (ax:admin scope), not names.

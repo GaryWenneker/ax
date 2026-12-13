@@ -53,6 +53,10 @@ const GRAPH_READ_TOOLS: &[&str] = &[
     "ax_affected",
     "ax_insights",
     "ax_report",
+    // A history answer is the answer to a question about earlier work. As a bare
+    // stub the agent read only "Work from 2026-11-30 – 2026-12-06: 49 requests",
+    // asked history again with dates of its own and reported the wrong week.
+    "ax_history",
 ];
 const DEFAULT_GRAPH_INLINE_TOKENS: i64 = 12_000;
 
@@ -982,6 +986,7 @@ mod tests {
         assert_eq!(threshold_for_with("ax_node", 3_000, 12_000), 12_000);
         assert_eq!(threshold_for_with("ax_callers", 3_000, 12_000), 12_000);
         assert_eq!(threshold_for_with("ax_recall", 3_000, 12_000), 3_000);
+        assert_eq!(threshold_for_with("ax_history", 3_000, 12_000), 12_000);
         assert_eq!(threshold_for_with("ax_explore", 20_000, 12_000), 20_000);
     }
 

@@ -168,6 +168,12 @@ export interface InitChoice {
   profile: string; workspace: boolean; hooks?: boolean; ides: readonly string[] | null; servePort: number | null;
   /** Claude Code's status line runs `ax statusline` (plan limits); off passes `--no-statusline`. On when left out. */
   statusline?: boolean;
+  /** Skill and rule ids: on top of the profile, or (profile `custom`) exactly these. */
+  select?: readonly string[];
+  /** Profile `import`: the selection file `ax configure --export` wrote. */
+  importFile?: string;
+  /** A team policy folder or git repository (`--shared-policy`). */
+  sharedPolicy?: string;
 }
 
 /**
@@ -176,7 +182,11 @@ export interface InitChoice {
  * is not there yet. Never `--force`.
  */
 export function initCommands(host: HostInfo, folder: string, choice: InitChoice, configExists = false): string {
-  const init = ax(host, 'init', '.', '--non-interactive', '--profile', choice.profile, ...(choice.workspace ? ['--workspace'] : []), ...(choice.hooks === false ? ['--no-hooks'] : []), ...(choice.statusline === false ? ['--no-statusline'] : []));
+  const select = (choice.select ?? []).filter((id) => id.trim()).map((id) => id.trim());
+  const skills = choice.profile === 'import'
+    ? ['--import', choice.importFile ?? '']
+    : choice.profile === 'custom' ? [] : ['--profile', choice.profile];
+  const init = ax(host, 'init', '.', '--non-interactive', ...skills, ...(select.length > 0 && choice.profile !== 'import' ? ['--select', select.join(',')] : []), ...(choice.sharedPolicy?.trim() ? ['--shared-policy', choice.sharedPolicy.trim()] : []), ...(choice.workspace ? ['--workspace'] : []), ...(choice.hooks === false ? ['--no-hooks'] : []), ...(choice.statusline === false ? ['--no-statusline'] : []));
   const ides = choice.ides === null ? null : choice.ides.length === 0 ? 'none' : choice.ides.join(' ');
   const lines: string[] = [];
   if (ides !== null) lines.push(host.shell === 'powershell' ? `$env:AX_INIT_IDES = ${quote(host.shell, ides)}` : `export AX_INIT_IDES=${arg(host.shell, ides)}`);

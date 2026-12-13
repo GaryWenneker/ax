@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { parseConnectionDetails } from '../connectionTransfer';
-import { createConnection, discoverLocal, startLocal, startLogin, testConnection, updateConnection, type Connection, type LocalServer, type StartedSignIn } from '../api';
+import { connectLocal, createConnection, discoverLocal, startLocal, startLogin, testConnection, updateConnection, type Connection, type LocalServer, type StartedSignIn } from '../api';
 import { useHost } from '../useHost';
 import LocalSetupDialog from './LocalSetupDialog';
 import { EMPTY_INPUT, inputProblem, suggestedName, type ConnectionInput, type InputField } from '../connectionInput';
@@ -58,6 +58,7 @@ export default function ConnectionForm({ editing, submitLabel, onSaved, onChange
   // yet, its address is filled in while the field is still empty.
   const [local, setLocal] = useState<LocalServer[]>([]);
   const [starting, setStarting] = useState<string | null>(null);
+  const [keying, setKeying] = useState<string | null>(null);
   const [setupOpen, setSetupOpen] = useState(false);
   useEffect(() => {
     if (editing) return undefined;
@@ -87,6 +88,21 @@ export default function ConnectionForm({ editing, submitLabel, onSaved, onChange
       setStarting(null);
     }
   };
+
+  /** Connect without a pasted key: AX Admin makes one in the server's configuration and restarts it. */
+  const connectWithNewKey = async (server: LocalServer) => {
+    setKeying(server.url);
+    setNote({ kind: 'ok', text: `Making an API key for ${server.name} and restarting it to load the key…` });
+    try {
+      onSaved(await connectLocal(server.serverId, server.url, input.name.trim() || undefined));
+    } catch (e) {
+      fail(e);
+    } finally {
+      setKeying(null);
+    }
+  };
+  /** The local server for the address in the field, when AX Admin can make its key. */
+  const keyable = (url: string) => local.find((server) => server.url === url.trim() && server.canMakeKey && !server.saved);
 
   const set = (patch: Partial<ConnectionInput>) => {
     setInput((current) => ({ ...current, ...patch }));
@@ -127,6 +143,9 @@ export default function ConnectionForm({ editing, submitLabel, onSaved, onChange
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    // A local address without a key: AX Admin makes the key itself.
+    const own = !editing && input.mode === 'api_key' && !key ? keyable(input.url) : undefined;
+    if (own) { await connectWithNewKey(own); return; }
     if (!check()) return;
     // Opened in the click itself; pointed at the sign-in page once it is known.
     const tab = !editing && input.mode === 'oauth' ? openTab() : null;
@@ -218,7 +237,19 @@ export default function ConnectionForm({ editing, submitLabel, onSaved, onChange
             <VirtualItems items={local} what="servers">{(shown) => (<ul className="admin-local-servers">
               {shown.map((server) => (
                 <li key={server.url}>
-                  {server.running ? (
+                  {server.canMakeKey && !server.saved ? (
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={keying !== null || starting !== null}
+                      onClick={() => void connectWithNewKey(server)}
+                      title="AX Admin adds an API key to this server's configuration, restarts it and connects"
+                      aria-label={`Connect to ${server.name} with a new API key`}
+                      data-testid="local-connect"
+                    >
+                      {keying === server.url ? 'Connecting…' : 'Connect'}
+                    </button>
+                  ) : server.running ? (
                     <button
                       type="button"
                       className="btn btn-subtle"
@@ -244,6 +275,7 @@ export default function ConnectionForm({ editing, submitLabel, onSaved, onChange
                       {server.saved ? ' · already saved' : ''}
                     </span>
                     <span className="admin-field-hint settings-input--mono">{server.url}</span>
+                    {server.folder && <span className="admin-field-hint settings-input--mono" title="Project folder">{server.folder}</span>}
                   </span>
                 </li>
               ))}
@@ -251,7 +283,9 @@ export default function ConnectionForm({ editing, submitLabel, onSaved, onChange
           )}
           <span className="admin-field-hint">
             {local.length > 0
-              ? 'Found automatically. Enter the server\'s API key below to connect.'
+              ? (local.some((server) => server.canMakeKey && !server.saved)
+                ? 'Found automatically. Connect makes an API key for you (the server restarts once to load it); or paste a key below.'
+                : 'Found automatically. Enter the server\'s API key below to connect.')
               : `Start one with ${host.axProgram} mcp remote serve in its project folder (Environments can start it), or use the information button for the steps.`}
           </span>
         </div>

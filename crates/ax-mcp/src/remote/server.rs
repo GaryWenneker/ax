@@ -185,6 +185,8 @@ impl RecentIds {
 }
 
 type HandleOwner = (String, String);
+/// The spare engines of one principal on one project (see `observer_lane`).
+type ObserverLane = Vec<Arc<Mutex<SessionEngine>>>;
 #[derive(Clone)]
 pub struct RemoteState {
     config: Arc<RemoteConfig>,
@@ -193,6 +195,9 @@ pub struct RemoteState {
     /// Per (principal id, project id): the engine of its stateless requests.
     /// Kept apart from `sessions`, so modern traffic never uses up the legacy cap.
     modern: Arc<Mutex<HashMap<HandleOwner, ModernEngine>>>,
+    /// Spare engines for an observer's reads (ax-admin), per principal and
+    /// project: see [`observer_lane`].
+    observer_lanes: Arc<Mutex<HashMap<HandleOwner, ObserverLane>>>,
     /// Per principal id: when its rate window opened and the requests in it.
     modern_rate: Arc<std::sync::Mutex<HashMap<String, (Instant, u32)>>>,
     modern_rate_limit: u32,
@@ -242,6 +247,7 @@ impl RemoteState {
             verifier,
             sessions: Arc::new(Mutex::new(HashMap::new())),
             modern: Arc::new(Mutex::new(HashMap::new())),
+            observer_lanes: Arc::new(Mutex::new(HashMap::new())),
             modern_rate: Arc::default(),
             modern_rate_limit: MODERN_REQUESTS_PER_MINUTE,
             handles: Arc::default(),
@@ -384,6 +390,7 @@ pub fn router(state: RemoteState) -> Router {
             "/projects/{project}/mcp",
             axum::routing::post(post).delete(delete),
         )
+        .route("/projects/{project}/events", get(events))
         .layer(DefaultBodyLimit::max(128 * 1024))
         .with_state(state);
     match provider {
@@ -2041,6 +2048,56 @@ fn client_tool_permitted(
     client.allows(scope)
 }
 
+/// The project's live changes as Server-Sent Events (see `remote::live`): one
+/// `change` event per settled burst of writes, naming the topics that changed.
+/// The caller authenticates as for `/mcp`; a lagging reader gets a `change` for
+/// every topic, so it reads everything once instead of missing something.
+async fn events(
+    State(state): State<RemoteState>,
+    Path(project_id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    use axum::response::sse::{Event, KeepAlive, Sse};
+    let (_principal, project, _client) = match authorize(&state, &headers, &project_id).await {
+        Ok(v) => v,
+        Err(e) => return *e,
+    };
+    let mut rx = match super::live::subscribe(&project.root) {
+        Ok(rx) => rx,
+        Err(e) => {
+            tracing::warn!(target: "ax_mcp::live", "{e}");
+            return error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Live changes are not available",
+            );
+        }
+    };
+    let stream = async_stream::stream! {
+        yield Ok::<Event, std::convert::Infallible>(Event::default().event("ready").data("{}"));
+        let stop = super::live::stopped();
+        tokio::pin!(stop);
+        loop {
+            let received = tokio::select! {
+                received = rx.recv() => received,
+                () = &mut stop => break,
+            };
+            let change = match received {
+                Ok(change) => change,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => super::live::Change {
+                    topics: vec!["usage", "history", "graph", "memory", "policy", "settings", "global"],
+                    at: 0,
+                },
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            };
+            let data = serde_json::to_string(&change).unwrap_or_else(|_| "{}".into());
+            yield Ok(Event::default().event("change").data(data));
+        }
+    };
+    Sse::new(stream)
+        .keep_alive(KeepAlive::new().interval(std::time::Duration::from_secs(20)))
+        .into_response()
+}
+
 async fn post(
     state: State<RemoteState>,
     project_id: Path<String>,
@@ -2180,6 +2237,7 @@ async fn post_request(
     let mut timeout = TOOL_TIMEOUT;
     let mut mutation = None;
     let mut shared = None;
+    let engine = observer_lane(&state, &principal, &project, event_source, &request, engine).await;
     let (mut engine, permit) = match engine.clone().try_lock_owned() {
         Ok(guard) => (guard, permit),
         Err(_) => {
@@ -3030,6 +3088,60 @@ async fn modern_engine(
     engine
 }
 
+/// Spare engines an observer's reads may use beside its session's own.
+const OBSERVER_LANES: usize = 3;
+
+/// The engine a request runs on. One connection's calls share one engine and
+/// run one after another. A page in ax-admin asks for several figures at once,
+/// so an observer's read-only call that finds its engine busy runs on a spare
+/// one instead (up to [`OBSERVER_LANES`]). Its reads record nothing and keep no
+/// chat, so no state is split. Writes and agents' calls stay on their engine.
+async fn observer_lane(
+    state: &RemoteState,
+    principal: &Principal,
+    project: &Project,
+    source: crate::event_source::EventSource,
+    request: &JsonRpcRequest,
+    engine: Arc<Mutex<SessionEngine>>,
+) -> Arc<Mutex<SessionEngine>> {
+    if source != crate::event_source::EventSource::Observer || request.method != "tools/call" {
+        return engine;
+    }
+    let params = request.params.as_ref();
+    let name = params
+        .and_then(|p| p.get("name"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let args = params
+        .and_then(|p| p.get("arguments"))
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    if !crate::event_source::read_only_call(name, &args) || engine.try_lock().is_ok() {
+        return engine;
+    }
+    let mut lanes = state.observer_lanes.lock().await;
+    if lanes.len() >= MAX_SESSIONS {
+        lanes.retain(|_, lane| lane.iter().any(|e| Arc::strong_count(e) > 1));
+    }
+    let lane = lanes
+        .entry((principal.id.clone(), project.id.clone()))
+        .or_default();
+    if let Some(free) = lane.iter().find(|e| e.try_lock().is_ok()) {
+        return free.clone();
+    }
+    if lane.len() < OBSERVER_LANES {
+        let mut spare = McpEngine::for_remote(project.root.clone());
+        spare.set_event_source(source);
+        let spare = Arc::new(Mutex::new(SessionEngine {
+            engine: spare,
+            current_chat: None,
+        }));
+        lane.push(spare.clone());
+        return spare;
+    }
+    engine
+}
+
 /// Answers `initialize`: starts a session for `principal` on `project`.
 async fn initialize(
     state: &RemoteState,
@@ -3639,6 +3751,9 @@ async fn serve_with_launch(
             }
         }
     });
+    // Plan usage from Claude and GitHub Copilot, for the Usage page; the
+    // Claude desktop app never runs `ax statusline`.
+    let plan_fetch = ax_usage::vendor_quota::spawn_background();
     // Remote IDE/browser clients need a current graph without waiting for a
     // first tool call. Only explicitly registered projects are watched.
     let sync_tasks: Vec<_> = config
@@ -3702,6 +3817,8 @@ async fn serve_with_launch(
             // Container platforms stop with SIGTERM; shutting down cleanly releases the
             // publication lease so a restarted container can start at once.
             tokio::select! {_=tokio::signal::ctrl_c()=>{},_=terminate()=>{},_=receiver.changed()=>{}}
+            // Open live streams would hold the graceful shutdown up forever.
+            super::live::stop_all();
             // The orchestration service stops taking work at once, while open
             // connections are still being closed.
             #[cfg(feature = "orchestration")]
@@ -3729,6 +3846,7 @@ async fn serve_with_launch(
         tracing::warn!("remote MCP stopped while an index operation was still running");
     }
     heartbeat.abort();
+    plan_fetch.abort();
     drop(announcement);
     if let Err(error) =
         ax_global_db::remote_mcp_publications::stop_lease(&catalogue, &snapshot.id, &instance).await

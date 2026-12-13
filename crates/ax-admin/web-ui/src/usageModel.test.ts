@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   adviceFrom, budgetDraftFrom, budgetDraftProblem, budgetFrom, budgetResetArgs, budgetSetArgs, economicsFrom, hasMonthUsage, hasSessionUse, meterReading, money,
-  IMPORT_NOW_ARGS, agentName, importFrom, monthSavingsFrom, monthUsageFrom, noSavingsReason, overBudgetUsd, sourceFinding,
-  budgetMoney, callSummaryFrom, inBudgetCurrency, percentOf, summaryArgs,
+  IMPORT_NOW_ARGS, chartSeries, seriesValues, agentName, importFrom, monthSavingsFrom, monthUsageFrom, noSavingsReason, overBudgetUsd, sourceFinding,
+  apiValueMultiple, budgetMoney, callSummaryFrom, groupLabel, inputUsdPerToken, savingShares, toolGroups, inBudgetCurrency, percentOf, summaryArgs,
 } from './usageModel.ts';
 
 test('the budget takes its numbers from the report text', () => {
@@ -275,7 +275,7 @@ test('a euro budget converts every USD amount with its own rate; without one it 
   assert.equal(budgetMoney(216, eur), money(200, 'EUR'));
 });
 
-test('on a subscription the budget has no share used, and billing round-trips through the editor', () => {
+test('on a subscription the API budget share is still shown, and billing round-trips through the editor', () => {
   const structured = {
     decision: 'allow',
     settings: { enabled: true, monthly: 180, currency: 'EUR', usdPerEur: 1.08, billing: 'subscription', workingDays: 22 },
@@ -283,7 +283,7 @@ test('on a subscription the budget has no share used, and billing round-trips th
   };
   const b = budgetFrom(structured, '');
   assert.equal(b?.settings?.billing, 'subscription');
-  assert.equal(b?.percentUsed, null);
+  assert.equal(b?.percentUsed, 459, 'the API budget stays visible next to the plan');
   const api = budgetFrom({ ...structured, settings: { ...structured.settings, billing: undefined } }, '');
   assert.equal(api?.settings?.billing, 'api');
   assert.equal(api?.percentUsed, 459);
@@ -320,4 +320,94 @@ test('periods ask ax for every call since a time, or for the latest calls', () =
   assert.deepEqual(summaryArgs('latest-500', now), { summary: { latest: 500, buckets: 24 } });
   assert.deepEqual(summaryArgs('today', now), { summary: { since: new Date(2026, 11, 12).getTime(), buckets: 24 } });
   assert.deepEqual(summaryArgs('week', now), { summary: { since: now - 7 * 24 * 3600_000, buckets: 28 } });
+  assert.deepEqual(summaryArgs('latest-5000', now), { summary: { latest: 5000, buckets: 48 } });
+  assert.deepEqual(summaryArgs('this-month', now), { summary: { since: new Date(2026, 11, 1).getTime(), buckets: 30 } });
+  assert.deepEqual(summaryArgs('this-year', now), { summary: { since: new Date(2026, 0, 1).getTime(), buckets: 52 } });
+  assert.deepEqual(summaryArgs('all', now), { summary: { since: 0, buckets: 60 } });
+  assert.deepEqual(
+    summaryArgs('custom', now, { from: '2026-11-01', to: '2026-11-30' }),
+    { summary: { since: new Date(2026, 10, 1).getTime(), until: new Date(2026, 11, 1).getTime(), buckets: 30 } },
+    'a custom range runs through the end of its last day',
+  );
+  assert.deepEqual(summaryArgs('custom', now, { from: '2026-12-05', to: '2026-12-01' }), { summary: { since: now - 7 * 24 * 3600_000, buckets: 28 } }, 'a reversed range falls back to 7 days');
+});
+
+test('a plan found on the machine is read with where billing came from', () => {
+  const b = budgetFrom({
+    decision: 'allow',
+    settings: {
+      enabled: true, monthly: 60, currency: 'EUR', usdPerEur: 1.08, billing: 'subscription', workingDays: 22,
+      billingSource: 'detected', plan: { vendor: 'claude', name: 'Claude Max 20x', monthlyUsd: 200, source: '~/.claude.json' },
+    },
+    month: { spentUsd: 1708, projectedUsd: 3000, budgetUsd: 64.8, remainingUsd: -1643, usagePercent: 2636, workingDays: 22, elapsedWorkingDays: 9, fxKnown: true, resetAt: null, spentBeforeResetUsd: 0 },
+  }, '');
+  assert.equal(b?.settings?.billingSource, 'detected');
+  assert.equal(b?.settings?.plan?.name, 'Claude Max 20x');
+  assert.equal(b?.percentUsed, 2636, 'the API budget share stays next to the plan');
+  assert.equal(apiValueMultiple(1708, b?.settings?.plan ?? null), 8.54);
+  const old = budgetFrom({ decision: 'allow', settings: { enabled: true, monthly: 60, currency: 'USD', billing: 'api', workingDays: 22 } }, '');
+  assert.equal(old?.settings?.plan, null);
+  assert.equal(old?.settings?.billingSource, 'configured');
+});
+
+test('the API value is a multiple of the plan price only with a price and spend', () => {
+  const plan = { vendor: 'claude', name: 'Claude Team', monthlyUsd: null, source: '' };
+  assert.equal(apiValueMultiple(100, plan), null);
+  assert.equal(apiValueMultiple(0, { ...plan, monthlyUsd: 20 }), null);
+  assert.equal(apiValueMultiple(100, null), null);
+  assert.equal(apiValueMultiple(50, { ...plan, monthlyUsd: 20 }), 2.5);
+  assert.equal(apiValueMultiple(0.1, { ...plan, monthlyUsd: 200 }), null, 'too small to show as a multiple');
+});
+
+test('the savings breakdowns are read with readable names, and an older ax gives none', () => {
+  const s = callSummaryFrom({ summary: {
+    calls: 3, saved: 300, withoutAx: 400, sent: 100, countingCalls: 3,
+    perTool: [{ tool: 'ax_node', calls: 3, sent: 100, withoutAx: 400, saved: 300 }],
+    byKind: [{ key: 'files', calls: 2, sent: 60, withoutAx: 300, saved: 240 }, { key: 'cache', calls: 1, sent: 40, withoutAx: 100, saved: 60 }],
+    byTransport: [{ key: 'mcp', calls: 3, sent: 100, withoutAx: 400, saved: 300 }],
+    byAgent: [{ key: 'unknown', calls: 3, sent: 100, withoutAx: 400, saved: 300 }],
+    bySession: [{ key: 's1', label: 'Fix budget', calls: 3, sent: 100, withoutAx: 400, saved: 300 }],
+    flow: { inboundSent: 100, inboundWithoutAx: 400, outboundRequest: 12, outboundKnownCalls: 1 },
+  } });
+  assert.equal(s?.byKind[0]?.label, 'Files not read');
+  assert.equal(s?.byKind[0]?.percent, 80);
+  assert.equal(s?.byKind[1]?.label, 'Repeated call, from the chat cache');
+  assert.equal(s?.byTransport[0]?.label, 'MCP');
+  assert.equal(s?.byAgent[0]?.label, 'Unknown (call without a session)');
+  assert.equal(s?.bySession[0]?.label, 'Fix budget');
+  assert.deepEqual(s?.flow, { inboundSent: 100, inboundWithoutAx: 400, outboundRequest: 12, outboundKnownCalls: 1 });
+  assert.equal(toolGroups(s?.perTool ?? [])[0]?.label, 'ax_node');
+  const old = callSummaryFrom({ summary: { calls: 1 } });
+  assert.deepEqual(old?.byKind, []);
+  assert.equal(old?.flow, null);
+  assert.equal(groupLabel('copilot', ''), 'copilot');
+});
+
+test('the savings tile prices tokens at the reference input rate and splits the saving by kind', () => {
+  const month = { calls: 1, graphCalls: 1, callsWithSavings: 1, cliCalls: 0, tokensSaved: 1_000_000, withoutAxTokens: 1_100_000, sentTokens: 100_000, costSavedUsd: 3, referenceModel: 'claude-sonnet', topTools: [] };
+  assert.equal(inputUsdPerToken(month), 0.000003);
+  assert.equal(inputUsdPerToken({ ...month, tokensSaved: 0 }), null);
+  assert.equal(inputUsdPerToken(null), null);
+  const groups = [
+    { key: 'files', label: 'Files not read', calls: 2, sent: 1, withoutAx: 9, saved: 75, percent: 0 },
+    { key: 'cache', label: 'Cache', calls: 1, sent: 1, withoutAx: 9, saved: 25, percent: 0 },
+    { key: 'answer', label: 'Smaller', calls: 1, sent: 1, withoutAx: 1, saved: 0, percent: 0 },
+  ];
+  assert.deepEqual(savingShares(groups, 100).map((x) => [x.key, x.percent]), [['files', 75], ['cache', 25]]);
+  assert.deepEqual(savingShares(groups, 0), []);
+});
+
+test('the chart splits each slice\'s saved tokens, biggest series first, the rest as Other', () => {
+  const s = callSummaryFrom({ summary: { calls: 2, timeline: [
+    { start: 0, end: 1, saved: 100, sent: 5, calls: 1, savedByKind: { files: 70, cache: 30 }, savedByTool: { ax_explore: 60, ax_node: 25, ax_search: 15 }, savedByAgent: {}, savedByTransport: { mcp: 100 } },
+    { start: 1, end: 2, saved: 50, sent: 5, calls: 1, savedByKind: { files: 50 }, savedByTool: { ax_explore: 50 }, savedByAgent: {}, savedByTransport: { cli: 50 } },
+  ] } })!;
+  const kind = chartSeries(s.timeline, 'kind');
+  assert.deepEqual(kind.map((x) => [x.key, x.total]), [['files', 120], ['cache', 30]]);
+  assert.equal(kind[0]!.label, 'Files not read');
+  assert.deepEqual(seriesValues(s.timeline[0]!, 'kind', kind), [70, 30]);
+  const tool = chartSeries(s.timeline, 'tool', 2);
+  assert.deepEqual(tool.map((x) => x.label), ['ax_explore', 'Other']);
+  assert.deepEqual(seriesValues(s.timeline[0]!, 'tool', tool), [60, 40]);
+  assert.deepEqual(chartSeries(s.timeline, 'agent'), []);
 });

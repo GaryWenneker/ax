@@ -252,7 +252,16 @@ pub fn scan(text: &str, style: &EmojiStyle) -> EmojiScan {
         if fence.is_some() {
             continue;
         }
+        // A quote (`> …`) is someone else's text, and a line that lists two or more of the
+        // allowed moment emoji is the rule's own legend being quoted or explained: neither is
+        // the agent decorating its answer.
+        if trimmed.starts_with('>') {
+            continue;
+        }
         let prose = strip_inline_code(line);
+        if is_legend(&prose, &allowed) {
+            continue;
+        }
         let lead = prose
             .trim_start()
             .trim_start_matches(['-', '*', '>', ' '])
@@ -277,6 +286,19 @@ pub fn scan(text: &str, style: &EmojiStyle) -> EmojiScan {
         }
     }
     out
+}
+
+/// Whether `line` names two or more different allowed moment emoji: the rule's legend
+/// ("✅ task done · 🟢 build passed"), quoted or explained, not decoration.
+fn is_legend(line: &str, allowed: &[String]) -> bool {
+    let mut seen: Vec<String> = Vec::new();
+    for (_, cluster) in emoji_clusters(line) {
+        let e = normalize(cluster);
+        if allowed.contains(&e) && !seen.contains(&e) {
+            seen.push(e);
+        }
+    }
+    seen.len() >= 2
 }
 
 fn fence_marker(line: &str) -> Option<(char, usize)> {
@@ -554,6 +576,18 @@ mod tests {
     }
 
     #[test]
+    fn quoting_the_rule_is_not_a_violation() {
+        // An answer about the rule quotes its legend and its text: that is not decoration.
+        let text = "De regel zegt:\n- Alleen voor vaste momenten: \u{2705} taak klaar \u{00B7} \u{1F7E2} build/tests geslaagd \u{00B7} \u{1F534} build/tests gefaald\n> Maximaal \u{00E9}\u{00E9}n emoji per antwoord: \u{2705} of \u{1F534}\n\u{2705} Klaar";
+        let s = scan(text, &moments());
+        assert_eq!(s.violations, 0, "{s:?}");
+        // Decoration in the agent's own words still counts.
+        let s = scan("Klaar \u{1F680} en getest \u{2705}", &moments());
+        assert_eq!(s.violations, 2);
+        assert_eq!(scan("Gelukt \u{1F389}\u{1F389}", &moments()).violations, 2);
+    }
+
+    #[test]
     fn plain_symbols_are_not_emoji() {
         let s = scan(
             "a -> b \u{2192} c \u{2713} \u{00A9} \u{2122} \u{2022} \u{2605}",
@@ -575,7 +609,9 @@ mod tests {
         let s = scan(&text, &moments());
         assert_eq!(s.violations, 0);
         assert!(
-            started.elapsed() < std::time::Duration::from_millis(20),
+            // A linear scan takes about 1 ms; a quadratic one takes seconds. The
+            // margin leaves room for a loaded CI runner in a debug build.
+            started.elapsed() < std::time::Duration::from_millis(250),
             "{:?}",
             started.elapsed()
         );

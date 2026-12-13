@@ -1424,6 +1424,15 @@ const COVERAGE_STOPWORDS: &[&str] = &[
     "the", "and", "for", "with", "that", "this", "from", "into", "using", "only", "how", "are",
     "was", "were", "been", "have", "has", "had", "will", "can", "may", "not", "but", "its", "you",
     "your", "our", "all", "any", "few",
+    // Dutch function words: Gary asks in Dutch. "Waar haalt ax zijn embedding-modellen
+    // vandaan?" counted "waar", "zijn" and "vandaan" as content, so a memory that held
+    // only "modellen" fell under the coverage floor (2026-12-13 end-to-end run).
+    "wat", "waar", "wanneer", "welke", "welk", "hoe", "wie", "waarom", "zijn", "heb", "hebt",
+    "heeft", "hebben", "ben", "bent", "werd", "worden", "wordt", "het", "een", "van", "voor",
+    "met", "over", "naar", "door", "uit", "bij", "aan", "die", "dat", "deze", "dit", "ook", "nog",
+    "maar", "als", "dan", "wel", "niet", "geen", "mijn", "jouw", "jij", "jou", "hij", "zij", "wij",
+    "ons", "onze", "mij", "mag", "kan", "kun", "kunt", "moet", "zou", "zal", "vandaan", "erover",
+    "daar", "hier", "er",
 ];
 
 fn query_terms(query: &str) -> Vec<String> {
@@ -2591,6 +2600,14 @@ mod tests {
             || t == "404"));
         assert!(terms.iter().any(|t| t == "medieval"));
         assert!(terms.iter().any(|t| t == "symphony"));
+    }
+
+    #[test]
+    fn coverage_terms_drop_dutch_function_words() {
+        let terms = coverage_terms("Waar haalt ax zijn embedding-modellen vandaan?");
+        assert_eq!(terms, ["embedding", "haalt", "modellen"]);
+        let terms = coverage_terms("Welke regel heb ik ingesteld voor screenshots?");
+        assert_eq!(terms, ["ingesteld", "regel", "screenshots"]);
     }
 
     #[test]

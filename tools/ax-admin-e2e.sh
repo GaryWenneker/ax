@@ -52,8 +52,17 @@ unset CLAUDE_CONFIG_DIR
 export GIT_AUTHOR_NAME="Ax e2e" GIT_AUTHOR_EMAIL="ax-e2e@example.invalid" GIT_COMMITTER_NAME="Ax e2e" GIT_COMMITTER_EMAIL="ax-e2e@example.invalid"
 export AX_USAGE_DB="$WORK/home/usage.db"
 export AX_TELEMETRY=0
+# ax asks Claude and GitHub for plan use while it serves; never from a test run.
+export AX_PLAN_FETCH=0
 unset AX_MCP_TOOLS
 mkdir -p "$HOME"
+# Documentation pictures show a Claude Code account on a Max plan, so the Usage page shows the
+# plan ax finds in ~/.claude.json (only the plan fields; no token, name or address).
+if [ -n "${AX_E2E_SCREENSHOTS:-}" ]; then
+  cat > "$HOME/.claude.json" <<'JSON'
+{"oauthAccount":{"billingType":"stripe_subscription","organizationType":"claude_max","organizationRateLimitTier":"default_claude_max_20x"}}
+JSON
+fi
 
 # No story may start a paid vendor runtime. A stand-in `claude` comes first on PATH for the
 # servers and the CLI: it reads its input, prints three lines and a result, and fails when

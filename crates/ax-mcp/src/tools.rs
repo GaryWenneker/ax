@@ -140,7 +140,14 @@ impl ToolHandler {
                     )
                     .await
                     .map_err(|e| e.to_string())?;
-                let text = format_search_results_text(&format!("Search: {query}"), &results);
+                let mut text = format_search_results_text(&format!("Search: {query}"), &results);
+                if results.is_empty() {
+                    if let Some(line) =
+                        crate::checkout_note::elsewhere_for(ax.project_root(), query).await
+                    {
+                        text = format!("{text}\n{line}");
+                    }
+                }
                 let mut out = json!({ "text": text, "results": results });
                 // By meaning as well, when asked: an active embedding model ranks symbols.
                 if params.get("semantic").and_then(Value::as_bool) == Some(true) {
@@ -583,7 +590,12 @@ async fn explore(ax: &mut Ax, params: Value) -> Result<Value, String> {
         source: "mcp_explore",
         project,
     });
-    let text = maybe_synthesize_explore(query, &raw, meta).await;
+    let mut text = maybe_synthesize_explore(query, &raw, meta).await;
+    // A file or symbol the question names that exists only on main: say so first,
+    // or the agent reports it does not exist.
+    if let Some(line) = crate::checkout_note::elsewhere_for(ax.project_root(), query).await {
+        text = format!("{line}\n{text}");
+    }
     Ok(json!({
         "text": text,
         "query": result.query,
@@ -612,8 +624,13 @@ async fn pi_economics_tool(ax: &Ax, params: Value) -> Result<Value, String> {
     // The month's model use comes from agent transcripts. Read them here, so a
     // machine where nobody runs `ax costs` still has figures to show.
     let forced = params.get("import").and_then(Value::as_bool) == Some(true);
+    // `wait: false` answers with the figures as they are while a stale import runs
+    // on: AX Admin's live feed refreshes the card when the import writes usage.db.
+    let no_wait = params.get("wait").and_then(Value::as_bool) == Some(false);
     let wait = if forced {
         ax_usage::IMPORT_FORCED_WAIT
+    } else if no_wait {
+        std::time::Duration::ZERO
     } else {
         ax_usage::IMPORT_READ_WAIT
     };
@@ -854,14 +871,19 @@ async fn logs_tool(ax: &Ax, params: Value) -> Result<Value, String> {
 }
 
 /// `ax_logs` with `summary`: the Usage page's figures over every call of a
-/// period (`since`, Unix ms) or of the latest `latest` calls, computed here
+/// period (`since`, Unix ms, with an optional `until`) or of the latest `latest` calls, computed here
 /// instead of from one page of the log.
 async fn logs_summary(project: &str, summary: &Value) -> Result<Value, String> {
     use ax_usage::call_summary::{call_log_summary, CallScope};
     let since = summary.get("since").and_then(Value::as_i64);
     let latest = summary.get("latest").and_then(Value::as_i64);
+    let until = summary.get("until").and_then(Value::as_i64);
     let scope = match (since, latest) {
-        (Some(ms), None) => CallScope::Since(ms),
+        (Some(ms), None) => match until {
+            Some(end) if end > ms => CallScope::Between(ms, end),
+            Some(_) => return Err("summary until must be after since".into()),
+            None => CallScope::Since(ms),
+        },
         (None, Some(n)) if n > 0 => CallScope::Latest(n),
         _ => {
             return Err(
@@ -906,9 +928,17 @@ async fn logs_quality(project: &str, quality: &Value) -> Result<Value, String> {
             return Err(format!("violations {rule:?} is not one of emoji"));
         }
         let limit = num("limit").unwrap_or(50).clamp(1, 500);
-        let report =
-            ax_usage::rule_violations::report(project, ax_policy::emoji::RULE_ID, since, limit)
-                .await?;
+        // Rows stored before the detector learnt to skip quoted rule text are checked again
+        // from their sample, so a turn that only quoted the rule no longer counts.
+        let style = ax_policy::emoji::EmojiStyle::load(std::path::Path::new(project));
+        let report = ax_usage::rule_violations::report(
+            project,
+            ax_policy::emoji::RULE_ID,
+            since,
+            limit,
+            |sample| ax_policy::emoji::scan(sample, &style).violations > 0,
+        )
+        .await?;
         let violations: i64 = report.agents.iter().map(|a| a.violations).sum();
         return Ok(json!({
             "text": format!("Rule violations: emoji: {violations} in {} turns", report.total),
@@ -936,9 +966,10 @@ async fn logs_quality(project: &str, quality: &Value) -> Result<Value, String> {
         agents.sort();
         agents.dedup();
         let text = format!(
-            "{} preflight calls ({} with a turn that shows what the agent used): relevance {}, noise {}, missing {}",
+            "{} preflight calls ({} with a score, {} from the agent's transcript): relevance {}, noise {}, missing {}",
             overall.calls,
             overall.observed_calls,
+            overall.transcript_calls,
             share(overall.relevance),
             share(overall.noise),
             share(overall.missing)
@@ -1011,6 +1042,9 @@ fn budget_settings_json(settings: &ax_usage::BudgetSettings, root: &std::path::P
         "currency": currency,
         "usdPerEur": settings.usd_per_eur,
         "billing": settings.billing.as_str(),
+        // configured, detected (a plan found on this machine) or default.
+        "billingSource": settings.billing_source.as_str(),
+        "plan": settings.plan,
         "workingDays": settings.working_days,
         "warningPercent": settings.warning_percent,
         "criticalPercent": settings.critical_percent,
@@ -2111,7 +2145,18 @@ async fn preflight_as(
             gate.shown.insert(format!("ref:{}", p.id));
         }
     }
-    let refs = crate::preflight_gate::Gate::pointer_block(&selection.pointers);
+    // Rules that still apply but are not about this prompt: their names go in
+    // the left-out line, not a block of their own (Preflight quality counted
+    // every pointer as noise).
+    let (always, named): (Vec<_>, Vec<_>) = selection
+        .pointers
+        .iter()
+        .cloned()
+        .partition(|p| p.always || !gate_on);
+    for p in &named {
+        gate.leave_out(format!("rule {}", p.id), format!("ax_rules name={}", p.id));
+    }
+    let refs = crate::preflight_gate::Gate::pointer_block(&always);
     gate.count("policy_refs", refs.len(), false);
     policy_inject.push_str(&refs);
     // Audits: only those of the rules and skills this prompt matched, once per
@@ -2145,7 +2190,14 @@ async fn preflight_as(
         let (earlier, fresh): (Vec<String>, Vec<String>) = related
             .into_iter()
             .partition(|name| shown_once.contains(&format!("audit:{name}")));
-        if !fresh.is_empty() {
+        // Audits are work to do on a rule or skill: only with a prompt that asks
+        // for a change.
+        if !fresh.is_empty() && !gate.change {
+            gate.leave_out(
+                format!("open audits of {}", fresh.join(", ")),
+                "ax skill brief <name>",
+            );
+        } else if !fresh.is_empty() {
             if let Ok(audits) =
                 ax_skill_catalog::project_briefs_for(ax.project_root(), Some(&fresh))
             {
@@ -2201,8 +2253,23 @@ async fn preflight_as(
     stages.lap("pending_files");
 
     let mut optional_blocks: Vec<ax_usage::ContextBlock> = policy_blocks;
+    // Before the rules: a long policy block pushes a line at its end out of sight.
+    let checkout = crate::checkout_note::note_for(ax.project_root())
+        .await
+        .map(|line| format!("{line}\n\n"))
+        .unwrap_or_default();
+    // A question about a rule, in a checkout far behind main: the rules made since.
+    let checkout = if !checkout.is_empty() && asks_about_rules(&prompt) {
+        match crate::checkout_note::policy_for(ax.project_root(), &prompt).await {
+            Some(note) => format!("{checkout}{note}\n\n"),
+            None => checkout,
+        }
+    } else {
+        checkout
+    };
+    stages.lap("checkout_note");
     let mut inject = format!(
-        "# Ax context\n\nProject: `{}`\n\n{}",
+        "# Ax context\n\nProject: `{}`\n\n{checkout}{}",
         ax_usage::project_scope(ax.project_root()),
         crate::smart_output::policy_markdown(&policy_inject)
     );
@@ -2294,11 +2361,16 @@ async fn preflight_as(
             params.get("prompt").and_then(Value::as_str).unwrap_or(""),
             ax_memory::project_notes::PREFLIGHT_BUDGET_CHARS,
         );
-        if gate.keep(
+        // Only the notes whose own line is about the prompt: the whole list went
+        // with every prompt that shared one word with it, and was not used.
+        // A question needs a note line that is clearly about it: one shared word
+        // ("commit") brought the commit conventions to "what did commit X do".
+        let min = if gate.change { 0.3 } else { 0.6 };
+        if let Some(notes) = gate.filter_lines_at(
             "project_memory",
-            &[notes.as_str()],
             &notes,
             "ax_project_memory / ax notes show",
+            min,
         ) {
             if !inject.is_empty() {
                 inject.push('\n');
@@ -2325,7 +2397,11 @@ async fn preflight_as(
             && spec_text != "none"
             && (!gate.enabled
                 || ax_usage::session_has_bound_spec(ax.db_pool(), &chat).await
-                || gate.keep("spec", &[spec_text.as_str()], &spec_text, "ax spec show"));
+                || (gate.change
+                    && gate.keep("spec", &[spec_text.as_str()], &spec_text, "ax spec show")));
+        if gate.enabled && !spec_shown && !spec_text.is_empty() && spec_text != "none" {
+            gate.leave_out("spec", "ax spec show");
+        }
         if spec_shown {
             gate.shown.insert("spec".into());
         }
@@ -2918,21 +2994,138 @@ async fn memory_blocks(
 /// Characters the chat history blocks of a preflight may use.
 const CHAT_HISTORY_CHARS: usize = 1_500;
 const OVERVIEW_CHARS: usize = 4_000;
+const TOPIC_PERIOD_CHARS: usize = 3_000;
 
 /// History from the chats of every folder: for a question about a period the
 /// overview of that period; otherwise the earlier chats about the prompt and
 /// this project's latest turns from other chats.
-async fn chat_history_blocks(
-    ax: &Ax,
-    prompt: &str,
-    params: &Value,
-) -> (Option<String>, Vec<ax_usage::ContextBlock>) {
-    let mut blocks = Vec::new();
-    let spoken = ax_usage::spoken_text(prompt);
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64);
-    if let Some(((since, until), rest)) = ax_memory::period_in_question(&spoken, now) {
+/// "Which pull requests were merged yesterday?": a question about merges, not words to search.
+/// A question about what was asked, said or decided: its answer is in the chats of the
+/// period, not in the overview of the work ("wat heb ik vorige week gedaan").
+fn asks_what_was_said(rest: &str) -> bool {
+    const VERBS: &[&str] = &[
+        "gevraagd",
+        "vroeg",
+        "gezegd",
+        "zei",
+        "verteld",
+        "besloten",
+        "besloot",
+        "afgesproken",
+        "asked",
+        "said",
+        "told",
+        "decided",
+        "agreed",
+    ];
+    rest.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| VERBS.contains(&w))
+}
+
+/// A prompt that asks about a rule, agreement or convention.
+fn asks_about_rules(prompt: &str) -> bool {
+    let lower = prompt.to_lowercase();
+    [
+        "regel",
+        "afspraak",
+        "afgesproken",
+        "conventie",
+        "beleid",
+        "rule",
+        "policy",
+        "convention",
+        "agreement",
+    ]
+    .iter()
+    .any(|w| lower.contains(w))
+}
+
+fn asks_merged_pull_requests(rest: &str) -> bool {
+    let text = format!(" {} ", rest.to_lowercase());
+    let pr = [
+        "pull request",
+        "pull-request",
+        " pr ",
+        " pr's",
+        " prs ",
+        " pr-",
+    ]
+    .iter()
+    .any(|w| text.contains(w));
+    pr && text.contains("merge")
+}
+
+/// The pull requests merged in the period, from the commits of every folder worked in.
+async fn merged_pull_requests(since: i64, until: i64) -> Option<String> {
+    let json = ax_usage::work_overview::overview_text(None, since, until, 300, true)
+        .await
+        .ok()?;
+    let value: Value = serde_json::from_str(&json).ok()?;
+    let lines: Vec<String> = value
+        .get("commits")?
+        .as_array()?
+        .iter()
+        .filter_map(|c| {
+            let subject = c.get("subject")?.as_str()?;
+            let merged = subject.starts_with("Merge pull request #")
+                || (subject.trim_end().ends_with(')') && subject.contains(" (#"));
+            if !merged {
+                return None;
+            }
+            let at = c.get("atMs").or_else(|| c.get("at_ms"))?.as_i64()?;
+            let hash = c.get("hash")?.as_str()?;
+            Some(format!(
+                "- {} {hash} {subject}",
+                ax_usage::work_overview::local_time(at, "%Y-%m-%d %H:%M")
+            ))
+        })
+        .collect();
+    let from = ax_usage::work_overview::local_time(since, "%Y-%m-%d");
+    let to = ax_usage::work_overview::local_time(until - 1, "%Y-%m-%d");
+    Some(format!(
+        "<ax_period_history>Pull requests merged {from} – {to}, from the git history of every folder worked in ({} in all):\n{}</ax_period_history>",
+        lines.len(),
+        if lines.is_empty() { "(none)".to_string() } else { lines.join("\n") }
+    ))
+}
+
+/// The answer to a prompt that names a period: the pull requests merged in it, the
+/// history answer for a topic in it, or the overview of the whole period. The prompt
+/// hook sends it too, for an agent that skips preflight.
+pub async fn period_answer(ax: &Ax, spoken: &str, now: i64) -> Option<String> {
+    if let Some(((since, until), rest)) = ax_memory::period_in_question(spoken, now) {
+        if asks_merged_pull_requests(&rest) {
+            if let Some(list) = merged_pull_requests(since, until).await {
+                return Some(list);
+            }
+        }
+        // "Wat heb ik je gisterochtend gevraagd over de embedding-modellen?": a topic in
+        // a named period. Its answer is what ax_history gives; sent here, the agent
+        // need not pick search words and dates of its own.
+        if !ax_memory::is_period_only(&rest) && asks_what_was_said(&rest) {
+            let ask = ax_usage::work_overview::HistoryAsk {
+                query: Some(spoken.to_string()),
+                now_ms: now,
+                ..Default::default()
+            };
+            if let Ok(answer) =
+                ax_usage::work_overview::answer_history(ax.db_pool(), ax.project_root(), &ask).await
+            {
+                let mut text: String = answer.text.chars().take(TOPIC_PERIOD_CHARS).collect();
+                if text.chars().count() == TOPIC_PERIOD_CHARS {
+                    if let Some(end) = text.rfind('\n') {
+                        text.truncate(end);
+                    }
+                    text.push_str("\n…");
+                }
+                if !text.trim().is_empty() {
+                    return Some(format!(
+                        "<ax_period_history>What ax_history answers for this question (call it for more):\n{text}</ax_period_history>"
+                    ));
+                }
+            }
+        }
         if ax_memory::is_period_only(&rest) {
             if let Ok(text) =
                 ax_usage::work_overview::overview_text(None, since, until, 300, false).await
@@ -2945,14 +3138,27 @@ async fn chat_history_blocks(
                     }
                     text.push_str("\n…");
                 }
-                return (
-                    Some(format!(
-                        "<ax_period_history>The work of the period this prompt names, from every chat and folder (ax_history gives it in full):\n{text}</ax_period_history>"
-                    )),
-                    blocks,
-                );
+                return Some(format!(
+                    "<ax_period_history>The work of the period this prompt names, from every chat and folder (ax_history gives it in full):\n{text}</ax_period_history>"
+                ));
             }
         }
+    }
+    None
+}
+
+async fn chat_history_blocks(
+    ax: &Ax,
+    prompt: &str,
+    params: &Value,
+) -> (Option<String>, Vec<ax_usage::ContextBlock>) {
+    let mut blocks = Vec::new();
+    let spoken = ax_usage::spoken_text(prompt);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64);
+    if let Some(period) = period_answer(ax, &spoken, now).await {
+        return (Some(period), blocks);
     }
     let current = chat_of(params);
     let hits = ax_usage::work_overview::chat_hits(None, &spoken, None, None, 6)
@@ -3091,13 +3297,8 @@ async fn session_context(
         if !inject.is_empty() {
             inject.push('\n');
         }
-        push_once(
-            inject,
-            "block:cache_help",
-            CONTEXT_CACHE_LINE,
-            session_delivered,
-            delivered,
-        );
+        // The context-tool help is in the server instructions; sent here it was
+        // never used (Preflight quality).
         let conversation = chat_of(params);
         // One row of the index generation; hashes are loaded only for the
         // files the listed replies cite.
@@ -4505,7 +4706,11 @@ async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 }));
             }
         }
-        return Ok(json!({ "text": format!("No turn memory or commit with id {id}.") }));
+        // A chat id as a conversation search shows it: `<session>` or `<session>#<entry>`.
+        if let Some(text) = ax_usage::read_chat(id).await {
+            return Ok(json!({ "text": text }));
+        }
+        return Ok(json!({ "text": format!("No turn memory, commit or chat with id {id}.") }));
     }
     // `first`: when the history starts, so a client can size one scrollbar over all of it.
     if params.get("first").and_then(Value::as_bool) == Some(true) {
@@ -4838,14 +5043,19 @@ async fn rules(ax: &mut Ax, params: Value) -> Result<Value, String> {
     if let Some(p) = prompt {
         let files = string_array(params.get("files"));
         let input = MatchInput {
-            prompt: p,
+            prompt: p.clone(),
             cwd: ax.project_root().to_path_buf(),
             open_files: files.iter().map(PathBuf::from).collect(),
             changed_files: vec![],
         };
         let result = ax.match_policy(input).await.map_err(|e| e.to_string())?;
         let ids: Vec<String> = result.rules.iter().map(|rule| rule.id.clone()).collect();
-        Ok(json!({ "rules": result.rules, "audits": rule_audit_briefs(ax, &ids) }))
+        let mut out = json!({ "rules": result.rules, "audits": rule_audit_briefs(ax, &ids) });
+        // A checkout far behind main misses rules made since; name them.
+        if let Some(note) = crate::checkout_note::policy_for(ax.project_root(), &p).await {
+            out["on_main"] = json!(note);
+        }
+        Ok(out)
     } else {
         let mut all = ax_policy::list_rules(ax.db_pool())
             .await
@@ -8320,6 +8530,7 @@ fn format_node_signatures(result: &ax_types::ExploreResult) -> String {
     out
 }
 
+#[cfg(test)]
 const CONTEXT_CACHE_LINE: &str = "## Context tools\n\nUse `ax_expand` with a cache ID and optional character offset to recover large replies; `ax_node` returns one symbol. Use `fresh: true` to rerun graph queries after context loss. Record decisions with `ax_session`; pass `known_context` only if you still hold that snapshot. After compaction or reset, retrieve missing rules with `ax_rules` and skills with `ax_skill`. Never assume an earlier delivery is still in the client context.";
 
 pub fn server_instructions(has_policy: bool) -> String {
@@ -8613,6 +8824,30 @@ mod tests {
         ] {
             assert!(names.contains(&expected.to_string()), "missing {expected}");
         }
+    }
+
+    #[test]
+    fn only_a_question_about_what_was_said_gets_the_chat_answer() {
+        assert!(asks_what_was_said(
+            "wat heb ik je gevraagd over de embedding-modellen"
+        ));
+        assert!(!asks_what_was_said(
+            "wat heb ik aan ax gedaan? noem de belangrijkste onderwerpen"
+        ));
+    }
+
+    #[test]
+    fn a_question_about_merged_pull_requests_is_known() {
+        assert!(asks_merged_pull_requests(
+            "Welke pull requests van ax zijn er op main gemerged? Noem de PR-nummers."
+        ));
+        assert!(asks_merged_pull_requests("which PRs were merged"));
+        assert!(!asks_merged_pull_requests(
+            "wat heb ik gedaan aan de merge-logica"
+        ));
+        assert!(!asks_merged_pull_requests(
+            "hoe gaan we om met pull requests"
+        ));
     }
 
     #[test]

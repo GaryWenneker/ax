@@ -694,19 +694,37 @@ pub async fn run_recall(
     );
     for m in &matches {
         let age_days = (now_ms() - m.memory.updated_at).max(0) / 86_400_000;
+        let (title, body) = ax_mcp::smart_output::spoken_memory(&m.memory.title, &m.memory.body);
         println!(
             "[{}] {}  (score {:.1}, {}d old)",
-            m.memory.kind, m.memory.title, m.score, age_days
+            m.memory.kind, title, m.score, age_days
         );
-        for line in m.memory.body.lines().take(4) {
+        for line in body.lines().take(4) {
             println!("    {line}");
         }
         if !m.memory.files.is_empty() {
-            println!("    files: {}", m.memory.files.join(", "));
+            println!("    files: {}", shown_files(&m.memory.files));
         }
         println!();
     }
     Ok(())
+}
+
+/// Files shown under one recalled memory. A turn that touched 200 files printed
+/// all of them (11 KB for one hit on 2026-12-13); `--id` still shows the memory whole.
+const RECALL_FILES_SHOWN: usize = 8;
+
+fn shown_files(files: &[String]) -> String {
+    let mut text = files
+        .iter()
+        .take(RECALL_FILES_SHOWN)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if files.len() > RECALL_FILES_SHOWN {
+        text.push_str(&format!(" (+{} more)", files.len() - RECALL_FILES_SHOWN));
+    }
+    text
 }
 
 fn now_ms() -> i64 {
@@ -897,4 +915,23 @@ pub fn run_notes(command: crate::NotesCommands, json: bool) -> Result<(), String
         println!("{}", value["text"].as_str().unwrap_or_default());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod recall_output_tests {
+    use super::*;
+
+    #[test]
+    fn a_long_file_list_is_cut_with_a_count() {
+        let files: Vec<String> = (0..20).map(|i| format!("f{i}.rs")).collect();
+        let text = shown_files(&files);
+        assert!(text.starts_with("f0.rs, f1.rs"));
+        assert!(text.ends_with("f7.rs (+12 more)"), "{text}");
+    }
+
+    #[test]
+    fn a_short_file_list_is_shown_whole() {
+        let files = vec!["a.rs".to_string(), "b.rs".to_string()];
+        assert_eq!(shown_files(&files), "a.rs, b.rs");
+    }
 }

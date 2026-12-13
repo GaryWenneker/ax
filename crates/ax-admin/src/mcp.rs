@@ -5,7 +5,7 @@
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Semaphore};
 use url::Url;
 
 /// Header the Ax remote server reads to tell monitoring from activity
@@ -200,7 +200,14 @@ pub struct Remote {
     /// still the one it used (`Arc::ptr_eq`).
     session: Mutex<Option<Arc<Session>>>,
     tools: Mutex<Option<Vec<Value>>>,
+    /// Requests in flight to the Ax server. It answers 429 past
+    /// `MAX_IN_FLIGHT` per connection, so a page that asks for more at once
+    /// waits here for a free slot instead of failing and trying again later.
+    slots: Semaphore,
 }
+
+/// The Ax server's requests in flight per connection (`MAX_REQUESTS_PER_PRINCIPAL`).
+const MAX_IN_FLIGHT: usize = 4;
 
 struct Reply {
     session: Option<String>,
@@ -231,11 +238,51 @@ impl Remote {
             limits,
             session: Mutex::new(None),
             tools: Mutex::new(None),
+            slots: Semaphore::new(MAX_IN_FLIGHT),
         })
     }
 
     pub fn url(&self) -> &Url {
         &self.url
+    }
+
+    /// Opens the server's live-change stream (`/projects/<id>/events`, next to
+    /// the `/mcp` address): Server-Sent Events naming the topics that changed.
+    /// The answer streams for as long as both sides keep it open.
+    pub async fn events(&self) -> Result<reqwest::Response, McpError> {
+        let mut url = self.url.clone();
+        let path = url.path().trim_end_matches('/');
+        let Some(base) = path.strip_suffix("/mcp") else {
+            return Err(McpError::Protocol("this server has no live changes".into()));
+        };
+        url.set_path(&format!("{base}/events"));
+        let token = self
+            .tokens
+            .token(false)
+            .await
+            .map_err(McpError::Credential)?;
+        let response = self
+            .http
+            .get(url)
+            .bearer_auth(token)
+            .header("accept", "text/event-stream")
+            .header(EVENT_SOURCE_HEADER, OBSERVER)
+            .send()
+            .await
+            .map_err(|e| {
+                if e.is_timeout() {
+                    McpError::Timeout
+                } else {
+                    McpError::Unreachable
+                }
+            })?;
+        if !response.status().is_success() {
+            return Err(McpError::Protocol(format!(
+                "live changes answered {}",
+                response.status()
+            )));
+        }
+        Ok(response)
     }
 
     async fn post(
@@ -245,6 +292,11 @@ impl Remote {
         body: &Value,
         timeout: Duration,
     ) -> Result<Reply, McpError> {
+        let _slot = self
+            .slots
+            .acquire()
+            .await
+            .map_err(|_| McpError::Unreachable)?;
         let mut request = self
             .http
             .post(self.url.clone())

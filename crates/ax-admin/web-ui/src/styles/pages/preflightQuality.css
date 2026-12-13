@@ -1,7 +1,9 @@
-/* Preflight quality: trend on top, the calls as a virtual list that fills the rest of the page. */
-.page--fill.pq-page > .pq-list-card { flex: 1; min-height: 320px; display: flex; flex-direction: column; overflow: hidden; }
+/* Preflight quality: the page scrolls; the calls are a virtual list with a height of its own. */
+.pq-page > .pq-list-card { display: flex; flex-direction: column; }
+/* The call list grows with the page and scrolls with it: no scrollbar of its own. */
+.pq-page .pq-list-card > .pq-body { flex: 0 0 auto; height: auto; }
+.pq-page .pq-list-card .pq-scroll { overflow: visible; height: auto; max-height: none; flex: 0 0 auto; }
 .pq-list-card > .pq-body, .pq-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.pq-trend-card .usage-chart-plot { min-height: 200px; height: 200px; }
 .pq-controls { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
 .pq-c-time { white-space: nowrap; }
 .pq-c-prompt { max-width: 460px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -51,3 +53,18 @@
 .pq-violation-agents { margin-bottom: 8px; }
 .pq-violations-card .vitems { max-height: 260px; overflow: auto; }
 .pq-c-session { white-space: nowrap; max-width: 280px; overflow: hidden; text-overflow: ellipsis; }
+
+/* Trend: gaps for slices without a score, a strip of calls per slice, and a note on what it can show. */
+.pq-trend-body { padding-top: 4px; }
+.pq-trend-card .pq-chart-plot { min-height: 340px; height: 340px; }
+.pq-bridge { fill: none; stroke: var(--pq-c); stroke-width: 1.5; stroke-dasharray: 3 4; opacity: 0.55; pointer-events: none; }
+.pq-calls-bar { fill: color-mix(in srgb, var(--text-dim) 45%, transparent); }
+.pq-scored-bar { fill: var(--accent); }
+.pq-swatch--scored { background: var(--accent); }
+.pq-swatch--calls { background: color-mix(in srgb, var(--text-dim) 35%, transparent); }
+.pq-trend-note { margin: 0; max-width: 110ch; line-height: 1.5; }
+.pq-empty-note { font-size: 12px; }
+/* The metric and grouping switches wrap under the title on a narrow card instead of running past its edge. */
+.pq-trend-card > .card-head { flex-wrap: wrap; }
+.pq-trend-card > .card-head > .card-head-text { flex: 1 1 260px; min-width: 0; }
+.pq-trend-card > .card-head > .card-actions { flex-wrap: wrap; flex-shrink: 1; min-width: 0; }

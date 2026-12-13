@@ -35,13 +35,25 @@ An environment opens with its folder, address, configuration and the commands fo
 
 ![An environment in your list, open](/screenshots/ax-admin-environments-detail.png)
 
+## Connect a local ax
+
+A connection keeps the folder of its project, so **Start ax**, **Initialize** and **Add environment** fill it in. An ax on this computer that has no key in AX Admin yet shows **Connect**: AX Admin adds an admin key with that server's own `ax mcp remote key`, restarts the server once to load it, and connects.
+
+![A local ax with Connect, its address and its folder](/screenshots/ax-admin-connect-local.png)
+
 ## Initialize a project
 
-**Initialize a project…** runs `ax init` in a folder.
+**Initialize a project…** runs `ax init` in a folder. Choose what happens to skills, rules and policy: **Keep what is there** (the default for a folder that has `.ax`), Clean, Recommended, Full, **Only these** ids, or **Import a saved selection**, plus extra ids and a team policy location.
 
 ![Initialize a project](/screenshots/ax-admin-init-blade.png)
 
 ![A project initialized](/screenshots/ax-admin-init-done.png)
+
+## Re-run on a project
+
+On a project that has `.ax`, **Keep what is there** is chosen: the command gets `--profile existing` and nothing is switched on or off.
+
+![A re-run keeps the skills, rules and policy that are there](/screenshots/ax-admin-init-keep.png)
 
 ## Quick start
 

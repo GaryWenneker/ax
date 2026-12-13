@@ -1,3 +1,4 @@
+import { UI_LOCALE } from './locale.ts';
 // Preflight quality: what `ax_logs` with `quality` returns, read into typed
 // rows, and the small pure helpers the page draws with. The scores are
 // defined in ax-usage (src/preflight_quality.rs) and on the Remote admin page
@@ -37,6 +38,15 @@ export interface QualityRow {
   missing: number;
   missingTokens: number;
   turnCalls: number;
+  /** Later ax calls, a used list or the agent's transcript show what the agent did: the call has scores. */
+  observed: boolean;
+  /** What the scores rest on: `transcript`, `ax calls` or `none`. */
+  evidence: string;
+  /** Files the turn read and edited with the agent's own tools (from its transcript). */
+  readFiles: number;
+  editedFiles: number;
+  /** Share of the reply that was always-apply rules and skills (sized, not scored). */
+  policyShare: number | null;
 }
 
 export function qualityRowFrom(v: unknown): QualityRow | null {
@@ -67,6 +77,11 @@ export function qualityRowFrom(v: unknown): QualityRow | null {
     missing: int(f.missing),
     missingTokens: int(f.missingTokens),
     turnCalls: int(f.turnCalls),
+    observed: f.observed === true || num(f.relevance) !== null,
+    evidence: str(f.evidence) ?? (f.observed === true ? 'ax calls' : 'none'),
+    readFiles: int(f.readFiles),
+    editedFiles: int(f.editedFiles),
+    policyShare: num(f.policyShare),
   };
 }
 
@@ -91,11 +106,17 @@ export interface Averages {
   tokens: number | null;
   durationMs: number | null;
   partialCalls: number;
+  /** Calls with scores: the others left no trace of what the agent used. */
+  observedCalls: number;
+  /** Calls scored from the agent's own transcript of the turn (reads, edits, searches, text). */
+  transcriptCalls: number;
+  /** Average share of always-apply policy in what was injected. */
+  policy: number | null;
 }
 
 function averagesFrom(v: unknown): Averages {
   const f = fields(v);
-  return { calls: int(f.calls), relevance: num(f.relevance), noise: num(f.noise), missing: num(f.missing), tokens: num(f.tokens), durationMs: num(f.durationMs), partialCalls: int(f.partialCalls) };
+  return { calls: int(f.calls), relevance: num(f.relevance), noise: num(f.noise), missing: num(f.missing), tokens: num(f.tokens), durationMs: num(f.durationMs), partialCalls: int(f.partialCalls), observedCalls: num(f.observedCalls) ?? int(f.calls), transcriptCalls: int(f.transcriptCalls), policy: num(f.policy) };
 }
 
 export interface TrendBucket extends Averages { start: number; agent: string }
@@ -177,7 +198,7 @@ export function metricLabel(m: Metric): string {
 
 /** What a metric means, one line, for titles and the legend. */
 export function metricHint(m: Metric): string {
-  if (m === 'relevance') return 'Share of injected items the agent used later in the same turn. Higher is better.';
+  if (m === 'relevance') return 'Share of injected items the agent used in the same turn: read or edited their file, or repeated their terms. Higher is better.';
   if (m === 'noise') return 'Share of injected characters that went unused or were sent twice. Lower is better.';
   return 'Share of the context the agent needed that it had to fetch itself. Lower is better.';
 }
@@ -197,23 +218,108 @@ export function bucketMetric(b: Averages, m: Metric): number | null {
   return m === 'relevance' ? b.relevance : m === 'noise' ? b.noise : b.missing;
 }
 
-export interface Series { name: string; points: { start: number; value: number | null; calls: number }[] }
+export interface Series { name: string; points: { start: number; value: number | null; calls: number; observed: number }[] }
+
+const WEEK_MS = 7 * 86_400_000;
+
+/** The start of the slice `at` falls in, UTC, as ax-usage counts them (weeks start on Monday). */
+export function sliceStart(at: number, bucket: 'day' | 'week'): number {
+  const DAY = 86_400_000;
+  const day = Math.floor(at / DAY) * DAY;
+  if (bucket === 'day') return day;
+  const weekday = (((Math.floor(at / DAY) + 3) % 7) + 7) % 7;
+  return day - weekday * DAY;
+}
+
+/** Every slice from `since` to `now`, so a day without calls shows as a gap, not as missing from the axis. */
+export function slicesOf(since: number, now: number, bucket: 'day' | 'week'): number[] {
+  const step = bucket === 'day' ? 86_400_000 : WEEK_MS;
+  const out: number[] = [];
+  for (let t = sliceStart(since, bucket); t <= now && out.length < 800; t += step) out.push(t);
+  return out;
+}
+
+/** Steps the value axis tops out at: round shares, so the four grid lines read as round numbers. */
+/** Round steps for the value axis, as shares: the first that fits the values in four steps is used. */
+const SCALE_STEPS = [0.0025, 0.005, 0.01, 0.02, 0.025, 0.05, 0.1, 0.2, 0.25] as const;
+
+/**
+ * The value axis for `values`: a round step and the ticks from 0 up to the first step above the
+ * highest value plus a tenth of headroom, so the line fills the plot whatever its height. All
+ * values 0 (or none) give a 1% axis, so a flat line sits at the bottom and is not mistaken for a
+ * high one.
+ */
+export function scaleAxis(values: readonly (number | null)[]): { top: number; ticks: number[] } {
+  const max = Math.min(1, Math.max(0, ...values.filter((v): v is number => v !== null)));
+  const want = max > 0 ? max * 1.1 : 0.01;
+  const step = SCALE_STEPS.find((s) => s * 4 >= want) ?? 0.25;
+  const top = Math.min(1, Math.max(step, Math.ceil(want / step - 1e-9) * step));
+  const ticks = Array.from({ length: Math.round(top / step) + 1 }, (_, k) => Number((k * step).toFixed(4)));
+  return { top: Number(top.toFixed(4)), ticks };
+}
+
+/** The top of the value axis for `values` (see `scaleAxis`). */
+export function scaleTop(values: readonly (number | null)[]): number {
+  return scaleAxis(values).top;
+}
+
+/**
+ * One sentence on what the trend can and cannot show for `metric`: how many calls have a score,
+ * and why the others have none.
+ */
+export function trendExplanation(overall: Averages, metric: Metric): string {
+  const { calls, observedCalls } = overall;
+  if (calls === 0) return 'No preflight calls in this period.';
+  const share = Math.round((observedCalls / calls) * 100);
+  const unscored = calls - observedCalls;
+  const fromTranscript = overall.transcriptCalls > 0
+    ? ` ${overall.transcriptCalls.toLocaleString(UI_LOCALE)} of them are scored from the agent's own transcript: the files it read and edited, its searches and its text.`
+    : '';
+  const base = `${observedCalls.toLocaleString(UI_LOCALE)} of ${calls.toLocaleString(UI_LOCALE)} calls (${share}%) have a score.${fromTranscript}`;
+  const why = unscored > 0
+    ? ` The other ${unscored.toLocaleString(UI_LOCALE)} have no transcript ax can read (another agent, a test run, or a transcript that was cleaned up) and no ax call after preflight; the line skips those days with a dashed bridge.`
+    : '';
+  const policy = overall.policy !== null && overall.policy > 0
+    ? ` Always-apply rules and skills are ${pct(overall.policy)} of what preflight sends; they go with every turn and are not scored.`
+    : '';
+  const reading = metric === 'relevance'
+    ? ' An item counts as used when the turn read or edited its file, named it, or repeated one of its own code terms (a rule about `ModalShell` is used when the agent writes ModalShell). Rule names sent without a body are not rated.'
+    : metric === 'missing'
+      ? ' Missing counts the files the agent read and the searches it ran that nothing preflight sent covered, plus ax fetches that matched nothing.'
+      : '';
+  return `${base}${why}${reading}${policy}`;
+}
 
 /**
  * One line per agent (or one for all) of one metric, over the same slices:
  * a slice an agent made no calls in has no value, so its line breaks there.
  */
-export function seriesOf(trend: readonly TrendBucket[], metric: Metric): { starts: number[]; series: Series[] } {
-  const starts = [...new Set(trend.map((b) => b.start))].sort((a, b) => a - b);
+export function seriesOf(trend: readonly TrendBucket[], metric: Metric, slices?: readonly number[]): { starts: number[]; series: Series[] } {
+  const starts = [...new Set([...(slices ?? []), ...trend.map((b) => b.start)])].sort((a, b) => a - b);
   const names = [...new Set(trend.map((b) => b.agent))].sort();
   const series = names.map((name) => ({
     name,
     points: starts.map((start) => {
       const b = trend.find((x) => x.start === start && x.agent === name);
-      return { start, value: b ? bucketMetric(b, metric) : null, calls: b?.calls ?? 0 };
+      return { start, value: b ? bucketMetric(b, metric) : null, calls: b?.calls ?? 0, observed: b?.observedCalls ?? 0 };
     }),
   }));
   return { starts, series };
+}
+
+/**
+ * The dashed bridges over gaps: from the last point with a value to the next one,
+ * so a line does not stop dead at a day nobody scored.
+ */
+export function bridgePath(values: readonly (number | null)[], x: (i: number) => number, y: (v: number) => number): string {
+  let out = '';
+  let last: number | null = null;
+  values.forEach((v, i) => {
+    if (v === null) return;
+    if (last !== null && i - last > 1) out += `M${x(last).toFixed(1)},${y(values[last]!).toFixed(1)} L${x(i).toFixed(1)},${y(v).toFixed(1)} `;
+    last = i;
+  });
+  return out.trim();
 }
 
 /** An SVG path through the points that have a value; a gap starts a new piece. */
@@ -238,6 +344,7 @@ export function kindLabel(kind: string): string {
     case 'source': return 'Source';
     case 'ctx': return 'Cached answer';
     case 'meta': return 'Protocol';
+    case 'policy': return 'Always-apply policy';
     default: return 'Block';
   }
 }

@@ -29,6 +29,8 @@ export interface LimitWindow {
   model: string;
   /** The window reset after this reading; Claude Code has not sent a newer one. */
   resetPassed: boolean;
+  /** `claude-api`: ax asked Claude itself; `statusline`: Claude Code's status line sent it. */
+  source: 'claude-api' | 'statusline';
   history: LimitPoint[];
   resets: number[];
 }
@@ -62,12 +64,23 @@ export interface Thread {
   project: string;
 }
 export interface Threads { total: number; count: number; top: Thread[]; otherThreads: number; otherTokens: number }
+/** One quota of another vendor's plan, such as Copilot's premium requests. */
+export interface VendorQuotaRow {
+  quota: string;
+  usedPercentage: number | null;
+  entitlement: number | null;
+  remaining: number | null;
+  unlimited: boolean;
+  resetsAt: number | null;
+}
+export interface VendorPlan { vendor: string; plan: string; capturedAt: number; quotas: VendorQuotaRow[] }
 export type StatuslineState = 'ax' | 'not-set' | 'other' | 'opted-out' | 'unreadable' | 'unknown';
 export interface PlanLimits {
   windows: LimitWindow[];
   snapshots: number;
   compare: Compare | null;
   threads: Threads | null;
+  vendors: VendorPlan[];
   statusline: { state: StatuslineState; command: string; chained: string };
 }
 
@@ -90,6 +103,7 @@ export function planLimitsFrom(structured: unknown): PlanLimits | null {
       capturedAt: num(c.capturedAt) ?? 0,
       model: str(c.model),
       resetPassed: c.resetPassed === true,
+      source: c.source === 'claude-api' ? 'claude-api' : 'statusline',
       history: points.filter((p) => num(p.at) !== null && num(p.usedPercentage) !== null).map((p) => ({ at: num(p.at)!, usedPercentage: num(p.usedPercentage)! })),
       resets: Array.isArray(resets[key]) ? (resets[key] as unknown[]).map(num).filter((v): v is number => v !== null) : [],
     };
@@ -134,8 +148,22 @@ export function planLimitsFrom(structured: unknown): PlanLimits | null {
   };
   const sl = fields(s.statusline);
   const state = str(sl.state);
+  const vendors: VendorPlan[] = (Array.isArray(s.vendors) ? s.vendors : []).map(fields).filter((v) => str(v.vendor)).map((v) => ({
+    vendor: str(v.vendor),
+    plan: str(v.plan),
+    capturedAt: num(v.capturedAt) ?? 0,
+    quotas: (Array.isArray(v.quotas) ? v.quotas : []).map(fields).filter((q) => str(q.quota)).map((q) => ({
+      quota: str(q.quota),
+      usedPercentage: num(q.usedPercentage),
+      entitlement: num(q.entitlement),
+      remaining: num(q.remaining),
+      unlimited: q.unlimited === true,
+      resetsAt: num(q.resetsAt),
+    })),
+  }));
   return {
     windows,
+    vendors,
     snapshots: num(s.snapshots) ?? 0,
     compare,
     threads,
@@ -180,3 +208,14 @@ export function sparkline(points: readonly LimitPoint[], resets: readonly number
 export function threadTitle(t: Thread): string {
   return t.title ?? 'Untitled session';
 }
+
+const VENDOR_NAMES: Record<string, string> = { copilot: 'GitHub Copilot' };
+const QUOTA_NAMES: Record<string, string> = { premium_interactions: 'Premium requests', chat: 'Chat', completions: 'Code completions' };
+const PLAN_NAMES: Record<string, string> = { individual: 'Individual', individual_pro: 'Pro+', business: 'Business', enterprise: 'Enterprise', free: 'Free' };
+
+/** "GitHub Copilot", or the vendor's own key. */
+export const vendorName = (v: string): string => VENDOR_NAMES[v] ?? v;
+/** "Premium requests", or the quota's own key with spaces. */
+export const quotaName = (q: string): string => QUOTA_NAMES[q] ?? q.replace(/_/g, ' ');
+/** "Pro+", or the plan's own key. */
+export const vendorPlanName = (p: string): string => PLAN_NAMES[p] ?? p.replace(/_/g, ' ');

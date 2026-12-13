@@ -3,6 +3,7 @@
 
 type Fields = Record<string, unknown>;
 import { UI_LOCALE } from './locale.ts';
+import { latestCount, periodStart, type SavingsPeriod } from './logModel.ts';
 const fields = (v: unknown): Fields => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Fields) : {});
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
@@ -25,6 +26,17 @@ export type BudgetCurrency = 'USD' | 'EUR';
 /** How model calls are paid: per token through the API, or a fixed plan. */
 export type Billing = 'api' | 'subscription';
 
+/** A subscription plan ax found on this machine (e.g. in ~/.claude.json). */
+export interface SubscriptionPlan {
+  vendor: string;
+  name: string;
+  /** Public monthly list price in USD; null when ax does not know it. */
+  monthlyUsd: number | null;
+  source: string;
+}
+/** configured: budget.billing set; detected: a plan found on this machine; default: neither. */
+export type BillingSource = 'configured' | 'detected' | 'default';
+
 export interface BudgetSettings {
   enabled: boolean;
   monthly: number;
@@ -32,6 +44,8 @@ export interface BudgetSettings {
   usdPerEur: number | null;
   /** api (default): list prices are spend. subscription: they are an API-equivalent value only. */
   billing: Billing;
+  billingSource?: BillingSource;
+  plan?: SubscriptionPlan | null;
   workingDays: number;
   /** When the budget was last reset, in Unix milliseconds; null or absent when it was not. */
   resetAt?: number | null;
@@ -45,11 +59,22 @@ export interface BudgetMonth {
   usagePercent: number | null;
   workingDays: number;
   elapsedWorkingDays: number;
+  /** Weekend days this month with use; the projection counts them as worked days. */
+  weekendDaysUsed: number;
   fxKnown: boolean;
   /** The reset that applies to this month; spend before it is not in `spentUsd`. */
   resetAt: number | null;
   spentBeforeResetUsd: number;
 }
+
+function planFrom(v: unknown): SubscriptionPlan | null {
+  const p = fields(v);
+  const name = str(p.name);
+  if (!name) return null;
+  return { vendor: str(p.vendor), name, monthlyUsd: num(p.monthlyUsd), source: str(p.source) };
+}
+
+const BILLING_SOURCES: readonly BillingSource[] = ['configured', 'detected', 'default'];
 
 function settingsFrom(v: unknown): BudgetSettings | null {
   const s = fields(v);
@@ -60,6 +85,8 @@ function settingsFrom(v: unknown): BudgetSettings | null {
     currency: s.currency === 'EUR' ? 'EUR' : 'USD',
     usdPerEur: num(s.usdPerEur),
     billing: s.billing === 'subscription' ? 'subscription' : 'api',
+    billingSource: BILLING_SOURCES.includes(s.billingSource as BillingSource) ? (s.billingSource as BillingSource) : 'configured',
+    plan: planFrom(s.plan),
     workingDays: num(s.workingDays) ?? 22,
     resetAt: num(s.resetAt),
   };
@@ -77,6 +104,7 @@ function monthFrom(v: unknown): BudgetMonth | null {
     usagePercent: num(m.usagePercent),
     workingDays: num(m.workingDays) ?? 0,
     elapsedWorkingDays: num(m.elapsedWorkingDays) ?? 0,
+    weekendDaysUsed: num(m.weekendDaysUsed) ?? 0,
     fxKnown: m.fxKnown !== false,
     resetAt: num(m.resetAt),
     spentBeforeResetUsd: num(m.spentBeforeResetUsd) ?? 0,
@@ -97,8 +125,8 @@ export function budgetFrom(structured: unknown, text: string): Budget | null {
     decision: decision || 'unknown',
     enforced: f.enforced === true,
     note: str(f.note),
-    // On a subscription list prices are not spend, so there is no share of the budget.
-    percentUsed: settings?.billing === 'subscription' ? null : fromText ?? (settings?.enabled ? month?.usagePercent ?? null : null),
+    // Also on a subscription: the API list-price value is shown against the budget next to the plan.
+    percentUsed: fromText ?? (settings?.enabled ? month?.usagePercent ?? null : null),
     amount: amount?.[1]?.trim() || (settings?.enabled && settings.monthly > 0 ? money(settings.monthly, settings.currency) : ''),
     settings,
     month,
@@ -475,7 +503,11 @@ export function budgetMoney(usd: number | null, settings: BudgetSettings | null)
 /** One tool's share of the period's savings (server-side `ax_logs` summary). */
 export interface SummaryToolSaving { tool: string; calls: number; sent: number; withoutAx: number; saved: number; percent: number }
 export interface SummaryToolUse { tool: string; calls: number; errors: number; tokens: number; saved: number }
-export interface SummaryBucket { start: number; end: number; saved: number; sent: number; calls: number }
+/** How a slice's saved tokens split; each split adds up to the slice's `saved`. Empty from an older ax. */
+export type ChartSplit = 'area' | 'language' | 'tool' | 'kind' | 'agent' | 'transport';
+/** Area first: most saving is "files not read", and where those files are is the split that tells most. */
+export const CHART_SPLITS: readonly ChartSplit[] = ['area', 'language', 'tool', 'kind', 'agent', 'transport'];
+export interface SummaryBucket { start: number; end: number; saved: number; sent: number; calls: number; savedBy: Record<ChartSplit, Record<string, number>> }
 
 /** The Usage page's figures for one period, totalled by ax over every call of it. */
 export interface CallSummary {
@@ -497,6 +529,100 @@ export interface CallSummary {
   perTool: SummaryToolSaving[];
   busiest: SummaryToolUse[];
   timeline: SummaryBucket[];
+  /** Breakdowns of the counting calls; each adds up to the totals. Empty from an older ax. */
+  byKind: SavingGroup[];
+  byTransport: SavingGroup[];
+  byAgent: SavingGroup[];
+  bySession: SavingGroup[];
+  /** By the repo area and the language of the files the answers named. */
+  byArea: SavingGroup[];
+  byLanguage: SavingGroup[];
+  flow: TokenFlow | null;
+}
+
+/** One group of a savings breakdown. */
+export interface SavingGroup { key: string; label: string; calls: number; sent: number; withoutAx: number; saved: number; percent: number }
+/** Tokens by direction: inbound into the agent's context, outbound from the agent. */
+export interface TokenFlow { inboundSent: number; inboundWithoutAx: number; outboundRequest: number; outboundKnownCalls: number }
+
+export type Breakdown = 'area' | 'language' | 'kind' | 'flow' | 'tool' | 'agent' | 'session' | 'transport';
+export const BREAKDOWNS: readonly Breakdown[] = ['area', 'language', 'tool', 'kind', 'flow', 'agent', 'session', 'transport'];
+const BREAKDOWN_LABELS: Record<Breakdown, string> = { area: 'Area', language: 'Language', kind: 'Kind', flow: 'In / out', tool: 'Tool', agent: 'Agent', session: 'Session', transport: 'MCP / CLI' };
+export const breakdownLabel = (b: Breakdown): string => BREAKDOWN_LABELS[b];
+
+const GROUP_LABELS: Record<string, string> = {
+  files: 'Files not read',
+  cache: 'Repeated call, from the chat cache',
+  nomatch: 'Lookup found nothing',
+  answer: 'Answer that named no files',
+  mcp: 'MCP',
+  cli: 'CLI',
+  unknown: 'Unknown (call without a session)',
+  none: 'No session',
+  '(no files)': 'No files named',
+  '(root)': 'Top folder',
+};
+
+/** A readable name for a group key: the server's label, a known key, or the key itself. */
+export function groupLabel(key: string, label: string): string {
+  return label || GROUP_LABELS[key] || key;
+}
+
+function groupsFrom(v: unknown): SavingGroup[] {
+  const list = Array.isArray(v) ? v.map(fields) : [];
+  return list.filter((g) => str(g.key)).map((g) => {
+    const withoutAx = num(g.withoutAx) ?? 0;
+    const saved = num(g.saved) ?? 0;
+    const key = str(g.key);
+    return { key, label: groupLabel(key, str(g.label)), calls: num(g.calls) ?? 0, sent: num(g.sent) ?? 0, withoutAx, saved, percent: withoutAx > 0 ? (saved / withoutAx) * 100 : 0 };
+  });
+}
+
+function flowFrom(v: unknown): TokenFlow | null {
+  const f = fields(v);
+  const sent = num(f.inboundSent);
+  if (sent === null) return null;
+  return { inboundSent: sent, inboundWithoutAx: num(f.inboundWithoutAx) ?? 0, outboundRequest: num(f.outboundRequest) ?? 0, outboundKnownCalls: num(f.outboundKnownCalls) ?? 0 };
+}
+
+/** The tool breakdown in the shape of the other breakdowns. */
+export function toolGroups(perTool: SummaryToolSaving[]): SavingGroup[] {
+  return perTool.map((t) => ({ key: t.tool, label: t.tool, calls: t.calls, sent: t.sent, withoutAx: t.withoutAx, saved: t.saved, percent: t.percent }));
+}
+
+function counts(v: unknown): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const [k, val] of Object.entries(fields(v))) {
+    const x = num(val);
+    if (x !== null && x !== 0) out[k] = x;
+  }
+  return out;
+}
+
+export interface ChartSeries { key: string; label: string; total: number }
+
+/**
+ * The saved-token series the chart stacks for one split: the biggest `max - 1`
+ * keys over all slices, and the rest as "Other". Biggest first.
+ */
+export function chartSeries(buckets: readonly SummaryBucket[], split: ChartSplit, max = 6): ChartSeries[] {
+  const totals = new Map<string, number>();
+  for (const b of buckets) for (const [k, v] of Object.entries(b.savedBy[split])) totals.set(k, (totals.get(k) ?? 0) + v);
+  const sorted = [...totals.entries()].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  if (sorted.length === 0) return [];
+  const keep = sorted.length <= max ? sorted : sorted.slice(0, max - 1);
+  const rest = sorted.slice(keep.length).reduce((sum, [, v]) => sum + v, 0);
+  const series = keep.map(([key, total]) => ({ key, label: groupLabel(key, ''), total }));
+  return rest > 0 ? [...series, { key: OTHER_SERIES, label: 'Other', total: rest }] : series;
+}
+export const OTHER_SERIES = '\u0000other';
+
+/** A slice's saved tokens per series; the "Other" series takes what the named ones leave. */
+export function seriesValues(b: SummaryBucket, split: ChartSplit, series: readonly ChartSeries[]): number[] {
+  const by = b.savedBy[split];
+  const named = series.filter((x) => x.key !== OTHER_SERIES).map((x) => Math.max(0, by[x.key] ?? 0));
+  const known = named.reduce((a, v) => a + v, 0);
+  return series.map((x, i) => (x.key === OTHER_SERIES ? Math.max(0, b.saved - known) : named[i] ?? 0));
 }
 
 /** `ax_logs` with `summary`: `{ summary: {...} }`; null from an older ax that answers a page instead. */
@@ -529,21 +655,80 @@ export function callSummaryFrom(structured: unknown): CallSummary | null {
       return { tool: str(t.tool), calls: n(t.calls), sent: n(t.sent), withoutAx, saved, percent: withoutAx > 0 ? (saved / withoutAx) * 100 : 0 };
     }),
     busiest: rows(s.busiest).filter((t) => str(t.tool)).map((t) => ({ tool: str(t.tool), calls: n(t.calls), errors: n(t.errors), tokens: n(t.tokens), saved: n(t.saved) })),
-    timeline: rows(s.timeline).map((b) => ({ start: n(b.start), end: n(b.end), saved: n(b.saved), sent: n(b.sent), calls: n(b.calls) })),
+    timeline: rows(s.timeline).map((b) => ({
+      start: n(b.start), end: n(b.end), saved: n(b.saved), sent: n(b.sent), calls: n(b.calls),
+      savedBy: { area: counts(b.savedByArea), language: counts(b.savedByLanguage), kind: counts(b.savedByKind), tool: counts(b.savedByTool), agent: counts(b.savedByAgent), transport: counts(b.savedByTransport) },
+    })),
+    byKind: groupsFrom(s.byKind),
+    byTransport: groupsFrom(s.byTransport),
+    byAgent: groupsFrom(s.byAgent),
+    bySession: groupsFrom(s.bySession),
+    byArea: groupsFrom(s.byArea),
+    byLanguage: groupsFrom(s.byLanguage),
+    flow: flowFrom(s.flow),
   };
 }
 
-/** Which calls a period covers, as `ax_logs` `summary` arguments. Today starts at local midnight; 7 days is the last 168 hours. */
-export function summaryArgs(period: 'latest-100' | 'latest-500' | 'today' | 'week', now: number): Record<string, unknown> {
-  switch (period) {
-    case 'latest-100': return { summary: { latest: 100, buckets: 24 } };
-    case 'latest-500': return { summary: { latest: 500, buckets: 24 } };
-    case 'today': return { summary: { since: new Date(new Date(now).setHours(0, 0, 0, 0)).getTime(), buckets: 24 } };
-    case 'week': return { summary: { since: now - 7 * 24 * 3600_000, buckets: 28 } };
+/**
+ * Which calls a period covers, as `ax_logs` `summary` arguments. Today, this month and this year
+ * follow the local calendar; the others count back from now. A custom range runs from the start of
+ * its first day to the end of its last (`range`, local `YYYY-MM-DD`). The timeline gets more slices
+ * the longer the period, so a year still shows its weeks.
+ */
+export function summaryArgs(period: SavingsPeriod, now: number, range?: { from: string; to: string }): Record<string, unknown> {
+  const n = latestCount(period);
+  if (n !== null) return { summary: { latest: n, buckets: n >= 1000 ? 48 : 24 } };
+  if (period === 'custom') {
+    const from = range ? localDay(range.from) : null;
+    const to = range ? localDay(range.to) : null;
+    if (from === null || to === null || to < from) return { summary: { since: now - 7 * 24 * 3600_000, buckets: 28 } };
+    const until = to + 24 * 3600_000;
+    const days = Math.round((until - from) / (24 * 3600_000));
+    return { summary: { since: from, until, buckets: Math.min(60, Math.max(12, days)) } };
   }
+  const since = periodStart(period, now) ?? 0;
+  const buckets = period === 'today' ? 24 : period === 'week' ? 28 : period === 'year' || period === 'this-year' ? 52 : period === 'two-years' || period === 'all' ? 60 : 30;
+  return { summary: { since, buckets } };
+}
+
+/** Local midnight of `YYYY-MM-DD`, or null when it is not a date. */
+export function localDay(text: string): number | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+  if (!m) return null;
+  const t = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime();
+  return Number.isNaN(t) ? null : t;
 }
 
 /** `part / whole` as a whole percentage; 0 when there is no whole. */
 export function percentOf(part: number, whole: number): number {
   return whole > 0 ? Math.round((part / whole) * 100) : 0;
+}
+
+/**
+ * What the month's calls would have cost through the API, as a multiple of
+ * what the plan costs. Null without a plan price or without spend.
+ */
+export function apiValueMultiple(spentUsd: number, plan: SubscriptionPlan | null): number | null {
+  if (!plan || plan.monthlyUsd === null || plan.monthlyUsd <= 0 || !(spentUsd > 0)) return null;
+  const multiple = spentUsd / plan.monthlyUsd;
+  // Below a tenth it would read as "0×": too small to say anything.
+  return multiple >= 0.1 ? multiple : null;
+}
+
+/**
+ * USD per input token at the reference model's price, from the month's savings
+ * (costSavedUsd is tokensSaved priced at that rate). Null when it cannot be told.
+ */
+export function inputUsdPerToken(m: MonthSavings | null): number | null {
+  if (!m || !(m.tokensSaved > 0) || !(m.costSavedUsd > 0)) return null;
+  return m.costSavedUsd / m.tokensSaved;
+}
+
+/** One segment of the savings bar: a kind's share of what was saved. */
+export interface SavingShare { key: string; label: string; saved: number; percent: number }
+
+/** The kinds that saved something, as shares of the period's saving (most first). */
+export function savingShares(groups: SavingGroup[], saved: number): SavingShare[] {
+  if (!(saved > 0)) return [];
+  return groups.filter((g) => g.saved > 0).map((g) => ({ key: g.key, label: g.label, saved: g.saved, percent: (g.saved / saved) * 100 }));
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { cacheReadShare, limitTone, limitsArgs, pctLabel, planLimitsFrom, sparkline, threadTitle } from './planLimitsModel.ts';
+import { cacheReadShare, limitTone, limitsArgs, pctLabel, planLimitsFrom, sparkline, threadTitle, quotaName, vendorName, vendorPlanName } from './planLimitsModel.ts';
 
 const ANSWER = {
   range: '30d',
@@ -64,4 +64,22 @@ test('labels, tones, shares and the sparkline', () => {
   assert.equal(s.path, 'M0,20 L50,0');
   assert.deepEqual(s.markers, [50]);
   assert.deepEqual(limitsArgs('7d'), { action: 'limits', range: '7d' });
+});
+
+test('vendor quotas and the source of a Claude reading are read', () => {
+  const p = planLimitsFrom({
+    current: [{ window: 'seven_day', label: 'Week', usedPercentage: 12, resetsAt: null, capturedAt: 1, model: '', resetPassed: false, sessionId: 'ax:usage-api', source: 'claude-api' }],
+    vendors: [{ vendor: 'copilot', plan: 'individual_pro', capturedAt: 5, quotas: [
+      { quota: 'premium_interactions', usedPercentage: 33, entitlement: 300, remaining: 201, unlimited: false, resetsAt: 9 },
+      { quota: 'chat', usedPercentage: null, entitlement: 0, remaining: 0, unlimited: true, resetsAt: 9 },
+    ] }],
+  })!;
+  assert.equal(p.windows[0]!.source, 'claude-api');
+  assert.equal(p.vendors.length, 1);
+  assert.equal(vendorName(p.vendors[0]!.vendor), 'GitHub Copilot');
+  assert.equal(vendorPlanName(p.vendors[0]!.plan), 'Pro+');
+  assert.equal(vendorPlanName('individual'), 'Individual');
+  assert.equal(quotaName(p.vendors[0]!.quotas[0]!.quota), 'Premium requests');
+  assert.equal(p.vendors[0]!.quotas[1]!.unlimited, true);
+  assert.equal(p.vendors[0]!.quotas[1]!.usedPercentage, null);
 });

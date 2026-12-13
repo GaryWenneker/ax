@@ -49,8 +49,10 @@ export function LogsPage({ pages }: { pages: readonly PageId[] }) {
   const { active } = nav;
   useEffect(() => { if (!active) setOpen(null); }, [active]);
   const links = useSessionLinks(pages);
-  /** Only the calls of this session, from the address. */
-  const session = nav.item;
+  /** Only the calls of this session, from the address; "tool:<name>" opens the page on one tool. */
+  const itemTool = nav.item?.startsWith('tool:') ? nav.item.slice(5) : null;
+  const session = itemTool !== null ? null : nav.item;
+  useEffect(() => { if (itemTool !== null) setTool(itemTool); }, [itemTool]);
   const [byToolOpen, setByToolOpen] = usePersistentState('logs:by-tool', false);
   const connection = useActiveConnection();
 

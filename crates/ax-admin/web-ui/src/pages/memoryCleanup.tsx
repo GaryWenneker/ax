@@ -24,6 +24,7 @@ export function CleanupCard({ canForget, onOpen, onForget }: {
   const [asking, setAsking] = useState<CleanupSuggestion | null>(null);
   return (
     <PageCard
+      body
       title="Clean up"
       description="Kept memories that no search, recall or pre-flight has used for a while. They already weigh less in results. Nothing is removed unless you forget one."
     >

@@ -14,12 +14,15 @@ const describe = (e: unknown) => (e instanceof Error ? e.message : 'Something we
  * port on this computer with no environment yet, asks for its folder first. A folder that was
  * never initialized is offered “Initialize this project”.
  */
-export default function StartAx({ connection, onStarted }: { connection: Pick<Connection, 'id' | 'url' | 'name'> | null; onStarted: () => void }) {
+export default function StartAx({ connection, onStarted }: { connection: (Pick<Connection, 'id' | 'url' | 'name'> & { folder?: string | null }) | null; onStarted: () => void }) {
   const ids = useId();
   const [list, setList] = useState<EnvironmentList | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [folder, setFolder] = useState('');
+  // The folder saved with the connection: it is never asked for again.
+  const known = connection?.folder ?? '';
+  const [folder, setFolder] = useState(known);
+  useEffect(() => { if (known) setFolder((old) => old || known); }, [known]);
   const [init, setInit] = useState(false);
 
   const load = useCallback(async () => {
@@ -71,7 +74,10 @@ export default function StartAx({ connection, onStarted }: { connection: Pick<Co
       {busy && <p className="hint" role="status">Starting ax and waiting until it answers; this can take up to a minute for a large project.</p>}
       {managed && <p className="hint">It is managed by {managed.by} ({managed.name}); start it there{managed.axStack ? ' — use ax-stack' : ''}.</p>}
       {notInitialized && <p className="hint">This folder has no ax project yet. Initialize it first; AX Admin then starts it and connects.</p>}
-      {!env && !managed && (
+      {!env && !managed && known && (
+        <p className="hint" data-testid="start-ax-known-folder">Starts in <code>{known}</code>, the folder saved with this connection; it is added to Environments.</p>
+      )}
+      {!env && !managed && !known && (
         <div className="start-ax-folder">
           <label className="admin-field-label" htmlFor={`${ids}-folder`}>Folder</label>
           <input id={`${ids}-folder`} className="settings-input settings-input--mono" value={folder} onChange={(e) => setFolder(e.target.value)} placeholder="/Users/me/project" spellCheck={false} autoComplete="off" />

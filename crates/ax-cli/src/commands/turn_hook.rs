@@ -507,6 +507,16 @@ fn outcome_text(reply: &str) -> String {
 }
 
 /// What a turn end needs, computed with one working-tree scan and one log.
+/// The request of a turn digest: the words inside an envelope, else the spoken text.
+fn digest_request(prompt: &str) -> String {
+    let unwrapped = ax_usage::envelope::unwrap(prompt).text;
+    if unwrapped.trim().is_empty() {
+        ax_usage::spoken_text(prompt)
+    } else {
+        unwrapped
+    }
+}
+
 struct TurnEnd {
     /// The turn id from this conversation's own snapshot.
     turn: String,
@@ -723,7 +733,8 @@ async fn keep_for_intel(
         turn_id: end.turn.clone(),
         session_id: conversation.to_string(),
         session_name,
-        request: ax_usage::spoken_text(&end.prompt),
+        // A relayed prompt keeps the words in it, not the envelope's tag line.
+        request: digest_request(&end.prompt),
         outcome: reply
             .map(outcome_text)
             .or_else(|| end.outcome.clone())

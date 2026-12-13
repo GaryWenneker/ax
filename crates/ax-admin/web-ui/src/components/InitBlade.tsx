@@ -31,11 +31,26 @@ function remember(folder: string) {
   }
 }
 
+/** The ways ax init can treat the project's skills, rules and policy, in the order offered. */
+const PROFILE_LABEL: Record<string, string> = {
+  existing: 'Keep what is there',
+  clean: 'Clean',
+  recommended: 'Recommended',
+  full: 'Full',
+  custom: 'Only these',
+  import: 'Import a saved selection',
+};
 const PROFILE_TEXT: Record<string, string> = {
+  existing: 'Keeps the selection and every rule, skill and policy file the project has now; nothing is switched on or off (the default for a project that has .ax).',
   clean: 'No optional skills or rules (the default for a new project).',
   recommended: 'The skills and rules ax recommends for most projects.',
   full: 'Every bundled skill and rule.',
+  custom: 'Exactly the skills and rules you name by id; everything else bundled is off.',
+  import: 'The selection saved with ax configure --export, from a file.',
 };
+/** Profiles that replace the current selection on a project that already has one. */
+const REPLACES = new Set(['clean', 'recommended', 'full', 'custom', 'import']);
+const idsOf = (raw: string) => raw.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean);
 
 /**
  * Initialize a folder on this computer with `ax init`, from AX Admin: choose the folder and the
@@ -56,7 +71,11 @@ export default function InitBlade({ host, folder: initialFolder = '', port: init
   const ids = useId();
   const [options, setOptions] = useState<InitOptions | null>(null);
   const [folder, setFolder] = useState(initialFolder);
-  const [profile, setProfile] = useState('clean');
+  const [profile, setProfile] = useState(initialized ? 'existing' : 'clean');
+  const [profileTouched, setProfileTouched] = useState(false);
+  const [extraIds, setExtraIds] = useState('');
+  const [importFile, setImportFile] = useState('');
+  const [sharedPolicy, setSharedPolicy] = useState('');
   const [workspace, setWorkspace] = useState(false);
   const [hooks, setHooks] = useState(true);
   const [autoIdes, setAutoIdes] = useState(true);
@@ -106,22 +125,29 @@ export default function InitBlade({ host, folder: initialFolder = '', port: init
 
   const servePort = serve ? Number(port) : null;
   const trimmed = folder.trim();
-  const preview = trimmed ? initCommands(host, trimmed, { profile, workspace, hooks, ides: autoIdes ? null : ides, servePort: servePort && Number.isInteger(servePort) ? servePort : null, statusline }) : null;
+  const select = profile === 'import' ? [] : idsOf(extraIds);
+  const preview = trimmed ? initCommands(host, trimmed, { profile, workspace, hooks, ides: autoIdes ? null : ides, servePort: servePort && Number.isInteger(servePort) ? servePort : null, statusline, select, importFile: importFile.trim(), sharedPolicy }) : null;
   const running = job?.state === 'running';
-  const dirty = !job && (folder !== initialFolder || profile !== 'clean' || workspace || !hooks || !autoIdes || !statusline);
+  const dirty = !job && (folder !== initialFolder || profileTouched || extraIds.trim() !== '' || importFile.trim() !== '' || sharedPolicy.trim() !== '' || workspace || !hooks || !autoIdes || !statusline);
 
   const run = async () => {
     if (!trimmed) { setProblem('Choose the folder to initialize'); folderRef.current?.focus(); return; }
+    if (profile === 'custom' && select.length === 0) { setProblem('Name the skills and rules to enable, by id'); return; }
+    if (profile === 'import' && !importFile.trim()) { setProblem('Give the selection file to import'); return; }
     if (serve && (!Number.isInteger(servePort) || (servePort ?? 0) < 1024 || (servePort ?? 0) > 65535)) { setProblem('Choose a port from 1024 to 65535'); return; }
     setProblem(null);
     setLines([]);
     try {
-      const j = await startInit({ folder: trimmed, profile, workspace, hooks, ides: autoIdes ? null : ides, rerun, servePort: serve ? servePort : null, statusline });
+      const j = await startInit({ folder: trimmed, profile, workspace, hooks, ides: autoIdes ? null : ides, rerun, servePort: serve ? servePort : null, statusline, select, import: profile === 'import' ? importFile.trim() : null, sharedPolicy: sharedPolicy.trim() || null });
       remember(trimmed);
       setLines(j.lines);
       setJob(j);
     } catch (e) {
-      if (e instanceof ApiError && e.code === 'already_initialized') setNeedsRerun(true);
+      if (e instanceof ApiError && e.code === 'already_initialized') {
+        setNeedsRerun(true);
+        // An existing project keeps its skills, rules and policy unless the user chose otherwise.
+        if (!profileTouched) setProfile('existing');
+      }
       setProblem(describe(e));
     }
   };
@@ -181,14 +207,29 @@ export default function InitBlade({ host, folder: initialFolder = '', port: init
               <span className="admin-field-hint" id={`${ids}-folder-hint`}>The full path of the project folder on this computer. Recent and known folders are offered as you type.</span>
             </div>
 
-            <div className="admin-field" role="radiogroup" aria-label="Skills and rules">
-              <span className="admin-field-label">Skills and rules</span>
-              {(options?.profiles ?? ['clean', 'recommended', 'full']).map((p) => (
+            <div className="admin-field" role="radiogroup" aria-label="Skills, rules and policy">
+              <span className="admin-field-label">Skills, rules and policy</span>
+              {(options?.profiles ?? ['existing', 'clean', 'recommended', 'full', 'custom', 'import']).map((p) => (
                 <label key={p} className="init-check">
-                  <input type="radio" name={`${ids}-profile`} value={p} checked={profile === p} onChange={() => setProfile(p)} />
-                  <span><strong>{p[0]?.toUpperCase()}{p.slice(1)}</strong> <span className="hint">{PROFILE_TEXT[p] ?? ''}</span></span>
+                  <input type="radio" name={`${ids}-profile`} value={p} checked={profile === p} onChange={() => { setProfile(p); setProfileTouched(true); }} data-testid={`init-profile-${p}`} />
+                  <span><strong>{PROFILE_LABEL[p] ?? `${p[0]?.toUpperCase()}${p.slice(1)}`}</strong> <span className="hint">{PROFILE_TEXT[p] ?? ''}</span></span>
                 </label>
               ))}
+              {profile === 'import' ? (
+                <div className="init-sub">
+                  <label className="admin-field-label" htmlFor={`${ids}-import`}>Selection file</label>
+                  <input id={`${ids}-import`} className="settings-input settings-input--mono" value={importFile} onChange={(e) => setImportFile(e.target.value)} placeholder={host.shell === 'powershell' ? 'C:\\Users\\me\\selection.json' : '/Users/me/selection.json'} spellCheck={false} autoComplete="off" data-testid="init-import" />
+                </div>
+              ) : (
+                <div className="init-sub">
+                  <label className="admin-field-label" htmlFor={`${ids}-select`}>{profile === 'custom' ? 'Skill and rule ids' : 'Also enable (optional)'}</label>
+                  <input id={`${ids}-select`} className="settings-input settings-input--mono" value={extraIds} onChange={(e) => setExtraIds(e.target.value)} placeholder="capture, old-coder" spellCheck={false} autoComplete="off" data-testid="init-select" />
+                  <span className="admin-field-hint">Ids as ax configure lists them, separated by commas. What they need is enabled with them.</span>
+                </div>
+              )}
+              {(needsRerun || initialized) && REPLACES.has(profile) && (
+                <span className="admin-field-hint init-warn" data-testid="init-replaces">This replaces the project's selection of bundled skills and rules. Rules and skills you wrote yourself stay as they are; choose Keep what is there to change nothing.</span>
+              )}
             </div>
 
             <div className="admin-field">
@@ -222,6 +263,11 @@ export default function InitBlade({ host, folder: initialFolder = '', port: init
                 <input aria-label="Port" className="settings-input settings-input--mono init-port" inputMode="numeric" value={port} disabled={!serve} onChange={(e) => setPort(e.target.value.replace(/[^0-9]/g, ''))} />
               </label>
               <span className="admin-field-hint">Writes .ax/remote-mcp.json with an admin key that AX Admin keeps; an existing file is left as it is.</span>
+              <div className="init-sub">
+                <label className="admin-field-label" htmlFor={`${ids}-shared`}>Team policy (optional)</label>
+                <input id={`${ids}-shared`} className="settings-input settings-input--mono" value={sharedPolicy} onChange={(e) => setSharedPolicy(e.target.value)} placeholder="/shared/policy or git@host:team/policy.git" spellCheck={false} autoComplete="off" data-testid="init-shared-policy" />
+                <span className="admin-field-hint">A shared policy folder or git repository whose rules and skills this project also uses (ax policy shared add).</span>
+              </div>
               <label className="init-check">
                 <input type="checkbox" checked={hooks} onChange={(e) => setHooks(e.target.checked)} />
                 <span>Git hooks <span className="hint">(ax sync after commit, merge and checkout; off passes --no-hooks, then keep the index fresh with ax sync)</span></span>

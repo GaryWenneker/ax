@@ -115,3 +115,24 @@ test('broken storage does not break the cache', async () => {
   assert.equal((await store.fetch('ax_rules'))?.text, 'fine');
   store.clear();
 });
+
+test('live changes during a call coalesce into one more call after it, not one call each', async () => {
+  let calls = 0;
+  const gates: Array<() => void> = [];
+  const store = new QueryStore(() => { calls += 1; return new Promise<Result>((resolve) => gates.push(() => resolve(ok(`r${calls}`)))); });
+  const key = queryKey('ax_logs', {});
+  store.subscribe(key, () => {});
+  const first = store.fetch('ax_logs', {});
+  store.refreshLive(() => true);
+  store.refreshLive(() => true);
+  store.refreshLive(() => true);
+  assert.equal(calls, 1, 'no second call beside the one under way');
+  gates.shift()?.();
+  await first;
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(calls, 2, 'one call more once the first ended');
+  gates.shift()?.();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(store.get(key).result?.text, 'r2');
+  assert.equal(calls, 2);
+});
