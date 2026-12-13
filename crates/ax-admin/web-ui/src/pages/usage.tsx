@@ -14,7 +14,7 @@ import { AdviceItem, BudgetReset, ImportNow, MonthSavingsFacts, MonthUsageBlock,
 import {
   adviceFrom, apiValueMultiple, budgetDraftFrom, budgetDraftProblem, budgetFrom, budgetMoney, budgetSetArgs, callSummaryFrom, economicsFrom, hasMonthUsage, hasSessionUse, importFrom,
   meterReading, money, monthSavingsFrom, monthUsageFrom, overBudgetUsd, percentOf, summaryArgs,
-  BREAKDOWNS, CHART_SPLITS, OTHER_SERIES, breakdownLabel, chartSeries, inputUsdPerToken, seriesValues, type ChartSeries, type ChartSplit, type SummaryBucket, savingShares, toolGroups, type BudgetSettings, type Breakdown, type CallSummary, type SavingGroup,
+  BREAKDOWNS, CHART_SPLITS, OTHER_SERIES, breakdownLabel, chartSeries, inputUsdPerToken, seriesOfRow, seriesValues, type ChartSeries, type ChartSplit, type SummaryBucket, savingShares, toolGroups, type BudgetSettings, type Breakdown, type CallSummary, type SavingGroup,
   type Billing, type Budget, type BudgetCurrency, type BudgetDraft, type Economics, type SubscriptionPlan,
 } from '../usageModel';
 import { useModeAllows, useNavigation, usePersistentState, useQuery, useStore, useToast } from '../store/hooks';
@@ -199,6 +199,8 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
   const breakdown: Breakdown = BREAKDOWNS.includes(storedBreakdown) ? storedBreakdown : 'area';
   const [storedSplit, setChartSplit] = usePersistentState<ChartSplit>('usage:chart-split-v2', 'area');
   const chartSplit: ChartSplit = CHART_SPLITS.includes(storedSplit) ? storedSplit : 'area';
+  // The series pointed at in the chart or the breakdown: the other one lights it up too.
+  const [linked, setLinked] = useState<string | null>(null);
   /** Drill-downs: a tool opens the call log on that tool, a session the Sessions page on it. */
   const openTool = (tool: string) => nav.go('activity-logs', `tool:${tool}`);
   const openSession = (id: string) => nav.go('memory-sessions', id);
@@ -273,7 +275,7 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
             actions={<Segmented label="Split saved tokens by" value={chartSplit} options={CHART_SPLITS} render={breakdownLabel} onChange={setChartSplit} />}
           >
             <div className="card-body usage-chart-body">
-              {logsQ.loading ? <Skeleton lines={5} /> : !s || s.calls === 0 ? <PageEmpty title="No calls in this period" /> : <SavingsChart buckets={s.timeline} split={chartSplit} play={`${period}|${chartSplit}|${period === 'custom' ? `${range.from}|${range.to}` : ''}`} />}
+              {logsQ.loading ? <Skeleton lines={5} /> : !s || s.calls === 0 ? <PageEmpty title="No calls in this period" /> : <SavingsChart buckets={s.timeline} split={chartSplit} linked={linked} onLink={setLinked} play={`${period}|${chartSplit}|${period === 'custom' ? `${range.from}|${range.to}` : ''}`} />}
             </div>
           </PageCard>
         )}
@@ -297,6 +299,9 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
                   what={breakdownLabel(breakdown).toLowerCase()}
                   mono={breakdown === 'tool' || breakdown === 'session' || breakdown === 'area'}
                   open={breakdown === 'tool' ? openTool : breakdown === 'session' ? openSession : undefined}
+                  link={(key) => seriesOfRow(key, chartSeries(s.timeline, chartSplit), breakdown === chartSplit)}
+                  linked={linked}
+                  onLink={setLinked}
                 />
               )}
             </div>
@@ -486,7 +491,11 @@ function PeriodPicker({ period, onPeriod, range, onRange }: {
 }
 
 /** One breakdown as a table; it adds up to the period's totals in the footer. */
-function SavingsTable({ groups, summary, what, mono, open }: { groups: SavingGroup[]; summary: CallSummary; what: string; mono: boolean; open?: ((key: string) => void) | undefined }) {
+function SavingsTable({ groups, summary, what, mono, open, link, linked, onLink }: {
+  groups: SavingGroup[]; summary: CallSummary; what: string; mono: boolean; open?: ((key: string) => void) | undefined;
+  /** The chart series a row belongs to; `null` when the chart is split another way. */
+  link: (key: string) => string | null; linked: string | null; onLink: (key: string | null) => void;
+}) {
   if (groups.length === 0) return <PageEmpty title="This ax does not split savings this way yet" />;
   return (
     <VirtualItems items={groups} what={what}>{(shown) => (
@@ -496,7 +505,8 @@ function SavingsTable({ groups, summary, what, mono, open }: { groups: SavingGro
         </thead>
         <tbody>
           {shown.map((g) => (
-            <tr key={g.key}>
+            <tr key={g.key} className={linked !== null && link(g.key) === linked ? 'usage-row--linked' : undefined}
+              onMouseEnter={() => onLink(link(g.key))} onMouseLeave={() => onLink(null)}>
               <th scope="row" className={mono ? 'mono usage-group' : 'usage-group'} title={g.key}>
                 {open && g.key !== 'none' && g.key !== 'other' ? <button type="button" className="link-button" onClick={() => open(g.key)}>{g.label}</button> : g.label}
               </th>
@@ -785,7 +795,7 @@ const PAD = { left: 46, right: 50, top: 10, bottom: 24 };
 /** Saved tokens stay green; each series a clearly different green or teal, "Other" grey-green. */
 const SERIES_COLORS = ['#3fb950', '#a6f4b0', '#1b7c3a', '#2fc5b0', '#d2e95a', '#6f8f78'];
 
-function SavingsChart({ buckets, split, play }: { buckets: readonly SummaryBucket[]; split: ChartSplit; play: string }) {
+function SavingsChart({ buckets, split, play, linked, onLink }: { buckets: readonly SummaryBucket[]; split: ChartSplit; play: string; linked: string | null; onLink: (key: string | null) => void }) {
   const [hover, setHover] = useState<number | null>(null);
   const named = chartSeries(buckets, split);
   // An older ax sends no split: one "Saved" series.
@@ -821,15 +831,16 @@ function SavingsChart({ buckets, split, play }: { buckets: readonly SummaryBucke
     <figure className="usage-chart">
       <div className="usage-chart-legend hint">
         {series.map((x, i) => (
-          <span key={x.key} title={`${x.total.toLocaleString(UI_LOCALE)} saved`}><span className="usage-swatch" style={{ background: color(i) }} /> {x.label}</span>
+          <span key={x.key} className={x.key === linked ? 'usage-legend--linked' : undefined} title={`${x.total.toLocaleString(UI_LOCALE)} saved`}
+            onMouseEnter={() => onLink(x.key)} onMouseLeave={() => onLink(null)}><span className="usage-swatch" style={{ background: color(i) }} /> {x.label}</span>
         ))}
         <span><span className="usage-swatch usage-swatch--sent" /> Sent</span>
         <span className="usage-chart-legend-note">tokens per slice, left axis</span>
         <span><span className="usage-swatch usage-swatch--line" /> Saved so far</span>
         <span className="usage-chart-legend-note">running total, right axis</span>
       </div>
-      <div className="usage-chart-plot" ref={box} onMouseLeave={() => setHover(null)}>
-        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Tokens saved and sent per time slice, with the running total of saved tokens">
+      <div className="usage-chart-plot" ref={box} onMouseLeave={() => { setHover(null); onLink(null); }}>
+        <svg className={linked !== null ? 'usage-chart--linked' : undefined} width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Tokens saved and sent per time slice, with the running total of saved tokens">
           {left.map((t) => (
             <g key={`l${t}`}>
               <line className="usage-grid-line" x1={PAD.left} x2={W - PAD.right} y1={y(t, leftMax)} y2={y(t, leftMax)} />
@@ -852,7 +863,8 @@ function SavingsChart({ buckets, split, play }: { buckets: readonly SummaryBucke
                 {(values[i] ?? []).map((v, k) => {
                   const h = (v / leftMax) * plotH;
                   top -= h;
-                  return h > 0 ? <rect key={k} className="usage-bar-saved" style={{ fill: color(k) }} x={x + slot * 0.18} width={slot * 0.64} y={top} height={h} /> : null;
+                  const key = series[k]?.key ?? null;
+                  return h > 0 ? <rect key={k} className={`usage-bar-saved${key !== null && key === linked ? ' usage-bar-saved--linked' : ''}`} data-series={key ?? undefined} style={{ fill: color(k) }} x={x + slot * 0.18} width={slot * 0.64} y={top} height={h} /> : null;
                 })}
                 <rect
                   className="usage-bar-hit"
@@ -863,6 +875,20 @@ function SavingsChart({ buckets, split, play }: { buckets: readonly SummaryBucke
                   tabIndex={0}
                   aria-label={`${label(b.start)} to ${label(b.end)}: ${b.saved.toLocaleString(UI_LOCALE)} saved, ${b.sent.toLocaleString(UI_LOCALE)} sent, ${b.calls} calls`}
                   onMouseEnter={() => setHover(i)}
+                  onMouseMove={(e) => {
+                    // The segment under the pointer: the hit area lies over the whole slice.
+                    const svg = e.currentTarget.ownerSVGElement;
+                    if (!svg) return;
+                    const py = e.clientY - svg.getBoundingClientRect().top;
+                    let at = base - sentH;
+                    let found: string | null = null;
+                    (values[i] ?? []).forEach((v, k) => {
+                      const h = (v / leftMax) * plotH;
+                      if (h > 0 && py <= at && py >= at - h) found = series[k]?.key ?? null;
+                      at -= h;
+                    });
+                    if (found !== linked) onLink(found);
+                  }}
                   onFocus={() => setHover(i)}
                   onBlur={() => setHover(null)}
                 />

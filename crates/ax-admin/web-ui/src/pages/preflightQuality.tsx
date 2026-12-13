@@ -9,7 +9,7 @@ import { axisTicks, compact, duration, logPageFrom } from '../logModel';
 import { ago } from '../memoryModel';
 import type { PageId } from '../pages';
 import {
-  DAY_MS, METRICS, emojiViolationsFrom, PERIODS, bridgePath, kindLabel, linePath, metricHint, metricLabel, pct, qualityDetailFrom, qualityPageFrom,
+  DAY_MS, METRICS, PERIODS, probeFrom, type ProbeResult, bridgePath, kindLabel, linePath, metricHint, metricLabel, pct, qualityDetailFrom, qualityPageFrom,
   qualityTrendFrom, rowMetric, scaleAxis, seriesOf, slicesOf, sortItems, tone, trendExplanation, type Metric, type Period, type QualityRow, type QualityTrend,
 } from '../preflightQualityModel';
 import { useNavigation, usePersistentState, useQuery } from '../store/hooks';
@@ -131,7 +131,7 @@ export function PreflightQualityPage({ pages }: { pages: readonly PageId[] }) {
         )}
       </PageCard>
 
-      <EmojiViolationsCard since={since} pages={pages} />
+      <ProbeCard />
 
       <PageCard className="pq-list-card" title="Every preflight call" description="One row for each time an agent asked ax for context (ax_preflight), newest first: how much of what ax sent it used (relevance), how much it did not use (noise), and what it had to find itself (missing). Open a row to see each item ax sent, marked used or unused.">
         <div className="pq-body" data-testid="pq-body">
@@ -191,51 +191,56 @@ export function PreflightQualityPage({ pages }: { pages: readonly PageId[] }) {
   );
 }
 
-/** Answers with emoji Settings › Chat style does not allow, in the period: per agent, then the latest. Hidden when there are none. */
-function EmojiViolationsCard({ since, pages }: { since: number; pages: readonly PageId[] }) {
-  const links = useSessionLinks(pages);
-  const args = useMemo(() => ({ quality: { violations: 'emoji', since, limit: 50 } }), [since]);
-  const q = useQuery('ax_logs', args, { maxAgeMs: 30_000, refreshMs: 60_000 });
-  const data = useMemo(() => (q.result?.isError ? null : emojiViolationsFrom(q.result?.structuredContent)), [q.result]);
-  // Nothing to show: the card stays away rather than explain an empty table.
-  if (data && data.total === 0 && data.entries.length === 0) return null;
+/** Type a prompt and see what ax_preflight gives a new chat for it, without a turn. */
+function ProbeCard() {
+  const connection = useActiveConnection();
+  const [prompt, setPrompt] = usePersistentState('pq:probe-prompt', '');
+  const [state, setState] = useState<{ running: boolean; result: ProbeResult | null; error: string | null }>({ running: false, result: null, error: null });
+  const run = useCallback(async () => {
+    const text = prompt.trim();
+    if (!connection || !text) return;
+    setState({ running: true, result: null, error: null });
+    try {
+      const r = await callTool(connection.id, 'ax_logs', { quality: { probe: text } });
+      const result = r.isError ? null : probeFrom(r.structuredContent);
+      setState({ running: false, result, error: result ? null : r.text || 'This ax does not test prompts yet: a newer ax adds it.' });
+    } catch (e) {
+      setState({ running: false, result: null, error: e instanceof Error ? e.message : String(e) });
+    }
+  }, [connection, prompt]);
+  const { running, result, error } = state;
   return (
-    <PageCard className="pq-violations-card" body title="Answers with emoji you did not allow"
-      description="Settings › Chat style says when an agent may use an emoji: only one, at the start of a status line such as “✅ done”. After every turn ax reads the agent's answer and counts the emoji it used for itself outside that. Quoted text and code do not count. When a row shows up here, the agent ignored the rule: turn the chat style to Off or Free if you do not mind, or keep it and expect fewer as agents pick it up.">
-      <div data-testid="pq-violations">
-        {q.loading && !q.result ? <Skeleton lines={3} /> : !data ? (
-          <p className="hint" data-testid="pq-violations-unavailable">Emoji violations could not be read from this environment.</p>
-        ) : (
-          <>
-            <div className="stat-strip pq-violation-agents" aria-label="Emoji violations per agent">
-              {/* fixed-list: one stat per agent */}
-              {data.agents.map((a) => (
-                <span key={a.agent} className="stat stat--danger" data-testid="pq-violation-agent">
-                  <span className="stat-value num">{a.violations.toLocaleString(UI_LOCALE)}</span>
-                  <span className="stat-label"><span className="chip">{a.agent}</span> {a.violations === 1 ? 'violation' : 'violations'} in {a.turns.toLocaleString(UI_LOCALE)} {a.turns === 1 ? 'turn' : 'turns'}</span>
-                </span>
-              ))}
+    <PageCard className="pq-probe-card" title="Try a prompt" description="Type what you would ask an agent and see exactly what ax_preflight sends it as context: the rules, skills, memories and history, with the tokens it costs. It runs as a new chat would and does not count as a preflight call.">
+      <div className="card-content pq-probe" data-testid="pq-probe">
+        <form className="pq-probe-form" onSubmit={(e) => { e.preventDefault(); void run(); }}>
+          <textarea className="drawer-textarea pq-probe-input" aria-label="Prompt to test" rows={3} value={prompt} placeholder="For example: why does the Usage page load slowly?"
+            onChange={(e) => setPrompt(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void run(); } }} />
+          <div className="pq-probe-actions">
+            <button type="submit" className="btn" disabled={running || !prompt.trim() || !connection} data-testid="pq-probe-run">
+              {running ? <><span className="spinner" /> Asking ax…</> : 'Run preflight'}
+            </button>
+            <span className="hint">⌘ Enter runs it</span>
+          </div>
+        </form>
+        {error && <p className="form-error" role="alert">{error}</p>}
+        {result && (
+          <div className="pq-probe-result" data-testid="pq-probe-result">
+            <div className="stat-strip">
+              <span className="stat"><span className="stat-value num">{result.tokens.toLocaleString(UI_LOCALE)}</span><span className="stat-label">tokens</span></span>
+              <span className="stat"><span className="stat-value num">{result.chars.toLocaleString(UI_LOCALE)}</span><span className="stat-label">characters</span></span>
+              <span className="stat"><span className="stat-value num">{duration(result.ms)}</span><span className="stat-label">to answer</span></span>
+              <span className="stat"><span className="stat-value num">{result.blocks.length}</span><span className="stat-label">blocks</span></span>
             </div>
-            <VirtualItems items={data.entries} what="violations">{(shown) => (
-              <table className="log-table pq-violations">
-                <thead><tr><th scope="col">Time</th><th scope="col">Agent</th><th scope="col" className="num">Emoji too many</th><th scope="col">Where in the answer</th><th scope="col">Session / turn</th></tr></thead>
-                <tbody>
-                  {shown.map((e) => (
-                    <tr key={e.id} className="log-row" data-testid="pq-violation">
-                      <td className="mono pq-c-time" title={new Date(e.at).toLocaleString(UI_LOCALE)}>{new Date(e.at).toLocaleString(UI_LOCALE, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</td>
-                      <td><span className="chip">{e.agent}</span></td>
-                      <td className="num" title={`${e.emoji} emoji in the answer`}>{e.violations}</td>
-                      <td className="pq-c-prompt" title={e.sample}>{e.sample ? promptLine(e.sample, 90) : <span className="hint">no sample kept</span>}</td>
-                      <td className="pq-c-session">
-                        {e.sessionId ? <SessionLink id={e.sessionId} onOpen={links.canSession ? () => links.toSession(e.sessionId as string) : null} /> : <span className="hint">no session</span>}
-                        {e.turnId && <span className="hint mono" title={e.turnId}> · turn {e.turnId}</span>}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}</VirtualItems>
-          </>
+            {result.blocks.length > 0 && (
+              <div className="pq-probe-blocks" aria-label="Blocks in the reply">
+                {result.blocks.map((b) => <span key={b} className="chip">{b}</span>)}
+              </div>
+            )}
+            {result.inject ? (
+              <Code className="pq-probe-inject" tabIndex={0} aria-label="What ax sends the agent" text={result.inject} language="markdown" />
+            ) : <PageEmpty title="ax sends nothing for this prompt" />}
+          </div>
         )}
       </div>
     </PageCard>

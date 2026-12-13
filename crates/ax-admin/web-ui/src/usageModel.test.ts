@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   adviceFrom, budgetDraftFrom, budgetDraftProblem, budgetFrom, budgetResetArgs, budgetSetArgs, economicsFrom, hasMonthUsage, hasSessionUse, meterReading, money,
-  IMPORT_NOW_ARGS, chartSeries, seriesValues, agentName, importFrom, monthSavingsFrom, monthUsageFrom, noSavingsReason, overBudgetUsd, sourceFinding,
+  IMPORT_NOW_ARGS, chartSeries, seriesOfRow, OTHER_SERIES, seriesValues, agentName, importFrom, monthSavingsFrom, monthUsageFrom, noSavingsReason, overBudgetUsd, sourceFinding,
   apiValueMultiple, budgetMoney, callSummaryFrom, groupLabel, inputUsdPerToken, savingShares, toolGroups, inBudgetCurrency, percentOf, summaryArgs,
 } from './usageModel.ts';
 
@@ -410,4 +410,13 @@ test('the chart splits each slice\'s saved tokens, biggest series first, the res
   assert.deepEqual(tool.map((x) => x.label), ['ax_explore', 'Other']);
   assert.deepEqual(seriesValues(s.timeline[0]!, 'tool', tool), [60, 40]);
   assert.deepEqual(chartSeries(s.timeline, 'agent'), []);
+});
+
+test('a breakdown row links to its chart series, or to Other, only on the same split', () => {
+  const series = [{ key: 'crates/ax-mcp', label: 'crates/ax-mcp', total: 9 }, { key: OTHER_SERIES, label: 'Other', total: 2 }];
+  assert.equal(seriesOfRow('crates/ax-mcp', series, true), 'crates/ax-mcp');
+  assert.equal(seriesOfRow('crates/ax-tia', series, true), OTHER_SERIES);
+  assert.equal(seriesOfRow('crates/ax-mcp', series, false), null);
+  assert.equal(seriesOfRow('crates/ax-tia', series.slice(0, 1), true), null);
+  assert.equal(seriesOfRow('x', [], true), null);
 });

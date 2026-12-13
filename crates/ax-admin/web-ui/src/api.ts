@@ -5,6 +5,7 @@ import { createLimiter, retryWhenBusy } from './callQueue.ts';
 import { toolsFrom, type Tool } from './remoteData.ts';
 import type { SignInStatus } from './signIn';
 import { jobFrom, updateStatusFrom, type UpdateJob, type UpdateStatus } from './updateModel.ts';
+import { folderListingFrom, type FolderListing } from './folderPickerModel.ts';
 
 export type { Tool } from './remoteData';
 
@@ -600,6 +601,16 @@ export async function initJob(id: string, from: number): Promise<InitJob> {
 
 export async function connectInit(id: string, name?: string): Promise<void> {
   await request('POST', `/init/${encodeURIComponent(id)}/connect`, name ? { name } : {});
+}
+
+/** The folders inside `path` on this computer (the home folder when none), for the folder picker. */
+export async function listFolders(path: string | null, hidden = false): Promise<FolderListing> {
+  const q = new URLSearchParams();
+  if (path) q.set('path', path);
+  if (hidden) q.set('hidden', 'true');
+  const listing = folderListingFrom(await request('GET', `/folders${q.size ? `?${q}` : ''}`));
+  if (!listing) throw new Error('AX Admin sent no folder list');
+  return listing;
 }
 
 export async function freePort(): Promise<number | null> {

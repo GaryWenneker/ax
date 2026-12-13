@@ -617,6 +617,16 @@ export function chartSeries(buckets: readonly SummaryBucket[], split: ChartSplit
 }
 export const OTHER_SERIES = '\u0000other';
 
+/**
+ * The chart series a breakdown row belongs to, for linking the two on hover: its own key
+ * when the chart draws it, else "Other". `null` when the chart is split another way.
+ */
+export function seriesOfRow(key: string, series: readonly ChartSeries[], sameSplit: boolean): string | null {
+  if (!sameSplit || series.length === 0) return null;
+  if (series.some((x) => x.key === key && x.key !== OTHER_SERIES)) return key;
+  return series.some((x) => x.key === OTHER_SERIES) ? OTHER_SERIES : null;
+}
+
 /** A slice's saved tokens per series; the "Other" series takes what the named ones leave. */
 export function seriesValues(b: SummaryBucket, split: ChartSplit, series: readonly ChartSeries[]): number[] {
   const by = b.savedBy[split];

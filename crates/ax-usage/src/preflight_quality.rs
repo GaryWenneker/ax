@@ -1204,7 +1204,7 @@ async fn turn_after(
         "SELECT id, tool, substr(COALESCE(request_preview, ''), 1, ?5), response_tokens_est,
                 substr(COALESCE(response_preview, ''), 1, 300)
          FROM mcp_call_log
-         WHERE session_id = ?1 AND project = ?2 AND id > ?3 AND created_at <= ?4 AND internal = 0
+         WHERE session_id = ?1 AND +project = ?2 AND id > ?3 AND created_at <= ?4 AND internal = 0
          ORDER BY id LIMIT ?6",
     )
     .bind(session)
@@ -1245,7 +1245,7 @@ async fn earlier_items(
 ) -> Vec<InjectItem> {
     let sql = format!(
         "SELECT {}, response_preview FROM mcp_call_log
-         WHERE session_id = ?1 AND project = ?2 AND tool = 'ax_preflight' AND id < ?3
+         WHERE session_id = ?1 AND +project = ?2 AND +tool = 'ax_preflight' AND id < ?3
            AND created_at >= ?4 AND ok = 1
          ORDER BY id DESC LIMIT 1",
         if manifest { "inject_items" } else { "NULL" }

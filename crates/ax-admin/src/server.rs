@@ -470,6 +470,7 @@ pub fn router(app: Arc<App>) -> Router {
         )
         .route("/shared-sources/{id}", delete(remove_shared_source))
         .route("/shared-sources/{id}/sync", post(sync_shared_source))
+        .route("/folders", get(list_folders))
         .route("/init", get(init_options).post(start_init))
         .route("/init/{id}", get(init_job))
         .route("/init/{id}/connect", post(connect_init))
@@ -1466,6 +1467,39 @@ async fn remove_shared_source(Path(id): Path<String>) -> Api {
 async fn sync_shared_source(Path(id): Path<String>) -> Api {
     run_ax_shared(vec!["sync".into(), source_id(&id)?]).await?;
     shared_sources_list().await
+}
+
+#[derive(Deserialize, Default)]
+struct FoldersQuery {
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    hidden: bool,
+}
+
+/// The folders inside one folder of this computer (the home folder when no path is
+/// given), for the folder picker of Initialize a project.
+async fn list_folders(axum::extract::Query(q): axum::extract::Query<FoldersQuery>) -> Api {
+    let home = ax_utils::paths::home_dir();
+    let dir = match q.path.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+        Some(p) => crate::folders::expand(p, home.as_deref()),
+        None => home.clone().unwrap_or_else(|| PathBuf::from("/")),
+    };
+    let hidden = q.hidden;
+    let listing =
+        tokio::task::spawn_blocking(move || crate::folders::list(&dir, hidden, home.as_deref()))
+            .await
+            .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "failed", e.to_string()))?;
+    match listing {
+        Ok(l) => ok(serde_json::to_value(l).unwrap_or(Value::Null)),
+        Err(e @ crate::folders::ListError::NotFound(_)) => {
+            Err(ApiError(StatusCode::NOT_FOUND, "not_found", e.message()))
+        }
+        Err(e @ crate::folders::ListError::Denied(_)) => {
+            Err(ApiError(StatusCode::FORBIDDEN, "denied", e.message()))
+        }
+        Err(e) => Err(bad_request(e.message())),
+    }
 }
 
 /// What `ax init` can be asked for, for the form.

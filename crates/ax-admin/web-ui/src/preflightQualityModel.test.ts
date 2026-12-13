@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { bridgePath, emojiViolationsFrom, kindLabel, linePath, scaleAxis, scaleTop, slicesOf, trendExplanation, pct, qualityDetailFrom, qualityPageFrom, qualityTrendFrom, seriesOf, sortItems, tone, worstCalls, type QualityRow } from './preflightQualityModel.ts';
+import { bridgePath, probeFrom, kindLabel, linePath, scaleAxis, scaleTop, slicesOf, trendExplanation, pct, qualityDetailFrom, qualityPageFrom, qualityTrendFrom, seriesOf, sortItems, tone, worstCalls, type QualityRow } from './preflightQualityModel.ts';
 
 const row = { id: 7, at: 1000, sessionId: 's1', agent: 'claude', transport: 'cli', tokens: 900, chars: 3600, durationMs: 80, partial: false, relevance: 0.25, noise: 0.7, missingRatio: 0.5, items: 8, usedItems: 2, injectedChars: 3600, noiseChars: 2520, duplicateChars: 0, missing: 2, missingTokens: 400, turnCalls: 6 };
 
@@ -71,31 +71,10 @@ test('the worst calls come first', () => {
   assert.deepEqual(worst.map((w) => w.id), [2, 3]);
 });
 
-test('emoji violations are read per agent and newest first', () => {
-  const v = emojiViolationsFrom({
-    text: '3 violations', since: 50, rule: 'emoji-moments', total: 3,
-    agents: [{ agent: 'cursor', turns: 1, violations: 1 }, { agent: 'claude', turns: 2, violations: 2 }, { turns: 9 }],
-    entries: [
-      { id: 1, at: 100, agent: 'claude', sessionId: 's1', turnId: 't1', emoji: 3, violations: 1, sample: '✅ Done 🎉' },
-      { id: 2, at: 300, agent: 'cursor', sessionId: 's2', turnId: '', emoji: 2, violations: 1, sample: 'Hi 👋' },
-      { id: 'x', at: 1 },
-    ],
-  });
-  assert.ok(v);
-  assert.equal(v.total, 3);
-  assert.equal(v.since, 50);
-  assert.deepEqual(v.agents.map((a) => a.agent), ['claude', 'cursor'], 'most violations first; a row without agent is dropped');
-  assert.deepEqual(v.entries.map((e) => e.id), [2, 1]);
-  assert.equal(v.entries[0]?.turnId, null);
-  assert.equal(v.entries[1]?.sample, '✅ Done 🎉');
-});
-
-test('an answer without the violation fields is not read as violations', () => {
-  for (const raw of [null, 'text', [], {}, { total: 0 }, { total: 0, agents: [] }, { total: 'x', agents: [], entries: [] }, { entries: [], agents: [] }]) {
-    assert.equal(emojiViolationsFrom(raw), null);
-  }
-  const empty = emojiViolationsFrom({ total: 0, agents: [], entries: [] });
-  assert.deepEqual(empty, { rule: 'emoji-moments', since: 0, total: 0, agents: [], entries: [] });
+test('a probe answer is read, and anything else is not', () => {
+  const r = probeFrom({ text: 'x', probe: { prompt: 'why', inject: '<ax_policy>', tokens: 12, chars: 11, ms: 40, blocks: ['rule:a', 3, 'memories'] } });
+  assert.deepEqual(r, { prompt: 'why', inject: '<ax_policy>', tokens: 12, chars: 11, ms: 40, blocks: ['rule:a', 'memories'] });
+  for (const raw of [null, 'text', {}, { probe: {} }, { probe: { inject: 3 } }]) assert.equal(probeFrom(raw), null);
 });
 
 test('the trend spans every slice of the period and fits its axis to the values', () => {
