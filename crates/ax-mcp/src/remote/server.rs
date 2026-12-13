@@ -2072,8 +2072,14 @@ async fn events(
     };
     let stream = async_stream::stream! {
         yield Ok::<Event, std::convert::Infallible>(Event::default().event("ready").data("{}"));
+        let stop = super::live::stopped();
+        tokio::pin!(stop);
         loop {
-            let change = match rx.recv().await {
+            let received = tokio::select! {
+                received = rx.recv() => received,
+                () = &mut stop => break,
+            };
+            let change = match received {
                 Ok(change) => change,
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => super::live::Change {
                     topics: vec!["usage", "history", "graph", "memory", "policy", "settings", "global"],
@@ -3809,6 +3815,8 @@ async fn serve_with_launch(
             // Container platforms stop with SIGTERM; shutting down cleanly releases the
             // publication lease so a restarted container can start at once.
             tokio::select! {_=tokio::signal::ctrl_c()=>{},_=terminate()=>{},_=receiver.changed()=>{}}
+            // Open live streams would hold the graceful shutdown up forever.
+            super::live::stop_all();
             // The orchestration service stops taking work at once, while open
             // connections are still being closed.
             #[cfg(feature = "orchestration")]

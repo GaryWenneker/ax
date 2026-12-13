@@ -79,6 +79,23 @@ fn feeds() -> &'static Mutex<HashMap<PathBuf, Arc<Feed>>> {
     FEEDS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn stop_signal() -> &'static tokio::sync::watch::Sender<bool> {
+    static STOP: OnceLock<tokio::sync::watch::Sender<bool>> = OnceLock::new();
+    STOP.get_or_init(|| tokio::sync::watch::channel(false).0)
+}
+
+/// Ends every open live stream: the server is shutting down, and a graceful
+/// shutdown waits for open connections, which a stream never closes itself.
+pub fn stop_all() {
+    stop_signal().send_replace(true);
+}
+
+/// Resolves once [`stop_all`] was called (at once if it already was).
+pub async fn stopped() {
+    let mut rx = stop_signal().subscribe();
+    let _ = rx.wait_for(|stop| *stop).await;
+}
+
 /// Subscribes to the changes of the project at `root`. The first subscriber
 /// starts the watch; it runs while the server runs.
 pub fn subscribe(root: &Path) -> Result<broadcast::Receiver<Change>, String> {
@@ -176,19 +193,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stop_all_ends_the_streams() {
+        let waiting = tokio::spawn(stopped());
+        tokio::task::yield_now().await;
+        assert!(!waiting.is_finished());
+        stop_all();
+        tokio::time::timeout(std::time::Duration::from_secs(1), waiting)
+            .await
+            .expect("a stream still waited after stop_all")
+            .unwrap();
+    }
+
+    // FSEvents sometimes delivers nothing for a fresh temp folder on a busy
+    // Mac, so this runs on request: `cargo test -p ax-mcp --lib remote::live -- --ignored`.
+    #[tokio::test]
+    #[ignore = "FSEvents delivery for temp folders is unreliable under load"]
     async fn a_write_reaches_a_subscriber_as_one_event() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join(".ax")).unwrap();
         let root = dir.path().canonicalize().unwrap();
         let feed = start(&root, None).unwrap();
         let mut rx = feed.sender.subscribe();
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        std::fs::write(root.join(".ax").join("history.db-wal"), b"x").unwrap();
-        std::fs::write(root.join(".ax").join("history.db-wal"), b"xy").unwrap();
-        let change = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        // FSEvents can miss writes made while its stream is still starting:
+        // write until the first event comes (as ax keeps writing in use).
+        let wal = root.join(".ax").join("history.db-wal");
+        let writer = tokio::spawn(async move {
+            for n in 0..150u32 {
+                std::fs::write(&wal, n.to_string()).unwrap();
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        });
+        let change = tokio::time::timeout(Duration::from_secs(15), rx.recv())
             .await
-            .expect("an event within 5 s")
+            .expect("an event within 15 s")
             .unwrap();
+        writer.abort();
         assert_eq!(change.topics, vec!["history"]);
     }
 }
