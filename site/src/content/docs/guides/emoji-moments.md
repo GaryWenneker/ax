@@ -46,7 +46,7 @@ In ax-admin the same choice is under **Settings → Chat style**: the three mode
 
 The turn hook (`Stop` in Claude Code, `stop` in Cursor, and the other clients' turn end) checks the final answer. It counts every emoji outside code blocks and inline code: a ZWJ sequence such as a family is one emoji, and ⚠️ with its variation selector is one too. Under Moments, one moment emoji at the start of a line is allowed; a second one, one in the middle of a sentence, or one that is not a moment is a violation. Under Off every emoji is a violation; under Free nothing is checked. The check takes microseconds; only an answer with a violation writes one row to the `rule_violation` table of `~/.ax/usage.db`.
 
-**Activity → Preflight quality** shows **Rule violations: emoji** per agent (violations and turns) with the recent answers that broke the rule. The same figures come from `ax_logs`:
+**Activity → Preflight quality** shows **Answers with emoji you did not allow** per agent (emoji too many and turns) with the recent answers that broke the rule. Quoted text, the rule's own list of emoji and code are not counted, and the card is hidden when no answer broke the rule. The same figures come from `ax_logs`:
 
 ```bash
 ax tool ax_logs --args '{"quality": {"violations": "emoji"}}'

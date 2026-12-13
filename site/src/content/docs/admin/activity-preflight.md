@@ -20,8 +20,7 @@ ax reads the agent's own record of the turn. For Claude Code that is the transcr
 - **Used**: the turn read, edited or named the item's file, named the item, or repeated one of its own code terms. A rule about `ModalShell` counts as used when the agent writes ModalShell. Rule names sent without a body are not rated.
 - **Missing**: files the agent read and searches it ran that nothing preflight sent covered, plus ax fetches that matched nothing.
 - **No score**: a call with no transcript ax can read (another agent, a test run, a transcript that was cleaned up) and no ax call after it.
-
-A call shows what its score rests on under **Scored from**.
+- **Scored from**: a call shows what its score rests on.
 
 ![A call scored from the agent's transcript, with the files it read and the items it used](/screenshots/ax-admin-detail-preflight-scored.png)
 
@@ -31,19 +30,27 @@ The trend draws every day or week of the period. The line skips a slice where no
 
 ![The trend with a dashed bridge, calls per day and the note](/screenshots/ax-admin-detail-preflight-trend.png)
 
+Switch the trend to **Missing** to see how much the agent had to find itself: the reads and searches nothing preflight sent covered. Each metric gets its own axis.
+
+![The trend of missing context per day](/screenshots/ax-admin-detail-preflight-missing-trend.png)
+
 ## Always-apply policy
 
 Rules and skills that apply to every turn are sent with each preflight whatever the prompt. They are counted apart as **always-apply policy**, a share of what preflight injected, and do not count as unused noise. **With a score** says how many calls have a relevance.
 
 ![The figures: calls, with a score, relevance, noise, missing and always-apply policy](/screenshots/ax-admin-detail-preflight-stats.png)
 
-## Answers that broke the emoji rule
+## Answers with emoji you did not allow
 
-Your chat style (Settings › Chat style) allows an emoji only at the start of a status line. ax checks every answer an agent wrote against that rule, and this card lists the turns that broke it, per agent, with a sample and a link to the turn. It shows whether agents follow the rules ax gives them.
+Settings › Chat style says when an agent may use an emoji: only one, at the start of a status line such as "✅ done". After every turn ax reads the agent's answer and counts the emoji it used for itself outside that. Quoted text, the rule's own list of emoji and code do not count, so an answer that explains the rule is not flagged. The card shows up only when an agent broke the rule in the period: per agent the emoji too many, and the line of the answer where it happened, linked to its session.
+
+![Settings › Chat style, the setting this card checks](/screenshots/ax-admin-detail-chat-style.png)
 
 ## Every preflight call
 
-One row for each time an agent asked ax for context, newest first, with its relevance, noise and missing share, tokens and time taken.
+One row for each time an agent asked ax for context, newest first, with its relevance, noise and missing share, tokens and time taken. The list scrolls with the page.
+
+![Every preflight call, scrolled into view](/screenshots/ax-admin-detail-preflight-calls.png)
 
 ## A call
 

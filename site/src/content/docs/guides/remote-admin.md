@@ -356,7 +356,7 @@ ax tool ax_logs --args '{"quality": {"offset": 0, "limit": 50}}'
 ax tool ax_logs --args '{"quality": {"callId": 48211}}'
 ```
 
-The page also shows **Rule violations: emoji**: per agent the answers that used an emoji outside the allowed moments, and a list of them (see [Emoji in agent answers](/guides/emoji-moments/)). `ax_logs` with `{"quality": {"violations": "emoji"}}` returns the same.
+The page also shows **Answers with emoji you did not allow** when there are any: per agent the answers that used an emoji outside the allowed moments (quoted text and code not counted), and a list of them (see [Emoji in agent answers](/guides/emoji-moments/)). `ax_logs` with `{"quality": {"violations": "emoji"}}` returns the same.
 
 ![Emoji rule violations from ax_logs](/screenshots/cli-logs-emoji.png)
 

@@ -916,9 +916,17 @@ async fn logs_quality(project: &str, quality: &Value) -> Result<Value, String> {
             return Err(format!("violations {rule:?} is not one of emoji"));
         }
         let limit = num("limit").unwrap_or(50).clamp(1, 500);
-        let report =
-            ax_usage::rule_violations::report(project, ax_policy::emoji::RULE_ID, since, limit)
-                .await?;
+        // Rows stored before the detector learnt to skip quoted rule text are checked again
+        // from their sample, so a turn that only quoted the rule no longer counts.
+        let style = ax_policy::emoji::EmojiStyle::load(std::path::Path::new(project));
+        let report = ax_usage::rule_violations::report(
+            project,
+            ax_policy::emoji::RULE_ID,
+            since,
+            limit,
+            |sample| ax_policy::emoji::scan(sample, &style).violations > 0,
+        )
+        .await?;
         let violations: i64 = report.agents.iter().map(|a| a.violations).sum();
         return Ok(json!({
             "text": format!("Rule violations: emoji: {violations} in {} turns", report.total),

@@ -167,7 +167,8 @@ test('preflight quality: trend, every call in a virtual list, a call in a blade'
   expect(drawn).toBeLessThan(CALLS);
   const { scrollHeight, clientHeight } = await scroller.evaluate((el) => ({ scrollHeight: el.scrollHeight, clientHeight: el.clientHeight }));
   expect(scrollHeight).toBeGreaterThan(CALLS * 30);
-  expect(await pq.getByText('Answers that broke the emoji rule').count()).toBe(1);
+  // No seeded answer broke the emoji rule, so its card stays away.
+  expect(await pq.locator('.pq-violations-card').count()).toBe(0);
   expect(scrollHeight).toBeGreaterThan(clientHeight * 2);
   await expect(pq.getByText(/load more/i)).toHaveCount(0);
   await expect(pq.getByTestId('pq-row').first()).toContainText(`Seeded preflight prompt ${CALLS - 1}`);
