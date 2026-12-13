@@ -21,6 +21,20 @@ test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => window.localStorage.setItem('ax-admin:mode', 'pro'));
 });
 
+/** Choose `folder` in the folder picker: Go to a path, then Choose this folder. */
+async function chooseFolder(page: Page, folder: string) {
+  await page.getByTestId('init-folder').click();
+  const picker = page.getByTestId('folder-picker');
+  await expect(picker).toBeVisible();
+  await picker.getByRole('button', { name: 'Go to a path' }).click();
+  await picker.getByTestId('folder-picker-path').fill(folder);
+  await picker.getByTestId('folder-picker-path').press('Enter');
+  await expect(picker.locator('.fp-current')).toHaveAttribute('title', folder);
+  await picker.getByTestId('folder-picker-choose').click();
+  await expect(picker).toHaveCount(0);
+  await expect(page.getByTestId('init-folder')).toHaveAttribute('data-folder', folder);
+}
+
 async function api(request: APIRequestContext) {
   const list = await (await request.get('/api/connections')).json() as { csrf: string };
   return { headers: { 'x-ax-admin-csrf': list.csrf, 'content-type': 'application/json' } };
@@ -32,7 +46,7 @@ test('a new folder is initialized from the connect screen, started and connected
   await page.getByTestId('env-init').click();
   const blade = page.getByTestId('init-blade');
   await expect(blade).toBeVisible();
-  await blade.getByLabel('Folder', { exact: true }).fill(FOLDER);
+  await chooseFolder(page, FOLDER);
   // Connect no IDE: the test computer has none to set up.
   await blade.getByLabel(/Let ax choose/).uncheck();
   await blade.getByLabel('Port', { exact: true }).fill(String(PORT));
@@ -77,7 +91,7 @@ test('an existing project is refused until re-run is ticked, and .ax stays as it
   await page.goto('/#/system/environments');
   await page.getByTestId('env-init').click();
   const blade = page.getByTestId('init-blade');
-  await blade.getByLabel('Folder', { exact: true }).fill(FOLDER);
+  await chooseFolder(page, FOLDER);
   await blade.getByLabel('Port', { exact: true }).fill(String(PORT));
   await blade.getByTestId('init-run').click();
   await expect(blade.getByRole('alert')).toContainText('already an ax project');
@@ -163,7 +177,7 @@ test('a folder that was never initialized says so and offers Initialize', async 
   await expect(table.getByRole('button', { name: 'Start Bare folder' })).toHaveCount(0);
   await shot(page, 'ax-admin-init-not-initialized');
   await table.getByRole('button', { name: 'Initialize Bare folder' }).click();
-  await expect(page.getByTestId('init-blade').getByLabel('Folder', { exact: true })).toHaveValue(BARE);
+  await expect(page.getByTestId('init-folder')).toHaveAttribute('data-folder', BARE);
   await page.keyboard.press('Escape');
   expect(existsSync(`${BARE}/.ax`)).toBe(false);
 });
