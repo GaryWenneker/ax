@@ -578,7 +578,7 @@ dependencies = [
 
 [[package]]
 name = "ax-admin"
-version = "2026.13.1"
+version = "2026.13.2"
 dependencies = [
  "async-stream",
  "ax-core",
@@ -610,7 +610,7 @@ dependencies = [
 
 [[package]]
 name = "ax-agent"
-version = "2026.13.1"
+version = "2026.13.2"
 dependencies = [
  "ax-installer",
  "ax-mcp",
@@ -629,7 +629,7 @@ dependencies = [
 
 [[package]]
 name = "ax-cli"
-version = "2026.13.1"
+version = "2026.13.2"
 dependencies = [
  "ax-admin",
  "ax-agent",
@@ -695,7 +695,7 @@ dependencies = [
 
 [[package]]
 name = "ax-context"
-version = "2026.13.1"
+version = "2026.13.2"
 dependencies = [
  "ax-db",
  "ax-graph",
@@ -711,7 +711,7 @@ dependencies = [
 
 [[package]]
 name = "ax-core"
-version = "2026.13.1"
+version = "2026.13.2"
 dependencies = [
  "ax-context",
  "ax-db",
@@ -736,7 +736,7 @@ dependencies = [
 
 [[package]]
 name = "ax-db"
-version = "2026.13.1"
+version = "2026.13.2"
 dependencies = [
  "anyhow",
  "ax-types",
@@ -776,7 +776,7 @@ dependencies = [
 
 [[package]]
 name = "ax-docs-catalog"
-version = "2026.13.1"
+version = "2026.13.2"
 dependencies = [
  "ax-core",
  "ax-extraction",
@@ -793,7 +793,7 @@ dependencies = [
 
 [[package]]
 name = "ax-extraction"
-version = "2026.13.1"
+version = "2026.13.2"
 dependencies = [
  "anyhow",
  "ax-db",
@@ -847,7 +847,7 @@ dependencies = [
 
 [[package]]
 name = "ax-git"
-version = "2026.13.1"
+version = "2026.13.2"
 dependencies = [
  "ax-db",
  "ax-types",
@@ -861,7 +861,7 @@ dependencies = [
 
 [[package]]
 name = "ax-global-db"
-version = "2026.13.1"
+version = "2026.13.2"
 dependencies = [
  "anyhow",
  "ax-db",
@@ -878,7 +878,7 @@ dependencies = [
 
 [[package]]
 name = "ax-graph"
-version = "2026.13.1"
+version = "2026.13.2"
 dependencies = [
  "ax-db",
  "ax-types",
@@ -894,7 +894,7 @@ dependencies = [
 
 [[package]]
 name = "ax-installer"
-version = "2026.13.1"
+version = "2026.13.2"
 dependencies = [
  "ax-utils",
  "dirs",
@@ -907,7 +907,7 @@ dependencies = [
 
 [[package]]
 name = "ax-lsp"
-version = "2026.13.1"
+version = "2026.13.2"
 dependencies = [
  "ax-db",
  "ax-types",
@@ -923,7 +923,7 @@ dependencies = [
 
 [[package]]
 name = "ax-mcp"
-version = "2026.13.1"
+version = "2026.13.2"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -986,7 +986,7 @@ dependencies = [
 
 [[package]]
 name = "ax-memory"
-version = "2026.13.1"
+version = "2026.13.2"
 dependencies = [
  "ax-db",
  "ax-offline",
@@ -1009,7 +1009,7 @@ dependencies = [
 
 [[package]]
 name = "ax-neural"
-version = "2026.13.1"
+version = "2026.13.2"
 dependencies = [
  "ax-db",
  "ax-memory",
@@ -1036,7 +1036,7 @@ dependencies = [
 
 [[package]]
 name = "ax-offline"
-version = "2026.13.1"
+version = "2026.13.2"
 dependencies = [
  "ax-utils",
  "blake3",
@@ -1049,7 +1049,7 @@ dependencies = [
 
 [[package]]
 name = "ax-orchestrator"
-version = "2026.13.1"
+version = "2026.13.2"
 dependencies = [
  "ax-db",
  "ax-installer",
@@ -1076,7 +1076,7 @@ dependencies = [
 
 [[package]]
 name = "ax-pi"
-version = "2026.13.1"
+version = "2026.13.2"
 dependencies = [
  "ax-usage",
  "blake3",
@@ -1091,7 +1091,7 @@ dependencies = [
 
 [[package]]
 name = "ax-plugins"
-version = "2026.13.1"
+version = "2026.13.2"
 dependencies = [
  "ax-types",
  "ax-utils",
@@ -1106,7 +1106,7 @@ dependencies = [
 
 [[package]]
 name = "ax-policy"
-version = "2026.13.1"
+version = "2026.13.2"
 dependencies = [
  "ax-db",
  "ax-memory",
@@ -1130,7 +1130,7 @@ dependencies = [
 
 [[package]]
 name = "ax-quality"
-version = "2026.13.1"
+version = "2026.13.2"
 dependencies = [
  "ax-types",
  "ax-utils",
@@ -1145,7 +1145,7 @@ dependencies = [
 
 [[package]]
 name = "ax-reasoning"
-version = "2026.13.1"
+version = "2026.13.2"
 dependencies = [
  "ax-utils",
  "dirs",
@@ -1159,7 +1159,7 @@ dependencies = [
 
 [[package]]
 name = "ax-remote"
-version = "2026.13.1"
+version = "2026.13.2"
 dependencies = [
  "async-trait",
  "ax-git",
@@ -1180,7 +1180,7 @@ dependencies = [
 
 [[package]]
 name = "ax-remote-client"
-version = "2026.13.1"
+version = "2026.13.2"
 dependencies = [
  "ax-utils",
  "axum",
@@ -1202,7 +1202,7 @@ dependencies = [
 
 [[package]]
 name = "ax-replication-setup"
-version = "2026.13.1"
+version = "2026.13.2"
 dependencies = [
  "ax-db",
  "ax-global-db",
@@ -1227,7 +1227,7 @@ dependencies = [
 
 [[package]]
 name = "ax-resolution"
-version = "2026.13.1"
+version = "2026.13.2"
 dependencies = [
  "async-trait",
  "ax-db",
@@ -1244,7 +1244,7 @@ dependencies = [
 
 [[package]]
 name = "ax-share"
-version = "2026.13.1"
+version = "2026.13.2"
 dependencies = [
  "ax-memory",
  "ax-policy",
@@ -1268,7 +1268,7 @@ dependencies = [
 
 [[package]]
 name = "ax-ship"
-version = "2026.13.1"
+version = "2026.13.2"
 dependencies = [
  "async-stream",
  "ax-core",
@@ -1297,7 +1297,7 @@ dependencies = [
 
 [[package]]
 name = "ax-skill-catalog"
-version = "2026.13.1"
+version = "2026.13.2"
 dependencies = [
  "ax-utils",
  "blake3",
@@ -1315,7 +1315,7 @@ dependencies = [
 
 [[package]]
 name = "ax-smoke-tests"
-version = "2026.13.1"
+version = "2026.13.2"
 dependencies = [
  "ax-core",
  "ax-extraction",
@@ -1325,7 +1325,7 @@ dependencies = [
 
 [[package]]
 name = "ax-sync"
-version = "2026.13.1"
+version = "2026.13.2"
 dependencies = [
  "ax-types",
  "ax-utils",
@@ -1340,7 +1340,7 @@ dependencies = [
 
 [[package]]
 name = "ax-telemetry"
-version = "2026.13.1"
+version = "2026.13.2"
 dependencies = [
  "ax-utils",
  "dirs",
@@ -1354,7 +1354,7 @@ dependencies = [
 
 [[package]]
 name = "ax-tia"
-version = "2026.13.1"
+version = "2026.13.2"
 dependencies = [
  "ax-db",
  "ax-git",
@@ -1371,7 +1371,7 @@ dependencies = [
 
 [[package]]
 name = "ax-types"
-version = "2026.13.1"
+version = "2026.13.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -1379,7 +1379,7 @@ dependencies = [
 
 [[package]]
 name = "ax-usage"
-version = "2026.13.1"
+version = "2026.13.2"
 dependencies = [
  "ax-db",
  "ax-memory",
@@ -1408,7 +1408,7 @@ dependencies = [
 
 [[package]]
 name = "ax-utils"
-version = "2026.13.1"
+version = "2026.13.2"
 dependencies = [
  "anyhow",
  "ax-types",
@@ -7915,7 +7915,7 @@ checksum = "ca45419789ae5a7899559e9512e58ca889e41f04f1f2445e9f4b290ceccd1d08"
 
 [[package]]
 name = "ratatouille"
-version = "2026.13.1"
+version = "2026.13.2"
 dependencies = [
  "libc",
  "ratatui",
