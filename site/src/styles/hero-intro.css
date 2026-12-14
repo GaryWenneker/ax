@@ -1,0 +1,65 @@
+/* Keep the final two-line layout in the document throughout the introduction. */
+.ax-landing .ax-hero-title { position: relative; }
+.ax-landing .ax-intro-toggle { display: none; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .ax-landing .ax-intro-toggle:not([hidden]) {
+    display: grid;
+    place-items: center;
+    position: absolute;
+    top: 0;
+    left: calc(100% + 10px);
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    border: 1px solid var(--ax-border);
+    border-radius: 50%;
+    background: var(--ax-bg);
+    color: var(--ax-muted);
+  }
+  @media (min-width: 601px) and (max-width: 1030px) {
+    .ax-landing .ax-hero-title { max-width: calc(100% - 44px); }
+  }
+  @media (max-width: 600px) {
+    .ax-landing .ax-intro-toggle:not([hidden]) {
+      inset: auto 0 calc(100% + 3px) auto;
+    }
+  }
+  .ax-landing .ax-intro-toggle:hover { color: var(--ax-accent); }
+  [data-ax-intro="playing"] .ax-play,
+  [data-ax-intro="stopped"] .ax-stop { display: none; }
+
+  /* The I tilts, both lines rise together, then the subhead settles in.
+     Hold the whole lockup for five seconds before returning to AI. */
+  [data-ax-intro="playing"] { --ax-cycle: 8s cubic-bezier(.65, 0, .35, 1) infinite; }
+  [data-ax-intro="playing"] .ax-headline > :first-child { animation: ax-changes var(--ax-cycle); }
+  [data-ax-intro="playing"] .ax-headline-accent { animation: ax-remembers var(--ax-cycle); }
+  [data-ax-intro="playing"] .ax-subhead { animation: ax-memory var(--ax-cycle); }
+  [data-ax-intro="playing"] [data-intro="ai-to-ax"] .ax-stem { animation: ax-stem var(--ax-cycle); }
+  [data-ax-intro="playing"] [data-intro="ai-to-ax"] .ax-tip {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: ax-tip var(--ax-cycle);
+  }
+}
+
+@keyframes ax-changes {
+  0%, 13%, 98%, 100% { transform: translateY(50%); }
+  23%, 91% { transform: translateY(0); }
+}
+@keyframes ax-remembers {
+  0%, 13%, 98%, 100% { opacity: 0; transform: translateY(55%); }
+  23%, 91% { opacity: 1; transform: translateY(0); }
+}
+@keyframes ax-memory {
+  0%, 19%, 94%, 100% { opacity: 0; transform: translateY(.4em); }
+  27%, 89% { opacity: 1; transform: translateY(0); }
+}
+@keyframes ax-stem {
+  0%, 10%, 100% { transform: matrix(1, 0, -.6, 1, 62, 0); }
+  21%, 92% { transform: matrix(1, 0, 0, 1, 0, 0); }
+}
+@keyframes ax-tip {
+  0%, 15%, 97%, 100% { transform: scale(0); }
+  23%, 91% { transform: scale(1); }
+}

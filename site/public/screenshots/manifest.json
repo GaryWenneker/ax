@@ -496,7 +496,7 @@
   },
   {
     "file": "home-install-desktop.png",
-    "imageHash": "039b8da1b158f553b848e69efe33856b7a6c3d1135070de2db4991e9618630be",
+    "imageHash": "47222ecdb62e2f4efac82533452436b5cad21681596603b2dbddff10ed03251c",
     "route": "/",
     "theme": "graphite",
     "viewport": {
@@ -505,12 +505,12 @@
       "deviceScaleFactor": 1
     },
     "data": "public-site",
-    "sourceHash": "b5203fea621cc4a293ecfb200bb73cea2b4802ab53df6ef418ea9158967ee793",
-    "capturedAt": "2026-12-14T16:32:17.331Z"
+    "sourceHash": "8e745fe81bc85fcf0705031fd8a62d52e3ccc2c66e8878baba80f531786063d5",
+    "capturedAt": "2026-12-14T16:50:53.541Z"
   },
   {
     "file": "home-install-mobile.png",
-    "imageHash": "d0b9a93f14094add44ca46f5c52d6711f17f3f3b2dee7c26ed3d058498838453",
+    "imageHash": "3623a64b2a5b60a9491bcf4f9718a10381be8aa5ad30043dde9e75d873347209",
     "route": "/",
     "theme": "graphite",
     "viewport": {
@@ -519,8 +519,8 @@
       "deviceScaleFactor": 1
     },
     "data": "public-site",
-    "sourceHash": "b5203fea621cc4a293ecfb200bb73cea2b4802ab53df6ef418ea9158967ee793",
-    "capturedAt": "2026-12-14T16:32:18.174Z"
+    "sourceHash": "8e745fe81bc85fcf0705031fd8a62d52e3ccc2c66e8878baba80f531786063d5",
+    "capturedAt": "2026-12-14T16:50:54.465Z"
   },
   {
     "file": "cc-settings-remote-dark-mobile.png",

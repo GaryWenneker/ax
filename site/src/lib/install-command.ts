@@ -9,6 +9,24 @@ export const INSTALL_SLIM = 'curl -fsSL https://getax.wenneker.io/install-slim.s
 export const INSTALL_SLIM_WINDOWS = 'irm https://getax.wenneker.io/install-slim.ps1 | iex';
 export type InstallOS = 'macos' | 'linux' | 'wsl2' | 'windows';
 
+export const packages = {
+  brew: {
+    name: 'Homebrew',
+    url: 'https://github.com/GaryWenneker/homebrew-ax',
+    command: 'brew install garywenneker/ax/ax',
+  },
+  choco: {
+    name: 'Chocolatey',
+    url: 'https://community.chocolatey.org/packages/ax-agent',
+    command: 'choco install ax-agent -y',
+  },
+};
+
+// WSL2 installs the Linux binary inside the distribution.
+export const packageFor: Record<InstallOS, keyof typeof packages> = {
+  macos: 'brew', linux: 'brew', wsl2: 'brew', windows: 'choco',
+};
+
 export function detectInstallOS(platform: string, userAgent = '', touchPoints = 0): InstallOS | null {
   const info = `${platform} ${userAgent}`;
   if (/android|iphone|ipad|ipod/i.test(info) || (/mac/i.test(platform) && touchPoints > 1)) return null;

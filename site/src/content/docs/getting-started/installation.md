@@ -55,7 +55,7 @@ choco upgrade ax-agent -y
 
 Chocolatey installs `ax.exe` in its own package folder and puts an `ax` shim on `PATH`; `choco uninstall ax-agent` removes both. Each release is packaged automatically and is listed on Chocolatey once its moderators have approved that version. Use one way to install per machine: Chocolatey or `install-slim.ps1`.
 
-With [Homebrew](https://brew.sh) on macOS and Linux, from the tap `garywenneker/ax`:
+On macOS, Linux or WSL2, install AX with [Homebrew](https://brew.sh) from the [garywenneker/ax tap](https://github.com/GaryWenneker/homebrew-ax). In WSL2, run the command in the Linux distribution where you installed Homebrew.
 
 ![ax doctor --help: checks after any way of installing](/screenshots/cli-help-doctor.png)
 
@@ -70,7 +70,7 @@ The formula installs the same release archive as `install-slim.sh`, checked agai
 
 - **Windows**: `install-slim.ps1` in PowerShell installs the Windows program. See [Windows](/guides/headless-ax/#windows).
 - **Windows with device policy** (a company laptop with application control, a proxy or a restricted PowerShell): the installers need no administrator rights. See [A managed Windows computer](/guides/headless-ax/#a-managed-windows-computer) for what they need, what policy can block, and how to install by hand.
-- **WSL2**: to run ax inside WSL, run the shell installer in your WSL2 Linux terminal. See [WSL2](/guides/headless-ax/#wsl2-on-windows).
+- **WSL2**: use the shell installer or Homebrew in your WSL2 Linux terminal. See [WSL2](/guides/headless-ax/#wsl2-on-windows).
 - **macOS**: `~/.local/bin` is not on `PATH` by default. See [macOS](/guides/headless-ax/#macos).
 
 ### Versions
