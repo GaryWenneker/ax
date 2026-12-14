@@ -1533,7 +1533,7 @@ enum RemoteMcpAction {
     Serve {
         #[arg(
             long,
-            help = "Configuration file (default: .ax/remote-mcp.json in this folder or a folder above it, else ~/.ax/remote-mcp.json)"
+            help = "Configuration file (default: the nearest .ax/remote-mcp.json, else ~/.ax/remote-mcp.json)"
         )]
         config: Option<std::path::PathBuf>,
         #[arg(

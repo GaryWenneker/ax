@@ -245,8 +245,8 @@ const escapeHtml = (text) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').r
 const quote = (arg) => (/^[A-Za-z0-9_.,:=/@-]+$/.test(arg) ? arg : `"${arg.replace(/"/g, '\\"')}"`);
 
 function terminalHtml(title, blocks) {
-  const body = blocks.map(({ command, output }) =>
-    `<div class="line"><span class="prompt">~/billing $</span> <span class="cmd">${escapeHtml(command)}</span></div>` +
+  const body = blocks.map(({ command, output, cwd }) =>
+    `<div class="line"><span class="prompt">${escapeHtml(cwd || '~/billing')} $</span> <span class="cmd">${escapeHtml(command)}</span></div>` +
     (output ? `<pre>${escapeHtml(output)}</pre>` : '')).join('');
   return `<!doctype html><html><head><meta charset="utf-8"><style>
     html { background: #0a0a0a; }
@@ -325,7 +325,7 @@ try {
         output = `${lines.slice(0, step.show).join('\n')}\n… (${lines.length - step.show} more lines)`;
       } else output = lines.join('\n');
       const shown = step.args.map((arg) => arg.replace(`${work}/`, '')).map(quote).join(' ');
-      blocks.push({ command: `ax ${shown}`, output });
+      blocks.push({ command: `ax ${shown}`, output, cwd: step.dir ? `~/${step.dir}` : undefined });
     }
     if (only.length && !only.includes(shot.name)) continue;
     const page = await browser.newPage();

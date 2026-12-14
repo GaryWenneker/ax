@@ -169,10 +169,14 @@ fn default_config_path_with(
         looked.push(candidate.display().to_string());
     }
     Err(format!(
-        "No remote MCP configuration found (looked for {} in this folder and the folders above it, then {}). \
+        "No remote MCP configuration found.\n\
+         Looked for {} in this folder and the folders above it, then {}.\n\
          Create one with `ax mcp remote init`, or pass --config <file>.",
         Path::new(".ax").join(DEFAULT_CONFIG_FILE).display(),
-        looked.last().cloned().unwrap_or_else(|| "~/.ax/remote-mcp.json".into())
+        looked
+            .last()
+            .cloned()
+            .unwrap_or_else(|| "~/.ax/remote-mcp.json".into())
     ))
 }
 
