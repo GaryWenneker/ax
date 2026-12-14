@@ -30,10 +30,19 @@ The computer that runs Ax must remain powered on and reachable. Sleep, a stopped
 For one project with the built-in sign-in, one command writes the configuration. Run it in the project folder after `ax init`:
 
 ```bash
-ax mcp remote init --config ~/.ax/remote-mcp.json
+ax mcp remote init
+ax mcp remote serve
 ```
 
-It creates the file with the project, the built-in sign-in and an admin API key, prints the key once (only its SHA-256 is stored), and prints the `serve` command and the address to connect to. It never replaces an existing file. `--public-url https://ax.example.com` sets the HTTPS address of a tunnel or proxy; without it the configuration is for this computer. See [`ax mcp remote init`](/reference/cli/#ax-mcp-remote) for every flag.
+`init` creates `.ax/remote-mcp.json` in the project folder with the project, the built-in sign-in and an admin API key, prints the key once (only its SHA-256 is stored), and prints the `serve` command and the address to connect to. It never replaces an existing file. `--config <file>` writes the configuration somewhere else, for example `~/.ax/remote-mcp.json` for a server with several projects.
+
+![ax mcp remote init without flags writes .ax/remote-mcp.json and prints the key once and the serve command](/screenshots/cli-remote-init-defaults.png)
+
+Without `--config`, `serve` uses the first `.ax/remote-mcp.json` in the current folder or a folder above it, and otherwise `~/.ax/remote-mcp.json`; it names the file it took on its first line. Without `--port` it listens on port `7081`. Both flags still override the defaults. When there is no configuration anywhere, `serve` says where it looked and how to make one.
+
+![ax mcp remote serve in a folder without a configuration names the places it looked and suggests ax mcp remote init](/screenshots/cli-remote-serve-no-config.png)
+
+Further options: `--public-url https://ax.example.com` sets the HTTPS address of a tunnel or proxy; without it the configuration is for this computer. See [`ax mcp remote init`](/reference/cli/#ax-mcp-remote) for every flag.
 
 For more projects, an external OAuth provider or other options, write or extend the file by hand. Initialize each project normally with `ax init`. Create a private JSON configuration outside your repository. Paths and subjects below are examples; replace them with your actual canonical project root and OAuth subject.
 
@@ -70,10 +79,11 @@ For more projects, an external OAuth provider or other options, write or extend 
 Start the dedicated remote listener:
 
 ```bash
+ax mcp remote serve
 ax mcp remote serve --config /absolute/path/remote-mcp.json --port 0
 ```
 
-Port `0` asks the operating system for an available local port. Startup emits JSON with the **actual assigned port**, local URL, public base URL and each project MCP URL. It binds to `127.0.0.1`. An explicitly requested occupied port fails without terminating the other listener.
+Without flags the listener finds its configuration as described above and uses port `7081`. Port `0` asks the operating system for an available local port. Startup emits JSON with the **actual assigned port**, local URL, public base URL and each project MCP URL. It binds to `127.0.0.1`. An explicitly requested occupied port fails without terminating the other listener.
 
 For the example, connect clients to:
 

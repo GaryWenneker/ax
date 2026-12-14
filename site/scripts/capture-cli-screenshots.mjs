@@ -218,6 +218,12 @@ for (const words of HELP) {
 SHOTS.push(
   { name: 'cli-admin-version.png', title: 'ax admin version', steps: [{ args: ['admin', 'version'] }] },
   { name: 'cli-remote-status.png', title: 'ax mcp remote status', steps: [{ args: ['mcp', 'remote', 'status'] }] },
+  // Without --config and --port: init writes .ax/remote-mcp.json, serve finds it (or says where it looked).
+  { name: 'cli-remote-init-defaults.png', title: 'ax mcp remote init, without flags', steps: [{ args: ['mcp', 'remote', 'init'], redact: true }] },
+  {
+    name: 'cli-remote-serve-no-config.png', title: 'ax mcp remote serve, in a folder without a configuration',
+    steps: [{ setup: () => mkdirSync(path.join(work, 'elsewhere'), { recursive: true }) }, { args: ['mcp', 'remote', 'serve'], dir: 'elsewhere', check: false }],
+  },
   { name: 'cli-doctor-capabilities.png', title: 'ax doctor --capabilities', steps: [{ args: ['doctor', '--capabilities'], show: 40 }] },
   { name: 'cli-sync.png', title: 'ax sync', steps: [{ args: ['sync'] }] },
   {
@@ -311,6 +317,8 @@ try {
       step.args = step.args.map((arg) => (arg === '@session' ? delivery.session : arg === '@turn' ? delivery.turn
         : arg === '@models' ? modelFolder() : arg));
       let output = ax(step.args, { check: step.check !== false, input: step.input || '', cwd: step.dir ? path.join(work, step.dir) : project });
+      // A key printed once (ax mcp remote init): never photograph a token, also not a throwaway one.
+      if (step.redact) output = output.replace(/\b[0-9a-f]{64}\b/g, '•'.repeat(16) + ' (shown once)');
       if (step.quiet) continue;
       const lines = output.split('\n').map((line) => (line.length > 132 ? `${line.slice(0, 131)}…` : line));
       if (step.show && lines.length > step.show) {

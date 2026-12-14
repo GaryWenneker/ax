@@ -51,7 +51,7 @@ pub fn run(
 /// `ax mcp remote init`: write a configuration for one project and print its key once.
 #[allow(clippy::too_many_arguments)]
 pub fn run_remote_init(
-    config: PathBuf,
+    config: Option<PathBuf>,
     path: PathBuf,
     project: Option<String>,
     public_url: Option<String>,
@@ -60,8 +60,18 @@ pub fn run_remote_init(
     port: u16,
     json: bool,
 ) -> Result<(), String> {
-    use ax_mcp::remote::{keys, setup};
+    use ax_mcp::remote::{config as remote_config, keys, setup};
     let grant: keys::Grant = grant.parse()?;
+    let project_default = remote_config::project_config_path(
+        &std::path::absolute(&path).unwrap_or_else(|_| path.clone()),
+    );
+    let config = match config {
+        Some(given) => remote_config::resolve_config_path(&given),
+        None => project_default.clone(),
+    };
+    // From the project folder, `ax mcp remote serve` finds this file and port by itself.
+    let short_serve = (config == project_default && port == remote_config::DEFAULT_PORT)
+        .then(|| "ax mcp remote serve".to_string());
     let done = setup::init(&setup::InitOptions {
         config: &config,
         root: &path,
@@ -89,6 +99,7 @@ pub fn run_remote_init(
                 "local_url": local_url,
                 "public_urls": done.key.urls,
                 "serve": serve,
+                "serve_from_project": short_serve,
             })
         );
         return Ok(());
@@ -109,6 +120,9 @@ pub fn run_remote_init(
     println!();
     println!("Start the server:");
     println!("  {serve}");
+    if let Some(short) = &short_serve {
+        println!("  (from {}: just `{short}`)", done.root.display());
+    }
     println!();
     println!("Then connect ax-admin, or an IDE, with that key to:");
     println!("  {local_url}");
