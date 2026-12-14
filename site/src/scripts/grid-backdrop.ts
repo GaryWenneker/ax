@@ -140,6 +140,35 @@ const TAU = Math.PI * 2;
 /** The deck starts its clock at 8 s; so does the website, so both open on the same pattern. */
 const T0 = 8;
 
+/** A crest of brighter dots expands across the existing grid as the X forms. */
+function drawPulse(ctx: CanvasRenderingContext2D, grid: Grid, mark: DOMRect, phase: number): void {
+  const { cols, rows, spacing } = grid;
+  const cx = mark.left + mark.width / 2;
+  const cy = mark.top + mark.height / 2;
+  if (!mark.width || mark.bottom <= 0 || mark.top >= window.innerHeight) return;
+  const radius = mark.width * (.23 + 1.65 * phase);
+  const band = Math.max(2.2 * spacing, mark.width * .29);
+  const reach = radius + band;
+  const fade = Math.min(1, phase / .13, (1 - phase) / .48);
+  ctx.globalAlpha = .97 * fade;
+  ctx.beginPath();
+  for (const y of rows) {
+    if (Math.abs(y - cy) > reach) continue;
+    for (const x of cols) {
+      if (Math.abs(x - cx) > reach) continue;
+      const d = (Math.hypot(x - cx, y - cy) - radius) / band;
+      if (Math.abs(d) >= 1) continue;
+      // Fade the left edge before it crosses the headline.
+      const edge = Math.min(1, 1.3 + 1.6 * (x - mark.left) / mark.width);
+      const r = Math.min(spacing * .32, mark.width * .04) * (1 - d * d) ** 2 * edge;
+      if (r < .4) continue;
+      ctx.moveTo(x + r, y);
+      ctx.arc(x, y, r, 0, TAU);
+    }
+  }
+  ctx.fill();
+}
+
 /**
  * Draws the grid on the canvas inside `root` and keeps it moving. Decorative only:
  * slower with reduced motion, paused while the tab is hidden, and recoloured when
@@ -155,6 +184,14 @@ export function mountGridBackdrop(root: HTMLElement): () => void {
   const readColor = () => getComputedStyle(el).color || '#88c0d0';
   let color = readColor();
   const reduce = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const mark = root.dataset.axVariant === 'hero'
+    ? document.querySelector<SVGSVGElement>('.ax-hero-mark [data-intro="ai-to-ax"]') : null;
+  const tip = mark?.querySelector('.ax-tip');
+  // Read the CSS animation's own progress so resizing, tab switches and replay
+  // cannot put the pulse out of sync with the lettering.
+  let cycle = tip?.getAnimations?.()[0];
+  const syncCycle = () => { cycle = tip?.getAnimations?.()[0]; };
+  tip?.addEventListener('animationstart', syncCycle);
   let grid = buildGrid(1, 1, k);
   let radii: Float32Array = new Float32Array(0);
   let size = { width: 0, height: 0 };
@@ -182,6 +219,10 @@ export function mountGridBackdrop(root: HTMLElement): () => void {
       }
     }
     ctx.fill();
+    const progress = cycle?.effect?.getComputedTiming().progress;
+    if (mark && !reduce.matches && progress != null && progress > .20 && progress < .41) {
+      drawPulse(ctx, grid, mark.getBoundingClientRect(), (progress - .20) / .21);
+    }
   };
 
   const resize = () => {
@@ -235,6 +276,7 @@ export function mountGridBackdrop(root: HTMLElement): () => void {
   recolor.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
   return () => {
     stop();
+    tip?.removeEventListener('animationstart', syncCycle);
     recolor.disconnect();
     window.removeEventListener('resize', resize);
     document.removeEventListener('visibilitychange', onChange);

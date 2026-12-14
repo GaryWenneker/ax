@@ -9,25 +9,3 @@ const { animate = false } = Astro.props;
 	<path class="ax-stem" fill="currentColor" d="M68 0h28l60 100h-28Z"></path>
 	<path class="ax-tip" fill="#88C0D0" d="M134 0h28l-29 48.333L119 25Z"></path>
 </svg>
-
-<style>
-  /* Start with the diagonal upright like an I, then settle on the original AX paths. */
-  @media (prefers-reduced-motion: no-preference) {
-    [data-intro="ai-to-ax"] .ax-stem {
-      animation: ax-stem 720ms 520ms cubic-bezier(.65, 0, .35, 1) backwards;
-    }
-    [data-intro="ai-to-ax"] .ax-tip {
-      transform-box: fill-box;
-      transform-origin: center;
-      animation: ax-tip 440ms 910ms ease-out backwards;
-    }
-  }
-  @keyframes ax-stem {
-    from { transform: matrix(1, 0, -.6, 1, 62, 0); }
-    to { transform: matrix(1, 0, 0, 1, 0, 0); }
-  }
-  @keyframes ax-tip {
-    from { transform: scale(0); }
-    to { transform: scale(1); }
-  }
-</style>

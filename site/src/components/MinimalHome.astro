@@ -5,6 +5,7 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 import AxMark from './AxMark.astro';
 import GridBackdrop from './GridBackdrop.astro';
 import ButtonSheen from './ButtonSheen.astro';
+import '../styles/hero-intro.css';
 ---
 <a class="ax-skip" href="#main">Skip to content</a>
 <div class="ax-page">
@@ -28,8 +29,29 @@ import ButtonSheen from './ButtonSheen.astro';
           <span class="ax-headline-accent">AX remembers.</span>
         </h1>
         <span class="ax-hero-mark"><AxMark animate /></span>
+        <button type="button" class="ax-intro-toggle" hidden>
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <path class="ax-stop" d="M4 3h3v10H4zm5 0h3v10H9z" />
+            <path class="ax-play" d="M4 2l10 6-10 6z" />
+          </svg>
+        </button>
       </div>
       <p class="ax-subhead">The universal memory layer for AI.</p>
+      <script is:inline>
+        // The text and SVG share one clock. Stopping always leaves the complete message visible.
+        {
+          const hero = document.currentScript.parentElement;
+          const toggle = hero.querySelector('.ax-intro-toggle');
+          function play(running) {
+            hero.dataset.axIntro = running ? 'playing' : 'stopped';
+            toggle.title = running ? 'Stop animation' : 'Play animation';
+            toggle.setAttribute('aria-label', toggle.title);
+          }
+          play(true);
+          toggle.hidden = false;
+          toggle.addEventListener('click', () => play(hero.dataset.axIntro !== 'playing'));
+        }
+      </script>
       <p class="ax-explainer">
         Give your AI agents and connected tools a shared, lasting memory of your work.
         AX remembers what you built, what you decided and why, so you can pick up
