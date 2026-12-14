@@ -146,7 +146,8 @@ fn parse(id: &str, bytes: &[u8]) -> Option<Server> {
         &file.label
     };
     let label = label.strip_prefix("https://").unwrap_or(label);
-    let server = short(label.trim_end_matches('/'), 80);
+    let label = label.strip_prefix("http://").unwrap_or(label);
+    let server = short(&own_address(label.trim_end_matches('/'), &origin), 80);
     let start = file.start.as_ref().and_then(|s| usable_start(s, &origin));
     let roots = start
         .as_ref()
@@ -193,6 +194,23 @@ fn parse(id: &str, bytes: &[u8]) -> Option<Server> {
         start,
         projects,
     })
+}
+
+/// The server part of a name. A public address on this computer that is not the listener
+/// itself (a stale `localhost:54020` from an old configuration) gives way to the listener's
+/// own address, so the name matches where the server really answers.
+fn own_address(label: &str, origin: &Url) -> String {
+    let host = label.split(['/', ':']).next().unwrap_or("");
+    let loopback = matches!(host, "localhost" | "127.0.0.1" | "[::1]" | "::1");
+    let here = match (origin.host_str(), origin.port_or_known_default()) {
+        (Some(h), Some(p)) => format!("{h}:{p}"),
+        _ => return label.to_owned(),
+    };
+    if loopback && !label.ends_with(&format!(":{}", origin.port_or_known_default().unwrap_or(0))) {
+        here
+    } else {
+        label.to_owned()
+    }
 }
 
 /// Project id → root folder from a remote MCP configuration file (`projects[].root`).
@@ -1142,5 +1160,14 @@ mod tests {
             )),
             "{log}"
         );
+    }
+
+    #[test]
+    fn a_stale_loopback_public_address_gives_way_to_the_listener() {
+        let origin = Url::parse("http://127.0.0.1:7081/").unwrap();
+        assert_eq!(own_address("localhost:54020", &origin), "127.0.0.1:7081");
+        assert_eq!(own_address("localhost:7081", &origin), "localhost:7081");
+        assert_eq!(own_address("ax.example.com", &origin), "ax.example.com");
+        assert_eq!(own_address("mcp.wenneker.dev", &origin), "mcp.wenneker.dev");
     }
 }

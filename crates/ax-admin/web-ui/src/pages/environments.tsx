@@ -9,7 +9,7 @@ import ConfirmDialog from '../components/ConfirmDialog';
 import ConnectionForm from '../components/ConnectionForm';
 import CopyBlock from '../components/CopyBlock';
 import DataTable, { type DataColumn } from '../components/DataTable';
-import { actionsFor, connectTarget, healthText, metaOf, ordered, splitStopped, stateBadge, stateSentence, uptime, useLabel } from '../environmentsModel';
+import { actionsFor, connectTarget, environmentFor, healthText, metaOf, ordered, splitStopped, stateBadge, stateSentence, uptime, useLabel } from '../environmentsModel';
 import Blade from '../ui/Blade';
 import { ActiveConnectionContext } from '../activeConnection';
 import InitBlade from '../components/InitBlade';
@@ -46,7 +46,13 @@ export function EnvironmentsPage() {
 }
 
 /** The list, its actions and its blades; also shown on the connect screen. */
-export function EnvironmentsView({ compact = false }: { compact?: boolean }) {
+export function EnvironmentsView({ compact = false, chosen = null }: {
+  compact?: boolean;
+  /** On the connect screen: the environment chosen there. The list then shows only its ax on this computer. */
+  chosen?: { id: string; name: string; url: string } | null;
+}) {
+  const [showAll, setShowAll] = useState(false);
+  useEffect(() => { setShowAll(false); }, [chosen?.id]);
   const [data, setData] = useState<EnvironmentList | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<Record<string, Action | 'remove' | 'use'>>({});
@@ -259,6 +265,16 @@ export function EnvironmentsView({ compact = false }: { compact?: boolean }) {
   const empty = { icon: 'server-environment', title: 'No environments in your list yet', text: emptyText, action: emptyAction };
   const description = host ? `Folders where ax runs, each on its own port. Commands are for ${shellName(host)}.` : 'Folders where ax runs, each on its own port.';
   const foundSplit = splitStopped(found);
+  // The connect screen with an environment chosen: only its ax here, or why there is none.
+  const focus = compact && chosen && data && !showAll
+    ? { match: environmentFor(data, chosen) }
+    : null;
+  const everyCount = saved.length + found.length;
+  const toggle = compact && chosen && data && everyCount > 0 && (
+    <button type="button" className="btn btn-subtle btn-sm env-show-all" onClick={() => setShowAll((v) => !v)} data-testid="env-show-all">
+      <Icon name={showAll ? 'filter' : 'list-flat'} /> {showAll ? `Show only ${chosen.name}` : `Show every ax on this computer (${everyCount})`}
+    </button>
+  );
 
   return (
     <>
@@ -276,12 +292,22 @@ export function EnvironmentsView({ compact = false }: { compact?: boolean }) {
           {compact && <p className="env-intro">{description}</p>}
           {note && <div className={`settings-toast settings-toast--${note.kind}`} role={note.kind === 'err' ? 'alert' : 'status'}>{note.text}</div>}
           {error && <div className="settings-toast settings-toast--err" role="alert">{error}</div>}
-          {!data && !error ? <Skeleton lines={3} /> : compact ? (saved.length > 0 ? list(saved, 'Saved environments') : (
+          {focus ? (
+            <div className="env-chosen" data-testid="env-chosen">
+              {focus.match ? list([focus.match], `${chosen!.name} on this computer`) : (
+                <EmptyState compact icon="globe" title={`${chosen!.name} is not on this computer`}>
+                  {`It runs at ${chosen!.url}. AX Admin starts, stops and restarts only the ax on this computer.`}
+                </EmptyState>
+              )}
+              {toggle}
+            </div>
+          ) : !data && !error ? <Skeleton lines={3} /> : compact ? (saved.length > 0 ? list(saved, 'Saved environments') : (
             <EmptyState compact icon={empty.icon} title={empty.title} action={empty.action}>{empty.text}</EmptyState>
           )) : (
             <DataTable label="Saved environments" what="environments" rows={saved.map(rowOf)} columns={columns} initialSort="name" rowName={(r) => r.name} actions={actions} detail={detail} empty={empty} />
           )}
-          {found.length > 0 && (
+          {!focus && toggle}
+          {!focus && found.length > 0 && (
             <section className="env-found" aria-label="Other ax on this computer">
               <div className="env-found-head">
                 <h3 className="env-subtitle">Other ax on this computer</h3>
