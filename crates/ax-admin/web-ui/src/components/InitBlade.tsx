@@ -93,6 +93,7 @@ export default function InitBlade({ host, folder: initialFolder = '', port: init
   const [connecting, setConnecting] = useState(false);
   const folderRef = useRef<HTMLButtonElement>(null);
   const [picking, setPicking] = useState(false);
+  const rerunRef = useRef<HTMLInputElement>(null);
   const outRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => { folderRef.current?.focus(); }, []);
@@ -134,7 +135,7 @@ export default function InitBlade({ host, folder: initialFolder = '', port: init
   const running = job?.state === 'running';
   const dirty = !job && (folder !== initialFolder || profileTouched || extraIds.trim() !== '' || importFile.trim() !== '' || sharedPolicy.trim() !== '' || workspace || !hooks || !autoIdes || !statusline);
 
-  const run = async () => {
+  const run = async (again = rerun) => {
     if (!trimmed) { setProblem('Choose the folder to initialize'); folderRef.current?.focus(); return; }
     if (profile === 'custom' && select.length === 0) { setProblem('Name the skills and rules to enable, by id'); return; }
     if (profile === 'import' && !importFile.trim()) { setProblem('Give the selection file to import'); return; }
@@ -142,7 +143,7 @@ export default function InitBlade({ host, folder: initialFolder = '', port: init
     setProblem(null);
     setLines([]);
     try {
-      const j = await startInit({ folder: trimmed, profile, workspace, hooks, ides: autoIdes ? null : ides, rerun, servePort: serve ? servePort : null, statusline, select, import: profile === 'import' ? importFile.trim() : null, sharedPolicy: sharedPolicy.trim() || null });
+      const j = await startInit({ folder: trimmed, profile, workspace, hooks, ides: autoIdes ? null : ides, rerun: again, servePort: serve ? servePort : null, statusline, select, import: profile === 'import' ? importFile.trim() : null, sharedPolicy: sharedPolicy.trim() || null });
       remember(trimmed);
       setLines(j.lines);
       setJob(j);
@@ -151,6 +152,11 @@ export default function InitBlade({ host, folder: initialFolder = '', port: init
         setNeedsRerun(true);
         // An existing project keeps its skills, rules and policy unless the user chose otherwise.
         if (!profileTouched) setProfile('existing');
+        setFolderIsAx(true);
+        // The option sits under the folder: bring it into view, so the message points at something you can see.
+        window.setTimeout(() => { rerunRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' }); rerunRef.current?.focus({ preventScroll: true }); }, 0);
+        setProblem('This folder is already an ax project. Tick Re-run on an existing project under the folder, or press Re-run: ax init then only syncs and leaves .ax as it is.');
+        return;
       }
       setProblem(describe(e));
     }
@@ -194,6 +200,9 @@ export default function InitBlade({ host, folder: initialFolder = '', port: init
           {job?.state === 'done' && job.canConnect && (
             <button type="button" className="btn btn-sm" disabled={connecting} onClick={() => void connect()} data-testid="init-connect"><Icon name="play" /> {connecting ? 'Starting…' : 'Start and connect'}</button>
           )}
+          {needsRerun && !rerun && (!job || job.state === 'failed') && (
+            <button type="button" className="btn btn-sm btn-subtle" disabled={!options} onClick={() => { setRerun(true); void run(true); }} data-testid="init-rerun-run"><Icon name="sync" /> Re-run</button>
+          )}
           {(!job || job.state === 'failed') && (
             <button type="button" className="btn btn-sm" disabled={!options} onClick={() => void run()} data-testid="init-run"><Icon name="rocket" /> {job ? 'Run again' : 'Initialize'}</button>
           )}
@@ -213,6 +222,12 @@ export default function InitBlade({ host, folder: initialFolder = '', port: init
                 <span className="fp-field-action">{trimmed ? 'Change' : 'Browse'}</span>
               </button>
               <span className="admin-field-hint" id={`${ids}-folder-hint`}>The project folder on this computer. Click to browse; recent and known folders are one click away.</span>
+              {needsRerun && (
+                <label className="init-check init-rerun" data-testid="init-rerun">
+                  <input ref={rerunRef} type="checkbox" checked={rerun} onChange={(e) => { setRerun(e.target.checked); setProblem(null); }} />
+                  <span><strong>Re-run on an existing project</strong> <span className="hint">This folder is already an ax project. ax init then only syncs: .ax and its database stay as they are.</span></span>
+                </label>
+              )}
             </div>
 
             <div className="admin-field" role="radiogroup" aria-label="Skills, rules and policy">
@@ -289,14 +304,6 @@ export default function InitBlade({ host, folder: initialFolder = '', port: init
               </p>
             </div>
 
-            {needsRerun && (
-              <div className="admin-field">
-                <label className="init-check init-rerun">
-                  <input type="checkbox" checked={rerun} onChange={(e) => { setRerun(e.target.checked); setProblem(null); }} />
-                  <span><strong>Re-run on an existing project</strong> <span className="hint">This folder is already an ax project. ax init then only syncs: .ax and its database stay as they are.</span></span>
-                </label>
-              </div>
-            )}
             <button type="submit" hidden />
           </fieldset>
         </form>
