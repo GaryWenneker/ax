@@ -18,21 +18,21 @@ const download = read('src/components/MinimalDownload.astro');
 const pkg = JSON.parse(read('package.json'));
 
 // The approved copy, colors, and typography must stay in sync between
-// the visible homepage, metadata, locally bundled font, and responsive rules.
-test('approved three-line slogan, only control receives the accent', () => {
-  assert.match(home, /<h1 class="ax-headline">\s*<span>Your context\.<\/span><span>Your rules\.<\/span><span class="ax-headline-accent">Your control\.<\/span><\/h1>/);
+// the visible homepage, metadata, system font, and responsive rules.
+test('the two-line memory headline accents AX remembers', () => {
+  assert.match(home, /<h1 class="ax-headline">\s*<span>AI changes\.<\/span>\s*<span class="ax-headline-accent">AX remembers\.<\/span>\s*<\/h1>/);
   assert.match(css, /\.ax-headline \.ax-headline-accent\s*\{color:var\(--ax-accent\)\}/);
-  // The logo mark stands left of the slogan, outside the heading text.
-  assert.match(home, /<div class="ax-hero-title">\s*<span class="ax-hero-mark"><AxMark \/><\/span>\s*<h1 class="ax-headline">/);
+  // The mark follows the heading, outside its accessible text.
+  assert.match(home, /<\/h1>\s*<span class="ax-hero-mark"><AxMark animate \/><\/span>/);
   assert.match(css, /\.ax-landing \.ax-hero-title \{[^}]*display: flex;[^}]*align-items: center;/);
   assert.doesNotMatch(home, /Your codebase|understood\.|Code context kept/);
-  assert.match(page, /Your context\. Your rules\. Your control\./);
+  assert.match(page, /AI changes\. AX remembers\./);
 });
 
-test('homepage copy describes ax as a CLI and MCP server and does not sell what is being phased out', () => {
+test('homepage highlights shared memory and omits products being phased out', () => {
   const deploy = read('src/components/CloudDeploy.astro');
-  assert.match(page, /const description = 'Ax is a local-first CLI and MCP server[^']*Linux, macOS, Windows or WSL2[^']*container[^']*Run ax admin for the visual interface\.'/);
-  assert.match(home, /One native binary: a CLI and an MCP server\./);
+  assert.match(page, /const description = 'Shared memory for your AI agents and tools\.[^']+why, even when you switch AI\.'/);
+  assert.match(home, /The universal memory layer for AI\./);
   assert.match(deploy, />Deploy ax to the cloud</);
   assert.doesNotMatch(page + home + download + deploy, /Command Center|desktop client|ax web|ax desktop|native developer tool/i);
 });
@@ -44,7 +44,7 @@ test('the homepage uses the system font stack and loads no web fonts', () => {
   assert.doesNotMatch(page, /fonts\.googleapis\.com|fonts\.gstatic\.com/);
 });
 
-test('the homepage is calm: no backdrop, no motion control, no reveal, no effects', () => {
+test('the landing stylesheet keeps text and controls free of motion effects', () => {
   assert.doesNotMatch(home, /DeckBackdrop|MotionControl|ScrollReveal|data-ax-reveal/);
   assert.doesNotMatch(css, /animation|@keyframes|transition|backdrop-filter|filter:|box-shadow|gradient|mix-blend-mode/);
   assert.doesNotMatch(css, /background-image:\s*url\(/);
@@ -52,7 +52,7 @@ test('the homepage is calm: no backdrop, no motion control, no reveal, no effect
   assert.match(css, /--ax-accent: #88c0d0;/);
   assert.match(css, /--ax-accent-fill: #88c0d0;/);
   assert.match(css, /\.ax-landing \.ax-download-primary \{[^}]*background: var\(--ax-accent-fill\);[^}]*color: var\(--ax-on-accent\)/);
-  assert.match(css, /\.ax-landing \.ax-eyebrow \{[^}]*color: var\(--ax-dim\)/);
+  assert.match(css, /\.ax-landing \.ax-subhead \{[^}]*color: var\(--ax-ink\)/);
   // The page scrolls like a normal page.
   assert.doesNotMatch(css, /overflow:\s*hidden/);
   assert.match(css, /\.ax-landing \.ax-page \{[^}]*min-height: 100svh/);
