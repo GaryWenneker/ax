@@ -133,6 +133,8 @@ export function prepareShareShot() {
 		.ax-reveal, .ax-reveal-pending { opacity: 1 !important; transform: none !important; }
 		header.header, header.nav, header.signal-header, .integration-ticker, nav.sidebar, aside.right-sidebar-container, footer { display: none !important; }
 		.main-frame { padding: 1.25rem 1.5rem 0 !important; }
+		/* Match the share frame's aspect ratio so both the headline and the AX mark fit. */
+		.ax-landing .ax-main { max-width: 784px; }
 		#hero, main:not(#main) { background: #121110 !important; }
 		#hero { min-height: 0 !important; height: auto !important; justify-content: flex-start !important; padding-top: 1.25rem !important; }
 	`;
@@ -173,6 +175,14 @@ export function cardHtml({ version, kicker, title, description, shotUrl, logoUrl
 		.bar { height:28px; background:#1e1c16; display:flex; gap:8px; align-items:center; padding:0 12px; }
 		.bar i { width:11px; height:11px; border-radius:50%; background:#57554c; display:block; }
 		.frame img { display:block; width:100%; height:492px; object-fit:cover; object-position:${shotPosition}; }
+		${shotPosition === 'center top' ? `
+		body { background:#0a0a0a; color:#ededed; --accent:#88c0d0; --ink2:#b4b4b4; }
+		.version { font-size:32px; }
+		h1 { font-size:50px; letter-spacing:-.035em; text-wrap:balance; }
+		.frame { border-color:#262626; background:#0a0a0a; }
+		.bar { background:#181818; }
+		.bar i { background:#555; }
+		` : ''}
 	</style></head><body>
 		<div class="text">
 			<div class="logo"></div>
