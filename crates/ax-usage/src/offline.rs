@@ -962,11 +962,24 @@ pub async fn export_snapshot(root: &Path, pool: &SqlitePool) -> Result<PathBuf, 
             "spool": pending.map(|s| serde_json::to_value(s).unwrap_or(Value::Null)),
         }),
     );
-    snapshot.completeness = if partial { "partial" } else { "complete" }.into();
+    // A value that reads as a credential (a memory title, a note) is withheld;
+    // the rest of the snapshot is still written.
+    let withheld = ax_offline::validate::withhold_credentials_in_snapshot(&mut snapshot.data);
+    if withheld > 0 {
+        limitations.push(format!(
+            "{withheld} value(s) withheld: they read as a credential"
+        ));
+    }
+    snapshot.completeness = if partial || withheld > 0 {
+        "partial"
+    } else {
+        "complete"
+    }
+    .into();
     snapshot.classification = "internal".into();
     snapshot.limitations = limitations;
     let bytes = serde_json::to_vec_pretty(&snapshot).map_err(|e| e.to_string())?;
-    if let Some(field) = ax_offline::validate::find_credential(
+    if let Some(field) = ax_offline::validate::find_credential_in_snapshot(
         &serde_json::to_value(&snapshot).unwrap_or(Value::Null),
     ) {
         return Err(format!("snapshot not written: {field}"));

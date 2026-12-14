@@ -22,6 +22,10 @@ pub struct SavedConnection {
     pub client_id: Option<String>,
     #[serde(default)]
     pub write: bool,
+    /// The project folder on this computer, when the address is an ax served here:
+    /// AX Admin fills it in so the folder is never asked for again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -305,6 +309,7 @@ mod tests {
             auth: AuthKind::ApiKey,
             client_id: None,
             write: false,
+            folder: None,
         }
     }
 

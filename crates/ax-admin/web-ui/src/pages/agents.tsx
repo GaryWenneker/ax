@@ -1,19 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import SharedPolicy from '../components/SharedPolicy';
 import type { Tool } from '../api';
 import { callTool } from '../api';
 import { useActiveConnection } from '../activeConnection';
 import Badge from '../components/Badge';
 import ConfirmDialog from '../components/ConfirmDialog';
+import { agentMenu, linkOf } from '../contextMenuModel';
 import Markdown from '../components/Markdown';
 import {
   agentsFrom, countAgents, exportNote, filterAgents,
-  type AgentItem, type AgentStateFilter, type UnmanagedAgent,
+  type AgentItem, type AgentStateFilter, type FoundAgent, type UnmanagedAgent,
 } from '../policyModel';
 import { AGENT_PAGE_TABS, AGENT_TEXT, agentBody, agentSource, globalAgents, runTabsState, type AgentPageTab } from '../agentPageModel';
-import { PAGES, type PageId } from '../pages';
+import { PAGES, hashFor, type PageId } from '../pages';
 import { useNavigation, usePersistentState, useQuery, useStore, useToast } from '../store/hooks';
 import { useFirstRow } from '../useFirstRow';
 import { useOnce } from '../useOnce';
+import { useContextMenu } from '../ui/ContextMenu';
 import { Segmented, Switch } from '../ui/Controls';
 import Icon from '../ui/Icon';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
@@ -21,6 +24,9 @@ import { QueryView } from '../components/QueryView';
 import { AgentRunTabs } from './agentTabs';
 import { StructuredAgentEditor } from './agentEditor';
 import { DuplicateDialog, TemplatesDialog } from './agentTemplates';
+import Code from '../components/Code';
+import { ImportAgentsDialog, type ImportChoice } from './agentImport';
+import { VirtualItems } from '../ui/VirtualList';
 
 const LIST_ARGS = {};
 const STATES: readonly AgentStateFilter[] = ['all', 'enabled', 'disabled'];
@@ -61,8 +67,12 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
   const editBlocked = canList && !canManage ? 'Changing agents needs a key with the admin grant. This connection can read them.' : null;
 
   const list = useQuery('ax_agents', canList ? LIST_ARGS : null, { maxAgeMs: 20_000 });
-  const { agents, unmanaged, problems } = useMemo(() => agentsFrom(list.result?.structuredContent), [list.result]);
+  const { agents, unmanaged: unmanagedAll, found, problems } = useMemo(() => agentsFrom(list.result?.structuredContent), [list.result]);
   const listFailed = list.result?.isError === true;
+  // The import dialog names every found file; the card below is for a server that does not look further than the IDE folder.
+  const unmanaged = useMemo(() => unmanagedAll.filter((file) => !found.some((f) => f.path === file.path)), [unmanagedAll, found]);
+  const importable = found.filter((file) => file.state !== 'unreadable').length;
+  const [importOpen, setImportOpen] = useState(false);
 
   const [text, setText] = usePersistentState('agent:filter', '');
   const [state, setState] = usePersistentState<AgentStateFilter>('agent:state', 'all');
@@ -158,7 +168,52 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
     }
   };
 
+  const bringInFound = async (file: FoundAgent, choice: ImportChoice): Promise<boolean> => {
+    try {
+      const result = await manage({ action: 'import', source: file.source, path: file.path, ...choice });
+      const id = String((result.structuredContent as { id?: unknown } | null)?.id ?? choice.name ?? file.name);
+      const conflict = conflictOf(result.structuredContent);
+      if (conflict) toast('err', `${id} is imported, but its IDE file was not written: ${conflict}`);
+      else toast('ok', `${id} is imported from ${file.path}.`);
+      store.invalidate(['ax_agents', 'ax_orchestration']);
+      nav.setItem(id);
+      return true;
+    } catch (e) {
+      toast('err', `${file.path} was not imported: ${e instanceof Error ? e.message : 'the change was refused'}`);
+      return false;
+    }
+  };
+
   const firstShown = shown[0]?.name;
+
+  // The row's menu: right click, the Menu key or Shift+F10.
+  const context = useContextMenu();
+  const copy = async (what: string, read: () => Promise<string> | string) => {
+    try {
+      await navigator.clipboard.writeText(await read());
+      toast('ok', `${what} is copied.`);
+    } catch (e) {
+      toast('err', `${what} was not copied: ${e instanceof Error && e.message ? e.message : 'the browser refused the clipboard'}`);
+    }
+  };
+  const textOf = async (agent: AgentItem): Promise<string> => {
+    const result = await callTool(connection.id, 'ax_agents', { name: agent.name });
+    if (result.isError) throw new Error(result.text || 'the text could not be loaded');
+    return agentBody(result.structuredContent);
+  };
+  const menuOf = (agent: AgentItem) => agentMenu({ enabled: agent.enabled, canManage, editBlocked, canDuplicate: orchTool && orchOn });
+  const runMenu = (agent: AgentItem, id: string) => {
+    switch (id) {
+      case 'open': nav.setItem(agent.name); break;
+      case 'edit': setEditing({ agent }); break;
+      case 'toggle': request(agent, !agent.enabled); break;
+      case 'duplicate': setDuplicating(agent.name); break;
+      case 'copy-name': void copy('The name', () => agent.name); break;
+      case 'copy-link': void copy('The link', () => linkOf(window.location.href, hashFor('shared-agents', agent.name))); break;
+      case 'copy-text': void copy(`The text of ${agent.name}`, () => textOf(agent)); break;
+      case 'delete': setRemoving(agent); break;
+    }
+  };
   return (
     <PageShell className="page--wide page--fill">
       <PageHero
@@ -168,6 +223,11 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
         actions={canManage || (orchTool && orchOn) ? (
           <>
             {orchTool && orchOn && <button type="button" className="btn btn-secondary" onClick={() => setFromTemplate(true)}><Icon name="library" /> From a template</button>}
+            {canManage && (
+              <button type="button" className="btn btn-secondary" onClick={() => { setImportOpen(true); void list.refetch(); }}>
+                <Icon name="cloud-download" /> Import agents{importable > 0 ? ` (${importable})` : ''}
+              </button>
+            )}
             {canManage && <button type="button" className="btn" onClick={() => setEditing({ agent: null })}><Icon name="add" /> New agent</button>}
           </>
         ) : undefined}
@@ -178,10 +238,19 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
           <Icon name="info" /> <span>{editBlocked}</span>
         </div>
       )}
+      <SharedPolicy kind="agent" tools={tools} />
       {/* An empty list is normal for agents: a failed refresh keeps the last answer and says so. */}
       {list.error !== null && list.result !== null && !listFailed && (
         <div className="settings-toast settings-toast--warn edit-note" role="note">
           <Icon name="warning" /> <span>The list could not be refreshed: {list.error}</span>
+        </div>
+      )}
+
+      {canManage && importable > 0 && (
+        <div className="settings-toast edit-note agent-found-note" role="note">
+          <Icon name="info" />
+          <span>{importable === 1 ? 'Ax found 1 agent file' : `Ax found ${importable} agent files`} on this computer that it does not manage yet.</span>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => setImportOpen(true)}>Show {importable === 1 ? 'it' : 'them'}</button>
         </div>
       )}
 
@@ -231,7 +300,7 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
                 </PageEmpty>
               ) : agents.length === 0 ? (
                 <PageEmpty title="No agents yet">
-                  <span>{canManage ? 'Make one with New agent, or import a file found in the IDE folder.' : 'This project has no agent definitions.'}</span>
+                  <span>{canManage ? 'Make one with New agent, or bring in the agent files you already have with Import agents.' : 'This project has no agent definitions.'}</span>
                 </PageEmpty>
               ) : shown.length === 0 ? (
                 <PageEmpty title="No agents match these filters.">
@@ -249,15 +318,18 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
                         className={`policy-row${agent.enabled ? '' : ' policy-row--off'}${selected ? ' policy-row--selected' : ''}`}
                         style={{ animationDelay: `${Math.min(index, 14) * 16}ms` }}
                         onClick={(e) => { if (!(e.target as HTMLElement).closest('.policy-switch')) nav.setItem(agent.name); }}
+                        onContextMenu={(e) => context.openAt(e, `Actions for ${agent.name}`, menuOf(agent), (id) => runMenu(agent, id))}
                       >
                         <button
                           type="button"
                           className="policy-row-open"
                           data-id={agent.name}
                           aria-current={selected ? 'true' : undefined}
+                          aria-haspopup="menu"
                           tabIndex={selected || (!shown.some((s) => s.name === selectedName) && agent.name === firstShown) ? 0 : -1}
                           onClick={(e) => { e.stopPropagation(); nav.setItem(agent.name); }}
                           onKeyDown={(e) => {
+                            if (context.openByKey(e, `Actions for ${agent.name}`, menuOf(agent), (id) => runMenu(agent, id))) return;
                             if (e.key === 'ArrowDown') { e.preventDefault(); move(1, agent.name); }
                             else if (e.key === 'ArrowUp') { e.preventDefault(); move(-1, agent.name); }
                           }}
@@ -310,8 +382,8 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
               )}
               {globalList.length > 0 && (
                 <PageCard title="Global agents" description="Shared by every project on this machine. They are changed on the machine (ax agent …); from here they can be read and run.">
-                  <ul className="policy-list" aria-label="Global agents">
-                    {globalList.map((agent) => (
+                  <VirtualItems items={globalList} what="agents">{(shown) => (<ul className="policy-list" aria-label="Global agents">
+                    {shown.map((agent) => (
                       <li key={agent.id} className="policy-row">
                         <button type="button" className="policy-row-main btn-reset" onClick={() => nav.setItem(`${GLOBAL}${agent.id}`)}>
                           <span className="policy-row-title mono">{agent.id}</span>
@@ -320,13 +392,13 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
                         <Badge icon={agent.status === 'enabled' ? 'pass' : 'circle-slash'} label={agent.status.replace(/_/g, ' ') || 'unknown'} tone={agent.status === 'enabled' ? 'ok' : undefined} />
                       </li>
                     ))}
-                  </ul>
+                  </ul>)}</VirtualItems>
                 </PageCard>
               )}
               {problems.length > 0 && (
                 <PageCard title="Files Ax could not use" description="Ax leaves these as they are. An agent indexed from one of them earlier stays as it was until the file is fixed.">
-                  <ul className="policy-list" aria-label="Files Ax could not use">
-                    {problems.map((problem) => (
+                  <VirtualItems items={problems} what="files">{(shown) => (<ul className="policy-list" aria-label="Files Ax could not use">
+                    {shown.map((problem) => (
                       <li key={problem.path} className="policy-row">
                         <span className="policy-row-main">
                           <span className="policy-row-title mono">{problem.path}</span>
@@ -335,13 +407,13 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
                         <Badge icon="warning" label="not used" tone="warn" />
                       </li>
                     ))}
-                  </ul>
+                  </ul>)}</VirtualItems>
                 </PageCard>
               )}
               {unmanaged.length > 0 && (
                 <PageCard title="Found in the IDE folder" description="Files in .claude/agents that Ax does not manage. Import copies one into policy and makes Ax its owner; the file itself is not changed.">
-                  <ul className="policy-list" aria-label="Files Ax does not manage">
-                    {unmanaged.map((file) => (
+                  <VirtualItems items={unmanaged} what="files">{(shown) => (<ul className="policy-list" aria-label="Files Ax does not manage">
+                    {shown.map((file) => (
                       <li key={file.name} className="policy-row">
                         <span className="policy-row-main">
                           <span className="policy-row-title mono">{file.name}</span>
@@ -354,7 +426,7 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
                         )}
                       </li>
                     ))}
-                  </ul>
+                  </ul>)}</VirtualItems>
                 </PageCard>
               )}
             </div>
@@ -396,6 +468,16 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
           onConfirm={() => void switchOnce.run(async () => { await toggle(switchingOff, false); setSwitchingOff(null); })}
         />
       )}
+      {importOpen && (
+        <ImportAgentsDialog
+          found={found}
+          taken={agents.map((agent) => agent.name)}
+          refreshing={list.refreshing || list.loading}
+          onRefresh={() => void list.refetch()}
+          onImport={bringInFound}
+          onClose={() => setImportOpen(false)}
+        />
+      )}
       {fromTemplate && (
         <TemplatesDialog
           taken={agents.map((agent) => agent.name)}
@@ -424,6 +506,7 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
           }}
         />
       )}
+      {context.menu}
       {removing && (
         <ConfirmDialog
           title={`Delete ${removing.name}?`}
@@ -470,7 +553,7 @@ function Detail({ agent, canManage, onEdit, onDuplicate, onRemove, onToggle, onC
   const one = useQuery('ax_agents', { name: agent.name }, { maxAgeMs: 60_000 });
   // A failed read is said with the server's words and Try again, never as "No text." (N15).
   const text = (shown: (body: string) => ReactNode) => (
-    <QueryView query={one} what={`the text of ${agent.name}`} empty={<p className="hint">No text.</p>} lines={8} options={AGENT_TEXT}>
+    <QueryView query={one} what={`the text of ${agent.name}`} empty={<p className="hint">{agent.name} has no instructions yet{canManage ? '; Edit adds them' : ''}.</p>} lines={8} options={AGENT_TEXT}>
       {(data) => shown(agentBody(data))}
     </QueryView>
   );
@@ -516,14 +599,14 @@ function Detail({ agent, canManage, onEdit, onDuplicate, onRemove, onToggle, onC
         <AgentRunTabs id={agent.name} tab={tab} tool={orchTool} module={orchOn} global={false} />
         {tab === 'Definition' && (
           <>
-            <div className="orch-facts">
-              <button type="button" className="btn btn-subtle btn-sm" aria-pressed={source} onClick={() => setSource((v) => !v)}>{source ? 'Show text' : 'Show source'}</button>
+            <div className="orch-facts orch-facts--end">
+              <button type="button" className="btn btn-secondary btn-sm" aria-pressed={source} onClick={() => setSource((v) => !v)}>{source ? 'Show text' : 'Show source'}</button>
             </div>
             {!source ? text((body) => <Markdown text={body} />)
-              : !canManage ? <><p className="hint">The fields of the source need the admin grant, which this key does not have; this is its text.</p>{text((body) => <pre className="orch-log" aria-label="Source">{body}</pre>)}</>
+              : !canManage ? <><p className="hint">The fields of the source need the admin grant, which this key does not have; this is its text.</p>{text((body) => <Code className="orch-log" aria-label="Source" text={body} language="yaml" />)}</>
                 : (
                   <QueryView query={full} what={`the source of ${agent.name}`} empty="" lines={8}>
-                    {() => <pre className="orch-log" aria-label="Source">{agentSource(item?.frontmatter, typeof item?.body === 'string' ? item.body : '')}</pre>}
+                    {() => <Code className="orch-log" aria-label="Source" text={agentSource(item?.frontmatter, typeof item?.body === 'string' ? item.body : '')} language="yaml" />}
                   </QueryView>
                 )}
           </>
@@ -554,7 +637,7 @@ function GlobalDetail({ id, orchTool, orchOn, onClose }: { id: string; orchTool:
           <QueryView query={query} what={`the definition of ${id}`} empty="" lines={8}>
             {(value) => {
               const definition = ((value ?? {}) as { agent?: { definition?: unknown } }).agent?.definition ?? null;
-              return <pre className="orch-log" aria-label="Source">{JSON.stringify(definition, null, 2)}</pre>;
+              return <Code className="orch-log" aria-label="Source" text={JSON.stringify(definition, null, 2)} language="json" />;
             }}
           </QueryView>
         )}

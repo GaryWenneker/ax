@@ -129,6 +129,9 @@
       "scheduleDuplicate",
       "workflowTemplateInstall"
     ],
+    "offset": [
+      "runs"
+    ],
     "outcome": [
       "events"
     ],

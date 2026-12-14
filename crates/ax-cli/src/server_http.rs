@@ -63,6 +63,69 @@ async fn health(State(state): State<Arc<StateData>>) -> Json<serde_json::Value> 
     )
 }
 
+/// The public routes of this server as an OpenAPI 3.1 document. It names
+/// routes and their answers only: no project, node or key of this server.
+fn openapi_document() -> serde_json::Value {
+    let project = serde_json::json!({"name": "id", "in": "path", "required": true,
+        "description": "Project id", "schema": {"type": "string"}});
+    let hash = serde_json::json!({"name": "hash", "in": "path", "required": true,
+        "description": "SHA-256 of the chunk, hex", "schema": {"type": "string"}});
+    let node = serde_json::json!([{"nodeCredential": []}]);
+    let refused = serde_json::json!({
+        "401": {"description": "No credential, or one this server does not accept for the project"},
+        "403": {"description": "The credential belongs to another node than x-ax-node-id names"},
+        "404": {"description": "This node is not a Primary, or a valid node asked for a project it does not hold"}
+    });
+    let with = |ok: serde_json::Value| {
+        let mut responses = refused.clone();
+        responses["200"] = ok;
+        responses
+    };
+    serde_json::json!({
+        "openapi": "3.1.0",
+        "info": {
+            "title": "ax server",
+            "version": env!("CARGO_PKG_VERSION"),
+            "description": "Replication routes of `ax server run`. Every answer carries x-ax-version and x-ax-replication-protocol."
+        },
+        "components": {"securitySchemes": {
+            "nodeCredential": {"type": "http", "scheme": "bearer",
+                "description": "The credential a node got at enrollment"},
+            "enrollmentKey": {"type": "http", "scheme": "bearer",
+                "description": "The project key or a pairing code"}
+        }},
+        "paths": {
+            "/health": {"get": {"operationId": "health", "summary": "Whether the server answers, its node id and role",
+                "responses": {"200": {"description": "status, node_id and role"}}}},
+            "/openapi.json": {"get": {"operationId": "openapi", "summary": "This document",
+                "responses": {"200": {"description": "The OpenAPI document"}}}},
+            "/v1/enrollment": {"post": {"operationId": "enroll", "summary": "Pair a Replica and give it its own node credential",
+                "security": [{"enrollmentKey": []}],
+                "responses": {"200": {"description": "The node credential and the projects it may read"},
+                    "401": {"description": "No key, or one this server does not accept"},
+                    "404": {"description": "This node does not pair Replicas, or the key opens no project here"}}}},
+            "/v1/projects/{id}/snapshot": {"get": {"operationId": "projectSnapshot", "summary": "The project as a snapshot manifest",
+                "parameters": [project.clone()], "security": node.clone(),
+                "responses": with(serde_json::json!({"description": "The snapshot manifest"}))}},
+            "/v1/projects/{id}/exchange": {"post": {"operationId": "projectExchange", "summary": "Send this node's changes and receive the Primary's",
+                "parameters": [project.clone()], "security": node.clone(),
+                "responses": with(serde_json::json!({"description": "The changes of the Primary"}))}},
+            "/v1/projects/{id}/chunks/{hash}": {
+                "get": {"operationId": "chunkRead", "summary": "One chunk of a snapshot",
+                    "parameters": [project.clone(), hash.clone()], "security": node.clone(),
+                    "responses": with(serde_json::json!({"description": "The chunk bytes"}))},
+                "put": {"operationId": "chunkWrite", "summary": "Store one chunk of a snapshot",
+                    "parameters": [project, hash], "security": node,
+                    "responses": with(serde_json::json!({"description": "Stored"}))}
+            }
+        }
+    })
+}
+
+async fn openapi() -> Json<serde_json::Value> {
+    Json(openapi_document())
+}
+
 fn authorize_control(state: &StateData, headers: &HeaderMap) -> Result<(), StatusCode> {
     let expected = state.control.as_deref().ok_or(StatusCode::NOT_FOUND)?;
     let candidate = bearer_token(headers).ok_or(StatusCode::UNAUTHORIZED)?;
@@ -181,10 +244,25 @@ async fn authorize_project(
     if state.config.role != NodeRole::Primary {
         return Err(StatusCode::NOT_FOUND);
     }
-    if !state.config.projects.iter().any(|project| project.id == id) {
-        return Err(StatusCode::NOT_FOUND);
-    }
+    // The credential is asked for before the project is looked up. Only a
+    // caller whose node credential is valid here learns that a project is not
+    // held; anyone else gets the answer of a wrong credential, so project ids
+    // cannot be probed without access.
     let token = bearer_token(headers).ok_or(StatusCode::UNAUTHORIZED)?;
+    if !state.config.projects.iter().any(|project| project.id == id) {
+        let known_node = ax_global_db::access::authenticate_node_token(&state.access_db, token)
+            .await
+            .map_err(|error| {
+                tracing::warn!(project = %id, "node authentication failed: {}", error);
+                StatusCode::INTERNAL_SERVER_ERROR
+            })?
+            .is_some();
+        return Err(if known_node {
+            StatusCode::NOT_FOUND
+        } else {
+            StatusCode::UNAUTHORIZED
+        });
+    }
     let node_id = header_node_id(headers);
     let principal =
         ax_global_db::access::authenticate_node_token_for_project(&state.access_db, token, id)
@@ -528,6 +606,7 @@ fn public_routes() -> Router<Arc<StateData>> {
         .layer(DefaultBodyLimit::max(ax_db::replication::CHUNK_BYTES));
     Router::new()
         .route("/health", get(health))
+        .route("/openapi.json", get(openapi))
         .route("/v1/enrollment", post(enrollment))
         .route("/v1/projects/{id}/snapshot", get(snapshot))
         .route("/v1/projects/{id}/exchange", post(exchange))
@@ -805,6 +884,38 @@ async fn terminate() {
 
 #[cfg(test)]
 mod tests {
+    /// The document names every public route and nothing of this server's own data.
+    #[test]
+    fn the_openapi_document_names_every_public_route() {
+        let doc = super::openapi_document();
+        let paths: Vec<&str> = doc["paths"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        for route in [
+            "/health",
+            "/openapi.json",
+            "/v1/enrollment",
+            "/v1/projects/{id}/snapshot",
+            "/v1/projects/{id}/exchange",
+            "/v1/projects/{id}/chunks/{hash}",
+        ] {
+            assert!(paths.contains(&route), "{route} missing in {paths:?}");
+        }
+        assert_eq!(paths.len(), 6, "{paths:?}");
+        assert_eq!(doc["openapi"], "3.1.0");
+        for (path, item) in doc["paths"].as_object().unwrap() {
+            for (method, operation) in item.as_object().unwrap() {
+                assert!(
+                    operation["operationId"].is_string() && operation["responses"].is_object(),
+                    "{method} {path}"
+                );
+            }
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -865,6 +976,7 @@ mod tests {
 
     #[tokio::test]
     async fn managed_control_routes_read_the_peer_address_over_tcp() {
+        let _usage = crate::test_env::own_usage_db().await;
         let (shutdown, _receiver) = tokio::sync::watch::channel(false);
         let state = Arc::new(StateData {
             config: ServerConfig {
@@ -920,6 +1032,7 @@ mod tests {
 
     #[tokio::test]
     async fn managed_control_requires_its_own_secret_and_is_disabled_for_cli_servers() {
+        let _usage = crate::test_env::own_usage_db().await;
         let (shutdown, mut receiver) = tokio::sync::watch::channel(false);
         let mut state = StateData {
             config: ServerConfig {
@@ -1236,6 +1349,7 @@ mod tests {
 
     #[tokio::test]
     async fn exchange_bodies_are_capped_and_must_parse() {
+        let _usage = crate::test_env::own_usage_db().await;
         let oversized = axum::body::Body::from(vec![b' '; EXCHANGE_BODY_LIMIT + 1]);
         assert_eq!(
             read_snapshot_body(oversized).await.unwrap_err(),
@@ -1251,6 +1365,7 @@ mod tests {
 
     #[tokio::test]
     async fn exchange_rejects_unauthenticated_requests_before_reading_the_body() {
+        let _usage = crate::test_env::own_usage_db().await;
         use crate::server_config::ProjectRegistration;
         let dir = tempfile::tempdir().unwrap();
         let db = ax_global_db::open_and_init(&dir.path().join("access.db"))
@@ -1318,6 +1433,7 @@ mod tests {
 
     #[tokio::test]
     async fn exchange_binds_authenticated_node_and_project_before_retaining_data() {
+        let _usage = crate::test_env::own_usage_db().await;
         use crate::server_config::ProjectRegistration;
         let dir = tempfile::tempdir().unwrap();
         let ax = ax_core::Ax::init(dir.path()).await.unwrap();
@@ -1639,8 +1755,10 @@ mod tests {
         .unwrap();
         assert_eq!(source, "fn a() {}\n");
         // Native cleanup must not erase accepted conversations from cluster heads.
-        let usage = ax_usage::open_pool().await.unwrap();
+        // Each project keeps its conversations in its own .ax/history.db.
+        let usage = ax_usage::open_project_pool(a_root.path()).await.unwrap();
         sqlx::query("DELETE FROM ax_durable_entry WHERE conversation_id IN (SELECT conversation FROM ax_durable_scope WHERE project=? AND session NOT GLOB 'replica_*')").bind(ax_usage::project_scope(a_root.path())).execute(&usage).await.unwrap();
+        let usage = ax_usage::open_project_pool(b_root.path()).await.unwrap();
         sync(&client, &a).await;
         sync(&client, &b).await;
         let retained:i64=sqlx::query_scalar("SELECT COUNT(*) FROM ax_durable_entry e JOIN ax_durable_scope s ON s.conversation=e.conversation_id WHERE s.project=? AND e.body='Conversation from a'").bind(ax_usage::project_scope(b_root.path())).fetch_one(&usage).await.unwrap();
@@ -1658,6 +1776,7 @@ mod tests {
         .await
         .unwrap();
         sync(&client, &late).await;
+        let usage = ax_usage::open_project_pool(late_root.path()).await.unwrap();
         let late_history:i64=sqlx::query_scalar("SELECT COUNT(*) FROM ax_durable_entry e JOIN ax_durable_scope s ON s.conversation=e.conversation_id WHERE s.project=? AND e.body='Conversation from a'").bind(ax_usage::project_scope(late_root.path())).fetch_one(&usage).await.unwrap();
         assert_eq!(late_history, 1);
         let native = crate::server_snapshot::export_native(&a, "project")

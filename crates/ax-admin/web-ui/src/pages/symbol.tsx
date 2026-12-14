@@ -13,6 +13,8 @@ import Icon from '../ui/Icon';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
 import { KindTile } from './search';
 import '../styles/pages/code.css';
+import Code from '../components/Code';
+import { VirtualItems } from '../ui/VirtualList';
 
 const VIEWS = [
   { tool: 'ax_node', label: 'Source' },
@@ -130,7 +132,7 @@ export function SymbolPage({ tools }: { tools: readonly Tool[] }) {
                 <SourceViewer key={entry.hit.id} source={entry.source} language={entry.hit.language} file={entry.hit.file} />
               ) : (
                 <PageEmpty title={entry ? 'No source stored for this symbol' : 'Nothing to show'}>
-                  {nodeQ.result?.text && !entry && <pre className="code-fallback">{nodeQ.result.text.trim()}</pre>}
+                  {nodeQ.result?.text && !entry && <Code className="code-fallback" language="markdown" text={nodeQ.result.text.trim()} />}
                 </PageEmpty>
               )
             ) : active.tool === 'ax_callers' || active.tool === 'ax_callees' ? (
@@ -180,6 +182,7 @@ function Trail({ trail, current, onOpen, onClear }: { trail: readonly string[]; 
     <nav className="code-trail" aria-label="Visited symbols">
       <Icon name="history" />
       <ol>
+        {/* fixed-list: the trail of symbols visited, kept short */}
         {trail.map((name, i) => (
           <li key={name} style={{ animationDelay: `${i * 30}ms` }}>
             {i > 0 && <Icon name="chevron-right" className="code-trail-sep" />}
@@ -244,20 +247,20 @@ function SymbolHeader({ symbol, title, entry, exact, others, loading, failed, fa
             {lines !== null && <Badge icon="list-ordered" label={`${lines} ${lines === 1 ? 'line' : 'lines'}`} />}
             {!exact && <Badge icon="info" label="closest match" tone="info" />}
           </div>
-          {entry?.signature && <pre className="code-snippet mono">{entry.signature}</pre>}
+          {entry?.signature && <Code className="code-snippet mono" text={entry.signature} language={hit.language} />}
           {summary && <p className="hint code-blast"><Icon name="pulse" /> {summary}</p>}
           {others.length > 0 && (
             <div className="code-others">
               <span className="hint">{exact ? 'Also matches' : 'Did you mean'}</span>
-              <ul className="chip-list">
-                {others.map((o) => (
+              <VirtualItems items={others} what="symbols">{(shown) => (<ul className="chip-list">
+                {shown.map((o) => (
                   <li key={o.hit.id}>
                     <button type="button" className="chip chip--button mono" title={o.hit.qualifiedName} onClick={() => onOpen(o.hit.qualifiedName)}>
                       <Icon name={kindIcon(o.hit.kind)} /> {o.hit.name} <span className="hint">{baseName(o.hit.file)}</span>
                     </button>
                   </li>
                 ))}
-              </ul>
+              </ul>)}</VirtualItems>
             </div>
           )}
         </div>
@@ -396,7 +399,7 @@ function ImpactView({ loading, impact, text, error, onOpen }: { loading: boolean
   if (!impact) return null;
   if (impact.missing) return <PageEmpty title="No symbol with this name" />;
   if (impact.hits.length === 0) {
-    return <PageEmpty title="Nothing else is affected">{text && <pre className="code-fallback">{text.trim()}</pre>}</PageEmpty>;
+    return <PageEmpty title="Nothing else is affected">{text && <Code className="code-fallback" language="markdown" text={text.trim()} />}</PageEmpty>;
   }
   const max = Math.max(1, ...impact.files.map((f) => f.hits.length));
   const shown = file ? impact.files.filter((f) => f.file === file).flatMap((f) => f.hits) : impact.hits;
@@ -408,8 +411,8 @@ function ImpactView({ loading, impact, text, error, onOpen }: { loading: boolean
         <span className="figure"><span className="figure-value num"><CountUp value={impact.files.length} /></span><span className="figure-label">files</span></span>
       </div>
       <p className="hint">What a change here could touch, up to three steps out. Choose a file to see only its symbols.</p>
-      <ul className="tool-bars code-impact-files">
-        {impact.files.slice(0, 12).map((f, i) => (
+      <VirtualItems items={impact.files} what="files">{(shown) => (<ul className="tool-bars code-impact-files">
+        {shown.map((f, i) => (
           <li key={f.file} style={{ animationDelay: `${i * 30}ms` }}>
             <button type="button" className={`tool-bar${file === f.file ? ' tool-bar--on' : ''}`} aria-pressed={file === f.file} onClick={() => setFile(file === f.file ? null : f.file)} title={f.file}>
               <span className="tool-bar-name mono">{baseName(f.file)}</span>
@@ -419,7 +422,7 @@ function ImpactView({ loading, impact, text, error, onOpen }: { loading: boolean
             </button>
           </li>
         ))}
-      </ul>
+      </ul>)}</VirtualItems>
       {impact.files.length > 12 && <p className="hint">And {impact.files.length - 12} more files.</p>}
       <HitRows key={file ?? ''} hits={shown} label="Affected symbols" onOpen={onOpen} />
     </div>

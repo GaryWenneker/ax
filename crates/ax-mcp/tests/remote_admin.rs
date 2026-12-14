@@ -52,6 +52,7 @@ const ADMIN_TOOLS: &[&str] = &[
     "ax_tool_economics",
     "ax_budget",
     "ax_offline",
+    "ax_neural_model",
     "ax_optimization_advice",
     "ax_logs",
     "ax_policy_manage",
@@ -60,9 +61,17 @@ const ADMIN_TOOLS: &[&str] = &[
     "ax_specs",
     "ax_settings",
     "ax_access",
+    "ax_global_policy",
     "ax_api_keys",
     "ax_knowledge_export",
+    "ax_delivery",
     "ax_neural_status",
+    "ax_neural_search",
+    "ax_neural_rank",
+    "ax_neural_predict",
+    "ax_neural_explain",
+    "ax_neural_model_list",
+    "ax_neural_model_status",
     "ax_plugins",
     "ax_vault_folders",
     "ax_server",
@@ -82,7 +91,12 @@ const RECORDED_WRITE_LIST: &[&str] = &[
     "ax_affected",
     // SPEC-1B of docs/specs/agent-orchestration: agents are read as skills are.
     "ax_agents",
+    // The answer model's jobs (docs: guides/semantic-search#answers).
+    "ax_answer",
     "ax_api",
+    // Project intelligence: artifacts and intel are read with the context grant,
+    // written with the memory write grant.
+    "ax_artifact",
     "ax_cache_status",
     "ax_callees",
     "ax_callers",
@@ -97,11 +111,14 @@ const RECORDED_WRITE_LIST: &[&str] = &[
     "ax_history",
     "ax_impact",
     "ax_insights",
+    "ax_intel",
     "ax_memory_manage",
     "ax_node",
     "ax_path",
     "ax_policy_capture",
     "ax_preflight",
+    // Project memory notes: read with the context grant, written with the write grant.
+    "ax_project_memory",
     "ax_recall",
     "ax_remember",
     "ax_report",
@@ -597,7 +614,8 @@ async fn e7_logs_are_newest_first_paged_bounded_scoped_and_without_bodies() {
         let mut fields: Vec<_> = entry.as_object().unwrap().keys().cloned().collect();
         fields.sort();
         // Numbers only: what was called and how it went, plus the savings
-        // estimate. Never an argument or answer body.
+        // estimate. Never an argument or answer body (`responseKeptChars` is
+        // the length of the stored preview, not the preview).
         assert_eq!(
             fields,
             [
@@ -609,6 +627,7 @@ async fn e7_logs_are_newest_first_paged_bounded_scoped_and_without_bodies() {
                 "id",
                 "ok",
                 "responseChars",
+                "responseKeptChars",
                 "responseTokens",
                 "savingsEligible",
                 "sessionId",
@@ -850,7 +869,7 @@ async fn policy_reload_history_and_project_restore_are_the_policy_actions_availa
         assert_eq!(status, StatusCode::FORBIDDEN, "{action}");
         assert_eq!(
             body["error"],
-            "Only action=index, history and restore are available remotely"
+            "Only action=index, history, restore, shared, export, adopt, sources and source-sync are available remotely"
         );
     }
     let (status, body) = call(
@@ -980,7 +999,16 @@ async fn policy_reload_history_and_project_restore_are_the_policy_actions_availa
         .clone();
     assert_eq!(
         tool["inputSchema"]["properties"]["action"]["enum"],
-        json!(["index", "history", "restore"])
+        json!([
+            "index",
+            "history",
+            "restore",
+            "shared",
+            "export",
+            "adopt",
+            "sources",
+            "source-sync"
+        ])
     );
     assert!(tool["inputSchema"]["properties"].get("id").is_some());
     assert!(tool["inputSchema"]["properties"]
@@ -1472,10 +1500,9 @@ async fn f4_policy_manage_refuses_non_admins_other_scopes_roots_paths_and_bad_id
     }
 
     let session = open(&app, "alpha", ADMIN_KEY).await;
-    // Another scope or a policy root: refused before the tool runs.
+    // A policy root: refused before the tool runs. Another scope is the
+    // capability's to decide (`policy_manage_changes_other_scopes_...` below).
     for fm in [
-        json!({"id":"global-one","level":"INFO","scope":"company"}),
-        json!({"id":"global-two","level":"INFO","scope":"private"}),
         json!({"id":"rooted","level":"INFO","rootId":"shared"}),
         json!({"id":"rooted2","level":"INFO","root_id":"shared"}),
     ] {
@@ -1566,30 +1593,136 @@ async fn f4_policy_manage_refuses_non_admins_other_scopes_roots_paths_and_bad_id
     );
 }
 
+/// docs/specs/admin-context-menus/SPEC.md, part A: whoever may change the
+/// global level may change a rule or skill of another scope with
+/// `ax_policy_manage`. Remotely that is the admin grant, the only credential
+/// offered the tool (f4 above); a call without the capability is refused in
+/// `tools::tests::policy_manage_changes_other_scopes_only_with_the_grant`.
 #[tokio::test]
-async fn f4_policy_manage_does_not_change_items_outside_the_project_scope() {
-    let (_dir, app) = fixture().await;
+async fn policy_manage_changes_other_scopes_for_the_global_policy_capability() {
+    let (dir, app) = fixture().await;
+    let db = ax_global_db::open_and_init(&ax_global_db::global_db_path().unwrap())
+        .await
+        .unwrap();
     let session = open(&app, "alpha", ADMIN_KEY).await;
-    let reader = open(&app, "alpha", CONTEXT_KEY).await;
-    let (_, all) = call(&app, "alpha", CONTEXT_KEY, &reader, "ax_rules", json!({})).await;
-    let Some(foreign) = structured(&all)["rules"]
+    // A private project rule lives in this fixture's own folder, so no other
+    // test of this process sees it.
+    let file = dir
+        .path()
+        .join("alpha/.ax/policy-private/rules/wide-private-rule.mdc");
+    let save = |scope: Option<&str>, body: &str| {
+        let mut fm = json!({"id":"wide-private-rule","level":"INFO","alwaysApply":true});
+        if let Some(scope) = scope {
+            fm["scope"] = json!(scope);
+        }
+        json!({"action":"save","kind":"rule","item":{"frontmatter":fm,"body":body}})
+    };
+
+    // A1: the admin grant holds the capability and says so.
+    let (_, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_global_policy",
+        json!({}),
+    )
+    .await;
+    assert_eq!(
+        structured(&body)["policyScopes"],
+        json!(["company", "workspace", "private_user", "private_project"]),
+        "{body}"
+    );
+
+    // A2: a new item goes to the scope its frontmatter names.
+    let (status, body) = manage(&app, &session, save(Some("private_project"), "Say larch.")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!is_error(&body), "{body}");
+    assert_eq!(
+        structured(&body)["item"]["frontmatter"]["scope"],
+        "private_project"
+    );
+    assert!(file.is_file(), "{}", file.display());
+    let (_, all) = call(&app, "alpha", ADMIN_KEY, &session, "ax_rules", json!({})).await;
+    let listed = structured(&all)["rules"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|r| r["scope"].as_str().is_some_and(|s| s != "project"))
-        .and_then(|r| r["id"].as_str().map(str::to_owned))
-    else {
-        // This machine has no global rules indexed into the fixture project.
-        return;
-    };
-    for arguments in [
-        json!({"action":"set_enabled","kind":"rule","id":foreign,"enabled":false}),
-        json!({"action":"delete","kind":"rule","id":foreign}),
-        json!({"action":"save","kind":"rule","item":{"frontmatter":{"id":foreign,"level":"INFO"},"body":"x"}}),
-    ] {
-        let (_, body) = manage(&app, &session, arguments).await;
-        assert!(text(&body).contains("only project scope"), "{body}");
+        .find(|r| r["id"] == "wide-private-rule")
+        .cloned()
+        .expect("the rule is listed");
+    assert_eq!(listed["scope"], "private_project", "{listed}");
+
+    // A3: an existing item stays in its scope and cannot be moved.
+    let (_, body) = manage(&app, &session, save(None, "Say larch twice.")).await;
+    assert!(!is_error(&body), "{body}");
+    assert_eq!(
+        structured(&body)["item"]["frontmatter"]["scope"],
+        "private_project"
+    );
+    assert!(std::fs::read_to_string(&file)
+        .unwrap()
+        .contains("Say larch twice."));
+    let (_, body) = manage(&app, &session, save(Some("project"), "Moved.")).await;
+    assert!(text(&body).contains("cannot be moved"), "{body}");
+    let (_, body) = manage(&app, &session, save(Some("nowhere"), "x")).await;
+    assert!(is_error(&body) || body["error"].is_string(), "{body}");
+
+    // A2: switching off and deleting work in that scope too.
+    let (_, body) = manage(
+        &app,
+        &session,
+        json!({"action":"set_enabled","kind":"rule","id":"wide-private-rule","enabled":false}),
+    )
+    .await;
+    assert!(!is_error(&body), "{body}");
+    assert_eq!(structured(&body)["item"]["frontmatter"]["enabled"], false);
+    let (_, body) = manage(
+        &app,
+        &session,
+        json!({"action":"delete","kind":"rule","id":"wide-private-rule"}),
+    )
+    .await;
+    assert!(!is_error(&body), "{body}");
+    assert!(!file.exists());
+
+    // A6: every change left one audit row, without the text of the rule.
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT event_type, details FROM security_audit_log
+         WHERE subject_type = 'policy_rule' AND subject_id = 'wide-private-rule' ORDER BY id",
+    )
+    .fetch_all(&db)
+    .await
+    .unwrap();
+    let events: Vec<&str> = rows.iter().map(|(event, _)| event.as_str()).collect();
+    assert_eq!(
+        events,
+        [
+            "policy_scope.rule_saved",
+            "policy_scope.rule_saved",
+            "policy_scope.rule_disabled",
+            "policy_scope.rule_deleted"
+        ]
+    );
+    for (_, details) in &rows {
+        let details: Value = serde_json::from_str(details).unwrap();
+        assert_eq!(details["scope"], "private_project");
+        assert_eq!(details["tool"], "ax_policy_manage");
+        assert!(details["actor"].is_string());
+        assert!(!details.to_string().contains("larch"), "{details}");
     }
+    // A project item leaves none (N1).
+    let mut project_item = save(None, "Project text.");
+    project_item["item"]["frontmatter"]["id"] = json!("wide-project-rule");
+    let (_, body) = manage(&app, &session, project_item).await;
+    assert_eq!(structured(&body)["item"]["frontmatter"]["scope"], "project");
+    let (count,): (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM security_audit_log WHERE subject_id = 'wide-project-rule'",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(count, 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -1723,7 +1856,8 @@ async fn m1_context_key_lists_pages_filters_and_opens_memories() {
         .expect("listed for a context key");
     assert_eq!(
         tool["inputSchema"]["properties"]["action"]["enum"],
-        json!(["list", "get"])
+        // cleanup only suggests: it deletes nothing.
+        json!(["list", "get", "cleanup"])
     );
     assert_eq!(tool["annotations"]["readOnlyHint"], json!(true));
 
@@ -1859,7 +1993,8 @@ async fn session_notes(root: &std::path::Path, chat: &str, notes: Value, updated
     ax_usage::working_context_apply(root, chat, &notes, "fp-test")
         .await
         .unwrap();
-    let pool = ax_usage::open_pool().await.unwrap();
+    // A project's notes live in its own .ax/history.db.
+    let pool = ax_usage::open_project_pool(root).await.unwrap();
     sqlx::query("UPDATE mcp_working_context SET updated_at = ? WHERE scope = ?")
         .bind(updated_at)
         .bind(format!("{chat}\u{1f}{}", root.display()))
@@ -2076,8 +2211,8 @@ async fn settings_are_read_and_changed_by_an_admin_on_its_own_project_only() {
         json!("main"),
         "{body}"
     );
-    // 18 project rows and 10 rows of the optional orchestration module.
-    assert_eq!(got["schema"].as_array().map(Vec::len), Some(28), "{body}");
+    // Project rows (including the two chat.emoji rows) and the orchestration rows.
+    assert_eq!(got["schema"].as_array().map(Vec::len), Some(35), "{body}");
 
     let (status, body) = call(
         &app,
@@ -6063,4 +6198,290 @@ async fn ax_admin_reads_with_the_admin_key_leave_no_project_activity() {
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+}
+
+/// docs/specs/global-policy-managers/SPEC.md, part B: everybody reads the
+/// global rules and skills; an owner or an appointed manager changes them;
+/// only an owner appoints.
+#[tokio::test]
+async fn global_policy_is_read_by_all_and_changed_by_owners_and_appointed_managers() {
+    use ax_global_db::access;
+    let (_dir, app) = fixture().await;
+    let db = ax_global_db::open_and_init(&ax_global_db::global_db_path().unwrap())
+        .await
+        .unwrap();
+    let structured = |body: &Value| body["result"]["structuredContent"].clone();
+    let rule = |id: &str, body: &str| {
+        json!({"action":"save","kind":"rule","expected_version":0,
+               "item":{"frontmatter":{"id":id,"level":"INFO","alwaysApply":true},"body":body}})
+    };
+    const DENIED: &str = "Only an owner or a global policy manager that an owner appointed can change global rules and skills";
+
+    // The admin grant has an owner's rights: it creates a rule for the whole machine.
+    let admin = open(&app, "alpha", ADMIN_KEY).await;
+    let (status, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &admin,
+        "ax_global_policy",
+        rule("gp-e2e-rule", "Say juniper."),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    assert_eq!(structured(&body)["change"], json!("created"), "{body}");
+    let version = structured(&body)["version"].as_i64().unwrap();
+
+    // A context or write key is not offered the tool and cannot call it.
+    for secret in [CONTEXT_KEY, WRITE_KEY] {
+        assert!(!tool_names(&app, "alpha", secret)
+            .await
+            .contains(&"ax_global_policy".to_string()));
+        let session = open(&app, "alpha", secret).await;
+        for arguments in [
+            json!({}),
+            json!({"action":"list"}),
+            rule("gp-e2e-other", "No."),
+            json!({"action":"delete","kind":"rule","id":"gp-e2e-rule"}),
+            json!({"action":"managers.grant","member_id":"ann"}),
+        ] {
+            let (status, body) = call(
+                &app,
+                "alpha",
+                secret,
+                &session,
+                "ax_global_policy",
+                arguments,
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(body["error"], "Tool is unavailable remotely");
+        }
+    }
+    let body = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &admin,
+        "ax_global_policy",
+        json!({"action":"list","kind":"rule"}),
+    )
+    .await
+    .1;
+    let ids: Vec<Value> = structured(&body)["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].clone())
+        .collect();
+    assert!(ids.contains(&json!("gp-e2e-rule")), "{body}");
+    assert!(!ids.contains(&json!("gp-e2e-other")), "{body}");
+
+    // A member's token cannot carry the scope before an owner appoints the member.
+    // "ann" is a subject of alpha, so her tokens connect.
+    let _ = access::create_member(&db, "ann", "Ann", None, access::MemberRole::Admin).await;
+    // With another admin scope she is offered the tool, reads, and cannot change or appoint.
+    let team = vec!["context:read".to_string(), "admin:team".to_string()];
+    access::create_client(&db, "gp-team", "ann", "Ann's team CLI", "cli", &team)
+        .await
+        .unwrap();
+    let reader = access::issue_client_credential(&db, "gp-team", None)
+        .await
+        .unwrap()
+        .token;
+    assert!(tool_names(&app, "alpha", &reader)
+        .await
+        .contains(&"ax_global_policy".to_string()));
+    let reader_session = open(&app, "alpha", &reader).await;
+    let as_reader = |arguments: Value| {
+        let (app, session, token) = (app.clone(), reader_session.clone(), reader.clone());
+        async move {
+            call(
+                &app,
+                "alpha",
+                &token,
+                &session,
+                "ax_global_policy",
+                arguments,
+            )
+            .await
+            .1
+        }
+    };
+    let body = as_reader(json!({})).await;
+    assert_eq!(
+        structured(&body)["can"],
+        json!({"read":true,"manage":false,"appoint":false}),
+        "{body}"
+    );
+    let body = as_reader(json!({"action":"get","kind":"rule","id":"gp-e2e-rule"})).await;
+    assert_eq!(structured(&body)["item"]["body"], json!("Say juniper."));
+    for arguments in [
+        rule("gp-e2e-other", "No."),
+        json!({"action":"delete","kind":"rule","id":"gp-e2e-rule"}),
+    ] {
+        let body = as_reader(arguments).await;
+        assert_eq!(body["result"]["isError"], json!(true), "{body}");
+        assert_eq!(text(&body), DENIED);
+    }
+    let body = as_reader(json!({"action":"managers.grant","member_id":"ann"})).await;
+    assert_eq!(body["result"]["isError"], json!(true), "{body}");
+    assert_eq!(
+        text(&body),
+        "Only an owner can appoint or revoke a global policy manager"
+    );
+    let scopes = vec![
+        "context:read".to_string(),
+        "admin:global-policy".to_string(),
+    ];
+    assert!(
+        access::create_client(&db, "gp-early", "ann", "Early", "cli", &scopes)
+            .await
+            .is_err()
+    );
+    let body = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &admin,
+        "ax_global_policy",
+        json!({"action":"managers.grant","member_id":"ann"}),
+    )
+    .await
+    .1;
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    assert_eq!(
+        structured(&body)["managers"][0]["memberId"],
+        json!("ann"),
+        "{body}"
+    );
+    // The team list says who is appointed, so ax-admin can offer the scope for her clients.
+    let body = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &admin,
+        "ax_access",
+        json!({"action":"members.list"}),
+    )
+    .await
+    .1;
+    let appointed: Vec<Value> = structured(&body)["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["global_policy_manager"] == json!(true))
+        .map(|m| m["id"].clone())
+        .collect();
+    assert_eq!(appointed, [json!("ann")], "{body}");
+    access::create_client(&db, "gp-cli", "ann", "Ann's CLI", "cli", &scopes)
+        .await
+        .unwrap();
+    let token = access::issue_client_credential(&db, "gp-cli", None)
+        .await
+        .unwrap()
+        .token;
+
+    // The appointed manager changes the rule on the version that was read.
+    let session = open(&app, "alpha", &token).await;
+    let as_manager = |arguments: Value| {
+        let (app, session, token) = (app.clone(), session.clone(), token.clone());
+        async move {
+            call(
+                &app,
+                "alpha",
+                &token,
+                &session,
+                "ax_global_policy",
+                arguments,
+            )
+            .await
+            .1
+        }
+    };
+    let body = as_manager(json!({})).await;
+    assert_eq!(
+        structured(&body)["can"],
+        json!({"read":true,"manage":true,"appoint":false}),
+        "{body}"
+    );
+    let mut edit = rule("gp-e2e-rule", "Say cedar.");
+    edit["expected_version"] = json!(version + 7);
+    let body = as_manager(edit.clone()).await;
+    assert_eq!(body["result"]["isError"], json!(true), "{body}");
+    assert!(text(&body).contains("changed since it was read"), "{body}");
+    edit["expected_version"] = json!(version);
+    let body = as_manager(edit).await;
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    assert_eq!(structured(&body)["change"], json!("updated"), "{body}");
+    // A manager is no owner.
+    let body = as_manager(json!({"action":"managers.revoke","member_id":"ann"})).await;
+    assert_eq!(body["result"]["isError"], json!(true), "{body}");
+
+    // Revoking takes the capability from the token that is in use.
+    let body = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &admin,
+        "ax_global_policy",
+        json!({"action":"managers.revoke","member_id":"ann"}),
+    )
+    .await
+    .1;
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    // That token carried nothing else, so the tool is gone for it; her other
+    // token still reads, and the rule is as the manager left it.
+    let (status, body) = call(
+        &app,
+        "alpha",
+        &token,
+        &session,
+        "ax_global_policy",
+        rule("gp-e2e-rule", "Say walnut."),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(!tool_names(&app, "alpha", &token)
+        .await
+        .contains(&"ax_global_policy".to_string()));
+    let body = as_reader(rule("gp-e2e-rule", "Say walnut.")).await;
+    assert_eq!(text(&body), DENIED);
+    let body = as_reader(json!({"action":"get","kind":"rule","id":"gp-e2e-rule"})).await;
+    assert_eq!(structured(&body)["item"]["body"], json!("Say cedar."));
+
+    // The owner removes it; the trail names who did what.
+    let body = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &admin,
+        "ax_global_policy",
+        json!({"action":"delete","kind":"rule","id":"gp-e2e-rule"}),
+    )
+    .await
+    .1;
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    let events: Vec<(String, String)> = sqlx::query_as(
+        "SELECT event_type, details FROM security_audit_log
+         WHERE subject_id IN ('gp-e2e-rule', 'ann') AND event_type LIKE 'global_policy.%'
+         ORDER BY id",
+    )
+    .fetch_all(&db)
+    .await
+    .unwrap();
+    let names: Vec<&str> = events.iter().map(|(event, _)| event.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "global_policy.rule_saved",
+            "global_policy.manager_granted",
+            "global_policy.rule_saved",
+            "global_policy.manager_revoked",
+            "global_policy.rule_deleted"
+        ]
+    );
+    assert!(events[0].1.contains("key:adm"), "{}", events[0].1);
+    assert!(events[2].1.contains("client:gp-cli"), "{}", events[2].1);
 }

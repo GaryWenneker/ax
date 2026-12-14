@@ -2494,6 +2494,9 @@ async fn c4_responses_are_never_cached() {
     check(&headers, "tool call");
 }
 
+// The pages are in the program only with `embed-ui` (the ax-admin program has it;
+// `ax admin` in headless ax serves a downloaded folder instead).
+#[cfg(feature = "embed-ui")]
 #[tokio::test]
 async fn the_interface_is_served_with_a_restrictive_content_policy() {
     isolate_usage_db();

@@ -61,6 +61,8 @@ Creates .ax/ (ax.db, ax.json, ship.toml, lock file), runs a full index on first 
 installs git hooks, installs the Cursor savings hook, imports Claude and Cursor
 savings logs, then offers the interactive agent installer.
 
+--no-hooks leaves the git hooks out; keep the index fresh with `ax sync` or `ax sync --watch`.
+
 If the project is already initialized, runs an incremental sync instead of a full re-index.
 Use `ax index` or `ax index --force` when you need a full rebuild.
 
@@ -143,10 +145,13 @@ Returns matching nodes by name and kind. For natural-language questions use `ax 
 Options:
   --kind <kind>    Filter by node kind (function, class, file, ...)
   --limit <n>      Max results (default from query layer)
+  --meaning        Also find symbols by meaning (needs a search-by-meaning model:
+                   ax model pull multilingual-e5-small --use); Dutch or English
   --json           JSON array output
 
 Examples:
   ax query auth              Search symbols matching \"auth\"
+  ax query \"where is the password checked\" --meaning
   ax query User --kind class --limit 20
   ax query handler --json";
 
@@ -295,6 +300,33 @@ Examples:
   ax web --open            Start and immediately open in browser
   ax web ./my-project      Browse a specific project root";
 
+#[cfg(feature = "admin")]
+pub const ADMIN_LONG: &str = "Serve the ax-admin interface for a remote Ax from this program.
+
+The same interface as the separate ax-admin program, with the same saved
+connections (~/.ax-admin, or AX_ADMIN_HOME) and the same key store. It listens
+on this computer only and reaches the remote Ax through its MCP address. Use it
+where `ax` may run and a separate `ax-admin` program may not, such as a managed
+Windows computer.
+
+ax holds no interface files. The first start downloads them once from the
+GitHub release of this version (ax-admin-ui.tar.gz), checks the download
+against the SHA-256 built into this ax, and keeps it in ~/.ax-admin/ui.
+AX_ADMIN_UI_DIR names an unpacked copy to serve instead, for a computer that
+cannot reach GitHub; AX_ADMIN_UI_URL names another address for the same file.
+
+Options:
+  --port <port>   Loopback port for the interface (default 7080; 0 picks a free port)
+  --no-open       Do not open the browser
+  --allow-sleep   Let the computer sleep and lock (by default it stays awake)
+  --verbose       Log ax-admin's own debug diagnostics
+
+Examples:
+  ax admin                       Start the interface and open the browser
+  ax admin --port 0 --no-open    Pick a free port and print the address
+  ax admin connections           List saved connections (never keys)
+  ax admin version               Print the version and the interface this ax serves";
+
 pub const DESKTOP_LONG: &str = "Open the native wgpu Command Center (egui/eframe).
 
 Embeds the same ax-web HTTP API in-process — no browser required. Use a free
@@ -432,6 +464,16 @@ Examples:
   ax mcp audit --window-minutes 60
   ax mcp audit --session <uuid>
   ax mcp audit --session path/to/transcript.jsonl --json";
+
+pub const STATUSLINE_LONG: &str = "Claude Code's status line command. Claude Code pipes a JSON object on stdin \
+after each response; when the plan has limits it holds rate_limits.<window>.used_percentage and resets_at. \
+`ax statusline` stores them in ~/.ax/usage.db (when a value changes, at least hourly) and prints \
+model · context · week (and 5h when sent). A status line you already had runs first; its output stays.
+
+`ax install`, `ax init` and `ax upgrade` set it in ~/.claude/settings.json. Turn it off with \
+`ax statusline uninstall` (your own command comes back), `--no-statusline` or AX_NO_STATUSLINE=1.
+
+History: `ax costs limits --range 30d`, or ax_cost with action=limits.";
 
 #[cfg(test)]
 mod tests {

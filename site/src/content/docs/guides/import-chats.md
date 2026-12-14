@@ -1,0 +1,62 @@
+---
+title: Import agent chats
+description: Bring the chats of every coding agent on this machine (Claude Code, Codex, Cursor, Copilot, Gemini) into ax History, adding only what is not there yet.
+---
+
+ax History shows what you and your agents did. Chats you had before ax ran, or in an agent ax does not hook, can join it. ax reads the requests and answers each agent keeps on this machine and adds the ones History does not have yet. If you import again, ax adds only new chats and new turns. Nothing is added twice.
+
+![AX Admin: History › Import chats, one card per agent with its new chats](/screenshots/ax-admin-detail-history-import-agents.png)
+
+## What is read
+
+| Agent | Where its chats are | One turn is |
+|---|---|---|
+| Claude Code | `~/.claude/projects/*/*.jsonl` | a request and its answer (sidechains left out) |
+| Codex | `~/.codex/sessions/**/rollout-*.jsonl` (also `.jsonl.zst`), titles from `state_5.sqlite` | a task: `user_message` and `agent_message` |
+| Cursor CLI | `~/.cursor/projects/*/agent-transcripts/<id>/<id>.jsonl` | a user line and the assistant lines after it |
+| Cursor IDE | `Cursor/User/globalStorage/state.vscdb` (composers and bubbles) | a user bubble and the answers after it (subagent chats left out) |
+| Copilot CLI | `~/.copilot/session-state/<id>/events.jsonl` (older: `<id>.jsonl`), and VS Code's `github.copilot-chat/session-store.db` | `user.message` and `assistant.message` |
+| VS Code Copilot Chat | `Code/User/workspaceStorage/*/chatSessions/*.jsonl` and `emptyWindowChatSessions` | a request and its markdown answer |
+| Gemini CLI | `~/.gemini/tmp/<project>/chats/session-*.jsonl` (older: `.json`) | a `user` message and the `gemini` text after it |
+
+`Cursor/…` and `Code/…` live under `~/Library/Application Support` on macOS, `%APPDATA%` on Windows and `~/.config` on Linux.
+
+ax imports only what was said in the conversation. It never reads an agent's settings, sign-in files, skills, rules, plans, checkpoints, memories, tool calls, tool output or thinking. Some files are refused by name: `~/.codex/auth.json`, `config.toml` and `logs_2.sqlite`, `~/.copilot/config.json`, `~/.cursor/mcp.json`, `cli-config.json` and `agent-cli-state.json`, `~/.gemini/oauth_creds.json`, and `~/.claude/.credentials*`. ax never queries `ItemTable` in a `.vscdb` file, because it holds sign-in tokens. Vendor databases are opened read-only and immutable, and ax reads them a page at a time. Chat text is redacted the same way as every other turn ax keeps.
+
+## Where a chat lands
+
+Each chat goes to the ax project of the folder it ran in. A chat whose folder is in no ax project waits under **Unassigned** on the same panel. From there you can assign it to a project or remove it. Imported turns carry the agent's name (`codex`, `cursor`, `copilot`, `gemini`, `claude`), `source` `import:<vendor>` and `origin` `recovered`. Session ids get a prefix per agent: `cx_`, `cur_`, `curide_`, `cpl_`, `vsc_` and `gem_`. Claude Code keeps its own session id, so a chat the hooks already recorded matches the imported one.
+
+## Only what is new
+
+A ledger in `~/.ax/usage.db` (`ax_chat_import_ledger`) keeps, per chat, the last turn imported, the turn count, a hash of the turns and the file's size and time. A chat whose file did not change is skipped without reading it. A chat that grew is read after its last imported turn. If the turns before that point changed, ax checks the chat turn by turn and still adds only the turns History lacks. The first run reads everything, with no 30-day limit.
+
+## In AX Admin
+
+Open **History**, then **Import chats**. Each agent has a card with what is new, its folder and the time of the last import. **Preview** shows every chat the import would add, in one list: the scrollbar spans all of them, and only the rows in view are read. **Import** adds them and shows its progress. The claude.ai export import is on the same panel.
+
+![AX Admin: the preview of the chats to import](/screenshots/ax-admin-detail-history-import-preview.png)
+
+## From the terminal
+
+```bash
+ax history import --vendor all --dry-run   # what would be added, per agent
+ax history import --vendor all             # add it
+ax history import --vendor codex,gemini --since "last week" --json
+```
+
+`--vendor` takes `all`, or one or more of `claude`, `codex`, `cursor-cli`, `cursor-ide`, `copilot-cli`, `vscode-copilot` and `gemini`, separated by commas. `--sources` only counts. `--project <path>` imports only the chats of that project, and `--quiet` prints nothing. `ax history --import-chats` is the same as `--vendor all`.
+
+## From an agent
+
+`ax_history` has the same fields:
+
+- `action: "sources"` counts per agent: `detected`, `path`, `sessionsFound`, `newSessions`, `newTurns` and `alreadyIndexed`.
+- `action: "import"` takes `vendor`, `dryRun`, `since` and `project`. It answers within 5 seconds with the report. A longer run answers with a `jobId`.
+- `action: "import_status"` with that `jobId` gives the progress, then the report. With `offset` and `limit` it also gives a range of the chats the run imported, or would import.
+
+The `import-chats` skill tells an agent to run the dry run first, show the counts, and then import. It is part of the recommended profile (`ax init --profile recommended`).
+
+## On its own
+
+History also imports new chats without being asked. A History read in an agent, or `ax history`, starts an import of every agent at most every 5 minutes, across all ax processes on the machine. The CLI gives that run 15 seconds, and a run that does not finish continues next time.

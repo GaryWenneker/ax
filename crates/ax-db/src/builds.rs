@@ -64,7 +64,12 @@ pub fn background_writers_allowed(mine: &BuildStamp, registered: &[BuildStamp]) 
 pub fn stale_mcp_lines(mine: &BuildStamp, rows: &[(i64, BuildStamp)]) -> Vec<String> {
     rows.iter()
         .filter(|(_, stamp)| stamp_is_older(stamp, mine))
-        .map(|(pid, _)| format!("MCP pid {pid} is an older binary. Restart that MCP server."))
+        .map(|(pid, stamp)| {
+            format!(
+                "MCP pid {pid} runs an older ax ({}). Restart that MCP server.",
+                stamp.version
+            )
+        })
         .collect()
 }
 
@@ -104,6 +109,25 @@ pub async fn register_build(
 /// keep older builds from writing.
 pub async fn writers_allowed(pool: &SqlitePool, mine: &BuildStamp) -> Result<bool, AxError> {
     writers_allowed_with(pool, mine, pid_alive).await
+}
+
+/// Removes the rows of processes that have exited, so a check only names
+/// servers that still run. Returns how many were removed.
+pub async fn prune_exited(pool: &SqlitePool) -> Result<usize, AxError> {
+    let mut removed = 0;
+    for (role, pid, _) in all_rows(pool).await? {
+        if pid_alive(pid) {
+            continue;
+        }
+        sqlx::query("DELETE FROM ax_builds WHERE role = ? AND pid = ?")
+            .bind(&role)
+            .bind(pid)
+            .execute(pool)
+            .await
+            .map_err(db_err)?;
+        removed += 1;
+    }
+    Ok(removed)
 }
 
 fn pid_alive(pid: i64) -> bool {

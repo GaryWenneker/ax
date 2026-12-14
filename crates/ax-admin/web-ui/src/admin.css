@@ -115,8 +115,9 @@
 .admin-json-node > summary { cursor: pointer; }
 .admin-json-children { padding-left: 16px; border-left: 1px solid var(--border); margin-left: 4px; }
 .admin-json-row { white-space: pre-wrap; overflow-wrap: anywhere; }
-.admin-json-key { color: var(--accent-text); }
-.admin-json-string { color: var(--text); }
+.admin-json-key { color: var(--hl-key); }
+.admin-json-string { color: var(--hl-string); }
+.admin-json-literal { color: var(--hl-number); }
 .admin-json-value { color: var(--text-dim); }
 .admin-confirm-text { padding: var(--card-pad-y) var(--card-pad-x); line-height: 1.5; }
 .admin-tab:focus-visible { outline: 2px solid var(--accent-text); outline-offset: -2px; }
@@ -132,7 +133,13 @@
 
 .admin-split { display: grid; grid-template-columns: minmax(200px, 300px) minmax(0, 1fr); gap: 0; min-height: 0; }
 .admin-split > .admin-list { border-right: 1px solid var(--border); max-height: 70vh; }
-@media (max-width: 900px) { .admin-split { grid-template-columns: 1fr; } .admin-split > .admin-list { border-right: 0; border-bottom: 1px solid var(--border); max-height: 32vh; } }
+/* A list beside its detail, under the card header: the side column has its own filter. */
+.admin-split { border-top: 1px solid var(--border); }
+.admin-split-side { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--border); }
+.admin-split-side > .admin-list { max-height: 70vh; padding: 6px; }
+.admin-split-side > .admin-list .admin-row { border-radius: var(--radius-sm, 4px); }
+.admin-split-none { padding: 12px var(--card-pad-x); color: var(--text-dim); font-size: var(--fs-sm); }
+@media (max-width: 900px) { .admin-split { grid-template-columns: minmax(0, 1fr); } .admin-split > .admin-list, .admin-split-side { border-right: 0; border-bottom: 1px solid var(--border); } .admin-split > .admin-list, .admin-split-side > .admin-list { max-height: 32vh; } }
 
 .admin-ops { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; padding: var(--card-pad-y) var(--card-pad-x); }
 .admin-op { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--border); background: var(--bg-panel); }
@@ -186,6 +193,7 @@ a.nav-item:focus-visible { outline: 1px solid var(--accent-text); outline-offset
 .orch-actions { display: flex; gap: 4px; justify-content: flex-end; }
 .orch-facts { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; }
 .orch-facts dt { font-weight: 600; } .orch-facts dd { margin: 0; } .orch-facts > div { display: flex; gap: 6px; }
+.orch-facts--end { justify-content: flex-end; margin-bottom: 8px; }
 .orch-filters { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: flex-end; margin-bottom: 12px; }
 .orch-filter-field { display: grid; gap: 2px; font-size: 12px; min-width: 0; }
 .orch-filter-buttons { display: flex; gap: 6px; }
@@ -249,6 +257,8 @@ a.nav-item:focus-visible { outline: 1px solid var(--accent-text); outline-offset
    width, dash and colour only add to it. Text uses the body colours (AA). */
 .wf-designer { display: grid; gap: 8px; min-width: 0; }
 .wf-toolbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.wf-zoom { display: inline-flex; gap: 2px; margin-left: auto; }
+.wf-zoom-btn { min-width: var(--control-h-sm); padding: 0 6px; justify-content: center; }
 .wf-toolbar-label { font-size: var(--fs-xs); color: var(--text); }
 .wf-toolbar-sep { width: 1px; align-self: stretch; background: var(--border-hi); margin: 0 2px; }
 .wf-key { margin-left: 4px; padding: 0 4px; border: 1px solid currentColor; border-radius: 0; font: inherit; font-size: 10px; line-height: 1.4; }
@@ -365,3 +375,70 @@ a.nav-item:focus-visible { outline: 1px solid var(--accent-text); outline-offset
 .btn[aria-pressed='true']:focus-visible { box-shadow: inset 0 0 0 2px var(--accent-text); }
 @media (forced-colors: active) { .btn[aria-pressed='true'] { border-style: double; border-width: 3px; } }
 .btn-reset:focus-visible { outline: 1px solid var(--accent-text); outline-offset: 2px; }
+
+/*
+ * Syntax colours for every piece of code the interface shows (components/Code.tsx
+ * and the lines it colours). Theme tokens only, so they follow light, dark and
+ * the accent; each is AA or better on --bg-input and --bg-side.
+ */
+:root {
+  --hl-keyword: color-mix(in srgb, var(--info) 45%, var(--danger));
+  --hl-string: var(--ok);
+  --hl-number: var(--warn);
+  --hl-key: var(--info);
+  --hl-type: color-mix(in srgb, var(--info) 55%, var(--ok));
+  --hl-function: color-mix(in srgb, var(--accent-text) 45%, var(--text-hi));
+  --hl-meta: color-mix(in srgb, var(--warn) 70%, var(--text));
+  --hl-comment: var(--text-dim);
+}
+.hl { color: var(--text); }
+.hl .hljs-keyword, .hl .hljs-selector-tag, .hl .hljs-built_in, .hl .hljs-tag, .hl .hljs-name { color: var(--hl-keyword); }
+.hl .hljs-string, .hl .hljs-regexp, .hl .hljs-symbol, .hl .hljs-template-variable, .hl .hljs-addition { color: var(--hl-string); }
+.hl .hljs-number, .hl .hljs-literal, .hl .hljs-bullet { color: var(--hl-number); }
+.hl .hljs-attr, .hl .hljs-attribute, .hl .hljs-property, .hl .hljs-variable, .hl .hljs-params, .hl .hljs-section { color: var(--hl-key); }
+.hl .hljs-type, .hl .hljs-title.class_, .hl .hljs-class .hljs-title { color: var(--hl-type); }
+.hl .hljs-title.function_, .hl .hljs-function .hljs-title { color: var(--hl-function); }
+.hl .hljs-meta, .hl .hljs-meta .hljs-keyword, .hl .hljs-link { color: var(--hl-meta); }
+.hl .hljs-comment, .hl .hljs-quote, .hl .hljs-doctag { color: var(--hl-comment); font-style: italic; }
+.hl .hljs-punctuation, .hl .hljs-operator { color: var(--text-dim); }
+.hl .hljs-deletion { color: var(--danger); }
+.hl .hljs-strong { font-weight: 600; }
+.hl .hljs-emphasis { font-style: italic; }
+.hl .hljs-subst { color: var(--text); }
+
+/* Shell commands, coloured by shellTokens.ts. */
+.hl .sh-command { color: var(--hl-function); font-weight: 600; }
+.hl .sh-flag { color: var(--hl-key); }
+.hl .sh-string { color: var(--hl-string); }
+.hl .sh-placeholder { color: var(--hl-number); font-style: italic; }
+.hl .sh-variable { color: var(--hl-type); }
+.hl .sh-comment { color: var(--hl-comment); font-style: italic; }
+.hl .sh-operator { color: var(--text-dim); }
+
+/* Every code block: a copy button in its top-right corner on hover and focus. */
+.code-block { position: relative; min-width: 0; max-width: 100%; }
+.code-copy {
+  position: absolute; top: 6px; right: 6px; z-index: 1;
+  display: inline-flex; align-items: center; gap: 4px; height: 24px; min-width: 24px; padding: 0 5px;
+  border: 1px solid var(--border); border-radius: 4px; background: color-mix(in srgb, var(--bg-side) 92%, transparent);
+  color: var(--text-dim); font: inherit; font-size: 11px; cursor: pointer;
+  opacity: 0; transition: opacity var(--t-fast, 120ms), color var(--t-fast, 120ms);
+}
+.code-block:hover > .code-copy, .code-block:focus-within > .code-copy, .code-copy--done { opacity: 1; }
+.code-copy:hover, .code-copy:focus-visible { color: var(--text-hi); border-color: var(--accent-text); }
+.code-copy--done { color: var(--ok); }
+@media (hover: none) { .code-copy { opacity: 1; } }
+
+/* Markdown mixed with tag lines (a preflight answer). */
+.tagged-text { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.xml-tag { background: none; padding: 0; font-family: var(--font-mono); font-size: 12px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.tagged-block { border-left: 2px solid color-mix(in srgb, var(--hl-keyword) 45%, var(--border)); padding: 2px 0 2px 12px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.tagged-head { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+details.tagged-block > summary { cursor: pointer; list-style: none; }
+details.tagged-block > summary::-webkit-details-marker { display: none; }
+.tagged-chevron { flex: none; align-self: center; font-size: 12px; color: var(--text-dim); transition: transform var(--t-fast, 120ms); }
+details.tagged-block[open] > summary .tagged-chevron { transform: rotate(90deg); }
+.tagged-lines { flex: none; margin-left: auto; font-size: 11px; color: var(--text-dim); }
+.tagged-body { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.tagged-close { opacity: 0.7; }
+.tagged-line { min-width: 0; }

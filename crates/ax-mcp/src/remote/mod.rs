@@ -3,8 +3,10 @@ pub mod api_keys;
 pub mod auth;
 pub mod config;
 pub mod export;
+pub mod global_policy;
 pub mod keys;
 pub mod knowledge_export;
+pub mod live;
 pub mod login;
 pub mod oauth;
 #[cfg(feature = "orchestration")]

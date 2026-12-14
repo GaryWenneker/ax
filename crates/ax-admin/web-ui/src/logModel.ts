@@ -26,11 +26,35 @@ export interface LogEntry {
   replicaOrigin: string;
   /** The session (chat) the call belongs to; null when the environment did not record one. */
   sessionId: string | null;
+  /** Made by an ax part itself (ax-admin, an upkeep tool): shown, never counted in a total. */
+  internal: boolean;
+  /** What the caller sent, secrets masked; null on calls logged before ax kept it. */
+  requestPreview: string | null;
+  /** The start of what ax answered, secrets masked. */
+  responsePreview: string | null;
+  /** The user prompt the call carries; null on a call that carries none (a follow-up). */
+  prompt: string | null;
+  /** The earlier call this follow-up continues. */
+  originCallId: number | null;
+  /** The prompt of that earlier call. */
+  originPrompt: string | null;
+  /** Later calls that continue this one, oldest first. */
+  followUps: number[];
+  /** Share (0..1) of a preflight reply with no relation to the prompt; null when not measured. */
+  noiseRatio: number | null;
+  /** Characters of the answer the log kept; `responseChars` is what the agent got. */
+  responseKeptChars: number | null;
 }
 
 export interface LogPage {
   entries: LogEntry[];
   nextBefore: number | null;
+  /** Calls that match the filter, when a window was asked for (`offset`); null from an older environment. */
+  total: number | null;
+  /** Average noise of the preflight calls the filter covers; null when the environment does not measure it. */
+  noise: { average: number | null; calls: number } | null;
+  /** Bytes of a request or answer the log keeps. */
+  previewMaxBytes: number | null;
 }
 
 export function logPageFrom(structured: unknown): LogPage | null {
@@ -58,10 +82,26 @@ export function logPageFrom(structured: unknown): LogPage | null {
         counterfactualExactFiles: num(r.counterfactualExactFiles),
         replicaOrigin: typeof r.replicaOrigin === 'string' ? r.replicaOrigin : '',
         sessionId: typeof r.sessionId === 'string' && r.sessionId ? r.sessionId : null,
+        internal: r.internal === true,
+        requestPreview: typeof r.requestPreview === 'string' && r.requestPreview ? r.requestPreview : null,
+        responsePreview: typeof r.responsePreview === 'string' && r.responsePreview ? r.responsePreview : null,
+        prompt: typeof r.prompt === 'string' && r.prompt.trim() ? r.prompt : null,
+        originCallId: num(r.originCallId),
+        originPrompt: typeof r.originPrompt === 'string' && r.originPrompt.trim() ? r.originPrompt : null,
+        followUps: Array.isArray(r.followUps) ? r.followUps.filter((v): v is number => typeof v === 'number' && Number.isFinite(v)) : [],
+        noiseRatio: num(r.noiseRatio),
+        responseKeptChars: num(r.responseKeptChars),
       };
     })
     .filter((e): e is LogEntry => e !== null);
-  return { entries, nextBefore: num(f.nextBefore) };
+  const noise = fields(f.noise);
+  return {
+    entries,
+    nextBefore: num(f.nextBefore),
+    total: num(f.total),
+    noise: f.noise && typeof f.noise === 'object' ? { average: num(noise.average), calls: num(noise.calls) ?? 0 } : null,
+    previewMaxBytes: num(f.previewMaxBytes),
+  };
 }
 
 export interface ToolStat {
@@ -105,6 +145,7 @@ export function logStats(entries: readonly LogEntry[]): LogStats {
   let eligibleCalls = 0;
   let filesAvoided = 0;
   for (const e of entries) {
+    if (e.internal) continue;
     const t = byTool.get(e.tool) ?? { calls: 0, errors: 0, ms: [], tokens: 0, saved: 0 };
     t.calls += 1;
     if (!e.ok) t.errors += 1;
@@ -136,7 +177,8 @@ export function logStats(entries: readonly LogEntry[]): LogStats {
     errors: entries.filter((e) => !e.ok).length,
     avgMs: durations.length ? Math.round(durations.reduce((a, b) => a + b, 0) / durations.length) : null,
     p95Ms: percentile(durations, 95),
-    tokens: entries.reduce((sum, e) => sum + e.responseTokens, 0),
+    // An internal call (ax-admin's own) shows its tokens but is never counted.
+    tokens: entries.reduce((sum, e) => sum + (e.internal ? 0 : e.responseTokens), 0),
     tools,
     saved,
     withoutAx,
@@ -193,16 +235,55 @@ export function savingsOverTime(entries: readonly LogEntry[], buckets = 24): Sav
 }
 
 /** Which calls the savings card covers. */
-export type SavingsPeriod = 'latest-100' | 'latest-500' | 'today' | 'week';
+export type SavingsPeriod =
+  | 'latest-100' | 'latest-500' | 'latest-1000' | 'latest-5000'
+  | 'today' | 'week' | 'month' | 'this-month' | 'quarter' | 'year' | 'this-year' | 'two-years' | 'all' | 'custom';
 
-export const SAVINGS_PERIODS: readonly SavingsPeriod[] = ['latest-100', 'latest-500', 'today', 'week'];
+/** The choices shown as buttons; the rest sit in the "More" list next to them. */
+export const SAVINGS_PERIODS: readonly SavingsPeriod[] = ['latest-500', 'today', 'week', 'month', 'year', 'all'];
+export const MORE_SAVINGS_PERIODS: readonly SavingsPeriod[] = ['latest-100', 'latest-1000', 'latest-5000', 'this-month', 'quarter', 'this-year', 'two-years', 'custom'];
+export const ALL_SAVINGS_PERIODS: readonly SavingsPeriod[] = [...SAVINGS_PERIODS, ...MORE_SAVINGS_PERIODS];
+
+/** The number of calls of a "latest" period, or null for a period of time. */
+export function latestCount(period: SavingsPeriod): number | null {
+  const m = /^latest-(\d+)$/.exec(period);
+  return m ? Number(m[1]) : null;
+}
+
+const DAY = 24 * 3600_000;
+
+/** Where a period of time starts (Unix ms, local calendar for today, this month and this year); null for a count of calls or a custom range. */
+export function periodStart(period: SavingsPeriod, now: number): number | null {
+  const d = new Date(now);
+  switch (period) {
+    case 'today': return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    case 'week': return now - 7 * DAY;
+    case 'month': return now - 30 * DAY;
+    case 'this-month': return new Date(d.getFullYear(), d.getMonth(), 1).getTime();
+    case 'quarter': return now - 90 * DAY;
+    case 'year': return now - 365 * DAY;
+    case 'this-year': return new Date(d.getFullYear(), 0, 1).getTime();
+    case 'two-years': return now - 730 * DAY;
+    case 'all': return 0;
+    default: return null;
+  }
+}
 
 export function periodLabel(period: SavingsPeriod): string {
+  const n = latestCount(period);
+  if (n !== null) return `Last ${n.toLocaleString('en-US')} calls`;
   switch (period) {
-    case 'latest-100': return 'Last 100 calls';
-    case 'latest-500': return 'Last 500 calls';
     case 'today': return 'Today';
     case 'week': return '7 days';
+    case 'month': return '30 days';
+    case 'this-month': return 'This month';
+    case 'quarter': return '90 days';
+    case 'year': return '12 months';
+    case 'this-year': return 'This year';
+    case 'two-years': return '2 years';
+    case 'all': return 'All time';
+    case 'custom': return 'Custom range…';
+    default: return period;
   }
 }
 
@@ -220,12 +301,12 @@ export function savingsWindow(loaded: readonly LogEntry[], period: SavingsPeriod
   const sorted = [...loaded].sort((a, b) => b.at - a.at);
   let entries: LogEntry[];
   let truncated = false;
-  if (period === 'latest-100' || period === 'latest-500') {
-    const n = period === 'latest-100' ? 100 : 500;
+  const n = latestCount(period);
+  if (n !== null) {
     entries = sorted.slice(0, n);
     truncated = sorted.length < n && hasMore;
   } else {
-    const start = period === 'today' ? new Date(new Date(now).setHours(0, 0, 0, 0)).getTime() : now - 7 * 24 * 3600_000;
+    const start = periodStart(period, now) ?? 0;
     entries = sorted.filter((e) => e.at >= start);
     const oldest = sorted[sorted.length - 1];
     truncated = hasMore && oldest !== undefined && oldest.at > start;

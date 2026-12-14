@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import StartAx from './components/StartAx';
 import { flushSync } from 'react-dom';
-import { ApiError, callTool, discoverLocal, restartLocal, type Connection, type LocalServer, type RemoteInfo } from './api';
+import { ADMIN_RESTARTED, ApiError, callTool, discoverLocal, restartLocal, updateStatus, type Connection, type LocalServer, type RemoteInfo } from './api';
+import UpdateBanner from './components/UpdateBanner';
+import { footerBadge, type UpdateStatus } from './updateModel';
 import { useAccent } from './accent';
 import { ACCENTS } from './accentModel';
-import { ActiveConnectionContext, type ActiveConnection } from './activeConnection';
+import { ActiveConnectionContext, useActiveConnection, type ActiveConnection } from './activeConnection';
+import { answerStatus } from './components/ModelAnswer';
 import GridBackdrop from './components/GridBackdrop';
 import SettingsDialog from './components/SettingsDialog';
 import { holdNavigation } from './leaveGuard';
@@ -22,8 +26,11 @@ import {
   type Navigation, type Toast,
 } from './store/hooks';
 import { QueryStore } from './store/queryStore';
+import { useLiveFeed } from './store/liveFeed';
 import CommandPalette, { type Command } from './ui/CommandPalette';
 import { dialogOpen } from './ui/Dialog';
+import ModelJobs from './components/ModelJobs';
+import { ProjectRepoProvider } from './projectRepo';
 import { ErrorBoundary } from './ui/ErrorBoundary';
 import AxMark from './ui/AxMark';
 import Icon from './ui/Icon';
@@ -81,6 +88,25 @@ export default function Shell(props: Props) {
   const ready = remote.state === 'ready' ? remote : null;
   const connectionId = ready?.connection.id ?? null;
 
+  // ---------- Release check ----------
+  // Asked after the page is up, never in its way; an offline computer shows nothing.
+  const [update, setUpdate] = useState<UpdateStatus | null>(null);
+  const [updateFocus, setUpdateFocus] = useState(0);
+  useEffect(() => {
+    let live = true;
+    const read = () => void updateStatus().then((s) => { if (live && s) setUpdate(s); });
+    const first = window.setTimeout(read, 400);
+    // The server keeps the answer for hours; asking again is cheap.
+    const again = window.setInterval(read, 30 * 60_000);
+    return () => {
+      live = false;
+      window.clearTimeout(first);
+      window.clearInterval(again);
+    };
+  }, []);
+  const serverVersion = ready?.info.serverVersion ?? '';
+  const updateBadge = footerBadge(update, serverVersion);
+
   // ---------- Data store per environment ----------
   const changed = props.onChanged;
   const store = useMemo(() => {
@@ -96,6 +122,7 @@ export default function Shell(props: Props) {
       }
     }, storage(), `ax-admin:cache:${connectionId}`);
   }, [connectionId, changed]);
+  useLiveFeed(store, connectionId);
 
   // ---------- Mode ----------
   const [mode, setModeState] = useState<Mode>(readMode);
@@ -293,13 +320,20 @@ export default function Shell(props: Props) {
   };
 
   const active = useMemo<ActiveConnection | null>(
-    () => (ready ? { id: ready.connection.id, name: ready.connection.name, url: ready.connection.url, changed } : null),
+    () => (ready ? { id: ready.connection.id, name: ready.connection.name, url: ready.connection.url, folder: ready.connection.folder, changed } : null),
     [ready, changed],
   );
   // Admin access follows the server's own marking of its tools (ax:admin scope), not names.
   const access = hasAdminAccess(tools) ? 'admin' : names.includes('ax_remember') ? 'write' : 'read';
   // Until the server's tools are known no page is chosen yet; show none rather than the fallback.
   const currentPage = remote.state === 'ready' ? PAGES.find((p) => p.id === route.page) : undefined;
+  // The group of the open page, for the multi color accent (design.css). No page, no group.
+  const pillar = currentPage?.group;
+  useEffect(() => {
+    const root = document.documentElement;
+    if (pillar) root.setAttribute('data-pillar', pillar); else root.removeAttribute('data-pillar');
+    return () => root.removeAttribute('data-pillar');
+  }, [pillar]);
   const currentGroup = NAV_GROUPS.find((g) => g.id === currentPage?.group);
 
   return (
@@ -319,10 +353,10 @@ export default function Shell(props: Props) {
                 {groups.map((group) => {
                   const list = pages.filter((p) => p.group === group.id);
                   if (group.id === 'home') {
-                    return list.map((p) => <NavLink key={p.id} page={p.id} label={p.label} icon={p.icon} active={route.page === p.id} />);
+                    return <div key={group.id} className="side-home" data-pillar={group.id}>{list.map((p) => <NavLink key={p.id} page={p.id} label={p.label} icon={p.icon} active={route.page === p.id} />)}</div>;
                   }
                   return (
-                    <div key={group.id} className="side-section">
+                    <div key={group.id} className="side-section" data-pillar={group.id}>
                       <div className="side-section-label">
                         <span>{group.label}</span>
                       </div>
@@ -367,6 +401,8 @@ export default function Shell(props: Props) {
               </header>
 
               <main ref={main} className="content" id="main-content" tabIndex={-1}>
+                <UpdateBanner status={update} serverVersion={serverVersion} onStatus={setUpdate} focus={updateFocus} />
+                <RestartedBar />
                 {outdated && (
                   <div className="update-bar" role="status">
                     <Icon name="sync" />
@@ -391,6 +427,7 @@ export default function Shell(props: Props) {
                 {remote.state === 'loading' && <PageLoading label={`Connecting to ${shown?.name ?? 'the environment'}…`} />}
                 {remote.state === 'error' && (
                   <div className="page">
+                    <StartAx connection={shown} onStarted={props.onRetry} />
                     <div className="settings-toast settings-toast--err" role="alert"><strong>{shown?.name ?? 'The environment'} is unavailable.</strong> {remote.message}</div>
                     <div className="admin-actions">
                       <button type="button" className="btn" onClick={props.onRetry}>Try again</button>
@@ -402,6 +439,8 @@ export default function Shell(props: Props) {
                 {active && store && (
                   <ActiveConnectionContext.Provider value={active}>
                     <StoreContext.Provider value={store}>
+                     <ProjectRepoProvider enabled={names.includes('ax_status')}>
+                      {names.includes('ax_answer') && <ModelJobs />}
                       {visitedPages.filter((id) => pageIds.includes(id)).map((id) => (
                         <PageFrame key={`${active.id}:${id}`} id={id} active={id === route.page} item={id === route.page ? route.item : items[id] ?? null} go={go} replace={replace}>
                           <ErrorBoundary fallbackTitle="This view failed to render">
@@ -410,6 +449,7 @@ export default function Shell(props: Props) {
                         </PageFrame>
                       ))}
                       {palette && <Palette store={store} pages={pages.map((p) => ({ id: p.id, label: p.label, icon: p.icon, hint: p.hint, section: NAV_GROUPS.find((g) => g.id === p.group)?.label ?? '' }))} go={go} mode={mode} setMode={setMode} onClose={() => setPalette(false)} onSettings={() => setSettings(true)} />}
+                     </ProjectRepoProvider>
                     </StoreContext.Provider>
                   </ActiveConnectionContext.Provider>
                 )}
@@ -418,7 +458,13 @@ export default function Shell(props: Props) {
               <footer className="foot" aria-label="Connection status">
                 {ready && (
                   <>
-                    <span>{ready.info.serverName || 'Ax'} {ready.info.serverVersion}</span>
+                    <span data-testid="ax-version">{ready.info.serverName || 'Ax'} {ready.info.serverVersion}</span>
+                    {ready.info.adminVersion && <span data-testid="admin-version">AX Admin {ready.info.adminVersion}</span>}
+                    {updateBadge && (
+                      <button type="button" className="foot-update" data-testid="update-badge" onClick={() => setUpdateFocus((n) => n + 1)} title="Show the update">
+                        <Icon name="arrow-circle-up" /> {updateBadge}
+                      </button>
+                    )}
                     <span>{tools.length} tools</span>
                     <span data-testid="access-level">{access} access</span>
                     <span className="foot-right mono">MCP {ready.info.protocolVersion}</span>
@@ -444,10 +490,22 @@ export default function Shell(props: Props) {
   );
 }
 
+/** How a navigation icon moves when its item is clicked; an icon not listed pops. */
+const NAV_MOTION: Record<string, string> = {
+  'settings-gear': 'spin', history: 'spin-back', compass: 'spin', rocket: 'launch', play: 'nudge', output: 'nudge',
+  search: 'swing', tools: 'swing', law: 'swing', pulse: 'beat', flame: 'beat', lightbulb: 'beat', plug: 'nudge',
+  'debug-disconnect': 'swing', calendar: 'flip', book: 'flip', files: 'flip', checklist: 'flip', 'credit-card': 'flip',
+  graph: 'rise', dashboard: 'rise', database: 'rise', server: 'rise', 'server-environment': 'rise', 'server-process': 'rise',
+  home: 'hop', hubot: 'hop', 'mortar-board': 'hop', unlock: 'swing',
+};
+
 function NavLink({ page, label, icon, active }: { page: PageId; label: string; icon: string; active: boolean }) {
+  // Counts clicks: a new key remounts the icon, which starts its animation again.
+  const [taps, setTaps] = useState(0);
   return (
-    <a href={hashFor(page)} className={`side-link${active ? ' side-link--active' : ''}`} aria-current={active ? 'page' : undefined}>
-      <Icon name={icon} />
+    <a href={hashFor(page)} className={`side-link${active ? ' side-link--active' : ''}`} aria-current={active ? 'page' : undefined}
+      onClick={() => setTaps((n) => n + 1)}>
+      <Icon key={taps} name={icon} className={taps ? `nav-motion nav-motion--${NAV_MOTION[icon] ?? 'pop'}` : ''} />
       <span>{label}</span>
     </a>
   );
@@ -523,5 +581,36 @@ function Palette({ store, pages, go, mode, setMode, onClose, onSettings }: {
     if (pages.some((p) => p.id === 'shared-rules')) void store.fetch('ax_rules', {}).catch(() => {});
     if (pages.some((p) => p.id === 'shared-skills')) void store.fetch('ax_skill', {}).catch(() => {});
   }, [store, pages]);
-  return <CommandPalette commands={commands} onClose={onClose} />;
+  // With an answer model on, the palette also asks ax: the text opens a new chat on History.
+  const { id: connectionId } = useActiveConnection();
+  const [modelOn, setModelOn] = useState(false);
+  useEffect(() => {
+    let live = true;
+    if (pages.some((p) => p.id === 'memory-history')) void answerStatus(connectionId).then((st) => { if (live) setModelOn(st?.available === true); });
+    return () => { live = false; };
+  }, [connectionId, pages]);
+  const onAsk = useCallback((text: string) => {
+    // A new chat: what History kept from an earlier one goes.
+    try { window.sessionStorage.removeItem('ax-admin.chat.history'); } catch { /* blocked storage: History starts a chat anyway */ }
+    go('memory-history', text);
+  }, [go]);
+  return <CommandPalette commands={commands} onClose={onClose} onAsk={modelOn ? onAsk : null} />;
+}
+
+/** ax-admin restarted under this page and a fresh request token did not help: say so, with a reload. */
+function RestartedBar() {
+  const [restarted, setRestarted] = useState(false);
+  useEffect(() => {
+    const on = () => setRestarted(true);
+    window.addEventListener(ADMIN_RESTARTED, on);
+    return () => window.removeEventListener(ADMIN_RESTARTED, on);
+  }, []);
+  if (!restarted) return null;
+  return (
+    <div className="update-bar" role="alert" data-testid="admin-restarted">
+      <Icon name="refresh" />
+      <span><strong>AX Admin restarted.</strong> Reload the page to go on; what you changed here is kept where it was saved.</span>
+      <button type="button" className="btn btn-sm" onClick={() => window.location.reload()}>Reload</button>
+    </div>
+  );
 }

@@ -1,0 +1,45 @@
+---
+id: ax-admin-infinite-scroll
+level: CRITICAL
+alwaysApply: false
+globs: ["crates/ax-admin/web-ui/src/**"]
+triggers: ["ax-admin","admin","list","lijst","table","tabel","scroll","oneindig scrollen","infinite scroll","virtual list","virtueel","paging"]
+tags: ["captured","ax-admin","ui"]
+priority: 80
+enabled: true
+status: approved
+scope: project
+---
+
+# Every list in AX Admin is a virtual list
+
+Captured from the owner on 2026-12-11: "neem dan even op dat oneindig scrollen voor alle lijsten geldt."
+
+Sharpened by the owner on 2026-12-12: "ik wil dat alle lijsten paging hebben, en dan bedoel ik niet paging met nummertjes per pagina, maar dat ik infinite scroll heb, dat wanneer ik ga scrollen dat hij niet data gaat ophalen, maar dat ik gewoon door alles in één keer kan scrollen en dat hij enkel de pagina die getoond moet worden dan ophaalt. dat moet binnen alle lijsten binnen de applicatie gebeuren, zodat het scrollen nog sneller gaat."
+
+In short: no page numbers, no "load more", and no list that grows page after page while you scroll. You scroll through everything at once, and only the page on screen is fetched.
+
+## Required
+
+1. **The scrollbar spans the whole list from the start.** The server tells the total (`total` beside `offset`/`limit`), and the list is as tall as all its rows from the first answer on.
+2. **Only the rows in view are drawn**, plus a small overscan.
+3. **Only the window in view is fetched**, with `offset` and `limit`, and kept in a range cache, so scrolling back fetches nothing again.
+4. **A jump goes straight to its window.** Dragging the scrollbar or <kbd>End</kbd> fetches only the window where the scroll stops, never the pages in between. Placeholder rows hold the place while it loads.
+5. **Never** page numbers, a **Load more** / **Show more** button, `ScrollEnd`, `useGrowing`, `useMorePages` or any list that appends page after page.
+6. **Selection, the arrow keys, the context menu, hover cards and row links keep working**, also into rows that are not fetched yet.
+7. **Sorting and filters reset the window**: back to the top, a new total, a new cache. A list that gets new rows at the top (the Call log, Runs) is pinned to its newest row (`useHeldPin`): new rows join only while the top is in view, otherwise the list offers **Show newer calls**, so rows in view do not move.
+8. **The scrollbar stays under the cursor.** Reported by the owner on 2026-12-12 after a drag over 37,323 calls: "als ik aan de scrollbar sleep aan de rechterzijde, dan blijft die niet plakken aan mijn cursor … als ik vanaf bovenaan scroll, blijft ie halverwege steken." So the height of a list is fixed by its count: spacers are `index × rowPx` (`measure: 'rows'` locks one row height per list), rows that differ inside the window are taken up by the spacer below, and **nothing changes the height or sets `scrollTop` while the list is scrolled or its thumb is held**. A list of rows that really differ (the weeks of History) takes in measured heights only once the scroll rests. A drag to the bottom ends on the last row.
+
+## Use the shared parts, never a new mechanism
+
+- `useRangeSource({ key, pageSize, load(offset, limit), seed })` with `useVirtualWindow` (`ui/VirtualList.tsx`) for a list the server holds; render `rangeOf(win.start, win.end)` between the two spacer rows, `source.row(i)` or a placeholder row.
+- `DataTable` (`components/DataTable.tsx`) for a table: virtual over the rows it holds, or pass `source` (a `useRangeSource`) for a server-side window.
+- `useVirtualItems(items)` / `<VirtualItems items>{(shown, first) => …}</VirtualItems>` for a list the page already holds in memory; it is drawn whole up to `DRAWN_WHOLE` (80) rows and a window at a time above that.
+- Window maths and the range cache live in `virtualModel.ts`, with unit tests.
+- A backend call that feeds a list takes `offset` and answers `total` (backward compatible: without `offset` it answers as before).
+
+A set that is small by nature (navigation, the parts of one row, a chart legend, a form's problems, the settings of one group) carries a comment with its reason on the line of the `.map(` or the two above it: `{/* fixed-list: <reason> */}`.
+
+## Enforced
+
+`crates/ax-admin/web-ui/src/virtualLists.test.ts` (part of `npm test`) finds every `.map(` that renders `<tr>`, `<li>` or row components in `pages/`, `components/` and `ui/`, and fails for one that is not a virtual window, `useVirtualItems` / `<VirtualItems>` or a `fixed-list` with a reason. It also fails on any `ScrollEnd`, `useGrowing`, `useMorePages`, `<Growing>` or a "Load more …" button. `e2e/virtual-lists.spec.ts` seeds 37,500 calls, 10,000 memories and 2,000 sessions and checks a full-height scrollbar, that a drag to the end fetches only the last window, and that the page holds only a screenful of rows. It also drags the native scrollbar with the mouse on the Call log, Vault, Sessions and History: at every step the thumb must follow the cursor at one fixed ratio, the list must keep its height, and the drag must end at `scrollHeight - clientHeight`.

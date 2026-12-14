@@ -24,7 +24,7 @@ The command fails for an archive that the Release workflow did not build, or tha
 | Containers | Sigstore signature of every `ghcr.io/garywenneker/ax-slim` image | You, with `cosign verify` |
 | macOS | An ad-hoc signature on the program | macOS, to run it on Apple silicon. Gatekeeper does not trust it: that needs a paid Apple Developer ID. The installers download with curl, which macOS does not quarantine, so the program starts |
 
-The Windows programs carry no Authenticode signature, so Windows SmartScreen can warn about a file downloaded in a browser. The installers (`install-slim.ps1`, `install-admin.ps1`) download with PowerShell and check the archive against the release's `SHA256SUMS`.
+The Windows programs carry no Authenticode signature, so Windows SmartScreen can warn about a file downloaded in a browser. The installer (`install-slim.ps1`) downloads with PowerShell and check the archive against the release's `SHA256SUMS`.
 
 The Release workflow checks every signature and attestation before it uploads a release, and checks the uploaded `SHA256SUMS` again before it publishes; a signature that does not verify stops the release.
 
@@ -45,7 +45,7 @@ cosign verify-blob ax-slim-linux-x64.tar.gz \
 
 ## What the installers check
 
-`install-slim.sh`, `install-slim.ps1`, `install-admin.sh` and `install-admin.ps1` always check the download against the release's `SHA256SUMS`. The environment variable `AX_VERIFY` sets the signature check on top of that:
+`install-slim.sh` and `install-slim.ps1` always check the download against the release's `SHA256SUMS`. The environment variable `AX_VERIFY` sets the signature check on top of that:
 
 | `AX_VERIFY` | What happens |
 |---|---|

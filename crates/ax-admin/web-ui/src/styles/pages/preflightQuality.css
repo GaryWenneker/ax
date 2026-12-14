@@ -1,0 +1,77 @@
+/* Preflight quality: the page scrolls; the calls are a virtual list with a height of its own. */
+.pq-page > .pq-list-card { display: flex; flex-direction: column; }
+/* The call list grows with the page and scrolls with it: no scrollbar of its own. */
+.pq-page .pq-list-card > .pq-body { flex: 0 0 auto; height: auto; }
+.pq-page .pq-list-card .pq-scroll { overflow: visible; height: auto; max-height: none; flex: 0 0 auto; }
+.pq-list-card > .pq-body, .pq-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.pq-controls { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+.pq-c-time { white-space: nowrap; }
+.pq-c-prompt { max-width: 460px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pq-c-prompt .log-flag { margin-left: 6px; }
+.pq-row:focus-visible td { outline: none; background: var(--bg-hover); }
+
+.pq-score { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.pq-score--ok { color: var(--ok); }
+.pq-score--warn { color: var(--warn); }
+.pq-score--danger { color: var(--danger); }
+.pq-score--none { color: var(--text-dim); }
+
+/* Series colours: the theme's status and accent hues, in a fixed order. */
+.pq-series-0 { --pq-c: var(--accent); }
+.pq-series-1 { --pq-c: var(--info); }
+.pq-series-2 { --pq-c: var(--warn); }
+.pq-series-3 { --pq-c: var(--ok); }
+.pq-series-4 { --pq-c: var(--danger); }
+.pq-series-5 { --pq-c: var(--text-hi); }
+.pq-line { fill: none; stroke: var(--pq-c); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; pointer-events: none; }
+.pq-dot { fill: var(--pq-c); pointer-events: none; }
+.pq-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; background: var(--pq-c); flex-shrink: 0; }
+
+.pq-detail { gap: 14px; min-width: 0; }
+.pq-detail pre, .pq-detail .code { max-width: 100%; overflow-x: auto; }
+.pq-section h4 { display: flex; align-items: center; gap: 6px; margin: 0 0 6px; font-size: var(--fs-sm, 13px); color: var(--text-hi); }
+.pq-items { list-style: none; margin: 0; padding: 0; }
+.pq-item {
+  display: grid; grid-template-columns: 18px 110px minmax(0, 1fr) auto 80px; align-items: center; gap: 8px;
+  padding: 5px 6px; border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent); font-size: 12px;
+}
+.pq-item--missing { grid-template-columns: 120px minmax(0, 1fr) auto; }
+.pq-item-id { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.pq-item-kind { color: var(--text-dim); }
+.pq-item.is-used .pq-item-state { color: var(--ok); }
+.pq-item.is-unused .pq-item-state { color: var(--danger); }
+.pq-item.is-meta { opacity: 0.6; }
+.pq-item .log-flag { margin-left: 6px; }
+.pq-reply { max-height: 320px; overflow: auto; }
+
+/* Overview tile */
+.pq-tile { display: flex; flex-direction: column; gap: 6px; }
+.pq-spark { display: block; width: 100%; height: 36px; }
+.pq-spark path { fill: none; stroke: var(--accent); stroke-width: 1.5; }
+
+/* Rule violations: emoji */
+.pq-c-session { white-space: nowrap; max-width: 280px; overflow: hidden; text-overflow: ellipsis; }
+
+/* Trend: gaps for slices without a score, a strip of calls per slice, and a note on what it can show. */
+.pq-trend-body { padding-top: 4px; }
+.pq-trend-card .pq-chart-plot { min-height: 340px; height: 340px; }
+.pq-bridge { fill: none; stroke: var(--pq-c); stroke-width: 1.5; stroke-dasharray: 3 4; opacity: 0.55; pointer-events: none; }
+.pq-calls-bar { fill: color-mix(in srgb, var(--text-dim) 45%, transparent); }
+.pq-scored-bar { fill: var(--accent); }
+.pq-swatch--scored { background: var(--accent); }
+.pq-swatch--calls { background: color-mix(in srgb, var(--text-dim) 35%, transparent); }
+.pq-trend-note { margin: 0; max-width: 110ch; line-height: 1.5; }
+.pq-empty-note { font-size: 12px; }
+/* The metric and grouping switches wrap under the title on a narrow card instead of running past its edge. */
+.pq-trend-card > .card-head { flex-wrap: wrap; }
+.pq-trend-card > .card-head > .card-head-text { flex: 1 1 260px; min-width: 0; }
+.pq-trend-card > .card-head > .card-actions { flex-wrap: wrap; flex-shrink: 1; min-width: 0; }
+
+/* Try a prompt */
+.pq-probe { display: grid; gap: var(--space-3, 12px); }
+.pq-probe-form { display: grid; gap: var(--space-2, 8px); }
+.pq-probe .pq-probe-input { flex: none; width: 100%; min-height: 84px; resize: vertical; }
+.pq-probe-actions { display: flex; align-items: center; gap: var(--space-3, 12px); }
+.pq-probe-result { display: grid; gap: var(--space-3, 12px); min-width: 0; }
+.pq-probe-blocks { display: flex; flex-wrap: wrap; gap: 6px; }
+.pq-probe-inject { max-height: 420px; overflow: auto; }

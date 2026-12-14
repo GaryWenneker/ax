@@ -8,6 +8,8 @@ import {
 import { useToast } from '../store/hooks';
 import Icon from '../ui/Icon';
 import { Head, Problem, useAccess, type Ask } from './settingsAccess';
+import Code from '../components/Code';
+import { VirtualItems } from '../ui/VirtualList';
 
 export const REVIEW_SECTION = 'policy-review';
 
@@ -60,10 +62,10 @@ export function ReviewPanel() {
         <>
           <p className="stg-panel-about" data-testid="review-summary">{queueSummary(rows)}</p>
           {rows.length > 0 && (
-            <table className="stg-table" data-testid="review-queue">
+            <VirtualItems items={rows} what="items">{(shown) => (<table className="stg-table" data-testid="review-queue">
               <thead><tr><th scope="col">Item</th><th scope="col">From</th><th scope="col">Effect</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
               <tbody>
-                {rows.map((row) => {
+                {shown.map((row) => {
                   const effect = effectLabel(row.effect);
                   return (
                     <tr key={`${row.kind}:${row.id}`}>
@@ -75,7 +77,7 @@ export function ReviewPanel() {
                   );
                 })}
               </tbody>
-            </table>
+            </table>)}</VirtualItems>
           )}
           {invalid.length > 0 && (
             <div className="stg-banner stg-banner--warn" role="alert" data-testid="review-invalid">
@@ -102,12 +104,12 @@ export function ReviewPanel() {
               {item.current !== null && (
                 <div>
                   <h3 className="stg-sub">Active now</h3>
-                  <pre className="stg-review-text" data-testid="review-current" tabIndex={0}>{item.current}</pre>
+                  <Code className="stg-review-text" data-testid="review-current" tabIndex={0} text={item.current} language="markdown" />
                 </div>
               )}
               <div>
                 <h3 className="stg-sub">Received</h3>
-                <pre className="stg-review-text" data-testid="review-incoming" tabIndex={0}>{item.incoming}</pre>
+                <Code className="stg-review-text" data-testid="review-incoming" tabIndex={0} text={item.incoming} language="markdown" />
               </div>
             </div>
             <div className="acc-actions">

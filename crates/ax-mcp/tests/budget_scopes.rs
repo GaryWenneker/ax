@@ -81,12 +81,15 @@ fn usage<'a>(answer: &'a Value, scope: &str, period: &str, key: &str) -> &'a Val
 #[tokio::test]
 async fn limits_set_takes_and_limits_returns_scoped_limits() {
     let p = Project::new().await;
-    let set = p
-        .ok(
-            json!({"action": "limitsSet", "body": {"scope": "agent", "target": "helper",
-            "period": "week", "maxCostUsd": 5, "perRunDefaultUsd": 1}}),
-        )
+    let limit = json!({"action": "limitsSet", "body": {"scope": "agent", "target": "helper",
+        "period": "week", "maxCostUsd": 5, "perRunDefaultUsd": 1}});
+    // A limit names a stored agent.
+    let unknown = p.call(limit.clone()).await.unwrap_err();
+    assert!(unknown.contains("agent helper was not found"), "{unknown}");
+    p.ok(json!({"action": "agentSave", "create": true,
+        "body": {"id": "helper", "name": "helper", "vendor": "claude"}}))
         .await;
+    let set = p.ok(limit).await;
     assert_eq!(set["limits"][0]["scope"], "agent", "{set}");
     assert_eq!(
         p.ax_json()["budget"]["orchestrationLimits"],

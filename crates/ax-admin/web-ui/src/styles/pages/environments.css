@@ -1,0 +1,69 @@
+/* The Environments page and its card on the connect screen. */
+.env-body { display: flex; flex-direction: column; gap: 12px; }
+.env-folder { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.env-folder code, .env-facts code { font-family: var(--font-mono, monospace); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.env-badges { display: inline-flex; gap: 4px; flex-wrap: wrap; align-items: center; }
+.env-actions { display: inline-flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; align-items: center; }
+.env-health { font-family: var(--font-mono, monospace); color: var(--text-dim); }
+.env-health--ok { color: var(--ok, var(--text)); }
+.env-subtitle { margin: 8px 0 4px; font-size: var(--fs-sm); font-weight: 600; color: var(--text); }
+.env-found { display: flex; flex-direction: column; gap: 6px; }
+.env-detail { display: flex; flex-direction: column; gap: 14px; }
+.env-facts { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 0; }
+.env-facts dt { color: var(--text-dim); font-size: var(--fs-sm); }
+.env-facts dd { margin: 0; }
+.env-wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
+.env-managed { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 6px; }
+.env-managed p { margin: 0; }
+.env-form { display: flex; flex-direction: column; gap: 14px; padding: 16px 24px 24px; overflow-y: auto; }
+.env-form .settings-input { width: 100%; box-sizing: border-box; }
+.env-form .env-port .settings-input { width: 10ch; }
+.env-form .admin-field { display: flex; flex-direction: column; gap: 4px; }
+.env-port { display: flex; gap: 6px; align-items: center; }
+.admin-setup-where { margin: 0; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; color: var(--text-dim); font-size: var(--fs-sm); }
+.admin-setup-where code { color: var(--text); }
+.env-connect-body { padding: 16px 24px 24px; overflow-y: auto; }
+/* Text, toasts and headings line up with the card title; lists bleed to the card's edges. */
+.env-body { padding-bottom: var(--card-pad-y); }
+.env-body > .settings-toast, .env-body > .hint, .env-body > .env-intro, .env-found-head { margin-left: var(--card-pad-x); margin-right: var(--card-pad-x); }
+.env-intro { margin: 0; color: var(--text-dim); font-size: var(--fs-sm); max-width: 72ch; }
+.env-card--compact > .card-head { flex-wrap: wrap; align-items: center; }
+.env-card--compact > .card-head .card-actions { margin-left: auto; flex-wrap: wrap; justify-content: flex-end; }
+.env-found { gap: 8px; }
+.env-found-head { display: flex; flex-direction: column; gap: 2px; padding-top: 4px; }
+.env-found-head .env-subtitle { margin: 0; }
+.env-found-head .hint { margin: 0; }
+.env-file { margin-top: 0; margin-bottom: 0; }
+.env-icon-btn { padding: 0; min-width: var(--control-h-sm); justify-content: center; }
+
+/* The rows of the narrow list: the row look of the other AX Admin lists. */
+.env-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.env-row { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 12px; padding: 12px var(--card-pad-x); border-top: 1px solid var(--border); }
+.env-row:hover { background: var(--bg-hover); }
+.env-row-icon { padding-top: 2px; color: var(--accent-text); }
+.env-row--stopped .env-row-icon { color: var(--text-dim); }
+.env-row-body { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.env-row-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 6px 12px; }
+.env-row-name { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 220px; }
+.env-row-title { color: var(--text-hi); font-weight: 600; overflow-wrap: anywhere; }
+.env-row-where { font-family: var(--font-mono, monospace); font-size: var(--fs-xs); color: var(--text-dim); overflow-wrap: anywhere; }
+.env-row-head > .env-badges { flex-wrap: nowrap; flex-shrink: 0; align-items: center; }
+.env-meta { display: flex; flex-wrap: wrap; gap: 2px 18px; margin: 0; font-size: var(--fs-xs); }
+.env-meta > div { display: inline-flex; gap: 6px; align-items: baseline; }
+.env-meta dt { color: var(--text-dim); }
+.env-meta dd { margin: 0; color: var(--text); font-family: var(--font-mono, monospace); }
+.env-meta dd.env-health--ok { color: var(--ok, var(--text)); }
+.env-row-note { margin: 0; color: var(--text-dim); font-size: var(--fs-sm); }
+.env-row-actions { display: flex; align-items: center; gap: 4px; justify-content: space-between; }
+.env-row-actions .env-actions { justify-content: flex-start; }
+
+/* Stopped servers that announced themselves earlier: folded below the ones that run. */
+.env-stopped > summary { display: flex; align-items: center; gap: 8px; padding: 10px var(--card-pad-x); cursor: pointer; list-style: none; color: var(--text); font-size: var(--fs-sm); border-top: 1px solid var(--border); }
+.env-stopped > summary::-webkit-details-marker { display: none; }
+.env-stopped > summary .codicon { color: var(--text-dim); }
+.env-stopped > summary::after { content: ''; margin-left: auto; width: 7px; height: 7px; border-right: 1.5px solid var(--text-dim); border-bottom: 1.5px solid var(--text-dim); transform: rotate(-45deg); transition: transform var(--t-fast); }
+.env-stopped[open] > summary::after { transform: rotate(45deg); }
+.env-stopped > summary:hover { background: var(--bg-hover); }
+.env-stopped > summary:focus-visible { outline: 2px solid var(--accent-text); outline-offset: -2px; }
+.env-stopped-why { color: var(--text-dim); }
+@media (prefers-reduced-motion: reduce) { .env-stopped > summary::after { transition: none; } }

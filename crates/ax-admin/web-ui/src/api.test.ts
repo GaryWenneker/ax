@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { expandedPart, jsonObjectIn, stubId, withJsonText } from './api.ts';
+import { ApiError, callTool, expandedPart, isReuseHit, isStaleToken, jsonObjectIn, stubId, withJsonText } from './api.ts';
 
 test('a JSON text answer becomes the structured content', () => {
   const r = withJsonText({ text: '{"files":[{"path":"a.rs"}]}', structuredContent: null, isError: false });
@@ -36,4 +36,40 @@ test('the JSON object is found behind a staleness warning and before a footer', 
   assert.deepEqual(jsonObjectIn('{"a":1}'), { a: 1 });
   assert.equal(jsonObjectIn('# Report\n\nNo JSON here.'), null);
   assert.equal(jsonObjectIn('text then {broken'), null);
+});
+
+test('a reuse-cache note is recognised, so the page asks again with fresh: true', () => {
+  const hit = '[ax cache hit] tool=ax_search id=cc_8a8a2c0a6475fdd1 turn=0 original_tokens=730\nSame call already answered in this conversation.';
+  assert.equal(isReuseHit({ text: hit, structuredContent: null, isError: false }), true);
+  assert.equal(isReuseHit({ text: '{"results":[]}', structuredContent: { results: [] }, isError: false }), false);
+  assert.equal(isReuseHit({ text: hit, structuredContent: null, isError: true }), false);
+});
+
+test('a stale request token after an ax-admin restart is refreshed once and the call goes through', async () => {
+  const real = globalThis.fetch;
+  const seen: string[] = [];
+  let token = 'new';
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    const header = (init.headers as Record<string, string>)['x-ax-admin-csrf'] ?? '';
+    seen.push(`${init.method} ${url} ${header}`);
+    if (url === '/api/connections') return new Response(JSON.stringify({ csrf: token, connections: [] }), { status: 200 });
+    if (header !== 'new') return new Response(JSON.stringify({ code: 'forbidden', error: 'Missing or invalid request token; reload the page' }), { status: 403 });
+    return new Response(JSON.stringify({ text: 'ok', structuredContent: { ok: true }, isError: false }), { status: 200 });
+  }) as typeof fetch;
+  try {
+    const r = await callTool('c1', 'ax_status', {});
+    assert.equal(r.text, 'ok');
+    assert.deepEqual(seen.map((l) => l.split(' ')[0]), ['POST', 'GET', 'POST']);
+    // Still refused after a fresh token: a clear "restarted" error, not a tool failure.
+    token = 'other';
+    globalThis.fetch = (async (url: string) => (url === '/api/connections'
+      ? new Response(JSON.stringify({ csrf: token, connections: [] }), { status: 200 })
+      : new Response(JSON.stringify({ code: 'forbidden', error: 'Missing or invalid request token; reload the page' }), { status: 403 }))) as typeof fetch;
+    await assert.rejects(callTool('c1', 'ax_status', {}), (e: unknown) => e instanceof ApiError && e.code === 'admin_restarted');
+  } finally {
+    globalThis.fetch = real;
+  }
+  assert.equal(isStaleToken(403, { error: 'Missing or invalid request token; reload the page' }), true);
+  assert.equal(isStaleToken(403, { error: 'Not allowed' }), false);
+  assert.equal(isStaleToken(500, { error: 'request token' }), false);
 });

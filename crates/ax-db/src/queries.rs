@@ -531,12 +531,14 @@ impl QueryBuilder {
     /// own a node, so none can ever be asked for a snippet; counting them would
     /// report a permanent gap that no re-index can close.
     pub async fn source_store_coverage(&self) -> Result<(i64, i64), AxError> {
-        let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM file_contents")
-            .fetch_one(&self.pool)
-            .await
-            .map_err(|e| self.sql_err(e))?;
-        let expected: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM files WHERE language != 'unknown' AND size <= ?",
+        // Both sides count the same files. `file_contents` also holds the
+        // source of manifests (`Cargo.toml`, `package.json`: language
+        // `unknown`), which `expected` leaves out, so counting every stored row
+        // showed more stored than expected (2,110 of 2,041).
+        let (stored, expected): (i64, i64) = sqlx::query_as(
+            "SELECT COALESCE(SUM(EXISTS (SELECT 1 FROM file_contents c WHERE c.path = f.path)), 0),
+                    COUNT(*)
+             FROM files f WHERE f.language != 'unknown' AND f.size <= ?",
         )
         .bind(crate::source_store_cap_bytes() as i64)
         .fetch_one(&self.pool)
@@ -1361,6 +1363,7 @@ impl QueryBuilder {
         let resolution_unresolved = self.parse_metadata_u32("resolution_unresolved").await?;
 
         let (source_stored_files, source_expected_files) = self.source_store_coverage().await?;
+        let last_checked = self.last_index_check().await?;
 
         // Logical database size as SQLite sees it (includes pages still in the WAL).
         let db_size_bytes: i64 = sqlx::query_scalar(
@@ -1382,6 +1385,7 @@ impl QueryBuilder {
             source_expected_files,
             db_size_bytes,
             last_updated,
+            last_checked,
             unresolved_ref_count: Some(unresolved_ref_count),
             resolution_total,
             resolution_resolved,

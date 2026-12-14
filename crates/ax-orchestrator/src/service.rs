@@ -39,6 +39,9 @@ use crate::{events, schedule, sources, workflow};
 /// The key of the one lease row of a project.
 const LEASE_KEY: &str = "service";
 
+/// How often a supervisor whose service is switched off reads the setting.
+const OFF_POLL: Duration = Duration::from_millis(500);
+
 /// How one supervisor runs. [`ServiceOptions::new`] holds the defaults.
 #[derive(Clone)]
 pub struct ServiceOptions {
@@ -617,9 +620,17 @@ async fn supervise(
             state
         };
         shared.set_state(next);
+        // While the service is switched off nothing is renewed, so the setting
+        // is read more often: a module turned on again runs within half a second
+        // instead of a whole tick.
+        let wait = if wanted {
+            shared.options.tick
+        } else {
+            shared.options.tick.min(OFF_POLL)
+        };
         tokio::select! {
             _ = stopped.changed() => break,
-            _ = tokio::time::sleep(shared.options.tick) => {}
+            _ = tokio::time::sleep(wait) => {}
         }
     }
     // Stopping: the worker pool drains while the lease is still renewed, so no

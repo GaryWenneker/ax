@@ -23,6 +23,8 @@ A **surprising connection** is an edge whose endpoints sit in **different commun
 
 ## CLI
 
+![ax insights in a terminal: god nodes and communities](/screenshots/cli-insights.png)
+
 ```bash
 # Print insights as text (or --json)
 ax insights
@@ -51,6 +53,8 @@ Agents get the same analysis without shelling out:
 Use `ax_insights` for a fast architectural overview before diving into a large unfamiliar codebase, and `ax_report` when you want a durable, shareable summary.
 
 ## ax-admin
+
+![ax-admin: the Architecture map](/screenshots/ax-admin-page-code-architecture.png)
 
 The **Insights** view of the **Architecture** page in [ax-admin](/guides/remote-admin/) shows the same analysis for the environment it is connected to: the subsystems, the most connected symbols and the architecture report. It appears when the connected server offers `ax_insights` and `ax_report`. From there, the **Nodes** page opens the source, callers, callees and impact of one symbol.
 

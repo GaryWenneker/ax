@@ -16,6 +16,8 @@ pub struct RememberArgs {
     pub when: Option<String>,
     pub operation_id: Option<String>,
     pub json: bool,
+    /// Also add the title as a dated line to this project memory note.
+    pub topic: Option<String>,
 }
 
 pub async fn run_remember(args: RememberArgs) -> Result<(), String> {
@@ -31,6 +33,7 @@ pub async fn run_remember(args: RememberArgs) -> Result<(), String> {
         when,
         operation_id,
         json,
+        topic,
     } = args;
     let root = resolve_project_root(None);
     let text = if confirm.is_none() && purge.is_none() {
@@ -94,6 +97,13 @@ pub async fn run_remember(args: RememberArgs) -> Result<(), String> {
         return Ok(());
     }
     let text = text.unwrap_or_default();
+    if text.trim().is_empty() {
+        let msg = "memory body is empty: give the text to remember".to_string();
+        trace.finish_err(&msg);
+        return Err(msg);
+    }
+    // As over MCP: a credential in the text is replaced before it is stored.
+    let text = ax_utils::redact::redact_text(&text);
     let mut tags = tags;
     if let Some(when) = when {
         if let Some(clause) = ax_memory::parse_when(&when) {
@@ -156,6 +166,12 @@ pub async fn run_remember(args: RememberArgs) -> Result<(), String> {
         Some(&root),
         format!("remember ok id={} kind={}", row.id, row.kind),
     );
+    if let Some(topic) = topic.as_deref().filter(|t| !t.trim().is_empty()) {
+        let note = ax_memory::project_notes::append(&root, topic, &row.title, "")?;
+        if !json {
+            println!("Added to project memory note {}.", note.topic);
+        }
+    }
     let suggestions = ax_memory::suggested_triggers(&row.title, &row.files, &row.body, &triggers);
     let summary = format!("Remembered [{}] {}", row.kind, row.title);
     trace.finish_ok(&summary);
@@ -247,22 +263,214 @@ pub async fn run_capture_git(limit: Option<u32>, quiet: bool, json: bool) -> Res
         );
     } else {
         println!(
-            "Git capture: {} commits scanned, {} new memories, {} already captured, {} trivial skipped.",
-            result.scanned, result.captured, result.skipped_existing, result.skipped_trivial
+            "Git capture: {} commits scanned, {} new memories, {} already captured ({} got details added), {} trivial skipped.",
+            result.scanned,
+            result.captured,
+            result.skipped_existing,
+            result.upgraded,
+            result.skipped_trivial
         );
+    }
+    Ok(())
+}
+
+/// The period and, for a conversation search, the session and entry kind of `ax history`.
+#[derive(Default)]
+pub struct HistoryRange {
+    pub since: Option<String>,
+    pub until: Option<String>,
+    pub conversations: bool,
+    pub session: Option<String>,
+    pub kind: Option<String>,
+    /// Every project and folder.
+    pub all: bool,
+    /// Import Claude Code chats first.
+    pub import_chats: bool,
+    pub agent: Option<String>,
+    pub folder: Option<String>,
+    pub commit: Option<String>,
+    /// Only this session or chat, for the overview and topic answers.
+    pub from_session: Option<String>,
+}
+
+/// Where a folder's chats are kept, for imports.
+pub(crate) fn chat_place_of(dir: &std::path::Path) -> (std::path::PathBuf, Option<String>) {
+    ax_context::directory::chat_place(dir)
+}
+
+/// How long `ax history` may spend on the automatic chat import.
+const AUTO_CHAT_IMPORT_BUDGET: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// `ax history import --vendor <v|all>`: the chats of the agents on this machine,
+/// only what is not kept yet. The same fields as MCP `ax_history action=import`
+/// (`--sources` / `--dry-run`: `action=sources`).
+pub async fn run_chat_import(
+    vendor: Option<&str>,
+    dry_run: bool,
+    since: Option<&str>,
+    project: Option<&std::path::Path>,
+    json: bool,
+    quiet: bool,
+) -> Result<(), String> {
+    use ax_usage::chat_sources as cs;
+    let project = project.map(|p| p.display().to_string());
+    let options =
+        ax_mcp::tools::chat_import_options(vendor, dry_run, since, project.as_deref(), now_ms())?;
+    let home = cs::SourceHome::detect().ok_or("no home folder to find agent chats in")?;
+    let report = cs::import_chats(&home, &options, &chat_place_of).await?;
+    if quiet {
+        return Ok(());
+    }
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string(&report).map_err(|e| e.to_string())?
+        );
+    } else {
+        println!("{}", cs::format_report(&report));
+    }
+    Ok(())
+}
+
+/// `ax history import <export>`: a claude.ai data export into the projects it is about.
+pub async fn run_history_import(
+    export: std::path::PathBuf,
+    project: Option<std::path::PathBuf>,
+    dry_run: bool,
+    json: bool,
+) -> Result<(), String> {
+    let project = match project {
+        Some(path) => {
+            let path = path
+                .canonicalize()
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            if ax_usage::history_db_path(&path).is_none() {
+                return Err(format!(
+                    "{} is not an ax project (no .ax folder); run ax init there first",
+                    path.display()
+                ));
+            }
+            Some(path)
+        }
+        None => None,
+    };
+    let report =
+        ax_usage::claude_ai_import::import_export(&export, project.as_deref(), dry_run).await?;
+    if json {
+        println!("{}", serde_json::to_string(&report).unwrap_or_default());
+    } else {
+        println!("{}", ax_usage::claude_ai_import::format_report(&report));
     }
     Ok(())
 }
 
 pub async fn run_history(
     query: Option<String>,
-    since: Option<String>,
+    range: HistoryRange,
     limit: Option<u32>,
     id: Option<String>,
     depth: String,
     json: bool,
 ) -> Result<(), String> {
     let root = resolve_project_root(None);
+    let now = now_ms();
+    if range.import_chats {
+        run_chat_import(
+            Some("all"),
+            false,
+            range.since.as_deref(),
+            None,
+            json,
+            false,
+        )
+        .await?;
+        if query.is_none() && id.is_none() {
+            return Ok(());
+        }
+    } else {
+        // Chats the hooks missed (another agent, a folder without hooks) are found too;
+        // a long first backfill stops after a while and the next run goes on.
+        let deadline = std::time::Instant::now() + AUTO_CHAT_IMPORT_BUDGET;
+        let _ = ax_usage::chat_sources::import_new_chats(&chat_place_of, Some(deadline)).await;
+    }
+    let plan = if id.is_some() {
+        None
+    } else {
+        Some(ax_usage::work_overview::plan_history(
+            query.as_deref(),
+            range.since.as_deref(),
+            range.until.as_deref(),
+            now,
+        )?)
+    };
+    if plan.is_some() && !range.conversations {
+        // The same answer as MCP ax_history gives, with the same filters.
+        let ax = ax_core::Ax::open(&root).await.map_err(|e| e.to_string())?;
+        ax_mcp::tools::register_topic_embedder();
+        let ask = ax_usage::work_overview::HistoryAsk {
+            query: query.clone(),
+            since: range.since.clone(),
+            until: range.until.clone(),
+            limit: limit.map(|n| n as usize),
+            archive: ax_memory::Depth::parse(&depth)? == ax_memory::Depth::Archive,
+            now_ms: now,
+            agent: range.agent.clone(),
+            session: range.from_session.clone(),
+            folder: range.folder.clone(),
+            commit: range.commit.clone(),
+        };
+        let answer =
+            ax_usage::work_overview::answer_history(ax.db_pool(), ax.project_root(), &ask).await?;
+        if json {
+            println!("{}", answer.value);
+        } else {
+            println!("{}", answer.text);
+        }
+        return Ok(());
+    }
+    if let Some(ax_usage::work_overview::HistoryPlan::Overview { since_ms, until_ms }) = plan {
+        if !range.conversations {
+            let limit = limit.unwrap_or(500).clamp(1, 2000) as usize;
+            // "What did I do" is about the person: every project and folder.
+            let text =
+                ax_usage::work_overview::overview_text(None, since_ms, until_ms, limit, json)
+                    .await?;
+            println!("{text}");
+            return Ok(());
+        }
+    }
+    let (query, since_ms, until_ms) = match plan {
+        Some(ax_usage::work_overview::HistoryPlan::Search {
+            query,
+            since_ms,
+            until_ms,
+        }) => (Some(query), since_ms, until_ms),
+        Some(ax_usage::work_overview::HistoryPlan::Overview { since_ms, until_ms }) => {
+            (query, Some(since_ms), Some(until_ms))
+        }
+        None => (query, None, None),
+    };
+    if range.conversations {
+        let search = ax_usage::ConversationSearch {
+            all_projects: range.all,
+            query: query.unwrap_or_default(),
+            session: range.session.or(range.from_session),
+            kind: range.kind,
+            since_ms,
+            until_ms,
+            limit: limit.unwrap_or(20).clamp(1, 100) as usize,
+        };
+        let hits = ax_usage::search_conversations(&root, &search).await?;
+        if json {
+            println!(
+                "{}",
+                serde_json::json!({ "hits": hits, "count": hits.len() })
+            );
+        } else {
+            println!("{}", ax_usage::format_conversation_hits(&hits));
+        }
+        return Ok(());
+    }
     let ax = ax_core::Ax::open(&root).await.map_err(|e| e.to_string())?;
     let by_id = id.is_some();
     let entries = if let Some(id) = id {
@@ -270,20 +478,33 @@ pub async fn run_history(
             .await
             .map_err(|e| e.to_string())?;
         let Some(entry) = entry else {
-            return Err(format!("No turn memory with id {id}."));
+            // A commit hash: the commit in full, as MCP ax_history id=<hash> gives it.
+            if ax_memory::commit_show::is_commit_hash(&id) {
+                let detail = ax_memory::commit_show::commit_detail(
+                    ax.project_root(),
+                    &id,
+                    ax_memory::commit_show::DEFAULT_DIFF_CHARS,
+                );
+                if let Some(detail) = detail {
+                    if json {
+                        println!("{}", serde_json::json!({ "commit": detail }));
+                    } else {
+                        println!("{}", ax_memory::commit_show::format_commit(&detail));
+                    }
+                    return Ok(());
+                }
+            }
+            return Err(format!("No turn memory or commit with id {id}."));
         };
         vec![entry]
     } else {
-        let query = query
-            .filter(|q| !q.trim().is_empty())
-            .ok_or("give a file, symbol, or topic (or --id)")?;
-        let since_ms = match since.as_deref() {
-            Some(date) => Some(ax_memory::parse_since(date).ok_or("--since must be YYYY-MM-DD")?),
-            None => None,
-        };
         let history_query = ax_memory::HistoryQuery {
-            query,
+            query: query
+                .clone()
+                .filter(|q| !q.trim().is_empty())
+                .ok_or("give a file, symbol, topic or period (or --id)")?,
             since_ms,
+            until_ms,
             limit: limit.unwrap_or(20).clamp(1, 50) as usize,
             archive: ax_memory::Depth::parse(&depth)? == ax_memory::Depth::Archive,
         };
@@ -291,16 +512,71 @@ pub async fn run_history(
             .await
             .map_err(|e| e.to_string())?
     };
+    // The chats about the topic: kept for every chat, in any folder.
+    let chats = match (&query, by_id) {
+        // Chats are searched in every folder: the work often ran elsewhere.
+        (Some(q), false) => ax_usage::work_overview::chat_hits(
+            None,
+            q,
+            since_ms,
+            until_ms,
+            limit.unwrap_or(10).clamp(1, 50) as usize,
+        )
+        .await
+        .unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    ax_usage::work_overview::record_found_chats(ax.project_root(), &chats).await;
     if json {
         println!(
             "{}",
-            serde_json::json!({ "entries": entries, "count": entries.len() })
+            serde_json::json!({ "entries": entries, "count": entries.len(), "chats": chats })
         );
         return Ok(());
     }
     let outcome_chars = if by_id { usize::MAX } else { 600 };
-    println!("{}", ax_memory::format_history(&entries, outcome_chars));
+    let listing = ax_memory::format_history(&entries, outcome_chars);
+    let chat_text = ax_usage::work_overview::format_chat_hits(&chats, true);
+    if entries.is_empty() && !chat_text.is_empty() {
+        println!("{chat_text}");
+    } else if chat_text.is_empty() {
+        println!("{listing}");
+    } else {
+        println!("{listing}\n\n{chat_text}");
+    }
     Ok(())
+}
+
+/// A `--since` / `--until` of `ax recall`: Unix ms, a date (YYYY-MM-DD) or a
+/// named period in English or Dutch, as its start (`since`) or end.
+pub fn recall_bound(text: Option<&str>, since: bool) -> Result<Option<i64>, String> {
+    let Some(text) = text.map(str::trim).filter(|t| !t.is_empty()) else {
+        return Ok(None);
+    };
+    if let Ok(ms) = text.parse::<i64>() {
+        return Ok(Some(ms));
+    }
+    let now = now_ms();
+    let found = if since {
+        ax_memory::named_period(text, now).map(|(start, _)| start)
+    } else {
+        ax_memory::period_until(text, now)
+    };
+    found.map(Some).ok_or_else(|| {
+        format!(
+            "--{} takes a date (YYYY-MM-DD), a period such as \"last week\" or \"gisteren\", or Unix ms",
+            if since { "since" } else { "until" }
+        )
+    })
+}
+
+/// The end of a named `--since` period; a date or Unix ms has none.
+pub fn recall_period_end(since: Option<&str>) -> Option<i64> {
+    let text = since?.trim();
+    if text.is_empty() || text.parse::<i64>().is_ok() || ax_memory::parse_since(text).is_some() {
+        return None;
+    }
+    ax_memory::named_period(text, now_ms()).map(|(_, end)| end)
 }
 
 pub async fn run_recall(
@@ -334,8 +610,14 @@ pub async fn run_recall(
     if id.as_deref().unwrap_or("").is_empty()
         && cue.as_deref().unwrap_or("").is_empty()
         && query.trim().is_empty()
+        && filter.session.is_none()
+        && filter.turn.is_none()
+        && filter.file.is_none()
     {
-        return Err("give a query, --cue, or --id".into());
+        return Err(
+            "give a query, --cue, or --id (or --session / --turn / --file to list their memories)"
+                .into(),
+        );
     }
     let request = ax_memory::SearchRequest {
         query: query.clone(),
@@ -345,8 +627,28 @@ pub async fn run_recall(
         files: Vec::new(),
         limit,
     };
-    let mut matches = match ax_memory::search(ax.db_pool(), &request).await {
-        Ok(m) => m,
+    let matches = match ax_memory::recall_explicit(ax.db_pool(), &request, &filter).await {
+        Ok(mut m) => {
+            if request.id.is_none() && request.cue.is_none() && depth != ax_memory::Depth::Backup {
+                ax_usage::add_turns_from_conversations(&root, ax.db_pool(), &query, &mut m, limit)
+                    .await;
+            }
+            // The same weighting and use count as ax_recall (MCP).
+            if request.id.is_none() && request.cue.is_none() {
+                ax_usage::history_use::weigh_memory_matches(&root, &mut m).await;
+            }
+            // With a model on (`ax model use`), memories found by meaning join the result.
+            ax_neural::semantic::memory::fuse_recall(
+                ax.db_pool(),
+                &request,
+                &filter,
+                &mut m,
+                limit,
+            )
+            .await;
+            ax_usage::history_use::record_recalled(&root, &m).await;
+            m
+        }
         Err(e) => {
             ax_usage::log_memory(Some(&root), "recall fail");
             let msg = e.to_string();
@@ -354,11 +656,6 @@ pub async fn run_recall(
             return Err(msg);
         }
     };
-    if let Err(e) = ax_memory::apply_memory_filter(ax.db_pool(), &mut matches, &filter).await {
-        let msg = e.to_string();
-        trace.finish_err(&msg);
-        return Err(msg);
-    }
     drop(spinner);
     ax_usage::log_memory(
         Some(&root),
@@ -373,6 +670,10 @@ pub async fn run_recall(
                 .unwrap_or_default(),
             None => Vec::new(),
         };
+        let mut matches = ax_memory::matches_with_origin(ax.db_pool(), &matches)
+            .await
+            .map_err(|e| e.to_string())?;
+        ax_usage::fill_origins(&root, &mut matches).await;
         println!(
             "{}",
             serde_json::json!({ "matches": matches, "cues": cues })
@@ -393,19 +694,37 @@ pub async fn run_recall(
     );
     for m in &matches {
         let age_days = (now_ms() - m.memory.updated_at).max(0) / 86_400_000;
+        let (title, body) = ax_mcp::smart_output::spoken_memory(&m.memory.title, &m.memory.body);
         println!(
             "[{}] {}  (score {:.1}, {}d old)",
-            m.memory.kind, m.memory.title, m.score, age_days
+            m.memory.kind, title, m.score, age_days
         );
-        for line in m.memory.body.lines().take(4) {
+        for line in body.lines().take(4) {
             println!("    {line}");
         }
         if !m.memory.files.is_empty() {
-            println!("    files: {}", m.memory.files.join(", "));
+            println!("    files: {}", shown_files(&m.memory.files));
         }
         println!();
     }
     Ok(())
+}
+
+/// Files shown under one recalled memory. A turn that touched 200 files printed
+/// all of them (11 KB for one hit on 2026-12-13); `--id` still shows the memory whole.
+const RECALL_FILES_SHOWN: usize = 8;
+
+fn shown_files(files: &[String]) -> String {
+    let mut text = files
+        .iter()
+        .take(RECALL_FILES_SHOWN)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if files.len() > RECALL_FILES_SHOWN {
+        text.push_str(&format!(" (+{} more)", files.len() - RECALL_FILES_SHOWN));
+    }
+    text
 }
 
 fn now_ms() -> i64 {
@@ -554,4 +873,65 @@ pub async fn run_prune_file_changes(apply: bool, json: bool) -> Result<(), Strin
         println!("Removed {} memories.", report.purged);
     }
     Ok(())
+}
+
+/// `ax notes`: the same actions and answers as MCP `ax_project_memory`.
+pub fn run_notes(command: crate::NotesCommands, json: bool) -> Result<(), String> {
+    use crate::NotesCommands as C;
+    let root = resolve_project_root(None);
+    let args = match command {
+        C::List => serde_json::json!({ "action": "list" }),
+        C::Show { topic } => serde_json::json!({ "action": "get", "topic": topic }),
+        C::Preflight { prompt } => serde_json::json!({ "action": "preflight", "prompt": prompt }),
+        C::Set {
+            topic,
+            body,
+            description,
+        } => {
+            let body = match body {
+                Some(b) => b,
+                None => {
+                    let mut text = String::new();
+                    std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
+                        .map_err(|e| e.to_string())?;
+                    text
+                }
+            };
+            serde_json::json!({ "action": "set", "topic": topic, "body": body, "description": description.unwrap_or_default() })
+        }
+        C::Append {
+            topic,
+            line,
+            description,
+        } => {
+            serde_json::json!({ "action": "append", "topic": topic, "body": line, "description": description.unwrap_or_default() })
+        }
+        C::Delete { topic } => serde_json::json!({ "action": "delete", "topic": topic }),
+    };
+    let value = ax_mcp::project_memory_call(&root, &args)?;
+    if json {
+        println!("{value}");
+    } else {
+        println!("{}", value["text"].as_str().unwrap_or_default());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod recall_output_tests {
+    use super::*;
+
+    #[test]
+    fn a_long_file_list_is_cut_with_a_count() {
+        let files: Vec<String> = (0..20).map(|i| format!("f{i}.rs")).collect();
+        let text = shown_files(&files);
+        assert!(text.starts_with("f0.rs, f1.rs"));
+        assert!(text.ends_with("f7.rs (+12 more)"), "{text}");
+    }
+
+    #[test]
+    fn a_short_file_list_is_shown_whole() {
+        let files = vec!["a.rs".to_string(), "b.rs".to_string()];
+        assert_eq!(shown_files(&files), "a.rs, b.rs");
+    }
 }

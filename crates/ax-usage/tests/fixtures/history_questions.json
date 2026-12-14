@@ -1,0 +1,122 @@
+{
+  "about": "Questions Gary asked AX Admin's History and Code Search that got bad answers, with what a good answer holds. A topic case passes when one of `expect` (case-insensitive) is in the id or title of the top 3 findings, and `expect_first`, when given, is in the first finding. A plan case passes when ax reads the question as `expect_plan` (overview = the period's own overview, search = a topic search). A system case passes when ax answers it from its own state as `expect_system` (build, index, models, backend, server, cache, usage; `no topic` for praise without an earlier question), with `previous` as the chat's earlier question. Every bad-answer question Gary reports is added here.",
+  "now": "2026-12-12T14:00:00+01:00",
+  "cases": [
+    {
+      "id": "border-animation",
+      "question": "kan je mij informatie geven over de animatie van de border met betrekking tot de styling van de hele ax admin applicatie?",
+      "since": "gisteren",
+      "expect": [
+        "admin-focus-lap",
+        "1f29bd471",
+        "animaties rond de balkjes",
+        "animatie rondom de borders"
+      ],
+      "expect_first": "animatie rondom de borders"
+    },
+    {
+      "id": "sidebar-icon-animation",
+      "question": "geef mij informatie over het animeren van de icons in de sidebar",
+      "expect": [
+        "7e5e59e2",
+        "b297e70e",
+        "nav icon animates",
+        "plays its icon"
+      ]
+    },
+    {
+      "id": "sidebar-icon-ask-item",
+      "question": "geef mij informatie over het animeren van de icons in de sidebar",
+      "note": "The 10 Dec ask is item 5 of a long numbered list (\"5. Professional edit forms everywhere … The nav icon animates on click\"); that item alone must rank and be quoted.",
+      "expect": [
+        "Professional edit forms everywhere"
+      ]
+    },
+    {
+      "id": "focus-lap",
+      "question": "wat weet je over de focus lap?",
+      "expect": [
+        "admin-focus-lap",
+        "1f29bd471",
+        "focus lap"
+      ]
+    },
+    {
+      "id": "pull-request-decision",
+      "question": "What did we decide about pull requests?",
+      "expect": [
+        "batch pr",
+        "one pr",
+        "pull request"
+      ]
+    },
+    {
+      "id": "release-flow",
+      "question": "hoe werkt de release?",
+      "expect": [
+        "release"
+      ]
+    },
+    {
+      "id": "yesterday",
+      "question": "wat heb ik gisteren gedaan?",
+      "expect_plan": "overview"
+    },
+    {
+      "id": "today-happened",
+      "question": "wat gebeurde er vandaag",
+      "expect_plan": "overview"
+    },
+    {
+      "id": "grouped-table",
+      "question": "geef mij gegroepeerd alle activiteiten qua functionaliteit in een tabel van vandaag",
+      "expect_plan": "overview"
+    },
+    {
+      "id": "files-today",
+      "question": "welke bestanden heb ik vandaag gewijzigd",
+      "expect_plan": "overview"
+    },
+    {
+      "id": "files-yesterday",
+      "question": "welke bestanden heb ik gisteren gewijzigd",
+      "expect_plan": "overview"
+    },
+    {
+      "id": "last-changed-files",
+      "question": "welke bestanden zijn als laatste aangepast?",
+      "expect_plan": "overview"
+    },
+    {
+      "id": "delivered-today",
+      "question": "staat er in de history iets over oplevering van verschillende functionaliteiten vandaag?",
+      "expect_plan": "overview",
+      "expect_delivered": [
+        "cli-backends",
+        "environments",
+        "admin-polish"
+      ]
+    },
+    {
+      "id": "build-time",
+      "question": "hoe laat is deze laatste versie gebouwd",
+      "expect_system": "build"
+    },
+    {
+      "id": "last-index",
+      "question": "en wanneer was de laatste index dan gedaan?",
+      "expect_system": "index"
+    },
+    {
+      "id": "follow-up-what-time",
+      "question": "heel erg leuk, maar ik bedoel natuurlijk hoe laat.",
+      "previous": "hoe laat is deze laatste versie gebouwd",
+      "expect_system": "build"
+    },
+    {
+      "id": "praise-alone",
+      "question": "heel erg leuk, maar ik bedoel natuurlijk hoe laat.",
+      "expect_system": "no topic"
+    }
+  ]
+}

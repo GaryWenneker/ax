@@ -25,7 +25,7 @@ pub(crate) fn explore_tool() -> Value {
 pub(crate) fn preflight_tool() -> Value {
     json!({
         "name": "ax_preflight",
-        "description": "MANDATORY first tool call each turn — never skip. Returns matched rules, skills, memories, and inject block. Detects durable directives (je moet/altijd/nooit/always/never/must/@rule): sets directiveDetected=true and returns a ready captureProposal (rule + interview questions) — ask the questions, then ax_policy_capture(action=save) after the user confirms. Works even with no existing policy. Pass the full user prompt.",
+        "description": "MANDATORY first call each turn, never skip; pass the full user prompt. Returns matched rules, skills, memories and the inject block. A durable directive (je moet/altijd/nooit/always/never/must/@rule) sets directiveDetected with a captureProposal: ask its questions, then ax_policy_capture(action=save) once the user confirms. Works without existing policy.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -48,7 +48,21 @@ pub(crate) fn preflight_tool() -> Value {
                     "type": "string",
                     "enum": ["auto", "off", "compact", "expanded"],
                     "description": "Opt in to deterministic source retrieval during preflight; no model is called"
-                }
+                },
+                "ctx": {
+                    "type": "string",
+                    "description": "<ax_ctx> id of your last preflight in this context window: held bodies come back as references. Omit after compaction, /clear or in a subagent"
+                },
+                "used": {
+                    "anyOf": [
+                        { "type": "array", "items": { "type": "string" } },
+                        { "type": "string" }
+                    ],
+                    "description": "Names from the last preflight's `blocks` you used; weighs blocks per project"
+                },
+                "modelJob": { "type": "string" },
+                "choice": { "type": "string", "enum": ["wait", "skip"] },
+                "modelWaitMs": { "type": "integer" }
             }
         }
     })
@@ -104,7 +118,7 @@ pub(crate) fn skill_tool() -> Value {
 pub(crate) fn guard_tool() -> Value {
     json!({
         "name": "ax_guard",
-        "description": "Pre-write guard for CRITICAL policy rules. Prefer path+operation; also accepts paths[] and action=edit|write|delete. Checks built-in encoding/secrets rules, plus any CRITICAL rule whose body contains a `guard: forbid-path: \"<glob>\"`, `guard: forbid-content: \"<substring or /regex/>\"` (scoped by that rule's globs when it has any), `guard: require-content: \"<substring or /regex/>\"` (scoped by that rule's globs), or `guard: require-skill: \"<name>\"` (skill must exist, be approved, and have alwaysApply) directive line.",
+        "description": "Pre-write guard for CRITICAL policy rules; prefer path+operation. Checks built-in encoding/secrets rules and CRITICAL rules with a directive line `guard: forbid-path: \"<glob>\"`, `guard: forbid-content:` or `guard: require-content: \"<substring or /regex/>\"` (scoped by the rule's globs), or `guard: require-skill: \"<name>\"` (exists, approved, alwaysApply).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -132,10 +146,13 @@ pub(crate) fn advertise_fresh(tools: &mut [Value]) {
     for tool in tools.iter_mut() {
         let preflight = tool["name"] == "ax_preflight";
         if let Some(props) = tool["inputSchema"]["properties"].as_object_mut() {
-            props.insert(
-                "projectPath".into(),
-                json!({"type":"string", "description":"Must match this server's project"}),
-            );
+            // Every tool takes it; only preflight spends a description on it.
+            let project_path = if preflight {
+                json!({"type":"string", "description":"Must match this server's project"})
+            } else {
+                json!({"type":"string"})
+            };
+            props.insert("projectPath".into(), project_path);
             if preflight {
                 props.insert("context_epoch".into(), json!({"type":"string", "description":"Change after compaction; echo session.contextEpoch"}));
                 props.insert("context_reset".into(), json!({"type":"boolean", "description":"Resend required policy and notes after context loss"}));
@@ -150,7 +167,7 @@ pub(crate) fn advertise_fresh(tools: &mut [Value]) {
         {
             props.insert(
                 "fresh".to_string(),
-                json!({ "type": "boolean", "description": "Skip the per-conversation cache and rerun the query" }),
+                json!({ "type": "boolean", "description": "Skip the chat cache" }),
             );
         }
         let name = tool["name"].as_str().unwrap_or_default();
@@ -161,7 +178,7 @@ pub(crate) fn advertise_fresh(tools: &mut [Value]) {
         ) {
             props.insert(
                 "session".to_string(),
-                json!({ "type": "string", "description": "The session id preflight printed in <ax_chat>; keeps this chat's cache and notes" }),
+                json!({ "type": "string", "description": "Id from <ax_chat>" }),
             );
         }
     }
@@ -171,7 +188,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
     vec![
         json!({
             "name": "ax_node",
-            "description": "Open a symbol from the index: full numbered source (up to 400 lines) plus direct callers and callees for the best matches. Use this instead of Read for a function, class, or method.",
+            "description": "A symbol's full numbered source (up to 400 lines) plus direct callers and callees. Use instead of Read for a function, class or method.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -184,7 +201,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                 "required": ["name"]
             }
         }),
-        json!({ "name": "ax_search", "description": "FTS symbol search", "inputSchema": { "type": "object", "properties": { "query": { "type": "string" }, "limit": { "type": "number", "description": "Max results (default 20, maximum 100)" } }, "required": ["query"] } }),
+        json!({ "name": "ax_search", "description": "FTS symbol search. semantic=true also ranks symbols by meaning with the active search-by-meaning model (a `meaning` block; off without a model). CLI: ax query --meaning", "inputSchema": { "type": "object", "properties": { "query": { "type": "string" }, "limit": { "type": "number", "description": "Max results (default 20, maximum 100)" }, "semantic": { "type": "boolean", "description": "Also find symbols by meaning (natural-language queries, Dutch or English). Symbols are embedded in the background; the block says how many are indexed." } }, "required": ["query"] } }),
         json!({ "name": "ax_status", "description": "Index stats and staleness", "inputSchema": { "type": "object", "properties": {} } }),
         json!({
             "name": "ax_budget",
@@ -197,6 +214,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                     "monthly": { "type": "number", "description": "set: monthly budget, a positive amount in the budget currency" },
                     "currency": { "type": "string", "enum": ["USD", "EUR"], "description": "set: budget currency" },
                     "usdPerEur": { "type": "number", "description": "set: USD per 1 EUR; needed before a EUR budget is compared with spend" },
+                    "billing": { "type": "string", "enum": ["api", "subscription"], "description": "set: how model calls are paid. subscription: list prices are an API-equivalent value, not spend, and are not compared with the budget" },
                     "workingDays": { "type": "number", "description": "set: working days per month (1 to 23)" },
                     "enabled": { "type": "boolean", "description": "set: false switches the budget check off; saving switches it on otherwise" }
                 }
@@ -240,15 +258,42 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "limit": { "type": "number", "description": "Rows per page (default 100, maximum 500)" },
-                    "before": { "type": "number", "description": "Continue after an earlier page: pass its nextBefore" },
+                    "before": { "type": "number", "description": "Continue after an earlier page: pass its nextBefore. With offset: only calls older than this id (the list as it was first read)" },
+                    "offset": { "type": "number", "description": "A window of the list: skip this many calls (newest first). The answer then carries total, the number of calls that match" },
+                    "outcome": { "type": "string", "enum": ["all", "failed", "saving"], "description": "With offset: only failed calls, or only calls that saved tokens" },
                     "tool": { "type": "string", "description": "Only calls of this tool, for example ax_explore" },
-                    "fromSession": { "type": "string", "description": "Only calls of this session: an id from ax_sessions or a row's sessionId" }
+                    "fromSession": { "type": "string", "description": "Only calls of this session: an id from ax_sessions or a row's sessionId" },
+                    "callId": { "type": "integer", "description": "One call by its id, with what the caller sent and what ax answered (secrets masked). A page of the log carries no bodies." },
+                    "summary": {
+                        "type": "object",
+                        "description": "Totals instead of a page: tokens saved, sent and without ax, per tool, busiest tools and a timeline, over every call of the period. Internal calls are left out.",
+                        "properties": {
+                            "since": { "type": "number", "description": "Every call at or after this time (Unix milliseconds)" },
+                            "until": { "type": "number", "description": "Before this time (Unix ms)" },
+                            "latest": { "type": "number", "description": "The latest this many calls" },
+                            "buckets": { "type": "number", "description": "Time slices of the timeline (default 24)" }
+                        }
+                    },
+                    "quality": {
+                        "type": "object",
+                        "description": "Preflight quality instead of a page: per ax_preflight call the share of injected items the turn used, unused and duplicate characters, fetches it missed, tokens and ms",
+                        "properties": {
+                            "since": { "type": "number", "description": "Calls at or after this time (Unix ms; default 30 days)" },
+                            "offset": { "type": "number" },
+                            "limit": { "type": "number" },
+                            "before": { "type": "number", "description": "Only calls older than this id" },
+                            "trend": { "type": "string", "enum": ["day", "week"], "description": "Averages per day or week instead of rows" },
+                            "byAgent": { "type": "boolean", "description": "With trend: one series per agent or client" },
+                            "violations": { "type": "string", "enum": ["emoji"], "description": "Rule violations per agent and turn instead" },
+                            "callId": { "type": "integer", "description": "One preflight call with each item used or unused and the missing fetches" }
+                        }
+                    }
                 }
             }
         }),
         json!({
             "name": "ax_policy_manage",
-            "description": "Manage this project's own rules, skills and agents: get one (frontmatter + body), save (create or replace), set_enabled, or delete. Project scope only: other scopes, rootId and external sources are refused. The change is visible to the next ax_rules, ax_skill, ax_agents and ax_preflight. For kind agent: an enabled agent is also written to .claude/agents/<name>.md when that file is absent or was written by Ax, and import (id) takes over a file found there.",
+            "description": "Manage this project's own rules, skills and agents: get one (frontmatter + body), save (create or replace), set_enabled, or delete. Project scope only: other scopes, rootId and external sources are refused. The change is visible to the next ax_rules, ax_skill, ax_agents and ax_preflight. For kind agent: an enabled agent is also written to .claude/agents/<name>.md when that file is absent or was written by Ax, and import (id) takes over a file found there. import with source and path (from ax_agents found) brings in an agent file from the project's or the user's Claude Code folder or from another client's agent folder: a file outside .claude/agents is copied, one inside it moves to .claude/agents/<name>.md.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -256,6 +301,10 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                     "kind": { "type": "string", "enum": ["rule", "skill", "agent"] },
                     "id": { "type": "string", "description": "Rule id, skill name or agent name (get, set_enabled, delete, import)" },
                     "enabled": { "type": "boolean", "description": "New state (set_enabled)" },
+                    "source": { "type": "string", "description": "import, kind agent: the source of a found file (project, user or a client id), with path" },
+                    "path": { "type": "string", "description": "import, kind agent: the path of a found file, as ax_agents found gives it" },
+                    "name": { "type": "string", "description": "import with path: the agent's name in policy, when the name from the file is taken or unwanted" },
+                    "replace": { "type": "boolean", "description": "import with path: replace the stored agent of this name (a new version of it)" },
                     "create": { "type": "boolean", "description": "save, kind agent: a new agent; refused with exists when the id is taken. Not with basedOn." },
                     "basedOn": { "type": "integer", "description": "save, kind agent: the version you read (get returns it as version). A save is refused with conflict when another version is stored." },
                     "item": {
@@ -295,21 +344,81 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_agents",
-            "description": "Agent definitions of this project (policy, next to rules and skills). Without name: every agent (name, description, model, tools, enabled, and whether .claude/agents/<name>.md is written, absent or in conflict) and the files in .claude/agents that Ax does not manage. With name: that agent with its body. Read-only; change agents with ax_policy_manage kind=agent.",
+            "description": "Agent definitions of this project (policy, next to rules and skills). Without name: every agent (name, description, model, tools, enabled, and whether .claude/agents/<name>.md is written, absent or in conflict) the files in .claude/agents that Ax does not manage, and found: agent files in the Claude Code folders of the project and the user and in other clients' agent folders that policy does not hold (source, path, the name it would get, state new, conflict or unreadable). With name: that agent with its body. Read-only; change agents with ax_policy_manage kind=agent.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "name": { "type": "string", "description": "Agent to load; omit to list all agents" } }
             }
         }),
         json!({
-            "name": "ax_memory_manage",
-            "description": "Browse and maintain this project's memories. list: newest first with a one-line summary (no bodies), filtered by kind, scope, text (title, body or tags), fromSession and enabled; it also returns kinds, the number of matches per kind. get: one memory with its body. update (title, body, tags, kind), set_enabled and forget change it; forget removes it for good. The change shows in the next ax_recall.",
+            "name": "ax_project_memory",
+            "description": "One Markdown note per topic in .ax/memory/ (outside git, per person) plus an index; preflight shows the index and the notes a prompt is about. list, get, preflight (what a prompt gets), set (topic, body, description), append (dated line; decisions land here), delete. CLI: ax notes",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["list", "get", "update", "set_enabled", "forget"] },
+                    "action": { "type": "string", "enum": ["list", "get", "preflight", "set", "append", "delete"] },
+                    "topic": { "type": "string", "description": "e.g. release-flow" },
+                    "body": { "type": "string", "description": "set: the whole note; append: the line to add" },
+                    "description": { "type": "string", "description": "set/append: one line for the index" },
+                    "prompt": { "type": "string", "description": "preflight: the prompt to show the block for" }
+                }
+            }
+        }),
+        json!({
+            "name": "ax_artifact",
+            "description": "Versioned documents in .ax/artifacts/<slug>/ (outside git). create writes v1, update a new version; list, search, get, diff, restore, delete. Preflight lists the artifacts of the prompt's topic",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "search", "get", "create", "update", "diff", "restore", "delete"] },
+                    "slug": { "type": "string", "description": "The artifact's name, as list shows it" },
+                    "title": { "type": "string" },
+                    "kind": { "type": "string", "enum": ["plan", "report", "overview", "spec", "review", "notes", "document"] },
+                    "topic": { "type": "string", "description": "Project note topic, e.g. release-flow" },
+                    "body": { "type": "string", "description": "create/update: the whole text (Markdown)" },
+                    "note": { "type": "string", "description": "update: what changed, in a few words" },
+                    "version": { "type": "number", "description": "get/restore: the version" },
+                    "from": { "type": "number", "description": "diff: older version (default to-1)" },
+                    "to": { "type": "number", "description": "diff: newer version (default newest)" },
+                    "query": { "type": "string", "description": "search: words of title, topic or text" },
+                    "limit": { "type": "number" },
+                    "offset": { "type": "number" }
+                }
+            }
+        }),
+        json!({
+            "name": "ax_intel",
+            "description": "Project intelligence of this project (.ax/intel, outside git, per person): ax keeps every finished turn with a summary it writes itself (and a better one from the local answer model when one is on) and proposes memories. overview: every topic with its note, artifacts and pending proposals. topic (topic): note, memories, artifacts, recent turns. turns (query, limit, offset): kept turns, newest first. earlier_work (prompt): the preflight block for a prompt. proposals (status): proposed memories. propose (kind, title, body, trigger, topic): add one; a duplicate (same trigger, title or nearly the same words) is not added. accept (id): save it as a memory with its trigger, or merge it into the vault memory it repeats. dismiss (id), edit (id, title, body, trigger, topic). dedupe (apply): merge duplicate vault memories, keeping the newest and linking the others. promote (turn): add durable lines (a directive the user stated, approved specs and rules, vault decisions with a trigger) to the topic notes, each with its source; ax runs this itself after every turn. CLI: ax intel",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["overview", "topic", "turns", "earlier_work", "proposals", "propose", "accept", "dismiss", "edit", "dedupe", "promote"] },
+                    "turn": { "type": "string", "description": "promote: the kept turn whose directive to add" },
+                    "topic": { "type": "string" },
+                    "prompt": { "type": "string", "description": "earlier_work: the prompt" },
+                    "id": { "type": "string", "description": "accept/dismiss/edit: the proposal id" },
+                    "kind": { "type": "string", "enum": ["decision", "fix", "lesson", "convention", "preference"] },
+                    "title": { "type": "string" },
+                    "body": { "type": "string" },
+                    "trigger": { "type": "string", "description": "The trigger name the memory gets (ax_recall cue)" },
+                    "status": { "type": "string", "enum": ["pending", "accepted", "merged", "dismissed", "all"] },
+                    "apply": { "type": "boolean", "description": "dedupe: merge (default: only list the groups)" },
+                    "query": { "type": "string" },
+                    "limit": { "type": "number" },
+                    "offset": { "type": "number" }
+                }
+            }
+        }),
+        json!({
+            "name": "ax_memory_manage",
+            "description": "Browse and maintain this project's memories. list: newest first with a one-line summary (no bodies), filtered by kind, scope, text (title, body or tags), fromSession and enabled; it also returns kinds, the number of matches per kind. get: one memory with its body. cleanup: suggestions only, the memories not consulted by a search, recall or pre-flight for idleDays (default 180), longest first, with their uses; nothing is removed. update (title, body, tags, kind), set_enabled and forget change it; forget removes it for good. The change shows in the next ax_recall.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "get", "cleanup", "update", "set_enabled", "forget"] },
                     "id": { "type": "string", "description": "Memory id (get, update, set_enabled, forget)" },
-                    "limit": { "type": "number", "description": "list: rows per page (default 50, maximum 100)" },
+                    "limit": { "type": "number", "description": "list: rows per page (default 50, maximum 100); cleanup: suggestions (default 50, maximum 500)" },
+                    "idleDays": { "type": "number", "description": "cleanup: suggest memories not consulted for at least this many days (default 180)" },
                     "offset": { "type": "number", "description": "list: rows to skip" },
                     "kind": { "type": "string", "description": "list: only this kind; update: the new kind" },
                     "scope": { "type": "string", "enum": ["kept", "automatic", "all"], "description": "list: kept = memories kept on purpose; automatic = records ax writes by itself (turn, doc, graph_diff, activity, file_change); all (default) = both" },
@@ -324,6 +433,27 @@ pub(crate) fn extra_tools() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "ax_delivery",
+            "description": "What a finished turn delivered, as it was stored: manifest (the session's base commit, the commit and tree at the end of the turn, every request and output so far, the patch and the changed files, each with its sha256), artifact (the original bytes of one of them, by role and index) and replay (rebuild the delivered tree in a new directory and verify its tree id; the session and the working tree stay as they are). A manifest is written once at turn finish and never changed. CLI: ax delivery manifest|artifact|replay",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["manifest", "artifact", "replay"], "description": "Default manifest" },
+                    "fromSession": { "type": "string", "description": "The session of the turn (sessionId also works locally; remote MCP keeps that name for the caller's own chat)" },
+                    "sessionId": { "type": "string", "description": "Same as fromSession, local only" },
+                    "turnId": { "type": "string", "description": "The turn; its manifest covers the session up to it" },
+                    "role": { "type": "string", "enum": ["user_request", "assistant_output", "patch", "changes", "file"], "description": "artifact: which kind" },
+                    "index": { "type": "number", "description": "artifact: position within the role, from 0. Default 0" },
+                    "sha256": { "type": "string", "description": "artifact: refuse when the artifact has another sha256" },
+                    "encoding": { "type": "string", "enum": ["text", "base64"], "description": "artifact: how the reply text holds the bytes. Default text, refused for bytes that are not UTF-8" },
+                    "destination": { "type": "string", "description": "replay: absolute path of a new or empty directory" },
+                    "baseCommit": { "type": "string", "description": "replay: refuse when the delivery started from another commit" },
+                    "finalCommit": { "type": "string", "description": "replay: refuse when the delivery ended with another commit" }
+                },
+                "required": ["sessionId", "turnId"]
+            }
+        }),
+        json!({
             "name": "ax_sessions",
             "description": "The agents' sessions in this project, from the session registry: list (newest first: status, source, title, objective, turn count, memories, agent; completed sessions and sessions without an objective included), get one session with its turns, memories, notes and integrity warnings, context (the tokens ax put into one session's context, by part and tool, up to a moment), end or resume a session (notes, turns and memories are kept), doctor (find sessions and turns that are on disk or in older stores but not registered; read only) and repair (register them, with a backup; dryRun to preview; running it twice changes nothing). Only sessions of this project are shown.",
             "inputSchema": {
@@ -331,10 +461,12 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                 "properties": {
                     "action": { "type": "string", "enum": ["list", "get", "context", "end", "resume", "doctor", "repair"], "description": "Default list" },
                     "id": { "type": "string", "description": "get, context, end, resume: the session id" },
+                    "turnId": { "type": "string", "description": "resume: the recorded turn to resume at; another turn is refused" },
                     "until": { "type": "number", "description": "context: count only calls up to this time (Unix milliseconds), for example a call's time from ax_logs" },
                     "limit": { "type": "number", "description": "list: rows per page (default 50, maximum 100)" },
                     "offset": { "type": "number", "description": "list: rows to skip" },
                     "status": { "type": "string", "enum": ["active", "completed", "interrupted", "abandoned"], "description": "list: only sessions in this lifecycle state" },
+                    "text": { "type": "string", "description": "list: only sessions with every one of these words in their id, objective, title, agent or source" },
                     "agent": { "type": "string", "description": "list: only sessions of this agent" },
                     "source": { "type": "string", "description": "list: only sessions registered from cli, mcp, api, hook or recovered" },
                     "spec": { "type": "string", "description": "list: only sessions linked to this spec id" },
@@ -401,17 +533,26 @@ pub(crate) fn extra_tools() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": {"type":"string", "enum":["index","audit","history","restore"], "description":"audit compares hashes. history lists removal events. restore writes one removed rule or skill back; pass id."},
-                    "id": {"type":"string", "description":"Rule id or template path for action=restore"},
+                    "action": {"type":"string", "enum":["index","audit","history","restore","shared","export","adopt","sources","source-add","source-remove","source-sync"], "description":"audit compares hashes. history lists removal events. restore writes one removed rule or skill back; pass id. shared lists agents, skills and rules shared through the repository (the clients' folders), the shared global locations in ~/.ax and the server items passed in external, with source, author and conflicts. export gives this project's rules, skills and agents as file text, for colleagues who pull them from this server. adopt copies one shared item into the project's team policy (never replaces a different file without overwrite). sources lists the shared global locations; source-add registers a folder or git address (location, name), source-remove forgets one (id), source-sync pulls now (id, or all)."},
+                    "id": {"type":"string", "description":"Rule id or template path for action=restore; item id for adopt; location id for source-remove and source-sync"},
+                    "kind": {"type":"string", "enum":["rule","skill","agent"], "description":"adopt: what the item is"},
+                    "text": {"type":"string", "description":"adopt: the item's file text (server items)"},
+                    "source": {"type":"string", "description":"adopt: the global location id the item is in (instead of text)"},
+                    "path": {"type":"string", "description":"adopt: the item's path inside that global location"},
+                    "overwrite": {"type":"boolean", "description":"adopt: replace a project file with a different text"},
+                    "location": {"type":"string", "description":"source-add: a folder or git address (no credentials)"},
+                    "name": {"type":"string", "description":"source-add: a name for people"},
+                    "sync": {"type":"boolean", "description":"shared: pull the git locations now instead of when due"},
+                    "external": {"type":"array", "items":{"type":"object"}, "description":"shared: items AX Admin pulled from shared ax servers (kind, id, text, sourceId, sourceName, syncedAt)"},
                     "force": { "type": "boolean", "description": "Force re-import from filesystem into database mode" }
                 }
             }
         }),
-        json!({ "name": "ax_files", "description": "Project file listing; action=exclusions lists what the index scan leaves out (built-in folders, ax.json exclude, git ignore files)", "inputSchema": { "type": "object", "properties": { "action": { "type": "string", "enum": ["list", "exclusions"], "description": "list (default): indexed files; exclusions: folders and patterns excluded from the index" } } } }),
+        json!({ "name": "ax_files", "description": "Project file listing; action=table returns every file as one compact table; action=exclusions lists what the index scan leaves out (built-in folders, ax.json exclude, git ignore files)", "inputSchema": { "type": "object", "properties": { "action": { "type": "string", "enum": ["list", "table", "exclusions"], "description": "list (default): indexed files; table: all files in one structured answer (folders and languages named once, rows refer to them by position), for a page that shows the whole list; exclusions: folders and patterns excluded from the index" } } } }),
         json!({ "name": "ax_context", "description": "Build task context", "inputSchema": { "type": "object", "properties": { "task": { "type": "string" } }, "required": ["task"] } }),
         json!({
             "name": "ax_durable",
-            "description": "Durable transcript, documents, and tasks for this chat. append/read/search store the conversation. compact writes a summary and hides older entries from read; search still finds them. fork reads the parent up to an entry and copies documents. handoff starts a new transcript from a note. doc_put/doc_get store JSON state. task_start, task_checkpoint, task_resume, and task_finish keep a step that survives a restart. hook records a name that is written into the transcript when that event runs.",
+            "description": "This chat's durable transcript, documents and tasks. append/read/search; compact summarizes and hides older entries from read (search still finds them); fork copies up to an entry; handoff starts from a note; doc_put/doc_get hold JSON state; task_* steps survive a restart; hook names an event written into the transcript.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -435,11 +576,11 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_session",
-            "description": "Read or update this conversation's working context: the small snapshot of objective, facts, files, symbols, decisions, and open questions. Facts for this chat stay here; they do not go into the vault. CLI: ax session. Preflight shows it every turn, or one unchanged line when you pass its hash as known_context. Actions: get (default), add, update, compact, clear, fork, handoff, end, resume. fork copies the notes to a new session. handoff stores the note you send as a new session. end marks the session completed and keeps its notes, turns and memories; resume makes it active again; clear only drops the notes.",
+            "description": "This chat's working context: objective, facts, files, symbols, decisions, open questions. Chat facts stay here, not in the vault. Preflight shows it every turn, or one line when you pass its hash as known_context. CLI: ax session.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["get", "add", "update", "compact", "clear", "fork", "handoff", "end", "resume"], "description": "Default get. compact replaces the whole snapshot and requires every section. add appends. update replaces the sections you send. fork copies the notes. handoff starts a new session from the note you send. end completes the session without deleting anything; resume reopens it." },
+                    "action": { "type": "string", "enum": ["get", "add", "update", "compact", "clear", "fork", "handoff", "end", "resume"], "description": "Default get. add appends; update replaces the sections sent; compact replaces all and needs every section; clear drops the notes. fork copies them to a new session; handoff starts one from your note. end completes the session, keeping everything; resume reopens it." },
                     "objective": { "type": "string" },
                     "facts": { "type": "array", "items": { "type": "string" } },
                     "files": { "type": "array", "items": { "type": "string" } },
@@ -488,14 +629,14 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_insights",
-            "description": "Whole-graph insights: Leiden communities (subsystems), god nodes (most-connected concepts), and surprising cross-community connections. Use to understand overall architecture before diving in.",
+            "description": "Whole-graph insights: Leiden communities (subsystems), god nodes (most-connected concepts) and surprising cross-community connections.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "resolution": { "type": "number", "description": "Cluster granularity; higher = more, smaller communities (default 1.0)" },
                     "godLimit": { "type": "number", "description": "Max god nodes to return (default 20)" },
                     "surprisingLimit": { "type": "number", "description": "Max surprising connections to return (default 20)" },
-                    "communityLimit": { "type": "number", "description": "Return only this many of the largest communities (default all); numCommunities still counts all" }
+                    "communityLimit": { "type": "number", "description": "Largest communities to return (default all)" }
                 }
             }
         }),
@@ -558,15 +699,16 @@ pub(crate) fn extra_tools() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "body": { "type": "string", "description": "The memory content — what to remember and why. Omit when action is confirm." },
+                    "body": { "type": "string", "description": "What to remember and why; omit with action" },
                     "title": { "type": "string", "description": "Short title (defaults to first line of body)" },
                     "kind": { "type": "string", "enum": ["decision", "bug_fix", "architecture", "convention", "note"] },
                     "tags": { "type": "array", "items": { "type": "string" } },
                     "files": { "type": "array", "items": { "type": "string" }, "description": "Related project-relative file paths" },
-                    "triggers": { "type": "array", "items": { "type": "string" }, "description": "Exact cue names. CLI: --trigger NAME. The reply includes suggested_triggers; those names are not stored unless you pass them." },
-                    "action": { "type": "string", "enum": ["confirm", "useful", "wrong", "purge"], "description": "Acts on the memory named by id instead of storing one. confirm enables a candidate long-term memory (CLI: ax remember --confirm ID); useful and wrong record feedback; purge deletes the memory permanently." },
+                    "triggers": { "type": "array", "items": { "type": "string" }, "description": "Exact cue names (CLI: --trigger). Suggested triggers in the reply are not stored unless passed." },
+                    "action": { "type": "string", "enum": ["confirm", "useful", "wrong", "purge"], "description": "Acts on the memory id: confirm a candidate (CLI: --confirm ID), useful/wrong feedback, purge deletes it permanently." },
                     "id": { "type": "string", "description": "Memory id the action applies to" },
-                    "operationId": { "type": "string", "description": "Idempotency key, also the memory id (CLI: --operation-id). Retrying with the same id stores nothing new; an offline copy with this event_id is recognised as already imported." }
+                    "topic": { "type": "string", "description": "Also add the title to this ax_project_memory note" },
+                    "operationId": { "type": "string", "description": "Idempotency key and memory id (CLI: --operation-id); a retry or an offline copy with this event_id stores nothing new." }
                 }
             }
         }),
@@ -585,7 +727,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_cache_status",
-            "description": "Context-cache and file-token-cache status. Safe to call at any time. Returns counts only — no stored bodies, paths, or file contents. Also writes the two lines to the MCP verbose log so Logging can group them.",
+            "description": "Context-cache and file-token-cache counts. Safe any time; no bodies, paths or file contents.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -607,36 +749,63 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_history",
-            "description": "When did I change X? Dated agent turns (prompt, outcome, files, commits) and git commits that touched a file, symbol, or topic, newest first. Pass depth=archive for old graph changes, logs, and demoted turns (CLI: ax history --depth archive). Preflight does not contain those hits. Pass id for one turn's full outcome.",
+            "description": "When did I change X, or what was done in a period? Dated turns, chats and commits, newest first. depth=archive adds old graph changes and logs. id: one turn in full. conversations=true: every session's requests and answers. action=sources/import(vendor)/import_status: agent chats on this machine; import(path) and assign/drop: claude.ai export.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "query": { "type": "string", "description": "File path, symbol name, or topic" },
-                    "since": { "type": "string", "description": "YYYY-MM-DD" },
+                    "previous": { "type": "string", "description": "The previous question; a follow-up without its own topic refines it" },
+                    "since": { "type": "string", "description": "YYYY-MM-DD or period (last week, gisteren)" },
+                    "period": { "type": "string", "description": "Same as since: today, yesterday, last week, gisteren" },
+                    "until": { "type": "string" },
+                    "conversations": { "type": "boolean" },
+                    "first": { "type": "boolean", "description": "Only where history starts: first turn or commit" },
+                    "kind": { "type": "string", "description": "user, assistant" },
                     "limit": { "type": "number" },
-                    "id": { "type": "string", "description": "Turn memory id from an earlier listing" },
-                    "depth": { "type": "string", "enum": ["hot", "archive", "backup"], "description": "archive searches the permanent engram tier; backup searches zstd JSONL snapshots. CLI: --depth" }
+                    "id": { "type": "string", "description": "Turn id, or a commit hash: the commit with its message, files and diff" },
+                    "diffChars": { "type": "number", "description": "With a commit id: diff characters to return (default 60000)" },
+                    "ids": { "type": "array", "items": { "type": "string" }, "description": "Commit hashes: each one's changed files and line counts, in one batch; folder picks the repository" },
+                    "depth": { "type": "string", "enum": ["hot", "archive", "backup"] },
+                    "format": { "type": "string", "enum": ["text", "json"] },
+                    "agent": { "type": "string" },
+                    "fromSession": { "type": "string" },
+                    "folder": { "type": "string", "description": "Path text" },
+                    "commit": { "type": "string", "description": "Hash or subject text" },
+                    "allProjects": { "type": "boolean" },
+                    "action": { "type": "string", "enum": ["sources", "import", "import_status", "unassigned", "assign", "drop"] },
+                    "vendor": { "type": "string", "description": "all, claude, codex, cursor-cli, copilot-cli, cursor-ide, vscode-copilot, gemini (comma list)" },
+                    "jobId": { "type": "string" },
+                    "offset": { "type": "number", "description": "import_status: preview rows from here (with limit)" },
+                    "path": { "type": "string", "description": "Commit id: only this file's diff; import: the export file" },
+                    "dataBase64": { "type": "string" },
+                    "project": { "type": "string" },
+                    "dryRun": { "type": "boolean" }
                 }
             }
         }),
         json!({
             "name": "ax_tool_economics",
-            "description": "Model use and its estimated cost. usage: this month's model calls, tokens and cost per model, from the agent sessions recorded on this machine. report: tool and model economics of one Pi session recorded by the Ax adapter. Estimates only. Does not include prompts or tool output.",
+            "description": "Estimated model use and cost. usage: this month per model, from agent sessions on this machine. report: one Pi session recorded by the Ax adapter. No prompts or tool output.",
             "inputSchema": { "type": "object", "properties": { "sessionId": { "type": "string" } } }
         }),
         json!({
             "name": "ax_optimization_advice",
-            "description": "Savings advice: where a cheaper call would have done. Combines advice stored when the read guard or the agent runtime saw a file read or search the graph could answer, with the last 30 days of this project's call log (answers over 2000 tokens, tools that fail repeatedly). Each item names the tool, the alternative, one sentence of advice and the avoidable tokens. Advisory. Ax does not replace the tool.",
+            "description": "Where a cheaper call would have done: file reads or searches the graph could answer, plus 30 days of call log (answers over 2000 tokens, tools failing repeatedly). Each item: tool, alternative, advice, avoidable tokens. Advisory only.",
             "inputSchema": { "type": "object", "properties": {} }
         }),
         json!({
             "name": "ax_cost",
-            "description": "Estimated model cost, using the existing Ax price catalog. usage: this month's model calls, tokens and cost per model, from the agent sessions recorded on this machine. report: one recorded Pi session. Unknown rates stay unknown.",
-            "inputSchema": { "type": "object", "properties": { "sessionId": { "type": "string" } } }
+            "description": "Estimated model cost. usage: this month's model use and cost. import: folders read; import=true reads transcripts now. savings: this project's graph savings this month. report: one Pi session. action=limits: plan limits according to Claude (week, 5h; recorded by `ax statusline`) over range, with resets, the same week in ax's transcript tokens, and the top threads by token share. CLI: ax costs limits",
+            "inputSchema": { "type": "object", "properties": {
+                "sessionId": { "type": "string" },
+                "import": { "type": "boolean" },
+                "wait": { "type": "boolean", "description": "false: answer now; a stale import runs on" },
+                "action": { "type": "string", "enum": ["usage", "limits"], "description": "usage (default) or limits" },
+                "range": { "type": "string", "description": "limits: 24h, 7d, 30d (default), 90d or all" } } }
         }),
         json!({
             "name": "ax_recall",
-            "description": "Fetch a memory by exact cue before explore (cue, CLI: ax recall --cue NAME). Free text is the fallback (query, CLI: ax recall QUERY). depth=archive searches old turns and engrams and is not injected by preflight (CLI: --depth archive). id returns the full body and its cues (CLI: ax recall --id ID).",
+            "description": "Fetch a memory by exact cue before explore (cue). Free text is the fallback (query). depth=archive searches old turns and engrams and is not injected by preflight. id returns the full body and its cues.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -645,7 +814,11 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                     "id": { "type": "string", "description": "Stable memory ID for a complete body and its cues. CLI: --id" },
                     "depth": { "type": "string", "enum": ["hot", "archive", "backup"], "description": "hot skips the archive. archive is only the archive. backup searches snapshots. CLI: --depth" },
                     "limit": { "type": "number" },
-                    "files": { "type": "array", "items": { "type": "string" }, "description": "Open files that boost a memory naming them" }
+                    "files": { "type": "array", "items": { "type": "string" }, "description": "Open files that boost a memory naming them" },
+                    "countText": { "type": "string", "description": "Not a search: counts memories holding this exact text" },
+                    "since": { "type": "string", "description": "Date or period" },
+                    "until": { "type": "string" },
+                    "fromSession": { "type": "string" }
                 }
             }
         }),
@@ -709,6 +882,8 @@ pub(crate) fn extra_tools() -> Vec<Value> {
             "description": "Promoted checksum for a model id. CLI: ax neural model-status",
             "inputSchema": { "type": "object", "properties": { "modelId": { "type": "string" } } }
         }),
+        crate::model_tool::schema(),
+        crate::answer_tool::schema(),
         json!({
             "name": "ax_neural_register",
             "description": "Register a model artifact by checksum. Registering does not promote. CLI: ax neural register",

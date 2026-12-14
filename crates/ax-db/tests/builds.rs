@@ -47,8 +47,8 @@ async fn an_older_build_skips_writers_and_doctor_names_the_mcp_pid() {
             ]
         ),
         vec![
-            "MCP pid 42 is an older binary. Restart that MCP server.".to_string(),
-            "MCP pid 7 is an older binary. Restart that MCP server.".to_string(),
+            "MCP pid 42 runs an older ax (9.0.2). Restart that MCP server.".to_string(),
+            "MCP pid 7 runs an older ax (9.0.1). Restart that MCP server.".to_string(),
         ]
     );
 
@@ -152,7 +152,7 @@ fn the_version_orders_builds_before_the_file_time() {
     ));
     assert_eq!(
         stale_mcp_lines(&release, &[(5, old_dev.clone())]),
-        vec!["MCP pid 5 is an older binary. Restart that MCP server.".to_string()]
+        vec!["MCP pid 5 runs an older ax (9.0.3). Restart that MCP server.".to_string()]
     );
     assert!(stale_mcp_lines(&old_dev, &[(6, release)]).is_empty());
 }

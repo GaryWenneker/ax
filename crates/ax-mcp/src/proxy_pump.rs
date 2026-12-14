@@ -245,6 +245,8 @@ where
     // A client line the lost daemon never accepted; it goes to the next daemon first.
     let mut unsent: Option<String> = None;
     let mut handshake = Handshake::default();
+    // Asks the client itself while the answer model works on a preflight (elicitation).
+    let mut front = crate::elicit::Front::default();
     loop {
         let alive = match unsent.take() {
             Some(line) => {
@@ -260,12 +262,20 @@ where
             None => tokio::select! {
                 line = client_rx.recv() => match line {
                     None => return drain_after_client_left(&mut client_out, daemon_rx, daemon_tx, &mut pending).await,
-                    Some(line) => send_to_daemon(&mut daemon_tx, line, &mut pending, &mut unsent, &mut handshake).await,
+                    Some(line) => match parse(&line).and_then(|msg| front.on_client(&msg)) {
+                        Some(outs) => apply(outs, &mut client_out, &mut daemon_tx, &mut pending).await?,
+                        None => send_to_daemon(&mut daemon_tx, line, &mut pending, &mut unsent, &mut handshake).await,
+                    },
                 },
                 line = daemon_rx.recv() => match line {
                     Some(line) => {
-                        forward(&mut client_out, &line, &mut pending).await?;
-                        true
+                        match parse(&line).and_then(|msg| front.on_engine(&msg)) {
+                            Some(outs) => apply(outs, &mut client_out, &mut daemon_tx, &mut pending).await?,
+                            None => {
+                                forward(&mut client_out, &line, &mut pending).await?;
+                                true
+                            }
+                        }
                     }
                     None => false,
                 },
@@ -275,6 +285,7 @@ where
             continue;
         }
         fail_pending(&mut client_out, &mut pending).await?;
+        front.reset();
         match reconnect_within(&mut reconnect, deadline).await {
             Ok(session) => {
                 (daemon_rx, daemon_tx) = attach(session);
@@ -291,6 +302,29 @@ where
             }
         }
     }
+}
+
+/// Sends what the elicitation front decided. Returns false when the daemon refused a write
+/// (the original call is then failed with the others still pending).
+async fn apply<W: AsyncWrite + Unpin>(
+    outs: Vec<crate::elicit::Out>,
+    client_out: &mut W,
+    daemon_tx: &mut DaemonWriter,
+    pending: &mut Vec<Value>,
+) -> Result<bool, Stop> {
+    for out in outs {
+        match out {
+            crate::elicit::Out::Client(msg) => {
+                forward(client_out, &msg.to_string(), pending).await?;
+            }
+            crate::elicit::Out::Engine(msg) => {
+                if write_line(daemon_tx, &msg.to_string()).await.is_err() {
+                    return Ok(false);
+                }
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// Returns false when the daemon refused the write; the line is then parked in `unsent`.
@@ -417,6 +451,67 @@ mod tests {
             task,
             attempts,
         }
+    }
+
+    fn pending_reply(id: &Value, job: &str) -> Value {
+        json!({"jsonrpc":"2.0","id":id,"result":{
+            "content":[{"type":"text","text":format!("<ax_model_pending job=\"{job}\">…</ax_model_pending>")}],
+            "structuredContent":{"modelPending":{"job":job}}}})
+    }
+
+    fn full_reply(id: &Value) -> Value {
+        json!({"jsonrpc":"2.0","id":id,"result":{"content":[{"type":"text","text":"<ax_policy/>"}]}})
+    }
+
+    async fn ask_while_pending(h: &mut Harness, d: &mut Peer) -> (Value, Value) {
+        h.client
+            .send(json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"capabilities":{"elicitation":{}}}}))
+            .await;
+        assert_eq!(d.line().await.unwrap()["method"], "initialize");
+        h.client
+            .send(json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"ax_preflight","arguments":{"prompt":"Hoe werkt login?"}}}))
+            .await;
+        let call = d.line().await.unwrap();
+        d.send(pending_reply(&call["id"], "pf_x")).await;
+        // The client is asked; the agent gets nothing yet.
+        let ask = h.client.line().await.unwrap();
+        assert_eq!(ask["method"], "elicitation/create");
+        // ax waits for the model itself.
+        let wait = d.line().await.unwrap();
+        assert_eq!(wait["params"]["arguments"]["modelJob"], "pf_x");
+        assert_eq!(wait["params"]["arguments"]["choice"], "wait");
+        (ask, wait)
+    }
+
+    #[tokio::test]
+    async fn elicitation_is_withdrawn_when_the_model_finishes_first() {
+        let (s1, mut d1) = daemon();
+        let mut h = start(s1, vec![], WAIT);
+        let (ask, wait) = ask_while_pending(&mut h, &mut d1).await;
+        d1.send(full_reply(&wait["id"])).await;
+        let cancel = h.client.line().await.unwrap();
+        assert_eq!(cancel["method"], "notifications/cancelled");
+        assert_eq!(cancel["params"]["requestId"], ask["id"]);
+        let reply = h.client.line().await.unwrap();
+        assert_eq!(reply["id"], 5);
+        assert_eq!(reply["result"]["content"][0]["text"], "<ax_policy/>");
+    }
+
+    #[tokio::test]
+    async fn elicitation_go_on_without_it_gives_the_standard_preflight() {
+        let (s1, mut d1) = daemon();
+        let mut h = start(s1, vec![], WAIT);
+        let (ask, wait) = ask_while_pending(&mut h, &mut d1).await;
+        h.client
+            .send(json!({"jsonrpc":"2.0","id":ask["id"],"result":{"action":"accept","content":{"choice":"skip"}}}))
+            .await;
+        let skip = d1.line().await.unwrap();
+        assert_eq!(skip["params"]["arguments"]["choice"], "skip");
+        // The wait call answers late: nobody hears it.
+        d1.send(pending_reply(&wait["id"], "pf_x")).await;
+        d1.send(full_reply(&skip["id"])).await;
+        let reply = h.client.line().await.unwrap();
+        assert_eq!(reply["id"], 5, "{reply}");
     }
 
     #[tokio::test]

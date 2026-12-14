@@ -1,0 +1,28 @@
+/* components/CodeEditor.tsx: a text area over the same text in colour. The two
+   layers share every metric that decides where a letter lands. */
+.code-editor {
+  position: relative; flex: 1; min-height: 240px; overflow: auto;
+  border: 1px solid var(--field-line); border-radius: var(--radius-sm); background: var(--bg-input);
+  transition: border-color var(--t-fast);
+}
+.code-editor:focus-within { border-color: var(--field-line-focus); }
+.code-editor.is-readonly { background: color-mix(in srgb, var(--bg-input) 55%, transparent); }
+.code-editor-stack { position: relative; min-height: 100%; }
+.code-editor-colour, .code-editor-input {
+  margin: 0; padding: 14px 16px; border: 0; border-radius: 0;
+  font-family: var(--font-mono); font-size: 13px; line-height: 1.6; tab-size: 2; letter-spacing: 0;
+  white-space: pre-wrap; overflow-wrap: anywhere; word-break: normal;
+}
+.code-editor-colour { min-height: 100%; background: transparent; pointer-events: none; color: var(--text-hi); overflow: visible; }
+/* Bold and italic change nothing in width in a mono font, but some fonts do: keep them out. */
+.code-editor-colour * { font-weight: inherit !important; font-style: normal !important; }
+.code-editor-colour .hljs-section { color: var(--accent-text); }
+.code-editor-colour .hljs-code { color: var(--hl-string); }
+.code-editor-colour .hljs-strong, .code-editor-colour .hljs-emphasis { color: var(--hl-type); }
+.code-editor-input {
+  position: absolute; inset: 0; width: 100%; height: 100%; resize: none; overflow: hidden;
+  background: transparent; color: transparent; caret-color: var(--text-hi);
+  outline: none;
+}
+.code-editor-input::selection { background: color-mix(in srgb, var(--accent) 32%, transparent); color: transparent; }
+.code-editor-input::placeholder { color: var(--text-dim); }

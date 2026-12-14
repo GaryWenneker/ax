@@ -204,6 +204,8 @@
 @media (max-width: 1080px) { .env-files-layout { grid-template-columns: 1fr; } }
 .env-tree { padding: 6px; transition: opacity var(--t-med); }
 .env-tree--stale { opacity: 0.75; }
+/* Rows drawn while scrolling a long tree appear at once, at one fixed height. */
+.env-tree--windowed .env-tree-row { animation: none; height: 30px; }
 .env-tree-row {
   display: flex; align-items: center; gap: 6px; min-height: 30px; padding: 3px 10px; border-radius: var(--radius-sm);
   border: 1px solid transparent; cursor: pointer; color: var(--text); font-size: var(--fs-sm);
@@ -223,6 +225,7 @@
 .env-tree-file { flex-shrink: 0; display: inline-flex; color: color-mix(in srgb, var(--env-c, var(--text-dim)) 80%, var(--text)); }
 .env-tree-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 12.5px; color: var(--text-hi); }
 .env-tree-row--dir .env-tree-name { font-weight: 600; }
+.env-tree-dir { color: var(--text-dim); }
 .env-tree-warn { flex-shrink: 0; color: var(--warn); }
 .env-tree-count {
   flex-shrink: 0; min-width: 28px; padding: 0 4px; border-radius: 0; border: 1px solid var(--border);
@@ -410,6 +413,8 @@
   .page-frame--active > .page--fill.env-stats { flex: 0 0 auto; overflow: visible; }
   .page--fill.env-stats > .env-grid { grid-template-rows: none; grid-template-areas: none; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .env-stats .env-a-lang, .env-stats .env-a-kinds, .env-stats .env-a-links, .env-stats .env-a-cover, .env-stats .env-a-cache { grid-area: auto; }
+  /* The donut and its legend need the full width; in one column of two the shares run against the edge. */
+  .env-stats .env-a-lang { grid-column: 1 / -1; }
   .env-stats .env-hero { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
 }
 

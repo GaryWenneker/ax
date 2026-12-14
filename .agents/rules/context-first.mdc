@@ -1,0 +1,28 @@
+---
+id: context-first
+level: CRITICAL
+alwaysApply: true
+globs: []
+triggers: []
+tags: []
+priority: 1
+enabled: true
+status: approved
+scope: project
+---
+
+# Context first: ax must find the right information itself
+
+Captured from the owner on 2026-12-12: "het allerbelangrijkste is natuurlijk dat de cli nu van claude het juist formuleert, maar eigenlijk zou de functionaliteit van ax al de juiste informatie moeten geven. dus dat betekent dat de context gewoon het allerbelangrijkste is van deze applicatie. zorg dat dit met prioriteit ook steeds aangepast wordt. ook de analyse en testsets. als ik eenmaal een vraag stel over deze functionaliteit zodat je die gaat behandelen, moet je dat ook gelijk in ax oplossen."
+
+## Required
+
+1. Retrieval and context quality (History, Ask ax, Code Search, preflight, recall) comes before UI polish. A model or vendor CLI only words the answer; ax itself must gather the right facts.
+2. Retrieval is contextual: the question is turned into a topic, searched by meaning over all sources (chats, commits, specs, rules, skills, Vault, project memory, docs, code), ranked by relevance, and cut by a relevance threshold. Loose single-word matches are not an answer.
+3. Every question the owner reports as a bad answer gets a root-cause analysis, is added to the permanent retrieval test set with its expected hits, and is fixed in ax in the same round.
+4. The test set is rerun after every build; report the hit rate (expected item in the top 3) and latency.
+
+## Forbidden
+
+1. Showing irrelevant matches as an answer; when nothing passes the threshold, say so and what was searched.
+2. Fixing a bad answer only in the model prompt or the UI while ax still returns the wrong facts.

@@ -1,0 +1,1 @@
+import{Ir as e,Q as t,ot as n,rt as r,zr as i}from"./index-BxjPZ89n.js";var a=i(e(),1);function o(){let[e,i]=(0,a.useState)(r);return(0,a.useEffect)(()=>{let e=e=>i(e.detail.id);return window.addEventListener(t,e),()=>window.removeEventListener(t,e)},[]),n(e)}export{o as t};

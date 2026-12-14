@@ -77,6 +77,10 @@ const TEMPLATES: &[Template] = &[
         body: include_str!("../templates/skills/startup/SKILL.md"),
     },
     Template {
+        rel: "skills/capture/SKILL.md",
+        body: include_str!("../templates/skills/capture/SKILL.md"),
+    },
+    Template {
         rel: "skills/subagents/SKILL.md",
         body: include_str!("../templates/skills/subagents/SKILL.md"),
     },
@@ -113,8 +117,16 @@ const TEMPLATES: &[Template] = &[
         body: include_str!("../templates/rules/css-layers.mdc"),
     },
     Template {
+        rel: "rules/emoji-moments.mdc",
+        body: crate::emoji::TEMPLATE,
+    },
+    Template {
         rel: "skills/pnpm-release-age/SKILL.md",
         body: include_str!("../templates/skills/pnpm-release-age/SKILL.md"),
+    },
+    Template {
+        rel: "skills/import-chats/SKILL.md",
+        body: include_str!("../templates/skills/import-chats/SKILL.md"),
     },
 ];
 
@@ -714,15 +726,43 @@ fn history_for_skills(skills_root: &Path) -> PathBuf {
             return crate::history::global_history_path(&home.join(".ax").join("global_policy"));
         }
     }
-    if let Some(parent) = skills_root.parent() {
-        let name = parent.file_name().and_then(|s| s.to_str());
-        if name == Some(".agents") || name == Some(".cursor") {
-            if let Some(project) = parent.parent() {
-                return crate::history::project_history_path(project);
-            }
+    crate::history::project_history_path(&project_for_skills(skills_root))
+}
+
+/// The project a skills folder belongs to. Skill history is per person, so it
+/// always lives in `<project>/.ax/policy-history.jsonl`, also when
+/// `policy.agentsDir` names another folder, and never in the (shared) agents
+/// folder itself.
+fn project_for_skills(skills_root: &Path) -> PathBuf {
+    let home = crate::paths::home_dir();
+    let agents = skills_root.parent();
+    if let (Some(agents), Some(project)) = (agents, agents.and_then(Path::parent)) {
+        let name = agents.file_name().and_then(|s| s.to_str());
+        if name == Some(".agents")
+            || name == Some(".cursor")
+            || name == Some(crate::config::agents_dir_name(project).as_str())
+        {
+            return project.to_path_buf();
         }
     }
-    skills_root.join(".history.jsonl")
+    // The nearest ax project above the folder (never the home folder, whose
+    // `.ax/` is the machine's). A project has its index or its `ax.json`: a
+    // bare `.ax/` holding only a history file (one left in a shared temp
+    // folder, say) is no project, and its history must not decide which
+    // bundled skills are written here.
+    if let Some(project) = skills_root
+        .ancestors()
+        .skip(1)
+        .filter(|a| Some(*a) != home.as_deref())
+        .find(|a| is_ax_project(a))
+    {
+        return project.to_path_buf();
+    }
+    agents.unwrap_or(skills_root).to_path_buf()
+}
+
+fn is_ax_project(dir: &Path) -> bool {
+    dir.join(".ax").join("ax.db").is_file() || dir.join("ax.json").is_file()
 }
 
 /// An empty directory, or a history file from an earlier run, is an existing install.
@@ -1142,6 +1182,45 @@ mod tests {
     }
 
     #[test]
+    fn emoji_moments_is_seeded_once_and_keeps_user_edits() {
+        let dir = tempdir().unwrap();
+        let ax = dir.path().join(".ax");
+        std::fs::create_dir_all(&ax).unwrap();
+        crate::seeding::select_profile(
+            &crate::seeding::Target::project(dir.path()),
+            crate::seeding::Profile::Recommended,
+        )
+        .unwrap();
+        let first = seed_default_policy(&ax).unwrap();
+        assert!(
+            first.created.iter().any(|c| c == "rules/emoji-moments.mdc"),
+            "{:?}",
+            first.created
+        );
+        let path = dir.path().join(".agents/rules/emoji-moments.mdc");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            crate::emoji::TEMPLATE
+        );
+        let second = seed_default_policy(&ax).unwrap();
+        assert!(
+            second.created.is_empty(),
+            "idempotent: {:?}",
+            second.created
+        );
+        let edited =
+            crate::emoji::TEMPLATE.replace("At most one emoji", "At most one emoji (team edit)");
+        std::fs::write(&path, &edited).unwrap();
+        seed_default_policy(&ax).unwrap();
+        crate::seeding::reconcile_upgrading(&crate::seeding::Target::project(dir.path())).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            edited,
+            "a user edit is never overwritten"
+        );
+    }
+
+    #[test]
     fn a_clean_project_gets_no_optional_files() {
         let dir = tempdir().unwrap();
         let ax = dir.path().join(".ax");
@@ -1400,6 +1479,52 @@ mod tests {
     }
 
     #[test]
+    fn skill_history_stays_in_the_project_ax_folder() {
+        let dir = tempdir().unwrap();
+        let project = dir.path();
+        std::fs::create_dir_all(project.join(".ax")).unwrap();
+        std::fs::write(
+            project.join("ax.json"),
+            r#"{"policy":{"agentsDir":"team-policy"}}"#,
+        )
+        .unwrap();
+        let history = project.join(".ax/policy-history.jsonl");
+        for skills in [
+            project.join("team-policy/skills"),
+            project.join(".agents/skills"),
+            project.join(".cursor/skills"),
+            project.join("elsewhere/nested/skills"),
+        ] {
+            assert_eq!(history_for_skills(&skills), history, "{}", skills.display());
+        }
+        seed_skill_bundles(&project.join("team-policy/skills"), "t", false).unwrap();
+        assert!(history.is_file());
+        assert!(!project.join("team-policy/skills/.history.jsonl").exists());
+        assert!(!project.join("team-policy/.history.jsonl").exists());
+    }
+
+    #[test]
+    fn a_stray_history_above_the_folder_is_not_a_project() {
+        // A `.ax/` with only a history file that says every bundle was removed,
+        // as one left behind in a shared temp folder: not a project.
+        let dir = tempdir().unwrap();
+        let stray = dir.path().join(".ax/policy-history.jsonl");
+        std::fs::create_dir_all(stray.parent().unwrap()).unwrap();
+        let lines: String = GLOBAL_SKILL_BUNDLES
+            .iter()
+            .map(|b| format!("{{\"kind\":\"skill\",\"item_id\":\"{}\",\"action\":\"removed\",\"catalog_version\":1,\"at\":1}}\n", b.name))
+            .collect();
+        std::fs::write(&stray, lines).unwrap();
+        let skills = dir.path().join("work/skills");
+        let result = seed_skill_bundles(&skills, "test/skills", false).unwrap();
+        assert_eq!(result.created.len(), GLOBAL_SKILL_BUNDLES.len());
+        assert_eq!(
+            history_for_skills(&skills),
+            dir.path().join("work/.ax/policy-history.jsonl")
+        );
+    }
+
+    #[test]
     fn global_skill_bundles_include_references() {
         let dir = tempdir().unwrap();
         let skills = dir.path().join("skills");
@@ -1541,10 +1666,16 @@ mod tests {
     #[test]
     fn global_seed_writes_review_loop_everywhere() {
         let dir = tempdir().unwrap();
-        seed_skill_bundles(&dir.path().join("global"), "g", false).unwrap();
-        seed_cursor_skills(&dir.path().join("cursor")).unwrap();
-        assert!(dir.path().join("global/review-loop/SKILL.md").is_file());
-        assert!(dir.path().join("cursor/review-loop/SKILL.md").is_file());
+        seed_skill_bundles(&dir.path().join("machine/global"), "g", false).unwrap();
+        seed_cursor_skills(&dir.path().join("editor/cursor")).unwrap();
+        assert!(dir
+            .path()
+            .join("machine/global/review-loop/SKILL.md")
+            .is_file());
+        assert!(dir
+            .path()
+            .join("editor/cursor/review-loop/SKILL.md")
+            .is_file());
     }
 
     #[test]
@@ -1733,10 +1864,13 @@ mod tests {
     #[test]
     fn global_seed_writes_pr_review_comments() {
         let dir = tempdir().unwrap();
-        seed_skill_bundles(&dir.path().join("global"), "g", false).unwrap();
-        seed_cursor_skills(&dir.path().join("cursor")).unwrap();
-        let review =
-            std::fs::read_to_string(dir.path().join("global/pr-review-comments/SKILL.md")).unwrap();
+        seed_skill_bundles(&dir.path().join("machine/global"), "g", false).unwrap();
+        seed_cursor_skills(&dir.path().join("editor/cursor")).unwrap();
+        let review = std::fs::read_to_string(
+            dir.path()
+                .join("machine/global/pr-review-comments/SKILL.md"),
+        )
+        .unwrap();
         assert!(
             review.contains("az repos pr work-item add"),
             "a PR review must try to link the work item"
@@ -1747,7 +1881,7 @@ mod tests {
         );
         assert!(dir
             .path()
-            .join("cursor/pr-review-comments/SKILL.md")
+            .join("editor/cursor/pr-review-comments/SKILL.md")
             .is_file());
     }
 

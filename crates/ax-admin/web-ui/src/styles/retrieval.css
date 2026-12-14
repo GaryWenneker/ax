@@ -1,0 +1,5 @@
+/* How ax searched, under an answer. */
+.ga-retrieval { margin: 0 0 8px; font-size: 12px; }
+.ga-retrieval-label { display: inline-flex; align-items: center; gap: 4px; border-bottom: 1px dotted var(--border-hi); cursor: help; }
+.ga-retrieval-card { display: block; max-width: 360px; font-size: 12.5px; line-height: 1.5; }
+.ga-system { font-size: 14px; line-height: 1.6; }

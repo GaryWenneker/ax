@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Verify that every release archive exists before the GitHub upload: six of headless ax
-# (ax-slim-*), six of ax-admin, and six migration bundles (ax-<bundle>) under the names
+# (ax-slim-*), six of ax-admin, the interface archive that `ax admin` downloads
+# (ax-admin-ui.tar.gz), and six migration bundles (ax-<bundle>) under the names
 # the full ax upgrades from. A migration bundle must hold only the headless binary of the
 # matching ax-slim archive: the full ax is no longer released.
 #
@@ -28,6 +29,7 @@ REQUIRED=(
   ax-admin-darwin-arm64.tar.gz
   ax-admin-win32-x64.zip
   ax-admin-win32-arm64.zip
+  ax-admin-ui.tar.gz
 )
 # Migration bundles: the names the full ax's `ax upgrade` downloads. Each must hold
 # exactly ax-<bundle>/ax[.exe], identical to the binary in ax-slim-<bundle>.
@@ -78,6 +80,12 @@ else:
     print(hashlib.sha256(read(sys.argv[3])).hexdigest())
 PY2
 }
+
+# The interface `ax admin` downloads: its files at the archive root, index.html among them.
+if ! archive_check names "${DIST}/ax-admin-ui.tar.gz" | grep -Fxq index.html; then
+  echo "ax: ax-admin-ui.tar.gz holds no index.html at its root: it is not the ax-admin interface" >&2
+  exit 1
+fi
 
 bad=()
 for name in "${MIGRATION[@]}"; do

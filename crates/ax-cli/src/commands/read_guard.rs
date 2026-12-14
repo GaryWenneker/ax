@@ -815,11 +815,27 @@ async fn note_pi_advice(input: &Value) {
     }
 }
 
-fn state_path() -> Option<PathBuf> {
-    match std::env::var("AX_READ_GUARD_STATE") {
-        Ok(p) if !p.trim().is_empty() => Some(PathBuf::from(p)),
-        _ => ax_utils::paths::home_dir().map(|h| h.join(".ax").join("read-guard.json")),
+/// Where the guard remembers what it already denied. `AX_READ_GUARD_STATE`
+/// wins; otherwise the state lives in the project's own `.ax/` folder (per
+/// person, never shared), and only outside an ax project in `~/.ax/`.
+/// `project_root` only matches a folder that already holds `.ax/ax.db`, so
+/// the guard never creates `.ax/` in a folder that is not an ax project.
+fn state_path(input: &Value) -> Option<PathBuf> {
+    state_path_for(
+        std::env::var("AX_READ_GUARD_STATE").ok().as_deref(),
+        input_cwd(input).as_deref(),
+        ax_utils::paths::home_dir().as_deref(),
+    )
+}
+
+fn state_path_for(env: Option<&str>, cwd: Option<&Path>, home: Option<&Path>) -> Option<PathBuf> {
+    if let Some(p) = env.filter(|p| !p.trim().is_empty()) {
+        return Some(PathBuf::from(p));
     }
+    if let Some(root) = cwd.and_then(|c| project_root(&normalize(c))) {
+        return Some(root.join(".ax").join("read-guard.json"));
+    }
+    home.map(|h| h.join(".ax").join("read-guard.json"))
 }
 
 async fn decide(dialect: Dialect) -> Rendered {
@@ -830,7 +846,10 @@ async fn decide(dialect: Dialect) -> Rendered {
     if std::io::Read::read_to_string(&mut std::io::stdin(), &mut raw).is_err() {
         return render(dialect, None);
     }
-    let (Ok(input), Some(state)) = (serde_json::from_str::<Value>(&raw), state_path()) else {
+    let Ok(input) = serde_json::from_str::<Value>(&raw) else {
+        return render(dialect, None);
+    };
+    let Some(state) = state_path(&input) else {
         return render(dialect, None);
     };
     let now = std::time::SystemTime::now()
@@ -1299,6 +1318,37 @@ mod tests {
         std::fs::write(&path, "{not json").unwrap();
         assert!(GuardState::load(&path).entries.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn state_lives_in_the_project_then_home() {
+        let project = temp_dir("state-project");
+        std::fs::create_dir_all(project.join(".ax")).unwrap();
+        std::fs::write(project.join(".ax/ax.db"), b"").unwrap();
+        std::fs::create_dir_all(project.join("src/deep")).unwrap();
+        let plain = temp_dir("state-plain");
+        let home = temp_dir("state-home");
+
+        assert_eq!(
+            state_path_for(None, Some(&project.join("src/deep")), Some(&home)),
+            Some(project.join(".ax/read-guard.json"))
+        );
+        assert_eq!(
+            state_path_for(None, Some(&plain), Some(&home)),
+            Some(home.join(".ax/read-guard.json"))
+        );
+        assert!(!plain.join(".ax").exists(), "no .ax in a non-ax folder");
+        assert_eq!(
+            state_path_for(Some("/x/state.json"), Some(&project), Some(&home)),
+            Some(PathBuf::from("/x/state.json"))
+        );
+        assert_eq!(
+            state_path_for(Some("  "), Some(&project), Some(&home)),
+            Some(project.join(".ax/read-guard.json"))
+        );
+        for d in [project, plain, home] {
+            let _ = std::fs::remove_dir_all(d);
+        }
     }
 
     // ---- evaluate (fixture ax.db) ---------------------------------------

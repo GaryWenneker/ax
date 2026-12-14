@@ -6,6 +6,8 @@ export interface ActiveConnection {
   name: string;
   /** The MCP address the connection was made with. */
   url: string;
+  /** The project folder on this computer, when the saved connection knows it. */
+  folder?: string | null;
   /**
    * Another environment became active elsewhere and a call was refused: load
    * the application again and show `message` so the user knows why.

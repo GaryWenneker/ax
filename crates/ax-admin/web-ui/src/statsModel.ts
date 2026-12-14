@@ -4,6 +4,7 @@
 // answer is missing, the numbers are read from the result text instead.
 
 type Fields = Record<string, unknown>;
+import { UI_LOCALE } from './locale.ts';
 const fields = (v: unknown): Fields => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Fields) : {});
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
@@ -60,8 +61,10 @@ export interface IndexStats {
   nodes: number;
   edges: number;
   dbSizeBytes: number | null;
-  /** Newest index write, in milliseconds. */
+  /** Newest index write, in milliseconds: when the graph last changed. */
   lastUpdated: number | null;
+  /** Last sync or index, also one that changed nothing: when the index was last confirmed current. */
+  lastChecked: number | null;
   unresolved: number | null;
   resolution: { total: number; resolved: number; unresolved: number } | null;
   source: { stored: number; expected: number } | null;
@@ -105,6 +108,7 @@ export function indexStatsFrom(structured: unknown, text = ''): IndexStats | nul
     edges: edges ?? 0,
     dbSizeBytes: num(pick(s, 'dbSizeBytes', 'db_size_bytes')),
     lastUpdated,
+    lastChecked: toMillis(pick(s, 'lastChecked', 'last_checked')),
     unresolved: num(pick(s, 'unresolvedRefCount', 'unresolved_ref_count')),
     resolution: total !== null && total > 0
       ? { total, resolved: resolved ?? 0, unresolved: num(pick(s, 'resolutionUnresolved', 'resolution_unresolved')) ?? Math.max(0, total - (resolved ?? 0)) }
@@ -220,6 +224,12 @@ export function freshness(at: number | null, now = Date.now()): Freshness {
   return 'stale';
 }
 
+/** When the index was last known current: the later of its last check and its last change. */
+export function lastKnownCurrent(stats: Pick<IndexStats, 'lastUpdated' | 'lastChecked'>): number | null {
+  const times = [stats.lastUpdated, stats.lastChecked].filter((t): t is number => t !== null && t > 0);
+  return times.length > 0 ? Math.max(...times) : null;
+}
+
 /** Share in percent, 0 when there is no whole. */
 export function percent(part: number, whole: number): number {
   return whole > 0 ? (part / whole) * 100 : 0;
@@ -254,7 +264,7 @@ export function runOutcomeFrom(structured: unknown, text = ''): RunOutcome {
 /** One line for the run history, e.g. "12 files in 840 ms". */
 export function outcomeLine(o: RunOutcome): string {
   const parts: string[] = [];
-  if (o.filesIndexed !== null) parts.push(`${o.filesIndexed.toLocaleString()} ${o.filesIndexed === 1 ? 'file' : 'files'}`);
+  if (o.filesIndexed !== null) parts.push(`${o.filesIndexed.toLocaleString(UI_LOCALE)} ${o.filesIndexed === 1 ? 'file' : 'files'}`);
   if (o.rulesIndexed !== null) parts.push(`${o.rulesIndexed} ${o.rulesIndexed === 1 ? 'rule' : 'rules'}`);
   if (o.skillsIndexed !== null) parts.push(`${o.skillsIndexed} ${o.skillsIndexed === 1 ? 'skill' : 'skills'}`);
   const head = parts.join(', ');

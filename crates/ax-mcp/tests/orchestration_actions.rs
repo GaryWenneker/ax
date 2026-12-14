@@ -1701,7 +1701,7 @@ async fn schedule_save_refuses_a_switch_between_agent_and_workflow() {
         {"id": "acting", "agent": "helper", "prompt": "go", "trigger": manual}}))
         .await;
     let to_agent = p
-        .refused(json!({"action": "scheduleSave", "body":
+        .refused(json!({"action": "scheduleSave", "basedOn": 1, "body":
             {"id": "flowing", "agent": "helper", "prompt": "go", "trigger": manual}}))
         .await;
     assert!(
@@ -1711,7 +1711,7 @@ async fn schedule_save_refuses_a_switch_between_agent_and_workflow() {
         "{to_agent}"
     );
     let to_workflow = p
-        .refused(json!({"action": "scheduleSave", "body":
+        .refused(json!({"action": "scheduleSave", "basedOn": 1, "body":
             {"id": "acting", "workflow": "review", "trigger": manual}}))
         .await;
     assert!(
@@ -1725,7 +1725,7 @@ async fn schedule_save_refuses_a_switch_between_agent_and_workflow() {
     assert_eq!(shown["schedule"]["workflow"], json!("review"), "{shown}");
     assert_eq!(shown["version"], json!(1), "{shown}");
     let same = p
-        .ok(json!({"action": "scheduleSave", "body":
+        .ok(json!({"action": "scheduleSave", "basedOn": 1, "body":
             {"id": "acting", "agent": "helper", "prompt": "changed", "trigger": manual}}))
         .await;
     assert_eq!(same["version"], json!(2), "{same}");

@@ -41,9 +41,9 @@ async function connectAdmin(page: Page) {
   await page.goto('/');
   const fresh = page.getByTestId('connect-screen');
   await expect(fresh.or(nav(page))).toBeVisible();
-  if (await page.getByTestId('active-name').filter({ hasText: 'Alpha orchestration' }).count()) return;
+  if (await page.getByTestId('active-name').filter({ hasText: /^Alpha orchestration$/ }).count()) return;
   if (!(await fresh.isVisible())) {
-    await page.getByRole('button', { name: 'Connections' }).click();
+    await page.getByRole('button', { name: 'Connections', exact: true }).click();
     await page.getByRole('dialog', { name: 'Connections' }).getByRole('button', { name: 'Add connection' }).click();
   }
   await page.getByLabel('Address').fill(ALPHA);
@@ -79,12 +79,12 @@ test('07-01: a refused list shows the server text and Try again, never the empty
   await page.goto('/#/agents/runs');
   const runs = page.getByRole('main');
   await expect(runs.getByRole('alert').filter({ hasText: 'e2e refusal of the runs' })).toBeVisible();
-  await expect(runs.getByText('No runs yet.')).toHaveCount(0);
+  await expect(runs.getByText('No runs yet', { exact: true })).toHaveCount(0);
   // Retry asks again; with the refusal gone the list (empty here) is shown.
   refuse = false;
   await runs.getByRole('button', { name: 'Try again' }).click();
   await expect(runs.getByText('e2e refusal of the runs')).toHaveCount(0);
-  await expect(runs.getByText('No runs yet.')).toBeVisible();
+  await expect(runs.getByText('No runs yet', { exact: true })).toBeVisible();
 });
 
 test('07-01: a refused overview and run detail show their error, not nothing', async ({ page }) => {
@@ -247,29 +247,29 @@ test('07-07: the runs table sorts, searches, filters, pages and opens a run in a
   await page.goto('/#/agents/runs');
   const table = page.getByRole('table', { name: 'Runs' });
   await expect(table).toBeVisible();
-  // 25 per page, newest first.
-  await expect(page.getByText('1–25 of 30 runs')).toBeVisible();
-  await expect(table.getByRole('row')).toHaveCount(26);
+  // One virtual list, newest first: every run counted at once, only the rows in view drawn.
+  await expect(page.getByText('30 runs', { exact: true })).toBeVisible();
+  await expect(page.getByRole('main').locator('.orch-scroll.vlist')).toHaveAttribute('data-total', '30');
   await expect(table.getByRole('columnheader', { name: /Started/ })).toHaveAttribute('aria-sort', 'descending');
-  await page.getByRole('button', { name: 'Next' }).click();
-  await expect(page.getByText('26–30 of 30 runs')).toBeVisible();
-  await expect(page.getByText('Page 2 of 2')).toBeVisible();
+  // There are no pages to turn and nothing to load more of.
+  await expect(page.getByRole('button', { name: 'Next' })).toHaveCount(0);
+  await expect(page.getByTestId('scroll-end')).toHaveCount(0);
   // Filter on the server: only alpha-agent (i % 3 === 0: 10 runs); new filters start at page 1.
   const filters = page.getByRole('form', { name: 'Run filters' });
   await filters.getByLabel('Agent', { exact: true }).fill('alpha-agent');
   await filters.getByRole('button', { name: 'Apply filters' }).click();
-  await expect(page.getByText('1–10 of 10 runs')).toBeVisible();
+  await expect(page.getByText('10 runs', { exact: true })).toBeVisible();
   expect(asked.at(-1)).toMatchObject({ action: 'runs', id: 'alpha-agent' });
   // Search the id, agent and reason, also on the server.
   await filters.getByLabel('Search id, agent or reason').fill('e2e reason 15');
   await filters.getByRole('button', { name: 'Apply filters' }).click();
-  await expect(page.getByText('1–1 of 1 runs')).toBeVisible();
+  await expect(page.getByText('1 runs', { exact: true })).toBeVisible();
   expect(asked.at(-1)).toMatchObject({ id: 'alpha-agent', query: 'e2e reason 15' });
   await filters.getByLabel('Search id, agent or reason').fill('nothing like this');
   await filters.getByRole('button', { name: 'Apply filters' }).click();
-  await expect(page.getByRole('main').getByText('No runs match.')).toBeVisible();
+  await expect(page.getByRole('main').getByText('No runs match these filters.')).toBeVisible();
   await filters.getByRole('button', { name: 'Clear filters' }).click();
-  await expect(page.getByText('1–25 of 30 runs')).toBeVisible();
+  await expect(page.getByText('30 runs', { exact: true })).toBeVisible();
   // Sort by seconds ascending: the first row is run 00.
   await table.getByRole('button', { name: /^Seconds/ }).click();
   await expect(table.getByRole('columnheader', { name: /Seconds/ })).toHaveAttribute('aria-sort', 'ascending');
@@ -404,7 +404,7 @@ test('07-05: an existing schedule opens in the editor, saves a new version, and 
   await connectAdmin(page);
   await page.goto('/#/agents/schedules');
   await page.getByRole('button', { name: 'Edit e2e-sched' }).click();
-  const editor = page.getByRole('region', { name: 'Edit e2e-sched' });
+  const editor = page.getByRole('dialog', { name: 'Edit e2e-sched' });
   await expect(editor.getByRole('combobox', { name: 'Timezone' })).toHaveValue('Europe/Amsterdam');
   await expect(editor.getByRole('textbox', { name: 'Id' })).toHaveValue('e2e-sched');
   await expect(editor.getByRole('textbox', { name: 'Id' })).toBeDisabled();
@@ -657,7 +657,7 @@ test('review 1: a refused agents read shows its error on New schedule, not an em
   await page.getByRole('button', { name: 'New schedule' }).click();
   await expect(page.getByRole('alert').filter({ hasText: 'e2e refusal of the agents' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible();
-  await expect(page.getByRole('region', { name: 'New schedule' })).toHaveCount(0);
+  await expect(page.getByRole('dialog', { name: 'New schedule' })).toHaveCount(0);
 });
 
 test('review 1 (U2): with no service the lists say they are degraded, and still show their rows', async ({ page }) => {
@@ -750,10 +750,9 @@ test('review 8: a refused schedule reload opens no comparison, also once the rea
   // Said above Save, as the guide says.
   expect((await failedLine.boundingBox())!.y).toBeLessThan((await page.getByRole('button', { name: 'Save', exact: true }).boundingBox())!.y);
   await expect(page.getByRole('region', { name: 'Stored version' })).toHaveCount(0);
-  // A good read arrives later (the page's Try again): the refused reload still opens nothing.
+  // A good read arrives later (the editor reads the schedules again on its own): the refused reload still opens nothing.
   refuse = false;
-  await page.getByRole('button', { name: 'Try again' }).first().click();
-  await expect(failedLine).toHaveCount(0);
+  await expect(failedLine).toHaveCount(0, { timeout: 20_000 });
   await expect(page.getByRole('region', { name: 'Stored version' })).toHaveCount(0);
   await expect(prompt).toHaveValue('mine 8');
 });
@@ -793,7 +792,7 @@ test('review 8: a refused workflow reload opens no comparison', async ({ page })
   expect(await source.inputValue()).toContain('Mine 8');
 });
 
-test('review 13: a new schedule draft stays when a row action reads the agents again and that read fails', async ({ page }) => {
+test('review 13: a new schedule draft stays when the agents are read again and that read fails', async ({ page }) => {
   ensureSchedule();
   await connectAdmin(page);
   await page.goto('/#/agents/schedules');
@@ -804,15 +803,11 @@ test('review 13: a new schedule draft stays when a row action reads the agents a
     if (actionOf(route) === 'agents') await route.fulfill({ json: { text: 'orchestration: e2e refusal of the agents', structuredContent: null, isError: true } });
     else await route.continue();
   });
-  // A row action refreshes every orchestration read on screen, the agents read too.
-  const toggle = page.getByRole('button', { name: /^(Pause|Resume) e2e-sched$/ });
-  await toggle.click();
-  await expect(page.getByRole('alert').filter({ hasText: 'could not be read again' })).toContainText('e2e refusal of the agents');
+  // The draft is in a blade over the list; the open form reads the agents again on its own (every 10 s).
+  await expect(page.getByRole('alert').filter({ hasText: 'could not be read again' })).toContainText('e2e refusal of the agents', { timeout: 20_000 });
+  await expect(page.getByRole('dialog', { name: 'New schedule' })).toBeVisible();
   await expect(prompt).toHaveValue('draft 13');
   await page.unroute(TOOL);
-  // Put the schedule back as it was.
-  await toggle.click();
-  await expect(prompt).toHaveValue('draft 13');
 });
 
 test('review 14: a new schedule opened with no agents takes an agent from a later list', async ({ page }) => {
@@ -832,17 +827,14 @@ test('review 14: a new schedule opened with no agents takes an agent from a late
   await page.getByRole('button', { name: 'New schedule' }).click();
   const agent = page.getByRole('combobox', { name: 'Agent', exact: true });
   await expect(agent).toHaveValue('');
-  // The agents appear: a row action reads them again.
+  // The agents appear: the open form reads them again on its own (every 10 s).
   none = false;
-  const toggle = page.getByRole('button', { name: /^(Pause|Resume) e2e-sched$/ });
-  await toggle.click();
-  await expect(agent.locator('option', { hasText: 'e2e-runner' })).toHaveCount(1);
+  await expect(agent.locator('option', { hasText: 'e2e-runner' })).toHaveCount(1, { timeout: 20_000 });
   // The select shows what the form holds: no agent yet, so the person can choose one.
   await expect(agent).toHaveValue('');
   await agent.selectOption('e2e-runner');
   await expect(page.getByText('Choose an agent.')).toHaveCount(0);
   await page.unroute(TOOL);
-  await toggle.click();
 });
 
 // ---- After-phase fix batch of phase 10 ----

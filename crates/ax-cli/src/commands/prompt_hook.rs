@@ -55,6 +55,13 @@ pub async fn run() -> Result<(), String> {
         .map(PathBuf::from)
         .unwrap_or_else(|| resolve_project_root(None));
     let project = find_project_root(&cwd);
+    let started = std::time::Instant::now();
+    let hook_session = ax_usage::parse_cursor_hook_session_id(&input).or_else(|| {
+        input
+            .get("session_id")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+    });
     if !prompt.is_empty() {
         if let (Some(root), Some(session)) = (
             project.clone(),
@@ -71,7 +78,7 @@ pub async fn run() -> Result<(), String> {
     // Match and explore only the user's own words. A prompt that is nothing but
     // harness text (a background-task notification) gets no context at all.
     let had_prompt = !prompt.trim().is_empty();
-    let prompt = user_prompt_text(&prompt);
+    let prompt = spoken_prompt(&user_prompt_text(&prompt));
     if had_prompt && prompt.is_empty() {
         return Ok(());
     }
@@ -88,6 +95,27 @@ pub async fn run() -> Result<(), String> {
 
     let mut out = String::new();
 
+    // What an agent that skips preflight still needs: where the checkout stands
+    // against main, and the answer to a prompt that names a period. First, before
+    // the rules: at the end of a long policy block it is not read (round 8, P1).
+    if let Some(root) = project.clone() {
+        if let Some(line) = ax_mcp::checkout_note::note_for(&root).await {
+            out.push_str(&line);
+            out.push('\n');
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64);
+        if ax_memory::period_in_question(&prompt, now).is_some() {
+            if let Ok(ax) = ax_core::Ax::open(&root).await {
+                if let Some(period) = ax_mcp::tools::period_answer(&ax, &prompt, now).await {
+                    out.push_str(&period);
+                    out.push('\n');
+                }
+            }
+        }
+    }
+
     if std::env::var("AX_NO_POLICY").ok().as_deref() != Some("1") {
         let root = project.clone().unwrap_or_else(|| cwd.clone());
         if let Ok(ax) = ax_core::Ax::open(&root).await {
@@ -99,8 +127,15 @@ pub async fn run() -> Result<(), String> {
                     changed_files: vec![],
                 };
                 if let Ok(result) = ax.match_policy(match_input).await {
-                    if !result.inject.is_empty() {
-                        out.push_str(&result.inject);
+                    let names: Vec<String> =
+                        files.iter().map(|f| f.display().to_string()).collect();
+                    let text =
+                        ax_mcp::preflight_gate::hook_policy(&ax, &prompt, &names, &result).await;
+                    if !text.is_empty() {
+                        out.push_str(&text);
+                        if !text.ends_with('\n') {
+                            out.push('\n');
+                        }
                     }
                 }
             }
@@ -188,6 +223,36 @@ pub async fn run() -> Result<(), String> {
         }
     }
 
+    // The hook's inject is a preflight the agent did not ask for: log it as one
+    // (transport `hook`), so Preflight quality scores what it injected too.
+    if !out.trim().is_empty() {
+        let tokens = (out.len() / 4) as i64;
+        let _ = ax_usage::record_mcp_call(ax_usage::McpCallRecord {
+            tool: "ax_preflight".into(),
+            project: project.as_ref().map(|p| p.display().to_string()),
+            response_chars: out.len() as i64,
+            response_tokens_est: tokens,
+            counterfactual_files: None,
+            counterfactual_exact_files: None,
+            counterfactual_tokens_est: None,
+            tokens_saved_est: None,
+            duration_ms: Some(started.elapsed().as_millis() as i64),
+            ok: true,
+            savings_eligible: false,
+            response_preview: Some(ax_utils::prefix_bytes(&out, 4096).to_string()),
+            counterfactual_preview: None,
+            transport: "hook".into(),
+            session_id: hook_session.clone(),
+            internal: false,
+            request_preview: None,
+            prompt: Some(prompt.clone()),
+            follow_up: None,
+            noise_ratio: None,
+            inject_items: ax_usage::preflight_quality::manifest_json("ax_preflight", &out),
+        })
+        .await;
+    }
+
     if !out.is_empty() {
         let mut stdout = io::stdout();
         stdout
@@ -197,9 +262,47 @@ pub async fn run() -> Result<(), String> {
     Ok(())
 }
 
+/// Envelopes a coordinator or client wraps around a message: matching and
+/// exploring the tags, ids and timestamps finds code nobody asked about.
+const PROMPT_ENVELOPES: &[&str] = &[
+    "<relay",
+    "<wake",
+    "<coordinator-relay",
+    "<project_claude_message",
+    "<agent-message",
+    "This session is being continued",
+];
+
+/// The words the person said: a prompt in an envelope becomes its human content.
+fn spoken_prompt(prompt: &str) -> String {
+    let trimmed = prompt.trim_start();
+    if PROMPT_ENVELOPES.iter().any(|tag| trimmed.starts_with(tag)) {
+        ax_usage::envelope::unwrap(trimmed).text
+    } else {
+        prompt.to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_relayed_prompt_is_matched_on_the_persons_words() {
+        let relay = r#"<relay from="coordinator" session="session_01T" current-time="2026-12-13T09:00:00Z">
+  <cited id="cmsg_01b" author="user" name="Gary" at="2026-12-13T08:59:00Z" where="timeline">
+      hoe werkt de recall in ax
+  </cited>
+  <note>
+      Pak dit op.
+  </note>
+</relay>"#;
+        assert_eq!(spoken_prompt(relay), "hoe werkt de recall in ax");
+        assert_eq!(
+            spoken_prompt("how does recall work"),
+            "how does recall work"
+        );
+    }
 
     #[test]
     fn cap_inject_cuts_on_a_char_boundary() {

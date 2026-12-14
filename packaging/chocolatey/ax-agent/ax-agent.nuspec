@@ -35,7 +35,7 @@ ax init
 
 For the visual interface that connects to a remote ax, install the `ax-admin` package.
 ]]></description>
-    <releaseNotes>https://github.com/GaryWenneker/ax/releases/tag/v__AX_VERSION__</releaseNotes>
+    <releaseNotes><![CDATA[__AX_RELEASE_NOTES__]]></releaseNotes>
   </metadata>
   <files>
     <file src="tools\**" target="tools" />

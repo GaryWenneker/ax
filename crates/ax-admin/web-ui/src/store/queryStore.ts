@@ -55,6 +55,8 @@ export function toolOfKey(key: string): string {
 export class QueryStore {
   private entries = new Map<string, Entry>();
   private inflight = new Map<string, Promise<Result>>();
+  /** Queries a live change reached while they were already loading: each runs once more when its call ends. */
+  private refetchAfter = new Set<string>();
   private args = new Map<string, Record<string, unknown>>();
   private listeners = new Map<string, Set<() => void>>();
   private anyListeners = new Set<() => void>();
@@ -129,7 +131,10 @@ export class QueryStore {
       }
       throw e;
     } finally {
-      if (this.inflight.get(key) === call) this.inflight.delete(key);
+      if (this.inflight.get(key) === call) {
+        this.inflight.delete(key);
+        if (this.refetchAfter.delete(key) && this.listeners.has(key)) void this.fetch(tool, args, { force: true }).catch(() => {});
+      }
       this.emitAll();
     }
   }
@@ -161,6 +166,26 @@ export class QueryStore {
       this.entries.set(key, { ...entry, at: 0 });
       const args = this.args.get(key);
       if (args && this.listeners.has(key)) void this.fetch(toolOfKey(key), args, { force: true, fresh: true }).catch(() => {});
+    }
+  }
+
+  /**
+   * Reads again the queries on screen whose tool `follows` says changed (the live feed). Results
+   * not on screen are only marked old, so they are read when next shown. A read already under way is
+   * left to finish, and one more follows it, so the last change is never missed.
+   */
+  refreshLive(follows: (tool: string) => boolean): void {
+    for (const key of [...this.entries.keys()]) {
+      const tool = toolOfKey(key);
+      if (!follows(tool)) continue;
+      const entry = this.get(key);
+      this.entries.set(key, { ...entry, at: 0 });
+      const args = this.args.get(key);
+      if (!args || !this.listeners.has(key)) continue;
+      // A call already under way may have read before the change: run it once more when it
+      // ends, instead of a second call beside it. A burst of changes costs one call more, not one each.
+      if (this.inflight.has(key)) this.refetchAfter.add(key);
+      else void this.fetch(tool, args, { force: true, fresh: true }).catch(() => {});
     }
   }
 

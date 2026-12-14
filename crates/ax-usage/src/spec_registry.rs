@@ -793,6 +793,20 @@ async fn keep_legacy_spec_id(pool: &SqlitePool, id: String, text: &str) -> Resul
     }
 }
 
+/// Whether `session_id` is bound to a spec (`ax spec link`): its spec block
+/// then belongs in every preflight of the session.
+pub async fn session_has_bound_spec(pool: &SqlitePool, session_id: &str) -> bool {
+    if ensure_spec_schema(pool).await.is_err() {
+        return false;
+    }
+    if matches!(bound_spec(pool, session_id).await, Ok(Some(_))) {
+        return true;
+    }
+    crate::spec_hierarchy::specs_for_session(pool, session_id)
+        .await
+        .is_ok_and(|specs| !specs.is_empty())
+}
+
 async fn bound_spec(pool: &SqlitePool, session_id: &str) -> Result<Option<String>, String> {
     sqlx::query_scalar("SELECT spec_id FROM spec_bindings WHERE session_id = ?1")
         .bind(session_id)

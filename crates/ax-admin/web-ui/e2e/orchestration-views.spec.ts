@@ -37,34 +37,34 @@ const PAGES: readonly { id: string; route: string; action: string; ready: (page:
   {
     id: 'schedules', route: '/#/agents/schedules', action: 'schedules',
     ready: (page) => page.getByRole('table', { name: 'Schedules' }).getByRole('row').filter({ hasText: 'e2e-nightly' }),
-    empty: { data: { schedules: [] }, text: 'No schedules yet.' },
+    empty: { data: { schedules: [] }, text: 'No schedules yet' },
   },
   {
     id: 'workflows', route: '/#/agents/workflows', action: 'workflows',
     ready: (page) => page.getByRole('table', { name: 'Workflow runs' }).getByRole('row').filter({ hasText: 'e2e-release' }),
-    empty: { data: { workflows: [] }, text: 'No workflows yet.' },
+    empty: { data: { workflows: [] }, text: 'No workflows yet' },
   },
   {
     id: 'runs', route: '/#/agents/runs', action: 'runs',
     ready: (page) => page.getByRole('table', { name: 'Runs' }).getByRole('row').filter({ hasText: 'completed' }).first(),
-    empty: { data: { runs: [] }, text: 'No runs yet.' },
+    empty: { data: { runs: [] }, text: 'No runs yet' },
   },
   {
     id: 'events', route: '/#/agents/events', action: 'events',
     ready: (page) => page.getByRole('table', { name: 'Events' }).getByRole('row').filter({ hasText: 'custom.e2e-seeded' }),
-    empty: { data: { events: [] }, text: 'No events yet.' },
+    empty: { data: { events: [] }, text: 'No events yet' },
   },
   { id: 'workers', route: '/#/agents/workers', action: 'workers', ready: (page) => page.locator('[data-field="host"]') },
   {
     id: 'vendors', route: '/#/agents/vendors', action: 'vendors',
     ready: (page) => page.getByRole('table', { name: 'Vendors' }).getByRole('row').nth(1),
-    empty: { data: { matrix: { capabilities: [], vendors: [] }, detected: [] }, text: 'No vendor matrix.' },
+    empty: { data: { matrix: { capabilities: [], vendors: [] }, detected: [] }, text: 'No vendor matrix' },
   },
   { id: 'budgets', route: '/#/agents/budgets', action: 'limits', ready: (page) => page.getByRole('button', { name: 'Add a limit' }) },
   {
     id: 'audit', route: '/#/agents/audit', action: 'audit',
     ready: (page) => page.getByRole('table', { name: 'Audit trail' }).getByRole('row').nth(1),
-    empty: { data: { entries: [] }, text: 'The audit trail is empty.' },
+    empty: { data: { entries: [] }, text: 'Nothing recorded yet' },
   },
   { id: 'agent', route: '/#/shared/agents/e2e-writer', action: 'agent', ready: (page) => page.getByRole('heading', { name: 'What it runs with' }) },
 ];
@@ -84,9 +84,9 @@ async function connect(page: Page, key = ADMIN_KEY, name = NAME) {
   const fresh = page.getByTestId('connect-screen');
   // The top bar, not the navigation: below 860 px the navigation is behind its button.
   await expect(fresh.or(page.getByRole('banner'))).toBeVisible();
-  if (await page.getByTestId('active-name').filter({ hasText: name }).count()) return;
+  if (await page.getByTestId('active-name').filter({ hasText: new RegExp(`^${name}$`) }).count()) return;
   if (!(await fresh.isVisible())) {
-    await page.getByRole('button', { name: 'Connections' }).click();
+    await page.getByRole('button', { name: 'Connections', exact: true }).click();
     await page.getByRole('dialog', { name: 'Connections' }).getByRole('button', { name: 'Add connection' }).click();
   }
   await page.getByLabel('Address').fill(ALPHA);
@@ -329,7 +329,7 @@ test('08 scenario 1: each section of the agent editor edits its fields, saves, a
       await editor.getByLabel(/^Owner/).fill('e2e-team');
     }, async () => {
       await expect(editor.getByLabel(/^Display name/)).toHaveValue('Sections story');
-      await expect(editor.getByLabel(/^Tags/)).toHaveValue('e2e, sections');
+      await expect(editor.getByLabel(/^Tags/).locator('xpath=ancestor::*[@data-tag-input][1]')).toHaveAttribute('data-tags', 'e2e, sections');
       await expect(editor.getByLabel(/^Owner/)).toHaveValue('e2e-team');
     }],
     ['Instructions', async () => {
@@ -367,7 +367,7 @@ test('08 scenario 1: each section of the agent editor edits its fields, saves, a
     }, async () => {
       await expect(editor.getByLabel('Vendor', { exact: true })).toHaveValue('claude');
       await expect(editor.getByLabel(/^Model/)).toHaveValue('e2e-model');
-      await expect(editor.getByLabel(/^Fallbacks/)).toHaveValue('codex:e2e-fallback');
+      await expect(editor.getByLabel(/^Fallbacks/).locator('xpath=ancestor::*[@data-tag-input][1]')).toHaveAttribute('data-tags', 'codex:e2e-fallback');
     }],
     ['Permissions', async () => {
       await editor.getByLabel('Files').selectOption('write');
@@ -377,9 +377,9 @@ test('08 scenario 1: each section of the agent editor edits its fields, saves, a
       await editor.getByLabel(/^Allowed tools/).fill('Read, Grep');
     }, async () => {
       await expect(editor.getByLabel('Files')).toHaveValue('write');
-      await expect(editor.getByLabel(/^Hosts/)).toHaveValue('example.org');
+      await expect(editor.getByLabel(/^Hosts/).locator('xpath=ancestor::*[@data-tag-input][1]')).toHaveAttribute('data-tags', 'example.org');
       await expect(editor.getByLabel('Git commit')).toHaveValue('on');
-      await expect(editor.getByLabel(/^Allowed tools/)).toHaveValue('Read, Grep');
+      await expect(editor.getByLabel(/^Allowed tools/).locator('xpath=ancestor::*[@data-tag-input][1]')).toHaveAttribute('data-tags', 'Read, Grep');
     }],
     ['Execution', async () => {
       await editor.getByLabel('Needs approval before it runs').selectOption('off');
@@ -447,8 +447,8 @@ test('08 U6: a new agent starts with approval, a timeout, 20 turns, read-only fi
   await sectionOf(editor, 'Permissions').click();
   await expect(editor.getByLabel('Files')).toHaveValue('read');
   await expect(editor.getByLabel('Network')).toHaveValue('none');
-  for (const flag of ['Git commit', 'Git push', 'Deploy']) await expect(editor.getByLabel(flag)).toHaveValue('off');
-  await expect(editor.getByLabel(/^Allowed tools/)).toHaveValue('');
+  for (const flag of ['Git commit', 'Git push', 'Deploy']) await expect(editor.getByLabel(flag, { exact: true })).toHaveValue('off');
+  await expect(editor.getByLabel(/^Allowed tools/).locator('xpath=ancestor::*[@data-tag-input][1]')).toHaveAttribute('data-tags', '');
   await expect(editor.getByText('empty: all tools of the runtime')).toBeVisible();
   await sectionOf(editor, 'Execution').click();
   await expect(editor.getByLabel('Needs approval before it runs')).toHaveValue('on');
@@ -594,7 +594,7 @@ test('review 08-2: the network Hosts field takes a second host after a comma', a
   const hosts = editor.getByLabel(/^Hosts/);
   await hosts.fill('');
   await hosts.pressSequentially('example.org, example.com');
-  await expect(hosts).toHaveValue('example.org, example.com');
+  await expect(hosts.locator('xpath=ancestor::*[@data-tag-input][1]')).toHaveAttribute('data-tags', 'example.org, example.com');
   await editor.getByRole('radiogroup', { name: 'Edit as' }).getByRole('radio', { name: 'Source' }).click();
   await expect(editor.getByRole('textbox', { name: /^Frontmatter/ })).toHaveValue(/allowlist:\n\s+- example\.org\n\s+- example\.com/);
 });
@@ -1412,7 +1412,7 @@ test('review 10: a schedule editor open when the module is switched off elsewher
   ax('settings', 'set', 'orchestration.enabled=false');
   try {
     await expect(save).toBeDisabled({ timeout: 25_000 });
-    const note = page.getByRole('main').getByText('The draft is kept here; it can be saved once the module is on again.');
+    const note = page.getByRole('dialog').getByText('The draft is kept here; it can be saved once the module is on again.');
     await expect(note).toBeVisible();
     // Said above Save, where the person looks before saving.
     expect((await note.boundingBox())!.y).toBeLessThan((await save.boundingBox())!.y);
@@ -1431,7 +1431,7 @@ test('review 10: a workflow editor open when the module is switched off elsewher
   ax('settings', 'set', 'orchestration.enabled=false');
   try {
     await expect(save).toBeDisabled({ timeout: 25_000 });
-    const note = page.getByRole('main').getByText('The draft is kept here; it can be saved once the module is on again.');
+    const note = page.getByRole('dialog').getByText('The draft is kept here; it can be saved once the module is on again.');
     await expect(note).toBeVisible();
     expect((await note.boundingBox())!.y).toBeLessThan((await save.boundingBox())!.y);
   } finally {
@@ -1461,7 +1461,7 @@ test('review 11: a new schedule whose refresh fails after the module went off sa
   await connect(page);
   await page.goto('/#/agents/schedules');
   await page.getByRole('button', { name: 'New schedule' }).click();
-  const note = page.getByRole('main').getByText(/The draft is kept here; it can be saved once the module is on again/);
+  const note = page.getByRole('dialog').getByText(/The draft is kept here; it can be saved once the module is on again/);
   ax('settings', 'set', 'orchestration.enabled=false');
   try {
     await expect(note).toContainText('Orchestration is off.', { timeout: 25_000 });
@@ -1806,7 +1806,7 @@ test('09-1: an event schedule with a filter and a debounce is checked, stored pa
   await connect(page);
   await page.goto('/#/agents/schedules');
   await page.getByRole('button', { name: 'New schedule' }).click();
-  const editor = page.getByRole('region', { name: 'New schedule' });
+  const editor = page.getByRole('dialog', { name: 'New schedule' });
   await editor.getByRole('textbox', { name: 'Id' }).fill('e2e-on-deploy');
   await editor.getByRole('combobox', { name: 'Agent' }).selectOption('e2e-writer');
   // C2: a new schedule runs once after missed times.
@@ -1936,10 +1936,10 @@ test.describe('09-2 in Tokyo', () => {
       const failed = page.getByRole('region', { name: 'Upcoming', exact: true }).getByRole('alert');
       await expect(failed).toContainText('The upcoming times could not be read');
       await expect(failed).toContainText('e2e refusal of scheduleUpcoming');
-      await expect(page.getByRole('region', { name: 'Upcoming', exact: true }).getByText('No schedule fires')).toHaveCount(0);
+      await expect(page.getByRole('region', { name: 'Upcoming', exact: true }).getByText('Nothing fires this week')).toHaveCount(0);
       answer = 'empty';
       await failed.getByRole('button', { name: 'Try again' }).click();
-      await expect(page.getByRole('region', { name: 'Upcoming', exact: true }).getByText('No schedule fires in the next seven days.')).toBeVisible();
+      await expect(page.getByRole('region', { name: 'Upcoming', exact: true }).getByText('Nothing fires this week')).toBeVisible();
       await page.unrouteAll({ behavior: 'wait' });
     } finally {
       for (const id of ids) dropSchedule(id);
@@ -2080,7 +2080,7 @@ for (const size of WIDTHS) {
       await page.goto('/#/agents/schedules');
       await expect(scheduleRow(page, 'e2e-fit')).toBeVisible();
       await page.getByRole('button', { name: 'New schedule' }).click();
-      const editor = page.getByRole('region', { name: 'New schedule' });
+      const editor = page.getByRole('dialog', { name: 'New schedule' });
       await editor.getByRole('radiogroup', { name: 'Trigger' }).getByRole('radio', { name: 'event' }).click();
       await editor.getByRole('button', { name: 'Add filter row' }).click();
       await expect(editor.getByRole('textbox', { name: 'Filter key 1' })).toBeVisible();
@@ -2088,6 +2088,9 @@ for (const size of WIDTHS) {
       await axeClean(page, `editor at ${size.width}`);
       await editor.screenshot({ path: path.join(SHOTS_09, `editor-event-${size.width}.jpg`), type: 'jpeg', quality: 70 });
       await editor.getByRole('button', { name: 'Close' }).click();
+      // The blade asks before a changed draft is dropped.
+      await page.getByRole('dialog', { name: 'Discard the schedule changes?' }).getByRole('button', { name: 'Discard' }).click();
+      await expect(editor).toHaveCount(0);
       const card = page.getByRole('region', { name: 'Upcoming', exact: true });
       await expect(card.locator('[data-schedule="e2e-fit"]').first()).toBeVisible();
       await card.getByRole('radiogroup', { name: 'Upcoming view' }).getByRole('radio', { name: 'Week' }).click();
@@ -2106,6 +2109,8 @@ for (const size of WIDTHS) {
       await row.getByRole('button', { name: /^Open event custom\.e2e-fit/ }).click();
       const drawer = page.getByRole('dialog');
       await expect(drawer.getByLabel('Payload')).toContainText('"env": "prod"');
+      // Measured once the drawer has slid in.
+      await drawer.evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)));
       const drawerBox = await drawer.boundingBox();
       expect(drawerBox && drawerBox.x >= 0 && drawerBox.x + drawerBox.width <= size.width).toBe(true);
       await noSidewaysScroll(page, `event drawer at ${size.width}`);
@@ -2391,7 +2396,7 @@ test('review 09-1 finding 6: an event schedule stored with a type that is no lon
     await connect(page);
     await page.goto('/#/agents/schedules');
     await scheduleRow(page, 'e2e-legacy').getByRole('button', { name: 'Edit e2e-legacy' }).click();
-    const editor = page.getByRole('region', { name: 'Edit e2e-legacy' });
+    const editor = page.getByRole('dialog', { name: 'Edit e2e-legacy' });
     await expect(editor.getByRole('combobox', { name: 'Event type' })).toHaveValue('deploy');
     await expect(editor.getByText('The stored type deploy is no longer accepted: change it to one of the types ax records or to custom.<name>.')).toBeVisible();
     await expect(editor.getByText('The type is custom.deploy')).toHaveCount(0);
@@ -2417,7 +2422,7 @@ test('review 09-1 finding 8: an edit while Check and preview is in flight keeps 
   await connect(page);
   await page.goto('/#/agents/schedules');
   await page.getByRole('button', { name: 'New schedule' }).click();
-  const editor = page.getByRole('region', { name: 'New schedule' });
+  const editor = page.getByRole('dialog', { name: 'New schedule' });
   await editor.getByRole('textbox', { name: 'Id' }).fill('e2e-late');
   await editor.getByRole('combobox', { name: 'Agent' }).selectOption('e2e-writer');
   await editor.getByRole('button', { name: 'Check and preview' }).click();
@@ -2766,7 +2771,7 @@ test('fix 10-A4: every text, icon and the border of a selected option list row m
       await page.reload();
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
       await expect(page.locator('html')).toHaveAttribute('data-accent', accent);
-      await page.getByRole('button', { name: 'Connections' }).click();
+      await page.getByRole('button', { name: 'Connections', exact: true }).click();
       const dialog = page.getByRole('dialog', { name: 'Connections' });
       await expect(dialog.getByRole('listbox', { name: 'Saved connections' }).getByRole('option', { selected: true })).toHaveCount(1);
       // Out of the way: a hovered row is drawn the same, but the pointer should not decide it.
@@ -2789,14 +2794,16 @@ test('11-A: Budgets shows each limit with its kind, used and remaining, the cost
   try {
     await connect(page);
     await page.goto('/#/agents/budgets');
-    const use = page.getByRole('table', { name: 'Limit use' });
-    const runsRow = use.getByRole('row').filter({ hasText: 'runs per UTC day' });
+    // Each limit is a tile in the "Limit use" group: what it binds, used of its limit with a bar, and its kind.
+    const use = page.getByRole('group', { name: 'Limit use' });
+    const runsRow = use.locator('.stat-tile').filter({ hasText: 'runs per UTC day' });
     await expect(runsRow).toContainText('hard');
     await expect(runsRow).toContainText(/\d+ of 500/);
-    const money = use.getByRole('row').filter({ hasText: 'cost per UTC day' });
+    const money = use.locator('.stat-tile').filter({ hasText: 'cost per UTC day' });
     await expect(money).toContainText('hard');
     await expect(money).toContainText(/\$\d+\.\d\d of \$100\.00/);
-    await expect(use.getByRole('row').filter({ hasText: 'per-run cost cap (post-hoc)' })).toContainText('estimate');
+    await expect(use.locator('.stat-tile').filter({ hasText: 'per-run cost cap (post-hoc)' })).toContainText('estimate');
+    await expect(runsRow.getByRole('meter')).toBeVisible();
     // The limit set by `ax run budget` is listed with its per-run default.
     const limits = page.getByRole('table', { name: 'Limits' });
     await expect(limits.getByRole('row').filter({ hasText: 'project, per UTC day' })).toContainText('$2.00');
@@ -2829,6 +2836,9 @@ test('11-A: Budgets shows each limit with its kind, used and remaining, the cost
   }
 });
 
+/** The targets of the stored limits, as the CLI reads them. */
+const budgetTargets = (): string[] => (JSON.parse(ax('run', 'budget', '--json')) as { limits?: { target?: string | null }[] }).limits?.map((limit) => String(limit.target ?? '')) ?? [];
+
 // SPEC-11 U3, scenario 5: a scoped limit is added, changed and removed on the Budgets page; a refusal is in the server's words.
 test('a-11-B: Budgets adds, changes and removes a weekly agent limit; a refused change shows the server text; a failed read is an error', async ({ page }) => {
   try {
@@ -2838,56 +2848,59 @@ test('a-11-B: Budgets adds, changes and removes a weekly agent limit; a refused 
     await expect(card).toBeVisible();
     await expect(page.getByRole('main')).not.toContainText('not available yet');
     // Add: an agent limit per ISO week.
-    await card.getByRole('button', { name: 'Add a limit' }).click();
-    const editor = card.locator('[data-field="budget-limit-editor"]');
+    // The editor is a blade over the page; its Add and Save buttons are in the blade's footer.
+    await page.getByRole('button', { name: 'Add a limit', exact: true }).click();
+    const blade = page.getByTestId('budget-limit-blade');
+    const editor = blade.locator('[data-field="budget-limit-editor"]');
     await editor.getByRole('combobox', { name: 'Scope' }).selectOption('agent');
     // Without its target the form says what is missing and cannot be sent.
     await editor.getByRole('textbox', { name: 'Cost (USD)' }).fill('5');
     await expect(editor.getByRole('alert')).toContainText('An agent limit names the agent.');
-    await expect(editor.getByRole('button', { name: 'Add limit' })).toBeDisabled();
-    await editor.getByRole('textbox', { name: 'Target' }).fill('e2e-budget-agent');
+    await expect(blade.getByRole('button', { name: 'Add limit' })).toBeDisabled();
+    await editor.getByRole('textbox', { name: 'Target' }).fill('e2e-reviewer');
     await editor.getByRole('combobox', { name: 'Period' }).selectOption('week');
     await editor.getByRole('textbox', { name: 'Per-run default (USD)' }).fill('1');
     await noSidewaysScroll(page, 'budgets 11-B editor');
     await axeClean(page, 'budgets 11-B editor');
-    await editor.getByRole('button', { name: 'Add limit' }).click();
-    const add = page.getByRole('dialog');
-    await expect(add).toContainText('Add the limit agent e2e-budget-agent, per ISO week (UTC)?');
+    await blade.getByRole('button', { name: 'Add limit' }).click();
+    const add = page.getByRole('dialog', { name: /^Add the limit/ });
+    await expect(add).toContainText('Add the limit agent e2e-reviewer, per ISO week (UTC)?');
     await add.getByRole('button', { name: 'Add limit' }).click();
     const limits = card.getByRole('table', { name: 'Limits' });
-    const row = limits.getByRole('row').filter({ hasText: 'agent e2e-budget-agent' });
+    const row = limits.getByRole('row').filter({ hasText: 'agent e2e-reviewer' });
     await expect(row).toContainText('$5.00');
     await expect(row).toContainText('$1.00');
     await expect(row).toContainText('ax.json');
     // Its use is listed with its kind.
-    const use = page.getByRole('table', { name: 'Limit use' });
-    await expect(use.getByRole('row').filter({ hasText: 'agent e2e-budget-agent: cost per ISO week (UTC)' })).toContainText('hard');
+    await expect(blade).toHaveCount(0);
+    const use = page.getByRole('group', { name: 'Limit use' });
+    await expect(use.locator('.stat-tile').filter({ hasText: 'agent e2e-reviewer: cost per ISO week (UTC)' })).toContainText('hard');
     // The CLI reads the same limit.
-    expect(ax('run', 'budget', '--json')).toContain('e2e-budget-agent');
+    expect(budgetTargets()).toContain('e2e-reviewer');
     // Change: the scope, target and period stay; the amount changes.
-    await row.getByRole('button', { name: /^Change agent e2e-budget-agent/ }).click();
+    await row.getByRole('button', { name: /^Change agent e2e-reviewer/ }).click();
     await expect(editor.getByRole('combobox', { name: 'Scope' })).toBeDisabled();
     await editor.getByRole('textbox', { name: 'Cost (USD)' }).fill('7.5');
-    await editor.getByRole('button', { name: 'Save limit' }).click();
-    await page.getByRole('dialog').getByRole('button', { name: 'Save limit' }).click();
+    await blade.getByRole('button', { name: 'Save limit' }).click();
+    await page.getByRole('dialog', { name: /^Change the limit .*\?$/ }).getByRole('button', { name: 'Save limit' }).click();
     await expect(row).toContainText('$7.50');
     await page.screenshot({ path: path.join(SHOTS, 'budgets-scoped-1280.jpg'), fullPage: true, type: 'jpeg', quality: 70 });
     // A refusal is in the server's words: the limit is removed elsewhere while the dialog is open.
-    await row.getByRole('button', { name: /^Remove agent e2e-budget-agent/ }).click();
+    await row.getByRole('button', { name: /^Remove agent e2e-reviewer/ }).click();
     const remove = page.getByRole('dialog');
-    await expect(remove).toContainText('Remove the limit agent e2e-budget-agent, per ISO week (UTC)?');
-    ax('run', 'budget', '--scope', 'agent', '--target', 'e2e-budget-agent', '--period', 'week', '--remove');
+    await expect(remove).toContainText('Remove the limit agent e2e-reviewer, per ISO week (UTC)?');
+    ax('run', 'budget', '--scope', 'agent', '--target', 'e2e-reviewer', '--period', 'week', '--remove');
     await remove.getByRole('button', { name: 'Remove limit' }).click();
-    await expect(page.getByRole('alert').filter({ hasText: 'no agent limit per week is set for e2e-budget-agent' })).toBeVisible();
-    await expect(limits.getByRole('row').filter({ hasText: 'agent e2e-budget-agent' })).toHaveCount(0);
+    await expect(page.getByRole('alert').filter({ hasText: 'no agent limit per week is set for e2e-reviewer' })).toBeVisible();
+    await expect(limits.getByRole('row').filter({ hasText: 'agent e2e-reviewer' })).toHaveCount(0);
     // Add it again and remove it from the page.
-    ax('run', 'budget', '--scope', 'agent', '--target', 'e2e-budget-agent', '--period', 'week', '--max-runs', '3');
+    ax('run', 'budget', '--scope', 'agent', '--target', 'e2e-reviewer', '--period', 'week', '--max-runs', '3');
     await page.reload();
-    const again = card.getByRole('table', { name: 'Limits' }).getByRole('row').filter({ hasText: 'agent e2e-budget-agent' });
-    await again.getByRole('button', { name: /^Remove agent e2e-budget-agent/ }).click();
+    const again = card.getByRole('table', { name: 'Limits' }).getByRole('row').filter({ hasText: 'agent e2e-reviewer' });
+    await again.getByRole('button', { name: /^Remove agent e2e-reviewer/ }).click();
     await page.getByRole('dialog').getByRole('button', { name: 'Remove limit' }).click();
-    await expect(card.getByRole('table', { name: 'Limits' }).getByRole('row').filter({ hasText: 'agent e2e-budget-agent' })).toHaveCount(0);
-    expect(ax('run', 'budget', '--json')).not.toContain('e2e-budget-agent');
+    await expect(card.getByRole('table', { name: 'Limits' }).getByRole('row').filter({ hasText: 'agent e2e-reviewer' })).toHaveCount(0);
+    expect(budgetTargets()).not.toContain('e2e-reviewer');
     // A failed read is an error with the server's text, never an empty page.
     await page.route(TOOL, async (route) => {
       if (actionOf(route) === 'limits') await route.fulfill({ json: { text: 'the budget settings could not be read', isError: true, structuredContent: null } });
@@ -2921,8 +2934,15 @@ test('11-D: a run outside the newest hundred is found by state and date; its det
     await page.goto('/#/agents/runs');
     const table = page.getByRole('table', { name: 'Runs' });
     await expect(table).toBeVisible();
-    // The newest hundred came; older ones are read with the cursor, not filtered in the browser.
-    await expect(page.getByRole('main').getByRole('button', { name: 'Load older runs' })).toBeVisible();
+    // One virtual list: the server counts every run at once, and only the rows in view are drawn.
+    // The end of the list is read when it is scrolled to, at its offset, not filtered in the browser.
+    const scroller = page.getByRole('main').locator('.orch-scroll.vlist').first();
+    await expect.poll(async () => Number(await scroller.getAttribute('data-total'))).toBeGreaterThan(110);
+    expect(await table.getByRole('row').count()).toBeLessThan(60);
+    await scroller.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+    const last = Number(await scroller.getAttribute('data-total')) + 1;
+    await expect(table.locator(`tr[aria-rowindex="${last}"]:not(.data-table-placeholder)`)).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByRole('main').getByTestId('scroll-end')).toHaveCount(0);
     const filters = page.getByRole('form', { name: 'Run filters' });
     // A From after the To is said and cannot be applied.
     await filters.getByLabel('From (UTC date)').fill('2026-02-02');
@@ -2935,7 +2955,7 @@ test('11-D: a run outside the newest hundred is found by state and date; its det
     await filters.getByLabel('To (UTC date)').fill(day);
     await filters.getByRole('button', { name: 'Apply filters' }).click();
     await expect(table.getByRole('row')).toHaveCount(2);
-    await expect(page.getByRole('main').getByRole('button', { name: 'Load older runs' })).toHaveCount(0);
+    await expect(page.getByRole('main').getByTestId('scroll-end')).toHaveCount(0);
     // The CLI finds the same run with the same filters.
     const cli = JSON.parse(ax('run', 'list', '--state', 'completed', '--from', day, '--to', day, '--json')) as { id: string }[];
     expect(cli.map((run) => run.id)).toEqual([target.id]);
@@ -2965,6 +2985,8 @@ test('11-D: a run outside the newest hundred is found by state and date; its det
     await page.keyboard.press('Escape');
     // The blocked reviewer run names why it is blocked.
     await filters.getByRole('button', { name: 'Clear filters' }).click();
+    // Clear empties the form at once: a field typed in right after it starts from nothing.
+    await expect(filters.getByRole('combobox', { name: 'State' })).toHaveValue('');
     await filters.getByLabel('Agent', { exact: true }).fill('e2e-reviewer');
     await filters.getByRole('button', { name: 'Apply filters' }).click();
     await expect(table.getByRole('row').filter({ hasText: 'e2e-reviewer' }).first()).toBeVisible();
@@ -3049,6 +3071,51 @@ test('11-C: the Overview shows the health model: service lease, heartbeats, sche
   await page.screenshot({ path: path.join(SHOTS, 'overview-health-1280.jpg'), fullPage: true, type: 'jpeg', quality: 70 });
 });
 
+// Admin polish: one run started on the agent page is followed through every orchestration page that
+// records it: the Runs list and its drawer (state badge, facts, timeline), the Events list and the audit trail.
+test('polish: a run started on the agent page shows in Runs, its drawer, Events and the audit trail', async ({ page }) => {
+  await connect(page);
+  await page.goto('/#/shared/agents/e2e-writer');
+  await page.getByRole('radiogroup', { name: 'Agent' }).getByRole('radio', { name: 'Run' }).click();
+  await page.getByRole('button', { name: 'Run e2e-writer' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Run e2e-writer' });
+  await dialog.getByRole('textbox', { name: 'Prompt' }).fill('polish e2e run');
+  const run = dialog.getByRole('button', { name: 'Run', exact: true });
+  const although = dialog.getByRole('checkbox', { name: /^Run although/ });
+  if (await although.count()) await although.check();
+  await expect(run).toBeEnabled({ timeout: 15_000 });
+  const started = page.waitForResponse((response) => TOOL.test(response.url())
+    && (response.request().postDataJSON() as { arguments?: { action?: unknown } }).arguments?.action === 'runStart');
+  await run.click();
+  const id = /[0-9a-f]{32}/.exec(await (await started).text())?.[0] ?? '';
+  expect(id).not.toBe('');
+  const short = id.slice(0, 8);
+  await expect(dialog.getByRole('region', { name: 'The started run' })).toBeVisible({ timeout: 10_000 });
+  await dialog.getByRole('button', { name: 'Done' }).click();
+
+  // Runs: the row, then its drawer with the state, the facts and the timeline of state changes.
+  await page.goto('/#/agents/runs');
+  const row = page.getByRole('table', { name: 'Runs' }).getByRole('row').filter({ has: page.getByRole('button', { name: new RegExp(`^Open run ${short}`) }) });
+  await expect(row).toBeVisible({ timeout: 20_000 });
+  await expect(row).toContainText(/completed|failed|running|queued|preparing/);
+  await row.getByRole('button', { name: new RegExp(`^Open run ${short}`) }).click();
+  const drawer = page.getByRole('dialog', { name: new RegExp(`^run ${short}`) });
+  await expect(drawer.locator('[data-field="run.state"]')).toBeVisible();
+  await expect(drawer.getByRole('list', { name: 'State changes' }).getByRole('listitem').first()).toContainText('pending');
+  await noSidewaysScroll(page, 'polish run drawer');
+  await page.keyboard.press('Escape');
+
+  // Events: the run's own event names it as the cause once it finished.
+  await page.goto('/#/agents/events');
+  await expect(page.getByRole('table', { name: 'Events' }).getByRole('row').filter({ hasText: short }).first()).toBeVisible({ timeout: 30_000 });
+
+  // Audit trail: the start is recorded with the run's id.
+  await page.goto('/#/agents/audit');
+  const start = page.getByRole('table', { name: 'Audit trail' }).getByRole('row').filter({ hasText: id });
+  await expect(start.first()).toContainText('run.start');
+  await axeClean(page, 'polish audit trail');
+});
+
 test('with the server stopped a page says the environment cannot be reached, naming the connection', async ({ page }) => {
   await connect(page);
   await page.goto('/#/agents/runs');
@@ -3060,12 +3127,12 @@ test('with the server stopped a page says the environment cannot be reached, nam
   await expect(kept).toBeVisible({ timeout: 30_000 });
   await expect(kept).toHaveAttribute('role', 'alert');
   await expect(page.getByRole('table', { name: 'Runs' })).toBeVisible();
-  await expect(page.getByRole('main').getByText('No runs yet.')).toHaveCount(0);
+  await expect(page.getByRole('main').getByText('No runs yet', { exact: true })).toHaveCount(0);
   // A page read for the first time says the environment cannot be reached, with the connection's name.
   await page.evaluate(() => { location.hash = '#/agents/audit'; });
   const view = page.getByRole('main').getByRole('alert').filter({ hasText: `${NAME} could not be reached for the audit trail` });
   await expect(view).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByRole('main').getByText('The audit trail is empty.')).toHaveCount(0);
+  await expect(page.getByRole('main').getByText('Nothing recorded yet', { exact: true })).toHaveCount(0);
   await page.screenshot({ path: path.join(SHOTS, 'unavailable-runs-1280.jpg'), type: 'jpeg', quality: 70 });
   // A fresh load cannot connect at all: the shell says which environment is unavailable.
   await page.reload();

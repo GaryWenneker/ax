@@ -15,7 +15,7 @@ export default defineConfig({
       // ax-admin answers only requests that name its own address. The proxy
       // presents itself as that address and drops the dev server's Origin.
       '/api': {
-        target: 'http://127.0.0.1:7080',
+        target: process.env.AX_ADMIN_DEV_TARGET ?? 'http://127.0.0.1:7080',
         changeOrigin: true,
         configure: (proxy) => {
           proxy.on('proxyReq', (request) => request.removeHeader('origin'));

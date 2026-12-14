@@ -262,6 +262,24 @@ With sign-in on, every `/api` request needs a session, and the gate applies the 
 - **Changes** (any method other than `GET` and `HEAD`, and every WebSocket) need a role that may write; a Read-only member gets 403. A change from another computer must carry an `Origin` that is this server's own page: `AX_WEB_AUTH_ORIGIN` when it is set, otherwise the request's `Host` over HTTPS (or over HTTP when no proxy reports `X-Forwarded-Proto: https`). Any other `Origin`, including a sibling subdomain, or none at all, gets 403.
 - **Management and this computer** need Admin or Owner: `/api/agent` (IDE installs, agent chat and the agent terminal), `/api/workspace`, `/api/lsp`, `/api/dav/mount`, `/api/auth/microsoft`, `/api/remote-mcp`, `/api/access`, `/api/ops`, `/api/ship`, `/api/plugins`, `/api/policy/share`, `/api/vault` and `/api/actions`.
 
+## Global rules and skills
+
+Changing the global level needs an owner or an appointed global policy manager (see [Global rules and skills](/guides/global-policy/)). It applies to `PUT /api/policy/rules/{id}?origin=global`, `PUT /api/policy/skills/{name}?origin=global`, `POST /api/policy/relocate`, `POST /api/policy/copies/delete`, and to every WebDAV request that writes a page under `global/`, also as the destination of a move or copy.
+
+- A signed-in member must be an owner or an appointed manager, wherever the request comes from.
+- A request without a signed-in member (sign-in is off, or a share token on the vault) must come from the computer that runs `ax web`, with no proxy or tunnel in between. A share token alone does not count.
+- A refused request answers `403` with `{"error": "…", "code": "global_policy_forbidden"}` and is written to the audit log when a member made it.
+
+### Global policy managers
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/api/access/global-policy` | `managers` (`member_id`, `display_name`, `role`, `status`, `granted_by`, `granted_at`) and `owner`: whether the caller may appoint and revoke |
+| PUT | `/api/access/global-policy/{member}` | Appoint an active member who is not read-only |
+| DELETE | `/api/access/global-policy/{member}` | Revoke the appointment |
+
+These follow the rules of the access endpoints below (local-owner session with CSRF, a signed-in Admin or Owner, or a client credential with `admin:team`). Appointing and revoking additionally need an Owner; anyone else gets 403.
+
 ## Team, clients and replication access
 
 These endpoints enforce the local-owner session or a client credential with the corresponding `admin:team`, `admin:clients` or `admin:nodes` scope. Mutations are rejected in read-only mode. Local browser mutations use the CSRF value from `/api/access/session` in `X-Ax-Access-Csrf`. Token values are returned only when created/revealed; keep them out of logs and screenshots. A client credential acts with the role of the member it belongs to, so only an Owner can create, issue, rotate or change the scopes of a client that belongs to an Owner; anyone else gets 403.

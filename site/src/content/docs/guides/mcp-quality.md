@@ -119,7 +119,7 @@ The audit reads only the dated files that can overlap what it checks: for a roll
 
 ## 2. Logging page in ax-admin
 
-The **Logging** page in [ax-admin](/guides/remote-admin/) lists the MCP calls the environment handled for the project, newest first: time, tool, result, duration, and size. It shows what the environment was asked, never the content: there are no arguments and no result bodies.
+The **Logging** page in [ax-admin](/guides/remote-admin/) lists the MCP calls the environment handled for the project, newest first: time, tool, result, duration, and size. The list holds no arguments and no result bodies; opening one call shows what was sent and the start of the answer, with secrets masked.
 
 ![The MCP call log of an environment](/screenshots/ax-admin-logging.png)
 

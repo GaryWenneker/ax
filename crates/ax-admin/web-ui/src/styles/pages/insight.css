@@ -25,7 +25,7 @@
 .ex-ask-icon { color: var(--accent); font-size: 18px; }
 .ex-ask-input { flex: 1; min-width: 0; border: 0; background: transparent; color: var(--text-hi); outline: none; font-size: var(--fs-lg); padding: 6px 0; }
 .ex-ask-input::placeholder { color: var(--text-dim); }
-.ex-ask-form .btn { min-height: 36px; padding: 0 18px; }
+.ex-ask-form .btn { min-height: var(--control-h-lg); padding: 0 18px; }
 .ex-suggest { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .ex-suggest-label { font-family: var(--font-mono); font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--text-dim); }
 .ex-suggest-item { animation: stagger-in var(--t-slow) var(--ease-out) both; }
@@ -383,3 +383,5 @@
 @media (prefers-reduced-motion: reduce) {
   .arch-orbit, .arch-node.is-selected .arch-node-shape, .arch-edge--surprising.is-on .arch-edge-line, .arch-edge--surprising.is-selected .arch-edge-line { animation: none; }
 }
+/* The most connected symbols: their own scrollbar beside the map, so the map keeps its height. */
+.arch-side .vitems:has(> .arch-rank) { max-height: 480px; overflow-y: auto; }

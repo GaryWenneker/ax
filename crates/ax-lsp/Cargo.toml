@@ -1,6 +1,6 @@
 [package]
 name = "ax-lsp"
-version = "2026.3.0"
+version = "2026.13.1"
 license = "MIT"
 edition = "2021"
 description = "Optional Language Server Protocol bridge for exact edge enrichment"
@@ -13,7 +13,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
-which = "6"
+which = "8"
 url = "2"
 
 [dev-dependencies]

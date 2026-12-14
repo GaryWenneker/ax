@@ -14,6 +14,8 @@ import { failureOf } from '../viewState';
 import { ErrorState } from '../components/QueryView';
 import Dialog from '../ui/Dialog';
 import { Skeleton } from '../ui/Layout';
+import Code from '../components/Code';
+import { VirtualItems } from '../ui/VirtualList';
 
 /** Calls one `ax_orchestration` change; a refusal is thrown with the server's words. */
 function useOrchestration() {
@@ -89,7 +91,7 @@ export function TemplatesDialog({ taken, defaultRuntime, onClose, onInstalled }:
                 {/* Escape with text clears the search, as a picker search does; it does not close the dialog (review 08-5). */}
                 <input id="template-search" className="settings-input" type="search" data-escape-clears placeholder="Search name, description and tags" value={search} onChange={(e) => setSearch(e.target.value)}
                   onKeyDown={(e) => { if (e.key === 'Escape' && search !== '') { e.preventDefault(); setSearch(''); } }} />
-                <ul aria-label="Templates">
+                <VirtualItems items={shown} what="templates">{(shown) => (<ul aria-label="Templates">
                   {shown.length === 0 && <li className="hint">Nothing matches.</li>}
                   {shown.map((item) => (
                     <li key={item.id}>
@@ -100,13 +102,13 @@ export function TemplatesDialog({ taken, defaultRuntime, onClose, onInstalled }:
                       </button>
                     </li>
                   ))}
-                </ul>
+                </ul>)}</VirtualItems>
               </div>
               <section className="agent-template-preview" aria-label="Template preview">
                 {!template ? <p className="hint">Choose a template to read its definition.</p> : (
                   <>
                     <h3>{template.name}</h3>
-                    <pre className="orch-log" tabIndex={0} aria-label={`Definition of ${template.name}`}>{toSource(template.definition, 'yaml')}</pre>
+                    <Code className="orch-log" tabIndex={0} aria-label={`Definition of ${template.name}`} text={toSource(template.definition, 'yaml')} language="yaml" />
                     <div className="admin-field">
                       <label htmlFor="template-new-id">New agent's name <span className="admin-field-hint">(a-z, 0-9 and -)</span></label>
                       <input id="template-new-id" className="settings-input settings-input--mono" value={newId} aria-invalid={problem !== null} onChange={(e) => { setNewId(e.target.value.trim()); setRefusal(null); }} />

@@ -222,6 +222,24 @@ CREATE TABLE IF NOT EXISTS ax_session (
 );
 CREATE INDEX IF NOT EXISTS idx_ax_session_updated
   ON ax_session(project_id, updated_at_ms DESC);
+-- Call log rows name a session without its project, so the Usage summary looks up
+-- each call's agent and title by session_id alone.
+CREATE INDEX IF NOT EXISTS idx_ax_session_session
+  ON ax_session(session_id);
+
+CREATE TABLE IF NOT EXISTS rule_violation (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project TEXT NOT NULL,
+  rule TEXT NOT NULL,
+  agent TEXT NOT NULL DEFAULT '',
+  session_id TEXT NOT NULL DEFAULT '',
+  turn_id TEXT NOT NULL DEFAULT '',
+  hits INTEGER NOT NULL DEFAULT 0,
+  violations INTEGER NOT NULL,
+  sample TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_rule_violation_project ON rule_violation(project, rule, created_at);
 
 CREATE TABLE IF NOT EXISTS ax_session_turn (
   project_id TEXT NOT NULL,
@@ -242,6 +260,38 @@ CREATE TABLE IF NOT EXISTS ax_session_turn (
 CREATE INDEX IF NOT EXISTS idx_ax_session_turn_seq
   ON ax_session_turn(project_id, session_id, seq);
 
+-- Plan limits as Claude Code reports them to `ax statusline`: one row per
+-- window (`seven_day`, `five_hour`, ...) per snapshot.
+CREATE TABLE IF NOT EXISTS claude_plan_limit (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  captured_at_ms INTEGER NOT NULL,
+  window TEXT NOT NULL,
+  used_percentage REAL NOT NULL,
+  resets_at_ms INTEGER,
+  session_id TEXT,
+  model_id TEXT,
+  model_name TEXT,
+  claude_version TEXT,
+  context_percentage REAL
+);
+CREATE INDEX IF NOT EXISTS idx_claude_plan_limit_window ON claude_plan_limit(window, captured_at_ms);
+
+-- Plan quotas of other coding-agent vendors (GitHub Copilot, ...), as the
+-- vendor reports them: one row per quota per snapshot.
+CREATE TABLE IF NOT EXISTS vendor_quota (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  captured_at_ms INTEGER NOT NULL,
+  vendor TEXT NOT NULL,
+  plan TEXT,
+  quota TEXT NOT NULL,
+  used_percentage REAL,
+  entitlement REAL,
+  remaining REAL,
+  unlimited INTEGER NOT NULL DEFAULT 0,
+  resets_at_ms INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_vendor_quota ON vendor_quota(vendor, quota, captured_at_ms);
+
 -- One row per `ax sessions repair` run that changed something.
 CREATE TABLE IF NOT EXISTS ax_session_migration (
   project_id TEXT NOT NULL,
@@ -252,6 +302,70 @@ CREATE TABLE IF NOT EXISTS ax_session_migration (
   backup_path TEXT,
   report_json TEXT NOT NULL,
   PRIMARY KEY (project_id, run_id)
+);
+
+-- In a project's `.ax/history.db`: when its rows were copied out of the home
+-- store, and when the home copies were removed (project_store.rs).
+CREATE TABLE IF NOT EXISTS ax_history_migration (
+  id TEXT PRIMARY KEY,
+  source_path TEXT NOT NULL,
+  copied_at_ms INTEGER NOT NULL,
+  copied_rows INTEGER NOT NULL DEFAULT 0,
+  cleaned_at_ms INTEGER
+);
+
+-- In the home store: claude.ai conversations about ax that name no project,
+-- until someone assigns them to one (claude_ai_import.rs).
+CREATE TABLE IF NOT EXISTS ax_import_unassigned (
+  conversation_uuid TEXT PRIMARY KEY,
+  source TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  created_at_ms INTEGER,
+  turns INTEGER NOT NULL DEFAULT 0,
+  body_json TEXT NOT NULL,
+  imported_at_ms INTEGER NOT NULL
+);
+
+-- In the home store: one row per vendor chat session the chat import read
+-- (chat_sources/ledger.rs), so a second run adds only new chats and turns.
+CREATE TABLE IF NOT EXISTS ax_chat_import_ledger (
+  source TEXT NOT NULL,
+  external_session_id TEXT NOT NULL,
+  source_path TEXT NOT NULL DEFAULT '',
+  project_id TEXT,
+  last_turn_key TEXT,
+  last_turn_at_ms INTEGER,
+  turn_count INTEGER NOT NULL DEFAULT 0,
+  content_hash TEXT,
+  file_mtime INTEGER,
+  file_size INTEGER,
+  imported_at_ms INTEGER NOT NULL,
+  PRIMARY KEY (source, external_session_id)
+);
+-- When each vendor's chats were last imported. The row `*auto` throttles automatic runs.
+CREATE TABLE IF NOT EXISTS ax_chat_import_run (
+  vendor TEXT PRIMARY KEY,
+  last_run_ms INTEGER NOT NULL
+);
+
+-- In the home store: projects whose history lives in their own `.ax/history.db`,
+-- so features that span projects can find them.
+CREATE TABLE IF NOT EXISTS ax_project_store (
+  root TEXT PRIMARY KEY,
+  history_path TEXT NOT NULL,
+  first_opened_ms INTEGER NOT NULL,
+  last_opened_ms INTEGER NOT NULL
+);
+
+-- File-token cache counters of every ax process, added up. Each process
+-- keeps its cache in memory, so without this a server that never counts tokens
+-- itself (the one AX Admin asks) always reported 0 hits and 0 misses.
+CREATE TABLE IF NOT EXISTS file_token_cache_counters (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  hits INTEGER NOT NULL DEFAULT 0,
+  misses INTEGER NOT NULL DEFAULT 0,
+  evictions INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL
 );
 ";
 
@@ -281,6 +395,22 @@ const MIGRATION_ADD_COLUMNS: &[&str] = &[
     // The chat a call belongs to, so the call log and a session link to each other.
     "ALTER TABLE mcp_call_log ADD COLUMN session_id TEXT",
     "CREATE INDEX IF NOT EXISTS idx_mcp_call_log_session ON mcp_call_log(session_id, id)",
+    // A call ax-admin or another ax part made: its answer never reached an agent's context.
+    "ALTER TABLE mcp_call_log ADD COLUMN internal INTEGER NOT NULL DEFAULT 0",
+    // What the caller sent with the call (arguments or command line), redacted and cut.
+    "ALTER TABLE mcp_call_log ADD COLUMN request_preview TEXT",
+    // The user prompt a call carries (preflight `prompt`, answer `question`, turn begin).
+    "ALTER TABLE mcp_call_log ADD COLUMN prompt TEXT",
+    // The earlier call a follow-up continues (a model-job preflight, an expand).
+    "ALTER TABLE mcp_call_log ADD COLUMN origin_call_id INTEGER",
+    "CREATE INDEX IF NOT EXISTS idx_mcp_call_log_origin ON mcp_call_log(origin_call_id)",
+    // Share (0..1) of a preflight reply with no relation to the prompt.
+    "ALTER TABLE mcp_call_log ADD COLUMN noise_ratio REAL",
+    "ALTER TABLE ax_session_turn ADD COLUMN source_dir TEXT",
+    // The call log is read a window at a time (offset and limit) and counted per project.
+    "CREATE INDEX IF NOT EXISTS idx_mcp_call_log_project_id ON mcp_call_log(project, id)",
+    // What a preflight reply injected, item by item: the Preflight quality page scores it.
+    "ALTER TABLE mcp_call_log ADD COLUMN inject_items TEXT",
 ];
 
 const PRICING_SCHEMA: &str = "
@@ -351,11 +481,28 @@ pub fn usage_db_path() -> PathBuf {
 /// Fingerprint of the schema and migrations below, stored in
 /// `PRAGMA user_version` once they have run. FNV-1a, so it is stable across
 /// builds; any change to the DDL changes it and the schema runs again.
+/// A trigram full-text index over chat entries: a search by words, or by part
+/// of a word (a Dutch compound's stem), reads the index instead of every entry.
+/// Triggers keep it in step; each statement runs on its own.
+const CHAT_SEARCH_SCHEMA: &[&str] = &[
+    "CREATE VIRTUAL TABLE IF NOT EXISTS ax_durable_entry_fts USING fts5(body, content='ax_durable_entry', content_rowid='id', tokenize='trigram')",
+    "CREATE TRIGGER IF NOT EXISTS ax_durable_entry_fts_ai AFTER INSERT ON ax_durable_entry BEGIN INSERT INTO ax_durable_entry_fts(rowid, body) VALUES (new.id, new.body); END",
+    "CREATE TRIGGER IF NOT EXISTS ax_durable_entry_fts_ad AFTER DELETE ON ax_durable_entry BEGIN INSERT INTO ax_durable_entry_fts(ax_durable_entry_fts, rowid, body) VALUES ('delete', old.id, old.body); END",
+    "CREATE TRIGGER IF NOT EXISTS ax_durable_entry_fts_au AFTER UPDATE OF body ON ax_durable_entry BEGIN INSERT INTO ax_durable_entry_fts(ax_durable_entry_fts, rowid, body) VALUES ('delete', old.id, old.body); INSERT INTO ax_durable_entry_fts(rowid, body) VALUES (new.id, new.body); END",
+    "CREATE INDEX IF NOT EXISTS idx_ax_session_turn_started ON ax_session_turn(started_at_ms)",
+];
+
 fn schema_fingerprint() -> i32 {
     let mut hash: u32 = 0x811c_9dc5;
-    let parts = [SCHEMA, PRICING_SCHEMA, MIGRATION_DROP_TOKEN_USAGE]
-        .into_iter()
-        .chain(MIGRATION_ADD_COLUMNS.iter().copied());
+    let parts = [
+        SCHEMA,
+        PRICING_SCHEMA,
+        crate::history_use::HISTORY_USE_SCHEMA,
+        MIGRATION_DROP_TOKEN_USAGE,
+    ]
+    .into_iter()
+    .chain(MIGRATION_ADD_COLUMNS.iter().copied())
+    .chain(CHAT_SEARCH_SCHEMA.iter().copied());
     for part in parts {
         for byte in part.bytes().chain(std::iter::once(0)) {
             hash ^= u32::from(byte);
@@ -405,7 +552,12 @@ fn pool_cache() -> &'static tokio::sync::Mutex<PoolCache> {
 /// opening new connections each time. A closed pool, or a file that was removed
 /// or replaced, is opened again.
 pub async fn open_pool() -> Result<SqlitePool, AxError> {
-    let path = usage_db_path();
+    cached_pool(usage_db_path()).await
+}
+
+/// The shared pool for the database at `path`, opened (and its schema run) once
+/// per process. See [`open_pool`].
+pub(crate) async fn cached_pool(path: PathBuf) -> Result<SqlitePool, AxError> {
     let mut cache = pool_cache().lock().await;
     if let Some((pool, id)) = cache.get(&path) {
         if !pool.is_closed() && file_id(&path) == Some(*id) {
@@ -504,6 +656,16 @@ pub(crate) async fn open_pool_at(path: &std::path::Path) -> Result<SqlitePool, A
             .map_err(|e| AxError::Database(DatabaseError::new(format!("pricing schema: {e}"))))?;
     }
 
+    for stmt in crate::history_use::HISTORY_USE_SCHEMA
+        .split(';')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        sqlx::query(stmt).execute(&pool).await.map_err(|e| {
+            AxError::Database(DatabaseError::new(format!("history use schema: {e}")))
+        })?;
+    }
+
     for stmt in MIGRATION_ADD_COLUMNS {
         // "duplicate column name" is expected on already-migrated databases. Any
         // other failure (busy, read-only, disk full) leaves the column missing, so
@@ -515,6 +677,26 @@ pub(crate) async fn open_pool_at(path: &std::path::Path) -> Result<SqlitePool, A
                 ))));
             }
         }
+    }
+
+    let had_index: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE name = 'ax_durable_entry_fts'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap_or(0);
+    for stmt in CHAT_SEARCH_SCHEMA {
+        sqlx::query(*stmt)
+            .execute(&pool)
+            .await
+            .map_err(|e| AxError::Database(DatabaseError::new(format!("chat index: {e}"))))?;
+    }
+    if had_index == 0 {
+        // Index the entries written before the index existed.
+        sqlx::query("INSERT INTO ax_durable_entry_fts(ax_durable_entry_fts) VALUES ('rebuild')")
+            .execute(&pool)
+            .await
+            .map_err(|e| AxError::Database(DatabaseError::new(format!("chat index: {e}"))))?;
     }
 
     // Safe: `fingerprint` is an `i32` hash.
@@ -619,6 +801,50 @@ mod tests {
                 .await
                 .unwrap();
         row.is_some()
+    }
+
+    #[tokio::test]
+    async fn an_older_call_log_gains_the_prompt_origin_and_noise_columns() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("usage.db");
+        {
+            let options = SqliteConnectOptions::new()
+                .filename(&path)
+                .create_if_missing(true);
+            let old = SqlitePool::connect_with(options).await.unwrap();
+            sqlx::query(
+                "CREATE TABLE mcp_call_log (id INTEGER PRIMARY KEY AUTOINCREMENT, tool TEXT NOT NULL,
+                 project TEXT, response_chars INTEGER NOT NULL, response_tokens_est INTEGER NOT NULL,
+                 ok INTEGER NOT NULL, created_at INTEGER NOT NULL)",
+            )
+            .execute(&old)
+            .await
+            .unwrap();
+            sqlx::query("INSERT INTO mcp_call_log(tool,response_chars,response_tokens_est,ok,created_at) VALUES ('ax_preflight',1,1,1,1)")
+                .execute(&old)
+                .await
+                .unwrap();
+            old.close().await;
+        }
+        let pool = open_pool_at(&path).await.unwrap();
+        let columns: Vec<(String,)> =
+            sqlx::query_as("SELECT name FROM pragma_table_info('mcp_call_log')")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        let names: Vec<&str> = columns.iter().map(|c| c.0.as_str()).collect();
+        for column in ["prompt", "origin_call_id", "noise_ratio", "request_preview"] {
+            assert!(names.contains(&column), "{column} missing in {names:?}");
+        }
+        assert!(index_exists(&pool, "idx_mcp_call_log_origin").await);
+        // The old row stays, with the new columns empty.
+        let row: (Option<String>, Option<i64>, Option<f64>) =
+            sqlx::query_as("SELECT prompt, origin_call_id, noise_ratio FROM mcp_call_log")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(row, (None, None, None));
+        pool.close().await;
     }
 
     #[tokio::test]
@@ -831,5 +1057,34 @@ mod tests {
         // Every additive column already exists: the rerun must still succeed.
         let pool = open_pool_at(&path).await.unwrap();
         pool.close().await;
+    }
+}
+
+#[cfg(test)]
+mod schema_split_tests {
+    use super::*;
+
+    /// The schema runner splits on `;`. A `;` inside a `--` comment cuts a
+    /// statement in two and every usage database open fails.
+    #[test]
+    fn no_schema_comment_holds_a_semicolon() {
+        for schema in [SCHEMA, PRICING_SCHEMA] {
+            for line in schema.lines() {
+                if let Some(comment) = line.trim_start().strip_prefix("--") {
+                    assert!(!comment.contains(';'), "`;` in schema comment: {line}");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_fresh_usage_database_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = open_pool_at(&dir.path().join("usage.db")).await.unwrap();
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM file_token_cache_counters")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(n, 0);
     }
 }

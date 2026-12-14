@@ -4,6 +4,7 @@
 // is on; with it off the editor keeps its plain fields and makes no
 // orchestration call (SPEC-02 B21).
 import { useState } from 'react';
+import Code from '../components/Code';
 import { getPath, listValue, type Draft } from '../agentDraft';
 import {
   contextItems, controlText, controlsFrom, filterItems, itemOrigins, readinessFrom, readinessText,
@@ -13,6 +14,8 @@ import { QueryView } from '../components/QueryView';
 import type { Query } from '../store/hooks';
 import { failureOf } from '../viewState';
 import { limitText } from '../runDialogModel';
+import { FormField } from '../ui/Form';
+import { VirtualItems } from '../ui/VirtualList';
 
 type OnChange = (path: string, value: unknown) => void;
 
@@ -49,8 +52,8 @@ export function ContextPicker({ draft, path, field, kind, label, options, previe
   const resolved = preview && isObject(preview.resolved) ? preview.resolved : null;
   const selected = field && resolved ? itemOrigins(field, own, resolved, preview?.origins) : own.map((item) => ({ id: item, origin: 'set here' }));
   return (
-    <fieldset className="admin-field drawer-wide agent-picker">
-      <legend>{label}</legend>
+    <fieldset className="form-field form-field--wide form-group agent-picker">
+      <legend className="form-label">{label}</legend>
       <QueryView query={options} what="the items an agent can select" empty="" lines={3}>
         {(value) => {
           const items = contextItems(value, kind);
@@ -74,7 +77,7 @@ export function ContextPicker({ draft, path, field, kind, label, options, previe
                   </>
                 )}
               </div>
-              <ul className="agent-picker-list">
+              <VirtualItems items={shown} what="items">{(shown) => (<ul className="agent-picker-list">
                 {shown.length === 0 && <li className="hint">{items.length === 0 ? `This project has no ${label.toLowerCase()}.` : 'Nothing matches.'}</li>}
                 {shown.map((item) => (
                   <li key={item.id}>
@@ -86,16 +89,16 @@ export function ContextPicker({ draft, path, field, kind, label, options, previe
                     </label>
                   </li>
                 ))}
-              </ul>
+              </ul>)}</VirtualItems>
               {missing.length > 0 && <p className="agent-field-error" role="alert">Not in this project: {missing.join(', ')}. A save is refused until they exist or are removed.</p>}
             </>
           );
         }}
       </QueryView>
       {selected.length > 0 && (
-        <ul className="agent-picker-selected" aria-label={`${label} the agent gets`}>
-          {selected.map((row) => <li key={row.id}><span className="mono">{row.id}</span> <span className="hint">{row.origin}</span></li>)}
-        </ul>
+        <VirtualItems items={selected} what="items">{(shown) => (<ul className="agent-picker-selected" aria-label={`${label} the agent gets`}>
+          {shown.map((row) => <li key={row.id}><span className="mono">{row.id}</span> <span className="hint">{row.origin}</span></li>)}
+        </ul>)}</VirtualItems>
       )}
     </fieldset>
   );
@@ -108,32 +111,25 @@ export function VendorChoice({ draft, readiness, onChange }: { draft: Draft; rea
   const failed = failureOf(readiness);
   const rows = failed ? null : readinessFrom(readiness.result?.structuredContent);
   const chosen: VendorReadiness | undefined = rows?.find((row) => row.vendor === value);
+  const note = rows
+    ? (chosen ? readinessText(chosen) : value ? 'ax knows no vendor by this name.' : 'A vendor that is not runnable here can be stored; it cannot run here.')
+    : failed ? `The vendors could not be read: ${failed}. The vendor can still be typed and saved.`
+      : readiness.result ? 'The answer holds no readiness per vendor. The vendor can still be typed and saved.'
+        : 'Reading the vendors and their readiness…';
   return (
-    <div className="admin-field">
-      <label htmlFor="agent-vendor">Vendor</label>
+    <FormField id="agent-vendor" label="Vendor">
       {rows ? (
-        <>
-          <select id="agent-vendor" className="settings-input" value={value} onChange={(e) => onChange('vendor', e.target.value || undefined)}>
-            <option value="">Inherited or the machine default</option>
-            {rows.map((row) => <option key={row.vendor} value={row.vendor}>{row.name}{row.runnable ? '' : ' (not runnable here)'}</option>)}
-            {value && !chosen && <option value={value}>{value} (unknown here)</option>}
-          </select>
-          <span className="admin-field-hint" data-testid="vendor-readiness">
-            {chosen ? readinessText(chosen) : value ? 'ax knows no vendor by this name.' : 'A vendor that is not runnable here can be stored; it cannot run here.'}
-          </span>
-        </>
+        <select id="agent-vendor" className="settings-input" value={value} aria-describedby="agent-vendor-note" onChange={(e) => onChange('vendor', e.target.value || undefined)}>
+          <option value="">Inherited or the machine default</option>
+          {rows.map((row) => <option key={row.vendor} value={row.vendor}>{row.name}{row.runnable ? '' : ' (not runnable here)'}</option>)}
+          {value && !chosen && <option value={value}>{value} (unknown here)</option>}
+        </select>
       ) : (
-        <>
-          <input id="agent-vendor" className="settings-input settings-input--mono" value={value} placeholder="empty: inherited or the machine default"
-            onChange={(e) => onChange('vendor', e.target.value.trim() || undefined)} />
-          <span className="admin-field-hint" data-testid="vendor-readiness" role={failed || readiness.result ? 'alert' : undefined}>
-            {failed ? `The vendors could not be read: ${failed}. The vendor can still be typed and saved.`
-              : readiness.result ? 'The answer holds no readiness per vendor. The vendor can still be typed and saved.'
-                : 'Reading the vendors and their readiness…'}
-          </span>
-        </>
+        <input id="agent-vendor" className="settings-input settings-input--mono" value={value} placeholder="Inherited or the machine default" aria-describedby="agent-vendor-note"
+          onChange={(e) => onChange('vendor', e.target.value.trim() || undefined)} />
       )}
-    </div>
+      <p className="form-help" id="agent-vendor-note" data-testid="vendor-readiness" role={!rows && (failed || readiness.result) ? 'alert' : undefined}>{note}</p>
+    </FormField>
   );
 }
 
@@ -146,6 +142,7 @@ export function ControlsTable({ preview }: { preview: Record<string, unknown> })
     <table className="admin-table agent-controls" aria-label={vendor ? `Controls on ${vendor}` : 'Controls'}>
       <thead><tr><th scope="col">Control</th><th scope="col">On {vendor ?? 'no runtime'}</th></tr></thead>
       <tbody>
+        {/* fixed-list: the controls of one runtime, a fixed set */}
         {rows.map((row) => {
           const said = controlText(row);
           return <tr key={row.key}><th scope="row">{row.label}</th><td className={`agent-control agent-control--${said.tone}`}>{said.text}</td></tr>;
@@ -171,6 +168,7 @@ export function PreviewView({ preview }: { preview: Record<string, unknown> }) {
         : (
           <div className="orch-degraded" role="status">
             <strong>Not ready to run</strong>
+            // fixed-list: the reasons one agent cannot run
             <ul>{blockers.map((blocker) => <li key={blocker}>{blocker}</li>)}</ul>
           </div>
         )}
@@ -193,7 +191,7 @@ export function PreviewView({ preview }: { preview: Record<string, unknown> }) {
             </dl>
             {typeof context.note === 'string' && <p className="hint">{context.note}</p>}
             {typeof context.text === 'string' && context.text !== '' && (
-              <details><summary>The text, as the run receives it</summary><pre className="orch-log" tabIndex={0} aria-label="The context text">{context.text}</pre></details>
+              <details><summary>The text, as the run receives it</summary><Code className="orch-log" tabIndex={0} aria-label="The context text" text={context.text} language="markdown" /></details>
             )}
           </>
         )}

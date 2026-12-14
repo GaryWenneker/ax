@@ -30,7 +30,14 @@ pub async fn run(
         return refresh_discovered_projects().await;
     }
     let interactive = !seeding.non_interactive;
-    run_inner(path, workspace, true, interactive, &seeding).await
+    let target = path.clone();
+    let result = run_inner(path, workspace, true, interactive, &seeding).await;
+    if result.is_ok() {
+        // The project joins the recent list the admin and `ax projects` show.
+        let root = crate::commands::resolve_project_root(target);
+        let _ = ax_agent::config::touch_recent_project(&root, true);
+    }
+    result
 }
 
 /// Refresh every existing ax project under the home directory.
@@ -76,6 +83,10 @@ pub async fn refresh_discovered_projects() -> Result<(), String> {
         {
             failed += 1;
             eprintln!("{}", dim(format!("init failed for {label}: {err}")));
+        } else {
+            for action in crate::commands::doctor::self_repair(project).await {
+                println!("{}", dim(format!("{label}: {action}")));
+            }
         }
     }
     run_savings_setup().await;
@@ -325,11 +336,40 @@ async fn run_inner(
         ax_core::Ax::init(&root).await.map_err(|e| e.to_string())?
     };
 
-    let progress = index_progress_bar(false);
+    // An ax server that is updating this index already does what the sync
+    // would do. Waiting for its lock (up to 3 minutes) and then failing helps
+    // nobody, so the sync is left to it.
+    let indexing_elsewhere = if already_initialized {
+        ax_utils::file_lock::live_holder(&ax_dir).filter(|pid| *pid != Some(std::process::id()))
+    } else {
+        None
+    };
+    if let Some(holder) = indexing_elsewhere {
+        let who = match holder {
+            Some(pid) => format!("PID {pid} (an ax server)"),
+            None => "another ax process".to_string(),
+        };
+        println!(
+            "{}",
+            info_line(format!(
+                "The index is being updated by {who}; init leaves the sync to it."
+            ))
+        );
+    }
+    let progress = if indexing_elsewhere.is_some() {
+        None
+    } else {
+        index_progress_bar(false)
+    };
     let on_progress = progress
         .as_ref()
         .map(|pb| index_progress_callback(Arc::clone(pb)));
-    let indexed = if already_initialized {
+    let indexed = if indexing_elsewhere.is_some() {
+        Ok(ax_extraction::orchestrator::IndexResult {
+            files_indexed: 0,
+            duration_ms: 0,
+        })
+    } else if already_initialized {
         ax.sync(IndexOptions::default(), on_progress).await
     } else {
         ax.index_all(IndexOptions::default(), on_progress).await
@@ -343,7 +383,9 @@ async fn run_inner(
         }
     }
 
-    if already_initialized {
+    if indexing_elsewhere.is_some() {
+        // Reported above.
+    } else if already_initialized {
         let summary = if result.files_indexed == 0 {
             ok_line("Already up to date")
         } else {
@@ -397,7 +439,20 @@ async fn run_inner(
         }
     }
 
-    if let HookInstall::ManagedElsewhere(dir) =
+    if let Some(location) = seeding.shared_policy.as_deref() {
+        if let Err(e) = crate::commands::shared_policy::add(location, None) {
+            eprintln!(
+                "{}",
+                warn_line(format!("Shared policy not registered: {e}"))
+            );
+        }
+    }
+    if seeding.no_hooks {
+        println!(
+            "{}",
+            info_line("Git hooks skipped (--no-hooks); run `ax sync` or `ax sync --watch` to keep the index fresh.")
+        );
+    } else if let HookInstall::ManagedElsewhere(dir) =
         install_git_sync_hooks(&root).map_err(|e| e.to_string())?
     {
         eprintln!(

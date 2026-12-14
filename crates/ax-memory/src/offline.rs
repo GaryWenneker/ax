@@ -962,7 +962,15 @@ pub async fn remember_operation(
     if let Some(existing) = crate::store::get(pool, operation_id).await? {
         return Ok((existing, true));
     }
-    let row = crate::store::remember_with_id(pool, operation_id.to_string(), input).await?;
+    let row = match crate::store::remember_with_id(pool, operation_id.to_string(), input).await {
+        Ok(row) => row,
+        // Another call with this operation id stored the memory between the
+        // look above and this insert: that memory is the answer, as a replay.
+        Err(error) => match crate::store::get(pool, operation_id).await? {
+            Some(existing) => return Ok((existing, true)),
+            None => return Err(error),
+        },
+    };
     crate::brain::register_cues(pool, &row, triggers).await?;
     let project = project_identity(pool).await?;
     let ids = serde_json::json!({ "memory_id": row.id }).to_string();

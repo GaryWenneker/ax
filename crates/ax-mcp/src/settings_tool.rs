@@ -35,6 +35,9 @@ const POLICY_SYNC: &str = "policy.sync";
 const POLICY_REVIEW: &str = "policy.requireReview";
 const POLICY_STORAGE: &str = "policy.storage";
 const POLICY_DIR: &str = "policy.agentsDir";
+// Chat style: emoji only at fixed moments (ax.json `chat`, machine config as fallback).
+const CHAT_EMOJI: &str = "chat.emoji";
+const CHAT_MOMENTS: &str = "chat.emojiMoments";
 // Optional modules: agent orchestration. Machine keys live in ~/.ax/config.json.
 const ORCH_ENABLED: &str = "orchestration.enabled";
 const ORCH_AUTO_START: &str = "orchestration.autoStart";
@@ -47,6 +50,12 @@ const ORCH_MONTHLY: &str = "orchestration.monthlyLimitUsd";
 // What a project may restrict, in its ax.json.
 const ORCH_PROJECT: &str = "orchestration.project.enabled";
 const ORCH_PROJECT_MAX: &str = "orchestration.project.maxConcurrency";
+// Neural Intelligence: the parts a project switches on in its ax.json.
+const NEURAL_FEEDBACK: &str = "neural.learning.feedback_collection";
+const NEURAL_PREDICTION: &str = "neural.prediction.enabled";
+const NEURAL_CONFIDENCE: &str = "neural.prediction.minimum_confidence";
+const NEURAL_GRAPH: &str = "neural.graph.enabled";
+const NEURAL_SEMANTIC: &str = "neural.semantic.enabled";
 /// The machine keys, each with its field in the `orchestration` object.
 const MACHINE_KEYS: &[(&str, &str)] = &[
     (ORCH_ENABLED, "enabled"),
@@ -114,7 +123,78 @@ pub async fn settings_tool(root: &Path, params: &Value) -> Result<Value, String>
     } else {
         ax_orchestrator::gate::detect_local(None).await
     };
-    settings_tool_as(root, params, &identity)
+    let out = settings_tool_as(root, params, &identity)?;
+    // The change is stored; its audit entry needs a writable store.
+    if database.is_file() && has_orchestration_change(&out) {
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(&database)
+            .busy_timeout(std::time::Duration::from_secs(5));
+        match sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+        {
+            Ok(pool) => {
+                audit_orchestration_changes(&pool, &identity, params, &out).await;
+                pool.close().await;
+            }
+            Err(error) => tracing::warn!("settings change not audited: {error}"),
+        }
+    }
+    Ok(out)
+}
+
+/// Whether a `set` answer names a changed `orchestration.*` setting.
+#[cfg(feature = "orchestration")]
+fn has_orchestration_change(out: &Value) -> bool {
+    out.get("changed")
+        .and_then(Value::as_array)
+        .is_some_and(|keys| {
+            keys.iter()
+                .filter_map(Value::as_str)
+                .any(|key| key.starts_with("orchestration."))
+        })
+}
+
+/// One audit entry (`settings.change`) per changed `orchestration.*` setting,
+/// with the value asked for. A failure to write it is logged: the setting is
+/// already stored.
+#[cfg(feature = "orchestration")]
+pub async fn audit_orchestration_changes(
+    pool: &sqlx::SqlitePool,
+    identity: &ax_orchestrator::gate::Identity,
+    params: &Value,
+    out: &Value,
+) {
+    let Some(changed) = out.get("changed").and_then(Value::as_array) else {
+        return;
+    };
+    // With the module off and nothing stored, no orchestration table is created
+    // (SPEC-04 R8): the audit trail starts when the module is first turned on.
+    let turns_on = params
+        .get("values")
+        .and_then(|values| values.get("orchestration.enabled"))
+        .is_some_and(|value| value == &Value::Bool(true) || value == "true");
+    if !turns_on && !ax_orchestrator::has_tables(pool).await.unwrap_or(false) {
+        return;
+    }
+    let actor = identity.actor("local");
+    for key in changed
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|key| key.starts_with("orchestration."))
+    {
+        let value = params
+            .get("values")
+            .and_then(|values| values.get(key))
+            .map(Value::to_string)
+            .unwrap_or_default();
+        if let Err(error) =
+            ax_orchestrator::runs::audit(pool, &actor, "settings.change", key, &value).await
+        {
+            tracing::warn!("settings change of {key} not audited: {error}");
+        }
+    }
 }
 
 /// Runs `ax_settings` for the project at `root`. Built without the
@@ -228,9 +308,11 @@ fn get(root: &Path, global: Option<&str>) -> Result<Value, String> {
         warnings.push(err);
         json!({})
     });
-    let settings = current(&ship, &ax_json, global);
+    let view = with_local(root, &ax_json);
+    let settings = current(&ship, &view, global);
     let mut out = respond(format!("{} settings", settings.len()), settings);
     add_module_status(&mut out, &ax_json, global);
+    add_sources(&mut out, root);
     if !warnings.is_empty() {
         out["warnings"] = json!(warnings);
     }
@@ -322,10 +404,16 @@ fn set(root: &Path, params: &Value, machine: &Machine) -> Result<Value, String> 
     } else {
         json!({})
     };
-    let before = current(&ship, &ax_json, global_before.as_deref());
+    // Personal keys (the context budget) live in `.ax/settings.json`, which wins
+    // over ax.json; a folder without `.ax/` keeps them in ax.json.
+    let personal = ax_usage::local_settings::local_settings_path(root).is_some();
+    let mut local = Value::Object(ax_usage::local_settings::read_local(root));
+    let before = current(&ship, &with_local(root, &ax_json), global_before.as_deref());
     for (key, value) in values {
         if machine_field(key).is_some() {
             apply_machine(key, value, &mut machine_json)?;
+        } else if personal && key == BUDGET {
+            set_budget(key, value, &mut local)?;
         } else {
             apply(key, value, &mut ship, &mut ax_json)?;
         }
@@ -336,7 +424,17 @@ fn set(root: &Path, params: &Value, machine: &Machine) -> Result<Value, String> 
         global_before.clone()
     };
     let global = global_after.as_deref();
-    let after = current(&ship, &ax_json, global);
+    let mut view = ax_json.clone();
+    if let (Some(view), Some(local)) = (view.as_object_mut(), local.as_object()) {
+        if personal {
+            // The stored ax.json value is moved out on save; the local one decides.
+            if let Some(context) = view.get_mut("context").and_then(Value::as_object_mut) {
+                context.remove("budgetTokens");
+            }
+        }
+        ax_usage::local_settings::overlay(view, local);
+    }
+    let after = current(&ship, &view, global);
     if before.get(WEB_PORT) != after.get(WEB_PORT) {
         let listening = before
             .get(WEB_PORT)
@@ -358,7 +456,9 @@ fn set(root: &Path, params: &Value, machine: &Machine) -> Result<Value, String> 
     // ax.json is written last, under its lock and only when unchanged. Check it
     // before any other file is written, so a concurrent edit refuses the whole
     // set instead of leaving the machine config saved and ax.json not.
-    if changed.iter().any(|key| in_ax_json(key)) {
+    let local_changed = personal && changed.contains(&BUDGET);
+    let in_ax_json = |key: &&str| in_ax_json(key) && !(personal && *key == BUDGET);
+    if changed.iter().any(in_ax_json) {
         let now = serde_json::to_string(&read_ax_json(root)?).map_err(|e| e.to_string())?;
         if now != read_ax_json_text {
             return Err(
@@ -385,7 +485,7 @@ fn set(root: &Path, params: &Value, machine: &Machine) -> Result<Value, String> 
     if changed.iter().any(|key| in_ship_toml(key)) {
         ax_remote::save_ship_config(root, &ship)?;
     }
-    if changed.iter().any(|key| in_ax_json(key)) {
+    if changed.iter().any(in_ax_json) {
         // The rename above wrote the folder name to ax.json itself: that is
         // this set's own change, so the file as it is now is the baseline.
         let baseline = if changed.contains(&POLICY_DIR) {
@@ -412,6 +512,26 @@ fn set(root: &Path, params: &Value, machine: &Machine) -> Result<Value, String> 
             return Err(problem);
         }
     }
+    if local_changed {
+        let tokens = after.get(BUDGET).and_then(Value::as_u64);
+        ax_usage::local_settings::edit_personal(root, |obj| {
+            match tokens {
+                Some(tokens) => {
+                    obj.entry("context")
+                        .or_insert_with(|| json!({}))
+                        .as_object_mut()
+                        .ok_or("context is not an object")?
+                        .insert("budgetTokens".into(), json!(tokens));
+                }
+                None => {
+                    if let Some(context) = obj.get_mut("context").and_then(Value::as_object_mut) {
+                        context.remove("budgetTokens");
+                    }
+                }
+            }
+            Ok(())
+        })?;
+    }
     let text = if changed.is_empty() {
         "No changes".to_string()
     } else {
@@ -420,7 +540,25 @@ fn set(root: &Path, params: &Value, machine: &Machine) -> Result<Value, String> 
     let mut out = respond(text, after);
     out["changed"] = json!(changed);
     add_module_status(&mut out, &ax_json, global);
+    add_sources(&mut out, root);
     Ok(out)
+}
+
+/// ax.json with the personal keys of `.ax/settings.json` laid over it.
+fn with_local(root: &Path, ax_json: &Value) -> Value {
+    let mut view = ax_json.clone();
+    let local = ax_usage::local_settings::read_local(root);
+    if let Some(map) = view.as_object_mut() {
+        ax_usage::local_settings::overlay(map, &local);
+    }
+    view
+}
+
+/// Where each personal setting comes from: `.ax/settings.json`, `ax.json` or the default.
+fn add_sources(out: &mut Value, root: &Path) {
+    out["sources"] = json!({
+        BUDGET: ax_usage::local_settings::source_of(root, BUDGET).label(),
+    });
 }
 
 /// Writes the changed machine keys into `~/.ax/config.json` under its lock,
@@ -625,6 +763,8 @@ fn in_ship_toml(key: &str) -> bool {
     key != BUDGET
         && key != LANGUAGE
         && !key.starts_with("policy.")
+        && !key.starts_with("chat.")
+        && !key.starts_with("neural.")
         && !key.starts_with("orchestration.")
 }
 
@@ -735,6 +875,18 @@ fn current(ship: &ShipConfig, ax_json: &Value, global: Option<&str>) -> Map<Stri
     map.insert(POLICY_REVIEW.into(), json!(review));
     map.insert(POLICY_STORAGE.into(), json!(storage.as_str()));
     map.insert(POLICY_DIR.into(), json!(agents_dir));
+    let global_json = global.and_then(|text| serde_json::from_str::<Value>(text).ok());
+    let style = ax_policy::emoji::EmojiStyle::from_layers(&[Some(ax_json), global_json.as_ref()]);
+    map.insert(CHAT_EMOJI.into(), json!(style.mode.as_str()));
+    map.insert(CHAT_MOMENTS.into(), style.moments_json());
+    // Read by the code that enforces them, so an invalid stored value shows
+    // as the default that actually applies.
+    let neural = ax_neural::config::from_ax_json(ax_json);
+    map.insert(NEURAL_FEEDBACK.into(), json!(neural.feedback_collection));
+    map.insert(NEURAL_PREDICTION.into(), json!(neural.prediction_enabled));
+    map.insert(NEURAL_CONFIDENCE.into(), json!(neural.minimum_confidence));
+    map.insert(NEURAL_GRAPH.into(), json!(neural.graph_enabled));
+    map.insert(NEURAL_SEMANTIC.into(), json!(neural.semantic_enabled));
     // The orchestration module, read by the same code that enforces it. A
     // build without it has no `orchestration.*` setting (SPEC-12 V8).
     #[cfg(feature = "orchestration")]
@@ -816,6 +968,35 @@ fn apply(
             let mode = one_of(key, value, STORAGES)?;
             object_at(ax_json, "policy")?.insert("storage".into(), json!(mode));
         }
+        CHAT_EMOJI => {
+            let mode = one_of(key, value, ax_policy::emoji::EmojiMode::OPTIONS)?;
+            object_at(ax_json, "chat")?.insert("emoji".into(), json!(mode));
+        }
+        CHAT_MOMENTS => set_moments(key, value, ax_json)?,
+        NEURAL_FEEDBACK => {
+            let on = boolean(key, value)?;
+            neural_section(ax_json, "learning")?.insert("feedback_collection".into(), json!(on));
+        }
+        NEURAL_PREDICTION => {
+            let on = boolean(key, value)?;
+            neural_section(ax_json, "prediction")?.insert("enabled".into(), json!(on));
+        }
+        NEURAL_CONFIDENCE => {
+            let share = value
+                .as_f64()
+                .filter(|share| (0.0..=1.0).contains(share))
+                .ok_or_else(|| format!("{key} must be a number from 0 to 1"))?;
+            neural_section(ax_json, "prediction")?
+                .insert("minimum_confidence".into(), json!(share));
+        }
+        NEURAL_GRAPH => {
+            let on = boolean(key, value)?;
+            neural_section(ax_json, "graph")?.insert("enabled".into(), json!(on));
+        }
+        NEURAL_SEMANTIC => {
+            let on = boolean(key, value)?;
+            neural_section(ax_json, "semantic")?.insert("enabled".into(), json!(on));
+        }
         #[cfg(feature = "orchestration")]
         ORCH_PROJECT => {
             let on = boolean(key, value)?;
@@ -871,6 +1052,19 @@ fn object_at<'a>(ax_json: &'a mut Value, name: &str) -> Result<&'a mut Map<Strin
         .ok_or_else(|| format!("ax.json {name} is not a JSON object"))
 }
 
+/// The object `neural.<name>` of `ax.json`, made when it is absent. Every
+/// other key of the `neural` section stays as it is.
+fn neural_section<'a>(
+    ax_json: &'a mut Value,
+    name: &str,
+) -> Result<&'a mut Map<String, Value>, String> {
+    object_at(ax_json, "neural")?
+        .entry(name)
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or_else(|| format!("ax.json neural.{name} is not a JSON object"))
+}
+
 fn set_budget(key: &str, value: &Value, ax_json: &mut Value) -> Result<(), String> {
     if value.is_null() {
         if let Some(context) = ax_json.get_mut("context").and_then(Value::as_object_mut) {
@@ -885,6 +1079,45 @@ fn set_budget(key: &str, value: &Value, ax_json: &mut Value) -> Result<(), Strin
             format!("{key} must be a whole number from {MIN_BUDGET} to {MAX_BUDGET}, or null for the default")
         })?;
     object_at(ax_json, "context")?.insert("budgetTokens".into(), json!(tokens));
+    Ok(())
+}
+
+/// `chat.emojiMoments`: a map of moment to one emoji, merged into the stored
+/// one; `null` goes back to the defaults.
+fn set_moments(key: &str, value: &Value, ax_json: &mut Value) -> Result<(), String> {
+    let chat = object_at(ax_json, "chat")?;
+    let given = match value {
+        Value::Null => {
+            chat.remove("emojiMoments");
+            return Ok(());
+        }
+        Value::Object(given) => given,
+        _ => {
+            return Err(format!(
+                "{key} must be an object of moment to emoji, or null"
+            ))
+        }
+    };
+    let known: Vec<&str> = ax_policy::emoji::MOMENTS.iter().map(|m| m.0).collect();
+    let mut stored = chat
+        .get("emojiMoments")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    for (moment, emoji) in given {
+        if !known.contains(&moment.as_str()) {
+            return Err(format!(
+                "{key}: unknown moment {moment:?}: use {}",
+                known.join(", ")
+            ));
+        }
+        let emoji = emoji.as_str().map(str::trim).unwrap_or("");
+        if !ax_policy::emoji::is_single_emoji(emoji) {
+            return Err(format!("{key}.{moment} must be exactly one emoji"));
+        }
+        stored.insert(moment.clone(), json!(emoji));
+    }
+    chat.insert("emojiMoments".into(), Value::Object(stored));
     Ok(())
 }
 
@@ -1018,6 +1251,13 @@ const SCHEMA: &[Def] = &[
     Def { key: POLICY_REVIEW, group: "policy", label: "Review required", description: "A new or changed rule or skill waits for approval before agents receive it.", kind: "boolean", default: || json!(false), options: NO_OPTIONS },
     Def { key: POLICY_STORAGE, group: "policy", label: "Default storage", description: "Where a new rule or skill is kept. Existing ones stay where they are.", kind: "enum", default: || json!("files"), options: STORAGES },
     Def { key: POLICY_DIR, group: "policy", label: "Rules folder", description: "Name of the folder with rules and skills in the project. Saving another name moves that folder on the server machine.", kind: "string", default: || json!(".agents"), options: NO_OPTIONS },
+    Def { key: CHAT_EMOJI, group: "chat", label: "Emoji in answers", description: "Whether agents connected to this project may use emoji in their answers, and when.", kind: "enum", default: || json!("moments"), options: ax_policy::emoji::EmojiMode::OPTIONS },
+    Def { key: CHAT_MOMENTS, group: "chat", label: "Moment emoji", description: "The emoji for each moment, used while emoji in answers is Moments.", kind: "emojiMap", default: || ax_policy::emoji::EmojiStyle::default().moments_json(), options: NO_OPTIONS },
+    Def { key: NEURAL_FEEDBACK, group: "neural", label: "Feedback collection", description: "Store what an agent reports after a task: which rules, skills and context it had and how the task ended. Prediction and the statistical graph learn from these rows. They stay in this project's database; text that looks like a secret is refused. Costs a few hundred bytes per report.", kind: "boolean", default: || json!(false), options: NO_OPTIONS },
+    Def { key: NEURAL_PREDICTION, group: "neural", label: "Prediction", description: "Predict which rules, skills and context a new task needs from the feedback of earlier tasks like it, and say so in preflight. Needs feedback collection: without stored feedback there is nothing to predict from. Runs on the CPU, no model download.", kind: "boolean", default: || json!(false), options: NO_OPTIONS },
+    Def { key: NEURAL_CONFIDENCE, group: "neural", label: "Prediction confidence", description: "How sure a prediction must be before it is shown, from 0 to 1. Lower shows more predictions, with more wrong ones among them.", kind: "number", default: || json!(0.75), options: NO_OPTIONS },
+    Def { key: NEURAL_GRAPH, group: "neural", label: "Statistical graph", description: "Suggest links between pieces of context that are used together in successful tasks or share neighbours in the code graph. Computed on request from the code graph and stored feedback; it is statistics, not a neural network.", kind: "boolean", default: || json!(false), options: NO_OPTIONS },
+    Def { key: NEURAL_SEMANTIC, group: "neural", label: "Semantic search", description: "Let ax_neural_search rank stored vectors by meaning. It only ranks with a retrieval model that passed the built-in measurement; until then the answer stays on hash-v1 and says so.", kind: "boolean", default: || json!(true), options: NO_OPTIONS },
     Def { key: ORCH_ENABLED, group: "modules", label: "Agent orchestration", description: "The master switch of the optional Agent orchestration module on this machine. Off (the default): no agent run, schedule, event, workflow, retry or replay starts, running runs are stopped, and its pages are hidden. Stored data stays. A project can switch it off for itself, never on.", kind: "boolean", default: || json!(false), options: NO_OPTIONS },
     Def { key: ORCH_AUTO_START, group: "modules", label: "Start the service automatically", description: "Run the orchestration service inside the long-running ax process of this machine (ax mcp remote serve, ax server run): it starts when the module is switched on and stops when it is switched off. Off: nothing runs by itself; `ax schedule serve` runs it in a terminal.", kind: "boolean", default: || json!(true), options: NO_OPTIONS },
     Def { key: ORCH_MAX, group: "modules", label: "Maximum concurrent runs", description: "Most agent runs that may be active at once in a project on this machine. A project can lower it.", kind: "integer", default: || json!(1), options: NO_OPTIONS },
@@ -1066,6 +1306,17 @@ fn schema_json() -> Value {
             if def.key.starts_with("remote.azure_devops.") {
                 entry["when"] = json!({ "key": PROVIDER, "equals": "azure_devops" });
             }
+            if def.key == CHAT_MOMENTS {
+                entry["moments"] = ax_policy::emoji::MOMENTS
+                    .iter()
+                    .map(|(key, _, words)| json!({ "key": key, "label": moment_label(key, words) }))
+                    .collect();
+            }
+            if def.key == NEURAL_CONFIDENCE {
+                entry["min"] = json!(0);
+                entry["max"] = json!(1);
+                entry["when"] = json!({ "key": NEURAL_PREDICTION, "equals": true });
+            }
             // Where a value is kept: the machine decides, a project only restricts.
             entry["scope"] = json!(if machine_field(def.key).is_some() {
                 "machine"
@@ -1089,6 +1340,21 @@ fn schema_json() -> Value {
             entry
         })
         .collect()
+}
+
+fn moment_label(key: &str, words: &str) -> String {
+    match key {
+        "passed" => "Build or tests passed".into(),
+        "failed" => "Build or tests failed".into(),
+        "waiting" => "Waiting for your decision or password".into(),
+        _ => {
+            let mut chars = words.chars();
+            chars
+                .next()
+                .map(|c| c.to_uppercase().chain(chars).collect())
+                .unwrap_or_default()
+        }
+    }
 }
 
 /// The bounds the admin shows for an orchestration setting: min, max, unit
@@ -1128,6 +1394,131 @@ mod tests {
         std::fs::read_to_string(ship_path(root)).ok()
     }
 
+    #[test]
+    fn chat_emoji_is_stored_in_ax_json_and_changes_the_rule() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = run(dir.path(), json!({})).unwrap();
+        assert_eq!(out["settings"][CHAT_EMOJI], json!("moments"));
+        assert_eq!(
+            out["settings"][CHAT_MOMENTS]["warning"],
+            json!("\u{26A0}\u{FE0F}")
+        );
+        let schema = out["schema"].as_array().unwrap();
+        let map = schema.iter().find(|d| d["key"] == CHAT_MOMENTS).unwrap();
+        assert_eq!(map["type"], json!("emojiMap"));
+        assert_eq!(map["moments"].as_array().unwrap().len(), 6);
+
+        let out = run(
+            dir.path(),
+            json!({"action":"set","values":{CHAT_EMOJI:"off", CHAT_MOMENTS:{"done":"\u{1F389}"}}}),
+        )
+        .unwrap();
+        assert_eq!(out["changed"], json!([CHAT_EMOJI, CHAT_MOMENTS]));
+        assert_eq!(out["settings"][CHAT_MOMENTS]["done"], json!("\u{1F389}"));
+        assert!(
+            ship_text(dir.path()).is_none(),
+            "chat keys never go to ship.toml"
+        );
+        let stored = read_ax_json(dir.path()).unwrap();
+        let style = ax_policy::emoji::EmojiStyle::from_layers(&[Some(&stored)]);
+        assert_eq!(style.mode, ax_policy::emoji::EmojiMode::Off);
+        assert!(style.rule_body().unwrap().contains("Never use emoji"));
+
+        for bad in [
+            json!({"done":"two \u{2705}"}),
+            json!({"nope":"\u{2705}"}),
+            json!("x"),
+        ] {
+            assert!(set_one(dir.path(), CHAT_MOMENTS, bad).is_err());
+        }
+        assert!(set_one(dir.path(), CHAT_EMOJI, json!("loud")).is_err());
+        let out = set_one(dir.path(), CHAT_MOMENTS, Value::Null).unwrap();
+        assert_eq!(out["settings"][CHAT_MOMENTS]["done"], json!("\u{2705}"));
+    }
+
+    #[test]
+    fn neural_switches_are_stored_in_ax_json_and_read_by_the_neural_code() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("ax.json"),
+            r#"{"neural":{"mode":"local","semantic":{"similarity_threshold":0.5}},"policySync":true}"#,
+        )
+        .unwrap();
+        let out = run(dir.path(), json!({})).unwrap();
+        assert_eq!(out["settings"][NEURAL_FEEDBACK], json!(false));
+        assert_eq!(out["settings"][NEURAL_PREDICTION], json!(false));
+        assert_eq!(out["settings"][NEURAL_CONFIDENCE], json!(0.75));
+        assert_eq!(out["settings"][NEURAL_GRAPH], json!(false));
+        assert_eq!(out["settings"][NEURAL_SEMANTIC], json!(true));
+
+        let out = run(
+            dir.path(),
+            json!({ "action": "set", "values": {
+                NEURAL_FEEDBACK: true, NEURAL_PREDICTION: true, NEURAL_CONFIDENCE: 0.6,
+                NEURAL_GRAPH: true, NEURAL_SEMANTIC: false,
+            } }),
+        )
+        .unwrap();
+        assert_eq!(
+            out["changed"],
+            json!([
+                NEURAL_FEEDBACK,
+                NEURAL_PREDICTION,
+                NEURAL_CONFIDENCE,
+                NEURAL_GRAPH,
+                NEURAL_SEMANTIC
+            ])
+        );
+        // The code that enforces them reads the same file.
+        let cfg = ax_neural::load(dir.path());
+        assert!(cfg.feedback_active() && cfg.prediction_active() && cfg.graph_enabled);
+        assert!(!cfg.semantic_enabled);
+        assert_eq!(cfg.minimum_confidence, 0.6);
+        assert_eq!(cfg.config_error, None);
+        // What was already in the section, and beside it, stays.
+        assert_eq!(cfg.mode, "local");
+        assert_eq!(cfg.similarity_threshold, 0.5);
+        let stored: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.path().join("ax.json")).unwrap())
+                .unwrap();
+        assert_eq!(stored["policySync"], json!(true));
+
+        let out = set_one(dir.path(), NEURAL_FEEDBACK, json!(false)).unwrap();
+        assert_eq!(out["changed"], json!([NEURAL_FEEDBACK]));
+        assert!(!ax_neural::load(dir.path()).feedback_active());
+        assert!(ax_neural::load(dir.path()).prediction_active());
+    }
+
+    #[test]
+    fn an_invalid_neural_value_is_refused_and_nothing_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        for (key, value, problem) in [
+            (NEURAL_FEEDBACK, json!("yes"), "must be true or false"),
+            (NEURAL_GRAPH, json!(1), "must be true or false"),
+            (
+                NEURAL_CONFIDENCE,
+                json!(1.5),
+                "must be a number from 0 to 1",
+            ),
+            (
+                NEURAL_CONFIDENCE,
+                json!("high"),
+                "must be a number from 0 to 1",
+            ),
+        ] {
+            let err = run(
+                dir.path(),
+                json!({ "action": "set", "values": { NEURAL_PREDICTION: true, key: value } }),
+            )
+            .unwrap_err();
+            assert!(err.contains(problem), "{err}");
+            assert!(!dir.path().join("ax.json").exists());
+        }
+        std::fs::write(dir.path().join("ax.json"), r#"{"neural":{"graph":true}}"#).unwrap();
+        let err = set_one(dir.path(), NEURAL_GRAPH, json!(true)).unwrap_err();
+        assert_eq!(err, "ax.json neural.graph is not a JSON object");
+    }
+
     // Behavior 1
     #[test]
     fn get_returns_every_setting_with_its_default_and_schema() {
@@ -1135,8 +1526,8 @@ mod tests {
         for params in [json!({}), json!({ "action": "get" })] {
             let out = run(dir.path(), params).unwrap();
             let schema = out["schema"].as_array().unwrap();
-            // 18 project rows and 10 rows of the optional orchestration module.
-            assert_eq!(schema.len(), 28);
+            // 25 project rows and 10 rows of the optional orchestration module.
+            assert_eq!(schema.len(), 35);
             for def in schema {
                 let key = def["key"].as_str().unwrap();
                 assert_eq!(out["settings"][key], def["default"], "{key}");
@@ -1147,7 +1538,7 @@ mod tests {
                     );
                 }
             }
-            assert_eq!(out["settings"].as_object().unwrap().len(), 28);
+            assert_eq!(out["settings"].as_object().unwrap().len(), 35);
             assert_eq!(out["settings"][WEB_PORT], json!(7070));
             assert_eq!(out["settings"][GIT_ROOTS], json!(""));
             assert_eq!(out["settings"][VERBOSE], json!(true));
@@ -1458,6 +1849,40 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(dir.path().join("ax.json")).unwrap())
                 .unwrap();
         assert_eq!(stored["context"], json!({"memoryTokens":500}));
+    }
+
+    #[test]
+    fn in_a_project_the_context_budget_is_personal_and_wins_over_ax_json() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".ax")).unwrap();
+        std::fs::write(
+            dir.path().join("ax.json"),
+            r#"{"context":{"memoryTokens":500,"budgetTokens":4000}}"#,
+        )
+        .unwrap();
+        let out = run(dir.path(), json!({"action": "get"})).unwrap();
+        assert_eq!(out["settings"][BUDGET], json!(4000));
+        assert_eq!(out["sources"][BUDGET], json!("ax.json"));
+
+        let out = set_one(dir.path(), BUDGET, json!(8000)).unwrap();
+        assert_eq!(out["settings"][BUDGET], json!(8000));
+        assert_eq!(out["sources"][BUDGET], json!(".ax/settings.json"));
+        // Moved out of the shared file; every other key stays there.
+        assert_eq!(ax_json(dir.path()), json!({"context":{"memoryTokens":500}}));
+        let local: Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.path().join(".ax/settings.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(local["context"]["budgetTokens"], json!(8000));
+        // The engine reads the local value.
+        assert_eq!(
+            ax_usage::load_settings(Some(dir.path())).context_budget_tokens,
+            Some(8000)
+        );
+
+        let out = set_one(dir.path(), BUDGET, Value::Null).unwrap();
+        assert_eq!(out["settings"][BUDGET], Value::Null);
+        assert_eq!(out["sources"][BUDGET], json!("default"));
     }
 
     #[test]

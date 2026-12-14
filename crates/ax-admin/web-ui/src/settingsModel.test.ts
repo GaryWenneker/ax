@@ -317,3 +317,9 @@ test('a save that changed a module setting tells the navigation', () => {
   assert.equal(touchesModules(['ui.timezone', 'policy.sync']), false);
   assert.equal(touchesModules([]), false);
 });
+
+test('the source of a personal setting is read, other values are left out', () => {
+  const parsed = parseSettings({ ...ANSWER, sources: { 'context.budgetTokens': '.ax/settings.json', bad: 7, empty: '' } });
+  assert.deepEqual(parsed?.sources, { 'context.budgetTokens': '.ax/settings.json' });
+  assert.deepEqual(parseSettings(ANSWER)?.sources, {});
+});
