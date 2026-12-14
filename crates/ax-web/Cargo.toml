@@ -4,7 +4,7 @@ version = "10.1.4"
 edition = "2021"
 
 [dependencies]
-if-addrs = "0.15"
+if-addrs = "0.16"
 clap = { workspace = true }
 tempfile = "3"
 subtle = "2"

@@ -81,7 +81,7 @@ ax-lsp = { workspace = true }
 ax-docs-catalog = { workspace = true }
 ax-global-db = { workspace = true }
 ax-plugins = { workspace = true }
-if-addrs = "0.15"
+if-addrs = "0.16"
 uuid = { workspace = true }
 tokio = { workspace = true }
 sysinfo = "0.40"
