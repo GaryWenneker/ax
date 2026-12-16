@@ -279,6 +279,17 @@ fn transition(
             Ok(Some(next))
         }
         "compact" => {
+            // Name every missing field in one answer, not one per attempt.
+            let missing: Vec<&str> = std::iter::once("objective")
+                .chain(SECTIONS.iter().copied())
+                .filter(|name| request.get(*name).is_none_or(Value::is_null))
+                .collect();
+            if !missing.is_empty() {
+                return Err(format!(
+                    "compact replaces the whole context and requires every field; missing: {}. Each section is a list (at most {MAX_ITEMS} items of {MAX_ITEM_CHARS} chars); objective is text (at most {MAX_OBJECTIVE_CHARS} chars).",
+                    missing.join(", ")
+                ));
+            }
             let objective = parse_objective(request)?.ok_or("compact requires objective")?;
             let mut next = WorkingContext {
                 objective,
@@ -1739,6 +1750,11 @@ mod tests {
         .await
         .unwrap_err();
         assert!(missing.contains("requires"), "{missing}");
+        // Every missing field in one answer.
+        assert!(
+            missing.contains("files, symbols, decisions, open_questions"),
+            "{missing}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

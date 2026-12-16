@@ -36,6 +36,15 @@ const PHRASE_PREFIXES: &[&str] = &[
     "je moet",
     "jij moet",
     "u moet",
+    // Inverted order after a condition: "indien ..., moet je ...".
+    "moet je",
+    "moet jij",
+    "moet u",
+    "moeten jullie",
+    "jullie moeten",
+    // A wish after a condition: "als ... dan wil ik dat ...".
+    "wil ik dat",
+    "zorg altijd",
     "moet altijd",
     "moet nooit",
     "gebruik altijd",
@@ -373,20 +382,36 @@ fn strip_list_marker(sentence: &str) -> &str {
     sentence
 }
 
+/// Runs of the same letter as one, so a typo such as "mmoet" still reads as "moet".
+/// Applied to the sentence and to every prefix alike ("voortaan" becomes "vortan" in both).
+fn collapse_repeats(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut last = None;
+    for c in text.chars() {
+        if Some(c) == last && c.is_alphabetic() {
+            continue;
+        }
+        out.push(c);
+        last = Some(c);
+    }
+    out
+}
+
 /// The directive prefix this sentence carries, if any.
 fn directive_prefix(sentence: &str) -> Option<&'static str> {
-    let lower = sentence.to_lowercase();
+    let lower = collapse_repeats(&sentence.to_lowercase());
     let is_word = |c: char| c.is_alphanumeric();
     let ends_word = |rest: &str| !rest.chars().next().is_some_and(is_word);
     for prefix in PHRASE_PREFIXES {
-        let hit = lower.match_indices(prefix).any(|(at, _)| {
+        let wanted = collapse_repeats(prefix);
+        let hit = lower.match_indices(wanted.as_str()).any(|(at, _)| {
             let before = lower[..at].trim_end();
             let previous = before
                 .rsplit(|c: char| !is_word(c))
                 .next()
                 .unwrap_or_default();
             !lower[..at].chars().next_back().is_some_and(is_word)
-                && ends_word(&lower[at + prefix.len()..])
+                && ends_word(&lower[at + wanted.len()..])
                 && !FIRST_PERSON.contains(&previous)
         });
         if hit {
@@ -395,7 +420,7 @@ fn directive_prefix(sentence: &str) -> Option<&'static str> {
     }
     SENTENCE_START_PREFIXES.iter().copied().find(|prefix| {
         lower
-            .strip_prefix(prefix)
+            .strip_prefix(collapse_repeats(prefix).as_str())
             .is_some_and(|rest| ends_word(rest) && !rest.trim().is_empty())
     })
 }
@@ -575,6 +600,21 @@ mod tests {
         let p = propose_rule_from_prompt("You must always use dark mode in the web UI", &[]);
         assert!(p.detected);
         assert!(p.suggested_id.contains("dark"));
+    }
+
+    #[test]
+    fn dutch_inverted_conditional_and_typo_directives_are_detected() {
+        for prompt in [
+            "indien er bevindingen voor de PR waren mmoet je ze opolossen",
+            "indien er wijzigen nodig zijn in ax dan wil ik dat ook in ax bridge",
+            "Als de build faalt, moet je eerst de logs lezen.",
+            "Daarna moeten jullie de tests draaien.",
+        ] {
+            let p = propose_rule_from_prompt(prompt, &[]);
+            assert!(p.detected, "{prompt}");
+        }
+        // Still a question, not a rule.
+        assert!(!propose_rule_from_prompt("Wat moet je dan doen?", &[]).detected);
     }
 
     #[test]

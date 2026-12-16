@@ -21,7 +21,9 @@ const NOT_LIVE = /^ax_(answer$|ask|report|insights|explore|context|index|sync|ne
 const TOOL_TOPICS: readonly [RegExp, readonly LiveTopic[]][] = [
   [/^ax_(logs|cost|budget|tool_economics|optimization_advice|cache_status|usage)/, ['usage', 'settings']],
   [/^ax_(sessions?|turn|work)/, ['usage', 'history', 'memory']],
-  [/^ax_(history|durable)/, ['history']],
+  // Chats and turns are written to usage.db, which reports `usage`; the project history store reports `history`.
+  [/^ax_history/, ['history', 'usage']],
+  [/^ax_durable/, ['history']],
   [/^ax_(memory|recall|project_memory|artifact|notes|intel)/, ['memory', 'history']],
   [/^ax_(rules|skill|agents|policy|spec|global_policy|plugins)/, ['policy', 'global']],
   [/^ax_(files|symbol|architecture|graph)/, ['graph']],

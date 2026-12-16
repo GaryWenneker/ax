@@ -472,6 +472,67 @@ async fn a_chat_in_no_project_waits_unassigned_and_can_be_assigned() {
 }
 
 #[tokio::test]
+async fn an_assigned_chat_keeps_its_project_when_it_grows() {
+    let w = world().await;
+    // The Codex chat ran in a folder that is no ax project.
+    std::fs::remove_file(w.codex_file()).unwrap();
+    let lost = w
+        .home
+        .home
+        .join(".codex/sessions/2026/12/01/rollout-2026-12-01T10-00-00-0199-codex-1.jsonl");
+    write(&lost, &fixture("codex.jsonl"));
+    let report = w.import(false).await;
+    assert!(report.parked_total >= 1, "{report:?}");
+    assert!(format_report(&report).contains("wait under Unassigned"));
+    let body: String = sqlx::query_scalar(
+        "SELECT body_json FROM ax_import_unassigned WHERE conversation_uuid = 'cx_0199-codex-1'",
+    )
+    .fetch_one(&w.pool)
+    .await
+    .unwrap();
+    let body: Value = serde_json::from_str(&body).unwrap();
+    // Assigned, as `ax history assign` does it.
+    assert_eq!(write_parked(&w.pool, &w.root, &body).await.unwrap(), 2);
+    remember_assignment(&w.pool, &body, &w.root).await.unwrap();
+    sqlx::query("DELETE FROM ax_import_unassigned WHERE conversation_uuid = 'cx_0199-codex-1'")
+        .execute(&w.pool)
+        .await
+        .unwrap();
+    // The chat goes on: its new turn joins the project, it is not parked again.
+    let mut text = std::fs::read_to_string(&lost).unwrap();
+    text.push_str(concat!(
+        r#"{"timestamp":"2026-12-01T10:20:00.000Z","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-c"}}"#, "\n",
+        r#"{"timestamp":"2026-12-01T10:20:00.100Z","type":"event_msg","payload":{"type":"user_message","message":"Add a test for it"}}"#, "\n",
+        r#"{"timestamp":"2026-12-01T10:20:09.000Z","type":"event_msg","payload":{"type":"agent_message","message":"Added."}}"#, "\n",
+    ));
+    std::fs::write(&lost, text).unwrap();
+    let report = w.import(false).await;
+    let codex = report.vendors.iter().find(|v| v.vendor == "codex").unwrap();
+    assert_eq!(codex.unassigned_sessions, 0, "{codex:?}");
+    assert_eq!(
+        w.count(
+            "SELECT COUNT(*) FROM ax_import_unassigned WHERE conversation_uuid = 'cx_0199-codex-1'"
+        )
+        .await,
+        0
+    );
+    assert_eq!(
+        w.count("SELECT COUNT(*) FROM ax_session_turn WHERE session_id = 'cx_0199-codex-1'")
+            .await,
+        3
+    );
+}
+
+#[test]
+fn a_prompt_that_is_only_a_slash_command_is_kept() {
+    assert_eq!(spoken_prompt("/review"), "/review");
+    assert_eq!(
+        spoken_prompt("/review\nlook at the footer"),
+        "look at the footer"
+    );
+}
+
+#[tokio::test]
 async fn claude_turns_the_hooks_kept_are_not_imported_again() {
     let w = world().await;
     let project = crate::context_cache::project_scope(&w.root);
@@ -531,6 +592,79 @@ async fn claude_turns_the_hooks_kept_are_not_imported_again() {
         .find(|v| v.vendor == "claude")
         .unwrap();
     assert_eq!(claude.new_turns, 0, "{claude:?}");
+}
+
+#[tokio::test]
+async fn an_import_joins_the_session_a_hook_registered_for_the_same_chat() {
+    let w = world().await;
+    let project = crate::context_cache::project_scope(&w.root);
+    // The Copilot hook saw chat cp-1 first, under its own session id.
+    register_session_with(
+        &w.pool,
+        &project,
+        RegisterSession {
+            session_id: "copilot-cp-1".into(),
+            source: "cli".into(),
+            agent: Some("copilot".into()),
+            external_chat_id: Some("cp-1".into()),
+            ..RegisterSession::default()
+        },
+    )
+    .await
+    .unwrap();
+    record_turn_start_with(
+        &w.pool,
+        &project,
+        TurnStart {
+            session_id: "copilot-cp-1".into(),
+            turn_id: "hook-turn".into(),
+            prompt: "Rename the helper to formatDate".into(),
+            agent: Some("copilot".into()),
+            agent_turn_id: None,
+            source: "cli".into(),
+            started_at_ms: rfc3339_ms("2026-12-02T09:00:20Z").unwrap(),
+            origin: None,
+            source_dir: None,
+        },
+    )
+    .await
+    .unwrap();
+    w.import(false).await;
+    // One session for the chat, and the hook's turn is not repeated.
+    assert_eq!(
+        w.count("SELECT COUNT(*) FROM ax_session WHERE session_id = 'cpl_cp-1'")
+            .await,
+        0
+    );
+    assert_eq!(
+        w.count("SELECT COUNT(*) FROM ax_session_turn WHERE session_id = 'copilot-cp-1' AND prompt_summary LIKE 'Rename the helper%'")
+            .await,
+        1
+    );
+    // A second run still adds nothing.
+    let again = w.import(false).await;
+    let copilot = again
+        .vendors
+        .iter()
+        .find(|v| v.vendor == "copilot-cli")
+        .unwrap();
+    assert_eq!(copilot.new_turns, 0, "{copilot:?}");
+    assert_eq!(
+        w.count("SELECT COUNT(*) FROM ax_session WHERE session_id LIKE 'cpl_cp-1%'")
+            .await,
+        0
+    );
+}
+
+#[tokio::test]
+async fn an_imported_session_keeps_the_chat_id() {
+    let w = world().await;
+    w.import(false).await;
+    assert_eq!(
+        w.count("SELECT COUNT(*) FROM ax_session WHERE session_id = 'cpl_cp-1' AND external_chat_id = 'cp-1'")
+            .await,
+        1
+    );
 }
 
 #[tokio::test]

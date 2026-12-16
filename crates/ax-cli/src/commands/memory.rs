@@ -18,6 +18,8 @@ pub struct RememberArgs {
     pub json: bool,
     /// Also add the title as a dated line to this project memory note.
     pub topic: Option<String>,
+    /// `--path`: the project folder; the current folder's project without it.
+    pub path: Option<String>,
 }
 
 pub async fn run_remember(args: RememberArgs) -> Result<(), String> {
@@ -34,8 +36,9 @@ pub async fn run_remember(args: RememberArgs) -> Result<(), String> {
         operation_id,
         json,
         topic,
+        path,
     } = args;
-    let root = resolve_project_root(None);
+    let root = resolve_project_root(path);
     let text = if confirm.is_none() && purge.is_none() {
         Some(text.ok_or("give the memory text, or --confirm ID, or --purge ID")?)
     } else {
@@ -333,6 +336,66 @@ pub async fn run_chat_import(
 }
 
 /// `ax history import <export>`: a claude.ai data export into the projects it is about.
+/// `ax history unassigned`: the chats that name no ax project, waiting to be assigned.
+pub async fn run_history_unassigned(json: bool) -> Result<(), String> {
+    let list = ax_usage::claude_ai_import::list_unassigned().await?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({ "conversations": list }))
+                .map_err(|e| e.to_string())?
+        );
+    } else if list.is_empty() {
+        println!("No unassigned conversations.");
+    } else {
+        for c in &list {
+            println!("{}  {} ({} turns)", c.uuid, c.title, c.turns);
+        }
+        println!("Assign one: ax history assign <id> --project <folder>");
+    }
+    Ok(())
+}
+
+/// `ax history assign <id>`: write a parked chat into a project (this one by
+/// default). With `dry_run`, only count.
+pub async fn run_history_assign(
+    id: &str,
+    project: Option<std::path::PathBuf>,
+    dry_run: bool,
+    json: bool,
+) -> Result<(), String> {
+    let root = resolve_project_root(project.map(|p| p.to_string_lossy().into_owned()));
+    let (turns, text) = if dry_run {
+        let turns = ax_usage::claude_ai_import::list_unassigned()
+            .await?
+            .into_iter()
+            .find(|c| c.uuid == id)
+            .map(|c| c.turns)
+            .ok_or_else(|| format!("no unassigned conversation {id}"))?;
+        let text = format!(
+            "Would assign {id} to {}: {turns} turn(s). Nothing was written.",
+            root.display()
+        );
+        (turns as usize, text)
+    } else {
+        let turns = ax_usage::claude_ai_import::assign_unassigned(id, Some(&root)).await?;
+        let text = format!(
+            "Assigned {id} to {}: {turns} turn(s) written.",
+            root.display()
+        );
+        (turns, text)
+    };
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({ "id": id, "project": root.display().to_string(), "turns": turns, "dryRun": dry_run })
+        );
+    } else {
+        println!("{text}");
+    }
+    Ok(())
+}
+
 pub async fn run_history_import(
     export: std::path::PathBuf,
     project: Option<std::path::PathBuf>,

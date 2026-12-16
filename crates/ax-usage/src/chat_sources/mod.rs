@@ -36,7 +36,7 @@ pub use jobs::{job_status, start_import_job, ImportProgress};
 const ENTRY_BYTES: usize = 8_000;
 /// A turn with the same request this close in time is the same turn (a live hook
 /// may have kept it under another id).
-const SAME_TURN_MS: i64 = 10 * 60 * 1000;
+pub(crate) const SAME_TURN_MS: i64 = 10 * 60 * 1000;
 /// A session written to this recently may still be answering its last request;
 /// that request waits for the next run.
 const IN_PROGRESS_MS: i64 = 60 * 1000;
@@ -428,9 +428,19 @@ pub(crate) fn spoken_prompt(text: &str) -> String {
             .map_or(text.len(), |e| start + e + "</timestamp>".len());
         text.replace_range(start..end, "");
     }
-    crate::session_registry::spoken_text(&text)
+    let spoken = crate::session_registry::spoken_text(&text)
         .trim()
-        .to_string()
+        .to_string();
+    if spoken.is_empty() {
+        // A request that is only a slash command (`/review`) is still a request;
+        // spoken_text drops such lines because they mostly sit next to real words.
+        let command = text.trim();
+        if command.starts_with('/') && !command.contains(char::is_whitespace) && command.len() < 40
+        {
+            return command.to_string();
+        }
+    }
+    spoken
 }
 
 /// A short stable hash of `text`.
@@ -544,6 +554,9 @@ pub struct ChatImportReport {
     pub new_sessions: usize,
     pub new_turns: usize,
     pub already_indexed: usize,
+    /// Vendor chats waiting under Unassigned in total, from every run so far.
+    #[serde(default)]
+    pub parked_total: usize,
     /// The chats with new turns, for the preview list (read a range at a time
     /// through `import_status`, never sent whole).
     #[serde(skip)]
@@ -586,6 +599,12 @@ pub fn format_report(report: &ChatImportReport) -> String {
             line.push_str(&format!("; {} could not be read", v.errors.len()));
         }
         lines.push(line);
+    }
+    if report.parked_total > 0 {
+        lines.push(format!(
+            "{} chat(s) in total wait under Unassigned: they reach History once assigned (ax history assign, or AX Admin > History > Import)",
+            report.parked_total
+        ));
     }
     if !report.complete {
         lines
@@ -703,7 +722,49 @@ async fn import_into(
         }
     }
     report.total();
+    report.parked_total = parked_total(&ledger_pool).await;
     Ok(report)
+}
+
+/// Vendor chats parked under Unassigned (the claude.ai export's own rows aside).
+pub async fn parked_total(pool: &SqlitePool) -> usize {
+    sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM ax_import_unassigned WHERE source LIKE 'import:%'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap_or(0)
+    .max(0) as usize
+}
+
+/// After a parked chat was assigned to the project at `root`: the ledger keeps
+/// that project, so the chat's later turns go there instead of being parked again.
+pub(crate) async fn remember_assignment(
+    ledger_pool: &SqlitePool,
+    body: &Value,
+    root: &Path,
+) -> Result<(), String> {
+    let Some(vendor) = body
+        .get("vendor")
+        .and_then(Value::as_str)
+        .and_then(Vendor::parse)
+    else {
+        return Ok(());
+    };
+    let Some(uuid) = body.get("uuid").and_then(Value::as_str) else {
+        return Ok(());
+    };
+    let external = uuid.strip_prefix(vendor.session_prefix()).unwrap_or(uuid);
+    sqlx::query(
+        "UPDATE ax_chat_import_ledger SET project_id = ?1 WHERE source = ?2 AND external_session_id = ?3",
+    )
+    .bind(crate::context_cache::project_scope(root))
+    .bind(vendor.name())
+    .bind(external)
+    .execute(ledger_pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 enum Placement {
@@ -794,7 +855,17 @@ async fn import_session(
         .unwrap_or(0);
     let fresh_turns = &turns[start..];
 
-    let placement = placement(vendor, cwd.as_deref(), &home.home, place_of);
+    let mut placement = placement(vendor, cwd.as_deref(), &home.home, place_of);
+    // A chat someone assigned earlier keeps that project.
+    if let (Placement::Unassigned, Some(assigned)) = (
+        &placement,
+        row.as_ref().and_then(|r| r.project_id.as_deref()),
+    ) {
+        let root = PathBuf::from(assigned);
+        if crate::project_store::history_db_path(&root).is_some() {
+            placement = Placement::Project(root, None);
+        }
+    }
     let project_id = match &placement {
         Placement::Project(root, _) => Some(crate::context_cache::project_scope(root)),
         Placement::Unassigned => None,
@@ -950,6 +1021,38 @@ fn turn_id(vendor: Vendor, key: &str) -> String {
     }
 }
 
+/// The session a chat's turns go into. A hook may have registered the chat
+/// first under its own id: ax's Copilot hook as the raw `<id>`, a hand-made one
+/// as `copilot-<id>` with `external_chat_id = <id>`;
+/// its turns then join that session instead of a second `<prefix><id>` one.
+/// The oldest session of the chat wins, so the choice never flips between runs.
+async fn session_for_chat(
+    pool: &SqlitePool,
+    project: &str,
+    vendor: Vendor,
+    session: &str,
+) -> String {
+    if vendor == Vendor::Claude {
+        return session.to_string();
+    }
+    let chat = session
+        .strip_prefix(vendor.session_prefix())
+        .unwrap_or(session);
+    sqlx::query_scalar::<_, String>(
+        "SELECT session_id FROM ax_session
+         WHERE project_id = ?1 AND (session_id IN (?2, ?3) OR external_chat_id = ?3)
+         ORDER BY created_at_ms ASC, session_id ASC LIMIT 1",
+    )
+    .bind(project)
+    .bind(session)
+    .bind(chat)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or_else(|| session.to_string())
+}
+
 async fn turn_is_known(
     pool: &SqlitePool,
     project: &str,
@@ -1014,8 +1117,20 @@ pub(crate) async fn write_turns(
     let project = crate::context_cache::project_scope(root);
     let (mut new, mut known) = (0, 0);
     let mut registered: Vec<String> = Vec::new();
+    let mut resolved: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     for turn in turns {
-        let session = turn.session.as_deref().unwrap_or(default_session);
+        let named = turn.session.as_deref().unwrap_or(default_session);
+        if !resolved.contains_key(named) {
+            let target = session_for_chat(pool, &project, vendor, named).await;
+            resolved.insert(named.to_string(), target);
+        }
+        let session = resolved[named].as_str();
+        let chat = (vendor != Vendor::Claude).then(|| {
+            named
+                .strip_prefix(vendor.session_prefix())
+                .unwrap_or(named)
+                .to_string()
+        });
         let id = turn_id(vendor, &turn.turn_key);
         if turn_is_known(pool, &project, session, &id, turn).await {
             known += 1;
@@ -1027,22 +1142,26 @@ pub(crate) async fn write_turns(
         }
         if !registered.iter().any(|s| s == session) {
             registered.push(session.to_string());
-            if let Some(title) = title.map(str::trim).filter(|t| !t.is_empty()) {
-                register_session_with(
-                    pool,
-                    &project,
-                    RegisterSession {
-                        session_id: session.to_string(),
-                        source: vendor.source(),
-                        agent: Some(vendor.agent().into()),
-                        title: Some(title.to_string()),
-                        at_ms: Some(turn.at_ms),
-                        origin: Some("recovered".into()),
-                        ..RegisterSession::default()
-                    },
-                )
-                .await?;
-            }
+            // Always registered, so the chat id is kept: the next run (and a hook
+            // that starts later) finds this session by it.
+            register_session_with(
+                pool,
+                &project,
+                RegisterSession {
+                    session_id: session.to_string(),
+                    source: vendor.source(),
+                    agent: Some(vendor.agent().into()),
+                    title: title
+                        .map(str::trim)
+                        .filter(|t| !t.is_empty())
+                        .map(str::to_string),
+                    external_chat_id: chat.clone(),
+                    at_ms: Some(turn.at_ms),
+                    origin: Some("recovered".into()),
+                    ..RegisterSession::default()
+                },
+            )
+            .await?;
         }
         record_turn_start_with(
             pool,

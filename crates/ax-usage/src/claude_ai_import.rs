@@ -681,6 +681,7 @@ pub async fn assign_unassigned(uuid: &str, root: Option<&Path>) -> Result<usize,
             .await
             .map_err(|e| e.to_string())?;
         written = crate::chat_sources::write_parked(&pool, root, &value).await?;
+        crate::chat_sources::remember_assignment(&home, &value, root).await?;
     } else if let Some(root) = root {
         let conversation = serde_json::from_str::<Value>(&body)
             .ok()

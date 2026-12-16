@@ -473,7 +473,8 @@ export function PolicyPage({ kind, tools }: { kind: PolicyKind; tools: readonly 
               {kind === 'skill' && <span>This needs an Ax version that lists skills.</span>}
               <button type="button" className="btn btn-secondary btn-sm" onClick={() => void list.refetch()}>Try again</button>
             </PageEmpty>
-          ) : shown.length === 0 ? (
+          ) : filtered.length === 0 ? (
+            // Empty only when the filters leave nothing: collapsed sections keep their headers.
             <PageEmpty title={t.empty}>
               <button type="button" className="btn btn-subtle btn-sm" onClick={() => setFilter(NO_FILTER)}>Clear filters</button>
             </PageEmpty>
