@@ -86,6 +86,35 @@ export interface PlanLimits {
 
 const AX_WEEK_ZERO: AxWeek = { calls: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, tokens: 0, tokensWithoutCacheRead: 0 };
 
+/** A coding agent that can run on the machine ax serves. */
+export type Client = 'claude' | 'copilot' | 'cursor' | 'codex' | 'gemini';
+
+const CLIENT_OF: Record<string, Client> = {
+  claude: 'claude', 'claude-code': 'claude', copilot: 'copilot', 'github-copilot': 'copilot', vscode: 'copilot',
+  cursor: 'cursor', codex: 'codex', gemini: 'gemini',
+};
+
+/**
+ * The coding agents seen on this machine: Claude when ax has Claude's plan
+ * windows, Claude Code sessions or its status line; a vendor whose plan ax
+ * read; and the agent of each session that called ax in the period. A page
+ * shows Claude's cards and texts only when Claude is among them, so a machine
+ * that runs Copilot gets no Claude texts.
+ */
+export function clientsInUse(limits: PlanLimits | null, agents: readonly { key: string; calls: number }[]): Set<Client> {
+  const out = new Set<Client>();
+  if (limits && (limits.windows.length > 0 || (limits.threads?.count ?? 0) > 0 || limits.statusline.state === 'ax')) out.add('claude');
+  for (const v of limits?.vendors ?? []) {
+    const c = CLIENT_OF[v.vendor.toLowerCase()];
+    if (c) out.add(c);
+  }
+  for (const a of agents) {
+    const c = a.calls > 0 ? CLIENT_OF[a.key.toLowerCase()] : undefined;
+    if (c) out.add(c);
+  }
+  return out;
+}
+
 /** The answer of ax_cost action=limits, or null when the server has no such action. */
 export function planLimitsFrom(structured: unknown): PlanLimits | null {
   const s = fields(structured);
