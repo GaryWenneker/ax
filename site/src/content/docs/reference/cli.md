@@ -1690,13 +1690,13 @@ ax budget reset --project --undo
 
 ### `ax mcp remote`
 
-Run project-scoped MCP behind your existing HTTPS tunnel. The dedicated listener uses an available loopback port; it does not expose the Command Center administration API of the full ax. Native browser login uses Authorization Code + PKCE and the operating system credential store.
+Run project-scoped MCP behind your existing HTTPS tunnel. The dedicated listener uses loopback port 7081 unless `--port` says otherwise; it does not expose the Command Center administration API of the full ax. Native browser login uses Authorization Code + PKCE and the operating system credential store.
 
 `ax mcp remote init` writes a new configuration for one project: the project folder (it needs `ax init` first), the built-in sign-in and one API key. It prints the key once, the `serve` command and the local address to connect to, and stores only the key's SHA-256. It never replaces an existing file; add keys to one with `ax mcp remote key`.
 
 | Flag | Description |
 |---|---|
-| `--config` | Configuration file to create (required) |
+| `--config` | Configuration file to create (default: `.ax/remote-mcp.json` in the project folder) |
 | `--path` | Project folder (default: the current folder) |
 | `--project` | Project ID in the MCP address (default: made from the folder name, for example `vlk-ai-marketplace`) |
 | `--public-url` | HTTPS origin of a tunnel or proxy in front of the server (default `https://localhost`, for use on this computer) |
@@ -1705,11 +1705,12 @@ Run project-scoped MCP behind your existing HTTPS tunnel. The dedicated listener
 | `--json` | JSON output, with the token |
 
 ```bash
-ax mcp remote init --config ~/.ax/remote-mcp.json
+ax mcp remote init
 ax mcp remote init --config ~/.ax/remote-mcp.json --path /absolute/path/my-project --project my-project
 ax mcp remote init --config /etc/ax/remote-mcp.json --public-url https://ax.example.com --key-id ci --grant read
 ax mcp remote register --config /absolute/path/remote-mcp.json --name "Team Ax"
 ax mcp remote register --config /absolute/path/remote-mcp.json --native-client-id YOUR_NATIVE_PUBLIC_CLIENT_ID --cursor-client-id YOUR_CURSOR_PUBLIC_CLIENT_ID --vscode-client-id YOUR_VSCODE_PUBLIC_CLIENT_ID
+ax mcp remote serve
 ax mcp remote serve --config /absolute/path/remote-mcp.json --port 0
 ax mcp remote serve --config /absolute/path/remote-mcp.json --port 0 --socket /absolute/path/ax-remote.sock
 ax mcp remote key --config /absolute/path/remote-mcp.json
@@ -1727,7 +1728,7 @@ ax mcp remote logout --url https://ax.example.com/projects/my-project/mcp
 ax mcp remote serve --config ~/.ax/remote-mcp.json --port 0
 ```
 
-`register` saves validated public project export metadata without starting the server or signing in. `serve` registers metadata automatically. `key` creates an API key: it prints the token once and its SHA-256, and with `--config` adds the hash to that configuration under `--id` (default `admin`). `--grant` is `read`, `write` or `admin` (default `admin`, what [ax-admin](/guides/remote-admin/) needs for its management pages); `--project` limits the key to the named projects, and without it the key covers every project in the configuration. The file is changed only when the result is a configuration `serve` accepts; restart `serve` to load the key. Without `--config` nothing is written and the entry to paste is printed. The optional Unix socket supports macOS/Linux. `login --write` requests additional memory/policy permissions; the server must also grant them. Configure your OAuth issuer and client registrations before connecting. See [Remote MCP and browser login](/guides/remote-mcp/) for configuration, Cloudflare routing, ChatGPT registration and deployment limits.
+Without `--config`, `init` writes `<project>/.ax/remote-mcp.json`, and `serve` uses the first `.ax/remote-mcp.json` in the current folder or a folder above it, else `~/.ax/remote-mcp.json`. `serve` listens on port `7081` unless `--port` says otherwise. `register` saves validated public project export metadata without starting the server or signing in. `serve` registers metadata automatically. `key` creates an API key: it prints the token once and its SHA-256, and with `--config` adds the hash to that configuration under `--id` (default `admin`). `--grant` is `read`, `write` or `admin` (default `admin`, what [ax-admin](/guides/remote-admin/) needs for its management pages); `--project` limits the key to the named projects, and without it the key covers every project in the configuration. The file is changed only when the result is a configuration `serve` accepts; restart `serve` to load the key. Without `--config` nothing is written and the entry to paste is printed. The optional Unix socket supports macOS/Linux. `login --write` requests additional memory/policy permissions; the server must also grant them. Configure your OAuth issuer and client registrations before connecting. See [Remote MCP and browser login](/guides/remote-mcp/) for configuration, Cloudflare routing, ChatGPT registration and deployment limits.
 
 ### `ax mcp audit`
 

@@ -67,3 +67,5 @@
 .env-stopped > summary:focus-visible { outline: 2px solid var(--accent-text); outline-offset: -2px; }
 .env-stopped-why { color: var(--text-dim); }
 @media (prefers-reduced-motion: reduce) { .env-stopped > summary::after { transition: none; } }
+.env-chosen { display: grid; gap: 8px; }
+.env-show-all { justify-self: start; }

@@ -41,6 +41,8 @@ export default function App() {
   const [startupError, setStartupError] = useState<string | null>(null);
   const [remote, setRemote] = useState<Remote>({ state: 'loading' });
   const [panel, setPanel] = useState(false);
+  // The environment chosen on the connect screen: Ax on this computer follows it.
+  const [chosen, setChosen] = useState<Connection | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const latest = useRef(0);
 
@@ -189,7 +191,7 @@ export default function App() {
           {saved ? (
             <ErrorBoundary fallbackTitle="The saved connections failed to render">
               <PageCard title="Choose an environment" description="Add, test, edit or remove environments with Connections, top right.">
-                <SavedConnections connections={connections} onChanged={reload} />
+                <SavedConnections connections={connections} onChanged={reload} onSelected={setChosen} />
               </PageCard>
             </ErrorBoundary>
           ) : (
@@ -200,7 +202,7 @@ export default function App() {
             </ErrorBoundary>
           )}
           <ErrorBoundary fallbackTitle="The environments failed to render">
-            <EnvironmentsView compact />
+            <EnvironmentsView compact chosen={saved ? chosen : null} />
           </ErrorBoundary>
           <ErrorBoundary fallbackTitle="The quick start failed to render">
             <QuickStart />

@@ -1,6 +1,6 @@
 ---
 import { platformIcons } from '../lib/agent-icons';
-import { INSTALL_SLIM, INSTALL_SLIM_WINDOWS } from '../lib/install-command.ts';
+import { INSTALL_SLIM, INSTALL_SLIM_WINDOWS, packages } from '../lib/install-command.ts';
 import { defaultProduct, installProducts } from '../scripts/minimal-download.ts';
 import { AX_RELEASE_VERSION } from '../lib/version';
 
@@ -45,7 +45,17 @@ const showProducts = productOptions.length > 1;
         </button>
       ))}
     </div>
-    <p class="ax-platform-help" data-ax-platform-help>The installer selects the correct CPU architecture.</p>
+    <p class="ax-platform-help" data-ax-platform-help>{installProducts[defaultProduct].help}</p>
+    {Object.entries(packages).map(([id, pkg]) => (
+      <div class="ax-package" data-ax-package={id} hidden>
+        <span>Or use <a href={pkg.url} target="_blank" rel="noopener noreferrer">{pkg.name} ↗</a></span>
+        <div class="ax-package-command">
+          <code>{pkg.command}</code>
+          <button type="button" aria-label={`Copy ${pkg.name} command`} data-ax-package-copy>Copy</button>
+        </div>
+      </div>
+    ))}
+    <p class="ax-package-status" data-ax-package-status role="status"></p>
   </div>
   <div id="ax-install-command" class="ax-install-command" hidden data-ax-install-panel>
     <p data-ax-install-instruction>Copy and run in Terminal.</p>
@@ -54,7 +64,11 @@ const showProducts = productOptions.length > 1;
     <p data-ax-install-status role="status" aria-live="polite"></p>
     <p>Your browser cannot run terminal commands. Paste the command into your terminal and press Enter.</p>
   </div>
-  <noscript><p>Run in a macOS, Linux or WSL2 terminal: <code>{INSTALL_SLIM}</code>. Run in Windows PowerShell: <code>{INSTALL_SLIM_WINDOWS}</code>. This installs headless ax, the CLI and MCP server: <a href={base + "/getting-started/installation/"}>guide</a>. The visual interface comes with it: run <code>ax admin</code> (<a href={base + "/guides/remote-admin/#ax-admin-in-headless-ax"}>guide</a>).</p></noscript>
+  <noscript>
+    <p>In a macOS, Linux or WSL2 terminal, run <code>{INSTALL_SLIM}</code> or use Homebrew with <code>{packages.brew.command}</code>.</p>
+    <p>In Windows PowerShell, run <code>{INSTALL_SLIM_WINDOWS}</code> or use Chocolatey with <code>{packages.choco.command}</code>.</p>
+    <p>Run <code>ax admin</code> to open the <a href={base + "/guides/remote-admin/#ax-admin-in-headless-ax"}>visual interface</a>.</p>
+  </noscript>
   <p class="ax-download-admin">
     The visual interface comes with it: run <a href={base + "/guides/remote-admin/#ax-admin-in-headless-ax"}><code>ax admin</code></a>.
   </p>

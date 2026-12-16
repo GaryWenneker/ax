@@ -95,7 +95,11 @@ test('an existing project is refused until re-run is ticked, and .ax stays as it
   await blade.getByLabel('Port', { exact: true }).fill(String(PORT));
   await blade.getByTestId('init-run').click();
   await expect(blade.getByRole('alert')).toContainText('already an ax project');
+  // The option the message names sits under the folder, in view, with a Re-run button beside Initialize.
+  await expect(blade.getByTestId('init-rerun')).toBeInViewport();
+  await expect(page.getByTestId('init-rerun-run')).toBeVisible();
   await blade.getByLabel(/Re-run on an existing project/).check();
+  await expect(page.getByTestId('init-rerun-run')).toHaveCount(0);
   // A re-run keeps the skills, rules and policy that are there unless another choice is made.
   await expect(blade.getByRole('radio', { name: /Keep what is there/ })).toBeChecked();
   const commands = blade.getByRole('region', { name: 'Commands' });
