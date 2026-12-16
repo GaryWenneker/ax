@@ -1,6 +1,6 @@
 [package]
 name = "ax-share"
-version = "2026.13.2"
+version = "2026.13.3"
 license = "MIT"
 edition = "2021"
 

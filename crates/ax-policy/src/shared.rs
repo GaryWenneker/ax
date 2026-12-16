@@ -28,6 +28,8 @@ use sqlx::{Row, SqlitePool};
 
 use crate::parse::split_frontmatter;
 
+pub mod resolve;
+
 const STATE_FILE: &str = "shared-policy.json";
 const MAX_FILE_BYTES: u64 = 512 * 1024;
 const MAX_ITEMS: usize = 2000;
@@ -101,6 +103,10 @@ pub struct ConflictSide {
     pub date: Option<String>,
     pub commit: Option<String>,
     pub body: String,
+    /// The hash of the whole text, also when `body` is cut.
+    pub hash: String,
+    /// `body` was cut at the size the catalogue sends; merging it would lose the rest.
+    pub truncated: bool,
 }
 
 /// Two or more texts for one id. Ax does not choose.
@@ -133,6 +139,10 @@ struct SharedState {
     scanned_at: i64,
     #[serde(default)]
     seen: BTreeMap<String, SeenEntry>,
+    /// Conflicts a person chose to ignore: `kind:id` → the sorted hashes of
+    /// its texts then. A conflict whose texts change comes back.
+    #[serde(default)]
+    ignored: BTreeMap<String, Vec<String>>,
 }
 
 fn now_ms() -> i64 {
@@ -849,6 +859,8 @@ fn side(item: &SharedItem) -> ConflictSide {
         date: item.date.clone(),
         commit: item.commit.clone(),
         body: item.body.clone(),
+        hash: item.hash.clone(),
+        truncated: item.body.chars().count() > BODY_MAX_CHARS,
     }
 }
 
@@ -902,6 +914,8 @@ pub fn conflicts(items: &[SharedItem], local: &LocalPolicy) -> Vec<SharedConflic
             date: None,
             commit: None,
             body: clip(body),
+            hash: body_hash(body),
+            truncated: body.chars().count() > BODY_MAX_CHARS,
         };
         if group.len() > 1 && hashes.len() > 1 {
             let names: Vec<String> = group
@@ -1132,7 +1146,7 @@ pub async fn catalog_with(
     let before = items.len();
     items.retain(|i| !(i.route == "server" && i.same_as_local));
     let server_same = before - items.len();
-    let conflicts = conflicts(&items, &local);
+    let (conflicts, ignored_conflicts) = resolve::split_ignored(conflicts(&items, &local), &state);
     let count = |kind: &str| items.iter().filter(|i| i.kind == kind).count();
     let route = |route: &str| items.iter().filter(|i| i.route == route).count();
     json!({
@@ -1147,6 +1161,7 @@ pub async fn catalog_with(
             "shared": items.iter().filter(|i| i.shared).count(),
             "byColleagues": items.iter().filter(|i| i.by_colleague).count(),
             "conflicts": conflicts.len(),
+            "ignoredConflicts": ignored_conflicts.len(),
             "repo": route("repo"),
             "global": route("global"),
             "server": route("server"),
@@ -1155,6 +1170,7 @@ pub async fn catalog_with(
         "sources": global.sources,
         "items": items,
         "conflicts": conflicts,
+        "ignoredConflicts": ignored_conflicts,
     })
 }
 

@@ -31,6 +31,14 @@ A rule you keep for yourself only is edited the same way and is marked private.
 
 ![A private rule in the editor](/screenshots/ax-admin-detail-rule-private-edit.png)
 
+## Conflicts
+
+Two files that give a rule the same id with a different text show up under **Shared with you** as a conflict. **Resolve** opens the two texts as a diff with line numbers and the changed words marked, and you build the merged rule line by line or hunk by hunk. See [Conflicts](/guides/shared-by-colleagues/#conflicts).
+
+![The rule style from Cursor and from Copilot in the conflict view](/screenshots/ax-admin-shared-policy-conflict.png)
+
+![A merge built from both sides, with the result below](/screenshots/ax-admin-conflict-merge.png)
+
 ## On a phone
 
 The list becomes one column of cards.

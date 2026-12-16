@@ -51,6 +51,10 @@ export interface ConflictSide {
   date: string | null;
   commit: string | null;
   body: string;
+  /** The hash of the whole text; ignoring a conflict remembers these. */
+  hash: string;
+  /** The body was cut short by the catalogue: it cannot be merged safely. */
+  truncated: boolean;
 }
 
 export interface SharedConflict {
@@ -78,6 +82,8 @@ export interface SharedCatalog {
   headChangedAt: number | null;
   items: SharedItem[];
   conflicts: SharedConflict[];
+  /** Conflicts a person ignored while their texts stay the same. */
+  ignoredConflicts: SharedConflict[];
   /** The shared global locations, with when each was synced. */
   sources: CatalogSource[];
 }
@@ -149,6 +155,8 @@ function sideFrom(v: unknown): ConflictSide | null {
     date: str(v.date),
     commit: str(v.commit),
     body: str(v.body) ?? '',
+    hash: str(v.hash) ?? '',
+    truncated: v.truncated === true,
   };
 }
 
@@ -156,15 +164,17 @@ function sideFrom(v: unknown): ConflictSide | null {
 export function catalogFrom(content: unknown): SharedCatalog | null {
   if (!isObj(content) || !Array.isArray(content.items)) return null;
   const items = content.items.map(itemFrom).filter((i): i is SharedItem => i !== null);
-  const conflicts = Array.isArray(content.conflicts)
-    ? content.conflicts.flatMap((c): SharedConflict[] => {
+  const conflictList = (list: unknown): SharedConflict[] => (Array.isArray(list)
+    ? list.flatMap((c): SharedConflict[] => {
       if (!isObj(c) || !KINDS.includes(c.kind as SharedKind) || typeof c.id !== 'string') return [];
       const sides = Array.isArray(c.sides) ? c.sides.map(sideFrom).filter((s): s is ConflictSide => s !== null) : [];
       return [{ kind: c.kind as SharedKind, id: c.id, reason: str(c.reason) ?? '', summary: str(c.summary) ?? '', sides }];
     })
-    : [];
+    : []);
+  const conflicts = conflictList(content.conflicts);
+  const ignoredConflicts = conflictList(content.ignoredConflicts);
   const sources = Array.isArray(content.sources) ? content.sources.map(sourceFrom).filter((x): x is CatalogSource => x !== null) : [];
-  return { head: str(content.head), headChangedAt: typeof content.headChangedAt === 'number' ? content.headChangedAt : null, items, conflicts, sources };
+  return { head: str(content.head), headChangedAt: typeof content.headChangedAt === 'number' ? content.headChangedAt : null, items, conflicts, ignoredConflicts, sources };
 }
 
 /** Items of one kind: colleagues' first, then newest change, then id. */

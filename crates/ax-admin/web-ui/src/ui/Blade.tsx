@@ -19,8 +19,8 @@ export interface BladeProps {
   onClose: () => void;
   /** The footer; as a function it gets the guarded close, for its Cancel button. */
   footer?: ReactNode | ((close: () => void) => ReactNode);
-  /** `md` for a form beside its preview (920 px), `lg` for the full editor width (1080 px). */
-  width?: 'md' | 'lg';
+  /** `md` for a form beside its preview (920 px), `lg` for the full editor width (1080 px), `xl` for a side-by-side diff (most of the screen). */
+  width?: 'md' | 'lg' | 'xl';
   testId?: string;
   children: ReactNode;
 }

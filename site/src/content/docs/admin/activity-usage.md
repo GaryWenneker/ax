@@ -29,7 +29,7 @@ The share of each plan limit used, as the vendor reports it. While `ax mcp remot
 
 ![Plan limits from Claude and GitHub Copilot](/screenshots/ax-admin-detail-usage-plan-limits.png)
 
-**Claude vs ax** puts Claude's share of the week next to ax's own token count for the same week, with a bar of new tokens against cache reads. **Top threads** lists the sessions of that week by tokens, one line each.
+**Claude vs ax** puts Claude's share of the week next to ax's own token count for the same week, with a bar of new tokens against cache reads. **Top threads** lists the sessions of that week by tokens, one line each. Both cards appear only on a machine where Claude runs: AX Admin finds the coding agents from the plan readings and the agents of the period's sessions, so a machine that runs GitHub Copilot shows Copilot's quota and no Claude cards or texts.
 
 ![Plan limits, Claude vs ax and Top threads](/screenshots/ax-admin-detail-usage-limits.png)
 

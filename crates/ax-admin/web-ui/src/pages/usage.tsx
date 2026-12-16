@@ -9,7 +9,7 @@ import {
   type SavingsPeriod,
 } from '../logModel';
 import { ClaudeVsAxCard, PlanLimitsCard, TopThreadsCard } from '../components/planLimits';
-import { LIMIT_RANGES, limitTone, limitsArgs, pctLabel, planLimitsFrom, type LimitRange, type PlanLimits } from '../planLimitsModel';
+import { LIMIT_RANGES, clientsInUse, limitTone, limitsArgs, pctLabel, planLimitsFrom, type LimitRange, type PlanLimits } from '../planLimitsModel';
 import { AdviceItem, BudgetReset, ImportNow, MonthSavingsFacts, MonthUsageBlock, NoSavingsNote, TranscriptSources } from '../components/usageCards';
 import {
   adviceFrom, apiValueMultiple, budgetDraftFrom, budgetDraftProblem, budgetFrom, budgetMoney, budgetSetArgs, callSummaryFrom, economicsFrom, hasMonthUsage, hasSessionUse, importFrom,
@@ -191,6 +191,7 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
   const budgetReading = budget?.percentUsed != null ? meterReading(budget.percentUsed) : null;
   const advice = adviceQ.result ? adviceFrom(adviceQ.result.structuredContent) : null;
   const summary = useMemo(() => callSummaryFrom(logsQ.result?.structuredContent), [logsQ.result]);
+  const clients = useMemo(() => clientsInUse(limits, summary?.byAgent ?? []), [limits, summary]);
   // ax_budget is offered to admin keys only; an older server cannot store a budget.
   const canEditBudget = proMode && has('ax_budget') && budget?.settings != null;
   const logs = has('ax_logs');
@@ -262,9 +263,10 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
       <div className="usage-board">
         {has('ax_cost') && (
           <>
-            <PlanLimitsCard limits={limits} loading={limitsQ.loading && !limitsQ.result} unsupported={limitsUnsupported} range={limitRange} onRange={setLimitRange} className="usage-a-limits" />
-            <ClaudeVsAxCard compare={limits?.compare ?? null} loading={limitsQ.loading && !limitsQ.result} className="usage-a-compare" />
-            <TopThreadsCard threads={limits?.threads ?? null} compare={limits?.compare ?? null} loading={limitsQ.loading && !limitsQ.result} className="usage-a-threads" onOpen={openSession} />
+            <PlanLimitsCard limits={limits} loading={limitsQ.loading && !limitsQ.result} unsupported={limitsUnsupported} range={limitRange} onRange={setLimitRange} className="usage-a-limits" clients={clients} />
+            {/* Claude's own cards only where Claude runs: a Copilot machine gets none. */}
+            {clients.has('claude') && <ClaudeVsAxCard compare={limits?.compare ?? null} loading={limitsQ.loading && !limitsQ.result} className="usage-a-compare" />}
+            {clients.has('claude') && <TopThreadsCard threads={limits?.threads ?? null} compare={limits?.compare ?? null} loading={limitsQ.loading && !limitsQ.result} className="usage-a-threads" onOpen={openSession} />}
           </>
         )}
         {logs && (
@@ -386,7 +388,7 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
             <div className="card-body usage-scroll">
               {costQ.loading ? <Skeleton lines={5} /> : !hasMonthUsage(monthUsage) && !hasSessionUse(economics) ? (
                 <PageEmpty title="No model use recorded this month">
-                  <span className="hint">Tokens and cost come from the transcripts of Claude Code and Cursor on the machine Ax runs on. Calls to Ax itself are in the call log.</span>
+                  <span className="hint">Tokens and cost come from the transcripts of the coding agents (Claude Code, Cursor, Copilot) on the machine Ax runs on. Calls to Ax itself are in the call log.</span>
                 </PageEmpty>
               ) : (
                 <>

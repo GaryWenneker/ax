@@ -554,6 +554,32 @@ async fn the_call_log_is_scored_per_turn_and_session() {
         .unwrap();
     assert_eq!(all.len(), 2);
     assert_eq!(trend(&all, true, false)[0].averages.calls, 2);
+
+    // A settled call is scored once: later reads take its score from the store.
+    sqlx::query("UPDATE mcp_call_log SET created_at = created_at - 3600000")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let scored = quality_window_in(&pool, "/p/app", 0, None, 0, 10)
+        .await
+        .unwrap();
+    let kept: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM preflight_quality_score")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(kept, 2);
+    sqlx::query("UPDATE mcp_call_log SET response_preview = NULL")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let again = quality_window_in(&pool, "/p/app", 0, None, 0, 10)
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&again).unwrap(),
+        serde_json::to_value(&scored).unwrap(),
+        "the stored scores, in the same order"
+    );
 }
 
 /// Scores a copy of a real usage database, opened read-only:
@@ -761,12 +787,20 @@ async fn bench_rows_since_on_a_real_database() {
     let Ok(path) = std::env::var("AX_PQ_BENCH_DB") else {
         return;
     };
-    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{path}?mode=ro"))
+    // A copy of a real usage.db: the run stores the settled scores in it.
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{path}?mode=rw"))
         .await
         .unwrap();
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS preflight_quality_score (call_id INTEGER PRIMARY KEY, \
+         project TEXT NOT NULL, at INTEGER NOT NULL, version INTEGER NOT NULL, row_json TEXT NOT NULL)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     let project = std::env::var("AX_PQ_BENCH_PROJECT").unwrap_or_else(|_| "/Users/gary/io".into());
     let since = chrono::Utc::now().timestamp_millis() - 30 * 86_400_000;
-    for _ in 0..2 {
+    for _ in 0..3 {
         let t = std::time::Instant::now();
         let rows = super::quality_rows_since_in(&pool, &project, since, 20_000)
             .await

@@ -2,7 +2,7 @@ import { compact } from '../logModel';
 import { UI_LOCALE } from '../locale.ts';
 import {
   LIMIT_RANGES, cacheReadShare, limitRangeLabel, limitRangeWords, limitTone, pctLabel, quotaName, sparkline, threadTitle, vendorName, vendorPlanName,
-  type Compare, type LimitRange, type LimitWindow, type PlanLimits, type Threads, type VendorPlan,
+  type Client, type Compare, type LimitRange, type LimitWindow, type PlanLimits, type Threads, type VendorPlan,
 } from '../planLimitsModel';
 import Code from './Code';
 import { Segmented } from '../ui/Controls';
@@ -93,9 +93,16 @@ function StatuslineHint({ limits }: { limits: PlanLimits | null }) {
 }
 
 /** The windows Claude Code reported, with history and reset markers. */
-export function PlanLimitsCard({ limits, loading, unsupported, range, onRange, className }: {
+export function PlanLimitsCard({ limits, loading, unsupported, range, onRange, className, clients }: {
   limits: PlanLimits | null; loading: boolean; unsupported: boolean; range: LimitRange; onRange: (r: LimitRange) => void; className: string;
+  /** The agents seen on this machine; empty when none is known yet. */
+  clients: ReadonlySet<Client>;
 }) {
+  // Claude's sign-in and status line are named only where Claude runs, or
+  // while no agent is known yet.
+  const claude = clients.has('claude') || clients.size === 0;
+  const copilot = clients.has('copilot') || clients.size === 0;
+  const sources = [claude && 'Claude (with your Claude Code sign-in)', copilot && 'GitHub Copilot (with your gh sign-in)'].filter(Boolean).join(' and ');
   return (
     <PageCard
       title="Plan limits"
@@ -105,11 +112,13 @@ export function PlanLimitsCard({ limits, loading, unsupported, range, onRange, c
     >
       <div className="card-body usage-scroll">
         {loading ? <Skeleton lines={3} /> : unsupported ? (
-          <PageEmpty title="This ax records no plan limits"><span className="hint">Update ax to see Claude's limits here.</span></PageEmpty>
+          <PageEmpty title="This ax records no plan limits"><span className="hint">Update ax to see your plan's limits here.</span></PageEmpty>
         ) : !limits || (limits.windows.length === 0 && limits.vendors.length === 0) ? (
           <div className="limit-empty">
-            <p><strong>No readings yet.</strong> <span className="hint">While it runs, ax asks Claude (with your Claude Code sign-in) and GitHub Copilot (with your gh sign-in) every 10 minutes.</span></p>
-            <StatuslineHint limits={limits} />
+            <p><strong>No readings yet.</strong> <span className="hint">{sources
+              ? `While it runs, ax asks ${sources} every 10 minutes.`
+              : 'ax reads plan limits from Claude and GitHub Copilot; this machine runs neither.'}</span></p>
+            {claude && <StatuslineHint limits={limits} />}
           </div>
         ) : (
           <>

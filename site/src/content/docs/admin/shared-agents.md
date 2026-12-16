@@ -37,6 +37,14 @@ A right click on an agent: open, edit, duplicate, switch on or off, delete.
 
 ![The context menu of an agent](/screenshots/ax-admin-detail-agent-menu.png)
 
+## Conflicts
+
+An agent defined twice with a different text, for example in `.github/agents` and `.claude/agents`, is a conflict under **Shared with you**. **Resolve** shows it as a side-by-side or unified diff; you keep the merged text in one file and trash the other, and **Trash** puts it back if needed. See [Conflicts](/guides/shared-by-colleagues/#conflicts).
+
+![A conflict as a unified diff with a checkbox per line](/screenshots/ax-admin-conflict-unified.png)
+
+![The policy trash with Put back](/screenshots/ax-admin-conflict-trash.png)
+
 ## On a phone
 
 Agents at phone width.

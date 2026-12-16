@@ -45,3 +45,10 @@
 .shared-source-add { display: grid; grid-template-columns: max-content 1fr; gap: 6px 10px; align-items: center; }
 .shared-source-add .btn { grid-column: 2; justify-self: start; }
 .shared-server-toggle { display: inline-flex; gap: 8px; align-items: center; }
+.conflict-tools { display: grid; gap: 8px; margin: 0 0 12px; }
+.conflict-tools .shared-conflicts { margin: 0; }
+.conflict-bulk { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.shared-conflicts li.is-selected { background: color-mix(in srgb, var(--accent-text) 8%, transparent); }
+.shared-conflicts--ignored li, .shared-conflicts--trash li { border-color: var(--border); }
+.shared-conflicts--trash .shared-conflict-text { display: grid; gap: 2px; justify-items: start; }
+.conflict-more { display: flex; flex-wrap: wrap; gap: 6px; }
