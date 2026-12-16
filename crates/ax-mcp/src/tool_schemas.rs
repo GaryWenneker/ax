@@ -652,7 +652,7 @@ fn base_extra_tools() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "action": { "type": "string", "enum": ["append", "read", "search", "compact", "fork", "handoff", "doc_put", "doc_get", "task_start", "task_checkpoint", "task_resume", "task_finish", "hook"] },
-                    "kind": { "type": "string", "description": "append: user, assistant, tool, system, compaction, reset or hook. A document goes to ax_artifact" },
+                    "kind": { "type": "string" },
                     "body": {},
                     "query": { "type": "string" },
                     "summary": { "type": "string" },
