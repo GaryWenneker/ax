@@ -26,7 +26,7 @@ ax reads the agent's own record of the turn. For Claude Code that is the transcr
 
 ## Reading the trend
 
-The trend draws every day or week of the period. The line skips a slice where no call has a score with a dashed bridge instead of a gap. Under the axis a bar shows the calls of each slice, the scored part bright. The value axis fits the data: it counts in round steps (for example 5%, 10% or 20%) and stops at the first step above the highest value, so the line fills the plot whether it runs to 3% or to 60%. The calls strip has a scale of its own, from 0 to the busiest day, and the note under the chart says how many calls have a score and how many of those came from a transcript.
+The trend draws every day or week of the period. The line skips a slice where no call has a score with a dashed bridge instead of a gap. Under the axis a bar shows the calls of each slice, the scored part bright. The value axis fits the data: it counts in round steps (for example 5%, 10% or 20%) and stops at the first step above the highest value, so the line fills the plot whether it runs to 3% or to 60%. The calls strip has a scale of its own, from 0 to the busiest day, and the note under the chart says how many calls have a score and how many of those came from a transcript. A call is scored once, when its turn is over (after 30 minutes): ax keeps the score in its database, so the trend and the list read stored scores and score only the last half hour again.
 
 ![The trend with a dashed bridge, calls per day and the note](/screenshots/ax-admin-detail-preflight-trend.png)
 

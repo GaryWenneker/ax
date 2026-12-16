@@ -4,7 +4,7 @@ use sqlx::{Connection, SqlitePool};
 
 use ax_utils::errors::{AxError, DatabaseError};
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 57;
+pub const CURRENT_SCHEMA_VERSION: i32 = 58;
 
 struct Migration {
     version: i32,
@@ -759,6 +759,16 @@ const MIGRATIONS: &[Migration] = &[
         // (`DELETE ... WHERE memory_id = ?`, once per graph episode) scanned
         // every cue: 41 ms each at 1M cues, minutes for a large sync.
         sql: "CREATE INDEX IF NOT EXISTS idx_memory_cues_memory ON memory_cues(memory_id);",
+    },
+    Migration {
+        version: 58,
+        description: "Memories: an index on session_id",
+        // The session list counts each session's memories
+        // (`... WHERE session_id <> '' GROUP BY session_id`) and a session's
+        // page counts its own (`WHERE session_id = ?`). Without an index both
+        // read every memory with its body: 8.5 s at 437k memories (900 MB) on a
+        // cold cache. With it they read the index: 10 ms.
+        sql: "CREATE INDEX IF NOT EXISTS idx_memories_session ON memories(session_id);",
     },
 ];
 

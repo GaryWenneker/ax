@@ -736,7 +736,7 @@ pub struct MissingFetch {
 }
 
 /// The scores of one preflight call. Ratios are 0..1; `None` when nothing was scored.
-#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Quality {
     pub relevance: Option<f64>,
@@ -967,7 +967,7 @@ fn ax_utils_truncate(s: &str, max: usize) -> String {
 // ---- reading the call log ------------------------------------------------
 
 /// One scored preflight call, as a row of the list.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QualityRow {
     pub id: i64,
@@ -1131,6 +1131,7 @@ const AGENT_SQL: &str = "COALESCE((SELECT COALESCE(s.agent, s.source) FROM ax_se
      ORDER BY s.agent IS NULL LIMIT 1), c.transport)";
 
 /// What one preflight row of the call log holds.
+#[derive(Clone)]
 struct PreflightRow {
     id: i64,
     at: i64,
@@ -1347,32 +1348,118 @@ pub async fn quality_window_in(
     offset: i64,
     limit: i64,
 ) -> Result<Vec<QualityRow>, String> {
-    let manifest = has_manifest_column(pool).await;
-    let sql = format!(
-        "{} WHERE {PREFLIGHT_WHERE} ORDER BY c.id DESC LIMIT ?4 OFFSET ?5",
-        preflight_select(manifest)
-    );
-    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
-        .bind(project)
-        .bind(since)
-        .bind(before)
-        .bind(limit.clamp(1, 500))
-        .bind(offset.max(0))
-        .fetch_all(pool)
-        .await
-        .map_err(|e| e.to_string())?;
-    let rows: Vec<PreflightRow> = rows
+    // The window's ids first: settled calls come from the score table, and
+    // only the others are read in full (with their replies), scored, and only
+    // their transcripts read.
+    let ids: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT c.id FROM mcp_call_log c WHERE {PREFLIGHT_WHERE} ORDER BY c.id DESC LIMIT ?4 OFFSET ?5"
+    )))
+    .bind(project)
+    .bind(since)
+    .bind(before)
+    .bind(limit.clamp(1, 500))
+    .bind(offset.max(0))
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let mut stored = stored_scores(pool, &ids).await;
+    let fresh_ids: Vec<i64> = ids
         .iter()
-        .map(preflight_row)
-        .collect::<Result<_, _>>()
-        .map_err(|e| e.to_string())?;
-    let (anchors, matched) = transcript_turns(&rows).await;
-    let mut out = Vec::with_capacity(rows.len());
-    for row in rows {
-        let anchor = matched.get(&row.id).map(|&i| &anchors[i]);
-        out.push(score_row(pool, manifest, project, row, anchor).await?.0);
+        .copied()
+        .filter(|id| !stored.contains_key(id))
+        .collect();
+    let manifest = has_manifest_column(pool).await;
+    let mut fresh: Vec<PreflightRow> = Vec::with_capacity(fresh_ids.len());
+    for chunk in fresh_ids.chunks(400) {
+        let marks = vec!["?"; chunk.len()].join(",");
+        let sql = format!(
+            "{} WHERE c.id IN ({marks}) ORDER BY c.id DESC",
+            preflight_select(manifest)
+        );
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+        for id in chunk {
+            query = query.bind(id);
+        }
+        let rows = query.fetch_all(pool).await.map_err(|e| e.to_string())?;
+        for row in &rows {
+            fresh.push(preflight_row(row).map_err(|e| e.to_string())?);
+        }
     }
-    Ok(out)
+    let (anchors, matched) = transcript_turns(&fresh).await;
+    let settled_before = now_ms() - SETTLED_AFTER_MS;
+    for row in fresh {
+        let anchor = matched.get(&row.id).map(|&i| &anchors[i]);
+        let scored = score_row(pool, manifest, project, row, anchor).await?.0;
+        if scored.at < settled_before {
+            store_score(pool, project, &scored).await;
+        }
+        stored.insert(scored.id, scored);
+    }
+    Ok(ids
+        .into_iter()
+        .filter_map(|id| stored.remove(&id))
+        .collect())
+}
+
+/// The version of the scoring that `preflight_quality_score` rows hold. Raise it
+/// when [`score`] or [`score_row`] changes what they compute: rows of an older
+/// version are then scored again.
+const SCORE_VERSION: i64 = 1;
+
+/// A call older than this has a finished turn, a written transcript and the
+/// next preflight's `used` list, so its score is kept in `preflight_quality_score`.
+const SETTLED_AFTER_MS: i64 = 30 * 60_000;
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// The stored scores of `rows` (of this scoring version), by call id. A store
+/// that cannot be read means scoring every row, never a failed page.
+async fn stored_scores(pool: &SqlitePool, ids: &[i64]) -> HashMap<i64, QualityRow> {
+    let mut out = HashMap::new();
+    for chunk in ids.chunks(400) {
+        let marks = vec!["?"; chunk.len()].join(",");
+        let sql = format!(
+            "SELECT call_id, row_json FROM preflight_quality_score \
+             WHERE version = ? AND call_id IN ({marks})"
+        );
+        let mut query =
+            sqlx::query_as::<_, (i64, String)>(sqlx::AssertSqlSafe(sql)).bind(SCORE_VERSION);
+        for id in chunk {
+            query = query.bind(id);
+        }
+        let Ok(found) = query.fetch_all(pool).await else {
+            return HashMap::new();
+        };
+        for (id, json) in found {
+            if let Ok(row) = serde_json::from_str::<QualityRow>(&json) {
+                out.insert(id, row);
+            }
+        }
+    }
+    out
+}
+
+/// Keeps the score of a settled call. A failed write only means scoring it again.
+async fn store_score(pool: &SqlitePool, project: &str, row: &QualityRow) {
+    let Ok(json) = serde_json::to_string(row) else {
+        return;
+    };
+    let _ = sqlx::query(
+        "INSERT OR REPLACE INTO preflight_quality_score (call_id, project, at, version, row_json) \
+         VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(row.id)
+    .bind(project)
+    .bind(row.at)
+    .bind(SCORE_VERSION)
+    .bind(json)
+    .execute(pool)
+    .await;
 }
 
 /// The transcript preflights around `rows`, and which row each one made.

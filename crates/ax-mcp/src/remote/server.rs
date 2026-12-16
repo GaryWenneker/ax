@@ -3116,7 +3116,7 @@ async fn observer_lane(
         .and_then(|p| p.get("arguments"))
         .cloned()
         .unwrap_or_else(|| json!({}));
-    if !crate::event_source::read_only_call(name, &args) || engine.try_lock().is_ok() {
+    if !crate::event_source::read_only_call(name, &args) {
         return engine;
     }
     let mut lanes = state.observer_lanes.lock().await;
@@ -3126,20 +3126,44 @@ async fn observer_lane(
     let lane = lanes
         .entry((principal.id.clone(), project.id.clone()))
         .or_default();
+    // The first read of an observer opens all its spare engines at once, in the
+    // background: opening one (the project's databases, policy and graph) took
+    // 3 to 24 s, and a page asks for several figures at the same moment.
+    if lane.is_empty() {
+        for _ in 0..OBSERVER_LANES {
+            let spare = spare_engine(project, source);
+            lane.push(spare.clone());
+            tokio::spawn(async move {
+                let mut warm = spare.lock().await;
+                let _ = warm.engine.ensure_initialized().await;
+            });
+        }
+    }
+    if engine.try_lock().is_ok() {
+        return engine;
+    }
     if let Some(free) = lane.iter().find(|e| e.try_lock().is_ok()) {
         return free.clone();
     }
     if lane.len() < OBSERVER_LANES {
-        let mut spare = McpEngine::for_remote(project.root.clone());
-        spare.set_event_source(source);
-        let spare = Arc::new(Mutex::new(SessionEngine {
-            engine: spare,
-            current_chat: None,
-        }));
+        let spare = spare_engine(project, source);
         lane.push(spare.clone());
         return spare;
     }
     engine
+}
+
+/// A spare engine for an observer's reads on `project` (see `observer_lane`).
+fn spare_engine(
+    project: &Project,
+    source: crate::event_source::EventSource,
+) -> Arc<Mutex<SessionEngine>> {
+    let mut spare = McpEngine::for_remote(project.root.clone());
+    spare.set_event_source(source);
+    Arc::new(Mutex::new(SessionEngine {
+        engine: spare,
+        current_chat: None,
+    }))
 }
 
 /// Answers `initialize`: starts a session for `principal` on `project`.

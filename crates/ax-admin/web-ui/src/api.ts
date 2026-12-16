@@ -286,8 +286,8 @@ export async function remoteInfo(): Promise<{ info: RemoteInfo; connection: Conn
   return { info: infoFrom(data), connection: connectionFrom(data.connection) };
 }
 
-/** Calls in flight per connection; the server runs one connection's calls one by one anyway. */
-const CALLS_PER_CONNECTION = 2;
+/** Calls in flight per connection: the server answers an observer's reads on four engines at once (its own and three spares) and takes four requests per signed-in user. */
+const CALLS_PER_CONNECTION = 4;
 const queues = new Map<string, ReturnType<typeof createLimiter>>();
 const isBusy = (error: unknown) => error instanceof ApiError && error.status === 429;
 
