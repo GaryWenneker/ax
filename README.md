@@ -41,6 +41,10 @@ AX Admin is the visual interface of ax. Start it with `ax admin` from headless a
 | Activity | [Call log](https://getax.wenneker.io/admin/activity-logs/), [Preflight quality](https://getax.wenneker.io/admin/activity-preflight/), [Stats](https://getax.wenneker.io/admin/activity-stats/), [Usage](https://getax.wenneker.io/admin/activity-usage/) |
 | System | [Index & sync](https://getax.wenneker.io/admin/system-operations/), [Offline & recovery](https://getax.wenneker.io/admin/system-offline/), [Settings](https://getax.wenneker.io/admin/system-settings/), [Environments](https://getax.wenneker.io/admin/system-environments/), [Tools](https://getax.wenneker.io/admin/tools/) |
 
+**Conflicts** between rules, skills and agents open as a GitHub-style diff: take lines or whole hunks from either side, keep the merged text in the files you choose, move the others to the trash, or settle several at once.
+
+![AX Admin conflict view: the skill deploy side by side with a bar per hunk](site/public/screenshots/ax-admin-conflict-split.png)
+
 **History** answers "what did I do when?": a question in your own words, a period, and the chats, commits and memories that match, with a written answer above them.
 
 ![AX Admin History: a question answered from the chats, commits and memories of that period](site/public/screenshots/ax-admin-detail-history-answer.png)

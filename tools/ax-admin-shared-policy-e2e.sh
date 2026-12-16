@@ -60,6 +60,7 @@ put .cursor/rules/style.mdc $'---\ndescription: House style\nglobs: "**/*.ts"\n-
 (cd "$P" && "$AX_BIN" init . --profile full </dev/null >/dev/null 2>&1 && "$AX_BIN" index . </dev/null >/dev/null 2>&1)
 [[ -f "$P/.ax/ax.db" ]] || { echo "ax init failed" >&2; exit 1; }
 grep -qx '.ax/' "$P/.gitignore" 2>/dev/null || printf '.ax/\n' >> "$P/.gitignore"
+put .cursor/skills/deploy/SKILL.md $'---\nname: deploy\ndescription: Ship a build\n---\n# Deploy\n\n## When\n\n- After a merge to main\n- Before a release tag\n\n## Steps\n\n1. cargo build --release -p ax-cli\n2. Copy the binary to ~/.local/bin\n3. Run ax --version\n4. Restart the daemon\n\n## Check\n\nThe version matches the tag.\nThe daemon answers on port 7081.\n'
 commit_as "You" "you@example.test" "Your house style and ax"
 # The first look records HEAD; the colleague's commit below moves it.
 (cd "$P" && "$AX_BIN" sync . </dev/null >/dev/null 2>&1) || true
@@ -69,6 +70,7 @@ put .github/agents/planner.agent.md $'---\nname: planner\ndescription: Plans wor
 put .cursor/rules/testing.mdc $'---\ndescription: Every change has a test\nglobs: "**/*.rs"\n---\nAdd a unit test with every change.\n'
 put .claude/skills/release/SKILL.md $'---\nname: release\ndescription: Cut a release\n---\n1. Bump the version.\n2. Tag and push.\n'
 put .github/instructions/style.instructions.md $'---\napplyTo: "**/*.ts"\n---\nIndent with two spaces.\n'
+put .claude/skills/deploy/SKILL.md $'---\nname: deploy\ndescription: Ship a build to every machine\n---\n# Deploy\n\n## When\n\n- After a merge to main\n- After a hotfix\n- Before a release tag\n\n## Steps\n\n1. cargo build --release -p ax-cli -p ax-admin\n2. Copy both binaries to ~/.local/bin with mv, not cp\n3. Run ax --version\n4. Restart the daemon\n\n## Check\n\nThe version matches the tag.\nThe daemon answers on port 7081.\n'
 commit_as "Ada Colleague" "ada@example.test" "Share the team's agents, skills and rules"
 (cd "$P" && "$AX_BIN" sync . </dev/null >/dev/null 2>&1) || true
 

@@ -19,6 +19,14 @@ Each skill shows its path, its source and whether it is on. Counters show the to
 
 ![The New skill modal](/screenshots/ax-admin-page-shared-skills-new.png)
 
+## Conflicts
+
+When two files give a skill the same name with a different text, the card **Shared with you** lists the conflict. **Resolve** opens a GitHub-style diff where you take lines or whole hunks from either side, keep the merged text in the files you choose and move the others to the trash. Tick several conflicts to settle or ignore them at once. See [Conflicts](/guides/shared-by-colleagues/#conflicts).
+
+![The skill deploy side by side, with a bar per hunk](/screenshots/ax-admin-conflict-split.png)
+
+![Keep one file, trash the other](/screenshots/ax-admin-conflict-files.png)
+
 ## A skill as a slash command
 
 In Settings a skill can be offered as a slash command in the agent's IDE.

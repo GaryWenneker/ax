@@ -1621,6 +1621,25 @@ async fn policy_index_tool(ax: &mut Ax, params: Value) -> Result<Value, String> 
             )
             .await;
         }
+        Some("resolve") => {
+            let choice: ax_policy::shared::resolve::Resolution =
+                serde_json::from_value(params.clone()).map_err(|e| format!("resolve: {e}"))?;
+            return ax_policy::shared::resolve::resolve(ax.db_pool(), ax.project_root(), &choice)
+                .await;
+        }
+        Some("trash") => {
+            return Ok(json!({
+                "batches": ax_policy::shared::resolve::trash_list(ax.project_root()),
+            }));
+        }
+        Some("trash-restore") => {
+            let id = params
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or("id is required")?;
+            return ax_policy::shared::resolve::trash_restore(ax.db_pool(), ax.project_root(), id)
+                .await;
+        }
         Some("sources") => {
             return Ok(json!({
                 "file": ax_policy::shared_sources::sources_file(),

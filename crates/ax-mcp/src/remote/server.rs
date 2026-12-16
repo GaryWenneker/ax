@@ -1949,7 +1949,7 @@ fn admin_call_mutates(name: &str, args: &Value) -> bool {
     if name == "ax_policy_index"
         && matches!(
             args.get("action").and_then(Value::as_str),
-            Some("history" | "shared" | "export" | "sources")
+            Some("history" | "shared" | "export" | "sources" | "trash")
         )
     {
         return false;
@@ -2684,6 +2684,9 @@ async fn post_request(
                                 | "shared"
                                 | "export"
                                 | "adopt"
+                                | "resolve"
+                                | "trash"
+                                | "trash-restore"
                                 | "sources"
                                 | "source-sync"
                         )
@@ -2692,7 +2695,7 @@ async fn post_request(
             {
                 return error(
                     StatusCode::FORBIDDEN,
-                    "Only action=index, history, restore, shared, export, adopt, sources and source-sync are available remotely",
+                    "Only action=index, history, restore, shared, export, adopt, resolve, trash, trash-restore, sources and source-sync are available remotely",
                 );
             }
             if admin_call_mutates(&name, &args) {
@@ -3507,10 +3510,13 @@ fn rewrite_tool_list(
                             "shared",
                             "export",
                             "adopt",
+                            "resolve",
+                            "trash",
+                            "trash-restore",
                             "sources",
                             "source-sync"
                         ]);
-                        action["description"] = json!("index re-imports the project's policy files. history lists what was removed from and restored to this project. restore writes one removed bundled rule or skill of this project back; pass id. shared lists the agents, skills and rules colleagues share through the repository, the shared global locations of this server's user and the server items passed in external, with source, author and conflicts. export gives this project's rules, skills and agents as file text, for colleagues who pull them. adopt copies one shared item into this project's team policy and never replaces a different file without overwrite. sources lists the shared global locations; source-sync pulls them.");
+                        action["description"] = json!("index re-imports the project's policy files. history lists what was removed from and restored to this project. restore writes one removed bundled rule or skill of this project back; pass id. shared lists the agents, skills and rules colleagues share through the repository, the shared global locations of this server's user and the server items passed in external, with source, author and conflicts. export gives this project's rules, skills and agents as file text, for colleagues who pull them. adopt copies one shared item into this project's team policy and never replaces a different file without overwrite. resolve settles one conflict: keep lists the project files that get the merged body, trash moves project files to the policy trash, ignore hides it until a text changes. trash lists the policy trash; trash-restore puts one batch back. sources lists the shared global locations; source-sync pulls them.");
                     }
                 }
                 if !write && (policy_capture || memory_manage) {

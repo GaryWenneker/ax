@@ -20,7 +20,10 @@ const shot = async (page: Page, name: string) => {
 };
 
 test.beforeEach(async ({ page }) => {
-  await page.addInitScript(() => window.localStorage.setItem('ax-admin:mode', 'pro'));
+  await page.addInitScript(() => {
+    window.localStorage.setItem('ax-admin:mode', 'pro');
+    window.localStorage.setItem('ax-admin:theme', 'dark');
+  });
 });
 
 async function connect(page: Page) {
@@ -71,13 +74,76 @@ test('a Cursor rule and a Claude Code skill arrive with their author, and a clas
   const conflicts = shared.getByRole('list', { name: 'Conflicts' });
   await expect(conflicts).toContainText('style');
   await shot(page, 'ax-admin-shared-policy-rules');
-  await conflicts.getByRole('button', { name: 'Compare' }).first().click();
+  await conflicts.getByRole('button', { name: 'Resolve' }).first().click();
   const blade = page.getByTestId('shared-conflict-blade');
   await expect(blade).toContainText('Indent with tabs.');
   await expect(blade).toContainText('Indent with two spaces.');
-  await expect(blade).toContainText('Ax does not choose');
+  await expect(blade.getByTestId('conflict-diff')).toBeVisible();
   await shot(page, 'ax-admin-shared-policy-conflict');
   await page.keyboard.press('Escape');
+});
+
+test('a skill conflict merges line by line, keeps one file and trashes the other', async ({ page }) => {
+  await connect(page);
+  await page.goto('/#/shared/skills');
+  const shared = panel(page);
+  const conflicts = shared.getByRole('list', { name: 'Conflicts' });
+  await expect(conflicts).toContainText('deploy');
+  // Several conflicts can be selected and settled at once.
+  await conflicts.getByRole('checkbox', { name: 'Select deploy' }).check();
+  await expect(shared.getByTestId('conflict-bulk-ignore')).toBeEnabled();
+  await shot(page, 'ax-admin-conflict-bulk');
+  await conflicts.getByRole('checkbox', { name: 'Select deploy' }).uncheck();
+
+  await conflicts.getByRole('button', { name: 'Resolve' }).first().click();
+  const blade = page.getByTestId('shared-conflict-blade');
+  const diff = blade.getByTestId('conflict-diff');
+  await expect(diff).toBeVisible();
+  await expect(diff).toContainText('After a hotfix');
+  // Words that differ are marked inside a changed line.
+  await expect(diff.locator('mark.mrg-word').first()).toBeVisible();
+  await expect(blade.getByTestId('conflict-hunk')).toHaveCount(2);
+  await shot(page, 'ax-admin-conflict-split');
+
+  // Take the whole first hunk from both sides, and one line of the second from the right.
+  const hunks = blade.getByTestId('conflict-hunk');
+  await hunks.nth(0).getByRole('button', { name: 'Take both' }).click();
+  await hunks.nth(1).getByRole('button', { name: 'Take right' }).click();
+  // Single lines: keep the old second step as well.
+  await diff.getByRole('checkbox', { name: 'Take left line 11' }).check();
+  await expect(hunks.nth(1)).toContainText('Some lines');
+  const result = blade.getByRole('region', { name: 'Merged result' });
+  await expect(result).toContainText('After a hotfix');
+  await expect(result).toContainText('-p ax-admin');
+  await expect(result).toContainText('Copy the binary to ~/.local/bin');
+  await result.scrollIntoViewIfNeeded();
+  await shot(page, 'ax-admin-conflict-merge');
+
+  await blade.getByRole('radio', { name: 'Unified' }).click();
+  await diff.scrollIntoViewIfNeeded();
+  await shot(page, 'ax-admin-conflict-unified');
+
+  // Keep the merge in the Claude Code file, trash the Cursor copy.
+  const files = blade.getByRole('region', { name: 'Files' });
+  await files.scrollIntoViewIfNeeded();
+  await files.getByRole('radiogroup', { name: 'What to do with .claude/skills/deploy/SKILL.md' }).getByRole('radio', { name: 'Keep' }).click();
+  await files.getByRole('radiogroup', { name: 'What to do with .cursor/skills/deploy/SKILL.md' }).getByRole('radio', { name: 'Trash' }).click();
+  await shot(page, 'ax-admin-conflict-files');
+  await blade.getByTestId('conflict-save').click();
+  const confirm = page.getByRole('dialog', { name: /Move 1 file to the trash/ });
+  await expect(confirm).toBeVisible();
+  await confirm.getByRole('button', { name: 'Save and trash' }).click();
+  await expect(blade).toBeHidden();
+  await expect(shared).toContainText('deploy: conflict resolved');
+  await expect(shared.getByRole('list', { name: 'Conflicts' })).toHaveCount(0);
+
+  // The trashed copy can be put back.
+  await shared.getByTestId('conflict-trash-open').click();
+  const trash = shared.getByRole('list', { name: 'Trash' });
+  await expect(trash).toContainText('.cursor/skills/deploy');
+  await shot(page, 'ax-admin-conflict-trash');
+  await trash.getByRole('button', { name: 'Put back' }).click();
+  await expect(shared).toContainText('deploy put back.');
 });
 
 test('what a colleague commits after your last visit is marked new', async ({ page }) => {
