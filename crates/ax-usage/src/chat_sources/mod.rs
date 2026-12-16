@@ -950,6 +950,30 @@ fn turn_id(vendor: Vendor, key: &str) -> String {
     }
 }
 
+/// The session a chat's turns go into. A hook may have registered the chat
+/// first under its own id (Copilot's `copilot-<id>` with `external_chat_id = <id>`);
+/// its turns then join that session instead of a second `<prefix><id>` one.
+/// The oldest session of the chat wins, so the choice never flips between runs.
+async fn session_for_chat(pool: &SqlitePool, project: &str, vendor: Vendor, session: &str) -> String {
+    if vendor == Vendor::Claude {
+        return session.to_string();
+    }
+    let chat = session.strip_prefix(vendor.session_prefix()).unwrap_or(session);
+    sqlx::query_scalar::<_, String>(
+        "SELECT session_id FROM ax_session
+         WHERE project_id = ?1 AND (session_id = ?2 OR external_chat_id = ?3)
+         ORDER BY created_at_ms ASC, session_id ASC LIMIT 1",
+    )
+    .bind(project)
+    .bind(session)
+    .bind(chat)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or_else(|| session.to_string())
+}
+
 async fn turn_is_known(
     pool: &SqlitePool,
     project: &str,
@@ -1014,8 +1038,16 @@ pub(crate) async fn write_turns(
     let project = crate::context_cache::project_scope(root);
     let (mut new, mut known) = (0, 0);
     let mut registered: Vec<String> = Vec::new();
+    let mut resolved: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     for turn in turns {
-        let session = turn.session.as_deref().unwrap_or(default_session);
+        let named = turn.session.as_deref().unwrap_or(default_session);
+        if !resolved.contains_key(named) {
+            let target = session_for_chat(pool, &project, vendor, named).await;
+            resolved.insert(named.to_string(), target);
+        }
+        let session = resolved[named].as_str();
+        let chat = (vendor != Vendor::Claude)
+            .then(|| named.strip_prefix(vendor.session_prefix()).unwrap_or(named).to_string());
         let id = turn_id(vendor, &turn.turn_key);
         if turn_is_known(pool, &project, session, &id, turn).await {
             known += 1;
@@ -1027,22 +1059,23 @@ pub(crate) async fn write_turns(
         }
         if !registered.iter().any(|s| s == session) {
             registered.push(session.to_string());
-            if let Some(title) = title.map(str::trim).filter(|t| !t.is_empty()) {
-                register_session_with(
-                    pool,
-                    &project,
-                    RegisterSession {
-                        session_id: session.to_string(),
-                        source: vendor.source(),
-                        agent: Some(vendor.agent().into()),
-                        title: Some(title.to_string()),
-                        at_ms: Some(turn.at_ms),
-                        origin: Some("recovered".into()),
-                        ..RegisterSession::default()
-                    },
-                )
-                .await?;
-            }
+            // Always registered, so the chat id is kept: the next run (and a hook
+            // that starts later) finds this session by it.
+            register_session_with(
+                pool,
+                &project,
+                RegisterSession {
+                    session_id: session.to_string(),
+                    source: vendor.source(),
+                    agent: Some(vendor.agent().into()),
+                    title: title.map(str::trim).filter(|t| !t.is_empty()).map(str::to_string),
+                    external_chat_id: chat.clone(),
+                    at_ms: Some(turn.at_ms),
+                    origin: Some("recovered".into()),
+                    ..RegisterSession::default()
+                },
+            )
+            .await?;
         }
         record_turn_start_with(
             pool,

@@ -534,6 +534,79 @@ async fn claude_turns_the_hooks_kept_are_not_imported_again() {
 }
 
 #[tokio::test]
+async fn an_import_joins_the_session_a_hook_registered_for_the_same_chat() {
+    let w = world().await;
+    let project = crate::context_cache::project_scope(&w.root);
+    // The Copilot hook saw chat cp-1 first, under its own session id.
+    register_session_with(
+        &w.pool,
+        &project,
+        RegisterSession {
+            session_id: "copilot-cp-1".into(),
+            source: "cli".into(),
+            agent: Some("copilot".into()),
+            external_chat_id: Some("cp-1".into()),
+            ..RegisterSession::default()
+        },
+    )
+    .await
+    .unwrap();
+    record_turn_start_with(
+        &w.pool,
+        &project,
+        TurnStart {
+            session_id: "copilot-cp-1".into(),
+            turn_id: "hook-turn".into(),
+            prompt: "Rename the helper to formatDate".into(),
+            agent: Some("copilot".into()),
+            agent_turn_id: None,
+            source: "cli".into(),
+            started_at_ms: rfc3339_ms("2026-12-02T09:00:20Z").unwrap(),
+            origin: None,
+            source_dir: None,
+        },
+    )
+    .await
+    .unwrap();
+    w.import(false).await;
+    // One session for the chat, and the hook's turn is not repeated.
+    assert_eq!(
+        w.count("SELECT COUNT(*) FROM ax_session WHERE session_id = 'cpl_cp-1'")
+            .await,
+        0
+    );
+    assert_eq!(
+        w.count("SELECT COUNT(*) FROM ax_session_turn WHERE session_id = 'copilot-cp-1' AND prompt_summary LIKE 'Rename the helper%'")
+            .await,
+        1
+    );
+    // A second run still adds nothing.
+    let again = w.import(false).await;
+    let copilot = again
+        .vendors
+        .iter()
+        .find(|v| v.vendor == "copilot-cli")
+        .unwrap();
+    assert_eq!(copilot.new_turns, 0, "{copilot:?}");
+    assert_eq!(
+        w.count("SELECT COUNT(*) FROM ax_session WHERE session_id LIKE 'cpl_cp-1%'")
+            .await,
+        0
+    );
+}
+
+#[tokio::test]
+async fn an_imported_session_keeps_the_chat_id() {
+    let w = world().await;
+    w.import(false).await;
+    assert_eq!(
+        w.count("SELECT COUNT(*) FROM ax_session WHERE session_id = 'cpl_cp-1' AND external_chat_id = 'cp-1'")
+            .await,
+        1
+    );
+}
+
+#[tokio::test]
 async fn one_vendor_and_since_narrow_the_run() {
     let w = world().await;
     let place = w.place();
