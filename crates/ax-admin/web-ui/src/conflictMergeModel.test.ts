@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  blocksOf, diff, foldOf, hunkChoice, lineKey, mergeText, pickSide, resolveCall, saveBlocker, setHunk, splitLines, statsOf, toggleLine, wordDiff,
+  blocksOf, bulkKeepCall, diff, foldOf, ignoreCall, hunkChoice, lineKey, mergeText, pickSide, resolveCall, saveBlocker, setHunk, splitLines, statsOf, toggleLine, wordDiff,
   type Change,
 } from './conflictMergeModel.ts';
 
@@ -9,7 +9,7 @@ function apply(a: string[], b: string[]): string[] {
   // Rebuilding b from a and the ops proves the diff is a valid edit script.
   const out: string[] = [];
   for (const op of diff(a, b)) {
-    if (op.kind === 'eq') { assert.equal(a[op.a], b[op.b]); out.push(a[op.a]); } else if (op.kind === 'add') out.push(b[op.b]);
+    if (op.kind === 'eq') { assert.equal(a[op.a], b[op.b]); out.push(a[op.a]!); } else if (op.kind === 'add') out.push(b[op.b]!);
   }
   return out;
 }
@@ -36,8 +36,8 @@ test('diff on random texts always rebuilds the right one', () => {
   let seed = 7;
   const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
   for (let t = 0; t < 200; t++) {
-    const a = Array.from({ length: Math.floor(rnd() * 30) }, () => 'abcd'[Math.floor(rnd() * 4)]);
-    const b = Array.from({ length: Math.floor(rnd() * 30) }, () => 'abcd'[Math.floor(rnd() * 4)]);
+    const a = Array.from({ length: Math.floor(rnd() * 30) }, () => 'abcd'[Math.floor(rnd() * 4)]!);
+    const b = Array.from({ length: Math.floor(rnd() * 30) }, () => 'abcd'[Math.floor(rnd() * 4)]!);
     assert.deepEqual(apply(a, b), b);
   }
 });
@@ -99,4 +99,13 @@ test('a save keeps and trashes the chosen files', () => {
   assert.match(saveBlocker(actions, 'body', true) ?? '', /too long/);
   assert.match(saveBlocker(new Map([['a.md', 'leave' as const]]), 'b', false) ?? '', /Choose/);
   assert.match(saveBlocker(new Map([['a.md', 'trash' as const]]), 'b', false) ?? '', /Keep at least/);
+});
+
+test('bulk keep gives every own file the text in effect, or trashes the others', () => {
+  const side = (path: string, route: string, inEffect: boolean, body = path) => ({ route, path, inEffect, body, hash: `h-${path}`, truncated: false });
+  const c = { kind: 'skill', id: 'x', sides: [side('.agents/skills/x/SKILL.md', 'repo', true, 'win'), side('.cursor/skills/x/SKILL.md', 'repo', false), side('team/x', 'global', false)] };
+  assert.deepEqual(bulkKeepCall(c, false), { action: 'resolve', kind: 'skill', id: 'x', body: 'win', keep: ['.agents/skills/x/SKILL.md', '.cursor/skills/x/SKILL.md'], trash: [] });
+  assert.deepEqual(bulkKeepCall(c, true), { action: 'resolve', kind: 'skill', id: 'x', body: 'win', keep: ['.agents/skills/x/SKILL.md'], trash: ['.cursor/skills/x/SKILL.md'] });
+  assert.equal(bulkKeepCall({ ...c, sides: [side('team/x', 'global', true)] }, false), null);
+  assert.deepEqual(ignoreCall(c), { action: 'resolve', kind: 'skill', id: 'x', ignore: ['h-.agents/skills/x/SKILL.md', 'h-.cursor/skills/x/SKILL.md', 'h-team/x'] });
 });

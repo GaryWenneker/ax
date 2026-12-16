@@ -8,6 +8,8 @@ import {
   type SharedConflict, type SharedItem, type SharedKind, type SharedRoute,
 } from '../sharedPolicyModel';
 import ConfirmDialog from './ConfirmDialog';
+import ConflictResolver from './ConflictResolver';
+import ConflictTools from './ConflictTools';
 import SharedSourcesBlade from './SharedSourcesBlade';
 import Badge from './Badge';
 import Code from './Code';
@@ -108,17 +110,13 @@ export default function SharedPolicy({ kind, tools }: { kind: SharedKind; tools:
           </button>
         ))}
       </div>
-      {conflicts.length > 0 && (
-        <VirtualItems items={conflicts} what="conflicts" estimate={44}>{(shown) => (<ul className="shared-conflicts" aria-label="Conflicts">
-          {shown.map((c) => (
-            <li key={`${c.reason}:${c.id}`}>
-              <Icon name="warning" />
-              <span className="shared-conflict-text">{c.summary}</span>
-              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setConflict(c)}>Compare</button>
-            </li>
-          ))}
-        </ul>)}</VirtualItems>
-      )}
+      <ConflictTools
+        kind={kind}
+        conflicts={conflicts}
+        ignored={catalog?.ignoredConflicts.filter((c) => c.kind === kind) ?? []}
+        onOpen={setConflict}
+        onDone={(text, ok) => { setNote({ kind: ok ? 'ok' : 'err', text }); reload(); }}
+      />
       {query.loading && !catalog ? <p className="hint">Reading what is shared…</p> : empty ? (
         <p className="hint">Nothing shared yet. Colleagues share through the repository's agent folders; add a shared folder, team repo or ax server under Sources.</p>
       ) : items.length === 0 ? <p className="hint">Nothing from {ROUTES.find((r) => r.id === route)?.label.toLowerCase()}.</p> : (
@@ -168,7 +166,7 @@ export default function SharedPolicy({ kind, tools }: { kind: SharedKind; tools:
           onClose={() => setOpen(null)}
         />
       )}
-      {conflict && <ConflictBlade conflict={conflict} onClose={() => setConflict(null)} />}
+      {conflict && <ConflictResolver conflict={conflict} onClose={() => setConflict(null)} onResolved={(text) => { setConflict(null); setNote({ kind: 'ok', text }); reload(); }} />}
       {sources && <SharedSourcesBlade catalogSources={catalog?.sources ?? []} onChanged={reload} onClose={() => setSources(false)} />}
     </PageCard>
   );
@@ -260,27 +258,3 @@ function SharedItemBlade({ item, conflict, adopt, onAdopted, onCompare, onClose 
   );
 }
 
-function ConflictBlade({ conflict, onClose }: { conflict: SharedConflict; onClose: () => void }) {
-  return (
-    <Blade
-      title={`Conflict: ${conflict.id}`}
-      subtitle={conflict.summary}
-      meta={<Badge icon="warning" label={conflict.reason === 'same-id' ? 'Same id in two files' : 'Differs from ax policy'} tone="warn" />}
-      width="lg"
-      testId="shared-conflict-blade"
-      onClose={onClose}
-      footer={(close) => <button type="button" className="btn" onClick={close}>Close</button>}
-    >
-      <p className="hint">Ax does not choose between these. The one marked In effect is what agents get now, by precedence: ax's own policy, then the repository (committed before personal), then a shared global location, then a shared server. Keep one by editing or removing the other, or adopt a shared one.</p>
-      <div className="shared-compare">
-        {conflict.sides.map((side) => (
-          <section key={`${side.path}:${side.label}`} className="shared-compare-side" aria-label={side.label}>
-            <h3>{side.label} {side.inEffect && <Badge icon="check" label="In effect" tone="ok" />}</h3>
-            <p className="shared-row-path">{side.path}{side.date ? ` · ${dateText(side.date)}` : ''}{side.commit ? ` · ${shortCommit(side.commit)}` : ''}</p>
-            <Code text={side.body || '(empty)'} language={side.path.endsWith('.toml') ? 'toml' : 'markdown'} />
-          </section>
-        ))}
-      </div>
-    </Blade>
-  );
-}

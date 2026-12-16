@@ -57,7 +57,9 @@ export function diff<T>(a: readonly T[], b: readonly T[]): Op[] {
     for (let d = 0; d <= max && found < 0; d++) {
       trace.push(v.slice(off - d - 1, off + d + 2));
       for (let k = -d; k <= d; k += 2) {
-        let x = k === -d || (k !== d && v[off + k - 1] < v[off + k + 1]) ? v[off + k + 1] : v[off + k - 1] + 1;
+        const lo = v[off + k - 1] ?? 0;
+        const hi = v[off + k + 1] ?? 0;
+        let x = k === -d || (k !== d && lo < hi) ? hi : lo + 1;
         let y = x - k;
         while (x < n && y < m && at(x) === bt(y)) { x++; y++; }
         v[off + k] = x;
@@ -69,7 +71,7 @@ export function diff<T>(a: readonly T[], b: readonly T[]): Op[] {
     const back: Op[] = [];
     for (let d = found; d >= 0; d--) {
       const t = trace[d];
-      const get = (k: number) => t[k + d + 1];
+      const get = (k: number) => t![k + d + 1] ?? -1;
       const k = x - y;
       const prevK = k === -d || (k !== d && get(k - 1) < get(k + 1)) ? k + 1 : k - 1;
       const prevX = get(prevK);
@@ -98,16 +100,16 @@ export function blocksOf(leftText: string, rightText: string): Block[] {
   for (const op of diff(a, b)) {
     const last = blocks[blocks.length - 1];
     if (op.kind === 'eq') {
-      const l = { no: op.a + 1, text: a[op.a] };
-      const r = { no: op.b + 1, text: b[op.b] };
+      const l = { no: op.a + 1, text: a[op.a] ?? '' };
+      const r = { no: op.b + 1, text: b[op.b] ?? '' };
       if (last?.kind === 'same') { last.left.push(l); last.right.push(r); } else blocks.push({ kind: 'same', left: [l], right: [r] });
       continue;
     }
     let hunk: Change;
     if (last?.kind === 'change') hunk = last;
     else { hunk = { kind: 'change', id: id++, left: [], right: [] }; blocks.push(hunk); }
-    if (op.kind === 'del') hunk.left.push({ no: op.a + 1, text: a[op.a] });
-    else hunk.right.push({ no: op.b + 1, text: b[op.b] });
+    if (op.kind === 'del') hunk.left.push({ no: op.a + 1, text: a[op.a] ?? '' });
+    else hunk.right.push({ no: op.b + 1, text: b[op.b] ?? '' });
   }
   return blocks;
 }
@@ -201,9 +203,9 @@ export function wordDiff(left: string, right: string): { left: Segment[]; right:
   const l: Segment[] = [];
   const r: Segment[] = [];
   for (const op of diff(a, b)) {
-    if (op.kind === 'eq') { l.push({ text: a[op.a], changed: false }); r.push({ text: b[op.b], changed: false }); }
-    else if (op.kind === 'del') l.push({ text: a[op.a], changed: true });
-    else r.push({ text: b[op.b], changed: true });
+    if (op.kind === 'eq') { l.push({ text: a[op.a] ?? '', changed: false }); r.push({ text: b[op.b] ?? '', changed: false }); }
+    else if (op.kind === 'del') l.push({ text: a[op.a] ?? '', changed: true });
+    else r.push({ text: b[op.b] ?? '', changed: true });
   }
   // A line that shares almost nothing is better shown as changed whole.
   const same = l.filter((s) => !s.changed && s.text.trim()).length;
@@ -251,4 +253,33 @@ export function saveBlocker(actions: ReadonlyMap<string, FileAction>, body: stri
   if (keep > 0 && !body.trim()) return 'The merged text is empty.';
   if (keep === 0 && trash === actions.size) return 'Keep at least one file, or ignore the conflict.';
   return null;
+}
+
+interface SideLike { route: string; path: string; inEffect: boolean; body: string; hash: string; truncated: boolean }
+interface ConflictLike { kind: string; id: string; sides: readonly SideLike[] }
+
+/**
+ * Settle a conflict in one go with the text that is in effect: every file of this
+ * project gets it, or with `trashOthers` the file in effect is kept and the other
+ * files of this project go to the trash. Null when ax cannot do it here: no file of
+ * this project, or a text too long to carry.
+ */
+export function bulkKeepCall(conflict: ConflictLike, trashOthers: boolean): ResolveCall | null {
+  const winner = conflict.sides.find((s) => s.inEffect) ?? conflict.sides[0];
+  if (!winner || winner.truncated) return null;
+  const own = conflict.sides.filter((s) => s.route === 'repo');
+  if (own.length === 0) return null;
+  const actions = new Map<string, FileAction>();
+  if (trashOthers) {
+    const keep = own.find((s) => s.path === winner.path) ?? own[0];
+    for (const s of own) actions.set(s.path, s === keep ? 'keep' : 'trash');
+  } else {
+    for (const s of own) actions.set(s.path, 'keep');
+  }
+  return resolveCall(conflict.kind, conflict.id, winner.body, actions);
+}
+
+/** The call that hides a conflict until one of its texts changes. */
+export function ignoreCall(conflict: ConflictLike): Record<string, unknown> {
+  return { action: 'resolve', kind: conflict.kind, id: conflict.id, ignore: conflict.sides.map((s) => s.hash) };
 }

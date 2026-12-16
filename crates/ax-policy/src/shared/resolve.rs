@@ -14,8 +14,8 @@ use serde_json::{json, Value};
 use sqlx::SqlitePool;
 
 use super::{
-    body_hash, conflicts, forbidden, load_state, local_policy, normalized, read_small,
-    save_state, scan_project, without_ax_block, SharedConflict, SharedState, MAX_FILE_BYTES,
+    body_hash, conflicts, forbidden, load_state, local_policy, normalized, read_small, save_state,
+    scan_project, without_ax_block, SharedConflict, SharedState, MAX_FILE_BYTES,
 };
 
 const TRASH_DIR: &str = "trash/policy";
@@ -78,7 +78,7 @@ fn sorted_hashes(conflict: &SharedConflict) -> Vec<String> {
 
 /// Split the conflicts into the ones to show and the ones a person ignored
 /// while their texts stayed the same.
-pub fn split_ignored(
+pub(super) fn split_ignored(
     all: Vec<SharedConflict>,
     state: &SharedState,
 ) -> (Vec<SharedConflict>, Vec<SharedConflict>) {
@@ -181,8 +181,16 @@ pub async fn resolve(
     if choice.id.trim().is_empty() {
         return Err("id is required".into());
     }
-    let keep: Vec<String> = choice.keep.iter().map(|p| clean_rel(p)).collect::<Result<_, _>>()?;
-    let trash: Vec<String> = choice.trash.iter().map(|p| clean_rel(p)).collect::<Result<_, _>>()?;
+    let keep: Vec<String> = choice
+        .keep
+        .iter()
+        .map(|p| clean_rel(p))
+        .collect::<Result<_, _>>()?;
+    let trash: Vec<String> = choice
+        .trash
+        .iter()
+        .map(|p| clean_rel(p))
+        .collect::<Result<_, _>>()?;
     if let Some(both) = keep.iter().find(|p| trash.contains(p)) {
         return Err(format!("{both} cannot be kept and trashed at once"));
     }
@@ -204,7 +212,10 @@ pub async fn resolve(
     };
     for rel in keep.iter().chain(&trash) {
         if !own(rel) {
-            return Err(format!("{rel} does not define the {kind} `{}` in this project", choice.id));
+            return Err(format!(
+                "{rel} does not define the {kind} `{}` in this project",
+                choice.id
+            ));
         }
     }
 
@@ -218,7 +229,9 @@ pub async fn resolve(
             }
             let raw = read_small(&path).ok_or_else(|| format!("{rel} cannot be read"))?;
             if without_ax_block(&raw) != raw {
-                return Err(format!("{rel} holds a block ax keeps up to date; edit it by hand"));
+                return Err(format!(
+                    "{rel} holds a block ax keeps up to date; edit it by hand"
+                ));
             }
             let next = with_body(&raw, body);
             if normalized(&next) != normalized(&raw) {
@@ -326,7 +339,7 @@ pub fn trash_list(project_root: &Path) -> Vec<TrashBatch> {
         .filter_map(|d| std::fs::read_to_string(d.path().join(MANIFEST)).ok())
         .filter_map(|t| serde_json::from_str(&t).ok())
         .collect();
-    out.sort_by(|a, b| b.trashed_at.cmp(&a.trashed_at));
+    out.sort_by_key(|b| std::cmp::Reverse(b.trashed_at));
     out
 }
 
@@ -382,7 +395,10 @@ mod tests {
     #[test]
     fn with_body_keeps_frontmatter_and_gap() {
         let raw = "---\nname: x\ndescription: y\n---\n\nold body\nline\n";
-        assert_eq!(with_body(raw, "new\nbody"), "---\nname: x\ndescription: y\n---\n\nnew\nbody\n");
+        assert_eq!(
+            with_body(raw, "new\nbody"),
+            "---\nname: x\ndescription: y\n---\n\nnew\nbody\n"
+        );
     }
 
     #[test]
@@ -400,13 +416,160 @@ mod tests {
         assert!(clean_rel("../x.md").is_err());
         assert!(clean_rel("/etc/passwd").is_err());
         assert!(clean_rel(".ax/policy-private/x.md").is_err());
-        assert_eq!(clean_rel(".cursor\\rules\\a.mdc").unwrap(), ".cursor/rules/a.mdc");
+        assert_eq!(
+            clean_rel(".cursor\\rules\\a.mdc").unwrap(),
+            ".cursor/rules/a.mdc"
+        );
+    }
+
+    async fn project() -> (tempfile::TempDir, SqlitePool) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".ax")).unwrap();
+        crate::config::write_project_policy_storage(
+            dir.path(),
+            crate::config::PolicyStorage::Files,
+        )
+        .unwrap();
+        let db = ax_db::Database::open(&dir.path().join(".ax").join("ax.db"))
+            .await
+            .unwrap();
+        let pool = db.pool().clone();
+        for (rel, body) in [
+            (".agents/skills/x/SKILL.md", "Line one\nAx line\n"),
+            (".cursor/skills/x/SKILL.md", "Line one\nCursor line\n"),
+        ] {
+            let path = dir.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(
+                &path,
+                format!("---\nname: x\ndescription: d\n---\n\n{body}"),
+            )
+            .unwrap();
+        }
+        (dir, pool)
+    }
+
+    fn conflicts_of(catalog: &Value, list: &str) -> usize {
+        catalog[list]
+            .as_array()
+            .map(|a| a.iter().filter(|c| c["id"] == "x").count())
+            .unwrap_or(0)
+    }
+
+    #[tokio::test]
+    async fn ignore_hides_until_a_text_changes() {
+        let (dir, pool) = project().await;
+        let catalog = super::super::catalog(&pool, dir.path()).await;
+        assert_eq!(conflicts_of(&catalog, "conflicts"), 1);
+        let hashes: Vec<String> = catalog["conflicts"][0]["sides"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["hash"].as_str().unwrap().to_string())
+            .collect();
+        let choice = Resolution {
+            kind: "skill".into(),
+            id: "x".into(),
+            ignore: Some(hashes),
+            ..Default::default()
+        };
+        resolve(&pool, dir.path(), &choice).await.unwrap();
+        let catalog = super::super::catalog(&pool, dir.path()).await;
+        assert_eq!(conflicts_of(&catalog, "conflicts"), 0);
+        assert_eq!(conflicts_of(&catalog, "ignoredConflicts"), 1);
+        std::fs::write(
+            dir.path().join(".cursor/skills/x/SKILL.md"),
+            "---\nname: x\ndescription: d\n---\nChanged\n",
+        )
+        .unwrap();
+        let catalog = super::super::catalog(&pool, dir.path()).await;
+        assert_eq!(
+            conflicts_of(&catalog, "conflicts"),
+            1,
+            "a changed text brings it back"
+        );
+    }
+
+    #[tokio::test]
+    async fn keep_writes_the_merge_into_each_file_and_keeps_frontmatter() {
+        let (dir, pool) = project().await;
+        let choice = Resolution {
+            kind: "skill".into(),
+            id: "x".into(),
+            body: Some("Line one\nAx line\nCursor line".into()),
+            keep: vec![
+                ".agents/skills/x/SKILL.md".into(),
+                ".cursor/skills/x/SKILL.md".into(),
+            ],
+            ..Default::default()
+        };
+        let done = resolve(&pool, dir.path(), &choice).await.unwrap();
+        assert_eq!(done["written"].as_array().unwrap().len(), 2);
+        assert_eq!(done["resolved"], true, "{done}");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(".cursor/skills/x/SKILL.md")).unwrap(),
+            "---\nname: x\ndescription: d\n---\n\nLine one\nAx line\nCursor line\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn trash_moves_the_skill_folder_and_restore_puts_it_back() {
+        let (dir, pool) = project().await;
+        let choice = Resolution {
+            kind: "skill".into(),
+            id: "x".into(),
+            trash: vec![".cursor/skills/x/SKILL.md".into()],
+            ..Default::default()
+        };
+        let done = resolve(&pool, dir.path(), &choice).await.unwrap();
+        assert_eq!(done["resolved"], true, "{done}");
+        assert!(!dir.path().join(".cursor/skills/x").exists());
+        let batches = trash_list(dir.path());
+        assert_eq!(batches.len(), 1);
+        assert_eq!(batches[0].entries[0].path, ".cursor/skills/x");
+        let back = trash_restore(&pool, dir.path(), &batches[0].id)
+            .await
+            .unwrap();
+        assert_eq!(back["restored"][0], ".cursor/skills/x");
+        assert!(dir.path().join(".cursor/skills/x/SKILL.md").is_file());
+        assert!(trash_list(dir.path()).is_empty());
+    }
+
+    #[tokio::test]
+    async fn only_files_of_this_id_can_be_touched() {
+        let (dir, pool) = project().await;
+        std::fs::write(dir.path().join("README.md"), "hello").unwrap();
+        for bad in ["README.md", "../outside.md", ".agents/skills/y/SKILL.md"] {
+            let choice = Resolution {
+                kind: "skill".into(),
+                id: "x".into(),
+                trash: vec![bad.into()],
+                ..Default::default()
+            };
+            assert!(resolve(&pool, dir.path(), &choice).await.is_err(), "{bad}");
+        }
+        let both = Resolution {
+            kind: "skill".into(),
+            id: "x".into(),
+            body: Some("b".into()),
+            keep: vec![".cursor/skills/x/SKILL.md".into()],
+            trash: vec![".cursor/skills/x/SKILL.md".into()],
+            ..Default::default()
+        };
+        assert!(resolve(&pool, dir.path(), &both).await.is_err());
+        assert!(dir.path().join("README.md").exists());
     }
 
     #[test]
     fn trash_unit_takes_skill_folder() {
-        assert_eq!(trash_unit(".cursor/skills/ax-reinstall/SKILL.md", "skill"), ".cursor/skills/ax-reinstall");
-        assert_eq!(trash_unit(".cursor/rules/a.mdc", "rule"), ".cursor/rules/a.mdc");
+        assert_eq!(
+            trash_unit(".cursor/skills/ax-reinstall/SKILL.md", "skill"),
+            ".cursor/skills/ax-reinstall"
+        );
+        assert_eq!(
+            trash_unit(".cursor/rules/a.mdc", "rule"),
+            ".cursor/rules/a.mdc"
+        );
         assert_eq!(trash_unit("skills/SKILL.md", "skill"), "skills/SKILL.md");
     }
 }
