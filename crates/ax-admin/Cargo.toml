@@ -1,6 +1,6 @@
 [package]
 name = "ax-admin"
-version = "2026.13.3"
+version = "2026.13.4"
 license = "MIT"
 edition = "2021"
 description = "Standalone admin application for a remote Ax, connected through its remote MCP endpoint"
