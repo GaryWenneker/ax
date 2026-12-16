@@ -22,7 +22,7 @@ for (const name of scripts) {
 for (const installer of [repo('install.sh'), served('install.sh')]) {
   for (const shell of ['sh', 'bash']) {
     test(`${installer} parses in ${shell}`, () => {
-      const result = spawnSync(shell, shell === 'bash' ? ['--posix', '-n', installer] : ['-n', installer], { encoding: 'utf8' });
+      const result = spawnSync(shell, shell === 'bash' ? ['--posix', '-n', installer] : ['-n', installer], { encoding: 'utf8', timeout: 10_000 });
       assert.equal(result.status, 0, result.stderr);
     });
   }
@@ -38,7 +38,7 @@ test('install.sh hands over to install-slim.sh with the same arguments', () => {
     writeFileSync(slim, `#!/bin/sh\necho "$*" > "${record}"\necho "slim ran" >&2\n`);
     // Piped, as `curl … | sh` runs it.
     const result = spawnSync('sh', ['-s', '--', '--version', 'v2026.1.0', '--bin-dir', join(root, 'bin')], {
-      input: readFileSync(served('install.sh'), 'utf8'), encoding: 'utf8',
+      input: readFileSync(served('install.sh'), 'utf8'), encoding: 'utf8', timeout: 10_000,
       env: { HOME: home, PATH: '/usr/bin:/bin', AX_INSTALL_SLIM_URL: `file://${slim}` },
     });
     assert.equal(result.status, 0, result.stderr);
@@ -53,7 +53,7 @@ test('install.sh fails when install-slim.sh cannot be downloaded', () => {
   const root = mkdtempSync(join(tmpdir(), 'ax-old-installer-'));
   try {
     const result = spawnSync('sh', ['-s'], {
-      input: readFileSync(served('install.sh'), 'utf8'), encoding: 'utf8',
+      input: readFileSync(served('install.sh'), 'utf8'), encoding: 'utf8', timeout: 10_000,
       env: { HOME: root, PATH: '/usr/bin:/bin', AX_INSTALL_SLIM_URL: `file://${join(root, 'missing.sh')}` },
     });
     assert.notEqual(result.status, 0);

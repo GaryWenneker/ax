@@ -58,6 +58,8 @@ Thumbs.db
 
 # Logs
 *.log
+# Spec evidence logs are committed on purpose (docs/specs/*/evidence).
+!docs/specs/*/evidence/**/*.log
 
 # TypeScript
 *.tsbuildinfo

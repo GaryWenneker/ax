@@ -64,7 +64,7 @@ git diff --quiet HEAD -- "$UI/package.json" "$UI/package-lock.json" && echo "pac
   || echo "package.json or the lockfile differ from HEAD: changed before this work, see EVIDENCE"
 for f in "${FILES[@]}"; do
   [[ -f "$f" ]] || { echo "FAIL: missing $f"; exit 1; }
-  head -c 3 "$f" | xxd -p | grep -qiE '^(efbbbf|fffe|feff)' && { echo "FAIL: BOM in $f"; exit 1; }
+  head -c 3 "$f" | od -An -tx1 | tr -d ' \n' | grep -qiE '^(efbbbf|fffe|feff)' && { echo "FAIL: BOM in $f"; exit 1; }
   iconv -f UTF-8 -t UTF-8 "$f" >/dev/null 2>&1 || { echo "FAIL: not UTF-8: $f"; exit 1; }
 done
 echo "encoding ok (${#FILES[@]} files)"

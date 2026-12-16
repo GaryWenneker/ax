@@ -1,9 +1,17 @@
 #!/usr/bin/env python3
-"""Contract tests for installer automatic self-heal (docs/specs/install-auto-self-heal.md)."""
+"""Contract tests for the legacy install addresses (install.sh, install.ps1).
+
+The full ax is no longer distributed. The old install commands stay valid: install.sh and
+install.ps1 download install-slim and run it, so a machine that still runs the full ax moves
+to the headless ax. The self-heal logic of the old full installer now lives in install-slim.
+"""
 
 from __future__ import annotations
 
+import os
 import re
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -13,81 +21,89 @@ INSTALL_PS1 = ROOT / "install.ps1"
 INSTALL_SH = ROOT / "install.sh"
 SITE_PS1 = ROOT / "site" / "public" / "install.ps1"
 SITE_SH = ROOT / "site" / "public" / "install.sh"
+SLIM_SH = "https://getax.wenneker.io/install-slim.sh"
+SLIM_PS1 = "https://getax.wenneker.io/install-slim.ps1"
 
 
 def _read(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
-class InstallSelfHealContract(unittest.TestCase):
+def _code_lines(text: str) -> list[str]:
+    """Lines without comments, so a comment that names a command does not count."""
+    return [line for line in text.splitlines() if not line.lstrip().startswith("#")]
+
+
+class InstallRedirectContract(unittest.TestCase):
     def test_public_copies_match_root(self) -> None:
         self.assertEqual(_read(INSTALL_PS1), _read(SITE_PS1))
         self.assertEqual(_read(INSTALL_SH), _read(SITE_SH))
 
-    def test_ps1_defines_pending_upgrade_clear(self) -> None:
-        text = _read(INSTALL_PS1)
-        self.assertIn("function Clear-AxPendingUpgradeState", text)
-        self.assertIn("upgrade-status.txt", text)
-        self.assertIn("upgrade-staging-*", text)
-        self.assertIn("current.old", text)
-        self.assertIn("Clear-AxPendingUpgradeState -InstallRoot $installDir", text)
-        # Must run before version resolution.
-        clear_at = text.index("Clear-AxInstallState")
-        resolve_at = text.index("$version = Resolve-AxVersion")
-        self.assertLess(clear_at, resolve_at)
-
-    def test_ps1_disables_stale_github_tokens_on_auth_failure(self) -> None:
-        text = _read(INSTALL_PS1)
-        self.assertIn("function Disable-AxStaleGitHubTokens", text)
-        self.assertIn("Disable-AxStaleGitHubTokens -ClearUserScope", text)
-        self.assertRegex(text, re.compile(r"401\|403\|Unauthorized\|Bad credentials"))
-
-    def test_sh_clears_pending_upgrade_before_resolve(self) -> None:
+    def test_sh_is_posix_and_stops_on_errors(self) -> None:
         text = _read(INSTALL_SH)
-        self.assertIn("clear_pending_upgrade_state()", text)
-        self.assertIn("upgrade-status.txt", text)
-        self.assertIn("clear_pending_upgrade_state", text)
-        self.assertIn("disable_stale_github_tokens", text)
-        clean_at = text.index("clean_install_tree")
-        # The invocation (not only the definition) must precede resolve_version assignment.
-        invoke_matches = list(
-            re.finditer(r"^clean_install_tree\s*$", text, flags=re.MULTILINE)
-        )
-        self.assertTrue(invoke_matches, "clean_install_tree must be invoked")
-        resolve_at = text.index('version="$(resolve_version)"')
-        self.assertLess(invoke_matches[-1].start(), resolve_at)
+        self.assertTrue(text.startswith("#!/bin/sh\n"))
+        self.assertIn("set -eu", _code_lines(text))
 
-    def test_pending_upgrade_fixture_cleanup_contract(self) -> None:
-        """Simulate the file operations Clear-AxPendingUpgradeState / clear_pending_upgrade_state perform."""
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            status = root / "upgrade-status.txt"
-            status.write_text("park current install: Access is denied.\n", encoding="utf-8")
-            staging = root / "upgrade-staging-9"
-            staging.mkdir()
-            (staging / "ax.exe").write_text("x", encoding="utf-8")
-            parked = root / "current.old"
-            parked.mkdir()
-            (parked / "ax.exe").write_text("y", encoding="utf-8")
+    def test_sh_runs_install_slim_with_the_same_options(self) -> None:
+        text = _read(INSTALL_SH)
+        self.assertIn(f'URL="${{AX_INSTALL_SLIM_URL:-{SLIM_SH}}}"', text)
+        self.assertRegex(text, r'(?m)^sh "\$TMP/install-slim\.sh" "\$@"$')
 
-            # Mirror installer cleanup (keep in sync with install.ps1 / install.sh).
-            if status.is_file():
-                status.unlink()
-            for path in root.glob("upgrade-staging-*"):
-                if path.is_dir():
-                    for child in path.rglob("*"):
-                        if child.is_file():
-                            child.unlink()
-                    path.rmdir()
-            if parked.is_dir():
-                for child in parked.rglob("*"):
-                    if child.is_file():
-                        child.unlink()
-                parked.rmdir()
+    def test_sh_removes_its_download_on_exit_and_signals(self) -> None:
+        self.assertRegex(_read(INSTALL_SH), r"(?m)^trap 'rm -rf \"\$TMP\"' EXIT INT TERM$")
 
-            self.assertFalse(status.exists())
-            self.assertFalse(staging.exists())
-            self.assertFalse(parked.exists())
+    def test_ps1_runs_install_slim(self) -> None:
+        text = _read(INSTALL_PS1)
+        self.assertIn("$env:AX_INSTALL_SLIM_URL", text)
+        self.assertIn(f"'{SLIM_PS1}'", text)
+        self.assertIn("& ([ScriptBlock]::Create($axInstallSlim))", text)
+
+    def test_ps1_never_exits(self) -> None:
+        # Under `irm | iex` an exit closes the caller's PowerShell window.
+        for line in _code_lines(_read(INSTALL_PS1)):
+            self.assertIsNone(re.search(r"\bexit\b", line, re.I), line)
+
+
+@unittest.skipUnless(shutil.which("curl"), "curl is not installed")
+class InstallRedirectRun(unittest.TestCase):
+    """install.sh against a local install-slim.sh served through a file:// URL."""
+
+    def _run(self, slim_body: str, *args: str) -> tuple[subprocess.CompletedProcess, Path]:
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        slim = tmp / "install-slim.sh"
+        slim.write_text(slim_body)
+        work = tmp / "work"
+        work.mkdir()
+        env = dict(os.environ, AX_INSTALL_SLIM_URL=slim.as_uri(), TMPDIR=str(work), OUT=str(tmp / "out"))
+        run = subprocess.run(["sh", str(INSTALL_SH), *args], env=env, capture_output=True, text=True,
+                             timeout=60)
+        return run, tmp
+
+    def test_forwards_every_option_to_install_slim(self) -> None:
+        run, tmp = self._run('printf "%s\\n" "$@" > "$OUT"\n', "--version", "2026.1.0", "a b")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual((tmp / "out").read_text().splitlines(), ["--version", "2026.1.0", "a b"])
+        self.assertIn("installing the headless ax", run.stderr)
+        self.assertIn("install-admin.sh", run.stderr)
+
+    def test_leaves_no_download_behind(self) -> None:
+        run, tmp = self._run(": > \"$OUT\"\n")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(list((tmp / "work").iterdir()), [])
+
+    def test_a_failing_install_slim_fails_the_install(self) -> None:
+        run, tmp = self._run("exit 3\n")
+        self.assertEqual(run.returncode, 3)
+        self.assertEqual(list((tmp / "work").iterdir()), [])
+
+    def test_a_failed_download_fails_the_install(self) -> None:
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        env = dict(os.environ, AX_INSTALL_SLIM_URL=(tmp / "missing.sh").as_uri(), TMPDIR=str(tmp))
+        run = subprocess.run(["sh", str(INSTALL_SH)], env=env, capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("download failed", run.stderr)
 
 
 if __name__ == "__main__":
