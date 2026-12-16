@@ -916,7 +916,27 @@ fn offline_writes(args: &Value) -> bool {
     )
 }
 
+/// Whether this call is an action the capability registry keeps for the
+/// admin grant remotely although its tool is in a lower tier (OD-40:
+/// `ax_answer` `backend` and `test`).
+fn remote_admin_action(name: &str, args: &Value) -> bool {
+    capability::remote_admin_action(name, args.get("action").and_then(Value::as_str))
+}
+
+/// Whether the admin path runs this call: an admin-tier tool
+/// ([`admin_tool_permitted`]), or a [`remote_admin_action`] of a lower-tier
+/// tool, for a caller with the admin grant.
+fn admin_call_permitted(name: &str, args: &Value, admin: bool) -> bool {
+    admin_tool_permitted(name, admin) || (admin && remote_admin_action(name, args))
+}
+
 pub fn tool_permitted(name: &str, args: &Value, write: bool) -> bool {
+    // OD-40: an action the registry keeps for the admin grant is never open
+    // to a lower grant; a caller with it reaches the action through
+    // `admin_call_permitted`.
+    if remote_admin_action(name, args) {
+        return false;
+    }
     // A client without the admin grant uploads its offline events: the
     // remote cannot read the client's files (SPEC.md section 5.3). Only
     // `status` (to learn the project id) and `import` are open to it.
@@ -2158,6 +2178,8 @@ fn admin_read(name: &str, args: &Value) -> bool {
         "ax_project_memory" => !project_memory_writes(args),
         "ax_artifact" | "ax_intel" => !intel_writes(name, args),
         "ax_neural_model" => !crate::model_tool::writes(args),
+        // OD-40: `backend` and `test` change or run something on the host.
+        "ax_answer" => !remote_admin_action(name, args),
         _ => READ_TOOLS.contains(&name),
     }
 }
@@ -2311,10 +2333,15 @@ fn seeding_writes(args: &Value) -> bool {
 
 /// Whether this call is an admin write the admin action log records (P13
 /// plan decision 5, OD-35 answer 4): `ax_settings set`, an `ax_seeding`
-/// write, or one of the six `ax_learned_memory` admin actions that is not a
-/// dry run (an unknown action is counted, so its refusal is recorded).
-/// Other admin-tier tools keep their own audit rows or none.
+/// write, one of the six `ax_learned_memory` admin actions that is not a
+/// dry run (an unknown action is counted, so its refusal is recorded), or
+/// an action the registry keeps for the admin grant remotely (OD-40:
+/// `ax_answer` `backend` and `test`). Other admin-tier tools keep their own
+/// audit rows or none.
 fn audited_admin_write(name: &str, args: &Value) -> bool {
+    if remote_admin_action(name, args) {
+        return true;
+    }
     match name {
         "ax_settings" => args.get("action").and_then(Value::as_str) == Some("set"),
         "ax_seeding" => seeding_writes(args),
@@ -2420,7 +2447,9 @@ fn client_tool_permitted(
         // Decided by `server_stop_allowed`: the admin grant.
         "ax_login" => return true,
         "ax_preflight" => "preflight:read",
-        // Choosing or probing this machine's answer CLI is the model grant.
+        // Choosing or probing this machine's answer CLI is the model grant
+        // as a pre-check; the decision is the project admin grant (OD-40,
+        // `admin_call_permitted`), which a client token never holds.
         "ax_answer" if crate::answer_backends::writes(args) => "admin:nodes",
         "ax_recall" | "ax_history" | "ax_answer" => "memory:read",
         "ax_remember" => "memory:write",
@@ -3146,7 +3175,7 @@ pub(super) async fn post_request(
             }
             return error(StatusCode::FORBIDDEN, "Tool is unavailable remotely");
         }
-        if admin_tool_permitted(&name, admin) {
+        if admin_call_permitted(&name, &args, admin) {
             timeout = state.admin_timeout;
             // Remotely this tool re-imports the project's own policy files, lists
             // the project's removal history and restores a removed item of the
@@ -5417,6 +5446,48 @@ mod registry_tier_tests {
                 }
             }
         }
+    }
+
+    /// OD-40 (MRG-F02): `ax_answer` `backend` and `test` need the admin
+    /// grant remotely and are admin-log writes; `start`, `status` and the
+    /// other actions keep any project grant. A read or write grant never
+    /// reaches the two, and the admin path never takes the others.
+    #[test]
+    fn answer_backend_and_test_need_the_admin_grant() {
+        let name = "ax_answer";
+        assert!(capability::is_remote_context(name));
+        assert!(!capability::is_remote_admin(name));
+        for action in ["backend", "test"] {
+            let args = json!({"action": action, "backend": "codex"});
+            for write in [false, true] {
+                assert!(
+                    !tool_permitted(name, &args, write),
+                    "{action} write={write}"
+                );
+            }
+            assert!(!admin_call_permitted(name, &args, false), "{action}");
+            assert!(admin_call_permitted(name, &args, true), "{action}");
+            assert!(!admin_call_mutates(name, &args), "{action}");
+            assert!(audited_admin_write(name, &args), "{action}");
+            assert!(!admin_read(name, &args), "{action}");
+            assert!(
+                !client_tool_permitted(Some(&client(&["memory:read"])), name, &args),
+                "{action}"
+            );
+        }
+        for action in [
+            "status", "start", "poll", "cancel", "choose", "jobs", "warm", "terms", "code",
+            "backends",
+        ] {
+            let args = json!({ "action": action });
+            assert!(tool_permitted(name, &args, false), "{action}");
+            assert!(!admin_call_permitted(name, &args, true), "{action}");
+            assert!(!audited_admin_write(name, &args), "{action}");
+            assert!(admin_read(name, &args), "{action}");
+        }
+        // `tools/list` (no arguments) still offers the tool to every grant.
+        assert!(tool_permitted(name, &Value::Null, false));
+        assert!(!admin_call_permitted(name, &Value::Null, true));
     }
 
     /// P06, P07, P08: learned-memory reads (the dataset reads, hardware,

@@ -113,9 +113,13 @@ fn cited(case: &Case) -> BTreeSet<&str> {
 /// The fixture's code and file ids: every project's `repo/` and each
 /// `changes/<c>/` directory hold files; an id exists when it is
 /// - a path relative to one of those roots (`src/cli.rs`, `Cargo.toml`);
-/// - `stem::name` where a `<stem>.rs` under a root contains `name`;
-/// - a bare name found in a `.rs` file (`main`);
-/// - or any text of the project's `CALLGRAPH.md` or other fixture files.
+/// - `stem::name` where a `<stem>.rs` under a root declares the item
+///   `name` (`fn`, `const`, `static`, `struct`, `enum`, `trait`, `type`,
+///   `mod`), as a whole word;
+/// - a bare `fn name` declared in a `.rs` file (`main`);
+/// - or a whole token of a fixture text (`CALLGRAPH.md`, the record files),
+///   never of `MANIFEST.json` or `FORMAT.md`: an id that is a substring of
+///   the manifest, or a prefix of another id, is refused (C01a-F08).
 struct CodeIndex {
     roots: Vec<PathBuf>,
     rust: Vec<(String, String)>,
@@ -160,12 +164,19 @@ impl CodeIndex {
         }
         let texts = read_texts(&files_under(fixture))
             .into_iter()
+            .filter(|(path, _)| {
+                let name = path.file_name().and_then(|n| n.to_str());
+                !name.is_some_and(|name| DESCRIBES_THE_FIXTURE.contains(&name))
+            })
             .map(|(_, text)| text)
             .collect();
         Self { roots, rust, texts }
     }
 
     fn contains(&self, id: &str) -> bool {
+        if id.trim().is_empty() {
+            return false;
+        }
         if self.roots.iter().any(|root| root.join(id).is_file()) {
             return true;
         }
@@ -173,17 +184,113 @@ impl CodeIndex {
             if self
                 .rust
                 .iter()
-                .any(|(s, text)| s == stem && text.contains(name))
+                .any(|(s, text)| s == stem && declares(text, ITEM_KEYWORDS, name))
             {
                 return true;
             }
         }
-        let bare = format!("fn {id}");
-        if self.rust.iter().any(|(_, text)| text.contains(&bare)) {
+        if self
+            .rust
+            .iter()
+            .any(|(_, text)| declares(text, &["fn"], id))
+        {
             return true;
         }
-        self.texts.iter().any(|text| text.contains(id))
+        self.texts.iter().any(|text| has_token(text, id))
     }
+}
+
+/// Fixture files that describe the fixture rather than hold its records.
+const DESCRIBES_THE_FIXTURE: [&str; 2] = ["MANIFEST.json", "FORMAT.md"];
+
+/// The item keywords a `stem::name` id may name.
+const ITEM_KEYWORDS: &[&str] = &[
+    "fn", "const", "static", "struct", "enum", "trait", "type", "mod",
+];
+
+/// Whether `c` may be part of a cited id.
+fn is_id_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':' | '#' | '@' | '.' | '/')
+}
+
+/// Whether `c` may be part of a Rust identifier.
+fn is_ident_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+/// Whether `text` holds `id` as a whole token: no id character right
+/// before it, and none right after it, except a `.` or `:` that ends a
+/// sentence or a label (followed by a non-id character or the end).
+fn has_token(text: &str, id: &str) -> bool {
+    text.match_indices(id).any(|(at, _)| {
+        let before = text[..at].chars().next_back();
+        let mut after = text[at + id.len()..].chars();
+        let next = after.next();
+        let following = after.next();
+        let before_ok = before.is_none_or(|c| !is_id_char(c));
+        let after_ok = match next {
+            None => true,
+            Some(c) if !is_id_char(c) => true,
+            Some('.' | ':') => following.is_none_or(|c| !is_id_char(c)),
+            Some(_) => false,
+        };
+        before_ok && after_ok
+    })
+}
+
+/// Whether `text` declares `name` after one of `keywords`: the keyword as
+/// a whole word, whitespace, then `name` as a whole identifier.
+fn declares(text: &str, keywords: &[&str], name: &str) -> bool {
+    if name.is_empty() || !name.chars().all(is_ident_char) {
+        return false;
+    }
+    text.match_indices(name).any(|(at, _)| {
+        let after_ok = text[at + name.len()..]
+            .chars()
+            .next()
+            .is_none_or(|c| !is_ident_char(c));
+        let head = text[..at].trim_end_matches([' ', '\t']);
+        let separated = head.len() < at;
+        after_ok
+            && separated
+            && keywords.iter().any(|keyword| {
+                head.ends_with(keyword)
+                    && head[..head.len() - keyword.len()]
+                        .chars()
+                        .next_back()
+                        .is_none_or(|c| !is_ident_char(c))
+            })
+    })
+}
+
+#[test]
+fn cited_ids_match_whole_tokens_only() {
+    let text = "see alpha-a-01 and `src/cli.rs`. Then run_once: done";
+    assert!(has_token(text, "alpha-a-01"));
+    assert!(has_token(text, "src/cli.rs"));
+    assert!(has_token(text, "run_once"));
+    // A prefix of another id, or a part of one, is refused.
+    assert!(!has_token(text, "alpha-a-0"));
+    assert!(!has_token(text, "a-01"));
+    assert!(!has_token(text, "src/cli"));
+    assert!(!has_token(text, "run"));
+    let code = "pub fn run_once() {}\nconst LIMIT: u32 = 1;\nstruct Parser;";
+    assert!(declares(code, &["fn"], "run_once"));
+    assert!(!declares(code, &["fn"], "run"));
+    assert!(declares(code, ITEM_KEYWORDS, "LIMIT"));
+    assert!(declares(code, ITEM_KEYWORDS, "Parser"));
+    assert!(!declares(code, ITEM_KEYWORDS, "Pars"));
+    assert!(!declares("fun run_once", &["fn"], "run_once"));
+}
+
+#[test]
+fn a_manifest_only_id_is_not_a_fixture_id() {
+    let code = CodeIndex::build(&fixture_dir());
+    // MANIFEST.json and FORMAT.md describe the fixture; their text never
+    // makes an id exist.
+    // `hash_algorithm` is a key of MANIFEST.json only.
+    assert!(!code.contains("hash_algorithm"));
+    assert!(!code.contains(""));
 }
 
 #[test]

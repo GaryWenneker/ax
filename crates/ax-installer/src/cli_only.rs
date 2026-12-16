@@ -1073,9 +1073,18 @@ fn cli_surface(rel: &str, learned: LearnedMemoryText) -> Option<CliText> {
         ".cursor/rules/ax-cli.mdc" => file(CURSOR_RULE, legacy::CLI_CURSOR_RULE),
         ".continue/rules/ax-cli.md" => file(CONTINUE_RULE, legacy::CLI_CONTINUE_RULE),
         ".claude/rules/ax-cli.md" => file(CLAUDE_RULE, legacy::CLI_CLAUDE_RULE),
+        // Main's answer-model skill: written as is (no rendering, no learned
+        // memory text), so removed against that same text (MRG-F03).
+        MODEL_WAIT_SKILL_PATH => Some(CliText::File(
+            whole_template(MODEL_WAIT_SKILL),
+            legacy::CLI_MODEL_WAIT_SKILL,
+        )),
         _ => None,
     }
 }
+
+/// Where a CLI-only install writes the answer-model skill.
+const MODEL_WAIT_SKILL_PATH: &str = ".agents/skills/ax-model-wait/SKILL.md";
 
 /// The CLI-only surfaces of `integration`, with the exact text ax writes,
 /// for a manual setup (`ax instructions --integration <name> --mode
@@ -1125,6 +1134,8 @@ const CLI_SURFACES: &[&str] = &[
     ".cursor/rules/ax-cli.mdc",
     ".continue/rules/ax-cli.md",
     ".claude/rules/ax-cli.md",
+    // MRG-F03: the stamped answer-model skill goes with the others.
+    MODEL_WAIT_SKILL_PATH,
 ];
 
 /// What [`remove_cli_surfaces`] did: the surfaces whose ax content went,
@@ -2097,10 +2108,43 @@ mod tests {
             ".windsurfrules",
             ".clinerules",
             ".github/copilot-instructions.md",
+            // MRG-F03: the stamped answer-model skill goes too.
+            MODEL_WAIT_SKILL_PATH,
         ] {
             assert!(!root.join(rel).exists(), "{rel}: {removal:?}");
             assert!(removal.removed.iter().any(|r| r == rel), "{rel}");
         }
+    }
+
+    /// MRG-F03: `ax uninit` removes the answer-model skill while it is ax's,
+    /// and keeps an edited one.
+    #[test]
+    fn removing_the_cli_surfaces_handles_the_model_wait_skill() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join(".ax")).unwrap();
+        install_cli_only(root, &[]).unwrap();
+        let skill = root.join(MODEL_WAIT_SKILL_PATH);
+        assert!(skill.is_file(), "the install writes the skill");
+        let edited = format!("{}\nOur own note.\n", fs::read_to_string(&skill).unwrap());
+        fs::write(&skill, &edited).unwrap();
+        let removal = remove_cli_surfaces(root, false).unwrap();
+        assert_eq!(fs::read_to_string(&skill).unwrap(), edited);
+        assert!(
+            removal
+                .kept
+                .iter()
+                .any(|k| k.starts_with(&format!("{MODEL_WAIT_SKILL_PATH} ("))),
+            "{removal:?}"
+        );
+        // Unedited, it goes.
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join(".ax")).unwrap();
+        install_cli_only(root, &[]).unwrap();
+        let removal = remove_cli_surfaces(root, false).unwrap();
+        assert!(!root.join(MODEL_WAIT_SKILL_PATH).exists(), "{removal:?}");
+        assert!(removal.removed.iter().any(|r| r == MODEL_WAIT_SKILL_PATH));
     }
 
     /// P05-R06-F10: a shared file ax did not create (by the install history)

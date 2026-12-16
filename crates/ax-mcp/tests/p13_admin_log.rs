@@ -31,7 +31,7 @@ use std::time::Duration;
 use tower::ServiceExt;
 
 /// The events of the admin log: `<subject>.<action>` of these subjects.
-const ADMIN_SUBJECTS: [&str; 4] = ["settings", "seeding", "learned_memory", "admin"];
+const ADMIN_SUBJECTS: [&str; 5] = ["settings", "seeding", "learned_memory", "admin", "answer"];
 const WAIT_DEADLINE: Duration = Duration::from_secs(120);
 
 fn isolate() {
@@ -357,4 +357,54 @@ async fn the_admin_log_holds_admin_actions_and_no_operational_rows() {
     )
     .await;
     assert_eq!(answer("filtered", status, &body)["rows"], json!([]));
+}
+
+/// OD-40 (MRG-F02): `ax_answer` `backend` over remote MCP is an admin
+/// action. The admin grant's change leaves an `answer.backend` row with the
+/// backend name only; a context credential is refused and leaves an
+/// `answer.denied` row. A read action (`jobs`) leaves no admin row.
+#[tokio::test]
+async fn answer_backend_is_an_admin_log_action() {
+    let (_dir, app) = fixture(&["delta"]).await;
+    // The local model: no vendor CLI runs, and the choice is written in this
+    // process's isolated home.
+    let choose = json!({"action": "backend", "backend": "local"});
+    let (status, body) = call(
+        &app,
+        "delta",
+        &admin_key("delta"),
+        "ax_answer",
+        choose.clone(),
+    )
+    .await;
+    answer("admin backend", status, &body);
+    let (status, body) = call(&app, "delta", &context_key("delta"), "ax_answer", choose).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"], "Tool is unavailable remotely");
+    let (status, body) = call(
+        &app,
+        "delta",
+        &context_key("delta"),
+        "ax_answer",
+        json!({"action": "jobs"}),
+    )
+    .await;
+    answer("reader jobs", status, &body);
+
+    let rows = admin_log(&app, "delta").await;
+    let seen = events(&rows);
+    for event in ["answer.backend", "answer.denied"] {
+        assert!(seen.contains(event), "{event}: {seen:?}");
+    }
+    for row in rows.iter().filter(|row| row["subjectType"] == "answer") {
+        let action = row["details"]["action"].as_str().unwrap_or("");
+        assert_eq!(action, "backend", "{row}");
+        assert!(!row.to_string().contains("jobs"), "{row}");
+    }
+    let changed: Vec<&Value> = rows
+        .iter()
+        .filter(|row| row["event"] == "answer.backend")
+        .collect();
+    assert_eq!(changed.len(), 1, "{rows:?}");
+    assert_eq!(changed[0]["details"]["backend"], "local", "{}", changed[0]);
 }

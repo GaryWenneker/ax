@@ -954,6 +954,12 @@ pub struct ParityReport {
     /// The commit the parity run measured (S09); set by the binary.
     #[serde(default)]
     pub commit: Option<String>,
+    /// The commit the `ax-bench` binary was built from (C01a-F09).
+    #[serde(default)]
+    pub build_commit: Option<String>,
+    /// Uncommitted changes to tracked files at run time (C01a-F01).
+    #[serde(default)]
+    pub dirty: Option<bool>,
 }
 
 impl ParityReport {
@@ -1206,6 +1212,8 @@ pub async fn run_parity_with_raw(
         answers,
         mismatches,
         commit: None,
+        build_commit: None,
+        dirty: None,
     };
     Ok((report, raws))
 }
@@ -1230,6 +1238,14 @@ pub struct RestForbiddenOutcome {
     pub local_discovery_forbids_rest: bool,
     /// REST on a project without the setting (`None` when not checked).
     pub control_status: Option<u16>,
+    /// The commit measured, the binary's build commit and the dirty flag
+    /// (C01a-F02); set by the binary, checked by `ax-bench report`.
+    #[serde(default)]
+    pub commit: Option<String>,
+    #[serde(default)]
+    pub build_commit: Option<String>,
+    #[serde(default)]
+    pub dirty: Option<bool>,
 }
 
 /// The ADR-002 code REST answers for a forbidden transport.
@@ -1354,6 +1370,9 @@ async fn measure_rest_forbidden(
         remote_discovery_forbids_rest,
         local_discovery_forbids_rest,
         control_status,
+        commit: None,
+        build_commit: None,
+        dirty: None,
     })
 }
 

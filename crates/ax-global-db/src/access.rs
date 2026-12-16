@@ -1608,11 +1608,13 @@ pub async fn audit(
 
 /// The subject types of the AX administrative actions [`audit_list`] reads
 /// (P13 plan decision 5, P13-AC03): settings changes, seeding writes,
-/// learned-memory admin actions and the admin views, with their events
-/// `<subject>.<action>` and `<subject>.denied`. Rows of other subjects that
-/// also name a project (plugins, server, sign-in, vault folders, policy
-/// review) are operational and keep their own views.
-pub const ADMIN_LOG_SUBJECTS: [&str; 4] = ["settings", "seeding", "learned_memory", "admin"];
+/// learned-memory admin actions, the admin views, and the answer backend's
+/// `backend` and `test` actions over remote MCP and REST (OD-40), with their
+/// events `<subject>.<action>` and `<subject>.denied`. Rows of other
+/// subjects that also name a project (plugins, server, sign-in, vault
+/// folders, policy review) are operational and keep their own views.
+pub const ADMIN_LOG_SUBJECTS: [&str; 5] =
+    ["settings", "seeding", "learned_memory", "admin", "answer"];
 
 /// Rows [`audit_list`] returns at most per page.
 pub const AUDIT_LIST_MAX: u32 = 200;
@@ -1693,7 +1695,7 @@ pub async fn audit_list(pool: &SqlitePool, filter: &AuditFilter) -> Result<Audit
                     THEN json_type(details, '$.project') = 'text'
                          AND json_extract(details, '$.project') = ?
                     ELSE 0 END
-           AND subject_type IN (?, ?, ?, ?)
+           AND subject_type IN (?, ?, ?, ?, ?)
            AND substr(event_type, 1, length(subject_type) + 1) = subject_type || '.'
            AND (? IS NULL OR subject_type = ?)
            AND (? IS NULL OR event_type = ?)
@@ -1706,6 +1708,7 @@ pub async fn audit_list(pool: &SqlitePool, filter: &AuditFilter) -> Result<Audit
     .bind(ADMIN_LOG_SUBJECTS[1])
     .bind(ADMIN_LOG_SUBJECTS[2])
     .bind(ADMIN_LOG_SUBJECTS[3])
+    .bind(ADMIN_LOG_SUBJECTS[4])
     .bind(filter.subject_type.as_deref())
     .bind(filter.subject_type.as_deref())
     .bind(filter.event_type.as_deref())

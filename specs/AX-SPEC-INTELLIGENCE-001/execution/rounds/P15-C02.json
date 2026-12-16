@@ -1,0 +1,181 @@
+{
+  "round": "P15-C02",
+  "phase": "P15",
+  "step": "Corrective round 2: OD-40 remote admin actions of ax_answer (MRG-F02), commit binding and small fixes (P15-C01a-F01 to F11, MRG-F03, MRG-F05)",
+  "base": "8f125a378",
+  "status": "implemented, not built (OD-33): only rustfmt --check --edition 2021 and bash -n were run",
+  "ax_mode": "DEGRADED (no offline events written, as instructed)",
+  "files": [
+    "crates/ax-capability/src/lib.rs",
+    "crates/ax-mcp/src/remote/server.rs",
+    "crates/ax-mcp/src/remote/tools_rest.rs",
+    "crates/ax-mcp/src/admin_tool.rs",
+    "crates/ax-mcp/src/capabilities.rs",
+    "crates/ax-mcp/src/server.rs",
+    "crates/ax-mcp/tests/p13_admin_log.rs",
+    "crates/ax-mcp/tests/rest_tools.rs",
+    "crates/ax-global-db/src/access.rs",
+    "crates/ax-policy/src/instructions/remote_note.rs",
+    "crates/ax-admin/web-ui/src/adminLogModel.ts",
+    "crates/ax-installer/src/cli_only.rs",
+    "crates/ax-bench/src/env.rs",
+    "crates/ax-bench/src/gates.rs",
+    "crates/ax-bench/src/main.rs",
+    "crates/ax-bench/src/frozen.rs",
+    "crates/ax-bench/src/load.rs",
+    "crates/ax-bench/src/arms.rs",
+    "crates/ax-bench/src/retrieval.rs",
+    "crates/ax-bench/src/transport.rs",
+    "crates/ax-bench/src/report/mod.rs",
+    "crates/ax-bench/src/report/tests.rs",
+    "crates/ax-bench/tests/dataset_integrity.rs",
+    "scripts/release-gates.sh",
+    "benchmarks/intelligence/README.md",
+    "docs/REST.md",
+    "docs/LEARNED_MEMORY.md",
+    "site/src/content/docs/guides/remote-mcp.md",
+    "site/src/content/docs/reference/mcp-server.md",
+    "specs/AX-SPEC-INTELLIGENCE-001/execution/rounds/P15-C02.json"
+  ],
+  "not_touched": "crates/ax-web, crates/ax-desktop-client, .github/workflows, SPEC.md, SPEC-AMENDMENTS.md, docs/specs/**/SPEC.md, the case files, the fixture, FROZEN.json, gates-v1.json (no change was needed), Cargo.toml, Cargo.lock. MRG-F04 (payload ceiling) left as a build-time check. No held-out case file, *.rationale.jsonl, *.verify.json or *.adjudication.json was read.",
+  "items": [
+    {
+      "item": "A",
+      "finding": "MRG-F02 / OD-40",
+      "status": "fixed",
+      "where": [
+        "crates/ax-capability/src/lib.rs:225 (Capability::remote_admin_actions), :991 (ANSWER_REMOTE_ADMIN_ACTIONS = backend, test), :998 (remote_admin_action)",
+        "crates/ax-mcp/src/remote/server.rs:922 (remote_admin_action), :929 (admin_call_permitted), :933 (tool_permitted refuses them without admin), :2341 (audited_admin_write logs them), :3178 (gate)",
+        "crates/ax-mcp/src/admin_tool.rs:53 (answer subject; write_entry records action and a known backend only)",
+        "crates/ax-global-db/src/access.rs:1616 (ADMIN_LOG_SUBJECTS gains answer)",
+        "crates/ax-mcp/src/capabilities.rs:752 (discovery adminActions), crates/ax-mcp/src/remote/tools_rest.rs:1161 (OpenAPI x-ax-admin-actions), crates/ax-policy/src/instructions/remote_note.rs (ax_answer named as per-action)",
+        "docs/REST.md, docs/LEARNED_MEMORY.md, site/src/content/docs/guides/remote-mcp.md, site/src/content/docs/reference/mcp-server.md, crates/ax-admin/web-ui/src/adminLogModel.ts"
+      ],
+      "detail": "Registry-driven: ax_answer stays Context tier; the registry lists backend and test as remote admin actions, read by the remote gate, the admin log, discovery, OpenAPI and the remote note. Over remote MCP and REST a reader or writer gets the admin-only refusal (403, REST unauthorised); an admin reaches the action and it is written to the admin log as answer.backend / answer.test (denied calls as answer.denied). ask, start and the other reads are unchanged; local use is unchanged."
+    },
+    {
+      "item": "B",
+      "finding": "C01a-F01, F02, F03, F09",
+      "status": "fixed",
+      "where": [
+        "crates/ax-bench/src/env.rs:158 (build_commit via option_env!(AX_BENCH_BUILD_COMMIT)), :170 (Provenance), :183 (Stamped)",
+        "crates/ax-bench/src/retrieval.rs:205, crates/ax-bench/src/transport.rs:959, :1246, crates/ax-bench/src/gates.rs (LeakageArtefact build_commit, dirty)",
+        "crates/ax-bench/src/gates.rs:733 (trusted: commit, clean tree, build commit), :311 (GatesReport commit, ax_bench_build_commit, untrusted)",
+        "crates/ax-bench/src/main.rs:208-298 (gates: judged commit recorded, binary of another commit refused, --inputs untrusted never exits 0), :391-399 (run refuses a binary of another commit than HEAD), :497 and :514 (rest-forbidden, overhead, fallback stamped)",
+        "crates/ax-bench/src/report/mod.rs:350 (same_run: overhead, fallback, rest-forbidden checked against run.json)",
+        "scripts/release-gates.sh:109-117 (--commit other than HEAD exits 2), :427 (AX_BENCH_BUILD_COMMIT on a clean tree)"
+      ],
+      "detail": "An artefact is NOT_MEASURED when the tree was dirty or the dirty flag is missing, when ax-bench was built from another commit or an unknown one, or when its commit is not the one under test. --inputs is documented as test-only: verdicts marked untrusted, exit 1 when blocked else 2."
+    },
+    {
+      "item": "C",
+      "finding": "C01a-F04",
+      "status": "fixed",
+      "where": [
+        "crates/ax-bench/src/frozen.rs:137 (find_frozen), :153 (check_gate_file fails on the placeholder)",
+        "crates/ax-bench/src/main.rs:208"
+      ],
+      "detail": "No FROZEN.json found or given, or a placeholder gate hash: gates exits 2."
+    },
+    {
+      "item": "D",
+      "finding": "C01a-F05",
+      "status": "fixed",
+      "where": [
+        "crates/ax-bench/src/load.rs:1276 (BENCH_HOME_DIR), :1308 (release_bench_home), :1321 (BenchHomeGuard)",
+        "crates/ax-bench/src/main.rs:405"
+      ],
+      "detail": "The temporary HOME is removed when ax-bench run ends; the guard is declared before the home and the runtime so it drops last."
+    },
+    {
+      "item": "E",
+      "finding": "C01a-F06",
+      "status": "fixed",
+      "where": [
+        "crates/ax-bench/src/env.rs:258 (PIN, DSN name parts), :265 (user:pass@ URL), :283 (password= / pwd=)"
+      ]
+    },
+    {
+      "item": "F",
+      "finding": "C01a-F07",
+      "status": "fixed",
+      "where": [
+        "scripts/release-gates.sh:187-190 (every AX_* and XDG_* unset; the script re-exports its own; AX_BENCH_HELDOUT passed to ax-bench gates alone at :461)"
+      ]
+    },
+    {
+      "item": "G",
+      "finding": "C01a-F08",
+      "status": "fixed",
+      "where": [
+        "crates/ax-bench/tests/dataset_integrity.rs:204 (MANIFEST.json and FORMAT.md excluded), :224 (has_token), :243 (declares)"
+      ],
+      "detail": "Whole paths, declared items (stem::name), bare fn declarations, or whole tokens of record texts; a prefix of another id or a substring of the manifest is refused. Simulated on the dev ids only: all pass."
+    },
+    {
+      "item": "H",
+      "finding": "C01a-F10",
+      "status": "fixed",
+      "where": [
+        "crates/ax-bench/src/arms.rs:434 (record_repetition), :425 (later error becomes the arm error)"
+      ]
+    },
+    {
+      "item": "I",
+      "finding": "C01a-F11",
+      "status": "fixed",
+      "where": [
+        "scripts/release-gates.sh:125-160 (realpath -m before mkdir; /, $HOME and the work tree outside a directory named target are refused whatever the flags)"
+      ]
+    },
+    {
+      "item": "J",
+      "finding": "MRG-F03",
+      "status": "fixed",
+      "where": [
+        "crates/ax-installer/src/cli_only.rs:1078, :1087, :1138"
+      ]
+    },
+    {
+      "item": "K",
+      "finding": "MRG-F05",
+      "status": "fixed",
+      "where": [
+        "crates/ax-mcp/src/server.rs:131-140"
+      ]
+    }
+  ],
+  "tests_added": [
+    "ax-capability: answer_backend_and_test_need_the_admin_grant_remotely",
+    "ax-mcp (unit, remote/server.rs): answer_backend_and_test_need_the_admin_grant",
+    "ax-mcp (unit, admin_tool.rs): answer_backend_and_test_rows_name_the_action_and_backend_only",
+    "ax-mcp tests/p13_admin_log.rs: answer_backend_is_an_admin_log_action",
+    "ax-mcp tests/rest_tools.rs: answer_backend_and_test_are_admin_only_on_both_transports",
+    "ax-policy remote_note: per_action_grants_are_named extended with ax_answer",
+    "ax-installer: removing_the_cli_surfaces_handles_the_model_wait_skill (and the existing removal test covers the skill path)",
+    "ax-bench env: pins_dsns_and_connection_passwords_are_redacted, the_build_commit_is_absent_or_a_commit_id",
+    "ax-bench gates: dirty_or_foreign_binary_artefacts_are_not_measured",
+    "ax-bench frozen: the_gate_file_check_fails_closed",
+    "ax-bench arms: an_error_on_any_repetition_is_kept",
+    "ax-bench tests/dataset_integrity.rs: cited_ids_match_whole_tokens_only, a_manifest_only_id_is_not_a_fixture_id"
+  ],
+  "checks_run": [
+    "rustfmt --check --edition 2021 on every edited Rust file (clean, except a formatting difference in crates/ax-mcp/src/remote/server.rs that HEAD already has)",
+    "bash -n scripts/release-gates.sh"
+  ],
+  "compile_risks": [
+    "New Capability field remote_admin_actions: any Capability literal outside ax-capability's cap() would fail to compile (none found).",
+    "rest_tools test asserts reply text 'Answers now come from' and isError for the admin test action; the exact wording may differ.",
+    "Integration tests assume ax_answer backend local writes its choice inside the isolated home.",
+    "The PIN name part also redacts names containing PIN (e.g. MAPPING, PINNED).",
+    "overhead.json and fallback.json change shape ({commit, build_commit, dirty, items}); older run directories no longer parse and are NOT_MEASURED.",
+    "Existing artefacts without build_commit or dirty are now NOT_MEASURED at the gates; a plain cargo build of ax-bench produces artefacts the gates refuse.",
+    "dataset_integrity whole-token rules were simulated on dev ids only; a held-out id that matched only as a substring would now fail every_cited_id_exists_in_the_fixture.",
+    "frozen test find_frozen(None) relies on the crate sitting two levels below the repository root.",
+    "ax-bench gates --inputs never exits 0 now; any caller expecting 0 from --inputs changes behaviour."
+  ],
+  "open": [
+    "Build and run the touched test targets (OD-33 forbade it here).",
+    "MRG-F04 stays a build-time check, as instructed."
+  ]
+}

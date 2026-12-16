@@ -9,7 +9,8 @@
 # <dir> holds the artefacts `ax-bench run --out <dir>` writes and `ax-bench gates --run` reads:
 #   run.json          `ax-bench run` output (R05 RunOutput)
 #   parity.json       transport parity (R06 ParityReport)
-#   overhead.json     disabled-mode A/B summaries (R06 AbSummary list)
+#   overhead.json     disabled-mode A/B summaries (R06 AbSummary list, with
+#                     its commit, build commit and dirty flag)
 #   leakage.json      leakage counts (arms and transports, R07)
 #   memory-bench.json new memory-bench results (written here when missing)
 #   tests.json        per-target test results (written here)
@@ -25,10 +26,17 @@
 # filesystem of the target directory (no number: refused); test binaries
 # are pruned after each step, inside the target directory only.
 #
-# --target-dir must end in `target` or contain `ax-bench` (never `/` or
-# $HOME); --i-know accepts another directory. --commit names the commit
-# under test (default: git rev-parse HEAD); tests.json records HEAD, and
-# `ax-bench gates` refuses any artefact of another commit. --cases <file>
+# --target-dir is checked before it is created: never `/`, $HOME or a
+# path inside the git work tree other than one under a directory named
+# `target` (no flag accepts those); otherwise it must end in `target` or
+# contain `ax-bench`, and --i-know accepts another directory. --commit
+# names the commit under test and must be HEAD (another commit exits 2:
+# the tests and the memory bench run on HEAD); `ax-bench gates` refuses any
+# artefact of another commit, of a dirty tree, or made by an ax-bench
+# built from another commit. Build ax-bench for `ax-bench run` with
+# AX_BENCH_BUILD_COMMIT="$(git rev-parse HEAD)" on a clean tree, as this
+# script builds it for the gates; without it its artefacts are
+# NOT_MEASURED. --cases <file>
 # is the case file of the run's split, for accuracy (AX_GATES_CASES works
 # too); the held-out file also needs AX_BENCH_HELDOUT=1 in the environment,
 # because ax-bench reads it only through its held-out guard.
@@ -38,8 +46,9 @@
 # HOME and no AX_HOME_DIR G6 is NOT_MEASURED, never a pass).
 #
 # Isolation: HOME, AX_HOME_DIR, USERPROFILE and every XDG_* directory point
-# inside the target directory; the AX global, usage and remote-runtime
-# paths and the other AX_* path overrides are unset or isolated; telemetry,
+# inside the target directory; every AX_* variable of the caller is unset
+# (an allow-list: only the ones this script sets remain, and
+# AX_BENCH_HELDOUT is passed to `ax-bench gates` alone); telemetry,
 # the update check, the watchdog and the IDE panel are off (the
 # repository's test-isolation rule).
 #
@@ -96,8 +105,15 @@ if [ -z "$commit" ]; then
   echo "no commit under test: pass --commit, or run inside a git work tree" >&2
   exit 2
 fi
-if [ -n "$commit_arg" ] && [ "$commit_arg" != "$head_commit" ]; then
-  echo "warning: --commit $commit_arg is not HEAD ($head_commit); artefacts of HEAD will be NOT_MEASURED" >&2
+# C01a-F03: the tests and the memory bench run on HEAD, so another commit
+# is an error, never a warning.
+if [ -n "$commit_arg" ]; then
+  resolved="$(git -C "$root" rev-parse --verify --quiet "$commit_arg^{commit}" 2>/dev/null || true)"
+  if [ -z "$resolved" ] || [ "$resolved" != "$head_commit" ]; then
+    echo "--commit $commit_arg is not HEAD ($head_commit); check out that commit first" >&2
+    exit 2
+  fi
+  commit="$resolved"
 fi
 # F10: the same dirty rule as ax-bench (`env::git_dirty_in`): tracked files only.
 dirty=false
@@ -105,11 +121,10 @@ if [ -n "$(git -C "$root" status --porcelain --untracked-files=no 2>/dev/null)" 
   dirty=true
 fi
 
-# S12, F06: the target directory must be a build directory.
+# S12, F06, C01a-F11: the target directory must be a build directory,
+# checked before anything is created.
 orig_home="${HOME:-}"
-mkdir -p "$run_dir" "$target_dir"
-run_dir="$(cd "$run_dir" && pwd)"
-target_dir="$(cd "$target_dir" && pwd -P)"
+target_dir="$(realpath -m -- "$target_dir")"
 home_real=""
 if [ -n "$orig_home" ] && [ -d "$orig_home" ]; then
   home_real="$(cd "$orig_home" && pwd -P)"
@@ -117,6 +132,22 @@ fi
 if [ "$target_dir" = "/" ] || { [ -n "$home_real" ] && [ "$target_dir" = "$home_real" ]; }; then
   echo "refusing --target-dir $target_dir: it is / or \$HOME" >&2
   exit 2
+fi
+# The source tree: any path inside the git work tree, unless one of its
+# components below the work tree is a directory named `target`.
+work_tree="$(git -C "$root" rev-parse --show-toplevel 2>/dev/null || true)"
+if [ -n "$work_tree" ]; then
+  work_tree="$(realpath -m -- "$work_tree")"
+  case "$target_dir/" in
+    "$work_tree"/*)
+      inside="${target_dir#"$work_tree"}"
+      case "$inside/" in
+        */target/*) ;;
+        *)
+          echo "refusing --target-dir $target_dir: it is inside the source tree $work_tree and not under a directory named 'target'" >&2
+          exit 2 ;;
+      esac ;;
+  esac
 fi
 case "$target_dir" in
   */target|*ax-bench*) ;;
@@ -126,6 +157,9 @@ case "$target_dir" in
       exit 2
     fi ;;
 esac
+mkdir -p "$run_dir" "$target_dir"
+run_dir="$(cd "$run_dir" && pwd)"
+target_dir="$(cd "$target_dir" && pwd -P)"
 logs="$run_dir/logs"
 mkdir -p "$logs"
 
@@ -133,6 +167,7 @@ mkdir -p "$logs"
 # directories are isolated under the target directory; cargo and rustup
 # keep the caller's homes.
 learned_home="${AX_GATES_LEARNED_HOME:-${AX_HOME_DIR:-$orig_home}}"
+heldout="${AX_BENCH_HELDOUT:-}"
 if [ -z "$learned_home" ]; then
   # S13: no home at all. A relative path is refused by the G6 scan, so G6
   # is NOT_MEASURED; an empty value would fall back to the isolated home
@@ -141,28 +176,22 @@ if [ -z "$learned_home" ]; then
 fi
 export CARGO_TARGET_DIR="$target_dir"
 export CARGO_INCREMENTAL=0
-export AX_SKIP_WEB_BUILD=1
 export CARGO_HOME="${CARGO_HOME:-$orig_home/.cargo}"
 export RUSTUP_HOME="${RUSTUP_HOME:-$orig_home/.rustup}"
 gates_home="$CARGO_TARGET_DIR/release-gates-home"
 mkdir -p "$gates_home"
 chmod 700 "$gates_home"
+
+# S11, C01a-F07: an allow-list. Every AX_* variable and every XDG
+# directory of the caller is unset; the script sets the ones it needs
+# below. AX_BENCH_HELDOUT is kept aside for `ax-bench gates` alone.
+while IFS= read -r name; do
+  unset "$name"
+done < <(compgen -e | grep -E '^(AX_|XDG_)' || true)
 export HOME="$gates_home"
 export AX_HOME_DIR="$gates_home"
 export USERPROFILE="$gates_home"
-
-# S11: no AX path override and no XDG directory of the caller leaks in.
-for name in AX_REMOTE_RUNTIME_DIR AX_INTELLIGENCE_DB AX_ADMIN_HOME AX_STACK_DIR \
-  AX_PROJECT_HISTORY_STORE AX_SHARE_SECRET_STORE AX_INTELLIGENCE_SECRET_STORE \
-  AX_ADMIN_SECRET_STORE AX_CHAT_SOURCES_HOME AX_READ_GUARD_STATE AX_EVAL_MEMORY_DB \
-  AX_EVAL_USAGE_DB AX_MEASURE_DB AX_PQ_DB AX_RECONCILE_DB AX_REPAIR_DB \
-  AX_REPAIR_USAGE_DB AX_SLIM_INSTALL_DIR AX_WEB_DIST AX_CURSOR_STATE_VSCDB \
-  AX_UPGRADE_DB_OUT AX_MCP_TOOLS; do
-  unset "$name"
-done
-while IFS= read -r name; do
-  unset "$name"
-done < <(compgen -e | grep '^XDG_' || true)
+export AX_SKIP_WEB_BUILD=1
 export XDG_CONFIG_HOME="$gates_home/.config"
 export XDG_DATA_HOME="$gates_home/.local/share"
 export XDG_CACHE_HOME="$gates_home/.cache"
@@ -389,7 +418,14 @@ if [ "$skip_build" -eq 0 ]; then
 
   # The gate evaluator.
   disk_guard 30 || exit 2
-  (cd "$root" && cargo build --locked --release -p ax-bench) >"$logs/ax-bench-build.log" 2>&1 || {
+  # C01a-F09: the binary records the commit it was built from, only when
+  # the tree is clean (a dirty build is not that commit).
+  build_commit=""
+  if [ "$dirty" = false ]; then
+    build_commit="$head_commit"
+  fi
+  (cd "$root" && AX_BENCH_BUILD_COMMIT="$build_commit" cargo build --locked --release -p ax-bench) \
+    >"$logs/ax-bench-build.log" 2>&1 || {
     echo "building ax-bench failed (see $logs/ax-bench-build.log)" >&2
     exit 2
   }
@@ -421,7 +457,11 @@ if [ -n "$cases_file" ]; then
 fi
 
 set +e
-(cd "$root" && "$bench" "${gate_args[@]}")
+if [ -n "$heldout" ]; then
+  (cd "$root" && AX_BENCH_HELDOUT="$heldout" "$bench" "${gate_args[@]}")
+else
+  (cd "$root" && "$bench" "${gate_args[@]}")
+fi
 code=$?
 set -e
 exit "$code"

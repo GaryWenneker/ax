@@ -149,9 +149,17 @@ pub fn not_remote() -> Vec<&'static str> {
 }
 
 /// Whether a remotely served tool has actions that need different grants
-/// than its tier's default (deferred actions left out).
+/// than its tier's default (deferred actions left out), or actions the
+/// registry keeps for the admin grant remotely (OD-40,
+/// `Capability::remote_admin_actions`).
 fn per_action(cap: &Capability, feature_enabled: &dyn Fn(&str) -> bool) -> bool {
-    if !built(cap, feature_enabled) || cap.actions.is_empty() {
+    if !built(cap, feature_enabled) {
+        return false;
+    }
+    if !cap.remote_admin_actions.is_empty() {
+        return true;
+    }
+    if cap.actions.is_empty() {
         return false;
     }
     let actions: Vec<&ActionSpec> = cap
@@ -376,6 +384,8 @@ mod tests {
         let per_action = sentence(&note, "Actions that need another grant");
         assert!(per_action.contains("`ax_learned_memory`"), "{per_action}");
         assert!(per_action.contains("`ax_offline`"), "{per_action}");
+        // OD-40: `ax_answer` `backend` and `test` need the admin grant.
+        assert!(per_action.contains("`ax_answer`"), "{per_action}");
         // A tool whose actions all need the tier's grant is not named.
         assert!(!per_action.contains("`ax_specs`"), "{per_action}");
         assert!(!per_action.contains("`ax_session`"), "{per_action}");

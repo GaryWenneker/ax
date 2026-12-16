@@ -375,8 +375,10 @@ pub async fn run_arm(spec: &ArmSpec, ctx: &ArmContext<'_>, case: &Case) -> ArmRu
 /// Runs every arm of `specs` on `case` `ctx.repetitions` times (at least
 /// once), round-robin: repetition `r` calls the arms in order starting at
 /// `(rotation + r) % specs.len()`. Each arm's first answer is scored and
-/// its median latency reported, with the first (cold) call next to it.
-/// Returns one [`ArmRun`] per spec, in `specs` order.
+/// its median latency reported, with the first (cold) call next to it. An
+/// error on any later repetition is the arm's error too, so it counts in
+/// `run.arm_errors` (C01a-F10). Returns one [`ArmRun`] per spec, in
+/// `specs` order.
 pub async fn run_arms_round_robin(
     specs: &[&ArmSpec],
     ctx: &ArmContext<'_>,
@@ -389,6 +391,7 @@ pub async fn run_arms_round_robin(
     }
     let repetitions = ctx.repetitions.max(1) as usize;
     let mut first: Vec<Option<Result<Delivery, String>>> = (0..n).map(|_| None).collect();
+    let mut later_errors: Vec<Option<String>> = vec![None; n];
     let mut samples: Vec<Vec<f64>> = vec![Vec::with_capacity(repetitions); n];
     let mut positions: Vec<Vec<u32>> = vec![Vec::with_capacity(repetitions); n];
     for repetition in 0..repetitions {
@@ -399,14 +402,17 @@ pub async fn run_arms_round_robin(
             let result = deliver(specs[index], ctx, case).await;
             samples[index].push(started.elapsed().as_secs_f64() * 1000.0);
             positions[index].push(step as u32);
-            if first[index].is_none() {
-                first[index] = Some(result);
-            }
+            record_repetition(
+                &mut first[index],
+                &mut later_errors[index],
+                repetition,
+                result,
+            );
         }
     }
     let mut runs = Vec::with_capacity(n);
     for (index, spec) in specs.iter().enumerate() {
-        let run = finish_run(
+        let mut run = finish_run(
             spec,
             ctx,
             case,
@@ -415,9 +421,31 @@ pub async fn run_arms_round_robin(
             std::mem::take(&mut positions[index]),
         )
         .await;
+        if run.error.is_none() {
+            run.error = later_errors[index].take();
+        }
         runs.push(run);
     }
     runs
+}
+
+/// Keeps an arm's first result, which is scored, and the first error of a
+/// later repetition (C01a-F10).
+fn record_repetition<T>(
+    first: &mut Option<Result<T, String>>,
+    later_error: &mut Option<String>,
+    repetition: usize,
+    result: Result<T, String>,
+) {
+    match first {
+        None => *first = Some(result),
+        Some(_) => {
+            if let Err(error) = result {
+                later_error
+                    .get_or_insert_with(|| format!("repetition {}: {error}", repetition + 1));
+            }
+        }
+    }
 }
 
 /// Scores the first answer of one arm and summarises its latency samples.
@@ -867,6 +895,26 @@ async fn code_graph_delivery(ctx: &ArmContext<'_>, case: &Case) -> Result<Delive
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_error_on_any_repetition_is_kept() {
+        let mut first = None;
+        let mut later = None;
+        record_repetition(&mut first, &mut later, 0, Ok::<u32, String>(1));
+        record_repetition(&mut first, &mut later, 1, Ok(2));
+        assert_eq!(first, Some(Ok(1)));
+        assert_eq!(later, None);
+        record_repetition(&mut first, &mut later, 2, Err("boom".into()));
+        record_repetition(&mut first, &mut later, 3, Err("later".into()));
+        assert_eq!(first, Some(Ok(1)));
+        assert_eq!(later.as_deref(), Some("repetition 3: boom"));
+        // A first error stays the first result.
+        let mut first = None;
+        let mut later = None;
+        record_repetition(&mut first, &mut later, 0, Err::<u32, String>("cold".into()));
+        assert_eq!(first, Some(Err("cold".to_string())));
+        assert_eq!(later, None);
+    }
 
     #[test]
     fn preregistered_arms_are_fixed_and_non_learned() {

@@ -746,6 +746,11 @@ fn capability_row(
         if let Some(feature) = cap.feature {
             row.insert("feature".into(), json!(feature));
         }
+        // OD-40: actions that need the admin grant remotely although the
+        // tool's tier does not (`ax_answer` `backend` and `test`).
+        if !cap.remote_admin_actions.is_empty() {
+            row.insert("adminActions".into(), json!(cap.remote_admin_actions));
+        }
         row.insert(
             "errors".into(),
             json!(cap

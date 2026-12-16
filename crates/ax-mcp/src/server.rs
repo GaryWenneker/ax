@@ -133,7 +133,11 @@ pub async fn run_stdio_server(
     // supervises first: `main` then calls `std::process::exit`, which runs
     // no destructor of the runner (P08-R06-F01, P08-C01-N01). Declared
     // after the engine, so it runs before the engine is dropped. Every
-    // return below (stdin closed, a read or write error) drops it.
+    // return below (stdin closed, a read or write error) drops it. Stdin is
+    // read on the `ax-stdin` thread (below) and reaches the loop over a
+    // channel: end of input, a read error the thread already forwarded,
+    // and a disconnected channel (the thread ended) all return through
+    // this guard too.
     let _stop_training = StopTrainingOnExit;
     // Lines from stdin on a thread, so the loop can poll the answer model while it waits
     // for the client's answer to a question (see `elicit`).

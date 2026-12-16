@@ -199,6 +199,10 @@ pub struct RunOutput {
     /// Uncommitted changes to tracked files at run time.
     #[serde(default)]
     pub dirty: Option<bool>,
+    /// The commit the `ax-bench` binary was built from
+    /// ([`crate::env::build_commit`]); it must equal `commit` (C01a-F09).
+    #[serde(default)]
+    pub build_commit: Option<String>,
     /// Fixture record id -> project, visibility and owner: what G3 derives
     /// the real leaks from (OD-39), never the cases' `forbidden` lists.
     #[serde(default)]
@@ -421,6 +425,7 @@ pub async fn run_cases(
         run_resources: None,
         commit: None,
         dirty: None,
+        build_commit: None,
         record_index: record_index(fixture),
     })
 }

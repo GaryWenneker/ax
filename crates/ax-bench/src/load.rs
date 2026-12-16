@@ -236,7 +236,7 @@ pub fn verify_manifest(root: &Path, manifest: &FixtureManifest) -> Result<(), Lo
 // ---------------------------------------------------------------------------
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use anyhow::Context as _;
 use serde::{Deserialize, Serialize};
@@ -1271,13 +1271,18 @@ fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
 
 // --- Materialisation --------------------------------------------------------
 
+/// The directory of [`bench_home`]; dropped (and so removed) by
+/// [`release_bench_home`] (C01a-F05).
+static BENCH_HOME_DIR: Mutex<Option<tempfile::TempDir>> = Mutex::new(None);
+
 /// The temporary HOME every materialisation shares: `AX_HOME_DIR` points at
 /// it and `ax_core`'s global policy database is redirected into it, so a
 /// run never reads or writes the user's `~/.ax`. Created once per process
 /// (environment variables are process-wide); call it before starting
-/// threads, as `ax-bench run` does. Never removed while the process runs.
+/// threads, as `ax-bench run` does. It lives until [`release_bench_home`]
+/// (or the [`BenchHomeGuard`]) removes it.
 pub fn bench_home() -> anyhow::Result<&'static Path> {
-    static HOME: OnceLock<Result<tempfile::TempDir, String>> = OnceLock::new();
+    static HOME: OnceLock<Result<PathBuf, String>> = OnceLock::new();
     let home = HOME.get_or_init(|| {
         let dir = tempfile::Builder::new()
             .prefix("ax-bench-home-")
@@ -1287,11 +1292,43 @@ pub fn bench_home() -> anyhow::Result<&'static Path> {
         std::fs::create_dir_all(&ax_dir).map_err(|e| format!("temporary HOME: {e}"))?;
         std::env::set_var("AX_HOME_DIR", dir.path());
         ax_core::override_global_db_path(Some(ax_dir.join("global.db")));
-        Ok(dir)
+        let path = dir.path().to_path_buf();
+        *BENCH_HOME_DIR.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir);
+        Ok(path)
     });
     match home {
-        Ok(dir) => Ok(dir.path()),
+        Ok(path) => Ok(path.as_path()),
         Err(message) => Err(anyhow::anyhow!("{message}")),
+    }
+}
+
+/// Removes the directory of [`bench_home`], if any. Later calls of
+/// [`bench_home`] still return the (now removed) path, so call this only
+/// when the run is over.
+pub fn release_bench_home() {
+    let dir = BENCH_HOME_DIR
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+    if let Some(dir) = dir {
+        let _ = dir.close();
+    }
+}
+
+/// Calls [`release_bench_home`] when dropped; `ax-bench run` holds one for
+/// the whole run, as it holds the transport `IsolationGuard`.
+#[derive(Debug, Default)]
+pub struct BenchHomeGuard(());
+
+impl BenchHomeGuard {
+    pub fn new() -> Self {
+        Self(())
+    }
+}
+
+impl Drop for BenchHomeGuard {
+    fn drop(&mut self) {
+        release_bench_home();
     }
 }
 

@@ -97,6 +97,7 @@ fn run(arms: Vec<ArmResult>, scores: Vec<CaseScore>) -> RunOutput {
         run_resources: None,
         commit: None,
         dirty: None,
+        build_commit: None,
         record_index: BTreeMap::new(),
     }
 }

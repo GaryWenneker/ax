@@ -649,10 +649,12 @@ conflict id. `ax_seeding` writes are logged under `seeding.*` with the
 action only; a dry run (an `import`, `remove_internal` or `repair` with
 `dryRun`) writes nothing and is not logged.
 
-**Scope.** The admin log holds exactly four kinds of rows: settings changes
+**Scope.** The admin log holds exactly five kinds of rows: settings changes
 (`settings.*`), seeding writes (`seeding.*`), learned-memory admin actions
-(`learned_memory.*`) and refused `ax_admin` calls (`admin.denied`); the
-first three include their refusals (`*.denied`). Other audit events are not
+(`learned_memory.*`), refused `ax_admin` calls (`admin.denied`), and the
+answer backend's `backend` and `test` actions over remote MCP and REST
+(`answer.*`, with the action and the backend name only; owner decision
+OD-40). All but `admin.denied` include their refusals (`*.denied`). Other audit events are not
 in it: plugin installs and refusals, policy review, share and pack actions,
 access changes, server stop and sign-in stay in the machine's security
 audit only. The call log (`ax_logs`) is separate and never holds these

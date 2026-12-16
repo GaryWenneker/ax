@@ -21,6 +21,7 @@ export const ADMIN_LOG_SUBJECTS: readonly { id: string; label: string }[] = [
   { id: 'seeding', label: 'Seeding' },
   { id: 'learned_memory', label: 'Learned memory' },
   { id: 'admin', label: 'Admin views' },
+  { id: 'answer', label: 'Answer backend' },
 ];
 
 /** The filters of the log, as the page holds them. Empty text is no filter. */

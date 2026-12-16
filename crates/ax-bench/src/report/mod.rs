@@ -41,6 +41,7 @@ use serde_json::Value as Json;
 use crate::answer::{AnswerMetrics, EXECUTIVE_METRICS, EXECUTIVE_NOT_MEASURED_REASON};
 use crate::arms::{ArmId, PREREGISTERED_ARMS};
 use crate::env::Environment;
+use crate::env::{Provenance, Stamped};
 use crate::fallback::FallbackMeasurement;
 use crate::frozen::{self, AgreementRow, Frozen, FrozenHashRow};
 use crate::gates::{self, GatesReport, LeakageArtefact};
@@ -343,6 +344,35 @@ fn read_optional<T: serde::de::DeserializeOwned>(
     }
 }
 
+/// Whether an artefact comes from the same `ax-bench run` as `run.json`:
+/// the same measured commit, build commit and dirty flag (C01a-F02). One
+/// that does not is left out, so its section is NOT_MEASURED, and noted.
+pub fn same_run(
+    run: &RunOutput,
+    provenance: &Provenance,
+    what: &str,
+    notes: &mut Vec<String>,
+) -> bool {
+    let same_commit = match (&run.commit, &provenance.commit) {
+        (Some(a), Some(b)) => gates::same_commit(a, b),
+        _ => false,
+    };
+    if same_commit && run.build_commit == provenance.build_commit && run.dirty == provenance.dirty {
+        return true;
+    }
+    notes.push(format!(
+        "{what}: records commit {:?}, build commit {:?}, dirty {:?}; run.json records {:?}, \
+         {:?}, {:?}; not the same run, left out (C01a-F02)",
+        provenance.commit,
+        provenance.build_commit,
+        provenance.dirty,
+        run.commit,
+        run.build_commit,
+        run.dirty
+    ));
+    false
+}
+
 /// Reads every artefact of `run_dir` (fixed names, see [`gates`] and the
 /// constants here), `coding` (the previously-seen coding set) and `gate_file`
 /// (hashed only). `run.json` is required.
@@ -359,6 +389,28 @@ pub fn load_inputs(
         serde_json::from_str(&text)
             .map_err(|e| anyhow::anyhow!("parsing {}: {e}", run_path.display()))?
     };
+    // C01a-F02: each of these records its provenance; one of another run
+    // is left out.
+    let rest_forbidden =
+        read_optional::<RestForbiddenOutcome>(&run_dir.join(REST_FORBIDDEN_FILE), &mut notes)
+            .filter(|outcome| {
+                let provenance = Provenance {
+                    commit: outcome.commit.clone(),
+                    build_commit: outcome.build_commit.clone(),
+                    dirty: outcome.dirty,
+                };
+                same_run(&run, &provenance, REST_FORBIDDEN_FILE, &mut notes)
+            });
+    let overhead =
+        read_optional::<Stamped<Vec<AbSummary>>>(&run_dir.join(gates::OVERHEAD_FILE), &mut notes)
+            .filter(|stamped| same_run(&run, &stamped.provenance, gates::OVERHEAD_FILE, &mut notes))
+            .map(|stamped| stamped.items);
+    let fallback = read_optional::<Stamped<Vec<FallbackMeasurement>>>(
+        &run_dir.join(FALLBACK_FILE),
+        &mut notes,
+    )
+    .filter(|stamped| same_run(&run, &stamped.provenance, FALLBACK_FILE, &mut notes))
+    .map(|stamped| stamped.items);
     let mut extra_hashes = BTreeMap::new();
     let mut gates_file_hash = None;
     if let Some(path) = gate_file {
@@ -373,9 +425,9 @@ pub fn load_inputs(
         environment: read_optional(&run_dir.join(ENVIRONMENT_FILE), &mut notes),
         report_environment: None,
         parity: read_optional(&run_dir.join(gates::PARITY_FILE), &mut notes),
-        rest_forbidden: read_optional(&run_dir.join(REST_FORBIDDEN_FILE), &mut notes),
-        overhead: read_optional(&run_dir.join(gates::OVERHEAD_FILE), &mut notes),
-        fallback: read_optional(&run_dir.join(FALLBACK_FILE), &mut notes),
+        rest_forbidden,
+        overhead,
+        fallback,
         leakage: read_optional(&run_dir.join(gates::LEAKAGE_FILE), &mut notes),
         gates: read_optional(&run_dir.join(gates::VERDICT_FILE), &mut notes),
         memory_bench: read_optional(&run_dir.join(gates::MEMORY_BENCH_FILE), &mut notes),
@@ -1417,6 +1469,7 @@ pub fn build_report(inputs: &ReportInputs) -> BenchReport {
                 run_resources: None,
                 commit: None,
                 dirty: None,
+                build_commit: None,
                 record_index: BTreeMap::new(),
             };
             &empty_run

@@ -12,7 +12,7 @@
 //! reasons of the empty categories (SV-F06) live here too, so the report,
 //! the README and the integrity test share one source.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context};
 use serde::{Deserialize, Serialize};
@@ -128,6 +128,36 @@ pub fn check_bytes(bytes: &[u8], frozen: &str, what: &str) -> anyhow::Result<Str
         );
     }
     Ok(computed)
+}
+
+/// The freeze `ax-bench gates` checks the gate file against: `given`, else
+/// [`FROZEN_FILE`] under the working directory, else the one next to this
+/// crate's source. `None` when none exists; the caller then refuses
+/// (C01a-F04).
+pub fn find_frozen(given: Option<&Path>) -> Option<PathBuf> {
+    if let Some(path) = given {
+        return Some(path.to_path_buf());
+    }
+    let candidates = [
+        PathBuf::from(FROZEN_FILE),
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(FROZEN_FILE),
+    ];
+    candidates.into_iter().find(|path| path.is_file())
+}
+
+/// Refuses a gate file unless the freeze records its hash and `bytes` have
+/// it: a freeze still at [`PLACEHOLDER`] is an error, never a pass
+/// (C01a-F04).
+pub fn check_gate_file(frozen: &Frozen, bytes: &[u8]) -> anyhow::Result<String> {
+    if frozen.gates_pending() {
+        bail!(
+            "FROZEN.json has no gate-file hash ({PLACEHOLDER}); the gate file cannot be checked \
+             against the freeze, refusing to judge"
+        );
+    }
+    check_bytes(bytes, &frozen.gates_v1, "gate file")
 }
 
 /// One row of the report's frozen-versus-computed table.
@@ -335,6 +365,22 @@ mod tests {
     use super::*;
 
     const FROZEN_JSON: &str = include_str!("../../../benchmarks/intelligence/FROZEN.json");
+
+    #[test]
+    fn the_gate_file_check_fails_closed() {
+        let mut frozen: Frozen = serde_json::from_str(FROZEN_JSON).expect("FROZEN.json parses");
+        let bytes = b"{}";
+        frozen.gates_v1 = PLACEHOLDER.to_string();
+        let error = check_gate_file(&frozen, bytes).unwrap_err().to_string();
+        assert!(error.contains(PLACEHOLDER), "{error}");
+        frozen.gates_v1 = hash_bytes(bytes);
+        assert!(check_gate_file(&frozen, bytes).is_ok());
+        assert!(check_gate_file(&frozen, b"{ }").is_err());
+        let given = Path::new("/no/such/FROZEN.json");
+        assert_eq!(find_frozen(Some(given)).as_deref(), Some(given));
+        // The repository's freeze is found next to the crate.
+        assert!(find_frozen(None).is_some());
+    }
 
     #[test]
     fn frozen_file_parses_and_documented_counts_add_up() {

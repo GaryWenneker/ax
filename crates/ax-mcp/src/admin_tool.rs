@@ -49,6 +49,12 @@ pub const SETTINGS_SUBJECT: &str = "settings";
 pub const SEEDING_SUBJECT: &str = "seeding";
 pub const LEARNED_MEMORY_SUBJECT: &str = "learned_memory";
 pub const ADMIN_SUBJECT: &str = "admin";
+/// `ax_answer` `backend` and `test` over remote MCP and REST (OD-40).
+pub const ANSWER_SUBJECT: &str = "answer";
+
+/// The answer backends an `answer.*` row may name: the values of the
+/// `ax_answer` schema's `backend` enum. Any other text is left out.
+const ANSWER_BACKENDS: [&str; 5] = ["local", "claude", "copilot", "codex", "cursor"];
 
 /// The `ax_seeding` writes that honour `dryRun`: with it they write nothing.
 const SEEDING_DRY_RUN_ACTIONS: [&str; 3] = ["import", "remove_internal", "repair"];
@@ -278,6 +284,7 @@ fn subject_of(name: &str) -> Option<&'static str> {
         "ax_settings" => Some(SETTINGS_SUBJECT),
         "ax_seeding" => Some(SEEDING_SUBJECT),
         "ax_learned_memory" => Some(LEARNED_MEMORY_SUBJECT),
+        "ax_answer" => Some(ANSWER_SUBJECT),
         TOOL => Some(ADMIN_SUBJECT),
         _ => None,
     }
@@ -301,6 +308,10 @@ fn known_action(name: &str, args: &Value) -> &'static str {
             .iter()
             .map(|a| a.name)
             .collect(),
+        // Only the actions the admin grant decides remotely (OD-40).
+        "ax_answer" => capability::get(name)
+            .map(|c| c.remote_admin_actions.to_vec())
+            .unwrap_or_default(),
         _ => Vec::new(),
     };
     match given {
@@ -320,7 +331,9 @@ fn known_action(name: &str, args: &Value) -> &'static str {
 /// - `ax_seeding` writes: the action;
 /// - the six `ax_learned_memory` admin actions: the action and the job,
 ///   dataset or conflict id (an id-shaped value only), never a dry run;
-/// - `ax_learned_memory` `sweep` (P14): the action and its counts only.
+/// - `ax_learned_memory` `sweep` (P14): the action and its counts only;
+/// - `ax_answer` `backend` and `test` (OD-40): the action and the backend,
+///   when it is one of the schema's names.
 ///
 /// `answer` is the tool's `structuredContent`, read only for the id of a
 /// job `train` started and the counts of a `sweep`. The caller decides
@@ -396,6 +409,19 @@ pub fn write_entry(
             }
             if let Some(conflict) = id(args.get("conflictId")) {
                 details.insert("conflict".into(), json!(conflict));
+            }
+        }
+        "ax_answer" => {
+            if !capability::remote_admin_action(name, Some(action)) {
+                return None;
+            }
+            if let Some(backend) = args
+                .get("backend")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|backend| ANSWER_BACKENDS.contains(backend))
+            {
+                details.insert("backend".into(), json!(backend));
             }
         }
         _ => return None,
@@ -895,6 +921,50 @@ mod tests {
             write_entry("ax_learned_memory", &json!({"action": "status"}), None, "p").is_none()
         );
         assert!(write_entry("ax_remember", &json!({"action": "save"}), None, "p").is_none());
+    }
+
+    /// OD-40: `ax_answer` `backend` and `test` leave an `answer.*` row with
+    /// the action and a known backend name only; its other actions leave
+    /// none, and a refusal is `answer.denied`.
+    #[test]
+    fn answer_backend_and_test_rows_name_the_action_and_backend_only() {
+        let secret = "sk-secret-value";
+        let backend = write_entry(
+            "ax_answer",
+            &json!({"action": "backend", "backend": "codex", "question": secret}),
+            Some(&json!({"chosen": "codex", "text": secret})),
+            "p",
+        )
+        .unwrap();
+        assert_eq!(backend.subject_type, ANSWER_SUBJECT);
+        assert_eq!(backend.event, "answer.backend");
+        assert_eq!(
+            backend.details,
+            json!({"project": "p", "action": "backend", "backend": "codex"})
+        );
+        let test = write_entry(
+            "ax_answer",
+            &json!({"action": "test", "backend": secret}),
+            None,
+            "p",
+        )
+        .unwrap();
+        assert_eq!(test.event, "answer.test");
+        assert!(test.details.get("backend").is_none(), "{}", test.details);
+        for read in ["status", "start", "poll", "backends"] {
+            assert!(
+                write_entry("ax_answer", &json!({"action": read}), None, "p").is_none(),
+                "{read}"
+            );
+        }
+        let denied = denied_entry("ax_answer", &json!({"action": "backend"}), "p").unwrap();
+        assert_eq!(denied.event, "answer.denied");
+        assert_eq!(denied.details["action"], "backend");
+        let odd = denied_entry("ax_answer", &json!({"action": secret}), "p").unwrap();
+        assert_eq!(odd.details["action"], "other");
+        for entry in [backend, test, denied, odd] {
+            assert!(!entry.details.to_string().contains(secret));
+        }
     }
 
     /// P14 decision 4 (T14): a `sweep` leaves one row with the action and

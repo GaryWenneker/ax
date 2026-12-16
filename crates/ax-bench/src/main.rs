@@ -81,7 +81,10 @@ enum Command {
         /// The gate file (`benchmarks/intelligence/gates-v1.json`).
         #[arg(long)]
         gates: PathBuf,
-        /// Ready inputs JSON (`GateInputs`); not with `--run`.
+        /// Ready inputs JSON (`GateInputs`); not with `--run`. Test-only:
+        /// no artefact is checked against a commit, so the verdicts are
+        /// marked `untrusted` and the exit is never 0 (1 when blocked,
+        /// else 2).
         #[arg(long, conflicts_with = "run")]
         inputs: Option<PathBuf>,
         /// The run directory: run.json, parity.json, overhead.json,
@@ -116,8 +119,9 @@ enum Command {
         #[arg(long)]
         commit: Option<String>,
         /// The dataset freeze (default: benchmarks/intelligence/FROZEN.json
-        /// when present): a gate file whose hash differs from the frozen
-        /// one is refused (SV-F03).
+        /// under the working directory, else next to the crate): a gate
+        /// file whose hash differs from the frozen one is refused (SV-F03);
+        /// no freeze, or a placeholder hash, exits 2 (C01a-F04).
         #[arg(long)]
         frozen: Option<PathBuf>,
     },
@@ -199,28 +203,25 @@ fn dispatch(command: Command) -> anyhow::Result<ExitCode> {
             if let Err(problem) = file.validate() {
                 anyhow::bail!("gate file {}: {problem}", gates_path.display());
             }
-            // SV-F03: the gate file must be the frozen one.
-            match frozen_path.or_else(|| existing_file(frozen::FROZEN_FILE)) {
-                Some(path) => {
-                    let frozen = Frozen::load(&path)?;
-                    if frozen.gates_pending() {
-                        eprintln!(
-                            "ax-bench gates: {} has no gate-file hash yet ({}); gate file \
-                             not checked against the freeze",
-                            path.display(),
-                            frozen::PLACEHOLDER
-                        );
-                    } else {
-                        let bytes = std::fs::read(&gates_path)
-                            .with_context(|| format!("reading {}", gates_path.display()))?;
-                        frozen::check_bytes(&bytes, &frozen.gates_v1, "gate file")?;
-                    }
-                }
-                None => eprintln!(
-                    "ax-bench gates: no FROZEN.json; gate file not checked against the freeze"
-                ),
-            }
+            // SV-F03, C01a-F04: the gate file must be the frozen one; no
+            // freeze, or one still at the placeholder, is an error (exit 2).
+            let frozen_path = frozen::find_frozen(frozen_path.as_deref()).context(
+                "no FROZEN.json found (pass --frozen); the gate file cannot be checked against \
+                 the freeze",
+            )?;
+            let frozen = Frozen::load(&frozen_path)?;
+            let bytes = std::fs::read(&gates_path)
+                .with_context(|| format!("reading {}", gates_path.display()))?;
+            frozen::check_gate_file(&frozen, &bytes)
+                .with_context(|| format!("freeze {}", frozen_path.display()))?;
+            // C01a-F03: the commit judged, and the binary judging it.
+            let build_commit = env::build_commit();
+            let untrusted = inputs.is_some();
+            let mut judged = None;
             let inputs: GateInputs = match (&inputs, &run) {
+                // Test-only: a hand-made inputs file checks no artefact
+                // against a commit, so its verdicts are marked untrusted and
+                // never exit 0.
                 (Some(path), _) => read_json(path)?,
                 (None, Some(dir)) => {
                     let mut paths = gates::ArtefactPaths::in_run_dir(dir);
@@ -244,6 +245,16 @@ fn dispatch(command: Command) -> anyhow::Result<ExitCode> {
                         .context(
                             "no commit under test: pass --commit, or run inside a git work tree",
                         )?;
+                    // The binary must be built from the commit it judges.
+                    if let Some(build) = &build_commit {
+                        if !gates::same_commit(build, &expected) {
+                            anyhow::bail!(
+                                "ax-bench was built from {build}, not the commit under test \
+                                 {expected}; rebuild it from that commit"
+                            );
+                        }
+                    }
+                    judged = Some(expected.clone());
                     paths.expected_commit = Some(expected);
                     let collected = gates::collect_inputs(&paths);
                     for note in &collected.notes {
@@ -256,7 +267,10 @@ fn dispatch(command: Command) -> anyhow::Result<ExitCode> {
                 }
                 (None, None) => anyhow::bail!("give --run <dir> or --inputs <file>"),
             };
-            let report = gates::evaluate(&file, &inputs);
+            let mut report = gates::evaluate(&file, &inputs);
+            report.commit = judged;
+            report.ax_bench_build_commit = build_commit;
+            report.untrusted = untrusted;
             let text = serde_json::to_string_pretty(&report)?;
             let table = gates::render_table(&report);
             match out.or_else(|| run.as_ref().map(|dir| dir.join(gates::VERDICT_FILE))) {
@@ -273,6 +287,12 @@ fn dispatch(command: Command) -> anyhow::Result<ExitCode> {
             }
             Ok(if report.blocked {
                 ExitCode::from(1)
+            } else if report.untrusted {
+                eprintln!(
+                    "ax-bench gates: verdicts from --inputs are untrusted (test-only); not a \
+                     release verdict"
+                );
+                ExitCode::from(2)
             } else {
                 ExitCode::SUCCESS
             })
@@ -366,8 +386,23 @@ fn run_command(args: RunArgs) -> anyhow::Result<ExitCode> {
     let manifest = load::load_manifest(&manifest_path)?;
     load::verify_manifest(&args.fixture, &manifest)?;
     let fixture = load::load_fixture(&args.fixture, &manifest)?;
+    // C01a-F09: a binary built from another commit than the tree it
+    // measures is refused; one built without AX_BENCH_BUILD_COMMIT runs,
+    // but its artefacts are NOT_MEASURED at the gates.
+    let build_commit = env::build_commit();
+    if let (Some(build), Some(head)) = (&build_commit, env::git_commit()) {
+        if !gates::same_commit(build, &head) {
+            anyhow::bail!(
+                "ax-bench was built from {build}, but HEAD is {head}; rebuild it from HEAD \
+                 (scripts/release-gates.sh does)"
+            );
+        }
+    }
     std::fs::create_dir_all(&args.out)
         .with_context(|| format!("creating {}", args.out.display()))?;
+    // Removes the temporary HOME when the run ends (C01a-F05). Declared
+    // before `home` and the runtime, so it drops after both.
+    let _home_guard = load::BenchHomeGuard::new();
     // Both set process environment, so both run before any thread starts
     // (R06-F6). `bench_home` first: when parity runs, `isolate_process`
     // then points AX_HOME_DIR and the global database at its own temporary
@@ -384,6 +419,11 @@ fn run_command(args: RunArgs) -> anyhow::Result<ExitCode> {
     // S09: every artefact records the commit it measured.
     let commit = env::git_commit().or_else(|| environment.commit.clone());
     let dirty = env::git_dirty().or(environment.dirty);
+    let provenance = env::Provenance {
+        commit: commit.clone(),
+        build_commit: build_commit.clone(),
+        dirty,
+    };
     write_artefact(&args.out, report::ENVIRONMENT_FILE, &environment)?;
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -400,6 +440,7 @@ fn run_command(args: RunArgs) -> anyhow::Result<ExitCode> {
     output.synthetic = manifest.synthetic;
     output.commit = commit.clone();
     output.dirty = dirty;
+    output.build_commit = build_commit.clone();
     output
         .dataset_hashes
         .insert("manifest".into(), manifest_hash);
@@ -441,14 +482,21 @@ fn run_command(args: RunArgs) -> anyhow::Result<ExitCode> {
         ),
         transports: Vec::new(),
         commit: commit.clone(),
+        build_commit: build_commit.clone(),
+        dirty,
     };
 
     // Transport parity and REST forbidden.
     if args.parity {
-        let (mut parity, rest_forbidden, outputs, transport_denied, records) =
+        let (mut parity, mut rest_forbidden, outputs, transport_denied, records) =
             runtime.block_on(parity_run(args.ax_bin.as_deref()))?;
         leakage.transports = leakage::count_transports(&[], &outputs, &transport_denied, &records);
         parity.commit = commit.clone();
+        parity.build_commit = build_commit.clone();
+        parity.dirty = dirty;
+        rest_forbidden.commit = commit.clone();
+        rest_forbidden.build_commit = build_commit.clone();
+        rest_forbidden.dirty = dirty;
         write_artefact(&args.out, gates::PARITY_FILE, &parity)?;
         write_artefact(&args.out, report::REST_FORBIDDEN_FILE, &rest_forbidden)?;
     }
@@ -461,11 +509,20 @@ fn run_command(args: RunArgs) -> anyhow::Result<ExitCode> {
             args.overhead,
             args.fallback,
         ))?;
-        if let Some(summaries) = summaries {
-            write_artefact(&args.out, gates::OVERHEAD_FILE, &summaries)?;
+        // C01a-F02: both record where they came from.
+        if let Some(items) = summaries {
+            let stamped = env::Stamped {
+                provenance: provenance.clone(),
+                items,
+            };
+            write_artefact(&args.out, gates::OVERHEAD_FILE, &stamped)?;
         }
-        if let Some(measurements) = measurements {
-            write_artefact(&args.out, report::FALLBACK_FILE, &measurements)?;
+        if let Some(items) = measurements {
+            let stamped = env::Stamped {
+                provenance: provenance.clone(),
+                items,
+            };
+            write_artefact(&args.out, report::FALLBACK_FILE, &stamped)?;
         }
     }
 

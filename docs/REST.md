@@ -127,7 +127,7 @@ only read, so `GET` with query parameters runs them as well as `POST`:
 
 | Action | Arguments | Answer |
 |---|---|---|
-| `log` | `subjectType`, `event`, `before`, `limit` (1 to 200, default 50) | `rows`, newest first, and `next` (the `before` of the next page). The administrative actions of this project only: settings changes (the keys, never a value), seeding writes, learned-memory admin actions and refused admin calls. Operational rows (plugins, server, vault, sign-in) and the call log are never in it. |
+| `log` | `subjectType`, `event`, `before`, `limit` (1 to 200, default 50) | `rows`, newest first, and `next` (the `before` of the next page). The administrative actions of this project only: settings changes (the keys, never a value), seeding writes, learned-memory admin actions, the answer backend's `backend` and `test` actions (`answer.*`) and refused admin calls. Operational rows (plugins, server, vault, sign-in) and the call log are never in it. |
 | `governance` | none | The project's governance state file named by `ax.json` `governance.stateFile`, read only: phases, owner decisions and warnings. Without the setting the answer is `disabled` (ADR-010). Pink Gate is always `PAUSED`, from code, whatever the file says. |
 
 Any other action is `invalid` (400); there is no write path. A filter that
@@ -142,6 +142,21 @@ curl -sS "$AX_BASE_URL/v1/projects/<project>/tools/ax_admin?action=log&event=set
 `ax_settings`, which switches learned memory and the other settings, is
 called the same way with the admin grant; see
 [Learned memory](LEARNED_MEMORY.md#ax-admin).
+
+## Answer backend (`ax_answer` `backend` and `test`)
+
+`ax_answer` has no dedicated route: call
+`/v1/projects/{project}/tools/ax_answer` with `POST` and an `action`. Its
+actions read with any project grant, except two (owner decision OD-40):
+`backend` chooses the answer CLI of this machine for every project on it,
+and `test` runs a vendor CLI probe on the server. Over REST and remote MCP
+alike they need the **admin grant** on the project. A context or write
+credential gets 403 `unauthorised`, the same refusal as over remote MCP,
+and the refusal is written to the admin log (`answer.denied`); a call that
+succeeds is written as `answer.backend` or `answer.test`, with the backend
+name only. A client token never holds the admin grant. Discovery lists the
+two under `adminActions` of `ax_answer`, and the OpenAPI document under
+`x-ax-admin-actions`. Local MCP and the CLI (`ax answer`) are unchanged.
 
 ## Learned memory (`ax_learned_memory`)
 

@@ -298,6 +298,17 @@ pub struct GatesReport {
     pub gates: Vec<GateOutcome>,
     /// True when any gate blocks.
     pub blocked: bool,
+    /// The commit these verdicts judged (C01a-F03); set by `ax-bench gates`.
+    #[serde(default)]
+    pub commit: Option<String>,
+    /// The commit the judging `ax-bench` binary was built from.
+    #[serde(default)]
+    pub ax_bench_build_commit: Option<String>,
+    /// True when the verdicts come from a hand-made `--inputs` file: no
+    /// artefact was checked against the commit, so the verdicts never
+    /// release (C01a-F03).
+    #[serde(default)]
+    pub untrusted: bool,
 }
 
 /// Whether a gate of `kind` with `verdict` blocks the release: a blocking
@@ -417,6 +428,9 @@ pub fn evaluate(file: &GateFile, inputs: &GateInputs) -> GatesReport {
         gates_version: file.gates_version.clone(),
         gates,
         blocked,
+        commit: None,
+        ax_bench_build_commit: None,
+        untrusted: false,
     }
 }
 
@@ -434,6 +448,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value as Json;
 
 use crate::arms::ArmId;
+use crate::env::Stamped;
 use crate::leakage::{
     counts_for_g3, leak_kind, total_leaks, total_owner_only_hits, total_quality_hits, LeakageCount,
     TransportLeakageCount,
@@ -565,6 +580,12 @@ pub struct LeakageArtefact {
     /// The commit the run measured (S09).
     #[serde(default)]
     pub commit: Option<String>,
+    /// The commit the `ax-bench` binary was built from (C01a-F09).
+    #[serde(default)]
+    pub build_commit: Option<String>,
+    /// Uncommitted changes to tracked files at run time (C01a-F01).
+    #[serde(default)]
+    pub dirty: Option<bool>,
 }
 
 /// Where the collector looks. A `None` path is not measured.
@@ -693,6 +714,74 @@ fn fresh(expected: Option<&str>, found: Option<&str>, what: &str, notes: &mut Ve
     }
 }
 
+/// Who made an artefact, for [`trusted`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Maker<'a> {
+    /// `ax-bench run`: the binary's build commit must be recorded and equal
+    /// the measured commit (C01a-F09).
+    Bench(Option<&'a str>),
+    /// The script or `ax memory-bench`: built by cargo from the measured
+    /// tree, so only the commit and the dirty flag are checked.
+    Script,
+}
+
+/// [`fresh`], plus a clean tree (C01a-F01) and, for an artefact
+/// `ax-bench run` wrote, a binary built from the measured commit
+/// (C01a-F09). Each failure is noted, and the artefact is not measured.
+/// With no expected commit nothing is checked: only the `--inputs` path
+/// and in-process tests have none, and `--inputs` is untrusted.
+fn trusted(
+    expected: Option<&str>,
+    commit: Option<&str>,
+    maker: Maker<'_>,
+    dirty: Option<bool>,
+    what: &str,
+    notes: &mut Vec<String>,
+) -> bool {
+    if expected.is_none() {
+        return true;
+    }
+    if !fresh(expected, commit, what, notes) {
+        return false;
+    }
+    match dirty {
+        Some(false) => {}
+        Some(true) => {
+            notes.push(format!(
+                "{what}: measured a tree with uncommitted changes; not measured (C01a-F01)"
+            ));
+            return false;
+        }
+        None => {
+            notes.push(format!(
+                "{what}: records no dirty flag; not measured (C01a-F01)"
+            ));
+            return false;
+        }
+    }
+    if let Maker::Bench(build) = maker {
+        match (build, commit) {
+            (Some(build), Some(commit)) if same_commit(build, commit) => {}
+            (Some(build), _) => {
+                notes.push(format!(
+                    "{what}: ax-bench was built from {build}, not the measured commit; not \
+                     measured (C01a-F09)"
+                ));
+                return false;
+            }
+            (None, _) => {
+                notes.push(format!(
+                    "{what}: records no ax-bench build commit (build with \
+                     AX_BENCH_BUILD_COMMIT, as scripts/release-gates.sh does); not measured \
+                     (C01a-F09)"
+                ));
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// Collects every input from `paths`. Missing, unusable or stale artefacts
 /// leave their inputs out (NOT_MEASURED); the G6 code checks call the real
 /// APIs.
@@ -707,7 +796,14 @@ pub fn collect_inputs(paths: &ArtefactPaths) -> Collected {
                 "tests: schema_version {} (expected {TESTS_SCHEMA_VERSION}); not measured",
                 tests.schema_version
             ));
-        } else if fresh(expected, tests.commit.as_deref(), "tests", &mut notes) {
+        } else if trusted(
+            expected,
+            tests.commit.as_deref(),
+            Maker::Script,
+            tests.dirty,
+            "tests",
+            &mut notes,
+        ) {
             let (inputs, test_notes) = tests_inputs_with_notes(&tests);
             notes.extend(test_notes);
             for skipped in &tests.skipped_tests {
@@ -722,28 +818,45 @@ pub fn collect_inputs(paths: &ArtefactPaths) -> Collected {
     if let Some(parity) =
         read_artefact::<ParityReport>(paths.parity.as_deref(), "parity", &mut notes)
     {
-        if fresh(expected, parity.commit.as_deref(), "parity", &mut notes) {
+        if trusted(
+            expected,
+            parity.commit.as_deref(),
+            Maker::Bench(parity.build_commit.as_deref()),
+            parity.dirty,
+            "parity",
+            &mut notes,
+        ) {
             for (key, input) in parity_inputs(&parity) {
                 collected.put(key, input);
             }
         }
     }
 
-    let run = read_artefact::<RunOutput>(paths.run.as_deref(), "run", &mut notes)
-        .filter(|run| fresh(expected, run.commit.as_deref(), "run", &mut notes));
+    let run = read_artefact::<RunOutput>(paths.run.as_deref(), "run", &mut notes).filter(|run| {
+        trusted(
+            expected,
+            run.commit.as_deref(),
+            Maker::Bench(run.build_commit.as_deref()),
+            run.dirty,
+            "run",
+            &mut notes,
+        )
+    });
 
-    // overhead.json carries no commit of its own: it is accepted only next
-    // to a run.json of the commit under test (same `ax-bench run`).
-    if let Some(summaries) =
-        read_artefact::<Vec<AbSummary>>(paths.overhead.as_deref(), "overhead", &mut notes)
+    // overhead.json records its own provenance (C01a-F02).
+    if let Some(stamped) =
+        read_artefact::<Stamped<Vec<AbSummary>>>(paths.overhead.as_deref(), "overhead", &mut notes)
     {
-        if expected.is_some() && run.is_none() {
-            notes.push(
-                "overhead: no run.json of the commit under test next to it; not measured (S09)"
-                    .into(),
-            );
-        } else {
-            let (inputs, overhead_notes) = overhead_inputs(&summaries);
+        let provenance = &stamped.provenance;
+        if trusted(
+            expected,
+            provenance.commit.as_deref(),
+            Maker::Bench(provenance.build_commit.as_deref()),
+            provenance.dirty,
+            "overhead",
+            &mut notes,
+        ) {
+            let (inputs, overhead_notes) = overhead_inputs(&stamped.items);
             notes.extend(overhead_notes);
             for (key, input) in inputs {
                 collected.put(&key, input);
@@ -756,7 +869,14 @@ pub fn collect_inputs(paths: &ArtefactPaths) -> Collected {
     {
         let (inputs, leakage_notes) = leakage_inputs(&leakage);
         notes.extend(leakage_notes);
-        if fresh(expected, leakage.commit.as_deref(), "leakage", &mut notes) {
+        if trusted(
+            expected,
+            leakage.commit.as_deref(),
+            Maker::Bench(leakage.build_commit.as_deref()),
+            leakage.dirty,
+            "leakage",
+            &mut notes,
+        ) {
             for (key, input) in inputs {
                 collected.put(key, input);
             }
@@ -796,7 +916,15 @@ pub fn collect_inputs(paths: &ArtefactPaths) -> Collected {
     let new = read_artefact::<Json>(paths.memory_bench.as_deref(), "memory-bench", &mut notes)
         .filter(|new| {
             let commit = new.get("commit").and_then(Json::as_str);
-            fresh(expected, commit, "memory-bench", &mut notes)
+            let dirty = new.get("dirty").and_then(Json::as_bool);
+            trusted(
+                expected,
+                commit,
+                Maker::Script,
+                dirty,
+                "memory-bench",
+                &mut notes,
+            )
         });
     if let (Some(p01), Some(new)) = (p01, new) {
         match compare_coding(&p01, &new) {
@@ -1568,6 +1696,13 @@ pub fn render_table(report: &GatesReport) -> String {
         }
     }
     out.push_str(&format!(
+        "commit: {}\n",
+        report.commit.as_deref().unwrap_or("not recorded")
+    ));
+    if report.untrusted {
+        out.push_str("UNTRUSTED: verdicts from an --inputs file; never a release verdict\n");
+    }
+    out.push_str(&format!(
         "{}: {}\n",
         report.gates_version,
         if report.blocked {
@@ -2219,6 +2354,7 @@ mod tests {
             run_resources: None,
             commit: Some("0123456789abcdef".into()),
             dirty: Some(false),
+            build_commit: Some("0123456789abcdef".into()),
             record_index: BTreeMap::from([
                 ("alpha-stale".to_string(), facts("alpha")),
                 ("beta-1".to_string(), facts("beta")),
@@ -2342,6 +2478,87 @@ mod tests {
         assert!(same_commit("0123456789abcdef", "0123456"));
         assert!(!same_commit("0123456789abcdef", "012345"));
         assert!(!same_commit("", ""));
+    }
+
+    #[test]
+    fn dirty_or_foreign_binary_artefacts_are_not_measured() {
+        let measured = |run: &RunOutput, note: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            write(
+                &dir.path().join(RUN_FILE),
+                &serde_json::to_string(run).unwrap(),
+            );
+            let mut paths = ArtefactPaths::in_run_dir(dir.path());
+            paths.p01_memory_bench = None;
+            paths.expected_commit = Some("0123456789abcdef".into());
+            let collected = collect_inputs(&paths);
+            if !note.is_empty() {
+                assert!(
+                    collected.notes.iter().any(|n| n.contains(note)),
+                    "{:?}",
+                    collected.notes
+                );
+            }
+            collected.inputs.values.contains_key("run.arm_errors")
+        };
+        let clean = tiny_run(&["alpha-stale"], None);
+        assert!(measured(&clean, ""));
+        // C01a-F01: a dirty tree, or no dirty flag.
+        let mut dirty = clean.clone();
+        dirty.dirty = Some(true);
+        assert!(!measured(&dirty, "uncommitted changes"));
+        dirty.dirty = None;
+        assert!(!measured(&dirty, "no dirty flag"));
+        // C01a-F09: a binary of another commit, or of an unknown one.
+        let mut foreign = clean.clone();
+        foreign.build_commit = Some("fedcba9876543210".into());
+        assert!(!measured(&foreign, "was built from"));
+        foreign.build_commit = None;
+        assert!(!measured(&foreign, "no ax-bench build commit"));
+
+        // overhead.json: its own provenance, not the run's (C01a-F02).
+        let dir = tempfile::tempdir().unwrap();
+        let stamped = |dirty: bool| {
+            serde_json::json!({
+                "commit": "0123456789abcdef",
+                "build_commit": "0123456789abcdef",
+                "dirty": dirty,
+                "items": [],
+            })
+            .to_string()
+        };
+        let mut paths = ArtefactPaths::in_run_dir(dir.path());
+        paths.p01_memory_bench = None;
+        paths.expected_commit = Some("0123456789abcdef".into());
+        write(&dir.path().join(OVERHEAD_FILE), &stamped(true));
+        let collected = collect_inputs(&paths);
+        assert!(
+            collected
+                .notes
+                .iter()
+                .any(|n| n.starts_with("overhead:") && n.contains("uncommitted")),
+            "{:?}",
+            collected.notes
+        );
+        write(&dir.path().join(OVERHEAD_FILE), &stamped(false));
+        let collected = collect_inputs(&paths);
+        assert!(
+            !collected.notes.iter().any(|n| n.starts_with("overhead:")
+                && (n.contains("not measured (C01a") || n.contains("not parsed"))),
+            "{:?}",
+            collected.notes
+        );
+        // The old bare list has no provenance and is not read.
+        write(&dir.path().join(OVERHEAD_FILE), "[]");
+        let collected = collect_inputs(&paths);
+        assert!(
+            collected
+                .notes
+                .iter()
+                .any(|n| n.starts_with("overhead:") && n.contains("not parsed")),
+            "{:?}",
+            collected.notes
+        );
     }
 
     #[test]

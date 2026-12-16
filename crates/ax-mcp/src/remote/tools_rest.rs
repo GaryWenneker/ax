@@ -1156,6 +1156,10 @@ fn operation(cap: &Capability, method: &str, schema: &Value, description: &str) 
         "x-ax-idempotent": cap.idempotent,
         "x-ax-errors": errors
     });
+    // OD-40: actions that need the admin grant although the tier does not.
+    if !cap.remote_admin_actions.is_empty() {
+        op["x-ax-admin-actions"] = json!(cap.remote_admin_actions);
+    }
     if !get {
         op["requestBody"] = json!({
             "required": false,

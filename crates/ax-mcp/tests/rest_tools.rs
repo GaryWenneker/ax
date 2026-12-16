@@ -362,6 +362,63 @@ async fn an_admin_only_action_of_a_non_admin_is_refused_alike() {
     }
 }
 
+/// OD-40 (MRG-F02): `ax_answer` `backend` and `test` change or run the
+/// answer CLI of the whole host, so over remote MCP and REST they need the
+/// admin grant: a read or write credential gets the same 403 `unauthorised`
+/// on both transports, and nothing runs. An admin reaches the action on
+/// both. The other actions keep any project grant.
+#[tokio::test]
+async fn answer_backend_and_test_are_admin_only_on_both_transports() {
+    let (_dir, app) = fixture().await;
+    for secret in [CONTEXT_KEY, WRITE_KEY] {
+        for args in [
+            json!({"action": "backend", "backend": "codex"}),
+            json!({"action": "test", "backend": "codex"}),
+        ] {
+            let (status, mcp) = mcp_call(&app, secret, "ax_answer", args.clone()).await;
+            let (rest_status, _, body) =
+                post_tool(&app, "ax_answer", secret, &[], args.clone()).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{args}: {mcp}");
+            assert_same_refusal(
+                &format!("ax_answer {args}"),
+                (status, &mcp),
+                (rest_status, &body),
+                "unauthorised",
+            );
+        }
+        // A read action is unchanged.
+        let (status, mcp) = mcp_call(&app, secret, "ax_answer", json!({"action": "jobs"})).await;
+        assert_eq!(status, StatusCode::OK, "{mcp}");
+        assert_ne!(mcp["result"]["isError"], json!(true), "{mcp}");
+        let (status, _, body) =
+            post_tool(&app, "ax_answer", secret, &[], json!({"action": "jobs"})).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    // The admin grant reaches `backend` (the local model: no vendor CLI
+    // runs, and the choice is written in this process's isolated home).
+    let choose = json!({"action": "backend", "backend": "local"});
+    let (status, mcp) = mcp_call(&app, ADMIN_KEY, "ax_answer", choose.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{mcp}");
+    assert_ne!(mcp["result"]["isError"], json!(true), "{mcp}");
+    assert!(
+        reply_text(&mcp["result"]).contains("Answers now come from"),
+        "{mcp}"
+    );
+    let (status, _, body) = post_tool(&app, "ax_answer", ADMIN_KEY, &[], choose).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(rest_text(&body).contains("Answers now come from"), "{body}");
+    // And `test`: without a backend the tool itself answers that one is
+    // required, so the call passed the gate and no vendor CLI runs.
+    let probe = json!({"action": "test"});
+    let (status, mcp) = mcp_call(&app, ADMIN_KEY, "ax_answer", probe.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{mcp}");
+    assert!(mcp["result"].is_object(), "the tool answered: {mcp}");
+    assert_eq!(mcp["result"]["isError"], json!(true), "{mcp}");
+    let (status, _, body) = post_tool(&app, "ax_answer", ADMIN_KEY, &[], probe).await;
+    assert_ne!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_ne!(code(&body), "unauthorised", "{body}");
+}
+
 /// A client token without the scope a call needs: `Insufficient client
 /// scope` on both transports.
 #[tokio::test]

@@ -218,6 +218,11 @@ pub struct Capability {
     /// Error codes a call can return beyond [`COMMON_ERRORS`], from what the
     /// dispatch returns (`ax_mcp::tools::error_code_for`).
     pub errors: &'static [ErrorCode],
+    /// Actions of a tool in a lower remote tier that need the project admin
+    /// grant remotely, over remote MCP and REST alike, and are written to the
+    /// admin log (owner decision OD-40). Local use is unchanged. Empty for
+    /// most tools; see [`remote_admin_action`].
+    pub remote_admin_actions: &'static [&'static str],
 }
 
 const fn cap(
@@ -245,6 +250,7 @@ const fn cap(
         idempotent: matches!(action_writes, ActionWrites::Never),
         actions: &[],
         errors: &[],
+        remote_admin_actions: &[],
     }
 }
 
@@ -298,6 +304,15 @@ impl Capability {
 
     const fn with_errors(self, errors: &'static [ErrorCode]) -> Self {
         Capability { errors, ..self }
+    }
+
+    /// Actions that need the admin grant remotely although the tool's tier
+    /// does not (OD-40).
+    const fn with_remote_admin_actions(self, actions: &'static [&'static str]) -> Self {
+        Capability {
+            remote_admin_actions: actions,
+            ..self
+        }
     }
 
     /// The client scope this call needs, given the result of the tool's
@@ -520,8 +535,12 @@ pub static CAPABILITIES: &[Capability] = &[
     )
     .with_native("history"),
     // The answer model's jobs (merge of main f0748efa): a read grant is
-    // enough; choosing or probing this machine's answer CLI (`backend`,
-    // `test`) needs `admin:nodes` on a client token.
+    // enough. Choosing or probing this machine's answer CLI (`backend`,
+    // `test`) changes or runs something for every project on the host, so
+    // remotely it needs the admin grant and is written to the admin log
+    // (OD-40, `ANSWER_REMOTE_ADMIN_ACTIONS`); the client pre-check of a
+    // client token stays `admin:nodes`, and a client token never holds the
+    // admin grant.
     cap(
         "ax_answer",
         Unlisted,
@@ -532,7 +551,8 @@ pub static CAPABILITIES: &[Capability] = &[
         },
         PerAction("answer_backends_writes"),
     )
-    .with_native("answer"),
+    .with_native("answer")
+    .with_remote_admin_actions(ANSWER_REMOTE_ADMIN_ACTIONS),
     cap("ax_expand", Core, RemoteTier::Context, CONTEXT_READ, Never).with_native("cache expand"),
     cap(
         "ax_stash",
@@ -965,6 +985,23 @@ pub static CAPABILITIES: &[Capability] = &[
     cap("ax_neural_share", Unlisted, NotRemote, LOCAL, Always).with_native("neural share"),
 ];
 
+/// The `ax_answer` actions that need the admin grant remotely (OD-40):
+/// `backend` chooses the answer CLI of this machine for every project on
+/// it, and `test` runs a vendor CLI on the server.
+pub const ANSWER_REMOTE_ADMIN_ACTIONS: &[&str] = &["backend", "test"];
+
+/// Whether a remote call of `action` of tool `id` needs the admin grant
+/// although the tool's tier does not ([`Capability::remote_admin_actions`],
+/// OD-40). A call without an action is the tool's default action, never one
+/// of these. The remote gates (`tool_permitted`, the admin path of
+/// `ax_mcp::remote::server`) and discovery read this one list.
+pub fn remote_admin_action(id: &str, action: Option<&str>) -> bool {
+    match (get(id), action) {
+        (Some(cap), Some(action)) => cap.remote_admin_actions.contains(&action),
+        _ => false,
+    }
+}
+
 /// The entry of one tool.
 pub fn get(id: &str) -> Option<&'static Capability> {
     CAPABILITIES.iter().find(|c| c.id == id)
@@ -1261,6 +1298,48 @@ mod tests {
         assert_eq!(c.feature, Some("intelligence"));
         assert_eq!(c.client_scope_for(false), Some(ADMIN_GRANT_CLIENT_PRECHECK));
         assert_eq!(c.client_scope_for(true), Some(ADMIN_GRANT_CLIENT_PRECHECK));
+    }
+
+    /// OD-40: `ax_answer` stays in the context tier, but `backend` and
+    /// `test` need the admin grant remotely; its other actions do not.
+    #[test]
+    fn answer_backend_and_test_need_the_admin_grant_remotely() {
+        let c = get("ax_answer").expect("registered");
+        assert_eq!(c.remote, RemoteTier::Context);
+        assert_eq!(c.remote_admin_actions, ["backend", "test"]);
+        assert!(remote_admin_action("ax_answer", Some("backend")));
+        assert!(remote_admin_action("ax_answer", Some("test")));
+        for read in [
+            "status", "start", "poll", "cancel", "choose", "jobs", "warm", "terms", "code",
+            "backends",
+        ] {
+            assert!(!remote_admin_action("ax_answer", Some(read)), "{read}");
+        }
+        assert!(!remote_admin_action("ax_answer", None));
+        assert!(!remote_admin_action("ax_unknown", Some("backend")));
+        // Only a tool below the admin tiers lists such actions; each is a
+        // name, once, and not an action its table opens to a lower grant.
+        for c in CAPABILITIES {
+            if c.remote_admin_actions.is_empty() {
+                continue;
+            }
+            assert!(c.served_remotely(), "{}", c.id);
+            assert!(!c.remote.is_admin(), "{}", c.id);
+            let mut seen = HashSet::new();
+            for action in c.remote_admin_actions {
+                assert!(!action.trim().is_empty(), "{}", c.id);
+                assert!(seen.insert(*action), "{}: {action} twice", c.id);
+                if let Some(spec) = c.action(action) {
+                    assert_eq!(spec.remote, RemoteGrant::Admin, "{}.{action}", c.id);
+                }
+            }
+        }
+        let with_admin_actions: Vec<&str> = CAPABILITIES
+            .iter()
+            .filter(|c| !c.remote_admin_actions.is_empty())
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(with_admin_actions, ["ax_answer"]);
     }
 
     #[test]

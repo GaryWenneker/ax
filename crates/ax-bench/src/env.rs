@@ -146,6 +146,46 @@ pub fn git_commit() -> Option<String> {
         .or_else(|| git_commit_in(Path::new(env!("CARGO_MANIFEST_DIR"))))
 }
 
+/// The environment variable `scripts/release-gates.sh` sets to the commit
+/// it builds `ax-bench` from, on a clean tree only (C01a-F01). Read at
+/// build time with `option_env!`; cargo rebuilds when it changes.
+pub const BUILD_COMMIT_ENV: &str = "AX_BENCH_BUILD_COMMIT";
+
+/// The commit this `ax-bench` binary was built from: `AX_BENCH_BUILD_COMMIT`
+/// at build time, `None` when it was not set (a plain `cargo build`). An
+/// artefact made by a binary of unknown or another commit is NOT_MEASURED
+/// (`gates::collect_inputs`).
+pub fn build_commit() -> Option<String> {
+    option_env!("AX_BENCH_BUILD_COMMIT")
+        .map(str::trim)
+        .filter(|commit| !commit.is_empty())
+        .map(str::to_string)
+}
+
+/// Where an artefact came from (C01a-F01, F09): the commit it measured,
+/// the commit the `ax-bench` binary was built from, and whether tracked
+/// files had uncommitted changes. `ax-bench gates` accepts an artefact
+/// only with a clean tree and a build commit equal to the measured one.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Provenance {
+    #[serde(default)]
+    pub commit: Option<String>,
+    #[serde(default)]
+    pub build_commit: Option<String>,
+    #[serde(default)]
+    pub dirty: Option<bool>,
+}
+
+/// An artefact whose body is a list, with its [`Provenance`] next to it
+/// (`overhead.json`, `fallback.json`): `{"commit", "build_commit",
+/// "dirty", "items": [...]}`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Stamped<T> {
+    #[serde(flatten)]
+    pub provenance: Provenance,
+    pub items: T,
+}
+
 /// [`git_dirty_in`] of the working directory, else of the crate's source.
 pub fn git_dirty() -> Option<bool> {
     std::env::current_dir()
@@ -200,8 +240,10 @@ pub fn is_override(name: &str) -> bool {
 
 /// Name fragments of a secret (S07): `KEY`, `TOKEN`, `SECRET`, `PASS`
 /// (also `PASSWORD`, `PASSWD`, `PASSPHRASE`), `CREDENTIAL`, `AUTH`,
-/// `COOKIE`, `SESSION`, plus `PRIVATE` and `SIGNATURE`.
-const SECRET_NAME_PARTS: [&str; 11] = [
+/// `COOKIE`, `SESSION`, `PRIVATE` and `SIGNATURE`, plus `PIN` and `DSN`
+/// (C01a-F06). A name that holds one by chance (`MAPPING`) is redacted
+/// too: hiding a harmless value is the safe side.
+const SECRET_NAME_PARTS: [&str; 13] = [
     "KEY",
     "TOKEN",
     "SECRET",
@@ -213,7 +255,35 @@ const SECRET_NAME_PARTS: [&str; 11] = [
     "SESSION",
     "PRIVATE",
     "SIGNATURE",
+    "PIN",
+    "DSN",
 ];
+
+/// Whether some whitespace-separated part of `value` carries a password in
+/// its user information (`user:pass@host`), with a scheme (`pg://u:p@h`)
+/// or without one (`u:p@db/ax`) (C01a-F06).
+fn has_userinfo_password(value: &str) -> bool {
+    value.split_whitespace().any(|part| {
+        let rest = part.split_once("://").map_or(part, |(_, rest)| rest);
+        match rest.split_once('@') {
+            Some((userinfo, host)) => {
+                !host.is_empty()
+                    && !userinfo.contains('/')
+                    && userinfo
+                        .split_once(':')
+                        .is_some_and(|(user, pass)| !user.is_empty() && !pass.is_empty())
+            }
+            None => false,
+        }
+    })
+}
+
+/// Whether `value` is a `key=value` connection string with a password
+/// (`host=h password=p`, `Server=s;Pwd=p`) (C01a-F06).
+fn has_dsn_password(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    lower.contains("password=") || lower.contains("pwd=")
+}
 
 /// A value longer than this many characters is checked for entropy.
 const ENTROPY_MIN_LEN: usize = 20;
@@ -265,8 +335,10 @@ const SECRET_VALUE_PREFIXES: [&str; 8] = [
     "eyJ",
 ];
 
-/// Whether `name=value` looks like a secret (S07): a secret-sounding name,
-/// a credential prefix, a URL with a password or a query string, a long
+/// Whether `name=value` looks like a secret (S07, C01a-F06): a
+/// secret-sounding name, a credential prefix, user information with a
+/// password (with or without a scheme), a `key=value` connection string
+/// with `password=` or `pwd=`, a URL with a password or a query string, a long
 /// token-like value (24+ characters, no whitespace, letters and digits
 /// mixed), or a value longer than 20 characters without whitespace whose
 /// entropy is high (not a path).
@@ -277,6 +349,9 @@ pub fn is_secret_shaped(name: &str, value: &str) -> bool {
     }
     let value = value.trim();
     if SECRET_VALUE_PREFIXES.iter().any(|p| value.starts_with(p)) {
+        return true;
+    }
+    if has_userinfo_password(value) || has_dsn_password(value) {
         return true;
     }
     if let Some((_, rest)) = value.split_once("://") {
@@ -361,6 +436,45 @@ mod tests {
         assert!(!is_secret_shaped("AX_URL", "https://example.invalid/path"));
         assert!(shannon_entropy("aaaa") < 0.01);
         assert!(shannon_entropy("abcd") > 1.99);
+    }
+
+    /// C01a-F06: `PIN` and `DSN` names, user information with a password
+    /// with or without a scheme, and `key=value` connection strings with a
+    /// password are redacted; their look-alikes without one are not.
+    #[test]
+    fn pins_dsns_and_connection_passwords_are_redacted() {
+        for (name, value) in [
+            ("AX_ADMIN_PIN", "1234"),
+            ("AX_PG_DSN", "host=db"),
+            ("AX_PG", "user:s3cret@db/ax"),
+            ("AX_PG", "postgres://user:s3cret@db:5432/ax"),
+            ("AX_PG", "mysql://root:pw@localhost"),
+            ("AX_PG", "host=db port=5432 user=ax password=s3cret"),
+            ("AX_MSSQL", "Server=db;Database=ax;Uid=ax;Pwd=s3cret"),
+            ("AX_TOOL", "run --url postgres://u:p@h/db"),
+        ] {
+            let rendered = render_override(name, value);
+            assert_eq!(rendered, format!("{name}={REDACTED}"), "{name}");
+            assert!(!rendered.contains("s3cret"));
+        }
+        for (name, value) in [
+            ("AX_REPO", "git@github.com:org/repo"),
+            ("AX_MAIL", "user@example.invalid"),
+            ("AX_URL", "https://example.invalid/path"),
+            ("AX_HOST", "db:5432"),
+            ("AX_PG_HOST", "host=db port=5432"),
+        ] {
+            assert!(!is_secret_shaped(name, value), "{name}={value}");
+        }
+    }
+
+    #[test]
+    fn the_build_commit_is_absent_or_a_commit_id() {
+        if let Some(commit) = build_commit() {
+            assert!(!commit.is_empty());
+            assert!(!commit.contains(char::is_whitespace));
+        }
+        assert_eq!(BUILD_COMMIT_ENV, "AX_BENCH_BUILD_COMMIT");
     }
 
     #[test]
