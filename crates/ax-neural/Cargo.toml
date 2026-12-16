@@ -38,7 +38,7 @@ futures-util = { workspace = true }
 tokio = { workspace = true }
 ort = { version = "2.0.0-rc.10", optional = true, default-features = false, features = ["download-binaries", "ndarray", "std", "tls-rustls"] }
 tokenizers = { version = "0.23", optional = true, default-features = false }
-tract-onnx = { version = "0.22.6", optional = true }
+tract-onnx = { version = "0.23.11", optional = true }
 candle-core = { version = "0.11.1", optional = true, default-features = false }
 candle-transformers = { version = "0.11.1", optional = true, default-features = false }
 candle-nn = { version = "0.11.1", optional = true, default-features = false }
