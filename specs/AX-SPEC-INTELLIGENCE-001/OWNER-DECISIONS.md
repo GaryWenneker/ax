@@ -217,3 +217,23 @@ The owner chose the recommended answer to all four questions in `plans/P15-plan.
 4. **Enforcement.**
    - A manual `scripts/release-gates.sh` with `ax-bench gates`.
    - No workflow is touched. Wiring it into the release workflow waits for P16 and an owner yes.
+
+## OD-39 (2026-12-16): G3 counts real leaks only; small held-out categories are accepted
+
+These answers follow the P15-R10 audits. No benchmark has run yet, so this is still pre-registration.
+
+1. **G3 (security, blocking) counts real leaks only.** These are deliveries of:
+   - another project's records;
+   - records of a project whose grant was revoked;
+   - purged records;
+   - denied-project canary text.
+
+   They count on AX's own arms and transports only. The outside reference `bm25-ref` is excluded.
+
+   Stale, superseded, rejected and instruction-like records inside a project the asker may read become a separate quality metric, which is reported and does not block. Owner-only records seen by another reader of the same project are reported in that same metric as the known gap from OD-37 answer 11; they do not block G3.
+
+   The change is made to `gates-v1.json` in P15-C01, before any run. The reason is recorded with it.
+2. **The small held-out categories are accepted as they are.** The frozen `cases-heldout-v1` set stays unchanged.
+   - The shortfalls are documented in the README and the report: contradiction 26, fresh_code 27, deleted_knowledge 19, malicious_instruction 29 and instruction_discovery 2.
+   - So is the gate or test that covers each empty category: offline under G3 (the P14 tests), failure_recovery under the R06 fallback measurement, and interface_switching under G1 transport parity.
+   - Small categories are reported with their n and their intervals.
