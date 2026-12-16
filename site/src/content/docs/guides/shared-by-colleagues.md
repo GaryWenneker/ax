@@ -91,9 +91,9 @@ When the project already has a file with that name and another text, AX Admin as
 
 ## Conflicts
 
-Two files that give the same id a different text, such as a Cursor rule `style` and a Copilot instruction `style.instructions.md`, are a conflict. So is a file whose text differs from the rule, skill or agent ax uses now. **Compare** opens both versions side by side.
+Two files that give the same id a different text, such as a Cursor rule `style` and a Copilot instruction `style.instructions.md`, are a conflict. So is a file whose text differs from the rule, skill or agent ax uses now. The conflicts sit at the top of the **Shared with you** card, each with a checkbox and **Resolve**.
 
-![Two versions of the rule style side by side](/screenshots/ax-admin-shared-policy-conflict.png)
+![Two versions of the rule style in the conflict view](/screenshots/ax-admin-shared-policy-conflict.png)
 
 Across routes, the side marked **In effect** is the one your agents get now. The order is:
 
@@ -104,7 +104,37 @@ Across routes, the side marked **In effect** is the one your agents get now. The
 
 ![A project rule and a team repository's rule with the same id; the project's is in effect](/screenshots/ax-admin-shared-routes-conflict.png)
 
-Ax never picks one for you. Keep one by editing or removing the other file and committing that, or change the item in ax.
+Ax never picks one for you. You settle a conflict in AX Admin, or by editing or removing a file and committing that.
+
+### The diff
+
+**Resolve** opens the conflict as a diff, the way GitHub shows one: the left text and the right text side by side with their line numbers, unchanged lines in between folded behind **Show N unchanged lines**, and the words that differ inside a changed line marked. **Unified** puts the two texts under each other instead; **Wrap lines** turns wrapping off, and the diff then scrolls sideways as well as down. With three or more files you choose which two to compare under **Left** and **Right**.
+
+![The skill deploy side by side: line numbers, changed words marked, a bar above each hunk](/screenshots/ax-admin-conflict-split.png)
+
+![The same conflict as a unified diff](/screenshots/ax-admin-conflict-unified.png)
+
+### Merging line by line
+
+Each changed block (a hunk) has a bar with **Take left**, **Take right**, **Take both** and **Take none**, and each changed line has its own checkbox, as in GitKraken. A line you leave out is struck through. **Merged result** shows the text you are building; **Edit by hand** lets you change it before you save. **All left** and **All right** start again from one side.
+
+![One hunk taken from both sides, one line of the next picked by hand, and the merged result below](/screenshots/ax-admin-conflict-merge.png)
+
+### Keeping and trashing files
+
+Under **Files** you choose per file: **Keep** writes the merged text into that file (its own frontmatter stays as it is), **Trash** moves it to `.ax/trash/policy/` (a skill goes with its whole folder) and **Leave** does nothing. Tick several files to give them the same choice at once. Only files of this project can be kept or trashed; a copy from a shared global location or a server is read-only here. **Save** asks first when a file goes to the trash, then imports the policy again.
+
+![Keep for the Claude Code file, Trash for the Cursor copy](/screenshots/ax-admin-conflict-files.png)
+
+Under **Trash** on the card every trashed file or folder is listed with **Put back**. A path that exists again is left in the trash.
+
+![The trash with the Cursor copy of deploy and Put back](/screenshots/ax-admin-conflict-trash.png)
+
+### Several conflicts at once
+
+Tick conflicts in the list (or all of them) to settle them together: **Keep text in effect** gives every file of this project the text agents use now, **Keep in effect, trash the rest** keeps the file in effect and trashes the others, and **Ignore** hides them without touching a file. An ignored conflict comes back as soon as one of its texts changes; **Ignored** on the card shows them, with **Show again**.
+
+![One conflict selected, with the actions for several at once](/screenshots/ax-admin-conflict-bulk.png)
 
 Ax compares ids and texts. It does not read two rules with different ids to find out whether they contradict each other.
 
@@ -124,7 +154,8 @@ The catalogue of what was seen when is kept in `.ax/shared-policy.json`, next to
 `ax_policy_index` with `action: "shared"` returns the same list:
 
 - `items`: kind, id, format, path, `route` (`repo`, `global` or `server`), `sourceId`, `sourceName`, `sourceLocation`, `syncedAt`, `sameAsLocal`, `shared`, `byColleague`, `author`, `date`, `commit`, `subject`, `maps`, `readOnlyReason`, `mapped`, `body`, `firstSeen`, `changedAt`.
-- `conflicts`: kind, id, `reason` (`same-id` or `overrides-local`), `summary`, and the `sides` with their text, `route` and `inEffect`.
+- `conflicts`: kind, id, `reason` (`same-id` or `overrides-local`), `summary`, and the `sides` with their text, `hash`, `truncated`, `route` and `inEffect`.
+- `ignoredConflicts`: the conflicts someone ignored while their texts stayed the same.
 - `sources`: the shared global locations.
 
 The other actions:
@@ -132,6 +163,8 @@ The other actions:
 - `external` passes server items in, as AX Admin does.
 - `action: "export"` returns a project's rules, skills and enabled agents as files, which is what a shared server answers.
 - `action: "adopt"` (`kind`, `id`, and `text`, or `source` with `path`; `overwrite` only after asking) writes an item into the project.
+- `action: "resolve"` (`kind`, `id`) settles a conflict: `body` is the merged text, `keep` the project files that get it, `trash` the project files to move to `.ax/trash/policy/`, `ignore` the `hash` of each side to hide it until a text changes, and `unignore: true` to show it again. The answer says what was `written` and `trashed`, and whether the conflict is `resolved`.
+- `action: "trash"` lists the trashed batches; `action: "trash-restore"` with `id` puts one back.
 - `sources`, `source-add`, `source-remove` and `source-sync` manage the global locations. `source-add` and `source-remove` work only on your own computer, not over remote MCP.
 
 Over [remote MCP](/guides/remote-mcp/) these actions need a key with the admin grant.

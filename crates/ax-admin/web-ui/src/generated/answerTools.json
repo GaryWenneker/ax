@@ -1578,7 +1578,7 @@
       "inputSchema": {
         "properties": {
           "action": {
-            "description": "audit compares hashes. history lists removal events. restore writes one removed rule or skill back; pass id. shared lists agents, skills and rules shared through the repository (the clients' folders), the shared global locations in ~/.ax and the server items passed in external, with source, author and conflicts. export gives this project's rules, skills and agents as file text, for colleagues who pull them from this server. adopt copies one shared item into the project's team policy (never replaces a different file without overwrite). sources lists the shared global locations; source-add registers a folder or git address (location, name), source-remove forgets one (id), source-sync pulls now (id, or all).",
+            "description": "audit compares hashes. history lists removal events. restore writes one removed rule or skill back; pass id. shared lists agents, skills and rules shared through the repository (the clients' folders), the shared global locations in ~/.ax and the server items passed in external, with source, author and conflicts. export gives this project's rules, skills and agents as file text, for colleagues who pull them from this server. adopt copies one shared item into the project's team policy (never replaces a different file without overwrite). resolve settles one conflict (kind, id): body is the chosen or merged text, keep lists the project files that get it (each keeps its own frontmatter), trash lists project files to move to .ax/trash/policy, ignore (the hashes of its texts) hides it until a text changes, unignore shows it again. trash lists what was trashed; trash-restore puts one batch back (id). sources lists the shared global locations; source-add registers a folder or git address (location, name), source-remove forgets one (id), source-sync pulls now (id, or all).",
             "enum": [
               "index",
               "audit",
@@ -1587,6 +1587,9 @@
               "shared",
               "export",
               "adopt",
+              "resolve",
+              "trash",
+              "trash-restore",
               "sources",
               "source-add",
               "source-remove",

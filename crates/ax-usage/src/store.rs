@@ -367,6 +367,19 @@ CREATE TABLE IF NOT EXISTS file_token_cache_counters (
   evictions INTEGER NOT NULL DEFAULT 0,
   updated_at INTEGER NOT NULL
 );
+
+-- The score of a settled preflight call (preflight_quality.rs): its turn is
+-- over and its transcript written, so the score no longer changes. The trend
+-- reads these instead of scoring thousands of calls again on every load.
+-- `version` is the scoring's version: rows of another version are scored again.
+CREATE TABLE IF NOT EXISTS preflight_quality_score (
+  call_id INTEGER PRIMARY KEY,
+  project TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  version INTEGER NOT NULL,
+  row_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_preflight_quality_score ON preflight_quality_score(project, at);
 ";
 
 const MIGRATION_DROP_TOKEN_USAGE: &str = "DROP TABLE IF EXISTS token_usage";

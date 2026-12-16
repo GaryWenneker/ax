@@ -5,7 +5,7 @@ use super::{model_dir, FileRole, ModelSpec};
 use std::sync::{Arc, Mutex, PoisonError};
 use tract_onnx::prelude::*;
 
-type Plan = TypedRunnableModel<TypedModel>;
+type Plan = TypedRunnableModel;
 
 struct Loaded {
     id: &'static str,
@@ -41,7 +41,7 @@ fn load(spec: &'static ModelSpec) -> Result<Loaded, String> {
         .map_err(|e| format!("prepare model {}: {e}", model_path.display()))?;
     Ok(Loaded {
         id: spec.id,
-        plan: Arc::new(plan),
+        plan,
         tokenizer: Arc::new(tokenizer),
         token_types: inputs >= 3,
     })
@@ -74,7 +74,7 @@ pub fn embed(spec: &'static ModelSpec, texts: &[String]) -> Result<Vec<Vec<f32>>
 }
 
 fn embed_one(
-    plan: &Plan,
+    plan: &Arc<Plan>,
     tokenizer: &tokenizers::Tokenizer,
     token_types: bool,
     text: &str,
@@ -98,7 +98,7 @@ fn embed_one(
     }
     let out = plan.run(inputs).map_err(|e| format!("run model: {e}"))?;
     let hidden = out[0]
-        .to_array_view::<f32>()
+        .to_plain_array_view::<f32>()
         .map_err(|e| format!("model output: {e}"))?;
     let dims = hidden.shape();
     if dims.len() != 3 {

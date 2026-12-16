@@ -1,0 +1,130 @@
+/* components/ConflictResolver.tsx: a GitHub-style diff of two texts of one rule,
+   skill or agent, with a GitKraken-style merge (a checkbox per changed line and
+   a bar per hunk). The whole blade scrolls; the diff also scrolls on its own,
+   both ways, with its column names kept in view. */
+.mrg-body { flex: 1; min-height: 0; overflow: auto; display: grid; gap: 20px; align-content: start; padding: 4px 24px 24px; }
+.mrg-body h3 { margin: 0; font-size: 14px; }
+.mrg-section-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; margin-bottom: 8px; }
+.mrg-toolbar-end { margin-left: auto; display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+
+/* Files */
+.mrg-bulk { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
+.mrg-file-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.mrg-file {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 12px; align-items: center;
+  padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px;
+}
+.mrg-file--keep { border-color: color-mix(in srgb, var(--ok) 55%, var(--border)); }
+.mrg-file--trash { border-color: color-mix(in srgb, var(--danger) 55%, var(--border)); }
+.mrg-file--trash .mrg-file-main { opacity: 0.7; }
+.mrg-file--trash .mrg-file-title strong { text-decoration: line-through; }
+.mrg-file-main { display: grid; gap: 2px; min-width: 0; }
+.mrg-file-title { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.mrg-file-lock { color: var(--text-dim); width: 18px; text-align: center; }
+
+/* Toolbar */
+.mrg-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 8px; }
+.mrg-pick { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-dim); }
+.mrg-pick select { max-width: 320px; }
+.mrg-stats { display: inline-flex; align-items: baseline; gap: 8px; font-family: var(--font-mono); font-size: 12px; }
+.mrg-stat--add { color: var(--ok); }
+.mrg-stat--del { color: var(--danger); }
+.mrg-wrap { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
+
+/* The diff: one grid for all rows, so the columns line up and can grow when lines do not wrap. */
+.mrg-diff {
+  border: 1px solid var(--border); border-radius: var(--radius-sm, 6px); background: var(--bg-side);
+  max-height: min(72vh, 900px); overflow: auto; overscroll-behavior: contain;
+  font-family: var(--font-mono); font-size: 12px; line-height: 1.6; tab-size: 4;
+}
+.mrg-diff:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+.mrg-rows { display: grid; min-width: 100%; width: max-content; padding-bottom: 4px; }
+.mrg-diff--wrap .mrg-rows { width: auto; }
+.mrg-row { display: contents; }
+.mrg-diff:has(.mrg-row--split) .mrg-rows {
+  grid-template-columns: calc(var(--mrg-num, 2ch) + 16px) 26px minmax(max-content, 1fr) calc(var(--mrg-num, 2ch) + 16px) 26px minmax(max-content, 1fr);
+}
+.mrg-diff:has(.mrg-row--unified) .mrg-rows {
+  grid-template-columns: calc(var(--mrg-num, 2ch) + 16px) calc(var(--mrg-num, 2ch) + 16px) 26px minmax(max-content, 1fr);
+}
+.mrg-diff--wrap:has(.mrg-row--split) .mrg-rows {
+  grid-template-columns: calc(var(--mrg-num, 2ch) + 16px) 26px minmax(0, 1fr) calc(var(--mrg-num, 2ch) + 16px) 26px minmax(0, 1fr);
+}
+.mrg-diff--wrap:has(.mrg-row--unified) .mrg-rows {
+  grid-template-columns: calc(var(--mrg-num, 2ch) + 16px) calc(var(--mrg-num, 2ch) + 16px) 26px minmax(0, 1fr);
+}
+/* Column names stay at the top while the diff scrolls. */
+.mrg-row--head {
+  display: grid; position: sticky; top: 0; z-index: 2;
+  grid-template-columns: 1fr 1fr; background: var(--bg-panel); border-bottom: 1px solid var(--border);
+  font-family: var(--font-sans, inherit); font-size: 12.5px; font-weight: 600; color: var(--text-hi);
+}
+.mrg-head-name { padding: 6px 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mrg-head-name + .mrg-head-name { border-left: 1px solid var(--border); }
+
+.mrg-num {
+  padding: 0 6px 0 8px; text-align: right; color: var(--text-dim); opacity: 0.8;
+  user-select: none; -webkit-user-select: none; font-variant-numeric: tabular-nums;
+  border-right: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+}
+.mrg-num::before { content: attr(data-n); }
+.mrg-row--split > .mrg-num:nth-child(4) { border-left: 1px solid var(--border); }
+.mrg-take-slot { display: flex; align-items: flex-start; justify-content: center; padding-top: 3px; }
+.mrg-take { margin: 0; width: 14px; height: 14px; accent-color: var(--accent-text); cursor: pointer; }
+.mrg-code { display: block; padding: 0 12px 0 6px; white-space: pre; background: none; font: inherit; min-width: 0; }
+.mrg-diff--wrap .mrg-code { white-space: pre-wrap; overflow-wrap: anywhere; }
+.mrg-code--empty { min-height: 1.6em; }
+.mrg-side--empty { background: repeating-linear-gradient(135deg, transparent 0 6px, color-mix(in srgb, var(--text) 4%, transparent) 6px 7px); }
+
+/* Changed lines: tinted, stronger when taken; a line left out is struck through. */
+.mrg-side--del, .mrg-row.mrg-side--del > * { background: color-mix(in srgb, var(--danger) 9%, transparent); }
+.mrg-side--add, .mrg-row.mrg-side--add > * { background: color-mix(in srgb, var(--ok) 9%, transparent); }
+.mrg-side--del.is-taken, .mrg-row.mrg-side--del.is-taken > * { background: color-mix(in srgb, var(--danger) 18%, transparent); }
+.mrg-side--add.is-taken, .mrg-row.mrg-side--add.is-taken > * { background: color-mix(in srgb, var(--ok) 18%, transparent); }
+.mrg-side--del:not(.is-taken):not(.mrg-num):not(.mrg-take-slot) .mrg-code,
+.mrg-row.mrg-side--del:not(.is-taken) .mrg-code,
+.mrg-side--add:not(.is-taken):not(.mrg-num):not(.mrg-take-slot) .mrg-code,
+.mrg-row.mrg-side--add:not(.is-taken) .mrg-code { opacity: 0.55; text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--text-dim) 60%, transparent); }
+.mrg-word { color: inherit; border-radius: 3px; padding: 0 1px; }
+.mrg-word--del { background: color-mix(in srgb, var(--danger) 38%, transparent); }
+.mrg-word--add { background: color-mix(in srgb, var(--ok) 38%, transparent); }
+
+/* Hunk bar and folded context span the whole width. */
+.mrg-hunk, .mrg-fold, .mrg-same { grid-column: 1 / -1; }
+.mrg-hunk {
+  position: sticky; left: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px;
+  padding: 4px 12px; margin-top: 6px;
+  background: color-mix(in srgb, var(--accent-text) 9%, var(--bg-side));
+  border-block: 1px solid color-mix(in srgb, var(--accent-text) 18%, transparent);
+  font-family: var(--font-sans, inherit);
+}
+.mrg-hunk-range { font-family: var(--font-mono); color: var(--accent-text); user-select: none; -webkit-user-select: none; }
+.mrg-hunk-mixed { font-size: 12px; color: var(--text-dim); }
+.mrg-hunk-actions { display: inline-flex; flex-wrap: wrap; gap: 4px; margin-left: auto; }
+.mrg-hunk-btn {
+  font: inherit; font-size: 12px; padding: 2px 8px; border-radius: 6px; cursor: pointer;
+  border: 1px solid var(--border-hi, var(--border)); background: var(--bg-input); color: var(--text);
+}
+.mrg-hunk-btn:hover { border-color: var(--accent-text); }
+.mrg-hunk-btn.is-on { border-color: var(--accent-text); color: var(--accent-text); background: color-mix(in srgb, var(--accent-text) 12%, var(--bg-input)); }
+.mrg-hunk-btn:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 1px; }
+.mrg-fold {
+  position: sticky; left: 0; display: flex; align-items: center; gap: 6px; padding: 3px 12px;
+  border: 0; border-block: 1px dashed var(--border); background: color-mix(in srgb, var(--text) 3%, transparent);
+  color: var(--accent-text); font: inherit; font-family: var(--font-sans, inherit); font-size: 12px; cursor: pointer; text-align: left;
+}
+.mrg-fold:hover { background: color-mix(in srgb, var(--accent-text) 8%, transparent); }
+.mrg-same { margin: 12px; }
+
+/* Result */
+.mrg-result-code .code-block { max-height: min(60vh, 720px); overflow: auto; }
+.mrg-edit {
+  width: 100%; min-height: 320px; max-height: 60vh; resize: vertical; box-sizing: border-box;
+  font-family: var(--font-mono); font-size: 12px; line-height: 1.6; padding: 10px 12px;
+  background: var(--bg-input); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius-sm, 6px);
+}
+
+/* Footer */
+.mrg-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: 100%; justify-content: flex-end; }
+.mrg-footer .mrg-error, .mrg-footer .mrg-blocker { margin-right: auto; }
+.mrg-error { color: var(--danger); }

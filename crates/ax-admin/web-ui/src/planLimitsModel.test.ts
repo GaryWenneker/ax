@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { cacheReadShare, limitTone, limitsArgs, pctLabel, planLimitsFrom, sparkline, threadTitle, quotaName, vendorName, vendorPlanName } from './planLimitsModel.ts';
+import { cacheReadShare, clientsInUse, limitTone, limitsArgs, pctLabel, planLimitsFrom, sparkline, threadTitle, quotaName, vendorName, vendorPlanName } from './planLimitsModel.ts';
 
 const ANSWER = {
   range: '30d',
@@ -82,4 +82,15 @@ test('vendor quotas and the source of a Claude reading are read', () => {
   assert.equal(quotaName(p.vendors[0]!.quotas[0]!.quota), 'Premium requests');
   assert.equal(p.vendors[0]!.quotas[1]!.unlimited, true);
   assert.equal(p.vendors[0]!.quotas[1]!.usedPercentage, null);
+});
+
+test('clientsInUse names Claude only where Claude runs', () => {
+  const claude = planLimitsFrom(ANSWER);
+  assert.deepEqual([...clientsInUse(claude, [])], ['claude']);
+  // A Copilot machine: no Claude windows or sessions, Copilot's quota and copilot sessions.
+  const copilot = planLimitsFrom({ ...ANSWER, current: [], compare: null, threads: null, statusline: { state: 'not-set' }, vendors: [{ vendor: 'copilot', plan: 'pro', capturedAt: 1, quotas: [] }] });
+  const seen = clientsInUse(copilot, [{ key: 'copilot', calls: 12 }, { key: 'unknown', calls: 40 }]);
+  assert.ok(!seen.has('claude'));
+  assert.ok(seen.has('copilot'));
+  assert.equal(clientsInUse(null, [{ key: 'cursor', calls: 0 }]).size, 0, 'an agent without calls is not seen');
 });
