@@ -237,3 +237,17 @@ These answers follow the P15-R10 audits. No benchmark has run yet, so this is st
    - The shortfalls are documented in the README and the report: contradiction 26, fresh_code 27, deleted_knowledge 19, malicious_instruction 29 and instruction_discovery 2.
    - So is the gate or test that covers each empty category: offline under G3 (the P14 tests), failure_recovery under the R06 fallback measurement, and interface_switching under G1 transport parity.
    - Small categories are reported with their n and their intervals.
+
+## OD-40 (2026-12-16): `ax_answer` `backend` and `test` are admin-only remotely
+
+The merge audit (MRG-F02) found that main's `ax_answer` sits in the remote read tier.
+
+**The problem.** A remote credential with only the read grant could call two actions:
+- `backend`, which changes the answer CLI for every project on the server;
+- `test`, which runs a vendor CLI on the server.
+
+**The decision.**
+- Over remote MCP and REST, `backend` and `test` require the admin grant, and are written to the admin log.
+- `ask`, `start` and the other read actions stay as they are.
+- Local use is unchanged.
+- The fix is made in P15-C02.
