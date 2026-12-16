@@ -133,7 +133,7 @@ step "L12 changed files are UTF-8 without BOM"
 while IFS= read -r -d '' f; do
   [[ -f "$f" ]] || continue
   case "$f" in *.png|*.lock|*package-lock.json) continue ;; esac
-  head -c 3 "$f" | xxd -p | grep -qiE '^(efbbbf|fffe|feff)' && { echo "FAIL: BOM in $f"; exit 1; }
+  head -c 3 "$f" | od -An -tx1 | tr -d ' \n' | grep -qiE '^(efbbbf|fffe|feff)' && { echo "FAIL: BOM in $f"; exit 1; }
   iconv -f UTF-8 -t UTF-8 "$f" >/dev/null 2>&1 || { echo "FAIL: not UTF-8: $f"; exit 1; }
 done < <(git diff -z --name-only main...HEAD; git ls-files -z --others --exclude-standard)
 echo "encoding ok"

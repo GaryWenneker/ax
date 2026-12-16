@@ -16,12 +16,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "tools" / "ax-admin-e2e.sh"
 TOOLS = ["bash", "env", "dirname", "basename", "mktemp", "rm", "mkdir", "cat", "tr", "cut",
-         "grep", "head", "seq", "sleep", "od", "sha256sum", "cp"]
+         "grep", "head", "seq", "sleep", "od", "sha256sum", "cp", "chmod"]
+# The real tools, not shell wrappers placed earlier on the caller's PATH.
+SYSTEM_PATH = "/usr/local/bin:/usr/bin:/bin"
 
 FAKE_AX = """#!/bin/sh
 case "$1" in
   init) mkdir -p .ax && : > .ax/ax.db ;;
   index) ;;
+  spec-*) echo '{"ok":true}' ;;
   mcp) cp "$5" "$CAPTURE"; echo "listening on http://127.0.0.1:1" ;;
 esac
 """
@@ -37,7 +40,7 @@ class MinimalImageTest(unittest.TestCase):
             bin_dir = tmp / "bin"
             bin_dir.mkdir()
             for tool in TOOLS:
-                found = shutil.which(tool)
+                found = shutil.which(tool, path=SYSTEM_PATH)
                 if found is None:
                     self.skipTest(f"{tool} is not installed")
                 (bin_dir / tool).symlink_to(found)
