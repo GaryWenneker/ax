@@ -31,6 +31,9 @@ pub struct TurnArgs {
     /// `ax turn finish --used`: the preflight blocks this turn used, as
     /// feedback for the relevance gate (`rule:<id>,skill:<name>,…`).
     pub used: Option<String>,
+    /// `ax turn begin --no-preflight`: record the turn only. A hook whose agent
+    /// never reads the preflight answer saves a full preflight per prompt.
+    pub no_preflight: bool,
     pub json: bool,
 }
 
@@ -68,6 +71,22 @@ pub async fn run(mut args: TurnArgs) -> Result<(), String> {
             };
             let agent = args.agent.clone().or_else(ax_usage::detect_cli_agent);
             let snap = begin_cli_turn(&root, &binding, &prompt, agent.as_deref(), true).await?;
+
+            if args.no_preflight {
+                return print_json_or(
+                    args.json,
+                    &json!({
+                        "turnId": snap.turn_id,
+                        "sessionId": snap.session_id,
+                        "state": "open",
+                        "preflight": Value::Null,
+                    }),
+                    &format!(
+                        "turn={} session={} state=open",
+                        snap.turn_id, snap.session_id
+                    ),
+                );
+            }
 
             // Shared preflight after turn begin.
             let preflight = invoke_shared_tool(
@@ -414,6 +433,9 @@ pub enum TurnCliAction {
         prompt_stdin: bool,
         #[arg(long)]
         agent: Option<String>,
+        /// Record the turn only, without the preflight (for hooks whose agent never reads it)
+        #[arg(long = "no-preflight", alias = "record-only")]
+        no_preflight: bool,
         #[arg(long)]
         json: bool,
     },
@@ -490,6 +512,7 @@ impl From<TurnCliAction> for TurnArgs {
                 path,
                 prompt_stdin,
                 agent,
+                no_preflight,
                 json,
             } => TurnArgs {
                 action: TurnAction::Begin,
@@ -502,6 +525,7 @@ impl From<TurnCliAction> for TurnArgs {
                 reason_stdin: false,
                 agent,
                 used: None,
+                no_preflight,
                 json,
             },
             TurnCliAction::Event {
@@ -521,6 +545,7 @@ impl From<TurnCliAction> for TurnArgs {
                 reason_stdin: false,
                 agent: None,
                 used: None,
+                no_preflight: false,
                 json,
             },
             TurnCliAction::Checkpoint {
@@ -540,6 +565,7 @@ impl From<TurnCliAction> for TurnArgs {
                 reason_stdin: false,
                 agent: None,
                 used: None,
+                no_preflight: false,
                 json,
             },
             TurnCliAction::Finish {
@@ -561,6 +587,7 @@ impl From<TurnCliAction> for TurnArgs {
                 reason_stdin: false,
                 agent: None,
                 used,
+                no_preflight: false,
                 json,
             },
             TurnCliAction::Fail {
@@ -580,6 +607,7 @@ impl From<TurnCliAction> for TurnArgs {
                 reason_stdin,
                 agent: None,
                 used: None,
+                no_preflight: false,
                 json,
             },
             TurnCliAction::Status {
@@ -598,6 +626,7 @@ impl From<TurnCliAction> for TurnArgs {
                 reason_stdin: false,
                 agent: None,
                 used: None,
+                no_preflight: false,
                 json,
             },
         }

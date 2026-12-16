@@ -267,6 +267,11 @@ enum Commands {
             help = "Also add the title as a dated line to this project memory note (.ax/memory/<topic>.md). Same as ax_remember topic."
         )]
         topic: Option<String>,
+        #[arg(
+            long,
+            help = "Project folder (default: the project of the current folder)"
+        )]
+        path: Option<String>,
     },
     /// Project memory: the index and topic notes every preflight reads (.ax/memory)
     Notes {
@@ -343,9 +348,11 @@ enum Commands {
     /// When did I change X: dated agent turns and git commits for a file, symbol, or topic.
     /// `ax history import --vendor all` imports the chats of every agent on this machine;
     /// `ax history import <export.zip|conversations.json>` imports a claude.ai data export.
+    /// `ax history unassigned` lists the chats that name no project;
+    /// `ax history assign <id> [--project <root>] [--dry-run]` writes one into a project.
     History {
         query: Option<String>,
-        /// With `import`: the claude.ai export (zip or conversations.json)
+        /// With `import`: the claude.ai export (zip or conversations.json). With `assign`: the chat id
         #[arg(value_name = "EXPORT")]
         export: Option<std::path::PathBuf>,
         #[arg(
@@ -3257,9 +3264,11 @@ async fn async_main() {
             operation_id,
             json,
             topic,
+            path,
         }) => {
             commands::memory::run_remember(commands::memory::RememberArgs {
                 topic,
+                path,
                 text,
                 title,
                 kind,
@@ -3367,7 +3376,22 @@ async fn async_main() {
             depth,
             json,
         }) => {
-            if query.as_deref() == Some("import") && (vendor.is_some() || sources || export.is_none()) {
+            if query.as_deref() == Some("unassigned") {
+                commands::memory::run_history_unassigned(json).await
+            } else if query.as_deref() == Some("assign") {
+                match export {
+                    Some(id) => {
+                        commands::memory::run_history_assign(
+                            &id.to_string_lossy(),
+                            project,
+                            dry_run,
+                            json,
+                        )
+                        .await
+                    }
+                    None => Err("ax history assign needs the chat id: ax history unassigned lists them".to_string()),
+                }
+            } else if query.as_deref() == Some("import") && (vendor.is_some() || sources || export.is_none()) {
                 if export.is_some() {
                     Err("--vendor imports agent chats; leave out the EXPORT file".to_string())
                 } else {

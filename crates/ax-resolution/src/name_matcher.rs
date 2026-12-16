@@ -26,6 +26,14 @@ impl NameMatcher {
         }
     }
 
+    /// Forget every cached lookup. A resolver lives as long as its process (the
+    /// MCP server, the watcher), while other runs delete and rename nodes; a
+    /// name cached in an earlier run could point at a node that is gone, and its
+    /// edge would then fail the foreign key (SQLite 787). Each run starts clean.
+    pub fn clear(&mut self) {
+        self.cache.clear();
+    }
+
     /// The global name fallback. Only nodes whose kind fits the reference
     /// count; the same file wins, then the candidates whose directory shares
     /// the most leading segments with the referencing file. One survivor is

@@ -67,6 +67,14 @@ pub enum RecoveryAction {
         memory_id: Option<String>,
         ended_at_ms: i64,
     },
+    /// An imported session (`cpl_<id>`, `cx_<id>`, …) of a chat a hook already
+    /// registered: its turns and transcript move into that session, repeats are dropped.
+    #[serde(rename_all = "camelCase")]
+    MergeSession {
+        session_id: String,
+        into: String,
+        chat_id: String,
+    },
 }
 
 /// One thing doctor found.
@@ -75,7 +83,8 @@ pub enum RecoveryAction {
 pub struct RecoveryFinding {
     /// Short slug: `unregistered-session`, `unregistered-turn`, `turn-state-mismatch`,
     /// `turn-memory-unlinked`, `turn-memory-missing`, `snapshot-conflict`,
-    /// `snapshot-unreadable`, `turn-without-snapshot`, `interrupted-turn`.
+    /// `snapshot-unreadable`, `turn-without-snapshot`, `interrupted-turn`,
+    /// `duplicate-chat-session`.
     pub kind: String,
     /// `info`, `warning` or `conflict`. Conflicts are never repaired automatically.
     pub severity: String,
@@ -578,12 +587,213 @@ pub(crate) async fn doctor_with(
         }
     }
 
+    for (session, into, chat) in duplicate_chat_sessions(usage, &project).await? {
+        report.findings.push(finding(
+            "duplicate-chat-session",
+            "warning",
+            &session,
+            None,
+            format!("chat {chat} is also session {into}; the import kept a second copy"),
+            Some(RecoveryAction::MergeSession {
+                session_id: session.clone(),
+                into,
+                chat_id: chat,
+            }),
+        ));
+    }
+
     report.actions = report
         .findings
         .iter()
         .filter(|f| f.action.is_some())
         .count();
     Ok(report)
+}
+
+/// Session id prefixes of imported chats (`Vendor::session_prefix`, Claude excepted).
+const IMPORT_PREFIXES: [&str; 6] = ["curide_", "cur_", "cx_", "cpl_", "vsc_", "gem_"];
+
+/// Imported sessions whose chat already has another session in the project:
+/// (imported session, the session it belongs to, chat id). The other session is the
+/// oldest top-level one that is not itself an import.
+async fn duplicate_chat_sessions(
+    usage: &SqlitePool,
+    project: &str,
+) -> Result<Vec<(String, String, String)>, String> {
+    let imported: Vec<String> = sqlx::query_scalar(
+        "SELECT session_id FROM ax_session
+         WHERE project_id = ?1 AND source LIKE 'import:%' ORDER BY session_id",
+    )
+    .bind(project)
+    .fetch_all(usage)
+    .await
+    .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for session in imported {
+        let Some(chat) = IMPORT_PREFIXES
+            .iter()
+            .find_map(|p| session.strip_prefix(p))
+            .filter(|c| !c.is_empty())
+        else {
+            continue;
+        };
+        let into: Option<String> = sqlx::query_scalar(
+            "SELECT session_id FROM ax_session
+             WHERE project_id = ?1 AND session_id <> ?2
+               AND (session_id = ?3 OR external_chat_id = ?3)
+               AND source NOT LIKE 'import:%' AND parent_session_id IS NULL
+             ORDER BY created_at_ms ASC, session_id ASC LIMIT 1",
+        )
+        .bind(project)
+        .bind(&session)
+        .bind(chat)
+        .fetch_optional(usage)
+        .await
+        .map_err(|e| e.to_string())?;
+        if let Some(into) = into {
+            out.push((session.clone(), into, chat.to_string()));
+        }
+    }
+    Ok(out)
+}
+
+/// Move one session's turns and transcript into another and remove it. A turn the
+/// target already has (same id, or the same request within the same-turn window)
+/// is dropped. Returns the turns moved.
+async fn merge_session(
+    usage: &SqlitePool,
+    project: &str,
+    from: &str,
+    into: &str,
+    chat: &str,
+) -> Result<usize, String> {
+    let window = crate::chat_sources::SAME_TURN_MS;
+    let mut tx = usage.begin().await.map_err(|e| e.to_string())?;
+    let turns = sqlx::query(
+        "SELECT turn_id, prompt_summary, started_at_ms FROM ax_session_turn
+         WHERE project_id = ?1 AND session_id = ?2 ORDER BY started_at_ms, seq",
+    )
+    .bind(project)
+    .bind(from)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    let mut moved = 0;
+    for row in turns {
+        let turn: String = row.try_get("turn_id").map_err(|e| e.to_string())?;
+        let summary: String = row.try_get("prompt_summary").map_err(|e| e.to_string())?;
+        let started: i64 = row.try_get("started_at_ms").map_err(|e| e.to_string())?;
+        let known: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM ax_session_turn
+             WHERE project_id = ?1 AND session_id = ?2
+               AND (turn_id = ?3 OR (prompt_summary = ?4 AND ABS(started_at_ms - ?5) < ?6))",
+        )
+        .bind(project)
+        .bind(into)
+        .bind(&turn)
+        .bind(&summary)
+        .bind(started)
+        .bind(window)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+        if known > 0 {
+            sqlx::query(
+                "DELETE FROM ax_session_turn WHERE project_id = ?1 AND session_id = ?2 AND turn_id = ?3",
+            )
+            .bind(project)
+            .bind(from)
+            .bind(&turn)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+            continue;
+        }
+        sqlx::query(
+            "UPDATE ax_session_turn SET session_id = ?2,
+               seq = (SELECT COALESCE(MAX(seq), 0) + 1 FROM ax_session_turn
+                      WHERE project_id = ?1 AND session_id = ?2)
+             WHERE project_id = ?1 AND session_id = ?3 AND turn_id = ?4",
+        )
+        .bind(project)
+        .bind(into)
+        .bind(from)
+        .bind(&turn)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+        moved += 1;
+    }
+    // The imported transcript joins the session's conversation, or becomes it.
+    let conversation = |session: &str| {
+        sqlx::query_scalar::<_, String>(
+            "SELECT conversation FROM ax_durable_scope WHERE project = ?1 AND session = ?2",
+        )
+        .bind(project.to_string())
+        .bind(session.to_string())
+    };
+    let from_conv = conversation(from)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    let into_conv = conversation(into)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    if let Some(from_conv) = from_conv {
+        match into_conv {
+            Some(into_conv) => {
+                sqlx::query(
+                    "UPDATE ax_durable_entry SET conversation_id = ?1 WHERE conversation_id = ?2",
+                )
+                .bind(&into_conv)
+                .bind(&from_conv)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?;
+                sqlx::query("DELETE FROM ax_durable_scope WHERE project = ?1 AND session = ?2")
+                    .bind(project)
+                    .bind(from)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
+            None => {
+                sqlx::query(
+                    "UPDATE ax_durable_scope SET session = ?3 WHERE project = ?1 AND session = ?2",
+                )
+                .bind(project)
+                .bind(from)
+                .bind(into)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    sqlx::query(
+        "UPDATE ax_session SET
+           title = COALESCE(title, (SELECT title FROM ax_session WHERE project_id = ?1 AND session_id = ?3)),
+           external_chat_id = COALESCE(external_chat_id, ?4),
+           created_at_ms = MIN(created_at_ms, (SELECT created_at_ms FROM ax_session WHERE project_id = ?1 AND session_id = ?3)),
+           updated_at_ms = MAX(updated_at_ms, (SELECT updated_at_ms FROM ax_session WHERE project_id = ?1 AND session_id = ?3))
+         WHERE project_id = ?1 AND session_id = ?2",
+    )
+    .bind(project)
+    .bind(into)
+    .bind(from)
+    .bind(chat)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    sqlx::query("DELETE FROM ax_session WHERE project_id = ?1 AND session_id = ?2")
+        .bind(project)
+        .bind(from)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(moved)
 }
 
 /// Where a recovered session began, judged from where it was found: CLI turn snapshots
@@ -796,6 +1006,18 @@ pub(crate) async fn repair_with(
             applied += 1;
         }
     }
+    // Merges last: the turns repair added above may belong to a merged session.
+    for action in &actions {
+        if let RecoveryAction::MergeSession {
+            session_id,
+            into,
+            chat_id,
+        } = action
+        {
+            merge_session(usage, &project, session_id, into, chat_id).await?;
+            applied += 1;
+        }
+    }
     report.applied = applied;
 
     let report_json = serde_json::to_string(&report).map_err(|e| e.to_string())?;
@@ -996,5 +1218,123 @@ mod tests {
         assert_eq!(turns[0].memory_id.as_deref(), Some("turn-z"));
         let clean = doctor_with(&usage, root, None).await.unwrap();
         assert_eq!(clean.actions, 0);
+    }
+
+    #[tokio::test]
+    async fn repair_merges_an_imported_copy_of_a_hooked_chat() {
+        let _env = UsageDbEnv::new().await;
+        let usage = open_pool().await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let project = project_scope(root);
+        let turn = |session: &str, id: &str, prompt: &str, at: i64| TurnStart {
+            session_id: session.into(),
+            turn_id: id.into(),
+            prompt: prompt.into(),
+            source: "cli".into(),
+            started_at_ms: at,
+            ..TurnStart::default()
+        };
+        // The hook's session of chat c-1, with one request.
+        register_session_with(
+            &usage,
+            &project,
+            RegisterSession {
+                session_id: "copilot-c-1".into(),
+                source: "cli".into(),
+                external_chat_id: Some("c-1".into()),
+                at_ms: Some(10_000),
+                ..RegisterSession::default()
+            },
+        )
+        .await
+        .unwrap();
+        record_turn_start_with(
+            &usage,
+            &project,
+            turn("copilot-c-1", "hook-1", "Fix the footer", 10_000),
+        )
+        .await
+        .unwrap();
+        // The import's copy: the same request, and one the hook never saw.
+        register_session_with(
+            &usage,
+            &project,
+            RegisterSession {
+                session_id: "cpl_c-1".into(),
+                source: "import:copilot-cli".into(),
+                title: Some("Footer work".into()),
+                at_ms: Some(9_000),
+                origin: Some("recovered".into()),
+                ..RegisterSession::default()
+            },
+        )
+        .await
+        .unwrap();
+        record_turn_start_with(
+            &usage,
+            &project,
+            turn("cpl_c-1", "cpl_e1", "Fix the footer", 10_500),
+        )
+        .await
+        .unwrap();
+        record_turn_start_with(
+            &usage,
+            &project,
+            turn("cpl_c-1", "cpl_e2", "Now the header", 20_000),
+        )
+        .await
+        .unwrap();
+        let conversation = crate::durable::project_conversation(&usage, root, "cpl_c-1")
+            .await
+            .unwrap();
+        crate::durable::append_entry_at(&usage, &conversation, "user", "Now the header", 20_000)
+            .await
+            .unwrap();
+
+        let doctor = doctor_with(&usage, root, None).await.unwrap();
+        let found: Vec<_> = doctor
+            .findings
+            .iter()
+            .filter(|f| f.kind == "duplicate-chat-session")
+            .collect();
+        assert_eq!(found.len(), 1, "{:?}", doctor.findings);
+        assert_eq!(found[0].session_id, "cpl_c-1");
+
+        repair_with(&usage, root, None, false).await.unwrap();
+        let count = |sql: &'static str| {
+            let usage = usage.clone();
+            async move {
+                sqlx::query_scalar::<_, i64>(sql)
+                    .fetch_one(&usage)
+                    .await
+                    .unwrap()
+            }
+        };
+        assert_eq!(
+            count("SELECT COUNT(*) FROM ax_session WHERE session_id = 'cpl_c-1'").await,
+            0
+        );
+        assert_eq!(
+            count("SELECT COUNT(*) FROM ax_session_turn WHERE session_id = 'copilot-c-1'").await,
+            2
+        );
+        let title: Option<String> =
+            sqlx::query_scalar("SELECT title FROM ax_session WHERE session_id = 'copilot-c-1'")
+                .fetch_one(&usage)
+                .await
+                .unwrap();
+        // The hook's session keeps its own title (its first request).
+        assert_eq!(title.as_deref(), Some("Fix the footer"));
+        assert_eq!(
+            count("SELECT COUNT(*) FROM ax_durable_scope WHERE session = 'copilot-c-1'").await,
+            1
+        );
+        // A second doctor finds nothing left to merge.
+        let again = doctor_with(&usage, root, None).await.unwrap();
+        assert!(!again
+            .findings
+            .iter()
+            .any(|f| f.kind == "duplicate-chat-session"));
     }
 }

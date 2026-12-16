@@ -25,7 +25,7 @@ ax imports only what was said in the conversation. It never reads an agent's set
 
 ## Where a chat lands
 
-Each chat goes to the ax project of the folder it ran in. A chat whose folder is in no ax project waits under **Unassigned** on the same panel. From there you can assign it to a project or remove it. Imported turns carry the agent's name (`codex`, `cursor`, `copilot`, `gemini`, `claude`), `source` `import:<vendor>` and `origin` `recovered`. Session ids get a prefix per agent: `cx_`, `cur_`, `curide_`, `cpl_`, `vsc_` and `gem_`. Claude Code keeps its own session id, so a chat the hooks already recorded matches the imported one.
+Each chat goes to the ax project of the folder it ran in. A chat whose folder is in no ax project waits under **Unassigned** on the same panel. From there you can assign it to a project or remove it. Imported turns carry the agent's name (`codex`, `cursor`, `copilot`, `gemini`, `claude`), `source` `import:<vendor>` and `origin` `recovered`. Session ids get a prefix per agent: `cx_`, `cur_`, `curide_`, `cpl_`, `vsc_` and `gem_`. Claude Code keeps its own session id, so a chat the hooks already recorded matches the imported one. For the other agents, ax first looks for a session in the project that already carries the chat's own id (`external_chat_id`), for example the `copilot-<id>` session a Copilot hook registered. When it finds one, the imported turns join that session, and a request the hook already logged is not added again. Only when no such session exists does the import start a prefixed one, and it records the chat id on it.
 
 ## Only what is new
 
@@ -44,6 +44,8 @@ ax history import --vendor all --dry-run   # what would be added, per agent
 ax history import --vendor all             # add it
 ax history import --vendor codex,gemini --since "last week" --json
 ```
+
+A chat under Unassigned can also be assigned from the terminal: `ax history unassigned` lists them, `ax history assign <id> --project <folder>` writes one into that project, and the chat's later turns follow it there.
 
 `--vendor` takes `all`, or one or more of `claude`, `codex`, `cursor-cli`, `cursor-ide`, `copilot-cli`, `vscode-copilot` and `gemini`, separated by commas. `--sources` only counts. `--project <path>` imports only the chats of that project, and `--quiet` prints nothing. `ax history --import-chats` is the same as `--vendor all`.
 

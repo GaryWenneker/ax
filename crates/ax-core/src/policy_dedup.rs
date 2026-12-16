@@ -80,7 +80,9 @@ impl DedupReport {
         lines
     }
 
-    /// Actions at info, a stopped run at warn; a skipped run (no global.db) stays quiet.
+    /// Applied actions at info, a stopped run at warn. A dry run (the check after
+    /// every sync and index) logs at debug, so plain CLI commands stay quiet;
+    /// `ax policy dedup` prints its own lines. A skipped run (no global.db) stays quiet.
     pub fn log(&self) {
         if self.skipped.is_some() {
             return;
@@ -88,6 +90,8 @@ impl DedupReport {
         for line in self.lines() {
             if self.error.is_some() && line.starts_with("error: ") {
                 tracing::warn!("policy dedup: {line}");
+            } else if self.dry_run {
+                tracing::debug!("policy dedup: {line}");
             } else {
                 tracing::info!("policy dedup: {line}");
             }

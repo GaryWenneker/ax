@@ -5449,6 +5449,23 @@ async fn history_import_tool(ax: &Ax, action: &str, params: &Value) -> Result<Va
                         .ok_or("assign needs project")?,
                 )
             };
+            if params.get("dryRun").and_then(Value::as_bool) == Some(true) {
+                // Counts only: nothing is written or removed.
+                let turns = cai::list_unassigned()
+                    .await?
+                    .into_iter()
+                    .find(|c| c.uuid == uuid)
+                    .map(|c| c.turns)
+                    .ok_or_else(|| format!("no unassigned conversation {uuid}"))?;
+                let text = match &target {
+                    Some(root) => format!(
+                        "Would assign {uuid} to {}: {turns} turn(s). Nothing was written.",
+                        root.display()
+                    ),
+                    None => format!("Would remove {uuid} from the unassigned conversations."),
+                };
+                return Ok(json!({ "text": text, "turns": turns, "dryRun": true }));
+            }
             let turns = cai::assign_unassigned(&uuid, target.as_deref()).await?;
             let text = match &target {
                 Some(root) => format!(

@@ -19,7 +19,17 @@ const READ_PAGE: usize = 50;
 const MAX_READ_PAGE: usize = 500;
 /// Rows fetched per query while a search scans with a non-ASCII needle.
 const SEARCH_BATCH: i64 = 200;
-const KINDS: &[&str] = &[
+/// The error for an entry kind `append` does not take: it names the valid ones,
+/// and where documents and JSON state go instead.
+fn unknown_kind(kind: &str) -> String {
+    format!(
+        "unknown entry kind {kind:?}; use one of {}. For a document use ax_artifact; for JSON state use ax_durable action doc_put",
+        KINDS.join(", ")
+    )
+}
+
+/// Entry kinds of a transcript.
+pub const KINDS: &[&str] = &[
     "user",
     "assistant",
     "tool",
@@ -1045,7 +1055,7 @@ pub(crate) async fn append_entry_at(
     at_ms: i64,
 ) -> Result<i64, String> {
     if !KINDS.contains(&kind) {
-        return Err(format!("unknown entry kind {kind:?}"));
+        return Err(unknown_kind(kind));
     }
     ensure_conversation(pool, conversation, None, None).await?;
     let result = sqlx::query(
@@ -1069,7 +1079,7 @@ async fn append_entry(
     head: Option<i64>,
 ) -> Result<i64, String> {
     if !KINDS.contains(&kind) {
-        return Err(format!("unknown entry kind {kind:?}"));
+        return Err(unknown_kind(kind));
     }
     let now = chrono::Utc::now().timestamp();
     let result = sqlx::query(

@@ -642,6 +642,7 @@ Store a durable project memory (decision, fix, convention). Flags similar existi
 | `--purge` | string | Purge a memory by id (row, cues, links, vectors, tombstone). Same as `ax_remember` `action=purge` |
 | `--when` | string | Prospective trigger (`file:glob` \| `symbol:name` \| `error:pat` \| `command:pat`). Stored as a `when:` tag. A file glob matches the whole project-relative path: `*` stays within one folder, `**` spans folders, and a pattern without `/` (`*.sql`, `Cargo.toml`) matches the file name in any folder. For the other kinds, a glob must match the whole value and plain text matches anywhere in it |
 | `--operation-id` | string | Idempotency key, also the memory id (letters, digits, `.`, `_`, `-`; at most 128). A retry with the same id stores nothing new and answers `replayed`. An offline event with this `event_id` is later counted as already imported. Same as `ax_remember` `operationId` |
+| `--path` | string | Project folder to store the memory in (default: the project of the current folder) |
 | `--json` | flag | JSON output, including `suggested_triggers` on a saved memory |
 
 ```bash
@@ -789,7 +790,16 @@ ax history import --vendor <all|claude|codex|cursor-cli|cursor-ide|copilot-cli|v
 | `--json` | The report as JSON: per agent `vendor`, `label`, `detected`, `path`, `sessionsFound`, `newSessions`, `updatedSessions`, `newTurns`, `alreadyIndexed`, `unchangedSessions`, `unassignedSessions`, `lastImportMs` |
 | `--quiet` | Print nothing (for hooks) |
 
-`ax history --import-chats` is the same as `ax history import --vendor all`.
+`ax history --import-chats` is the same as `ax history import --vendor all`. The text report ends with how many chats in total wait under Unassigned.
+
+#### `ax history unassigned` and `ax history assign`
+
+```bash
+ax history unassigned [--json]                              # chats that name no ax project
+ax history assign <id> [--project PATH] [--dry-run] [--json] # write one into a project (this one by default)
+```
+
+An assigned chat keeps its project: when it goes on, its new turns go to that project instead of waiting under Unassigned again. `--dry-run` only counts the turns. `ax_history` `action: "assign"` takes `dryRun` too.
 
 #### Periods
 
@@ -1466,7 +1476,7 @@ Zed, Continue, Kiro, opencode, Antigravity, and Hermes have no blocking tool hoo
 
 `ax install` also wires the turn hooks that record every agent turn: `ax turn-hook start` when a prompt is sent and `ax stop-hook` / `ax turn-hook end` when the agent stops. Claude Code and Copilot in VS Code read them from `~/.claude/settings.json`; the GitHub Copilot CLI reads `~/.copilot/hooks/ax.json` (`$COPILOT_HOME/hooks/ax.json` when set), which `ax install --ide vscode` writes with `userPromptSubmitted` and `agentStop`. Copilot's camelCase payload (`sessionId`, `cwd`, `prompt`) is read as it comes, and the session is registered with agent `copilot`. After `ax upgrade` the hooks that were installed are written again for the new binary, so they keep to the hook contract of that version.
 
-A hook script of your own that runs `ax turn begin --session <chat id> --agent <name>` gets that chat's session started when it is new. Without `--agent`, a `--session` the project does not hold is still refused, so a mistyped id is reported. A hook that cannot record a turn writes one line to the project's `.ax/hook-errors.log` (outside an ax project to `~/.ax/hook-errors.log`) and exits 0; `ax doctor` reports it under `turn_hooks`.
+A hook script of your own that runs `ax turn begin --session <chat id> --agent <name>` gets that chat's session started when it is new. Add `--no-preflight` when nothing reads the preflight answer (a hook, not the agent): the turn is recorded and `preflight` is `null`, without the cost of a full preflight per prompt. Without `--agent`, a `--session` the project does not hold is still refused, so a mistyped id is reported. A hook that cannot record a turn writes one line to the project's `.ax/hook-errors.log` (outside an ax project to `~/.ax/hook-errors.log`) and exits 0; `ax doctor` reports it under `turn_hooks`.
 
 | Env var | Effect |
 |---|---|

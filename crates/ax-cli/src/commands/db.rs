@@ -36,10 +36,17 @@ pub async fn run_check(
         reports.push(report);
     }
     emit_checks(&reports, json);
-    if reports.iter().any(|report| !report.ok) {
+    if check_failed(&reports) {
         return Err("integrity check failed".into());
     }
     Ok(())
+}
+
+/// A check fails on damage only. Transient findings (WAL frames not yet
+/// checkpointed while ax servers run, another writer active) are reported but
+/// are not damage, the same judgement `ax doctor` and the incident file make.
+fn check_failed(reports: &[CheckReport]) -> bool {
+    reports.iter().any(|report| is_incident(&report.findings))
 }
 
 pub async fn run_repair(
@@ -233,8 +240,8 @@ fn project_root_of(path: &Path) -> Option<std::path::PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_incident, project_root_of, settle_incident, settle_remaining};
-    use ax_db::integrity::{Finding, RepairReport};
+    use super::{check_failed, is_incident, project_root_of, settle_incident, settle_remaining};
+    use ax_db::integrity::{CheckReport, Finding, RepairReport};
     use std::path::Path;
 
     fn report() -> RepairReport {
@@ -299,6 +306,22 @@ mod tests {
     }
 
     #[test]
+    fn a_check_fails_on_damage_and_not_on_wal_frames() {
+        let busy = CheckReport {
+            path: "ax.db".into(),
+            ok: false,
+            findings: vec![finding("wal_uncheckpointed", "frames")],
+        };
+        assert!(!check_failed(std::slice::from_ref(&busy)));
+        let damaged = CheckReport {
+            path: "usage.db".into(),
+            ok: false,
+            findings: vec![finding("orphan_file_contents", "1 row")],
+        };
+        assert!(check_failed(&[busy, damaged]));
+    }
+
+    #[test]
     fn only_transient_findings_are_not_an_incident() {
         assert!(!is_incident(&[]));
         assert!(!is_incident(&[finding("wal_uncheckpointed", "frames")]));
@@ -349,9 +372,18 @@ fn emit_checks(reports: &[CheckReport], json: bool) {
     }
     for report in reports {
         println!("{}", report.path);
-        println!("ok: {}", report.ok);
+        if !report.ok && !is_incident(&report.findings) {
+            println!("ok: true (busy, not damaged)");
+        } else {
+            println!("ok: {}", report.ok);
+        }
         for finding in &report.findings {
-            println!("- {}: {}", finding.code, finding.detail);
+            let note = if is_transient(&finding.code) {
+                "note: "
+            } else {
+                ""
+            };
+            println!("- {note}{}: {}", finding.code, finding.detail);
         }
     }
 }

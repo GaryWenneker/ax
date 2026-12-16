@@ -283,13 +283,23 @@ pub async fn topic_memories(
         .collect()
 }
 
-/// Enabled durable memories (no turns, documents or file changes), newest first.
+/// Enabled durable memories, newest first. The automatic records (turns, documents,
+/// file changes, graph diffs, activity, episodes) are left out: their texts come
+/// from one template, so "added doc x.json" and "removed doc x.json" would look
+/// like duplicates of each other.
 async fn durable_memories(pool: &SqlitePool) -> Vec<(String, String, String, i64)> {
-    sqlx::query(
+    let skipped = ax_memory::RECALL_ONLY_KINDS
+        .iter()
+        .chain(["episode"].iter())
+        .map(|k| format!("'{k}'"))
+        .collect::<Vec<_>>()
+        .join(",");
+    // The list is ax's own constant kind names, never input.
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT id, title, body, updated_at FROM memories
-         WHERE enabled = 1 AND kind NOT IN ('turn','doc','file_change','episode')
-         ORDER BY updated_at DESC LIMIT 3000",
-    )
+         WHERE enabled = 1 AND kind NOT IN ({skipped})
+         ORDER BY updated_at DESC LIMIT 3000"
+    )))
     .fetch_all(pool)
     .await
     .unwrap_or_default()
