@@ -62,7 +62,7 @@ for f in "$UI/src/linkModel.ts" "$UI/src/linkModel.test.ts" "$UI/src/markdownMod
   "$UI/src/components/LinkDialog.tsx" "$UI/src/pages/policy.tsx" "$UI/src/styles/shell.css" "$UI/e2e/admin.spec.ts" "$UI/package.json" \
   site/src/content/docs/guides/remote-admin.md docs/specs/admin-related-links/SPEC.md tools/admin_related_links_mutants.py tools/gauntlet-admin-related-links.sh; do
   [[ -f "$f" ]] || { echo "FAIL: missing $f"; exit 1; }
-  head -c 3 "$f" | xxd -p | grep -qiE '^(efbbbf|fffe|feff)' && { echo "FAIL: BOM in $f"; exit 1; }
+  head -c 3 "$f" | od -An -tx1 | tr -d ' \n' | grep -qiE '^(efbbbf|fffe|feff)' && { echo "FAIL: BOM in $f"; exit 1; }
   iconv -f UTF-8 -t UTF-8 "$f" >/dev/null 2>&1 || { echo "FAIL: not UTF-8: $f"; exit 1; }
 done
 echo "encoding ok"

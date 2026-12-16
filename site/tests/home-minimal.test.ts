@@ -213,7 +213,8 @@ test('homepage installer offers only headless ax; ax admin brings the interface;
   assert.match(download, /\{showProducts && \(/);
   assert.doesNotMatch(download, /Headless ax/);
   // One line says where the visual interface comes from.
-  assert.match(download, /The visual interface comes with it: run <a href="\/guides\/remote-admin\/#ax-admin-in-headless-ax"><code>ax admin<\/code><\/a>\./);
+  // The link keeps the site base (delivery-046), so it also works on the GitHub Pages mirror under /ax.
+  assert.match(download, /The visual interface comes with it: run <a href=\{base \+ "\/guides\/remote-admin\/#ax-admin-in-headless-ax"\}><code>ax admin<\/code><\/a>\./);
   // The command shown before the script runs, and without JavaScript, is the headless installer.
   assert.match(download, /<code data-ax-install-code>\{INSTALL_SLIM\}<\/code>/);
   const noscript = download.match(/<noscript>([\s\S]*?)<\/noscript>/)?.[1] ?? '';

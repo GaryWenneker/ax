@@ -51,8 +51,8 @@ jobs:
       tag: ${{ steps.meta.outputs.tag }}
     steps:
       # The workflow's own commit: the release tag when Release calls it.
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
       - name: Check the release and write the formulas
@@ -70,7 +70,7 @@ jobs:
           python -m unittest discover -s scripts -p 'test_homebrew_formula.py'
           python scripts/homebrew_formula.py --tag "$tag" --repo "$GITHUB_REPOSITORY" --out tap
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: homebrew-formulas
           path: tap/Formula/*.rb
@@ -91,7 +91,7 @@ jobs:
       - name: Set up Homebrew
         if: runner.os == 'Linux'
         uses: Homebrew/actions/setup-homebrew@10669e71e42bc61dc512fc78f7e9ef0b089d5e09 # main, 2026-12-04
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: homebrew-formulas
           path: formulas
@@ -153,13 +153,13 @@ jobs:
             echo "::error::The token may not push to $TAP_REPO (HTTP $code). A fine-grained token needs $TAP_REPO under Repository access and Contents: Read and write; a classic token needs the public_repo or repo scope."
             exit 1
           fi
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         if: steps.token.outputs.present == 'true'
         with:
           repository: ${{ env.TAP_REPO }}
           token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           path: tap
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         if: steps.token.outputs.present == 'true'
         with:
           name: homebrew-formulas
