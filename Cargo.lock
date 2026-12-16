@@ -782,7 +782,7 @@ dependencies = [
  "serde_json",
  "thiserror 1.0.69",
  "tokio",
- "walkdir",
+ "walkdir 3.1.1",
 ]
 
 [[package]]
@@ -836,7 +836,7 @@ dependencies = [
  "tree-sitter-vue-next",
  "tree-sitter-xml",
  "tree-sitter-yaml",
- "walkdir",
+ "walkdir 3.1.1",
 ]
 
 [[package]]
@@ -1118,7 +1118,7 @@ dependencies = [
  "sqlx",
  "tempfile",
  "tokio",
- "walkdir",
+ "walkdir 3.1.1",
  "zip",
 ]
 
@@ -1256,7 +1256,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
- "walkdir",
+ "walkdir 3.1.1",
  "wiremock",
 ]
 
@@ -1303,7 +1303,7 @@ dependencies = [
  "tar",
  "tempfile",
  "tracing",
- "walkdir",
+ "walkdir 3.1.1",
  "zip",
 ]
 
@@ -1329,7 +1329,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
- "walkdir",
+ "walkdir 3.1.1",
 ]
 
 [[package]]
@@ -1395,7 +1395,7 @@ dependencies = [
  "tokio",
  "toml",
  "tracing",
- "walkdir",
+ "walkdir 3.1.1",
  "zip",
  "zstd",
 ]
@@ -4956,7 +4956,7 @@ dependencies = [
  "memchr",
  "regex-automata",
  "same-file",
- "walkdir",
+ "walkdir 2.5.1",
  "winapi-util",
 ]
 
@@ -5294,7 +5294,7 @@ dependencies = [
  "log",
  "simd_cesu8",
  "thiserror 2.0.21",
- "walkdir",
+ "walkdir 2.5.1",
  "windows-link 0.2.1",
 ]
 
@@ -6096,7 +6096,7 @@ dependencies = [
  "notify-types",
  "objc2-core-foundation",
  "objc2-core-services",
- "walkdir",
+ "walkdir 2.5.1",
  "windows-sys 0.61.2",
  "xxhash-rust",
 ]
@@ -9572,7 +9572,7 @@ dependencies = [
  "enum-as-inner",
  "libc",
  "thiserror 1.0.69",
- "walkdir",
+ "walkdir 2.5.1",
 ]
 
 [[package]]
@@ -10270,7 +10270,7 @@ dependencies = [
  "num-traits",
  "pastey",
  "tract-data",
- "walkdir",
+ "walkdir 2.5.1",
 ]
 
 [[package]]
@@ -10289,7 +10289,7 @@ dependencies = [
  "simd-adler32",
  "tar",
  "tract-core",
- "walkdir",
+ "walkdir 2.5.1",
 ]
 
 [[package]]
@@ -11035,6 +11035,18 @@ checksum = "b42e295b7452c4604982280d8586001fcad9b8b201cac67bca9771e7a7475403"
 dependencies = [
  "same-file",
  "winapi-util",
+]
+
+[[package]]
+name = "walkdir"
+version = "3.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d99cfc326f8bdfc7d9b8db9c2f02873a493eb56853f75a568893b4a9eaa843c2"
+dependencies = [
+ "cc",
+ "libc",
+ "same-file",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
