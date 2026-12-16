@@ -42,11 +42,6 @@ jobs:
         run: |
           set -euo pipefail
           SHA=$(git rev-parse HEAD)
-          if [ -n "$VALIDATED_SHA" ] && [ "$VALIDATED_SHA" != "$SHA" ]; then
-            echo "A newer main commit exists; its CI will handle the release."
-            echo "publish=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
           # CI must have passed on this commit, or on a commit with the same source tree:
           # a pull request branch that was up to date with main has the tree of its merge
           # commit, so its green CI run counts and main needs no second run.
