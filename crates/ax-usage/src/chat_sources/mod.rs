@@ -36,7 +36,7 @@ pub use jobs::{job_status, start_import_job, ImportProgress};
 const ENTRY_BYTES: usize = 8_000;
 /// A turn with the same request this close in time is the same turn (a live hook
 /// may have kept it under another id).
-const SAME_TURN_MS: i64 = 10 * 60 * 1000;
+pub(crate) const SAME_TURN_MS: i64 = 10 * 60 * 1000;
 /// A session written to this recently may still be answering its last request;
 /// that request waits for the next run.
 const IN_PROGRESS_MS: i64 = 60 * 1000;
@@ -951,17 +951,25 @@ fn turn_id(vendor: Vendor, key: &str) -> String {
 }
 
 /// The session a chat's turns go into. A hook may have registered the chat
-/// first under its own id (Copilot's `copilot-<id>` with `external_chat_id = <id>`);
+/// first under its own id: ax's Copilot hook as the raw `<id>`, a hand-made one
+/// as `copilot-<id>` with `external_chat_id = <id>`;
 /// its turns then join that session instead of a second `<prefix><id>` one.
 /// The oldest session of the chat wins, so the choice never flips between runs.
-async fn session_for_chat(pool: &SqlitePool, project: &str, vendor: Vendor, session: &str) -> String {
+async fn session_for_chat(
+    pool: &SqlitePool,
+    project: &str,
+    vendor: Vendor,
+    session: &str,
+) -> String {
     if vendor == Vendor::Claude {
         return session.to_string();
     }
-    let chat = session.strip_prefix(vendor.session_prefix()).unwrap_or(session);
+    let chat = session
+        .strip_prefix(vendor.session_prefix())
+        .unwrap_or(session);
     sqlx::query_scalar::<_, String>(
         "SELECT session_id FROM ax_session
-         WHERE project_id = ?1 AND (session_id = ?2 OR external_chat_id = ?3)
+         WHERE project_id = ?1 AND (session_id IN (?2, ?3) OR external_chat_id = ?3)
          ORDER BY created_at_ms ASC, session_id ASC LIMIT 1",
     )
     .bind(project)
@@ -1046,8 +1054,12 @@ pub(crate) async fn write_turns(
             resolved.insert(named.to_string(), target);
         }
         let session = resolved[named].as_str();
-        let chat = (vendor != Vendor::Claude)
-            .then(|| named.strip_prefix(vendor.session_prefix()).unwrap_or(named).to_string());
+        let chat = (vendor != Vendor::Claude).then(|| {
+            named
+                .strip_prefix(vendor.session_prefix())
+                .unwrap_or(named)
+                .to_string()
+        });
         let id = turn_id(vendor, &turn.turn_key);
         if turn_is_known(pool, &project, session, &id, turn).await {
             known += 1;
@@ -1068,7 +1080,10 @@ pub(crate) async fn write_turns(
                     session_id: session.to_string(),
                     source: vendor.source(),
                     agent: Some(vendor.agent().into()),
-                    title: title.map(str::trim).filter(|t| !t.is_empty()).map(str::to_string),
+                    title: title
+                        .map(str::trim)
+                        .filter(|t| !t.is_empty())
+                        .map(str::to_string),
                     external_chat_id: chat.clone(),
                     at_ms: Some(turn.at_ms),
                     origin: Some("recovered".into()),
