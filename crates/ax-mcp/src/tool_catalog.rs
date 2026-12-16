@@ -492,6 +492,11 @@ pub const CATALOG: &[Entry] = &[
     action("ax_spec_compatibility"),
     action("ax_orchestration"),
     action("ax_replication"),
+    // AX-SPEC-INTELLIGENCE-001 tools (P15-C01b, after the merge of main
+    // f0748efa): learned memory and AX Intelligence change state with some
+    // actions, so an answer never calls them.
+    action("ax_learned_memory"),
+    action("ax_intelligence"),
     // Internal: an agent's own loop, the answer path itself, or heavy test runs.
     internal("ax_preflight"),
     internal("ax_guard"),
@@ -507,6 +512,8 @@ pub const CATALOG: &[Entry] = &[
     internal("ax_neural_benchmark_abc"),
     internal("ax_neural_embed_bakeoff"),
     internal("ax_neural_agent_eval"),
+    // Discovery metadata about ax itself, not facts about the project.
+    internal("ax_capabilities"),
 ];
 
 pub fn entry(name: &str) -> Option<&'static Entry> {
@@ -535,6 +542,12 @@ pub fn answer_catalog() -> Value {
         .into_iter()
         .filter_map(|tool| {
             let name = tool.get("name")?.as_str()?.to_string();
+            // A tool of an optional build feature (`ax_intelligence`) is left
+            // out, so the generated catalogue and docs page read the same in
+            // every build (P15-C01b).
+            if ax_remote_client::capability::get(&name).is_some_and(|c| c.feature.is_some()) {
+                return None;
+            }
             let e = entry(&name)?;
             let description = tool
                 .get("description")

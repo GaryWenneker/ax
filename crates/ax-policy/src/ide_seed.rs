@@ -69,9 +69,11 @@ const AX_SECTION_END: &str = AX_MARKERS.end;
 /// stamp: the CLAUDE, AGENTS/GEMINI/Copilot/Windsurf and Cline blocks of
 /// every release tag and of every commit up to P03-R02 that changed them.
 /// Taken from the history of `ide_seed.rs` and the Cline templates, and
-/// checked against this repository's own seeded files. A block without a
-/// stamp is refreshed only when its text is one of these (or the current
-/// text); any other is the user's and is kept.
+/// checked against this repository's own seeded files. P15-C01b adds the
+/// blocks main wrote (unstamped) from every main commit since the previous
+/// merge base that changed them, up to the merge of main f0748efa. A block
+/// without a stamp is refreshed only when its text is one of these (or the
+/// current text); any other is the user's and is kept.
 const LEGACY_BLOCK_FINGERPRINTS: &[u64] = &[
     0x03c7_ea6e_82c2_b789, // v10.0.2:CLINE
     0x05f0_e02f_ea52_24ee, // v4.11.3:CLINE
@@ -125,13 +127,25 @@ const LEGACY_BLOCK_FINGERPRINTS: &[u64] = &[
     0xf497_1816_ecfa_67fc, // 92a1cf9f:CLAUDE
     0xf762_87ae_baff_4b80, // v6.2.0:AGENTS
     0xf9de_6881_bcd6_ef8e, // da502611:AGENTS
+    // P15-C01b: main's unstamped blocks up to the merge of main f0748efa.
+    0xe0cf_ccd1_94ce_e5cd, // f7cc46d6 (main):CLAUDE
+    0xdba4_661f_d2b0_9160, // f7cc46d6 (main):AGENTS
+    0xb8ba_db07_a0ec_f506, // f7cc46d6 (main):CLINE
+    0x07ea_294e_aebf_51bc, // f7cc46d6 (main):CLINE rule
+    0xf027_7363_8c17_c6b9, // 7601b97f (main):CLAUDE
+    0xa6e0_dd0b_3f4f_31ec, // 7601b97f (main):AGENTS
+    0x6bfe_ee1b_10d6_2737, // 94b19a13 (main, = f0748efa):CLAUDE
+    0xd4ba_b42d_d073_d87e, // 94b19a13 (main, = f0748efa):AGENTS
+    0xe0cc_f4c1_9924_0fd0, // 94b19a13 (main, = f0748efa):CLINE
+    0x6529_43ac_2635_9e0e, // 94b19a13 (main, = f0748efa):CLINE rule
 ];
 
 // Fingerprints ([`managed::legacy_fingerprint`] of the text without its
 // trailing whitespace) of the whole files ax wrote before they carried a
 // stamp: every release tag and every later commit that changed the template,
 // from the history of `templates/ide/`, and this repository's own checked-in
-// copies. An unstamped file is refreshed (or removed) only when its text is
+// copies, plus main's texts up to the merge of main f0748efa (P15-C01b).
+// An unstamped file is refreshed (or removed) only when its text is
 // one of these or the current template; any other is the user's and is kept.
 
 /// `.cursor/rules/ax.mdc`.
@@ -160,6 +174,8 @@ const LEGACY_CURSOR_RULE: &[u64] = &[
     0x2a2c_c45f_6945_b54e,
     0x3e62_8641_51e5_66b8,
     0xb176_4cd9_f531_7d29,
+    0x7813_ca29_4db0_29ec, // f7cc46d6 (main)
+    0x13e2_6413_828e_4c3a, // 94b19a13 (main, = f0748efa)
 ];
 
 /// `.cursor/rules/mcp-callmcp-shape.mdc`.
@@ -186,6 +202,8 @@ const LEGACY_CONTINUE_RULE: &[u64] = &[
     0x7ce1_ee7a_3f76_725c,
     0x403a_4109_7543_b45b,
     0xce53_6224_852a_79df,
+    0x31d4_2df4_bb64_0cb0, // f7cc46d6 (main)
+    0x7b4a_1cdb_b5dc_3ee2, // 94b19a13 (main, = f0748efa)
 ];
 
 /// `.claude/rules/ax.md`.
@@ -213,6 +231,8 @@ const LEGACY_CLAUDE_RULE: &[u64] = &[
     0x9962_5a4e_17d2_aead,
     0xaaa5_74c0_d4dc_b15b,
     0x9b64_c8c8_c7ba_f49e,
+    0xb8e0_15a5_5633_a3bf, // f7cc46d6 (main)
+    0x6588_b117_9921_5e49, // 94b19a13 (main, = f0748efa)
 ];
 
 /// `.continue/mcpServers/ax.json` (unstamped: JSON has no comments). Besides
@@ -3122,6 +3142,14 @@ mod tests {
     const LEGACY_AGENTS_BLOCK: &str = include_str!("../tests/fixtures/legacy_blocks/agents.md");
     const LEGACY_CLAUDE_BLOCK: &str = include_str!("../tests/fixtures/legacy_blocks/claude.md");
     const LEGACY_CLINE_BLOCK: &str = include_str!("../tests/fixtures/legacy_blocks/cline.md");
+    /// P15-C01b: the unstamped blocks main wrote at f0748efa, the main
+    /// commit merged into this branch.
+    const MAIN_CLAUDE_BLOCK: &str =
+        include_str!("../tests/fixtures/legacy_blocks/main_f0748efa_claude.md");
+    const MAIN_AGENTS_BLOCK: &str =
+        include_str!("../tests/fixtures/legacy_blocks/main_f0748efa_agents.md");
+    const MAIN_CLINE_BLOCK: &str =
+        include_str!("../tests/fixtures/legacy_blocks/main_f0748efa_cline.md");
 
     /// Text the user wrote around and inside the ax block (P03-R03 refresh).
     const BEFORE: &str = "# Team notes\r\nKeep this line  \n\n";
@@ -3333,7 +3361,14 @@ mod tests {
         // P03-R03 every block ax writes is stamped, so the current base texts
         // (now with a generated tool list) never reach a project unstamped
         // and need no legacy fingerprint.
-        for base in [LEGACY_CLAUDE_BLOCK, LEGACY_AGENTS_BLOCK, LEGACY_CLINE_BLOCK] {
+        for base in [
+            LEGACY_CLAUDE_BLOCK,
+            LEGACY_AGENTS_BLOCK,
+            LEGACY_CLINE_BLOCK,
+            MAIN_CLAUDE_BLOCK,
+            MAIN_AGENTS_BLOCK,
+            MAIN_CLINE_BLOCK,
+        ] {
             let inner = &base[AX_SECTION_START.len()..base.len() - AX_SECTION_END.len()];
             assert!(
                 LEGACY_BLOCK_FINGERPRINTS.contains(&managed::legacy_fingerprint(inner)),

@@ -88,7 +88,7 @@ Every MCP tool is also on the command line as `ax tool <name> --args '<json>'`; 
 | `ax_policy_index` | the policy audit and its history | audit, history | `ax tool ax_policy_index` | `action`, `external`, `force`, `id`, `kind`, `location`, `name`, `overwrite`, `path`, `source`, `sync`, `text` |
 | `ax_policy_manage` | one rule, skill or agent in full | get | `ax tool ax_policy_manage` | `action`*, `basedOn`, `create`, `enabled`, `id`, `item`, `kind`*, `name`, `path`, `replace`, `source` |
 | `ax_rules` | the rules that apply to a prompt or files | — | `ax rules`, `ax tool ax_rules` | `files`, `prompt` |
-| `ax_seeding` | which bundled skills and rules the project uses | list, plan | `ax tool ax_seeding` | `action`, `cascade`, `disableAll`, `disable`, `dryRun`, `enableAll`, `enable`, `kind`, `profile`, `scope`, `select`, `selection`, `withDeps` |
+| `ax_seeding` | which bundled skills and rules the project uses | list, plan | `ax tool ax_seeding` | `action`, `cascade`, `disableAll`, `disableGroups`, `disable`, `dryRun`, `enableAll`, `enableGroups`, `enable`, `ides`, `kind`, `mode`, `profile`, `scope`, `select`, `selection`, `withDeps` |
 | `ax_skill` | the skills of the project, or one skill | — | `ax skill`, `ax tool ax_skill` | `name` |
 
 ## calls
@@ -130,6 +130,6 @@ Every MCP tool is also on the command line as `ax tool <name> --args '<json>'`; 
 
 ## Never called to answer
 
-**Actions** (they write or change): `ax_index`, `ax_neural_evaluate`, `ax_neural_feedback`, `ax_neural_graph`, `ax_neural_learn`, `ax_neural_promote`, `ax_neural_register`, `ax_neural_rollback`, `ax_policy_capture`, `ax_remember`, `ax_ship`, `ax_spec_amend`, `ax_spec_approve`, `ax_spec_compatibility`, `ax_spec_create`, `ax_spec_flag`, `ax_spec_link`, `ax_spec_plan`, `ax_spec_policy`, `ax_spec_revise`, `ax_spec_select`, `ax_sync`.
+**Actions** (they write or change): `ax_index`, `ax_learned_memory`, `ax_neural_evaluate`, `ax_neural_feedback`, `ax_neural_graph`, `ax_neural_learn`, `ax_neural_promote`, `ax_neural_register`, `ax_neural_rollback`, `ax_policy_capture`, `ax_remember`, `ax_ship`, `ax_spec_amend`, `ax_spec_approve`, `ax_spec_compatibility`, `ax_spec_create`, `ax_spec_flag`, `ax_spec_link`, `ax_spec_plan`, `ax_spec_policy`, `ax_spec_revise`, `ax_spec_select`, `ax_sync`.
 
-**Internal** (an agent's own loop or the answer path): `ax_answer`, `ax_diagnostics`, `ax_durable`, `ax_expand`, `ax_guard`, `ax_neural_agent_eval`, `ax_neural_benchmark`, `ax_neural_benchmark_abc`, `ax_neural_embed_bakeoff`, `ax_neural_rank`, `ax_neural_share`, `ax_preflight`, `ax_session`, `ax_stash`.
+**Internal** (an agent's own loop or the answer path): `ax_answer`, `ax_capabilities`, `ax_diagnostics`, `ax_durable`, `ax_expand`, `ax_guard`, `ax_neural_agent_eval`, `ax_neural_benchmark`, `ax_neural_benchmark_abc`, `ax_neural_embed_bakeoff`, `ax_neural_rank`, `ax_neural_share`, `ax_preflight`, `ax_session`, `ax_stash`.

@@ -311,6 +311,10 @@
       "readActions": []
     },
     {
+      "kind": "internal",
+      "name": "ax_capabilities"
+    },
+    {
       "answers": "the context ax would build for a task",
       "cli": "ax context",
       "description": "Build task context",
@@ -914,6 +918,10 @@
         "earlier_work",
         "proposals"
       ]
+    },
+    {
+      "kind": "action",
+      "name": "ax_learned_memory"
     },
     {
       "answers": "the MCP call log: tools called, outcomes, durations, sizes",
@@ -1952,7 +1960,11 @@
               "plan",
               "apply",
               "export",
-              "import"
+              "import",
+              "remove_internal",
+              "integrations",
+              "instructions",
+              "repair"
             ],
             "type": "string"
           },
@@ -1974,8 +1986,14 @@
             ],
             "type": "string"
           },
+          "disableGroups": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "dryRun": {
-            "description": "import: plan only",
+            "description": "import: plan only; remove_internal: report only; repair: write nothing and answer as instructions",
             "type": "boolean"
           },
           "enable": {
@@ -1992,11 +2010,33 @@
             ],
             "type": "string"
           },
+          "enableGroups": {
+            "description": "Enable these groups and what they need",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "ides": {
+            "description": "apply: record these integration ids",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "kind": {
             "description": "list: only this kind; plan/apply: how bare ids resolve",
             "enum": [
               "rule",
               "skill"
+            ],
+            "type": "string"
+          },
+          "mode": {
+            "description": "apply: record how agents reach ax",
+            "enum": [
+              "mcp",
+              "cli-only"
             ],
             "type": "string"
           },

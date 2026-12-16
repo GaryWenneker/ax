@@ -1,6 +1,6 @@
 [package]
 name = "ax-knowledge"
-version = "2026.3.0"
+version = "2026.13.3"
 license = "MIT"
 edition = "2021"
 description = "Learned-memory knowledge consolidation: derived records with lineage in a separate store (ADR-005). Off unless memoryProviders.providers.learned is enabled."

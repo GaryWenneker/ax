@@ -1,6 +1,6 @@
 [package]
 name = "ax-capability"
-version = "2026.3.0"
+version = "2026.13.3"
 license = "MIT"
 edition = "2021"
 description = "The authoritative ax capability registry and error taxonomy (pure data, no I/O)"

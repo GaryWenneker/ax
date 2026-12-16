@@ -1,0 +1,97 @@
+{
+ "round": "P15-C01b",
+ "phase": "P15",
+ "step": "Corrective round: product crates after the merge of main f0748efa",
+ "base": "fe8216650",
+ "status": "implemented, not built (OD-33)",
+ "agent_commits": [
+  "P15-C01b: recall metadata, versions, seeding fingerprints and registry review"
+ ],
+ "files": [
+  "crates/ax-mcp/src/smart_output.rs",
+  "Cargo.lock",
+  "crates/ax-bench/Cargo.toml (version line only)",
+  "crates/ax-capability/Cargo.toml",
+  "crates/ax-intelligence/Cargo.toml",
+  "crates/ax-knowledge/Cargo.toml",
+  "crates/ax-training/Cargo.toml",
+  "crates/ax-policy/src/ide_seed.rs",
+  "crates/ax-policy/src/instructions/legacy.rs",
+  "crates/ax-policy/src/instructions/managed.rs",
+  "crates/ax-policy/tests/fixtures/legacy_blocks/main_f0748efa_claude.md",
+  "crates/ax-policy/tests/fixtures/legacy_blocks/main_f0748efa_agents.md",
+  "crates/ax-policy/tests/fixtures/legacy_blocks/main_f0748efa_cline.md",
+  "crates/ax-installer/src/cli_only.rs",
+  "crates/ax-mcp/src/tool_catalog.rs",
+  "crates/ax-admin/web-ui/src/generated/answerTools.json",
+  "site/src/content/docs/reference/answer-tools.md",
+  "site/src/content/docs/reference/cli.md",
+  "specs/AX-SPEC-INTELLIGENCE-001/execution/rounds/P15-C01b.json"
+ ],
+ "items": [
+  {
+   "id": "P15-R06-F1",
+   "status": "fixed",
+   "detail": "Main's merged recall_metadata already read `entry[\"memory\"]` with a fallback to the entry itself, so the id, kind, files and source of a flattened MemoryMatch were reached. P15-C01b rewrites it readably, and title, createdAt, sessionId and turnId now fall back to the memory's own fields (createdAt also to `created_at`), so a nested shape and a bare serialised MemoryMatch both keep them. main's recall reply (`recall_explicit` -> `matches_with_origin` -> title/createdAt/why inserted, then `fill_origins`) is flattened: the memory's fields, score, sessionId, turnId, title, createdAt. Two new tests serialise a real `ax_memory::MemoryMatch` (one with the reply's additions, one bare); the old nested-shape test stays."
+  },
+  {
+   "id": "versions",
+   "status": "done",
+   "detail": "scripts/set-version.py sets `[package] version` in every crates/*/Cargo.toml except ax-web and ax-desktop-client, the ax-admin web-ui package.json and package-lock.json, and the Cargo.lock `[[package]] version` of those crates. It does not touch path-dependency requirements (none of the five crates is named with a `version =` requirement anywhere). Applied by hand: ax-bench, ax-capability, ax-intelligence, ax-knowledge and ax-training 2026.3.0 -> 2026.13.3 in their Cargo.toml and in their five Cargo.lock entries (the same regex as set_lock). The web-ui packages were already 2026.13.3; 38 other crates already 2026.13.3."
+  },
+  {
+   "id": "seeding",
+   "status": "done",
+   "detail": "Main writes unstamped text (no managed blocks). The extractor reproduced main's texts from `git show` (concat!/macro/include_str! evaluation) and computed FNV-1a exactly as managed::legacy_fingerprint (CRLF->LF; blocks: text between the markers; whole files: text without trailing whitespace; CLI blocks: between AX_CLI markers of `{START}\\n{snippet}\\n{END}\\n`). Validation: v10.0.2 and the previous merge base 1fe9146fb reproduce existing entries exactly (CLAUDE/AGENTS/CLINE/CLINE rule, every whole file, every CLI list). Added: every main commit since the previous merge base that changed a seeded text (f7cc46d6, 7601b97f, 94b19a13 = f0748efa). MCP blocks: 10 fingerprints; .cursor/rules/ax.mdc, .continue/rules/ax.md, .claude/rules/ax.md: 2 each; mcp-callmcp-shape and continue mcp-ax.json unchanged. CLI-only: CLI_BLOCKS +2, CLI_WHOLE_SHARED_FILES +2, cursor/continue/claude rule, agents and copilot skill +1 each, new CLI_MODEL_WAIT_SKILL (1). Fixtures of main's three f0748efa blocks are added to the existing fingerprint test, so the build verifies the Python values. INSTRUCTIONS_VERSION 4 -> 5 with its doc entry; every use in tests is symbolic (doctor, upgrade, cli_only, managed), so no pinned value changed."
+  },
+  {
+   "id": "registry",
+   "status": "reviewed, no change needed",
+   "decisions": [
+    "ax_answer: Unlisted (not in main CORE_TOOLS), Context (main CONTEXT_TOOLS, tool_permitted takes it for any grant, as the registry's is_remote_context does), client memory:read / admin:nodes when answer_backends::writes (main client_tool_permitted), native `ax answer`. Matches.",
+    "ax_project_memory: Core + policy-referenced (main CORE_TOOLS, POLICY_REFERENCED_TOOLS), ContextGated (main tool_permitted arm: write || !project_memory_writes; offered by rewrite_tool_list), client memory:read/memory:write, native `ax notes`. Matches.",
+    "ax_artifact: as ax_project_memory with intel_writes, native `ax artifact`. Matches.",
+    "ax_intel: GatedByDesign + policy-referenced (main GATED_BY_DESIGN), ContextGated, memory:read/memory:write, native `ax intel`. Matches.",
+    "ax_neural_model: Unlisted, Admin (main ADMIN_TOOLS, not ADMIN_MUTATING_TOOLS), client context:read (main fall-through) / admin:nodes when model_tool::writes, native `ax model`. Matches.",
+    "ax_delivery: Unlisted, Admin (main ADMIN_TOOLS), AdminGrant pre-check context:read = main fall-through, replay refused remotely (main remote call), native `ax delivery`. Matches.",
+    "ax_neural_search/rank/predict/explain/model_list/model_status: Core (main CORE_TOOLS), Admin (main ADMIN_TOOLS and READ_TOOLS), ActionWrites::Never, natives unchanged. Matches.",
+    "ax_global_policy: Unlisted, RemoteOnly(global_policy_actor), OwnGate (main client_tool_permitted returns true), Always (like ax_access; main's readOnlyHint list excludes it too), no local schema and no CLI command (main has none). Matches.",
+    "Observation outside scope: main's readOnlyHint marks ax_project_memory, ax_artifact, ax_intel, ax_answer and ax_neural_model read-only although some actions write; the branch keeps main's behaviour (not changed)."
+   ]
+  },
+  {
+   "id": "pinned tests",
+   "status": "partly fixed",
+   "fixed": [
+    "crates/ax-installer/src/cli_only.rs: the merge kept main's three-argument `write_file(&mut report, path, MODEL_WAIT_SKILL)` in install_shared; the branch's write_file takes (project_root, report, path, body, legacy, force). A compile error; now the managed six-argument call with legacy::CLI_MODEL_WAIT_SKILL and force.",
+    "crates/ax-mcp/src/tool_catalog.rs every_registered_tool_is_classified: the branch schemas ax_capabilities, ax_learned_memory and ax_intelligence had no classification. Added internal(ax_capabilities), action(ax_learned_memory), action(ax_intelligence). answer_catalog leaves out feature-gated tools so the generated files read the same with and without `intelligence`.",
+    "generated_catalogue_and_docs_are_current: answerTools.json and answer-tools.md regenerated by hand: the two new non-fact entries in sorted position, the Actions/Internal lists, and ax_seeding's inputSchema (the branch added remove_internal/integrations/instructions/repair, enableGroups, disableGroups, ides, mode). Python's sorted-key dump reproduces the old file byte for byte before the edit; ax_seeding was the only fact tool whose schema differs from main.",
+    "scripts/check-cli-docs.mjs: `ax admin log` and `ax admin governance` (branch subcommands, now under the merged `ax admin`) are documented as rows of the `ax admin` table in site/src/content/docs/reference/cli.md."
+   ],
+   "checked_unchanged": [
+    "settings_tool counts (54 = 25 + 10 + 19; modules 10; changed 10) agree with main's 7 added project rows.",
+    "instructions_reference_outline.txt pins headings only; the remote note pins counts derived from the registry; instructions_validation lists are registry-derived.",
+    "legacy and LEGACY_* lists have no duplicates (no_list_has_duplicates now includes CLI_MODEL_WAIT_SKILL)."
+   ]
+  }
+ ],
+ "tests_added": [
+  "ax-mcp smart_output::recall_metadata_reads_a_serialised_memory_match",
+  "ax-mcp smart_output::recall_metadata_falls_back_to_the_memorys_own_title_and_time",
+  "ax-policy ide_seed::the_blocks_of_this_version_are_known_legacy_texts_for_the_next: + main f0748efa CLAUDE, AGENTS and Cline-rule fixtures"
+ ],
+ "compile_risks": [
+  "catalog_payload_size MAX_CHARS 25 000 was set by the merge without a measurement; left as is.",
+  "generated_catalogue_and_docs_are_current depends on hand regeneration; if a fact schema differs in a way the by-hand diff missed, run AX_UPDATE_CATALOG=1 cargo test -p ax-mcp tool_catalog.",
+  "check-cli-docs: other branch commands may also lack a cli.md heading; run the script against the built binary.",
+  "tool_catalog uses ax_remote_client::capability::get (already a dependency of ax-mcp through tool_filter).",
+  "The model-wait skill is now stamped like every other CLI-only file; no test was found that requires it unstamped.",
+  "Every item listed under 'Compile risks' in MERGE-main-f0748efa.md other than these stays open."
+ ],
+ "checks": [
+  "rustfmt --check --edition 2021 on every changed .rs file: clean"
+ ],
+ "builds_run": "none (OD-33)",
+ "bench_cargo_toml_edited": "yes: crates/ax-bench/Cargo.toml line 3 (version) only",
+ "ax": "DEGRADED; no offline events written"
+}

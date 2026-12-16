@@ -623,7 +623,7 @@ dependencies = [
 
 [[package]]
 name = "ax-bench"
-version = "2026.3.0"
+version = "2026.13.3"
 dependencies = [
  "anyhow",
  "ax-capability",
@@ -649,7 +649,7 @@ dependencies = [
 
 [[package]]
 name = "ax-capability"
-version = "2026.3.0"
+version = "2026.13.3"
 dependencies = [
  "serde_json",
 ]
@@ -938,7 +938,7 @@ dependencies = [
 
 [[package]]
 name = "ax-intelligence"
-version = "2026.3.0"
+version = "2026.13.3"
 dependencies = [
  "async-trait",
  "ax-db",
@@ -958,7 +958,7 @@ dependencies = [
 
 [[package]]
 name = "ax-knowledge"
-version = "2026.3.0"
+version = "2026.13.3"
 dependencies = [
  "ax-db",
  "ax-memory",
@@ -1447,7 +1447,7 @@ dependencies = [
 
 [[package]]
 name = "ax-training"
-version = "2026.3.0"
+version = "2026.13.3"
 dependencies = [
  "ax-db",
  "ax-knowledge",

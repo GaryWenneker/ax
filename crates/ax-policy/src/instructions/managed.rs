@@ -91,7 +91,13 @@ use std::path::{Component, Path, PathBuf};
 ///   <source-id>` and `ax learned-memory sweep --dry-run`), with `sweep`
 ///   among the dry-run actions. An unmodified v3 block or file is
 ///   refreshed; an edited one is kept.
-pub const INSTRUCTIONS_VERSION: u32 = 4;
+/// - 5: P15-C01b (the merge of main f0748efa): the seeded texts add main's
+///   Capture, Topic notes and Answer model paragraphs, and the generated
+///   tool references name main's tools (`ax_answer`,
+///   `ax_project_memory`, `ax_artifact`, `ax_intel`, ...). Main's own
+///   unstamped texts are known legacy texts. An unmodified v4 block or file
+///   is refreshed; an edited one is kept.
+pub const INSTRUCTIONS_VERSION: u32 = 5;
 
 const STAMP_PREFIX: &str = "<!-- ax:instructions v=";
 const STAMP_SHA: &str = " sha=";

@@ -177,13 +177,35 @@ pub fn memory_results(matches: &[ax_memory::MemoryMatch]) -> String {
 const RECALL_FILES_SHOWN: usize = 8;
 
 pub fn recall_metadata(value: &Value) -> Value {
-    let entries: Vec<Value> = value.get("matches").and_then(Value::as_array).into_iter().flatten().map(|entry| {
-        // A match is the memory's own fields with its score beside them.
-        let memory = entry.get("memory").unwrap_or(entry);
-        let mut meta = json!({"id":memory.get("id"),"kind":memory.get("kind"),"score":entry.get("score"),"files":memory.get("files"),"source":memory.get("source"),"sessionId":entry.get("sessionId"),"turnId":entry.get("turnId"),"title":entry.get("title"),"createdAt":entry.get("createdAt"),"signals":entry.get("why").and_then(|w| w.get("signals"))});
-        if let Some(obj) = meta.as_object_mut() { obj.retain(|_, v| !v.is_null()); }
-        meta
-    }).collect();
+    let entries: Vec<Value> = value
+        .get("matches")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|entry| {
+            // A `MemoryMatch` serialises its memory flattened: the memory's own
+            // fields sit beside `score` (`#[serde(flatten)]`, P15-R06-F1). An
+            // older nested `{"memory":{..},"score":..}` shape is still read.
+            let memory = entry.get("memory").unwrap_or(entry);
+            let field = |key: &str| entry.get(key).or_else(|| memory.get(key));
+            let mut meta = json!({
+                "id": memory.get("id"),
+                "kind": memory.get("kind"),
+                "score": entry.get("score"),
+                "files": memory.get("files"),
+                "source": memory.get("source"),
+                "sessionId": field("sessionId"),
+                "turnId": field("turnId"),
+                "title": field("title"),
+                "createdAt": field("createdAt").or_else(|| memory.get("created_at")),
+                "signals": entry.get("why").and_then(|w| w.get("signals")),
+            });
+            if let Some(obj) = meta.as_object_mut() {
+                obj.retain(|_, v| !v.is_null());
+            }
+            meta
+        })
+        .collect();
     // A count (`countText`) is the whole answer.
     if let Some(count) = value.get("count") {
         return json!({ "count": count });
@@ -267,6 +289,61 @@ mod tests {
         assert_eq!(meta["matches"][0]["id"], "m1");
         assert!(!meta.to_string().contains("large body"));
         assert!(meta.get("providers").is_none());
+    }
+
+    fn sample_match() -> ax_memory::MemoryMatch {
+        ax_memory::MemoryMatch {
+            memory: ax_memory::types::MemoryRow {
+                id: "m1".into(),
+                kind: "decision".into(),
+                title: "Use the flattened shape".into(),
+                body: "large body".into(),
+                tags: vec![],
+                files: vec!["a.rs".into()],
+                confidence: 1.0,
+                source: "mcp".into(),
+                enabled: true,
+                created_at: 42,
+                updated_at: 42,
+                tier: "t1".into(),
+            },
+            score: 0.9,
+            why: None,
+        }
+    }
+
+    /// P15-R06-F1: a real `MemoryMatch` serialises flattened, and the lean
+    /// projection still carries its id, kind, files and source.
+    #[test]
+    fn recall_metadata_reads_a_serialised_memory_match() {
+        let mut entry = serde_json::to_value(sample_match()).unwrap();
+        assert!(entry.get("memory").is_none(), "MemoryMatch is flattened");
+        // The `ax_recall` reply adds the title, time and origin beside it.
+        entry["createdAt"] = json!(42);
+        entry["sessionId"] = json!("s1");
+        entry["turnId"] = json!("t1");
+        let meta = recall_metadata(&json!({ "matches": [entry] }));
+        let first = &meta["matches"][0];
+        assert_eq!(first["id"], "m1");
+        assert_eq!(first["kind"], "decision");
+        assert_eq!(first["source"], "mcp");
+        assert_eq!(first["files"], json!(["a.rs"]));
+        assert_eq!(first["score"], 0.9);
+        assert_eq!(first["title"], "Use the flattened shape");
+        assert_eq!(first["createdAt"], 42);
+        assert_eq!(first["sessionId"], "s1");
+        assert_eq!(first["turnId"], "t1");
+        assert!(!meta.to_string().contains("large body"));
+    }
+
+    /// A bare serialised `MemoryMatch` (no reply additions) keeps its title
+    /// and time from the memory's own fields.
+    #[test]
+    fn recall_metadata_falls_back_to_the_memorys_own_title_and_time() {
+        let entry = serde_json::to_value(sample_match()).unwrap();
+        let meta = recall_metadata(&json!({ "matches": [entry] }));
+        assert_eq!(meta["matches"][0]["title"], "Use the flattened shape");
+        assert_eq!(meta["matches"][0]["createdAt"], 42);
     }
 
     /// P12-R07 F09: the routing metadata survives the lean projection.

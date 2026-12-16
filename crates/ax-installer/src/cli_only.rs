@@ -750,7 +750,11 @@ fn install_shared(project_root: &Path, force: bool) -> Result<TargetReport, Stri
         legacy::CLI_AGENTS_SKILL,
         force,
     )?;
+    // Main's answer-model skill, written through the managed (stamped)
+    // writer like every other CLI-only file (P15-C01b: the merge kept main's
+    // three-argument call).
     write_file(
+        project_root,
         &mut report,
         project_root
             .join(".agents")
@@ -758,6 +762,8 @@ fn install_shared(project_root: &Path, force: bool) -> Result<TargetReport, Stri
             .join("ax-model-wait")
             .join("SKILL.md"),
         MODEL_WAIT_SKILL,
+        legacy::CLI_MODEL_WAIT_SKILL,
+        force,
     )?;
     upsert_marked_file(
         project_root,

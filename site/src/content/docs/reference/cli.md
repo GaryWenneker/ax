@@ -3005,6 +3005,8 @@ ax admin prepare
 | `ax admin connections` | List saved connections: name, address and kind of credential. Never keys |
 | `ax admin version` | Print the version of the interface in this `ax`, and the SHA-256 of the interface archive it was built for |
 | `ax admin prepare` | Download and check the interface of this `ax`, then stop. The update in AX Admin runs it on the new `ax` before it restarts. In `ax-admin` it only says the interface is built in |
+| `ax admin log` | This project's AX administrative actions (settings keys, seeding writes, learned-memory admin actions, refusals), newest first; not the call log. Options `--project`, `--subject-type`, `--event`, `--before`, `--limit` (1 to 200, default 50) and `--json`. Read-only; the same engine as `ax_admin` over remote MCP. Works without the `admin` feature |
+| `ax admin governance` | The governance state file named by `ax.json` `governance.stateFile` (otherwise reported as disabled); `--json`. Read-only; the same engine as `ax_admin` over remote MCP. Works without the `admin` feature |
 
 `AX_ADMIN_HOME` selects the folder that holds `connections.json` (default `~/.ax-admin`).
 

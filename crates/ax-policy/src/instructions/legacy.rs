@@ -12,6 +12,10 @@
 //! (P03-R01), from the history of `crates/ax-installer/src/templates/`.
 //! Revisions with placeholders were never released and are not listed; a
 //! file they wrote is the user's to remove by hand (it is reported as kept).
+//! P15-C01b: main kept writing unstamped templates without placeholders; its
+//! texts up to the merge of main f0748efa are listed too (`(main)` entries,
+//! from every main commit since the previous merge base that changed a
+//! template; only f7cc46d6 changed them).
 
 /// The text between the markers of every CLI-only block ax wrote before
 /// blocks carried a stamp: the `AGENTS.md` / `.claude/CLAUDE.md` snippet and
@@ -25,6 +29,8 @@ pub const CLI_BLOCKS: &[u64] = &[
     0xae19_ffba_9654_0e00, // v8.4.5:agents_snippet
     0xc283_5e96_bf6a_1a42, // v10.0.0:windsurf_snippet (= gemini)
     0xee77_7c71_e770_cdad, // 92a1cf9f:agents_snippet
+    0x91a9_8bc9_7fa0_d554, // f7cc46d6 (main):agents_snippet
+    0x3de4_4a99_d2df_658f, // f7cc46d6 (main):windsurf_snippet (= gemini)
 ];
 
 /// The whole `.github/copilot-instructions.md` and `.clinerules` files
@@ -40,6 +46,8 @@ pub const CLI_WHOLE_SHARED_FILES: &[u64] = &[
     0x8c35_3b4c_ea25_50e9, // v8.4.5:cline_rules
     0xa392_e58a_de36_5032, // 92a1cf9f:copilot_instructions
     0xd4d2_ddef_f6b5_9a00, // v8.4.2:cline_rules
+    0x78e2_3365_28b5_d789, // f7cc46d6 (main):copilot_instructions
+    0xc21c_5b58_9cb2_6dc9, // f7cc46d6 (main):cline_rules
 ];
 
 /// `.cursor/rules/ax-cli.mdc` as earlier CLI-only installs wrote it.
@@ -48,6 +56,7 @@ pub const CLI_CURSOR_RULE: &[u64] = &[
     0xce7f_e72e_a6fb_30ea, // v8.4.5
     0xc320_44df_78b9_6813, // v9.0.3
     0x7c3a_5a7e_f66d_9f2f, // 5717401a
+    0x7d9a_a02c_9699_bec6, // f7cc46d6 (main)
 ];
 
 /// `.continue/rules/ax-cli.md` as earlier CLI-only installs wrote it.
@@ -56,6 +65,7 @@ pub const CLI_CONTINUE_RULE: &[u64] = &[
     0x8276_e621_75b6_b2fb, // v8.4.5
     0x9471_cd43_2956_faf8, // v9.0.3
     0x14e3_4af9_05b4_7160, // 5717401a
+    0xcdb1_746c_7156_cba3, // f7cc46d6 (main)
 ];
 
 /// `.claude/rules/ax-cli.md` as earlier CLI-only installs wrote it.
@@ -65,6 +75,7 @@ pub const CLI_CLAUDE_RULE: &[u64] = &[
     0xf36b_24f3_e751_2628, // v9.0.3
     0x142e_c899_6593_9043, // 5717401a
     0xdb92_4de0_9953_e4a6, // 92a1cf9f
+    0x5bea_2fb8_68fc_c78d, // f7cc46d6 (main)
 ];
 
 /// `.agents/skills/ax-cli/SKILL.md` as earlier CLI-only installs wrote it.
@@ -75,6 +86,7 @@ pub const CLI_AGENTS_SKILL: &[u64] = &[
     0xefd8_cc20_bba1_5f2c, // 5717401a
     0x3aa1_6a4c_591a_9b05, // fcf17028
     0x1290_e5d4_6688_2cbe, // 92a1cf9f
+    0xd6a6_1b89_556b_4305, // f7cc46d6 (main)
 ];
 
 /// `.github/skills/ax-cli/SKILL.md` as earlier CLI-only installs wrote it.
@@ -83,6 +95,13 @@ pub const CLI_COPILOT_SKILL: &[u64] = &[
     0xb245_22e3_3b61_f5a6, // v8.4.2
     0xd3ef_aa37_dc8b_c747, // v8.4.5
     0x577c_4d02_8fbd_c0bc, // v9.0.3
+    0x374d_3095_bf8a_dd6f, // f7cc46d6 (main)
+];
+
+/// `.agents/skills/ax-model-wait/SKILL.md` as main's CLI-only installs wrote
+/// it (unstamped, from f7cc46d6 up to the merge of main f0748efa).
+pub const CLI_MODEL_WAIT_SKILL: &[u64] = &[
+    0x5320_6b39_07bb_a28b, // f7cc46d6 (main) .. f0748efa
 ];
 
 /// P03-C01-F06: the v8.4.5 Windsurf and Gemini snippets carried this
@@ -132,6 +151,7 @@ mod tests {
             CLI_CLAUDE_RULE,
             CLI_AGENTS_SKILL,
             CLI_COPILOT_SKILL,
+            CLI_MODEL_WAIT_SKILL,
         ] {
             let mut sorted = list.to_vec();
             sorted.sort_unstable();
