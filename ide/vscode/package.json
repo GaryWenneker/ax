@@ -40,7 +40,7 @@
     "package": "npm run build && vsce package --no-dependencies --allow-missing-repository -o ax-command-center.vsix"
   },
   "devDependencies": {
-    "@types/node": "^22.0.0",
+    "@types/node": "^26.6.11",
     "@types/vscode": "1.90.0",
     "@vscode/vsce": "4.0.0",
     "typescript": "5.9.3"
