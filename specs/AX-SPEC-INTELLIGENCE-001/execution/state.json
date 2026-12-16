@@ -879,7 +879,7 @@
     },
     "P15": {
       "title": "Benchmarking, optimisation and release gates",
-      "status": "IN_PROGRESS",
+      "status": "IMPLEMENTED_AUDITED_NOT_BUILT",
       "steps": {
         "A": "NOT_STARTED",
         "B": "NOT_STARTED",
@@ -895,7 +895,9 @@
         "OD-26",
         "OD-33",
         "OD-34",
-        "OD-38"
+        "OD-38",
+        "OD-39",
+        "OD-40"
       ],
       "dataset_freeze": {
         "round": "P15-R04",
@@ -924,7 +926,38 @@
           "conflicts": 1,
           "disputed": 28
         }
-      }
+      },
+      "rounds": [
+        "R01",
+        "R02",
+        "R03",
+        "R04",
+        "R05",
+        "R06",
+        "R07",
+        "R08",
+        "R09",
+        "C01a",
+        "C01b",
+        "C02",
+        "MERGE-main-f0748efa"
+      ],
+      "audits": [
+        "execution/audits/P15-R10-audit.md",
+        "execution/audits/P15-R10-spec-validation.md",
+        "execution/audits/P15-R10-security.md",
+        "execution/audits/P15-C01a-reaudit.md",
+        "execution/audits/MERGE-f0748efa-and-P15-C01b-audit.md",
+        "execution/audits/P15-C02-reaudit.md"
+      ],
+      "carried": [
+        "C02-F01 (P4): ax-bench gates accepts a judging binary without a build commit (script path unaffected)",
+        "C02-F02..F06 (P5): build commit is a claim and dirty check only at start; failed or timed-out admin backend/test not logged and timed-out test keeps running; AX_TEST_UNIX_SOCKETS dropped by the allow-list; realpath -m GNU-only; report does not check parity.json/leakage.json against run.json",
+        "C01a-F06 partial: values containing / bypass the entropy and token redaction rules",
+        "S03/S04b partial (documented)",
+        "MRG-F04: payload ceiling 25000, check at the build",
+        "build-time risks: hand-edited Cargo.lock, hand-regenerated answerTools.json, pinned instruction texts, check-cli-docs.mjs, clap admin cfg, policy_grant Send"
+      ]
     },
     "P16": {
       "title": "Distribution, documentation and production release",

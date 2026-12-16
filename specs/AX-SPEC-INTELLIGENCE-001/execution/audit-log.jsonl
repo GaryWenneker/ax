@@ -189,3 +189,4 @@
 {"ts":"2026-12-09T03:00:00Z","event":"round.integrated","round":"P15-R02..R09","note":"R09-F01 (PENDING hashes) already closed by R04 421502c4"}
 {"ts":"2026-12-09T05:00:00Z","event":"audit","round":"P15-R10","kinds":{"code":"FAIL (F01 P2)","spec":"PASS","security":"FAIL (S01, S02 P2)"},"commits":["259528d8","fe2decc9","94070dc4"],"next":"P15-C01"}
 {"ts":"2026-12-16T12:00:00Z","event":"round.integrated","round":"P15-C01a,P15-C01b","commits":["acbd70cab","d096217d7"],"note":"FROZEN.json gates_v1 filled by orchestrator; held-out per-category counts in frozen.rs checked against the data by the orchestrator"}
+{"ts":"2026-12-16T18:00:00Z","event":"audit","round":"P15-C02","kinds":{"reaudit":"PASS (13/14 closed, 1 partial; new: 1 P4, 5 P5)"},"commits":["e26670228"],"phase_status":"P15 IMPLEMENTED_AUDITED_NOT_BUILT","next":"owner yes for the combined build (OD-33)"}

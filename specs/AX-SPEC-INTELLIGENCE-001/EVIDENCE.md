@@ -602,3 +602,26 @@ Audits:
 Open: the pre-existing P2 in ordinary replication (F05/SV-F01), accepted under OD-37 q1 and documented in `docs/LEARNED_MEMORY.md`. No changes in `crates/ax-web` or `crates/ax-desktop-client`, checked with git.
 
 Nothing is compiled or run yet. The phase becomes VERIFIED only on the evidence of the combined build (OD-33).
+
+## P15: benchmarking, optimisation and release gates (baseline; implemented and audited, not built)
+
+Plan: `plans/P15-plan.md` (owner answers OD-38, OD-39, OD-40). The learned parts are deferred (OD-26).
+
+What exists:
+- `crates/ax-bench` (`publish = false`, not in the shipped binary): retrieval arms, transport overhead, fallback, leakage, resources, gates and the report.
+- `benchmarks/intelligence/`: a synthetic fixture, 60 dev cases and 407 held-out cases (blind relabel, adjudicated), `gates-v1.json`, and `FROZEN.json` (blake3 hashes fixed before any run).
+- `scripts/release-gates.sh`: run by hand only, with the OD-34 disk guard. No workflow is touched.
+- Blocking gates: contract, seeding, security G3 (real leaks only, OD-39), functional non-regression, and "no model can be activated". The numeric targets are reported only.
+- Held-out categories below 30 cases are accepted and documented (OD-39). The ones with no cases are covered by other gates and tests.
+
+Rounds: R01–R09, C01a, C01b, C02, and the merge of main f0748efae (`execution/rounds/`).
+
+Audits:
+- `execution/audits/P15-R10-audit.md`: FAIL (F01, G3 definition), closed in C01a.
+- `execution/audits/P15-R10-spec-validation.md`: PASS.
+- `execution/audits/P15-R10-security.md`: FAIL (S01, S02), closed in C01a.
+- `execution/audits/P15-C01a-reaudit.md`: PASS.
+- `execution/audits/MERGE-f0748efa-and-P15-C01b-audit.md`: FAIL (MRG-F01 compile error), fixed in 9388cfb66. MRG-F02 led to OD-40, fixed in C02.
+- `execution/audits/P15-C02-reaudit.md`: PASS. 13 of 14 findings closed, C01a-F06 partly closed. Six new findings: one P4 (`ax-bench gates` accepts a judging binary that has no build commit; the script path is not affected) and five P5. No held-out cited id fails the whole-token rule.
+
+Nothing is compiled or run yet, and no metric is measured. The measurement runs at the end of the combined build (OD-33, OD-38).
