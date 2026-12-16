@@ -40,7 +40,7 @@ function Segments({ parts, lang, tone }: { parts: Segment[]; lang: string; tone:
   return (
     <>
       {parts.map((p, i) => (p.changed
-        ? <mark key={i} className={`cm-word cm-word--${tone}`} dangerouslySetInnerHTML={{ __html: highlightLine(p.text, lang) }} />
+        ? <mark key={i} className={`mrg-word mrg-word--${tone}`} dangerouslySetInnerHTML={{ __html: highlightLine(p.text, lang) }} />
         : <span key={i} dangerouslySetInnerHTML={{ __html: highlightLine(p.text, lang) }} />))}
     </>
   );
@@ -48,27 +48,27 @@ function Segments({ parts, lang, tone }: { parts: Segment[]; lang: string; tone:
 
 /** One code cell: the line coloured in its language, with changed words marked when paired. */
 function Cell({ line, words, lang, tone }: { line: Line | undefined; words?: Segment[] | undefined; lang: string; tone?: 'add' | 'del' }) {
-  if (!line) return <code className="cm-code cm-code--empty" />;
-  if (words && tone) return <code className="cm-code"><Segments parts={words} lang={lang} tone={tone} /></code>;
-  return <code className="cm-code" dangerouslySetInnerHTML={{ __html: highlightLine(line.text, lang) || ' ' }} />;
+  if (!line) return <code className="mrg-code mrg-code--empty" />;
+  if (words && tone) return <code className="mrg-code"><Segments parts={words} lang={lang} tone={tone} /></code>;
+  return <code className="mrg-code" dangerouslySetInnerHTML={{ __html: highlightLine(line.text, lang) || ' ' }} />;
 }
 
 function LineCheck({ on, label, onToggle }: { on: boolean; label: string; onToggle: () => void }) {
-  return <input type="checkbox" className="cm-take" checked={on} aria-label={label} title={label} onChange={onToggle} />;
+  return <input type="checkbox" className="mrg-take" checked={on} aria-label={label} title={label} onChange={onToggle} />;
 }
 
 function HunkBar({ block, pick, onSet, leftName, rightName }: { block: Change; pick: Pick; onSet: (c: 'left' | 'right' | 'both' | 'none') => void; leftName: string; rightName: string }) {
   const now = hunkChoice(pick, block);
   const btn = (c: 'left' | 'right' | 'both' | 'none', label: string, title: string) => (
-    <button type="button" className={`cm-hunk-btn${now === c ? ' is-on' : ''}`} aria-pressed={now === c} title={title} onClick={() => onSet(c)}>{label}</button>
+    <button type="button" className={`mrg-hunk-btn${now === c ? ' is-on' : ''}`} aria-pressed={now === c} title={title} onClick={() => onSet(c)}>{label}</button>
   );
-  const from = block.left[0]?.no ?? '–';
-  const to = block.right[0]?.no ?? '–';
+  const from = block.left.length > 0 ? block.leftAt : block.leftAt - 1;
+  const to = block.right.length > 0 ? block.rightAt : block.rightAt - 1;
   return (
-    <div className="cm-hunk" data-testid="conflict-hunk">
-      <span className="cm-hunk-range">@@ −{from},{block.left.length} +{to},{block.right.length} @@</span>
-      {now === 'mixed' && <span className="cm-hunk-mixed">Some lines</span>}
-      <span className="cm-hunk-actions" role="group" aria-label={`Hunk ${block.id + 1}`}>
+    <div className="mrg-hunk" data-testid="conflict-hunk">
+      <span className="mrg-hunk-range">@@ −{from},{block.left.length} +{to},{block.right.length} @@</span>
+      {now === 'mixed' && <span className="mrg-hunk-mixed">Some lines</span>}
+      <span className="mrg-hunk-actions" role="group" aria-label={`Hunk ${block.id + 1}`}>
         {btn('left', 'Take left', `Take ${leftName}`)}
         {btn('right', 'Take right', `Take ${rightName}`)}
         {btn('both', 'Take both', 'Left lines, then right lines')}
@@ -80,7 +80,7 @@ function HunkBar({ block, pick, onSet, leftName, rightName }: { block: Change; p
 
 function Folded({ count, onOpen }: { count: number; onOpen: () => void }) {
   return (
-    <button type="button" className="cm-fold" onClick={onOpen}>
+    <button type="button" className="mrg-fold" onClick={onOpen}>
       <Icon name="unfold" /> Show {count} unchanged {count === 1 ? 'line' : 'lines'}
     </button>
   );
@@ -105,7 +105,7 @@ interface DiffProps {
 function MergeDiff({ blocks, pick, setPick, view, wrap, lang, leftName, rightName }: DiffProps) {
   const [open, setOpen] = useState<ReadonlySet<number>>(new Set());
   const width = useMemo(() => String(blocks.reduce((m, b) => Math.max(m, b.left.length + (b.left[0]?.no ?? 0), b.right.length + (b.right[0]?.no ?? 0)), 1)).length, [blocks]);
-  const style = { '--cm-num': `${width}ch` } as CSSProperties;
+  const style = { '--mrg-num': `${width}ch` } as CSSProperties;
   const rows: ReactNode[] = [];
   blocks.forEach((block, bi) => {
     if (block.kind === 'same') {
@@ -115,13 +115,13 @@ function MergeDiff({ blocks, pick, setPick, view, wrap, lang, leftName, rightNam
         const r = block.right[i];
         if (!l || !r) return null;
         return view === 'split' ? (
-          <div key={`${bi}:${i}`} className="cm-row cm-row--split cm-row--ctx">
-            <span className="cm-num" data-n={l.no} /><span className="cm-take-slot" /><Cell line={l} lang={lang} />
-            <span className="cm-num" data-n={r.no} /><span className="cm-take-slot" /><Cell line={r} lang={lang} />
+          <div key={`${bi}:${i}`} className="mrg-row mrg-row--split mrg-row--ctx">
+            <span className="mrg-num" data-n={l.no} /><span className="mrg-take-slot" /><Cell line={l} lang={lang} />
+            <span className="mrg-num" data-n={r.no} /><span className="mrg-take-slot" /><Cell line={r} lang={lang} />
           </div>
         ) : (
-          <div key={`${bi}:${i}`} className="cm-row cm-row--unified cm-row--ctx">
-            <span className="cm-num" data-n={l.no} /><span className="cm-num" data-n={r.no} /><span className="cm-take-slot" /><Cell line={l} lang={lang} />
+          <div key={`${bi}:${i}`} className="mrg-row mrg-row--unified mrg-row--ctx">
+            <span className="mrg-num" data-n={l.no} /><span className="mrg-num" data-n={r.no} /><span className="mrg-take-slot" /><Cell line={l} lang={lang} />
           </div>
         );
       };
@@ -140,13 +140,13 @@ function MergeDiff({ blocks, pick, setPick, view, wrap, lang, leftName, rightNam
         const r = block.right[i];
         const words = l && r ? wordDiff(l.text, r.text) : null;
         rows.push(
-          <div key={`${bi}:${i}`} className="cm-row cm-row--split">
-            <span className={`cm-num${l ? ' cm-side--del' : ' cm-side--empty'}`} data-n={l?.no ?? ''} />
-            <span className={`cm-take-slot${l ? ' cm-side--del' : ' cm-side--empty'}${l && pick.has(lk(i)) ? ' is-taken' : ''}`}>{l && <LineCheck on={pick.has(lk(i))} label={`Take left line ${l.no}`} onToggle={() => setPick(toggleLine(pick, lk(i)))} />}</span>
-            <span className={l ? `cm-side--del${pick.has(lk(i)) ? ' is-taken' : ''}` : 'cm-side--empty'}><Cell line={l} words={words?.left} lang={lang} tone="del" /></span>
-            <span className={`cm-num${r ? ' cm-side--add' : ' cm-side--empty'}`} data-n={r?.no ?? ''} />
-            <span className={`cm-take-slot${r ? ' cm-side--add' : ' cm-side--empty'}${r && pick.has(rk(i)) ? ' is-taken' : ''}`}>{r && <LineCheck on={pick.has(rk(i))} label={`Take right line ${r.no}`} onToggle={() => setPick(toggleLine(pick, rk(i)))} />}</span>
-            <span className={r ? `cm-side--add${pick.has(rk(i)) ? ' is-taken' : ''}` : 'cm-side--empty'}><Cell line={r} words={words?.right} lang={lang} tone="add" /></span>
+          <div key={`${bi}:${i}`} className="mrg-row mrg-row--split">
+            <span className={`mrg-num${l ? ' mrg-side--del' : ' mrg-side--empty'}`} data-n={l?.no ?? ''} />
+            <span className={`mrg-take-slot${l ? ' mrg-side--del' : ' mrg-side--empty'}${l && pick.has(lk(i)) ? ' is-taken' : ''}`}>{l && <LineCheck on={pick.has(lk(i))} label={`Take left line ${l.no}`} onToggle={() => setPick(toggleLine(pick, lk(i)))} />}</span>
+            <span className={l ? `mrg-side--del${pick.has(lk(i)) ? ' is-taken' : ''}` : 'mrg-side--empty'}><Cell line={l} words={words?.left} lang={lang} tone="del" /></span>
+            <span className={`mrg-num${r ? ' mrg-side--add' : ' mrg-side--empty'}`} data-n={r?.no ?? ''} />
+            <span className={`mrg-take-slot${r ? ' mrg-side--add' : ' mrg-side--empty'}${r && pick.has(rk(i)) ? ' is-taken' : ''}`}>{r && <LineCheck on={pick.has(rk(i))} label={`Take right line ${r.no}`} onToggle={() => setPick(toggleLine(pick, rk(i)))} />}</span>
+            <span className={r ? `mrg-side--add${pick.has(rk(i)) ? ' is-taken' : ''}` : 'mrg-side--empty'}><Cell line={r} words={words?.right} lang={lang} tone="add" /></span>
           </div>,
         );
       }
@@ -159,30 +159,30 @@ function MergeDiff({ blocks, pick, setPick, view, wrap, lang, leftName, rightNam
         return side === 'L' ? w.left : w.right;
       };
       block.left.forEach((l, i) => rows.push(
-        <div key={`${bi}:L${i}`} className={`cm-row cm-row--unified cm-side--del${pick.has(lk(i)) ? ' is-taken' : ''}`}>
-          <span className="cm-num" data-n={l.no} /><span className="cm-num" data-n="" />
-          <span className="cm-take-slot"><LineCheck on={pick.has(lk(i))} label={`Take left line ${l.no}`} onToggle={() => setPick(toggleLine(pick, lk(i)))} /></span>
+        <div key={`${bi}:L${i}`} className={`mrg-row mrg-row--unified mrg-side--del${pick.has(lk(i)) ? ' is-taken' : ''}`}>
+          <span className="mrg-num" data-n={l.no} /><span className="mrg-num" data-n="" />
+          <span className="mrg-take-slot"><LineCheck on={pick.has(lk(i))} label={`Take left line ${l.no}`} onToggle={() => setPick(toggleLine(pick, lk(i)))} /></span>
           <Cell line={l} words={paired(i, 'L')} lang={lang} tone="del" />
         </div>,
       ));
       block.right.forEach((r, i) => rows.push(
-        <div key={`${bi}:R${i}`} className={`cm-row cm-row--unified cm-side--add${pick.has(rk(i)) ? ' is-taken' : ''}`}>
-          <span className="cm-num" data-n="" /><span className="cm-num" data-n={r.no} />
-          <span className="cm-take-slot"><LineCheck on={pick.has(rk(i))} label={`Take right line ${r.no}`} onToggle={() => setPick(toggleLine(pick, rk(i)))} /></span>
+        <div key={`${bi}:R${i}`} className={`mrg-row mrg-row--unified mrg-side--add${pick.has(rk(i)) ? ' is-taken' : ''}`}>
+          <span className="mrg-num" data-n="" /><span className="mrg-num" data-n={r.no} />
+          <span className="mrg-take-slot"><LineCheck on={pick.has(rk(i))} label={`Take right line ${r.no}`} onToggle={() => setPick(toggleLine(pick, rk(i)))} /></span>
           <Cell line={r} words={paired(i, 'R')} lang={lang} tone="add" />
         </div>,
       ));
     }
   });
   return (
-    <div className={`cm-diff hl${wrap ? ' cm-diff--wrap' : ''}`} style={style} role="group" aria-label="Differences" data-testid="conflict-diff" tabIndex={0}>
+    <div className={`mrg-diff hl${wrap ? ' mrg-diff--wrap' : ''}`} style={style} role="group" aria-label="Differences" data-testid="conflict-diff" tabIndex={0}>
       {view === 'split' && (
-        <div className="cm-row cm-row--split cm-row--head">
-          <span className="cm-head-name" title={leftName}>{leftName}</span>
-          <span className="cm-head-name" title={rightName}>{rightName}</span>
+        <div className="mrg-row mrg-row--split mrg-row--head">
+          <span className="mrg-head-name" title={leftName}>{leftName}</span>
+          <span className="mrg-head-name" title={rightName}>{rightName}</span>
         </div>
       )}
-      <div className="cm-rows">{rows.length > 0 ? rows : <p className="hint cm-same">The two texts are the same.</p>}</div>
+      <div className="mrg-rows">{rows.length > 0 ? rows : <p className="hint mrg-same">The two texts are the same.</p>}</div>
     </div>
   );
 }
@@ -277,9 +277,9 @@ export default function ConflictResolver({ conflict, onClose, onResolved }: {
       testId="shared-conflict-blade"
       onClose={onClose}
       footer={(close) => (
-        <div className="cm-footer">
-          {error && <span className="cm-error" role="alert">{error}</span>}
-          {!error && blocker && <span className="hint cm-blocker">{blocker}</span>}
+        <div className="mrg-footer">
+          {error && <span className="mrg-error" role="alert">{error}</span>}
+          {!error && blocker && <span className="hint mrg-blocker">{blocker}</span>}
           <button type="button" className="btn btn-subtle" disabled={busy} onClick={() => setConfirm('ignore')} data-testid="conflict-ignore"><Icon name="eye-closed" /> Ignore conflict</button>
           <button type="button" className="btn" disabled={busy} onClick={close}>Cancel</button>
           <button type="button" className="btn btn-primary" disabled={busy || blocker !== null} onClick={() => (trashCount > 0 ? setConfirm('save') : void save())} data-testid="conflict-save">
@@ -288,14 +288,14 @@ export default function ConflictResolver({ conflict, onClose, onResolved }: {
         </div>
       )}
     >
-      <div className="cm-body">
-        <section className="cm-files" aria-label="Files">
-          <div className="cm-section-head">
+      <div className="mrg-body">
+        <section className="mrg-files" aria-label="Files">
+          <div className="mrg-section-head">
             <h3>Files</h3>
             <span className="hint">Keep gets the merged text below; Trash moves the file (a skill's whole folder) to the policy trash, where it can be put back.</span>
           </div>
           {editablePaths.length > 1 && (
-            <div className="cm-bulk">
+            <div className="mrg-bulk">
               <Checkbox state={allState} label="Select all files" onChange={() => setChecked(allState === true ? new Set() : new Set(editablePaths))} />
               <span className="hint">{checked.size > 0 ? `${checked.size} selected` : 'Select files to act on several at once'}</span>
               <button type="button" className="btn btn-secondary btn-sm" disabled={checked.size === 0} onClick={() => setAll('keep', [...checked])}><Icon name="check" /> Keep</button>
@@ -303,15 +303,15 @@ export default function ConflictResolver({ conflict, onClose, onResolved }: {
               <button type="button" className="btn btn-secondary btn-sm" disabled={checked.size === 0} onClick={() => setAll('leave', [...checked])}>Leave</button>
             </div>
           )}
-          <ul className="cm-file-list">
+          <ul className="mrg-file-list">
             {/* fixed-list: the files of one conflict, two or three */}
             {sides.map((s, i) => {
               const action = actions.get(s.path);
               return (
-                <li key={`${s.path}:${s.label}`} className={`cm-file${action ? ` cm-file--${action}` : ''}`}>
-                  {editable(s) ? <Checkbox state={checked.has(s.path)} label={`Select ${s.path}`} onChange={() => { const n = new Set(checked); if (n.has(s.path)) n.delete(s.path); else n.add(s.path); setChecked(n); }} /> : <span className="cm-file-lock" title="Shared from elsewhere: read-only here"><Icon name="lock" /></span>}
-                  <span className="cm-file-main">
-                    <span className="cm-file-title">
+                <li key={`${s.path}:${s.label}`} className={`mrg-file${action ? ` mrg-file--${action}` : ''}`}>
+                  {editable(s) ? <Checkbox state={checked.has(s.path)} label={`Select ${s.path}`} onChange={() => { const n = new Set(checked); if (n.has(s.path)) n.delete(s.path); else n.add(s.path); setChecked(n); }} /> : <span className="mrg-file-lock" title="Shared from elsewhere: read-only here"><Icon name="lock" /></span>}
+                  <span className="mrg-file-main">
+                    <span className="mrg-file-title">
                       <strong>{s.label}</strong>
                       {s.inEffect && <Badge icon="check" label="In effect" tone="ok" />}
                       {i === leftIx && <Badge icon="arrow-left" label="Left" tone="info" />}
@@ -329,29 +329,29 @@ export default function ConflictResolver({ conflict, onClose, onResolved }: {
           </ul>
         </section>
 
-        <section className="cm-compare" aria-label="Compare">
-          <div className="cm-toolbar">
-            <label className="cm-pick">Left
+        <section className="mrg-compare" aria-label="Compare">
+          <div className="mrg-toolbar">
+            <label className="mrg-pick">Left
               <select value={leftIx} onChange={(e) => choosePair(Number(e.target.value), rightIx === Number(e.target.value) ? leftIx : rightIx)}>
                 {sides.map((s, i) => <option key={i} value={i}>{sideName(s)}</option>)}
               </select>
             </label>
             <button type="button" className="btn btn-subtle btn-sm" title="Swap left and right" aria-label="Swap left and right" onClick={() => choosePair(rightIx, leftIx)}><Icon name="arrow-swap" /></button>
-            <label className="cm-pick">Right
+            <label className="mrg-pick">Right
               <select value={rightIx} onChange={(e) => choosePair(leftIx === Number(e.target.value) ? rightIx : leftIx, Number(e.target.value))}>
                 {sides.map((s, i) => <option key={i} value={i}>{sideName(s)}</option>)}
               </select>
             </label>
-            <span className="cm-stats" aria-label="Changes">
-              <span className="cm-stat cm-stat--del">−{stats.removed}</span>
-              <span className="cm-stat cm-stat--add">+{stats.added}</span>
+            <span className="mrg-stats" aria-label="Changes">
+              <span className="mrg-stat mrg-stat--del">−{stats.removed}</span>
+              <span className="mrg-stat mrg-stat--add">+{stats.added}</span>
               <span className="hint">{stats.hunks} {stats.hunks === 1 ? 'hunk' : 'hunks'}</span>
             </span>
-            <span className="cm-toolbar-end">
+            <span className="mrg-toolbar-end">
               <button type="button" className="btn btn-secondary btn-sm" onClick={() => { setPick(pickSide(blocks, 'left')); setEdited(null); }}>All left</button>
               <button type="button" className="btn btn-secondary btn-sm" onClick={() => { setPick(pickSide(blocks, 'right')); setEdited(null); }}>All right</button>
               <Segmented label="Diff view" value={view} options={['split', 'unified'] as const} render={(v) => VIEW_LABEL[v]} onChange={setView} />
-              <label className="cm-wrap"><input type="checkbox" checked={wrap} onChange={(e) => setWrap(e.target.checked)} /> Wrap lines</label>
+              <label className="mrg-wrap"><input type="checkbox" checked={wrap} onChange={(e) => setWrap(e.target.checked)} /> Wrap lines</label>
             </span>
           </div>
           {ready || !lang ? (
@@ -359,19 +359,19 @@ export default function ConflictResolver({ conflict, onClose, onResolved }: {
           ) : <p className="hint">Loading colours…</p>}
         </section>
 
-        <section className="cm-result" aria-label="Merged result">
-          <div className="cm-section-head">
+        <section className="mrg-result" aria-label="Merged result">
+          <div className="mrg-section-head">
             <h3>Merged result</h3>
             <span className="hint">{edited !== null ? 'Edited by hand; changing a checkbox starts again from the diff.' : 'Built from the lines you take above.'}</span>
-            <span className="cm-toolbar-end">
+            <span className="mrg-toolbar-end">
               {edited === null
                 ? <button type="button" className="btn btn-secondary btn-sm" onClick={() => setEdited(merged)}><Icon name="edit" /> Edit by hand</button>
                 : <button type="button" className="btn btn-secondary btn-sm" onClick={() => setEdited(null)}><Icon name="discard" /> Back to the diff</button>}
             </span>
           </div>
           {edited !== null
-            ? <textarea className="cm-edit" value={edited} spellCheck={false} aria-label="Merged text" onChange={(e) => setEdited(e.target.value)} />
-            : <div className="cm-result-code"><Code text={merged || '(empty)'} language={lang} /></div>}
+            ? <textarea className="mrg-edit" value={edited} spellCheck={false} aria-label="Merged text" onChange={(e) => setEdited(e.target.value)} />
+            : <div className="mrg-result-code"><Code text={merged || '(empty)'} language={lang} /></div>}
         </section>
       </div>
       {confirm === 'save' && (

@@ -56,6 +56,9 @@ test('blocks number lines on both sides and group hunks', () => {
   const h = blocks[1] as Change;
   assert.deepEqual(h.left.map((l) => l.no), [3, 4]);
   assert.deepEqual(h.right.map((l) => l.no), [3]);
+  assert.deepEqual([h.leftAt, h.rightAt], [3, 3]);
+  const tail = blocks[3] as Change;
+  assert.deepEqual([tail.left.length, tail.leftAt, tail.rightAt], [0, 6, 5]);
   assert.deepEqual(statsOf(blocks), { added: 2, removed: 2, hunks: 2 });
 });
 

@@ -13,7 +13,8 @@ export interface Line { no: number; text: string }
 
 export type Block =
   | { kind: 'same'; left: Line[]; right: Line[] }
-  | { kind: 'change'; id: number; left: Line[]; right: Line[] };
+  /** `leftAt`/`rightAt`: the line number the hunk starts at on each side, also when that side is empty. */
+  | { kind: 'change'; id: number; left: Line[]; right: Line[]; leftAt: number; rightAt: number };
 
 export type Change = Extract<Block, { kind: 'change' }>;
 
@@ -97,17 +98,21 @@ export function blocksOf(leftText: string, rightText: string): Block[] {
   const b = splitLines(rightText);
   const blocks: Block[] = [];
   let id = 0;
+  let aNext = 1;
+  let bNext = 1;
   for (const op of diff(a, b)) {
     const last = blocks[blocks.length - 1];
     if (op.kind === 'eq') {
       const l = { no: op.a + 1, text: a[op.a] ?? '' };
       const r = { no: op.b + 1, text: b[op.b] ?? '' };
       if (last?.kind === 'same') { last.left.push(l); last.right.push(r); } else blocks.push({ kind: 'same', left: [l], right: [r] });
+      aNext = op.a + 2;
+      bNext = op.b + 2;
       continue;
     }
     let hunk: Change;
     if (last?.kind === 'change') hunk = last;
-    else { hunk = { kind: 'change', id: id++, left: [], right: [] }; blocks.push(hunk); }
+    else { hunk = { kind: 'change', id: id++, left: [], right: [], leftAt: aNext, rightAt: bNext }; blocks.push(hunk); }
     if (op.kind === 'del') hunk.left.push({ no: op.a + 1, text: a[op.a] ?? '' });
     else hunk.right.push({ no: op.b + 1, text: b[op.b] ?? '' });
   }

@@ -50,5 +50,5 @@
 .conflict-bulk { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .shared-conflicts li.is-selected { background: color-mix(in srgb, var(--accent-text) 8%, transparent); }
 .shared-conflicts--ignored li, .shared-conflicts--trash li { border-color: var(--border); }
-.shared-conflicts--trash .shared-conflict-text { display: grid; gap: 2px; }
+.shared-conflicts--trash .shared-conflict-text { display: grid; gap: 2px; justify-items: start; }
 .conflict-more { display: flex; flex-wrap: wrap; gap: 6px; }
