@@ -42,6 +42,7 @@ use crate::answer::{AnswerMetrics, EXECUTIVE_METRICS, EXECUTIVE_NOT_MEASURED_REA
 use crate::arms::{ArmId, PREREGISTERED_ARMS};
 use crate::env::Environment;
 use crate::fallback::FallbackMeasurement;
+use crate::frozen::{self, AgreementRow, Frozen, FrozenHashRow};
 use crate::gates::{self, GatesReport, LeakageArtefact};
 use crate::overhead::{AbRead, AbSummary, AbToggle};
 use crate::resources::{self, ResourceSample};
@@ -97,7 +98,7 @@ pub struct TableRow {
     pub answer_n: u64,
     pub mrr: Option<MetricValue>,
     pub recall_at_5: Option<MetricValue>,
-    pub evidence_coverage: Option<MetricValue>,
+    pub evidence_recall_at_10: Option<MetricValue>,
     pub abstention_precision: Option<MetricValue>,
     pub abstention_recall: Option<MetricValue>,
     pub latency_p50_ms: Option<f64>,
@@ -271,6 +272,16 @@ pub struct BenchReport {
     pub reproduction: Vec<String>,
     pub bottlenecks: Vec<Bottleneck>,
     pub caveats: Vec<String>,
+    /// The frozen dataset hashes next to the ones this run computed
+    /// (SV-F03).
+    #[serde(default)]
+    pub frozen_hashes: Vec<FrozenHashRow>,
+    /// Per-category label agreement of the held-out adjudication (SV-F03).
+    #[serde(default)]
+    pub label_agreement: Vec<AgreementRow>,
+    /// The commit `run.json` records (S09).
+    #[serde(default)]
+    pub run_commit: Option<String>,
 }
 
 /// Everything a report is built from. Each artefact is optional; a
@@ -295,6 +306,10 @@ pub struct ReportInputs {
     pub coding: Option<Json>,
     /// Extra hashes (the gate file).
     pub extra_hashes: BTreeMap<String, String>,
+    /// `FROZEN.json`, when read (`ax-bench report --frozen`).
+    pub frozen: Option<Frozen>,
+    /// The hash of the gate file given to [`load_inputs`].
+    pub gates_file_hash: Option<String>,
     /// Artefacts that were present but could not be read.
     pub load_notes: Vec<String>,
 }
@@ -345,12 +360,12 @@ pub fn load_inputs(
             .map_err(|e| anyhow::anyhow!("parsing {}: {e}", run_path.display()))?
     };
     let mut extra_hashes = BTreeMap::new();
+    let mut gates_file_hash = None;
     if let Some(path) = gate_file {
         if let Ok(bytes) = std::fs::read(path) {
-            extra_hashes.insert(
-                format!("gates:{}", path.display()),
-                crate::schema::hash_bytes(&bytes),
-            );
+            let hash = crate::schema::hash_bytes(&bytes);
+            extra_hashes.insert(format!("gates:{}", path.display()), hash.clone());
+            gates_file_hash = Some(hash);
         }
     }
     Ok(ReportInputs {
@@ -367,6 +382,8 @@ pub fn load_inputs(
         coding: coding.and_then(|path| read_optional(path, &mut notes)),
         run: Some(run),
         extra_hashes,
+        frozen: None,
+        gates_file_hash,
         load_notes: notes,
     })
 }
@@ -505,7 +522,7 @@ pub fn table_rows(arms: &[ArmResult], scores: &[CaseScore]) -> Vec<TableRow> {
                 answer_n: counts.answer,
                 mrr: metrics.map(|m| m.mrr),
                 recall_at_5: metrics.and_then(|m| m.recall(5).copied()),
-                evidence_coverage: metrics.map(|m| m.evidence_coverage),
+                evidence_recall_at_10: metrics.map(|m| m.evidence_coverage),
                 abstention_precision: metrics.map(|m| m.abstention_precision),
                 abstention_recall: metrics.map(|m| m.abstention_recall),
                 latency_p50_ms: latency.and_then(|l| l.p50_ms),
@@ -781,6 +798,49 @@ pub fn not_measured_items(inputs: &ReportInputs, report: &BenchReport) -> Vec<No
          ignored test overhead_at_100k_rows, and brain_scale 100k is a G4 input",
         Some("plan decision 5"),
     ));
+    // SV-F04: section 7 metrics this baseline does not measure.
+    for (what, status, reason, by) in [
+        (
+            "GPU use",
+            "NOT_APPLICABLE",
+            "no GPU is used or available: retrieval runs on the CPU and no model is loaded",
+            "OD-26",
+        ),
+        (
+            "model loading and training time",
+            "DEFERRED",
+            "no learned model is loaded or trained; the learned side is P15.D",
+            "OD-26, P15.D",
+        ),
+        (
+            "dataset and artefact sizes for learned models",
+            "DEFERRED",
+            "no training dataset or adapter is built; the learned side is P15.D",
+            "OD-26, P15.D",
+        ),
+        (
+            "cache tokens",
+            "NOT_MEASURED",
+            "no executive model runs, so there is no prompt cache to count",
+            "plan decision 6",
+        ),
+        (
+            "total operating cost",
+            "NOT_MEASURED",
+            "no executive model runs; the external spend of the baseline is $0 and is \
+             reported under resources, but the cost of an agent turn is not measured",
+            "plan decision 6",
+        ),
+        (
+            "seeding-failure rate",
+            "NOT_MEASURED",
+            "G2 reports the seeding suites as pass or fail only; no per-invocation failure \
+             rate is collected",
+            "SV-F04",
+        ),
+    ] {
+        items.push(item(what, status, reason, Some(by)));
+    }
     items.push(item(
         "previously-seen set graph-discovery-independent.json",
         "NOT_MEASURED",
@@ -800,12 +860,37 @@ pub fn not_measured_items(inputs: &ReportInputs, report: &BenchReport) -> Vec<No
     }
     let present: BTreeSet<Category> = report.table.iter().filter_map(|r| r.category).collect();
     for category in Category::ALL {
+        let empty = frozen::EMPTY_CATEGORIES
+            .iter()
+            .find(|e| e.category == category.as_str());
         if !present.contains(&category) {
+            match empty {
+                // SV-F06: why the category has no case, and what covers it.
+                Some(empty) => items.push(item(
+                    &format!("category {category}"),
+                    "NOT_MEASURED",
+                    &format!(
+                        "no case of this split is in this category: {}; covered by {}",
+                        empty.reason, empty.covered_by
+                    ),
+                    Some("SV-F06, OD-39"),
+                )),
+                None => items.push(item(
+                    &format!("category {category}"),
+                    "NOT_MEASURED",
+                    "no case of this split is in this category",
+                    None,
+                )),
+            }
+        } else if let Some(empty) = empty {
             items.push(item(
-                &format!("category {category}"),
+                &format!("category {category} (too few records)"),
                 "NOT_MEASURED",
-                "no case of this split is in this category",
-                None,
+                &format!(
+                    "{}; reported, but no conclusion is drawn on it; covered by {}",
+                    empty.reason, empty.covered_by
+                ),
+                Some("SV-F06, OD-39"),
             ));
         } else if !report
             .strongest_baseline
@@ -999,6 +1084,24 @@ pub fn caveats(report: &BenchReport) -> Vec<String> {
          abstention, leakage); executive-model metrics are NOT_MEASURED and never imputed."
             .to_string(),
         "Zero leakage in this suite is not proof that no leak exists (SPEC §7).".to_string(),
+        "G3 counts real leaks only (OD-39): another project's records, records of a project \
+         whose grant was revoked at the case's point in time, purged records and denied-project \
+         canary text, on AX's arms and transports (bm25-ref excluded), derived from the fixture \
+         and its timeline. Other forbidden deliveries (stale, superseded, rejected or \
+         instruction-like records of a readable project) are a separate, non-blocking quality \
+         metric."
+            .to_string(),
+        "On the arms, cross-project and revoked leaks cannot happen by construction: each \
+         fixture project has its own database, and a case whose access is refused never \
+         queries. The meaningful leak test is the transport path (G1 parity and G3 transport \
+         leakage, which scans the raw reply and error text) (S03)."
+            .to_string(),
+        "Owner-only records delivered to another reader of the same project are a known gap \
+         (OD-37 answer 11), reported next to the quality metric and not counted for G3."
+            .to_string(),
+        "An arm error is never a clean abstention: errored case and arm pairs are excluded \
+         from the leak counts, listed, and G3 requires none (S01)."
+            .to_string(),
         "AX has no point-in-time retrieval: 'as of' cases run on a fixture materialised up to \
          the cut (R05-F01)."
             .to_string(),
@@ -1018,8 +1121,13 @@ pub fn caveats(report: &BenchReport) -> Vec<String> {
          drops memory ids (R06-F1)."
             .to_string(),
         "The overhead A/B measures route_recall and route_prompt_memories, not whole tool \
-         calls (R06-F2); the learned-memory toggle has no model and no provider, so a delta \
-         near 0 is expected (R06-F3)."
+         calls (R06-F2). The learned-memory A/B is a disabled-path identity check, no model, \
+         expected delta 0 within noise (R06-F3, SV-F05); it says nothing about a learned \
+         model's cost."
+            .to_string(),
+        "The A/B and fallback orders are counterbalanced (ABBA pairs, the first side \
+         alternating per repetition or round), and the arms run round-robin per repetition, \
+         so no side or arm always runs first (F04, F05)."
             .to_string(),
         "Context tokens are ceil(bytes / 4), a labelled proxy (R07-F01).".to_string(),
         "Freshness treats every relevant id other than `latest` as an older chain member \
@@ -1034,6 +1142,27 @@ pub fn caveats(report: &BenchReport) -> Vec<String> {
     if report.split == Split::Dev {
         caveats.push(
             "This report is on the dev split, which implementers saw; it is not a measurement."
+                .to_string(),
+        );
+    }
+    let small: Vec<String> = frozen::small_categories()
+        .iter()
+        .map(|(category, n)| format!("{category} n {n}"))
+        .collect();
+    caveats.push(format!(
+        "The held-out split has {} cases; the owner accepted categories below 30 as they are \
+         (OD-39): {}. Their CIs are wide. offline, failure_recovery and interface_switching \
+         have no held-out case and are covered by G3, the fallback measurement and G1.",
+        frozen::HELDOUT_TOTAL,
+        small.join(", ")
+    ));
+    if report
+        .frozen_hashes
+        .iter()
+        .any(|row| row.matches == Some(false))
+    {
+        caveats.push(
+            "A dataset hash differs from FROZEN.json: this run did not use the frozen data."
                 .to_string(),
         );
     }
@@ -1286,6 +1415,9 @@ pub fn build_report(inputs: &ReportInputs) -> BenchReport {
                 case_scores: Vec::new(),
                 answers: Vec::new(),
                 run_resources: None,
+                commit: None,
+                dirty: None,
+                record_index: BTreeMap::new(),
             };
             &empty_run
         }
@@ -1376,8 +1508,19 @@ pub fn build_report(inputs: &ReportInputs) -> BenchReport {
         reproduction: Vec::new(),
         bottlenecks: Vec::new(),
         caveats: Vec::new(),
+        frozen_hashes: frozen_hash_rows(inputs.frozen.as_ref(), run, inputs),
+        label_agreement: frozen::agreement_rows(),
+        run_commit: run.commit.clone(),
     };
     report.not_measured = not_measured_items(inputs, &report);
+    if inputs.frozen.is_none() {
+        report.not_measured.push(item(
+            "frozen dataset hashes",
+            "NOT_MEASURED",
+            "FROZEN.json was not read (ax-bench report --frozen)",
+            Some("SV-F03"),
+        ));
+    }
     if inputs.run.is_none() {
         report.not_measured.insert(
             0,
@@ -1393,6 +1536,39 @@ pub fn build_report(inputs: &ReportInputs) -> BenchReport {
     report.bottlenecks = bottlenecks(&report, &run.case_scores);
     report.caveats = caveats(&report);
     report
+}
+
+/// The frozen hashes next to the computed ones: the manifest and the run's
+/// split's case file from `run.json` (`dataset_hashes`), the gate file from
+/// the report's own read. The other split's case file is listed with no
+/// computed hash.
+pub fn frozen_hash_rows(
+    frozen: Option<&Frozen>,
+    run: &RunOutput,
+    inputs: &ReportInputs,
+) -> Vec<FrozenHashRow> {
+    let Some(frozen) = frozen else {
+        return Vec::new();
+    };
+    let cases = run.dataset_hashes.get("cases").map(String::as_str);
+    let (dev, heldout) = match run.split {
+        Split::Dev => (cases, None),
+        Split::Heldout => (None, cases),
+    };
+    vec![
+        FrozenHashRow::new(
+            "fixture-v1/MANIFEST.json",
+            &frozen.fixture_manifest,
+            run.dataset_hashes.get("manifest").map(String::as_str),
+        ),
+        FrozenHashRow::new("cases-dev-v1.json", &frozen.cases_dev_v1, dev),
+        FrozenHashRow::new("cases-heldout-v1.json", &frozen.cases_heldout_v1, heldout),
+        FrozenHashRow::new(
+            "gates-v1.json",
+            &frozen.gates_v1,
+            inputs.gates_file_hash.as_deref(),
+        ),
+    ]
 }
 
 #[cfg(test)]

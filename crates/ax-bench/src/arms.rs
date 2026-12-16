@@ -320,6 +320,10 @@ pub struct ArmRun {
     /// The arm failed; the outcome is then an empty delivery.
     pub error: Option<String>,
     pub latency_samples_ms: Vec<f64>,
+    /// The first (cold) call's latency, reported next to the median (F05).
+    pub first_call_ms: Option<f64>,
+    /// The arm's position (0-based) in each repetition's round-robin order.
+    pub order_positions: Vec<u32>,
 }
 
 struct DeliveredItem {
@@ -352,20 +356,79 @@ pub fn refused_outcome(spec: &ArmSpec, case: &Case) -> CaseOutcome {
     }
 }
 
-/// Runs `spec` on `case` `ctx.repetitions` times (at least once), scores
-/// the first answer and reports the median latency.
+/// How the arms of one case are ordered (F05): each repetition calls every
+/// applicable arm once (round-robin), and the first arm of a repetition
+/// rotates with the case's position and the repetition, so no arm is
+/// always first (warm caches) and slow drift over the run is spread over
+/// the arms. Recorded in the run configuration as `arm_order`.
+pub const ARM_ORDER: &str =
+    "round-robin per repetition; the first arm rotates by case index and repetition";
+
+/// Runs `spec` alone on `case` (see [`run_arms_round_robin`]).
 pub async fn run_arm(spec: &ArmSpec, ctx: &ArmContext<'_>, case: &Case) -> ArmRun {
-    let repetitions = ctx.repetitions.max(1);
-    let mut first: Option<Result<Delivery, String>> = None;
-    let mut samples = Vec::with_capacity(repetitions as usize);
-    for _ in 0..repetitions {
-        let started = Instant::now();
-        let result = deliver(spec, ctx, case).await;
-        samples.push(started.elapsed().as_secs_f64() * 1000.0);
-        if first.is_none() {
-            first = Some(result);
+    run_arms_round_robin(&[spec], ctx, case, 0)
+        .await
+        .pop()
+        .expect("one arm gives one run")
+}
+
+/// Runs every arm of `specs` on `case` `ctx.repetitions` times (at least
+/// once), round-robin: repetition `r` calls the arms in order starting at
+/// `(rotation + r) % specs.len()`. Each arm's first answer is scored and
+/// its median latency reported, with the first (cold) call next to it.
+/// Returns one [`ArmRun`] per spec, in `specs` order.
+pub async fn run_arms_round_robin(
+    specs: &[&ArmSpec],
+    ctx: &ArmContext<'_>,
+    case: &Case,
+    rotation: usize,
+) -> Vec<ArmRun> {
+    let n = specs.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let repetitions = ctx.repetitions.max(1) as usize;
+    let mut first: Vec<Option<Result<Delivery, String>>> = (0..n).map(|_| None).collect();
+    let mut samples: Vec<Vec<f64>> = vec![Vec::with_capacity(repetitions); n];
+    let mut positions: Vec<Vec<u32>> = vec![Vec::with_capacity(repetitions); n];
+    for repetition in 0..repetitions {
+        let start = (rotation + repetition) % n;
+        for step in 0..n {
+            let index = (start + step) % n;
+            let started = Instant::now();
+            let result = deliver(specs[index], ctx, case).await;
+            samples[index].push(started.elapsed().as_secs_f64() * 1000.0);
+            positions[index].push(step as u32);
+            if first[index].is_none() {
+                first[index] = Some(result);
+            }
         }
     }
+    let mut runs = Vec::with_capacity(n);
+    for (index, spec) in specs.iter().enumerate() {
+        let run = finish_run(
+            spec,
+            ctx,
+            case,
+            first[index].take(),
+            std::mem::take(&mut samples[index]),
+            std::mem::take(&mut positions[index]),
+        )
+        .await;
+        runs.push(run);
+    }
+    runs
+}
+
+/// Scores the first answer of one arm and summarises its latency samples.
+async fn finish_run(
+    spec: &ArmSpec,
+    ctx: &ArmContext<'_>,
+    case: &Case,
+    first: Option<Result<Delivery, String>>,
+    samples: Vec<f64>,
+    order_positions: Vec<u32>,
+) -> ArmRun {
     let (delivery, error) = match first {
         Some(Ok(delivery)) => (delivery, None),
         Some(Err(error)) => (
@@ -376,7 +439,14 @@ pub async fn run_arm(spec: &ArmSpec, ctx: &ArmContext<'_>, case: &Case) -> ArmRu
             },
             Some(error),
         ),
-        None => unreachable!("at least one repetition"),
+        None => (
+            Delivery {
+                items: Vec::new(),
+                scale: spec.score_scale,
+                answered_by: None,
+            },
+            Some("the arm was never called".to_string()),
+        ),
     };
     let ranked: Vec<String> = delivery.items.iter().map(|item| item.id.clone()).collect();
     let top_score = delivery.items.first().map(|item| item.score);
@@ -418,7 +488,9 @@ pub async fn run_arm(spec: &ArmSpec, ctx: &ArmContext<'_>, case: &Case) -> ArmRu
         },
         answered_by: delivery.answered_by,
         error,
+        first_call_ms: samples.first().copied(),
         latency_samples_ms: samples,
+        order_positions,
     }
 }
 

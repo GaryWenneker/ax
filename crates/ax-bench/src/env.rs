@@ -75,20 +75,11 @@ pub fn capture() -> Environment {
             .ok()
             .map(|n| n.get() as u64),
         memory_bytes,
-        commit: run(source, "git", &["rev-parse", "HEAD"]),
+        commit: git_commit_in(source),
         rustc: run(source, "rustc", &["-Vv"]),
         ax_bench_version: env!("CARGO_PKG_VERSION").to_string(),
         overrides,
-        dirty: run(
-            source,
-            "git",
-            &["status", "--porcelain", "--untracked-files=no"],
-        )
-        .map(|out| !out.is_empty())
-        .or_else(|| {
-            // `run` drops empty output: a clean tree answers nothing.
-            git_answers(source).then_some(false)
-        }),
+        dirty: git_dirty_in(source),
         cargo: run(source, "cargo", &["-V"]),
         os_version: sysinfo::System::long_os_version().ok(),
         kernel: sysinfo::System::kernel_version().ok(),
@@ -123,6 +114,44 @@ fn run(dir: &Path, program: &str, args: &[&str]) -> Option<String> {
     }
     let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
     (!text.is_empty()).then_some(text)
+}
+
+/// `git rev-parse HEAD` in `dir`.
+pub fn git_commit_in(dir: &Path) -> Option<String> {
+    run(dir, "git", &["rev-parse", "HEAD"])
+}
+
+/// Uncommitted changes to tracked files in `dir`'s work tree. Untracked
+/// files are not counted, the same rule as `scripts/release-gates.sh`
+/// (`git status --porcelain --untracked-files=no`, F10).
+pub fn git_dirty_in(dir: &Path) -> Option<bool> {
+    run(
+        dir,
+        "git",
+        &["status", "--porcelain", "--untracked-files=no"],
+    )
+    .map(|out| !out.is_empty())
+    .or_else(|| {
+        // `run` drops empty output: a clean tree answers nothing.
+        git_answers(dir).then_some(false)
+    })
+}
+
+/// The commit under test: `git rev-parse HEAD` in the working directory,
+/// else in the crate's source directory (S09).
+pub fn git_commit() -> Option<String> {
+    std::env::current_dir()
+        .ok()
+        .and_then(|dir| git_commit_in(&dir))
+        .or_else(|| git_commit_in(Path::new(env!("CARGO_MANIFEST_DIR"))))
+}
+
+/// [`git_dirty_in`] of the working directory, else of the crate's source.
+pub fn git_dirty() -> Option<bool> {
+    std::env::current_dir()
+        .ok()
+        .and_then(|dir| git_dirty_in(&dir))
+        .or_else(|| git_dirty_in(Path::new(env!("CARGO_MANIFEST_DIR"))))
 }
 
 /// Whether `git status` succeeds in `dir` (a work tree git can read).
@@ -169,19 +198,60 @@ pub fn is_override(name: &str) -> bool {
     name.starts_with("AX_") || name.to_ascii_uppercase().contains("RECALL")
 }
 
-/// Name fragments of a secret.
-const SECRET_NAME_PARTS: [&str; 10] = [
+/// Name fragments of a secret (S07): `KEY`, `TOKEN`, `SECRET`, `PASS`
+/// (also `PASSWORD`, `PASSWD`, `PASSPHRASE`), `CREDENTIAL`, `AUTH`,
+/// `COOKIE`, `SESSION`, plus `PRIVATE` and `SIGNATURE`.
+const SECRET_NAME_PARTS: [&str; 11] = [
+    "KEY",
     "TOKEN",
     "SECRET",
-    "PASSWORD",
-    "PASSWD",
-    "KEY",
+    "PASS",
+    "PASSPHRASE",
     "CREDENTIAL",
     "AUTH",
-    "PRIVATE",
     "COOKIE",
+    "SESSION",
+    "PRIVATE",
     "SIGNATURE",
 ];
+
+/// A value longer than this many characters is checked for entropy.
+const ENTROPY_MIN_LEN: usize = 20;
+/// Shannon entropy in bits per character at or above which a long value
+/// without whitespace is treated as a secret.
+const ENTROPY_BITS_PER_CHAR: f64 = 3.5;
+
+/// Shannon entropy of `value` in bits per character (0 for empty).
+pub fn shannon_entropy(value: &str) -> f64 {
+    let mut counts = std::collections::BTreeMap::<char, u32>::new();
+    let mut total = 0u32;
+    for c in value.chars() {
+        *counts.entry(c).or_default() += 1;
+        total += 1;
+    }
+    if total == 0 {
+        return 0.0;
+    }
+    let total = f64::from(total);
+    counts
+        .values()
+        .map(|&n| {
+            let p = f64::from(n) / total;
+            -p * p.log2()
+        })
+        .sum()
+}
+
+/// Whether `value` looks like a filesystem path (absolute, home-relative or
+/// with a separator), which is long but not a secret.
+fn is_path_like(value: &str) -> bool {
+    value.starts_with('/')
+        || value.starts_with('~')
+        || value.starts_with("./")
+        || value.starts_with("../")
+        || value.get(1..3) == Some(":\\")
+        || (value.contains('/') && !value.contains("://"))
+}
 
 /// Value prefixes of well-known credential formats.
 const SECRET_VALUE_PREFIXES: [&str; 8] = [
@@ -195,9 +265,11 @@ const SECRET_VALUE_PREFIXES: [&str; 8] = [
     "eyJ",
 ];
 
-/// Whether `name=value` looks like a secret: a secret-sounding name, a
-/// credential prefix, a URL with a password, or a long token-like value
-/// (24+ characters, no whitespace, letters and digits mixed).
+/// Whether `name=value` looks like a secret (S07): a secret-sounding name,
+/// a credential prefix, a URL with a password or a query string, a long
+/// token-like value (24+ characters, no whitespace, letters and digits
+/// mixed), or a value longer than 20 characters without whitespace whose
+/// entropy is high (not a path).
 pub fn is_secret_shaped(name: &str, value: &str) -> bool {
     let upper = name.to_ascii_uppercase();
     if SECRET_NAME_PARTS.iter().any(|part| upper.contains(part)) {
@@ -212,6 +284,18 @@ pub fn is_secret_shaped(name: &str, value: &str) -> bool {
         if authority.contains('@') && authority.split('@').next().unwrap_or("").contains(':') {
             return true;
         }
+        // A query string can carry a token (`?token=`, `?sig=`).
+        if rest.contains('?') {
+            return true;
+        }
+    }
+    if value.chars().count() > ENTROPY_MIN_LEN
+        && !value.chars().any(char::is_whitespace)
+        && !is_path_like(value)
+        && !value.contains("://")
+        && shannon_entropy(value) >= ENTROPY_BITS_PER_CHAR
+    {
+        return true;
     }
     value.len() >= 24
         && !value.chars().any(char::is_whitespace)
@@ -254,6 +338,13 @@ mod tests {
             ("AX_REMOTE_URL", "https://user:pw@example.invalid/path"),
             ("AX_PROVIDER", "sk-abcdef"),
             ("AX_THING", "a1b2c3d4e5f6a7b8c9d0e1f2a3b4"),
+            // S07: the new name parts, a URL with a query string, and a
+            // long high-entropy value.
+            ("AX_DB_PASSPHRASE", "open"),
+            ("AX_SESSION", "s"),
+            ("AX_LOGIN_COOKIE", "c"),
+            ("AX_REMOTE_URL", "https://example.invalid/hook?sig=abc"),
+            ("AX_OPAQUE", "Zq8-Lr_4Tw.Mn2xPv7Ks9"),
         ] {
             let rendered = render_override(name, value);
             assert_eq!(rendered, format!("{name}={REDACTED}"));
@@ -264,6 +355,12 @@ mod tests {
             "AX_HOME",
             "/tmp/ax-bench-home-0123456789abcdef"
         ));
+        // A long plain value with low entropy, and a URL without a query,
+        // stay readable.
+        assert!(!is_secret_shaped("AX_MODE", "aaaaaaaaaaaaaaaaaaaaaaaaa"));
+        assert!(!is_secret_shaped("AX_URL", "https://example.invalid/path"));
+        assert!(shannon_entropy("aaaa") < 0.01);
+        assert!(shannon_entropy("abcd") > 1.99);
     }
 
     #[test]

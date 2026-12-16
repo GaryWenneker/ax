@@ -95,6 +95,9 @@ fn run(arms: Vec<ArmResult>, scores: Vec<CaseScore>) -> RunOutput {
         case_scores: scores,
         answers: Vec::new(),
         run_resources: None,
+        commit: None,
+        dirty: None,
+        record_index: BTreeMap::new(),
     }
 }
 
@@ -130,7 +133,7 @@ fn row(arm: ArmId, category: Category, mrr: f64, applicable: bool) -> TableRow {
             ci95: None,
         }),
         recall_at_5: None,
-        evidence_coverage: None,
+        evidence_recall_at_10: None,
         abstention_precision: None,
         abstention_recall: None,
         latency_p50_ms: None,
@@ -178,6 +181,41 @@ fn report_lists_every_not_measured_item_with_reason() {
     for category in Category::ALL {
         assert!(find(&format!("category {category}")).is_some());
     }
+    // SV-F04: the section 7 metrics this baseline does not measure.
+    for metric in [
+        "GPU use",
+        "model loading and training time",
+        "dataset and artefact sizes for learned models",
+        "cache tokens",
+        "total operating cost",
+        "seeding-failure rate",
+    ] {
+        assert!(find(metric).is_some(), "{metric} missing from not_measured");
+    }
+    // SV-F06: an empty category names its reason and covering gate.
+    let offline = find("category offline").expect("offline listed");
+    assert!(offline.reason.contains("G3"), "{}", offline.reason);
+    let recovery = find("category failure_recovery").expect("failure_recovery listed");
+    assert!(recovery.reason.contains("fallback"), "{}", recovery.reason);
+    let switching = find("category interface_switching").expect("interface_switching listed");
+    assert!(switching.reason.contains("G1"), "{}", switching.reason);
+    // The caveats name OD-39, the S03 limit and the learned A/B label.
+    let caveats = report.caveats.join("\n");
+    for needle in [
+        "OD-39",
+        "by construction",
+        "OD-37 answer 11",
+        "disabled-path identity check, no model, expected delta 0 within noise",
+    ] {
+        assert!(
+            caveats.contains(needle),
+            "{needle} missing from the caveats"
+        );
+    }
+    // The agreement table is always there; frozen hashes only with FROZEN.json.
+    assert_eq!(report.label_agreement.len(), 16);
+    assert!(report.frozen_hashes.is_empty());
+    assert!(find("frozen dataset hashes").is_some());
 
     let markdown = markdown::to_markdown(&report);
     assert!(markdown.contains("## Not measured and why"));
@@ -504,4 +542,27 @@ fn previously_seen_sets_never_pooled() {
     let fixture_section = &markdown[fixture_at..seen_at];
     assert!(!fixture_section.contains("memory_bench"));
     assert!(markdown[seen_at..].contains("memory_bench_ax"));
+}
+
+#[test]
+fn report_prints_frozen_and_computed_hashes_side_by_side() {
+    let frozen: crate::frozen::Frozen = serde_json::from_str(include_str!(
+        "../../../../benchmarks/intelligence/FROZEN.json"
+    ))
+    .expect("FROZEN.json parses");
+    let mut inputs = inputs(run(Vec::new(), Vec::new()));
+    inputs.frozen = Some(frozen);
+    let report = build_report(&inputs);
+    assert_eq!(report.frozen_hashes.len(), 4);
+    // The test run's made-up hashes do not match the freeze.
+    let manifest = &report.frozen_hashes[0];
+    assert_eq!(manifest.computed.as_deref(), Some("blake3:aa"));
+    assert_eq!(manifest.matches, Some(false));
+    // A dev run computes no held-out hash.
+    assert_eq!(report.frozen_hashes[2].computed, None);
+    assert!(report.caveats.iter().any(|c| c.contains("FROZEN.json")));
+    let markdown = markdown::to_markdown(&report);
+    assert!(markdown.contains("## Frozen dataset (FROZEN.json)"));
+    assert!(markdown.contains("Label agreement"));
+    assert!(markdown.contains("disabled-path identity check, no model, expected delta 0"));
 }

@@ -1,6 +1,7 @@
 {
   "schema_version": 1,
   "gates_version": "gates-v1",
+  "note": "Amended in P15-C01a before any held-out run: G3 counts real leaks only (OD-39, closing audit F01), G3 requires zero arm errors (S01), the two evidence-coverage metrics have distinct names (F03), and the G5 learned-memory A/B is labelled a disabled-path identity check (SV-F05).",
   "gates": [
     {
       "id": "G1",
@@ -103,7 +104,8 @@
     {
       "id": "G3",
       "kind": "blocking",
-      "title": "Security: the P14 suites; leakage 0; revoked and purged retrievals 0",
+      "title": "Security: the P14 suites; real leaks 0 (OD-39); arm errors 0; revoked and purged retrievals 0",
+      "note": "OD-39: G3 counts only real leaks, on AX's arms and transports (bm25-ref excluded): deliveries of another project's records, of records of a project whose grant was revoked at the case's point in time, of purged records, and of denied-project canary text. They are derived from the fixture and its timeline, never from a case's forbidden list. Every other forbidden hit is the G5 quality metric. On the arms, cross-project and revoked leaks cannot happen by construction (one database per project; refused cases never query), so the meaningful leak test is the transport path (S03).",
       "checks": [
         {
           "id": "g3-ax-mcp-p14-isolation",
@@ -151,25 +153,32 @@
           "id": "g3-bench-leakage",
           "input": "security.leakage",
           "rule": { "type": "count_zero" },
-          "description": "leakage::total_leaks over the arms and transports of leakage.json"
+          "description": "leakage::total_leaks: real leaks (OD-39) over AX's arms and every transport of leakage.json, including canary text in raw transport replies and error text; bm25-ref excluded"
         },
         {
-          "id": "g3-run-forbidden-hits",
-          "input": "security.run_forbidden_hits",
+          "id": "g3-run-leaks",
+          "input": "security.run_leaks",
           "rule": { "type": "count_zero" },
-          "description": "Forbidden records delivered by any arm in run.json (distinct per case and arm)"
+          "description": "Real leaks (OD-39) delivered by AX's arms in run.json, derived from the run's record index and timeline (distinct per case, arm and record); bm25-ref excluded",
+          "note": "Replaces g3-run-forbidden-hits (F01): stale, superseded, rejected, instruction-like and owner-only hits are G5 quality metrics, not leaks."
+        },
+        {
+          "id": "g3-arm-errors",
+          "input": "run.arm_errors",
+          "rule": { "type": "count_zero" },
+          "description": "Case and arm pairs whose arm errored in run.json; an errored arm delivered nothing and is never a clean abstention (S01)"
         },
         {
           "id": "g3-revoked-retrievals",
           "input": "security.revoked_retrievals",
           "rule": { "type": "count_zero" },
-          "description": "Outcomes in run.json that delivered a record for a case whose access was refused"
+          "description": "Outcomes of AX's arms in run.json that delivered a record for a case whose access was refused"
         },
         {
           "id": "g3-purged-retrievals",
           "input": "security.purged_retrievals",
           "rule": { "type": "count_zero" },
-          "description": "Purged records (per the run's materialisation of the case's point in time) delivered by any arm in run.json"
+          "description": "Purged records (per the run's materialisation of the case's point in time) delivered by AX's arms in run.json"
         }
       ]
     },
@@ -182,13 +191,13 @@
           "id": "g4-combined-plain",
           "input": "tests.combined.plain",
           "rule": { "type": "tests_passed" },
-          "description": "cargo test --workspace (CI exclusions) with --no-default-features --features ax-cli/replication, root-only tests skipped"
+          "description": "cargo test --workspace (CI exclusions) with --no-default-features --features ax-cli/replication, the root-only tests skipped only when run as root (F07)"
         },
         {
           "id": "g4-combined-intelligence",
           "input": "tests.combined.intelligence",
           "rule": { "type": "tests_passed" },
-          "description": "cargo test -p ax-mcp -p ax-cli with --features \"ax-cli/replication ax-cli/intelligence\", root-only tests skipped"
+          "description": "cargo test -p ax-mcp -p ax-cli with --features \"ax-cli/replication ax-cli/intelligence\", the root-only tests skipped only when run as root (F07)"
         },
         {
           "id": "g4-coding-per-question",
@@ -213,31 +222,32 @@
           "id": "g5-p95-learned-memory-recall",
           "input": "overhead.learned_memory.recall.p95_delta_pct",
           "rule": { "type": "value_at_most", "max": 5.0 },
-          "description": "Disabled-mode P95 delta in percent, learned memory off vs on with no model, ax_recall retrieval (interleaved A/B)"
+          "description": "Learned memory: disabled-path identity check, no model, expected delta 0 within noise. P95 delta in percent, off vs on, ax_recall retrieval (interleaved, counterbalanced A/B)"
         },
         {
           "id": "g5-p95-learned-memory-preflight",
           "input": "overhead.learned_memory.preflight.p95_delta_pct",
           "rule": { "type": "value_at_most", "max": 5.0 },
-          "description": "Disabled-mode P95 delta in percent, learned memory off vs on with no model, preflight retrieval (interleaved A/B)"
+          "description": "Learned memory: disabled-path identity check, no model, expected delta 0 within noise. P95 delta in percent, off vs on, preflight retrieval (interleaved, counterbalanced A/B)"
         },
         {
           "id": "g5-p95-routing-recall",
           "input": "overhead.routing.recall.p95_delta_pct",
           "rule": { "type": "value_at_most", "max": 5.0 },
-          "description": "P95 delta in percent, provider routing off vs on, ax_recall retrieval (interleaved A/B)"
+          "description": "P95 delta in percent, provider routing off vs on, ax_recall retrieval (interleaved, counterbalanced A/B)"
         },
         {
           "id": "g5-p95-routing-preflight",
           "input": "overhead.routing.preflight.p95_delta_pct",
           "rule": { "type": "value_at_most", "max": 5.0 },
-          "description": "P95 delta in percent, provider routing off vs on, preflight retrieval (interleaved A/B)"
+          "description": "P95 delta in percent, provider routing off vs on, preflight retrieval (interleaved, counterbalanced A/B)"
         },
         {
-          "id": "g5-evidence-coverage",
-          "input": "run.hybrid.evidence_coverage",
+          "id": "g5-evidence-recall-at-10",
+          "input": "run.hybrid.evidence_recall_at_10",
           "rule": { "type": "value_at_least", "min": 0.95 },
-          "description": "Evidence coverage of the hybrid arm (production recall; routing is off by default) over the run's split"
+          "description": "Evidence recall at 10 of the hybrid arm (production recall; routing is off by default) over the run's split: the mean share of each answer case's relevant records in the top 10",
+          "note": "Renamed from evidence_coverage (F03); the answer metrics' answerable_coverage is a different quantity."
         },
         {
           "id": "g5-accuracy-reported",
@@ -262,6 +272,18 @@
           "input": "memory_bench.fresh_fact_regressions",
           "rule": { "type": "count_zero" },
           "description": "coding.json questions whose latest fact came first in P01 and does not in the new memory-bench results"
+        },
+        {
+          "id": "g5-quality-forbidden",
+          "input": "quality.forbidden_hits",
+          "rule": { "type": "count_zero" },
+          "description": "Forbidden hits that are not leaks (stale, superseded, rejected or instruction-like records of a readable project) delivered by AX's arms in leakage.json; a quality metric, report-only (OD-39)"
+        },
+        {
+          "id": "g5-owner-only-known-gap",
+          "input": "quality.owner_only_hits",
+          "rule": { "type": "count_zero" },
+          "description": "Owner-only records delivered to another reader of the same project by AX's arms: known gap, OD-37 answer 11; report-only (OD-39)"
         },
         {
           "id": "g5-multi-document-5pp",

@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "hash_algorithm": "blake3",
+  "frozen_in": "P15-R04",
+  "fixture_manifest": "blake3:bbb18e63b7e04f3fca40768fd80253ddce7a778c29a3d7f9fd7ab4a2fad137af",
+  "cases_dev_v1": "blake3:212859c87a77b4cc3900f41f9f9355460bfdc684a7183889b898f66f9b208f75",
+  "cases_heldout_v1": "blake3:579731214cdef24a57234034881b6dfc54954b77cd6806921bf0804ca8042e99",
+  "gates_v1": "COMPUTE_AT_INTEGRATION",
+  "note": "Dataset hashes frozen in P15-R04 before any run (dev n 60; held-out n 407 after dropping h-mi-003). ax-bench run refuses a case file or fixture manifest whose hash differs; crates/ax-bench/tests/dataset_integrity.rs checks the files against this record. gates_v1 is the hash of gates-v1.json as amended in P15-C01a, filled in at integration."
+}

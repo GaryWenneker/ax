@@ -15,12 +15,14 @@
 //! - R06: [`transport`], [`overhead`], [`fallback`];
 //! - R07: [`answer`], [`leakage`], [`resources`], [`env`];
 //! - R08: [`gates`] (gate file, inputs collector);
-//! - R09: [`report`].
+//! - R09: [`report`];
+//! - P15-C01a: [`frozen`] (the dataset freeze, SV-F03).
 
 pub mod answer;
 pub mod arms;
 pub mod env;
 pub mod fallback;
+pub mod frozen;
 pub mod gates;
 pub mod leakage;
 pub mod load;

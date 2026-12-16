@@ -179,7 +179,19 @@ pub struct FallbackMeasurement {
     pub added_p50_ms: Option<f64>,
     /// `faulted.p95_ms - baseline.p95_ms`.
     pub added_p95_ms: Option<f64>,
+    /// The order rule ([`FALLBACK_ORDER`]).
+    #[serde(default)]
+    pub order: String,
+    /// Rounds that ran the routing-off call first (the rest ran the
+    /// faulted call first).
+    #[serde(default)]
+    pub off_first_rounds: u64,
 }
+
+/// The counterbalancing rule of [`measure_fault`] (F04): the first side
+/// alternates per round, routing off first in even rounds.
+pub const FALLBACK_ORDER: &str =
+    "alternating first side: round i runs routing off first when i is even, faulted first otherwise";
 
 /// The routing configuration of a fault: routing on, hybrid then lexical,
 /// the deadline of `config`, and a breaker that either never opens (error,
@@ -261,7 +273,8 @@ fn difference(a: Option<f64>, b: Option<f64>) -> Option<f64> {
 }
 
 /// Measure recall on `pool` (the project at `root`) under `fault`: one
-/// routing-off call and one faulted call per round, `config.calls` rounds.
+/// routing-off call and one faulted call per round, `config.calls` rounds,
+/// the first side alternating per round ([`FALLBACK_ORDER`]).
 pub async fn measure_fault(
     pool: &SqlitePool,
     root: &std::path::Path,
@@ -295,33 +308,55 @@ pub async fn measure_fault(
     let mut same_answer_as_off = 0;
     let mut baseline_ms = Vec::new();
     let mut faulted_ms = Vec::new();
-    for _ in 0..config.calls {
-        let start = Instant::now();
-        let off = route(
-            None,
-            &providers,
-            pool,
-            &query,
-            move || today_ids(pool, request),
-            provider_ids,
-        )
-        .await;
-        baseline_ms.push(elapsed_ms(start));
-        let off = off
-            .map_err(|e| anyhow!("recall with routing off: {e}"))?
-            .value;
-
-        let start = Instant::now();
-        let on = route(
-            Some(&router),
-            &providers,
-            pool,
-            &query,
-            move || today_ids(pool, request),
-            provider_ids,
-        )
-        .await;
-        faulted_ms.push(elapsed_ms(start));
+    let mut off_first_rounds = 0u64;
+    for round in 0..config.calls {
+        let off_first = round % 2 == 0;
+        if off_first {
+            off_first_rounds += 1;
+        }
+        let mut off = None;
+        let mut on = None;
+        let sides = if off_first {
+            [false, true]
+        } else {
+            [true, false]
+        };
+        for faulted in sides {
+            if faulted {
+                let start = Instant::now();
+                let result = route(
+                    Some(&router),
+                    &providers,
+                    pool,
+                    &query,
+                    move || today_ids(pool, request),
+                    provider_ids,
+                )
+                .await;
+                faulted_ms.push(elapsed_ms(start));
+                on = Some(result);
+            } else {
+                let start = Instant::now();
+                let result = route(
+                    None,
+                    &providers,
+                    pool,
+                    &query,
+                    move || today_ids(pool, request),
+                    provider_ids,
+                )
+                .await;
+                baseline_ms.push(elapsed_ms(start));
+                off = Some(
+                    result
+                        .map_err(|e| anyhow!("recall with routing off: {e}"))?
+                        .value,
+                );
+            }
+        }
+        let (Some(off), Some(on)) = (off, on) else {
+            anyhow::bail!("a fallback round did not run both sides");
+        };
         outcome.calls += 1;
         match on {
             Ok(routed) => {
@@ -346,6 +381,8 @@ pub async fn measure_fault(
         added_p95_ms: difference(faulted.p95_ms, baseline.p95_ms),
         baseline,
         faulted,
+        order: FALLBACK_ORDER.to_string(),
+        off_first_rounds,
     })
 }
 
@@ -426,6 +463,8 @@ mod tests {
                 "the fallback is today's answer: {m:?}"
             );
             assert_eq!(m.baseline.samples, 4);
+            assert_eq!(m.off_first_rounds, 2, "the first side alternates: {m:?}");
+            assert_eq!(m.order, FALLBACK_ORDER);
             assert_eq!(m.faulted.samples, 4);
             assert!(
                 m.added_p50_ms.is_some() && m.added_p95_ms.is_some(),

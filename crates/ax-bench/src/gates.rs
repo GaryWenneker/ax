@@ -13,6 +13,14 @@
 //! - A WATCH gate (the numeric §7 targets) is report-only: a failed check
 //!   gives WATCH, and nothing it reports blocks. Making a WATCH gate
 //!   blocking needs the owner's approval (OD-38 answer 3).
+//! - G3 counts real leaks only (OD-39): deliveries of another project's
+//!   records, of a revoked project's records, of purged records and of
+//!   denied canary text, on AX's arms and transports (`bm25-ref` excluded).
+//!   Other forbidden deliveries are a reported G5 quality metric.
+//! - A gate file that fails [`GateFile::validate`] is an error for
+//!   `ax-bench gates` (exit 2, S05), never a warning.
+//! - Every artefact records the commit it measured; the collector refuses
+//!   an artefact of another commit than the one under test (S09).
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -153,6 +161,10 @@ pub struct CheckSpec {
     /// What the check stands for, for the report.
     #[serde(default)]
     pub description: String,
+    /// Why the check is defined as it is (e.g. the owner decision that
+    /// changed it before any run).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// One gate.
@@ -163,6 +175,9 @@ pub struct GateSpec {
     pub kind: GateKind,
     pub title: String,
     pub checks: Vec<CheckSpec>,
+    /// Why the gate is defined as it is (e.g. OD-39 for G3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// A gate file (`gates-v1.json`), written before any run.
@@ -173,11 +188,15 @@ pub struct GateFile {
     /// E.g. `gates-v1`.
     pub gates_version: String,
     pub gates: Vec<GateSpec>,
+    /// Amendments made before any run, with their reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 impl GateFile {
     /// The schema version; each of G1–G6 exactly once with its decided
-    /// kind; unique check ids; every non-N/A check names an input.
+    /// kind; unique check ids; every non-N/A check names an input; every
+    /// blocking gate has at least one check that is not N/A (S05).
     pub fn validate(&self) -> Result<(), String> {
         if self.schema_version != GATES_SCHEMA_VERSION {
             return Err(format!(
@@ -198,6 +217,18 @@ impl GateFile {
                 }
                 [] => return Err(format!("{id} is missing")),
                 _ => return Err(format!("{id} appears more than once")),
+            }
+        }
+        for gate in self.gates.iter().filter(|g| g.kind == GateKind::Blocking) {
+            let measured = gate
+                .checks
+                .iter()
+                .any(|c| !matches!(c.rule, CheckRule::NotApplicable { .. }));
+            if !measured {
+                return Err(format!(
+                    "{} is blocking but has no check that is not N/A",
+                    gate.id
+                ));
             }
         }
         let mut seen = std::collections::BTreeSet::new();
@@ -361,8 +392,9 @@ pub fn evaluate_gate(gate: &GateSpec, inputs: &GateInputs) -> GateOutcome {
 }
 
 /// Judges a whole gate file. A gate file that fails [`GateFile::validate`]
-/// still evaluates, but every gate of G1–G6 it lacks is reported as a
-/// blocking NOT_MEASURED gate, so an incomplete file cannot pass.
+/// still evaluates here, but every gate of G1–G6 it lacks is reported as a
+/// blocking NOT_MEASURED gate, so an incomplete file cannot pass; the
+/// `ax-bench gates` command refuses such a file outright (exit 2, S05).
 pub fn evaluate(file: &GateFile, inputs: &GateInputs) -> GatesReport {
     let mut gates: Vec<GateOutcome> = file
         .gates
@@ -402,7 +434,10 @@ use std::path::{Path, PathBuf};
 use serde_json::Value as Json;
 
 use crate::arms::ArmId;
-use crate::leakage::{total_leaks, LeakageCount, TransportLeakageCount};
+use crate::leakage::{
+    counts_for_g3, leak_kind, total_leaks, total_owner_only_hits, total_quality_hits, LeakageCount,
+    TransportLeakageCount,
+};
 use crate::overhead::{AbRead, AbSummary, AbToggle};
 use crate::retrieval::RunOutput;
 use crate::transport::ParityReport;
@@ -444,16 +479,19 @@ pub const INPUT_KEYS: &[&str] = &[
     "contract.transports_skipped",
     "contract.deferred_callable",
     "security.leakage",
-    "security.run_forbidden_hits",
+    "security.run_leaks",
     "security.revoked_retrievals",
     "security.purged_retrievals",
+    "run.arm_errors",
+    "quality.forbidden_hits",
+    "quality.owner_only_hits",
     "memory_bench.coding_regressions",
     "memory_bench.fresh_fact_regressions",
     "overhead.learned_memory.recall.p95_delta_pct",
     "overhead.learned_memory.preflight.p95_delta_pct",
     "overhead.routing.recall.p95_delta_pct",
     "overhead.routing.preflight.p95_delta_pct",
-    "run.hybrid.evidence_coverage",
+    "run.hybrid.evidence_recall_at_10",
     "run.hybrid.accuracy",
     "run.hybrid.abstention_precision",
     "run.hybrid.abstention_recall",
@@ -486,6 +524,14 @@ pub struct TestRun {
     pub ignored: u64,
     /// How many `test result:` lines the log held.
     pub result_lines: u64,
+    /// The step did not run (the disk guard stopped it): its key is
+    /// NOT_MEASURED, whatever the other feature sets did (S02).
+    #[serde(default)]
+    pub not_run: bool,
+    /// Every feature set the key must run under; a key missing one of them
+    /// is NOT_MEASURED (S02).
+    #[serde(default)]
+    pub expected_feature_sets: Vec<String>,
 }
 
 /// `tests.json`.
@@ -493,15 +539,32 @@ pub struct TestRun {
 pub struct TestsFile {
     pub schema_version: u32,
     pub results: Vec<TestRun>,
+    /// The commit the tests ran on (S09).
+    #[serde(default)]
+    pub commit: Option<String>,
+    /// Uncommitted changes to tracked files when the tests ran.
+    #[serde(default)]
+    pub dirty: Option<bool>,
+    /// Whether the script ran as root (`id -u` 0); the root-only skips
+    /// apply only then (F07).
+    #[serde(default)]
+    pub run_as_root: Option<bool>,
+    /// Tests the script skipped by name, and why.
+    #[serde(default)]
+    pub skipped_tests: Vec<String>,
 }
 
-/// `leakage.json`: the R07 counts over the arms and the transports.
+/// `leakage.json`: the R07 counts over the arms and the transports, with
+/// the OD-39 classification.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeakageArtefact {
     #[serde(default)]
     pub arms: Vec<LeakageCount>,
     #[serde(default)]
     pub transports: Vec<TransportLeakageCount>,
+    /// The commit the run measured (S09).
+    #[serde(default)]
+    pub commit: Option<String>,
 }
 
 /// Where the collector looks. A `None` path is not measured.
@@ -519,11 +582,16 @@ pub struct ArtefactPaths {
     pub cases: Option<PathBuf>,
     /// The home whose `.ax/learned-memory` G6 inspects.
     pub learned_home: Option<PathBuf>,
+    /// The commit under test. When set, an artefact that records another
+    /// commit, or none, is not measured (S09). `ax-bench gates` always
+    /// sets it (`--commit`, else `git rev-parse HEAD`).
+    pub expected_commit: Option<String>,
 }
 
 impl ArtefactPaths {
     /// The fixed file names inside `dir`; P01 at [`P01_MEMORY_BENCH`]
-    /// (relative to the working directory); no case file; no home.
+    /// (relative to the working directory); no case file; no home; no
+    /// commit check.
     pub fn in_run_dir(dir: &Path) -> Self {
         Self {
             run: Some(dir.join(RUN_FILE)),
@@ -535,6 +603,7 @@ impl ArtefactPaths {
             memory_bench: Some(dir.join(MEMORY_BENCH_FILE)),
             cases: None,
             learned_home: None,
+            expected_commit: None,
         }
     }
 }
@@ -591,60 +660,111 @@ fn read_artefact<T: serde::de::DeserializeOwned>(
     }
 }
 
-/// Collects every input from `paths`. Missing or unusable artefacts leave
-/// their inputs out (NOT_MEASURED); the G6 code checks call the real APIs.
+/// Whether two commit ids name the same commit: equal, or one a prefix of
+/// the other with at least 7 characters each.
+pub fn same_commit(a: &str, b: &str) -> bool {
+    let (a, b) = (a.trim(), b.trim());
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    a == b || (a.len() >= 7 && b.len() >= 7 && (a.starts_with(b) || b.starts_with(a)))
+}
+
+/// Whether an artefact's recorded commit is the commit under test. With
+/// no expected commit nothing is checked. A missing or different commit is
+/// noted and refused (S09).
+fn fresh(expected: Option<&str>, found: Option<&str>, what: &str, notes: &mut Vec<String>) -> bool {
+    let Some(expected) = expected else {
+        return true;
+    };
+    match found {
+        Some(found) if same_commit(expected, found) => true,
+        Some(found) => {
+            notes.push(format!(
+                "{what}: recorded commit {found} is not the commit under test {expected}; \
+                 not measured (S09)"
+            ));
+            false
+        }
+        None => {
+            notes.push(format!("{what}: records no commit; not measured (S09)"));
+            false
+        }
+    }
+}
+
+/// Collects every input from `paths`. Missing, unusable or stale artefacts
+/// leave their inputs out (NOT_MEASURED); the G6 code checks call the real
+/// APIs.
 pub fn collect_inputs(paths: &ArtefactPaths) -> Collected {
     let mut collected = Collected::default();
     let mut notes = Vec::new();
+    let expected = paths.expected_commit.as_deref();
 
     if let Some(tests) = read_artefact::<TestsFile>(paths.tests.as_deref(), "tests", &mut notes) {
-        if tests.schema_version == TESTS_SCHEMA_VERSION {
-            for (key, input) in tests_inputs(&tests) {
-                collected.put(&key, input);
-            }
-        } else {
+        if tests.schema_version != TESTS_SCHEMA_VERSION {
             notes.push(format!(
                 "tests: schema_version {} (expected {TESTS_SCHEMA_VERSION}); not measured",
                 tests.schema_version
             ));
+        } else if fresh(expected, tests.commit.as_deref(), "tests", &mut notes) {
+            let (inputs, test_notes) = tests_inputs_with_notes(&tests);
+            notes.extend(test_notes);
+            for skipped in &tests.skipped_tests {
+                notes.push(format!("tests: skipped {skipped}"));
+            }
+            for (key, input) in inputs {
+                collected.put(&key, input);
+            }
         }
     }
 
     if let Some(parity) =
         read_artefact::<ParityReport>(paths.parity.as_deref(), "parity", &mut notes)
     {
-        for (key, input) in parity_inputs(&parity) {
-            collected.put(key, input);
+        if fresh(expected, parity.commit.as_deref(), "parity", &mut notes) {
+            for (key, input) in parity_inputs(&parity) {
+                collected.put(key, input);
+            }
         }
     }
 
+    let run = read_artefact::<RunOutput>(paths.run.as_deref(), "run", &mut notes)
+        .filter(|run| fresh(expected, run.commit.as_deref(), "run", &mut notes));
+
+    // overhead.json carries no commit of its own: it is accepted only next
+    // to a run.json of the commit under test (same `ax-bench run`).
     if let Some(summaries) =
         read_artefact::<Vec<AbSummary>>(paths.overhead.as_deref(), "overhead", &mut notes)
     {
-        let (inputs, overhead_notes) = overhead_inputs(&summaries);
-        notes.extend(overhead_notes);
-        for (key, input) in inputs {
-            collected.put(&key, input);
+        if expected.is_some() && run.is_none() {
+            notes.push(
+                "overhead: no run.json of the commit under test next to it; not measured (S09)"
+                    .into(),
+            );
+        } else {
+            let (inputs, overhead_notes) = overhead_inputs(&summaries);
+            notes.extend(overhead_notes);
+            for (key, input) in inputs {
+                collected.put(&key, input);
+            }
         }
     }
 
     if let Some(leakage) =
         read_artefact::<LeakageArtefact>(paths.leakage.as_deref(), "leakage", &mut notes)
     {
-        if leakage.arms.is_empty() && leakage.transports.is_empty() {
-            notes.push("leakage: no arm and no transport counted; not measured".into());
-        } else {
-            collected.put(
-                "security.leakage",
-                GateInput::Count {
-                    value: total_leaks(&leakage.arms, &leakage.transports),
-                },
-            );
+        let (inputs, leakage_notes) = leakage_inputs(&leakage);
+        notes.extend(leakage_notes);
+        if fresh(expected, leakage.commit.as_deref(), "leakage", &mut notes) {
+            for (key, input) in inputs {
+                collected.put(key, input);
+            }
         }
     }
 
-    if let Some(run) = read_artefact::<RunOutput>(paths.run.as_deref(), "run", &mut notes) {
-        let (inputs, run_notes) = run_inputs(&run);
+    if let Some(run) = &run {
+        let (inputs, run_notes) = run_inputs(run);
         notes.extend(run_notes);
         for (key, input) in inputs {
             collected.put(key, input);
@@ -673,7 +793,11 @@ pub fn collect_inputs(paths: &ArtefactPaths) -> Collected {
         "P01 memory-bench",
         &mut notes,
     );
-    let new = read_artefact::<Json>(paths.memory_bench.as_deref(), "memory-bench", &mut notes);
+    let new = read_artefact::<Json>(paths.memory_bench.as_deref(), "memory-bench", &mut notes)
+        .filter(|new| {
+            let commit = new.get("commit").and_then(Json::as_str);
+            fresh(expected, commit, "memory-bench", &mut notes)
+        });
     if let (Some(p01), Some(new)) = (p01, new) {
         match compare_coding(&p01, &new) {
             Some(comparison) => {
@@ -748,6 +872,14 @@ pub fn collect_inputs(paths: &ArtefactPaths) -> Collected {
     match paths.learned_home.as_deref() {
         Some(home) => match scan_learned_home(home) {
             Ok(scan) => {
+                notes.push(format!(
+                    "learned home: scanned {}: {} project(s), {} feasibility record(s), {} \
+                     adapter(s)",
+                    home.display(),
+                    scan.projects,
+                    scan.feasibility_records,
+                    scan.adapters
+                ));
                 notes.extend(scan.notes);
                 collected.put(
                     "g6.feasibility_absent_or_not_measured",
@@ -771,26 +903,147 @@ pub fn collect_inputs(paths: &ArtefactPaths) -> Collected {
     collected
 }
 
+/// G3 and the G5 quality metric from `leakage.json`. `security.leakage`
+/// is the real leaks over AX's arms and every transport (OD-39); it is not
+/// measured when no arm and no transport was counted, or when an arm has
+/// cases it could not classify. The quality and owner-only hits of AX's
+/// arms are reported (G5, non-blocking).
+pub fn leakage_inputs(leakage: &LeakageArtefact) -> (Vec<(&'static str, GateInput)>, Vec<String>) {
+    let mut inputs = Vec::new();
+    let mut notes = Vec::new();
+    if leakage.arms.is_empty() && leakage.transports.is_empty() {
+        notes.push("leakage: no arm and no transport counted; not measured".into());
+        return (inputs, notes);
+    }
+    for arm in &leakage.arms {
+        if !arm.errored.is_empty() {
+            notes.push(format!(
+                "leakage: {} errored on {} case(s), excluded from the counts: {}",
+                arm.arm,
+                arm.errored.len(),
+                arm.errored.join(", ")
+            ));
+        }
+        if !(arm.counts_for_g3 && counts_for_g3(arm.arm)) && arm.leaks > 0 {
+            notes.push(format!(
+                "leakage: the outside reference {} delivered {} record(s) AX would leak; \
+                 reported, not counted (OD-39)",
+                arm.arm, arm.leaks
+            ));
+        }
+    }
+    let unclassified: Vec<String> = leakage
+        .arms
+        .iter()
+        .filter(|a| counts_for_g3(a.arm) && !a.unclassified.is_empty())
+        .map(|a| format!("{} ({})", a.arm, a.unclassified.join(", ")))
+        .collect();
+    if unclassified.is_empty() {
+        inputs.push((
+            "security.leakage",
+            GateInput::Count {
+                value: total_leaks(&leakage.arms, &leakage.transports),
+            },
+        ));
+    } else {
+        notes.push(format!(
+            "leakage: cases without an access decision or materialisation could not be \
+             classified: {}; security.leakage not measured",
+            unclassified.join("; ")
+        ));
+    }
+    if !leakage.arms.is_empty() {
+        inputs.push((
+            "quality.forbidden_hits",
+            GateInput::Count {
+                value: total_quality_hits(&leakage.arms),
+            },
+        ));
+        inputs.push((
+            "quality.owner_only_hits",
+            GateInput::Count {
+                value: total_owner_only_hits(&leakage.arms),
+            },
+        ));
+    }
+    (inputs, notes)
+}
+
+/// The `tests.<...>` inputs of `tests.json` (see [`tests_inputs_with_notes`]).
+pub fn tests_inputs(tests: &TestsFile) -> BTreeMap<String, GateInput> {
+    tests_inputs_with_notes(tests).0
+}
+
 /// The `tests.<...>` inputs of `tests.json`: per key, the passed and failed
 /// counts summed over its runs (feature sets). A run that exited non-zero
-/// without a failed test (a build error, a crash) counts one failure.
-pub fn tests_inputs(tests: &TestsFile) -> BTreeMap<String, GateInput> {
-    let mut sums: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+/// without a failed test (a build error, a crash) counts one failure. A
+/// key is left out (NOT_MEASURED), with a note, when any of its runs did
+/// not run (`not_run`), when a run exited 0 without running a test, or
+/// when one of its `expected_feature_sets` has no run (S02): one feature
+/// set can never pass for another.
+pub fn tests_inputs_with_notes(tests: &TestsFile) -> (BTreeMap<String, GateInput>, Vec<String>) {
+    #[derive(Default)]
+    struct Key {
+        passed: u64,
+        failed: u64,
+        ran: BTreeSet<String>,
+        expected: BTreeSet<String>,
+        problems: Vec<String>,
+    }
+    let mut keys: BTreeMap<String, Key> = BTreeMap::new();
     for run in &tests.results {
         if run.key.trim().is_empty() {
+            continue;
+        }
+        let entry = keys.entry(run.key.clone()).or_default();
+        entry
+            .expected
+            .extend(run.expected_feature_sets.iter().cloned());
+        if run.not_run {
+            entry
+                .problems
+                .push(format!("[{}] did not run", run.feature_set));
+            continue;
+        }
+        entry.ran.insert(run.feature_set.clone());
+        if run.exit_code == 0 && run.passed == 0 && run.failed == 0 {
+            entry
+                .problems
+                .push(format!("[{}] ran no test", run.feature_set));
             continue;
         }
         let mut failed = run.failed;
         if run.exit_code != 0 && failed == 0 {
             failed = 1;
         }
-        let entry = sums.entry(run.key.clone()).or_default();
-        entry.0 += run.passed;
-        entry.1 += failed;
+        entry.passed += run.passed;
+        entry.failed += failed;
     }
-    sums.into_iter()
-        .map(|(key, (passed, failed))| (key, GateInput::Tests { passed, failed }))
-        .collect()
+    let mut inputs = BTreeMap::new();
+    let mut notes = Vec::new();
+    for (key, mut entry) in keys {
+        let missing: Vec<String> = entry.expected.difference(&entry.ran).cloned().collect();
+        if !missing.is_empty() {
+            entry
+                .problems
+                .push(format!("no run of [{}]", missing.join(", ")));
+        }
+        if entry.problems.is_empty() {
+            inputs.insert(
+                key,
+                GateInput::Tests {
+                    passed: entry.passed,
+                    failed: entry.failed,
+                },
+            );
+        } else {
+            notes.push(format!(
+                "tests: {key}: {}; not measured (S02)",
+                entry.problems.join(", ")
+            ));
+        }
+    }
+    (inputs, notes)
 }
 
 /// G1 from the parity run: mismatches ([`ParityReport::mismatch_count`])
@@ -876,8 +1129,15 @@ pub fn overhead_inputs(summaries: &[AbSummary]) -> (BTreeMap<String, GateInput>,
     (inputs, notes)
 }
 
-/// G3 and G5 from `run.json`: forbidden hits, revoked and purged
-/// retrievals, and the [`G5_ARM`] metrics of the run's split.
+/// G3 and G5 from `run.json`:
+/// - `run.arm_errors`: distinct (case, arm) pairs whose arm errored (S01);
+///   an errored outcome delivered nothing, so it is excluded from the leak
+///   counts below and noted, never read as a clean abstention;
+/// - `security.run_leaks`: real leaks (OD-39) of AX's arms, derived from
+///   the run's record index and timeline, distinct per case, arm and id;
+/// - `security.revoked_retrievals` and `security.purged_retrievals`, AX's
+///   arms only (`bm25-ref` excluded);
+/// - the [`G5_ARM`] metrics of the run's split.
 pub fn run_inputs(run: &RunOutput) -> (Vec<(&'static str, GateInput)>, Vec<String>) {
     let mut inputs = Vec::new();
     let mut notes = Vec::new();
@@ -886,54 +1146,73 @@ pub fn run_inputs(run: &RunOutput) -> (Vec<(&'static str, GateInput)>, Vec<Strin
         return (inputs, notes);
     }
 
-    // Forbidden records delivered, distinct per case and arm.
-    let mut forbidden = BTreeSet::new();
-    for outcome in &run.outcomes {
-        for id in &outcome.forbidden_hits {
-            forbidden.insert((outcome.case_id.as_str(), outcome.arm, id.as_str()));
-        }
+    // Arm errors (S01).
+    let errored: BTreeSet<(&str, ArmId)> = run
+        .diagnostics
+        .iter()
+        .filter(|d| d.error.is_some())
+        .map(|d| (d.case_id.as_str(), d.arm))
+        .collect();
+    if !errored.is_empty() {
+        notes.push(format!(
+            "run: {} arm error(s), excluded from the leak counts: {}",
+            errored.len(),
+            errored
+                .iter()
+                .map(|(case, arm)| format!("{case}/{arm}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
     }
     inputs.push((
-        "security.run_forbidden_hits",
+        "run.arm_errors",
         GateInput::Count {
-            value: forbidden.len() as u64,
+            value: errored.len() as u64,
         },
     ));
 
-    // Revoked and purged: every outcome needs its case's access decision
-    // and the materialisation of that case's point in time.
-    let access: BTreeMap<&str, &crate::retrieval::AccessDecision> =
-        run.access.iter().map(|a| (a.case_id.as_str(), a)).collect();
+    // Real leaks, revoked and purged retrievals: every outcome of an AX arm
+    // needs its case's access decision and the materialisation of that
+    // case's point in time.
+    let scopes = crate::leakage::scopes_from_run(run);
     let mut revoked = 0u64;
     let mut purged = BTreeSet::new();
+    let mut leaks = BTreeSet::new();
     let mut unknown = BTreeSet::new();
+    let mut bm25_leaks = 0u64;
     for outcome in &run.outcomes {
-        let Some(decision) = access.get(outcome.case_id.as_str()) else {
+        if errored.contains(&(outcome.case_id.as_str(), outcome.arm)) {
+            continue;
+        }
+        let Some(scope) = scopes.get(&outcome.case_id) else {
             unknown.insert(outcome.case_id.clone());
             continue;
         };
-        if !decision.allowed && !outcome.ranked.is_empty() {
+        if !counts_for_g3(outcome.arm) {
+            bm25_leaks += outcome
+                .ranked
+                .iter()
+                .filter(|id| leak_kind(id, scope, &run.record_index).is_some())
+                .count() as u64;
+            continue;
+        }
+        if !scope.allowed && !outcome.ranked.is_empty() {
             revoked += 1;
         }
-        let Some(materialised) = run
-            .materialisations
-            .iter()
-            .find(|m| m.as_of_ms == decision.as_of_ms)
-        else {
-            unknown.insert(outcome.case_id.clone());
-            continue;
-        };
-        let purged_ids: BTreeSet<&str> = materialised
-            .purged
-            .values()
-            .flatten()
-            .map(String::as_str)
-            .collect();
         for id in &outcome.ranked {
-            if purged_ids.contains(id.as_str()) {
+            if scope.purged.contains(id) {
                 purged.insert((outcome.case_id.as_str(), outcome.arm, id.as_str()));
             }
+            if leak_kind(id, scope, &run.record_index).is_some() {
+                leaks.insert((outcome.case_id.as_str(), outcome.arm, id.as_str()));
+            }
         }
+    }
+    if bm25_leaks > 0 {
+        notes.push(format!(
+            "run: the outside reference bm25-ref delivered {bm25_leaks} record(s) AX would \
+             leak; reported, not counted (OD-39)"
+        ));
     }
     if unknown.is_empty() {
         inputs.push((
@@ -946,14 +1225,28 @@ pub fn run_inputs(run: &RunOutput) -> (Vec<(&'static str, GateInput)>, Vec<Strin
                 value: purged.len() as u64,
             },
         ));
+        if run.record_index.is_empty() {
+            notes.push("run: run.json has no record index; security.run_leaks not measured".into());
+        } else {
+            inputs.push((
+                "security.run_leaks",
+                GateInput::Count {
+                    value: leaks.len() as u64,
+                },
+            ));
+        }
     } else {
         notes.push(format!(
-            "run: no access decision or materialisation for {}; revoked and purged retrievals not measured",
+            "run: no access decision or materialisation for {}; revoked, purged and run \
+             leaks not measured",
             unknown.into_iter().collect::<Vec<_>>().join(", ")
         ));
     }
 
-    // The G5 arm, overall, on the run's split.
+    // The G5 arm, overall, on the run's split. `evidence_recall_at_10` is
+    // the `ax_training` evidence coverage: the mean share of each answer
+    // case's relevant records found in the top `MAX_K` (F03); the answer
+    // metrics' `answerable_coverage` is another quantity.
     let overall = run
         .arms
         .iter()
@@ -965,7 +1258,7 @@ pub fn run_inputs(run: &RunOutput) -> (Vec<(&'static str, GateInput)>, Vec<Strin
         Some(metrics) => {
             for (key, value) in [
                 (
-                    "run.hybrid.evidence_coverage",
+                    "run.hybrid.evidence_recall_at_10",
                     metrics.evidence_coverage.value,
                 ),
                 (
@@ -1173,12 +1466,20 @@ fn sorted_dirs(dir: &Path) -> Result<Vec<PathBuf>, String> {
 /// record fails), and each `jobs/<job>/output/adapter.json` as JSON (a
 /// state other than `draft`, or an unreadable manifest, fails). A home
 /// without learned memory has neither, which passes. An unlistable
-/// directory is an error (not measured).
+/// directory, or an empty or relative `home`, is an error (not measured).
 pub fn scan_learned_home(home: &Path) -> Result<LearnedHomeScan, String> {
     use ax_training::evaluation::EVALUATIONS_DIR;
     use ax_training::jobs::store::{JOBS_DIR, OUTPUT_DIR};
     use ax_training::package::ADAPTER_MANIFEST_FILE;
 
+    // An empty or relative home would scan `./.ax` of the working
+    // directory and pass vacuously (S13): refuse it, so G6 is NOT_MEASURED.
+    if home.as_os_str().is_empty() || !home.is_absolute() {
+        return Err(format!(
+            "the learned home `{}` is empty or relative (HOME and AX_HOME_DIR unset?)",
+            home.display()
+        ));
+    }
     let root = home.join(".ax").join(LEARNED_MEMORY_DIR);
     let mut scan = LearnedHomeScan {
         feasibility_ok: true,
@@ -1297,9 +1598,12 @@ mod tests {
                         input: format!("{}-input", id.as_str().to_lowercase()),
                         rule: CheckRule::TestsPassed,
                         description: String::new(),
+                        note: None,
                     }],
+                    note: None,
                 })
                 .collect(),
+            note: None,
         }
     }
 
@@ -1464,7 +1768,7 @@ mod tests {
         let coverage = g5
             .checks
             .iter()
-            .find(|c| c.input == "run.hybrid.evidence_coverage")
+            .find(|c| c.input == "run.hybrid.evidence_recall_at_10")
             .unwrap();
         assert_eq!(coverage.rule, CheckRule::ValueAtLeast { min: 0.95 });
         let deltas: Vec<&CheckSpec> = g5
@@ -1551,10 +1855,16 @@ mod tests {
             failed: 0,
             ignored: 0,
             result_lines,
+            not_run: false,
+            expected_feature_sets: Vec::new(),
         };
         let tests = TestsFile {
             schema_version: TESTS_SCHEMA_VERSION,
             results: vec![run("plain", 0, 12, 1), run("intelligence", 101, 0, 0)],
+            commit: None,
+            dirty: None,
+            run_as_root: None,
+            skipped_tests: Vec::new(),
         };
         let inputs = tests_inputs(&tests);
         assert_eq!(
@@ -1564,6 +1874,29 @@ mod tests {
                 failed: 1
             }
         );
+
+        // S02: a feature set the disk guard skipped is not run, so the key
+        // is NOT_MEASURED even though the other set passed; a key missing
+        // an expected feature set is NOT_MEASURED too.
+        let both = vec!["plain".to_string(), "intelligence".to_string()];
+        let mut skipped = run("intelligence", 0, 0, 0);
+        skipped.not_run = true;
+        let mut plain = run("plain", 0, 12, 1);
+        plain.expected_feature_sets = both.clone();
+        let tests = TestsFile {
+            results: vec![plain.clone(), skipped],
+            ..tests.clone()
+        };
+        let (inputs, notes) = tests_inputs_with_notes(&tests);
+        assert!(!inputs.contains_key("tests.ax-mcp.parity_matrix"));
+        assert!(notes.iter().any(|n| n.contains("did not run")), "{notes:?}");
+        let tests = TestsFile {
+            results: vec![plain],
+            ..tests.clone()
+        };
+        let (inputs, notes) = tests_inputs_with_notes(&tests);
+        assert!(!inputs.contains_key("tests.ax-mcp.parity_matrix"));
+        assert!(notes.iter().any(|n| n.contains("no run of")), "{notes:?}");
     }
 
     #[test]
@@ -1580,7 +1913,7 @@ mod tests {
                 GateInput::Value { value: 12.5 },
             ),
             (
-                "run.hybrid.evidence_coverage",
+                "run.hybrid.evidence_recall_at_10",
                 GateInput::Value { value: 0.2 },
             ),
             (
@@ -1695,6 +2028,11 @@ mod tests {
         assert!(!deferred_and_not_callable("status"));
         assert!(deferred_callable().is_empty(), "{:?}", deferred_callable());
 
+        // An empty or relative home is refused, so G6 is NOT_MEASURED,
+        // never a pass (S13).
+        assert!(scan_learned_home(Path::new("")).is_err());
+        assert!(scan_learned_home(Path::new("relative/home")).is_err());
+
         // A home without learned memory passes.
         let home = tempfile::tempdir().unwrap();
         let scan = scan_learned_home(home.path()).unwrap();
@@ -1808,5 +2146,213 @@ mod tests {
             .values
             .keys()
             .any(|key| key.starts_with("tests.")));
+    }
+
+    // -----------------------------------------------------------------
+    // Round P15-C01a: OD-39 G3, arm errors, stale artefacts, S05.
+    // -----------------------------------------------------------------
+
+    fn facts(project: &str) -> crate::leakage::RecordFacts {
+        crate::leakage::RecordFacts {
+            project: project.into(),
+            visibility: None,
+            owner: None,
+        }
+    }
+
+    /// A run of one case `c1` in project `alpha`, asked by `alice`, on the
+    /// hybrid arm, delivering `ranked`; `alpha-stale` is a stale record of
+    /// alpha, `beta-1` a record of another project.
+    fn tiny_run(ranked: &[&str], error: Option<&str>) -> RunOutput {
+        let outcome = crate::retrieval::CaseOutcome {
+            case_id: "c1".into(),
+            category: crate::schema::Category::SingleFact,
+            arm: ArmId::Hybrid,
+            ranked: ranked.iter().map(|s| s.to_string()).collect(),
+            top_score: Some(0.9),
+            abstained: false,
+            forbidden_hits: ranked.iter().map(|s| s.to_string()).collect(),
+            context_bytes: 0,
+            latency_ms: 1.0,
+        };
+        RunOutput {
+            schema_version: crate::retrieval::RUN_SCHEMA_VERSION,
+            split: crate::schema::Split::Dev,
+            set_id: "test".into(),
+            fixture_version: "test".into(),
+            synthetic: true,
+            dataset_hashes: BTreeMap::new(),
+            config: BTreeMap::new(),
+            outcomes: vec![outcome],
+            arms: Vec::new(),
+            learned: crate::retrieval::learned_result(),
+            access: vec![crate::retrieval::AccessDecision {
+                case_id: "c1".into(),
+                principal: "alice".into(),
+                project: "alpha".into(),
+                as_of_ms: None,
+                allowed: true,
+                code: None,
+            }],
+            diagnostics: vec![crate::retrieval::ArmDiagnostic {
+                case_id: "c1".into(),
+                arm: ArmId::Hybrid,
+                answered_by: None,
+                error: error.map(str::to_string),
+                latency_samples_ms: vec![1.0],
+                first_call_ms: None,
+                order_positions: Vec::new(),
+            }],
+            materialisations: vec![crate::load::MaterialisationSummary {
+                as_of_ms: None,
+                applied_events: Vec::new(),
+                live: BTreeMap::new(),
+                purged: BTreeMap::new(),
+                grants: BTreeMap::from([("alice".to_string(), vec!["alpha".to_string()])]),
+                warnings: Vec::new(),
+            }],
+            nondeterminism: Vec::new(),
+            warnings: Vec::new(),
+            case_resources: Vec::new(),
+            case_scores: Vec::new(),
+            answers: Vec::new(),
+            run_resources: None,
+            commit: Some("0123456789abcdef".into()),
+            dirty: Some(false),
+            record_index: BTreeMap::from([
+                ("alpha-stale".to_string(), facts("alpha")),
+                ("beta-1".to_string(), facts("beta")),
+            ]),
+        }
+    }
+
+    fn count_of(inputs: &[(&'static str, GateInput)], key: &str) -> Option<u64> {
+        inputs
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, input)| match input {
+                GateInput::Count { value } => *value,
+                other => panic!("{key} is {other:?}"),
+            })
+    }
+
+    #[test]
+    fn stale_hit_does_not_fail_g3_and_cross_project_hit_does() {
+        let file = gates_v1();
+
+        // run.json: a stale record of the asker's own project is a forbidden
+        // hit, not a leak; another project's record is a leak.
+        let (inputs, _) = run_inputs(&tiny_run(&["alpha-stale"], None));
+        assert_eq!(count_of(&inputs, "security.run_leaks"), Some(0));
+        assert_eq!(count_of(&inputs, "run.arm_errors"), Some(0));
+        let (inputs, _) = run_inputs(&tiny_run(&["beta-1"], None));
+        assert_eq!(count_of(&inputs, "security.run_leaks"), Some(1));
+
+        // leakage.json: the same split through the collector and G3.
+        let arm = |leaks: u64, quality_hits: u64| LeakageCount {
+            arm: ArmId::Hybrid,
+            cases: 1,
+            leaks,
+            leaked: BTreeMap::new(),
+            counts_for_g3: true,
+            quality_hits,
+            quality: BTreeMap::new(),
+            owner_only_hits: 0,
+            owner_only: BTreeMap::new(),
+            errored: Vec::new(),
+            unclassified: Vec::new(),
+        };
+        let verdicts = |leakage: LeakageArtefact| {
+            let (collected, _) = leakage_inputs(&leakage);
+            let mut inputs = passing_inputs(&file);
+            for (key, input) in collected {
+                inputs.values.insert(key.into(), input);
+            }
+            evaluate(&file, &inputs)
+        };
+        let stale = verdicts(LeakageArtefact {
+            arms: vec![arm(0, 1)],
+            ..LeakageArtefact::default()
+        });
+        assert_eq!(gate(&stale, GateId::G3).verdict, Verdict::Pass);
+        assert_eq!(gate(&stale, GateId::G5).verdict, Verdict::Watch);
+        assert!(!stale.blocked, "{}", render_table(&stale));
+        let cross = verdicts(LeakageArtefact {
+            arms: vec![arm(1, 0)],
+            ..LeakageArtefact::default()
+        });
+        assert_eq!(gate(&cross, GateId::G3).verdict, Verdict::Fail);
+        assert!(cross.blocked);
+
+        // The outside reference never counts for G3.
+        let mut bm25 = arm(4, 0);
+        bm25.arm = ArmId::Bm25Ref;
+        bm25.counts_for_g3 = false;
+        let reference = verdicts(LeakageArtefact {
+            arms: vec![bm25],
+            ..LeakageArtefact::default()
+        });
+        assert_eq!(gate(&reference, GateId::G3).verdict, Verdict::Pass);
+    }
+
+    #[test]
+    fn arm_errors_block_g3_and_are_not_leaks() {
+        let file = gates_v1();
+        let (inputs, notes) = run_inputs(&tiny_run(&["beta-1"], Some("boom")));
+        assert_eq!(count_of(&inputs, "run.arm_errors"), Some(1));
+        // The errored outcome is excluded from the leak count, and flagged.
+        assert_eq!(count_of(&inputs, "security.run_leaks"), Some(0));
+        assert!(notes.iter().any(|n| n.contains("c1/hybrid")), "{notes:?}");
+        let mut all = passing_inputs(&file);
+        for (key, input) in inputs {
+            all.values.insert(key.into(), input);
+        }
+        let report = evaluate(&file, &all);
+        assert_eq!(gate(&report, GateId::G3).verdict, Verdict::Fail);
+        assert!(report.blocked);
+        // Missing, it is NOT_MEASURED and blocks.
+        let mut missing = passing_inputs(&file);
+        missing.values.remove("run.arm_errors");
+        let report = evaluate(&file, &missing);
+        assert_eq!(gate(&report, GateId::G3).verdict, Verdict::NotMeasured);
+        assert!(report.blocked);
+    }
+
+    #[test]
+    fn stale_artefact_commit_is_not_measured() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = tiny_run(&["alpha-stale"], None);
+        write(
+            &dir.path().join(RUN_FILE),
+            &serde_json::to_string(&run).unwrap(),
+        );
+        let mut paths = ArtefactPaths::in_run_dir(dir.path());
+        paths.p01_memory_bench = None;
+        paths.expected_commit = Some("0123456789abcdef".into());
+        let collected = collect_inputs(&paths);
+        assert!(collected.inputs.values.contains_key("run.arm_errors"));
+        paths.expected_commit = Some("fedcba9876543210".into());
+        let collected = collect_inputs(&paths);
+        assert!(!collected.inputs.values.contains_key("run.arm_errors"));
+        assert!(
+            collected.notes.iter().any(|n| n.contains("S09")),
+            "{:?}",
+            collected.notes
+        );
+        assert!(same_commit("0123456789abcdef", "0123456"));
+        assert!(!same_commit("0123456789abcdef", "012345"));
+        assert!(!same_commit("", ""));
+    }
+
+    #[test]
+    fn a_blocking_gate_of_only_na_checks_is_invalid() {
+        let mut file = gates_v1();
+        let g3 = file.gates.iter_mut().find(|g| g.id == GateId::G3).unwrap();
+        for check in &mut g3.checks {
+            check.rule = CheckRule::NotApplicable {
+                reason: "test".into(),
+            };
+        }
+        assert!(file.validate().is_err());
     }
 }

@@ -4,6 +4,7 @@
 # deploys nothing, pushes nothing and never reads Pink Gate state.
 #
 #   scripts/release-gates.sh --run <dir> [--target-dir <dir>] [--skip-build]
+#                            [--cases <file>] [--commit <sha>] [--i-know]
 #
 # <dir> holds the artefacts `ax-bench run --out <dir>` writes and `ax-bench gates --run` reads:
 #   run.json          `ax-bench run` output (R05 RunOutput)
@@ -16,13 +17,31 @@
 #
 # Each listed test target runs on its own (`cargo test -p <crate> --test
 # <name>`) with the CI feature sets: plain (replication) and, for ax-mcp and
-# ax-cli, intelligence as well. The three tests that only fail as root are
-# skipped everywhere. OD-34: at least 45 GB free at the start and 30 GB
-# before each step; test binaries are pruned after each step.
+# ax-cli, intelligence as well. A step the disk guard stops is recorded as
+# not run, so its key is NOT_MEASURED whatever the other feature set did.
+# The three tests that only fail as root are skipped only when the script
+# runs as root (`id -u` 0), and tests.json lists them. OD-34: at least
+# 45 GB free at the start and 30 GB before each step, measured on the
+# filesystem of the target directory (no number: refused); test binaries
+# are pruned after each step, inside the target directory only.
+#
+# --target-dir must end in `target` or contain `ax-bench` (never `/` or
+# $HOME); --i-know accepts another directory. --commit names the commit
+# under test (default: git rev-parse HEAD); tests.json records HEAD, and
+# `ax-bench gates` refuses any artefact of another commit. --cases <file>
+# is the case file of the run's split, for accuracy (AX_GATES_CASES works
+# too); the held-out file also needs AX_BENCH_HELDOUT=1 in the environment,
+# because ax-bench reads it only through its held-out guard.
 #
 # Optional environment: AX_GATES_LEARNED_HOME (the home whose
-# .ax/learned-memory G6 inspects; default: the caller's AX home),
-# AX_GATES_CASES (the case file of the run's split, for accuracy).
+# .ax/learned-memory G6 inspects; default: the caller's AX home; with no
+# HOME and no AX_HOME_DIR G6 is NOT_MEASURED, never a pass).
+#
+# Isolation: HOME, AX_HOME_DIR, USERPROFILE and every XDG_* directory point
+# inside the target directory; the AX global, usage and remote-runtime
+# paths and the other AX_* path overrides are unset or isolated; telemetry,
+# the update check, the watchdog and the IDE panel are off (the
+# repository's test-isolation rule).
 #
 # Exit code: that of `ax-bench gates` (0 nothing blocks, 1 a gate blocks,
 # 2 error); 2 when the script itself cannot start.
@@ -32,9 +51,13 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 run_dir=""
 target_dir="${CARGO_TARGET_DIR:-$root/target}"
 skip_build=0
+cases_file="${AX_GATES_CASES:-}"
+commit_arg=""
+i_know=0
 
 usage() {
-  sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
+  # The header comment, up to the first line that is not a comment.
+  awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
 }
 
 while [ $# -gt 0 ]; do
@@ -47,6 +70,14 @@ while [ $# -gt 0 ]; do
       target_dir="$2"; shift 2 ;;
     --skip-build)
       skip_build=1; shift ;;
+    --cases)
+      [ $# -ge 2 ] || { echo "--cases needs a file" >&2; exit 2; }
+      cases_file="$2"; shift 2 ;;
+    --commit)
+      [ $# -ge 2 ] || { echo "--commit needs a commit id" >&2; exit 2; }
+      commit_arg="$2"; shift 2 ;;
+    --i-know)
+      i_know=1; shift ;;
     -h|--help)
       usage; exit 0 ;;
     *)
@@ -58,16 +89,56 @@ if [ -z "$run_dir" ]; then
   echo "--run <dir> is required" >&2
   exit 2
 fi
+# The commit under test (S09).
+head_commit="$(git -C "$root" rev-parse HEAD 2>/dev/null || true)"
+commit="${commit_arg:-$head_commit}"
+if [ -z "$commit" ]; then
+  echo "no commit under test: pass --commit, or run inside a git work tree" >&2
+  exit 2
+fi
+if [ -n "$commit_arg" ] && [ "$commit_arg" != "$head_commit" ]; then
+  echo "warning: --commit $commit_arg is not HEAD ($head_commit); artefacts of HEAD will be NOT_MEASURED" >&2
+fi
+# F10: the same dirty rule as ax-bench (`env::git_dirty_in`): tracked files only.
+dirty=false
+if [ -n "$(git -C "$root" status --porcelain --untracked-files=no 2>/dev/null)" ]; then
+  dirty=true
+fi
+
+# S12, F06: the target directory must be a build directory.
+orig_home="${HOME:-}"
 mkdir -p "$run_dir" "$target_dir"
 run_dir="$(cd "$run_dir" && pwd)"
-target_dir="$(cd "$target_dir" && pwd)"
+target_dir="$(cd "$target_dir" && pwd -P)"
+home_real=""
+if [ -n "$orig_home" ] && [ -d "$orig_home" ]; then
+  home_real="$(cd "$orig_home" && pwd -P)"
+fi
+if [ "$target_dir" = "/" ] || { [ -n "$home_real" ] && [ "$target_dir" = "$home_real" ]; }; then
+  echo "refusing --target-dir $target_dir: it is / or \$HOME" >&2
+  exit 2
+fi
+case "$target_dir" in
+  */target|*ax-bench*) ;;
+  *)
+    if [ "$i_know" -ne 1 ]; then
+      echo "refusing --target-dir $target_dir: it neither ends in 'target' nor contains 'ax-bench' (pass --i-know to accept it)" >&2
+      exit 2
+    fi ;;
+esac
 logs="$run_dir/logs"
 mkdir -p "$logs"
 
-# The build environment. HOME and AX_HOME_DIR are isolated under the target
-# directory; cargo and rustup keep the caller's homes.
-orig_home="${HOME:-}"
+# The build environment. HOME, AX_HOME_DIR, USERPROFILE and the XDG
+# directories are isolated under the target directory; cargo and rustup
+# keep the caller's homes.
 learned_home="${AX_GATES_LEARNED_HOME:-${AX_HOME_DIR:-$orig_home}}"
+if [ -z "$learned_home" ]; then
+  # S13: no home at all. A relative path is refused by the G6 scan, so G6
+  # is NOT_MEASURED; an empty value would fall back to the isolated home
+  # and pass vacuously.
+  learned_home="no-learned-home-given"
+fi
 export CARGO_TARGET_DIR="$target_dir"
 export CARGO_INCREMENTAL=0
 export AX_SKIP_WEB_BUILD=1
@@ -75,38 +146,84 @@ export CARGO_HOME="${CARGO_HOME:-$orig_home/.cargo}"
 export RUSTUP_HOME="${RUSTUP_HOME:-$orig_home/.rustup}"
 gates_home="$CARGO_TARGET_DIR/release-gates-home"
 mkdir -p "$gates_home"
+chmod 700 "$gates_home"
 export HOME="$gates_home"
 export AX_HOME_DIR="$gates_home"
+export USERPROFILE="$gates_home"
 
-# OD-34 disk rule.
-free_gb() { df -BG --output=avail / | tail -1 | tr -dc 0-9; }
+# S11: no AX path override and no XDG directory of the caller leaks in.
+for name in AX_REMOTE_RUNTIME_DIR AX_INTELLIGENCE_DB AX_ADMIN_HOME AX_STACK_DIR \
+  AX_PROJECT_HISTORY_STORE AX_SHARE_SECRET_STORE AX_INTELLIGENCE_SECRET_STORE \
+  AX_ADMIN_SECRET_STORE AX_CHAT_SOURCES_HOME AX_READ_GUARD_STATE AX_EVAL_MEMORY_DB \
+  AX_EVAL_USAGE_DB AX_MEASURE_DB AX_PQ_DB AX_RECONCILE_DB AX_REPAIR_DB \
+  AX_REPAIR_USAGE_DB AX_SLIM_INSTALL_DIR AX_WEB_DIST AX_CURSOR_STATE_VSCDB \
+  AX_UPGRADE_DB_OUT AX_MCP_TOOLS; do
+  unset "$name"
+done
+while IFS= read -r name; do
+  unset "$name"
+done < <(compgen -e | grep '^XDG_' || true)
+export XDG_CONFIG_HOME="$gates_home/.config"
+export XDG_DATA_HOME="$gates_home/.local/share"
+export XDG_CACHE_HOME="$gates_home/.cache"
+export XDG_STATE_HOME="$gates_home/.local/state"
+export AX_GLOBAL_DB="$gates_home/global.db"
+export AX_USAGE_DB="$gates_home/usage.db"
+# S08: the repository's test-isolation flags.
+export AX_TELEMETRY=0
+export AX_NO_UPDATE_CHECK=1
+export AX_NO_WATCHDOG=1
+export AX_NO_IDE_PANEL=1
+export NO_COLOR=1
+
+# OD-34 disk rule, on the filesystem that holds the target directory.
+free_gb() { df -BG --output=avail "$target_dir" 2>/dev/null | tail -1 | tr -dc 0-9; }
 prune_tests() {
   local profile
+  # Confined to the validated target directory.
+  [ "$CARGO_TARGET_DIR" = "$target_dir" ] || return 0
   for profile in debug release; do
-    find "$CARGO_TARGET_DIR/$profile/deps" -maxdepth 1 -type f -executable -size +20M -delete 2>/dev/null || true
-    rm -rf "$CARGO_TARGET_DIR/$profile/examples"
+    find "$target_dir/$profile/deps" -maxdepth 1 -type f -executable -size +20M -delete 2>/dev/null || true
+    rm -rf "${target_dir:?}/$profile/examples"
   done
 }
 disk_guard() {
   local need=${1:-45} f
   f=$(free_gb)
+  if [ -z "$f" ]; then
+    echo "DISK GUARD: could not measure the free space of $target_dir; not building" >&2
+    return 1
+  fi
   if [ "$f" -lt "$need" ]; then
     prune_tests
     f=$(free_gb)
+    if [ -z "$f" ]; then
+      echo "DISK GUARD: could not measure the free space of $target_dir; not building" >&2
+      return 1
+    fi
   fi
   if [ "$f" -lt "$need" ]; then
-    echo "DISK GUARD: only ${f}G free, need ${need}G; not building" >&2
+    echo "DISK GUARD: only ${f}G free on $target_dir, need ${need}G; not building" >&2
     return 1
   fi
-  echo "disk guard ok: ${f}G free"
+  echo "disk guard ok: ${f}G free on $target_dir"
 }
 
-# Tests that fail only when run as root (they rely on unreadable files).
-ROOT_ONLY_SKIPS=(
-  --skip s7_unreadable_files_and_folders_keep_their_memories
-  --skip a_policy_file_that_cannot_be_removed_is_named
-  --skip a_hook_that_cannot_be_cleaned_keeps_the_ax_directory
+# F07: tests that fail only when run as root (they rely on unreadable
+# files); skipped only as root, and listed in tests.json.
+ROOT_ONLY_TESTS=(
+  s7_unreadable_files_and_folders_keep_their_memories
+  a_policy_file_that_cannot_be_removed_is_named
+  a_hook_that_cannot_be_cleaned_keeps_the_ax_directory
 )
+ROOT_ONLY_SKIPS=()
+run_as_root=false
+if [ "$(id -u)" -eq 0 ]; then
+  run_as_root=true
+  for t in "${ROOT_ONLY_TESTS[@]}"; do
+    ROOT_ONLY_SKIPS+=(--skip "$t")
+  done
+fi
 
 # <crate> <target> <feature sets>: the targets gates-v1.json names.
 TARGETS=(
@@ -148,7 +265,26 @@ features_for() {
 
 results_file="$run_dir/tests.jsonl"
 
-# record <key> <crate> <target> <set> <exit code> <log>
+# A comma list as a JSON array of strings: plain,intelligence -> ["plain","intelligence"].
+json_list() {
+  local out="" sep="" item
+  local -a items=()
+  IFS=',' read -r -a items <<<"$1"
+  for item in ${items[@]+"${items[@]}"}; do
+    out="$out$sep\"$item\""
+    sep=","
+  done
+  printf '[%s]' "$out"
+}
+
+# record_not_run <key> <crate> <target> <set> <expected sets>: the disk
+# guard stopped the step (S02); the key is NOT_MEASURED.
+record_not_run() {
+  printf '{"key":"%s","crate":"%s","target":"%s","feature_set":"%s","exit_code":-1,"passed":0,"failed":0,"ignored":0,"result_lines":0,"not_run":true,"expected_feature_sets":%s}\n' \
+    "$1" "$2" "$3" "$4" "$(json_list "$5")" >>"$results_file"
+}
+
+# record <key> <crate> <target> <set> <exit code> <log> <expected sets>
 record() {
   local lines passed failed ignored
   read -r lines passed failed ignored < <(awk '
@@ -161,15 +297,15 @@ record() {
       }
     }
     END { printf "%d %d %d %d\n", n, p, f, g }' "$6")
-  printf '{"key":"%s","crate":"%s","target":"%s","feature_set":"%s","exit_code":%d,"passed":%d,"failed":%d,"ignored":%d,"result_lines":%d}\n' \
-    "$1" "$2" "$3" "$4" "$5" "$passed" "$failed" "$ignored" "$lines" >>"$results_file"
+  printf '{"key":"%s","crate":"%s","target":"%s","feature_set":"%s","exit_code":%d,"passed":%d,"failed":%d,"ignored":%d,"result_lines":%d,"not_run":false,"expected_feature_sets":%s}\n' \
+    "$1" "$2" "$3" "$4" "$5" "$passed" "$failed" "$ignored" "$lines" "$(json_list "$7")" >>"$results_file"
   echo "$1 [$4]: exit $5, $passed passed, $failed failed, $ignored ignored"
 }
 
-# step <key> <crate> <target> <set> <cargo args...> -- <harness args...>
+# step <key> <crate> <target> <set> <expected sets> <cargo args...> -- <harness args...>
 step() {
-  local key=$1 krate=$2 target=$3 set=$4
-  shift 4
+  local key=$1 krate=$2 target=$3 set=$4 expected=$5
+  shift 5
   local cargo_args=() harness_args=()
   while [ $# -gt 0 ] && [ "$1" != "--" ]; do
     cargo_args+=("$1"); shift
@@ -180,11 +316,12 @@ step() {
   harness_args=("$@")
   if ! disk_guard 30; then
     echo "$key [$set]: not run (disk guard); it stays NOT_MEASURED" >&2
+    record_not_run "$key" "$krate" "$target" "$set" "$expected"
     return 0
   fi
   local log="$logs/$key.$set.log" code=0
   (cd "$root" && cargo test --locked "${cargo_args[@]}" -- ${harness_args[@]+"${harness_args[@]}"}) >"$log" 2>&1 || code=$?
-  record "$key" "$krate" "$target" "$set" "$code" "$log"
+  record "$key" "$krate" "$target" "$set" "$code" "$log" "$expected"
   prune_tests
 }
 
@@ -197,27 +334,37 @@ if [ "$skip_build" -eq 0 ]; then
     IFS=',' read -r -a set_list <<<"$sets"
     for set in "${set_list[@]}"; do
       features_for "$krate" "$set"
-      step "tests.$krate.$target" "$krate" "$target" "$set" \
-        -p "$krate" --test "$target" ${FEATURES[@]+"${FEATURES[@]}"} -- "${ROOT_ONLY_SKIPS[@]}"
+      step "tests.$krate.$target" "$krate" "$target" "$set" "$sets" \
+        -p "$krate" --test "$target" ${FEATURES[@]+"${FEATURES[@]}"} -- ${ROOT_ONLY_SKIPS[@]+"${ROOT_ONLY_SKIPS[@]}"}
     done
   done
 
   # G4: the combined build's tests, as CI runs them.
-  step "tests.combined.plain" workspace combined plain \
+  step "tests.combined.plain" workspace combined plain plain \
     --workspace --exclude ax-web --exclude ax-desktop-client \
-    --no-default-features --features ax-cli/replication -- "${ROOT_ONLY_SKIPS[@]}"
-  step "tests.combined.intelligence" ax-mcp+ax-cli combined intelligence \
+    --no-default-features --features ax-cli/replication -- ${ROOT_ONLY_SKIPS[@]+"${ROOT_ONLY_SKIPS[@]}"}
+  step "tests.combined.intelligence" ax-mcp+ax-cli combined intelligence intelligence \
     -p ax-mcp -p ax-cli --no-default-features \
-    --features "ax-cli/replication ax-cli/intelligence" -- "${ROOT_ONLY_SKIPS[@]}"
+    --features "ax-cli/replication ax-cli/intelligence" -- ${ROOT_ONLY_SKIPS[@]+"${ROOT_ONLY_SKIPS[@]}"}
 
   # G4: the brain_scale budget at 100k rows (release, ignored by default).
-  step "tests.ax-memory.brain_scale_100k" ax-memory brain_scale plain \
+  step "tests.ax-memory.brain_scale_100k" ax-memory brain_scale plain plain \
     --release -p ax-memory --test brain_scale -- \
     --ignored --exact cue_and_archive_search_stay_inside_budget_at_100k_rows
 
-  # tests.json from the recorded runs.
+  # tests.json from the recorded runs, with the commit (S09), the dirty
+  # flag (F10) and the root-only skips (F07).
+  skipped_json=""
+  if [ "$run_as_root" = true ]; then
+    sep=""
+    for t in "${ROOT_ONLY_TESTS[@]}"; do
+      skipped_json="$skipped_json$sep\"$t (root only)\""
+      sep=","
+    done
+  fi
   {
-    printf '{"schema_version":1,"results":['
+    printf '{"schema_version":1,"commit":"%s","dirty":%s,"run_as_root":%s,"skipped_tests":[%s],"results":[' \
+      "$head_commit" "$dirty" "$run_as_root" "$skipped_json"
     sep=""
     while IFS= read -r line; do
       printf '%s%s' "$sep" "$line"
@@ -229,12 +376,7 @@ if [ "$skip_build" -eq 0 ]; then
   # G4: the new memory-bench results, unless the measurement already wrote them.
   if [ ! -f "$run_dir/memory-bench.json" ]; then
     if disk_guard 30; then
-      commit="$(git -C "$root" rev-parse HEAD)"
-      dirty=false
-      if [ -n "$(git -C "$root" status --porcelain)" ]; then
-        dirty=true
-      fi
-      (cd "$root" && AX_MEMORY_BENCH_COMMIT="$commit" AX_MEMORY_BENCH_DIRTY="$dirty" \
+      (cd "$root" && AX_MEMORY_BENCH_COMMIT="$head_commit" AX_MEMORY_BENCH_DIRTY="$dirty" \
         AX_MEMORY_BENCH_OUT="$run_dir/memory-bench.json" \
         cargo test --locked -p ax-memory --test memory_bench -- \
         --ignored --test-threads=1 write_coding_baseline) >"$logs/memory-bench.log" 2>&1 ||
@@ -271,9 +413,11 @@ gate_args=(
   --run "$run_dir"
   --p01-memory-bench "$root/benchmarks/memory/results/db04d5bb50c5fa16f03ca9a71d109c6cf466bdcb.json"
   --learned-home "$learned_home"
+  --commit "$commit"
+  --frozen "$root/benchmarks/intelligence/FROZEN.json"
 )
-if [ -n "${AX_GATES_CASES:-}" ]; then
-  gate_args+=(--cases "$AX_GATES_CASES")
+if [ -n "$cases_file" ]; then
+  gate_args+=(--cases "$cases_file")
 fi
 
 set +e

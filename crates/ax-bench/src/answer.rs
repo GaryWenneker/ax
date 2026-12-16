@@ -231,7 +231,7 @@ pub struct AnswerMetrics {
     /// abstention.
     pub covered: u64,
     /// `covered / answerable`; abstentions count as not covered.
-    pub evidence_coverage: Option<f64>,
+    pub answerable_coverage: Option<f64>,
     /// `covered / answered answerable cases`: only meaningful next to
     /// `answer_rate`.
     pub coverage_of_answered: Option<f64>,
@@ -295,7 +295,7 @@ pub fn summarize(arm: ArmId, cases: &[Case], outcomes: &[CaseOutcome], k: usize)
         missing_outcomes,
         answerable,
         covered,
-        evidence_coverage: ratio(covered, answerable),
+        answerable_coverage: ratio(covered, answerable),
         coverage_of_answered: ratio(covered, answered),
         answer_rate: ratio(answered, answerable),
         accuracy: ratio(right, n),
@@ -378,7 +378,7 @@ mod tests {
             cases.iter().map(|c| outcome(&c.id, &[], true, 0)).collect();
         let m = summarize(ArmId::Hybrid, &cases, &all_abstain, 5);
         assert_eq!(m.cases, 4);
-        assert_eq!(m.evidence_coverage, Some(0.0));
+        assert_eq!(m.answerable_coverage, Some(0.0));
         assert_eq!(m.answer_rate, Some(0.0));
         assert_eq!(m.coverage_of_answered, None);
         assert_eq!(m.abstention.recall, Some(1.0));
@@ -396,7 +396,7 @@ mod tests {
         let m = summarize(ArmId::Hybrid, &cases, &mixed, 2);
         assert_eq!(m.answerable, 2);
         assert_eq!(m.covered, 1);
-        assert_eq!(m.evidence_coverage, Some(0.5));
+        assert_eq!(m.answerable_coverage, Some(0.5));
         assert_eq!(m.coverage_of_answered, Some(0.5));
         assert_eq!(m.answer_rate, Some(1.0));
         assert_eq!(m.accuracy, Some(0.5));
@@ -408,7 +408,12 @@ mod tests {
 
         // All three live in one serialised object.
         let json = serde_json::to_value(&m).expect("serialise");
-        for key in ["evidence_coverage", "accuracy", "abstention", "answer_rate"] {
+        for key in [
+            "answerable_coverage",
+            "accuracy",
+            "abstention",
+            "answer_rate",
+        ] {
             assert!(json.get(key).is_some(), "{key} missing");
         }
 
@@ -442,7 +447,7 @@ mod tests {
         assert_eq!(m.freshness.rate, Some(0.0));
         assert_eq!(m.freshness.failed_case_ids, vec!["f1".to_string()]);
         // Stale first is still covered: freshness is a separate failure.
-        assert_eq!(m.evidence_coverage, Some(1.0));
+        assert_eq!(m.answerable_coverage, Some(1.0));
     }
 
     #[test]
@@ -474,7 +479,7 @@ mod tests {
         let m = summarize(ArmId::Lexical, &[], &[], 5);
         assert_eq!(m.executive.len(), EXECUTIVE_METRICS.len());
         assert!(m.executive.iter().all(|e| e.status == NOT_MEASURED));
-        assert_eq!(m.evidence_coverage, None);
+        assert_eq!(m.answerable_coverage, None);
         assert_eq!(m.accuracy, None);
     }
 }

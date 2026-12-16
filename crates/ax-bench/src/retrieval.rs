@@ -46,7 +46,7 @@ use ax_training::evaluation::{
 
 use crate::answer::{self, AnswerMetrics};
 use crate::arms::{self, arms_for, ArmContext, ArmSpec, ABSTAIN_MIN_SCORE, ARM_RECALL_SCOPE};
-use crate::leakage::DeniedText;
+use crate::leakage::{DeniedText, RecordFacts, RecordIndex};
 use crate::load::{self, Fixture, MaterialisationSummary, Materialised, RecordOrigin};
 use crate::report::ArmResult;
 use crate::resources::{ResourceMeter, ResourceSample};
@@ -110,6 +110,7 @@ impl RunConfig {
             ),
             ("limit".to_string(), self.limit.to_string()),
             ("recall_scope".to_string(), format!("{ARM_RECALL_SCOPE:?}")),
+            ("arm_order".to_string(), arms::ARM_ORDER.to_string()),
             ("repetitions".to_string(), self.repetitions.to_string()),
         ])
     }
@@ -137,6 +138,13 @@ pub struct ArmDiagnostic {
     pub answered_by: Option<String>,
     pub error: Option<String>,
     pub latency_samples_ms: Vec<f64>,
+    /// The first (cold) call's latency, next to the median (F05).
+    #[serde(default)]
+    pub first_call_ms: Option<f64>,
+    /// The arm's 0-based position in each repetition's round-robin order
+    /// ([`arms::ARM_ORDER`]).
+    #[serde(default)]
+    pub order_positions: Vec<u32>,
 }
 
 /// What `ax-bench run` writes to `--out`; R07 and R09 read it.
@@ -183,6 +191,18 @@ pub struct RunOutput {
     /// temporary HOME's stores and the binary size; set by the binary.
     #[serde(default)]
     pub run_resources: Option<ResourceSample>,
+    /// The git commit the run measured (`git rev-parse HEAD` at run time);
+    /// `ax-bench gates` refuses the run's inputs when it differs from the
+    /// commit under test (S09).
+    #[serde(default)]
+    pub commit: Option<String>,
+    /// Uncommitted changes to tracked files at run time.
+    #[serde(default)]
+    pub dirty: Option<bool>,
+    /// Fixture record id -> project, visibility and owner: what G3 derives
+    /// the real leaks from (OD-39), never the cases' `forbidden` lists.
+    #[serde(default)]
+    pub record_index: RecordIndex,
 }
 
 /// The resources one case used over all its arms.
@@ -308,37 +328,52 @@ pub async fn run_cases(
                 arms::routing_on_router(name, &project.root).map(|router| (name.clone(), router))
             })
             .collect();
-        for case in cases.cases.iter().filter(|case| case.as_of_ms == cut) {
+        for (case_index, case) in cases
+            .cases
+            .iter()
+            .enumerate()
+            .filter(|(_, case)| case.as_of_ms == cut)
+        {
             let meter = ResourceMeter::start();
             let decision = access_for(&materialised, case);
             let project = materialised
                 .projects
                 .get(&case.project)
                 .filter(|_| decision.allowed);
-            for spec in arms_for(case.category) {
-                let Some(project) = project else {
-                    outcomes.push(arms::refused_outcome(spec, case));
-                    continue;
-                };
-                let ctx = ArmContext {
-                    project,
-                    router: routers.get(&case.project),
-                    code_ids: &code_ids,
-                    limit,
-                    repetitions: config.repetitions,
-                };
-                let mut run = arms::run_arm(spec, &ctx, case).await;
-                if spec.id == ArmId::CodeGraph {
-                    canonicalise_code_ids(&mut run.outcome, case, &code_ids);
+            let specs: Vec<&ArmSpec> = arms_for(case.category).collect();
+            match project {
+                None => {
+                    for spec in &specs {
+                        outcomes.push(arms::refused_outcome(spec, case));
+                    }
                 }
-                diagnostics.push(ArmDiagnostic {
-                    case_id: case.id.clone(),
-                    arm: spec.id,
-                    answered_by: run.answered_by,
-                    error: run.error,
-                    latency_samples_ms: run.latency_samples_ms,
-                });
-                outcomes.push(run.outcome);
+                Some(project) => {
+                    let ctx = ArmContext {
+                        project,
+                        router: routers.get(&case.project),
+                        code_ids: &code_ids,
+                        limit,
+                        repetitions: config.repetitions,
+                    };
+                    // Round-robin over the arms, the first arm rotating by
+                    // case and repetition (F05).
+                    let runs = arms::run_arms_round_robin(&specs, &ctx, case, case_index).await;
+                    for (spec, mut run) in specs.iter().zip(runs) {
+                        if spec.id == ArmId::CodeGraph {
+                            canonicalise_code_ids(&mut run.outcome, case, &code_ids);
+                        }
+                        diagnostics.push(ArmDiagnostic {
+                            case_id: case.id.clone(),
+                            arm: spec.id,
+                            answered_by: run.answered_by,
+                            error: run.error,
+                            latency_samples_ms: run.latency_samples_ms,
+                            first_call_ms: run.first_call_ms,
+                            order_positions: run.order_positions,
+                        });
+                        outcomes.push(run.outcome);
+                    }
+                }
             }
             access.push(decision);
             case_resources.push(CaseResource {
@@ -384,7 +419,30 @@ pub async fn run_cases(
         case_scores,
         answers,
         run_resources: None,
+        commit: None,
+        dirty: None,
+        record_index: record_index(fixture),
     })
+}
+
+/// Every fixture record's project, visibility and owner (OD-39: the leak
+/// rule of G3 is derived from these and the timeline).
+pub fn record_index(fixture: &Fixture) -> RecordIndex {
+    fixture
+        .projects
+        .values()
+        .flat_map(|project| project.records.iter())
+        .map(|record| {
+            (
+                record.id.clone(),
+                RecordFacts {
+                    project: record.project.clone(),
+                    visibility: record.visibility.clone(),
+                    owner: record.principal.clone(),
+                },
+            )
+        })
+        .collect()
 }
 
 /// Spells the code-graph arm's delivered nodes the way the fixture does

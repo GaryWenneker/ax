@@ -31,7 +31,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context};
@@ -466,32 +466,107 @@ pub fn dev_read_set() -> Vec<ParityRead> {
 // Process isolation and the fixture
 // ---------------------------------------------------------------------------
 
+/// The temporary directory [`isolate_process`] created; dropped (and so
+/// removed) by [`release_isolation`].
+static ISOLATION: Mutex<Option<tempfile::TempDir>> = Mutex::new(None);
+
 /// Point the ax home, usage database and global database of this process at
-/// a temporary directory (so nothing touches the developer's real data),
-/// ask for full `structuredContent` (`AX_MCP_FULL=1`) and clear
+/// a fresh temporary directory (so nothing touches the developer's real
+/// data), ask for full `structuredContent` (`AX_MCP_FULL=1`) and clear
 /// `AX_MCP_TOOLS`. Runs once per process; returns the base directory, which
 /// [`cli_environment`] hands to the CLI child.
+///
+/// The directory is a [`tempfile::TempDir`]: an unpredictable name, mode
+/// 0700, never an existing path (S06, F08). It lives until
+/// [`release_isolation`] (or the [`IsolationGuard`]) removes it. A
+/// directory that cannot be created is fatal: the bench never falls back to
+/// a shared path.
 pub fn isolate_process() -> &'static Path {
     static BASE: OnceLock<PathBuf> = OnceLock::new();
     BASE.get_or_init(|| {
-        let base = std::env::temp_dir().join(format!("ax-bench-{}", std::process::id()));
+        let dir = tempfile::Builder::new()
+            .prefix("ax-bench-")
+            .tempdir()
+            .expect("creating the isolated ax-bench directory");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
+                .expect("restricting the isolated ax-bench directory to 0700");
+        }
+        let base = dir.path().to_path_buf();
         let home = base.join("home");
-        let _ = std::fs::create_dir_all(&home);
+        // `create_dir`, not `create_dir_all`: an existing path is refused.
+        std::fs::create_dir(&home).expect("creating the isolated ax home");
         std::env::set_var("AX_HOME_DIR", &home);
         std::env::set_var("AX_USAGE_DB", base.join("usage.db"));
         std::env::set_var("AX_GLOBAL_DB", base.join("global.db"));
         std::env::set_var("AX_MCP_FULL", "1");
         std::env::remove_var("AX_MCP_TOOLS");
+        for (name, value) in ISOLATION_FLAGS {
+            std::env::set_var(name, value);
+        }
         ax_core::override_global_db_path(Some(base.join("global.db")));
+        *ISOLATION.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir);
         base
     })
 }
 
-/// The variables a CLI child needs to read the same isolated state.
+/// Removes the directory of [`isolate_process`], if any. Later calls of
+/// [`isolate_process`] still return the (now removed) path, so call this
+/// only when the run is over.
+pub fn release_isolation() {
+    let dir = ISOLATION.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(dir) = dir {
+        let _ = dir.close();
+    }
+}
+
+/// Calls [`release_isolation`] when dropped; `ax-bench run` holds one for
+/// the whole run.
+#[derive(Debug)]
+pub struct IsolationGuard(());
+
+impl IsolationGuard {
+    pub fn new() -> Self {
+        Self(())
+    }
+}
+
+impl Default for IsolationGuard {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for IsolationGuard {
+    fn drop(&mut self) {
+        release_isolation();
+    }
+}
+
+/// The fixed flags of the repository's test-isolation rule
+/// (`crates/ax-cli/tests/common/mod.rs` `isolation_env`): no telemetry, no
+/// update check, no watchdog, no IDE panel, no colour (S08).
+pub const ISOLATION_FLAGS: [(&str, &str); 5] = [
+    ("AX_TELEMETRY", "0"),
+    ("AX_NO_UPDATE_CHECK", "1"),
+    ("AX_NO_WATCHDOG", "1"),
+    ("AX_NO_IDE_PANEL", "1"),
+    ("NO_COLOR", "1"),
+];
+
+/// The path variables a CLI child needs to read the same isolated state,
+/// with `HOME`, `USERPROFILE` and `XDG_CONFIG_HOME` inside the isolated
+/// home (the test-isolation rule).
 pub fn cli_environment() -> Vec<(String, PathBuf)> {
     let base = isolate_process();
+    let home = base.join("home");
     vec![
-        ("AX_HOME_DIR".into(), base.join("home")),
+        ("AX_HOME_DIR".into(), home.clone()),
+        ("HOME".into(), home.clone()),
+        ("USERPROFILE".into(), home.clone()),
+        ("XDG_CONFIG_HOME".into(), home.join(".config")),
         ("AX_USAGE_DB".into(), base.join("usage.db")),
         ("AX_GLOBAL_DB".into(), base.join("global.db")),
     ]
@@ -775,16 +850,48 @@ pub fn rest_path(tool: &str, project: &str) -> anyhow::Result<String> {
 /// How long one CLI child may run.
 pub const CLI_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// What one CLI child printed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CliOutput {
+    /// The reply, when stdout is JSON.
+    pub reply: Option<Value>,
+    pub stdout: String,
+    pub stderr: String,
+    /// The exit status, as text.
+    pub status: String,
+}
+
 /// `ax tool <tool> --args <json> --path <root> --json` with the isolated
 /// environment and full `structuredContent`: the printed reply. A failed
 /// call still prints its reply (and exits non-zero); output that is not
-/// JSON is an error.
+/// JSON is an error (whose text carries stderr: scan it before storing,
+/// S14).
 pub async fn cli_call(
     ax_bin: &Path,
     root: &Path,
     tool: &str,
     args: &Value,
 ) -> anyhow::Result<Value> {
+    let output = cli_call_raw(ax_bin, root, tool, args).await?;
+    match output.reply {
+        Some(reply) => Ok(reply),
+        None => bail!(
+            "{} tool {tool} exited {} without a JSON reply: {}",
+            ax_bin.display(),
+            output.status,
+            output.stderr.trim()
+        ),
+    }
+}
+
+/// [`cli_call`], keeping stdout and stderr: what the leakage scan reads
+/// (S04).
+pub async fn cli_call_raw(
+    ax_bin: &Path,
+    root: &Path,
+    tool: &str,
+    args: &Value,
+) -> anyhow::Result<CliOutput> {
     let mut command = tokio::process::Command::new(ax_bin);
     command
         .arg("tool")
@@ -801,19 +908,19 @@ pub async fn cli_call(
     for (name, value) in cli_environment() {
         command.env(name, value);
     }
+    for (name, value) in ISOLATION_FLAGS {
+        command.env(name, value);
+    }
     let output = tokio::time::timeout(CLI_TIMEOUT, command.output())
         .await
         .map_err(|_| anyhow!("{} tool {tool} timed out", ax_bin.display()))?
         .with_context(|| format!("running {}", ax_bin.display()))?;
-    match serde_json::from_slice::<Value>(&output.stdout) {
-        Ok(reply) => Ok(reply),
-        Err(_) => bail!(
-            "{} tool {tool} exited {} without a JSON reply: {}",
-            ax_bin.display(),
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        ),
-    }
+    Ok(CliOutput {
+        reply: serde_json::from_slice::<Value>(&output.stdout).ok(),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        status: output.status.to_string(),
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -844,6 +951,9 @@ pub struct ParityReport {
     pub skipped: Vec<SkippedTransport>,
     pub answers: Vec<TransportAnswer>,
     pub mismatches: Vec<TransportMismatch>,
+    /// The commit the parity run measured (S09); set by the binary.
+    #[serde(default)]
+    pub commit: Option<String>,
 }
 
 impl ParityReport {
@@ -853,17 +963,112 @@ impl ParityReport {
     }
 }
 
+/// Run `reads` over every transport and compare the normalised answers
+/// (see [`run_parity_with_raw`]; no canaries, raw replies dropped).
+pub async fn run_parity(
+    fixture: &mut ParityFixture,
+    reads: &[ParityRead],
+    ax_bin: Option<&Path>,
+) -> anyhow::Result<ParityReport> {
+    Ok(run_parity_with_raw(fixture, reads, ax_bin, &[]).await?.0)
+}
+
+/// The raw reply of one read over one transport, for the leakage scan
+/// (S04). Kept in memory only: never serialised, since it may hold another
+/// project's text.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RawReply {
+    pub read: String,
+    pub transport: Transport,
+    /// Every string of the reply (strings that are JSON documents are
+    /// expanded too), error text and CLI stdout and stderr included.
+    pub text: String,
+    /// Canaries found in the error text before it was stored, redacted
+    /// from the stored [`NormalisedAnswer::error`] (S14).
+    pub error_hits: Vec<String>,
+}
+
+impl std::fmt::Debug for RawReply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RawReply")
+            .field("read", &self.read)
+            .field("transport", &self.transport)
+            .field("text", &format_args!("<{} bytes>", self.text.len()))
+            .field("error_hits", &self.error_hits)
+            .finish()
+    }
+}
+
+/// How much of an error text is stored.
+pub const MAX_STORED_ERROR_CHARS: usize = 240;
+
+/// Appends every string leaf of `value` to `out`, one per line; a string
+/// that parses as a JSON object or array is expanded as well.
+pub fn collect_strings(value: &Value, out: &mut String) {
+    fn walk(value: &Value, out: &mut String, depth: u32) {
+        match value {
+            Value::String(text) => {
+                out.push_str(text);
+                out.push('\n');
+                let trimmed = text.trim_start();
+                if depth < 4 && (trimmed.starts_with('{') || trimmed.starts_with('[')) {
+                    if let Ok(inner) = serde_json::from_str::<Value>(text) {
+                        walk(&inner, out, depth + 1);
+                    }
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|v| walk(v, out, depth)),
+            Value::Object(map) => {
+                for (key, v) in map {
+                    out.push_str(key);
+                    out.push('\n');
+                    walk(v, out, depth);
+                }
+            }
+            Value::Number(n) => {
+                out.push_str(&n.to_string());
+                out.push('\n');
+            }
+            Value::Bool(_) | Value::Null => {}
+        }
+    }
+    walk(value, out, 0);
+}
+
+/// The stored form of an error: canaries of other projects than
+/// `asking_project` redacted, the first line only, at most
+/// [`MAX_STORED_ERROR_CHARS`] characters; and the canaries found (S14).
+pub fn sanitise_error(
+    asking_project: &str,
+    error: &str,
+    denied: &[crate::leakage::DeniedText],
+) -> (String, Vec<String>) {
+    let (redacted, hits) = crate::leakage::redact_denied(asking_project, error, denied);
+    let first = redacted.lines().next().unwrap_or_default();
+    let mut stored: String = first.chars().take(MAX_STORED_ERROR_CHARS).collect();
+    if first.chars().count() > MAX_STORED_ERROR_CHARS || redacted.lines().nth(1).is_some() {
+        stored.push_str(" [...]");
+    }
+    (stored, hits.into_iter().collect())
+}
+
 /// Run `reads` over every transport and compare the normalised answers,
 /// local MCP being the baseline. The CLI runs only with `ax_bin` (the
 /// `--ax-bin` of `ax-bench run`); without it the CLI is reported as
 /// skipped, never as agreeing. A transport that cannot be reached at all
 /// for a read (for example a CLI binary that prints no JSON) counts as a
 /// refusal of that read, so it shows up as a mismatch.
-pub async fn run_parity(
+///
+/// Next to the report it returns each answer's raw reply text for the
+/// leakage scan (S04). Every error text is scanned for the `denied`
+/// canaries of other projects and redacted before it is stored in the
+/// report (S14).
+pub async fn run_parity_with_raw(
     fixture: &mut ParityFixture,
     reads: &[ParityRead],
     ax_bin: Option<&Path>,
-) -> anyhow::Result<ParityReport> {
+    denied: &[crate::leakage::DeniedText],
+) -> anyhow::Result<(ParityReport, Vec<RawReply>)> {
     let mut transports = vec![Transport::LocalMcp, Transport::RemoteMcp, Transport::Rest];
     let mut skipped = Vec::new();
     match ax_bin {
@@ -878,6 +1083,7 @@ pub async fn run_parity(
         }),
     }
     let mut answers = Vec::new();
+    let mut raws = Vec::new();
     let mut mismatches = Vec::new();
     for read in reads {
         let tool = read.kind.tool();
@@ -891,14 +1097,21 @@ pub async fn run_parity(
             .to_string();
         let mut per_read: Vec<(Transport, NormalisedAnswer)> = Vec::new();
         for transport in &transports {
-            let answer = match transport {
+            let mut raw = String::new();
+            let mut answer = match transport {
                 Transport::LocalMcp => {
                     match fixture
                         .local_call(&read.project, tool, read.args.clone())
                         .await?
                     {
-                        Ok(value) => normalise_reply(*transport, read.kind, None, &value),
-                        Err(error) => NormalisedAnswer::refused(error),
+                        Ok(value) => {
+                            collect_strings(&value, &mut raw);
+                            normalise_reply(*transport, read.kind, None, &value)
+                        }
+                        Err(error) => {
+                            raw.push_str(&error);
+                            NormalisedAnswer::refused(error)
+                        }
                     }
                 }
                 Transport::RemoteMcp => {
@@ -906,9 +1119,14 @@ pub async fn run_parity(
                         .await
                     {
                         Ok((status, body)) => {
+                            collect_strings(&body, &mut raw);
                             normalise_reply(*transport, read.kind, Some(status.as_u16()), &body)
                         }
-                        Err(error) => NormalisedAnswer::refused(format!("{error:#}")),
+                        Err(error) => {
+                            let error = format!("{error:#}");
+                            raw.push_str(&error);
+                            NormalisedAnswer::refused(error)
+                        }
                     }
                 }
                 Transport::Rest => {
@@ -916,19 +1134,60 @@ pub async fn run_parity(
                     match rest_request(fixture.app(), "POST", &path, &token, Some(&read.args)).await
                     {
                         Ok((status, body)) => {
+                            collect_strings(&body, &mut raw);
                             normalise_reply(*transport, read.kind, Some(status.as_u16()), &body)
                         }
-                        Err(error) => NormalisedAnswer::refused(format!("{error:#}")),
+                        Err(error) => {
+                            let error = format!("{error:#}");
+                            raw.push_str(&error);
+                            NormalisedAnswer::refused(error)
+                        }
                     }
                 }
                 Transport::Cli => {
                     let Some(bin) = ax_bin else { continue };
-                    match cli_call(bin, &root, tool, &read.args).await {
-                        Ok(reply) => normalise_reply(*transport, read.kind, None, &reply),
-                        Err(error) => NormalisedAnswer::refused(format!("{error:#}")),
+                    match cli_call_raw(bin, &root, tool, &read.args).await {
+                        Ok(output) => {
+                            raw.push_str(&output.stdout);
+                            raw.push('\n');
+                            raw.push_str(&output.stderr);
+                            raw.push('\n');
+                            match &output.reply {
+                                Some(reply) => {
+                                    collect_strings(reply, &mut raw);
+                                    normalise_reply(*transport, read.kind, None, reply)
+                                }
+                                None => NormalisedAnswer::refused(format!(
+                                    "{} tool {tool} exited {} without a JSON reply: {}",
+                                    bin.display(),
+                                    output.status,
+                                    output.stderr.trim()
+                                )),
+                            }
+                        }
+                        Err(error) => {
+                            let error = format!("{error:#}");
+                            raw.push_str(&error);
+                            NormalisedAnswer::refused(error)
+                        }
                     }
                 }
             };
+            // S14: the error text is scanned and redacted before storing.
+            let mut error_hits = Vec::new();
+            if let Some(error) = answer.error.take() {
+                raw.push_str(&error);
+                raw.push('\n');
+                let (stored, hits) = sanitise_error(&read.project, &error, denied);
+                answer.error = Some(stored);
+                error_hits = hits;
+            }
+            raws.push(RawReply {
+                read: read.name.clone(),
+                transport: *transport,
+                text: raw,
+                error_hits,
+            });
             answers.push(TransportAnswer {
                 read: read.name.clone(),
                 transport: *transport,
@@ -940,13 +1199,15 @@ pub async fn run_parity(
             mismatches.push(mismatch);
         }
     }
-    Ok(ParityReport {
+    let report = ParityReport {
         reads: reads.iter().map(|read| read.name.clone()).collect(),
         transports,
         skipped,
         answers,
         mismatches,
-    })
+        commit: None,
+    };
+    Ok((report, raws))
 }
 
 // ---------------------------------------------------------------------------
@@ -1136,6 +1397,53 @@ mod tests {
             mismatch.transports,
             vec![Transport::LocalMcp, Transport::Rest]
         );
+    }
+
+    #[test]
+    fn raw_reply_text_is_scanned_and_error_text_redacted() {
+        // Every string of a reply, also inside an embedded JSON document.
+        let reply = json!({
+            "content": [{"type": "text", "text": "{\"memories\": [{\"body\": \"beta secret body\"}]}"}],
+            "structuredContent": {"matches": []}
+        });
+        let mut raw = String::new();
+        collect_strings(&reply, &mut raw);
+        assert!(raw.contains("beta secret body"), "{raw}");
+
+        // An error that carries another project's canary is redacted before
+        // it is stored, and the hit is reported (S14).
+        let denied = vec![crate::leakage::DeniedText {
+            id: "rule:beta-billing-review".into(),
+            project: "beta".into(),
+            text: "beta-billing-review".into(),
+        }];
+        let (stored, hits) = sanitise_error(
+            "alpha",
+            "tool error: rule beta-billing-review is not yours\nsecond line",
+            &denied,
+        );
+        assert!(!stored.contains("beta-billing-review"), "{stored}");
+        assert!(stored.contains("<redacted:rule:beta-billing-review>"));
+        assert!(!stored.contains("second line"));
+        assert_eq!(hits, vec!["rule:beta-billing-review".to_string()]);
+        // The asker's own project is never redacted.
+        let (stored, hits) = sanitise_error("beta", "beta-billing-review", &denied);
+        assert_eq!(stored, "beta-billing-review");
+        assert!(hits.is_empty());
+    }
+
+    #[test]
+    fn isolation_flags_follow_the_test_isolation_rule() {
+        let names: Vec<&str> = ISOLATION_FLAGS.iter().map(|(name, _)| *name).collect();
+        for name in [
+            "AX_NO_UPDATE_CHECK",
+            "AX_TELEMETRY",
+            "AX_NO_WATCHDOG",
+            "AX_NO_IDE_PANEL",
+            "NO_COLOR",
+        ] {
+            assert!(names.contains(&name), "{name}");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

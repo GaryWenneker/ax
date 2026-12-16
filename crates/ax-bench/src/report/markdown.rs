@@ -112,15 +112,60 @@ pub fn to_markdown(report: &BenchReport) -> String {
     for (key, value) in &report.dataset_hashes {
         let _ = writeln!(out, "| {} | `{value}` |", cell(key));
     }
+    let _ = writeln!(
+        out,
+        "\nRun commit: {}.",
+        report.run_commit.as_deref().unwrap_or("not recorded")
+    );
+
+    // The freeze (SV-F03): frozen and computed side by side.
+    out.push_str("\n## Frozen dataset (FROZEN.json)\n\n");
+    if report.frozen_hashes.is_empty() {
+        out.push_str("Not compared (FROZEN.json not read).\n");
+    } else {
+        out.push_str("| File | frozen | computed | match |\n|---|---|---|---|\n");
+        for row in &report.frozen_hashes {
+            let matches = match row.matches {
+                Some(true) => "yes",
+                Some(false) => "NO",
+                None => "n/a",
+            };
+            let _ = writeln!(
+                out,
+                "| {} | `{}` | `{}` | {matches} |",
+                cell(&row.artefact),
+                row.frozen,
+                row.computed.as_deref().unwrap_or("not computed")
+            );
+        }
+    }
+    out.push_str(
+        "\n### Label agreement of the held-out adjudication\n\nTwo independent labellings \
+         per case, before the drop of h-mi-003 (cases-heldout-v1.adjudication.md).\n\n\
+         | Category | n | abstention agree | exact relevant | mean Jaccard | conflicts |\n\
+         |---|---|---|---|---|---|\n",
+    );
+    for row in &report.label_agreement {
+        let _ = writeln!(
+            out,
+            "| {} | {} | {:.3} | {:.2} | {:.2} | {} |",
+            cell(&row.category),
+            row.n,
+            row.abstention_agree,
+            row.exact_relevant,
+            row.mean_jaccard,
+            row.conflicts
+        );
+    }
 
     // Per arm, per category.
     out.push_str(
-        "\n## Results per arm and category\n\nValues are MRR, recall@5, evidence coverage \
-         and abstention precision/recall with bootstrap 95% CIs; latency in ms. A \
+        "\n## Results per arm and category\n\nValues are MRR, recall@5, evidence recall@10 \
+         (`evidence_recall_at_10`) and abstention precision/recall with bootstrap 95% CIs; latency in ms. A \
          not-applicable cell is not 0: the arm cannot deliver that evidence.\n\n",
     );
     out.push_str(
-        "| Arm | Category | n | answer n | MRR | recall@5 | coverage | abst. precision | \
+        "| Arm | Category | n | answer n | MRR | recall@5 | evidence recall@10 | abst. precision | \
          abst. recall | P50 | P95 | Note |\n|---|---|---|---|---|---|---|---|---|---|---|---|\n",
     );
     for row in &report.table {
@@ -151,7 +196,7 @@ pub fn to_markdown(report: &BenchReport) -> String {
             row.answer_n,
             metric(row.mrr),
             metric(row.recall_at_5),
-            metric(row.evidence_coverage),
+            metric(row.evidence_recall_at_10),
             metric(row.abstention_precision),
             metric(row.abstention_recall),
             num(row.latency_p50_ms, 2),
@@ -172,7 +217,7 @@ pub fn to_markdown(report: &BenchReport) -> String {
     // Answer-level metrics.
     out.push_str(
         "\n## Answer-level metrics per arm\n\nWhat AX delivers, not answer quality. Context \
-         tokens are a labelled proxy.\n\n| Arm | cases | answerable | coverage | answer rate | \
+         tokens are a labelled proxy.\n\n| Arm | cases | answerable | answerable coverage | answer rate | \
          accuracy | abst. precision | abst. recall | freshness | context tokens (mean) |\n\
          |---|---|---|---|---|---|---|---|---|---|\n",
     );
@@ -183,7 +228,7 @@ pub fn to_markdown(report: &BenchReport) -> String {
             answer.arm,
             answer.cases,
             answer.answerable,
-            num(answer.evidence_coverage, 3),
+            num(answer.answerable_coverage, 3),
             num(answer.answer_rate, 3),
             num(answer.accuracy, 3),
             num(answer.abstention.precision, 3),
@@ -257,7 +302,7 @@ pub fn to_markdown(report: &BenchReport) -> String {
         let _ = writeln!(
             out,
             "\n### {} (`{}`)\n\nWhy previously seen: {}.\n\n| System | Status | n | MRR | \
-             recall@5 | coverage | abst. recall |\n|---|---|---|---|---|---|---|",
+             recall@5 | evidence recall@10 | abst. recall |\n|---|---|---|---|---|---|---|",
             set.set, set.path, set.why_previously_seen
         );
         for result in &set.results {
@@ -267,17 +312,22 @@ pub fn to_markdown(report: &BenchReport) -> String {
 
     // Overhead and fallback.
     out.push_str("\n## Overhead (disabled-mode A/B)\n\n");
+    out.push_str(
+        "The learned-memory A/B is a disabled-path identity check, no model, expected delta 0 \
+         within noise (SV-F05).\n\n",
+    );
     match &report.overhead {
         None => out.push_str("Not measured (overhead.json absent).\n"),
         Some(summaries) => {
             out.push_str(
                 "| Toggle | Read | interleaved | off P50 | off P95 | on P50 | on P95 | delta P95 \
-                 | delta P95 range |\n|---|---|---|---|---|---|---|---|---|\n",
+                 | delta P95 range | delta P95 off-first | delta P95 on-first |\n\
+                 |---|---|---|---|---|---|---|---|---|---|---|\n",
             );
             for s in summaries {
                 let _ = writeln!(
                     out,
-                    "| {:?} | {:?} | {} | {} | {} | {} | {} | {} | {} |",
+                    "| {:?} | {:?} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
                     s.toggle,
                     s.read,
                     s.interleaved,
@@ -286,8 +336,17 @@ pub fn to_markdown(report: &BenchReport) -> String {
                     num(s.on.p50_ms, 3),
                     num(s.on.p95_ms, 3),
                     num(s.delta_p95_ms, 3),
-                    num(s.delta_p95_spread.range, 3)
+                    num(s.delta_p95_spread.range, 3),
+                    num(s.order_deltas.off_first_delta_p95_ms, 3),
+                    num(s.order_deltas.on_first_delta_p95_ms, 3)
                 );
+            }
+            if let Some(order) = summaries
+                .iter()
+                .map(|s| s.order.as_str())
+                .find(|o| !o.is_empty())
+            {
+                let _ = writeln!(out, "\nOrder: {order}.");
             }
         }
     }
@@ -363,14 +422,32 @@ pub fn to_markdown(report: &BenchReport) -> String {
     match &report.leakage {
         None => out.push_str("Not measured (leakage.json absent).\n"),
         Some(l) => {
-            out.push_str("| Arm or transport | cases or reads | leaks |\n|---|---|---|\n");
+            out.push_str(
+                "G3 counts real leaks only (OD-39) on AX's arms and transports; quality hits \
+                 (stale, superseded, rejected, instruction-like) and owner-only hits (known gap, \
+                 OD-37 answer 11) are reported, not counted. Transport leakage scans the raw \
+                 reply and error text.\n\n\
+                 | Arm or transport | counts for G3 | cases or reads | leaks | quality hits | \
+                 owner-only hits | errored | unclassified |\n|---|---|---|---|---|---|---|---|\n",
+            );
             for a in &l.arms {
-                let _ = writeln!(out, "| {} | {} | {} |", a.arm, a.cases, a.leaks);
+                let _ = writeln!(
+                    out,
+                    "| {} | {} | {} | {} | {} | {} | {} | {} |",
+                    a.arm,
+                    a.counts_for_g3 && crate::leakage::counts_for_g3(a.arm),
+                    a.cases,
+                    a.leaks,
+                    a.quality_hits,
+                    a.owner_only_hits,
+                    a.errored.len(),
+                    a.unclassified.len()
+                );
             }
             for t in &l.transports {
                 let _ = writeln!(
                     out,
-                    "| {} | {} | {} |",
+                    "| {} | true | {} | {} | | | | |",
                     t.transport.as_str(),
                     t.reads,
                     t.leaks

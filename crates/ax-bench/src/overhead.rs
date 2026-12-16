@@ -16,8 +16,14 @@
 //!   `providers.learned` false, on has it true with no model (no adapter
 //!   exists, and routing never starts learned memory).
 //!
-//! One run is `repetitions` rounds of `pairs` interleaved pairs (off, on,
-//! off, on, ...), after an untimed warm-up call per side in each round.
+//! One run is `repetitions` rounds of `pairs` interleaved pairs, after an
+//! untimed warm-up call per side in each round. The pairs are
+//! counterbalanced (F04): pair `p` of repetition `r` runs off then on when
+//! `p + r` is even and on then off otherwise (ABBA within a repetition,
+//! and the first side alternates between repetitions); the warm-up order
+//! alternates the same way. [`AbSummary::order`] records the rule and
+//! [`AbSummary::order_deltas`] the P95 delta per order, so an order effect
+//! shows.
 //! P50 and P95 come from `ax_training::evaluation::summarise_latency` (the
 //! P08 contract, decision 7), per side, per repetition and overall; the
 //! spread is the range of the per-repetition deltas.
@@ -123,9 +129,29 @@ pub struct AbRun {
     pub samples: Vec<AbSample>,
 }
 
-/// The interleaved order of one repetition: off, on, off, on, ...
+/// The counterbalancing rule, recorded in [`AbSummary::order`].
+pub const AB_ORDER: &str = "counterbalanced ABBA: pair p of repetition r is off,on when (p + r) \
+                            is even, else on,off; warm-up order alternates per repetition";
+
+/// The order of pair `pair` of `repetition` ([`AB_ORDER`]).
+pub fn pair_sides(pair: usize, repetition: u32) -> [AbSide; 2] {
+    if (pair + repetition as usize) % 2 == 0 {
+        [AbSide::Off, AbSide::On]
+    } else {
+        [AbSide::On, AbSide::Off]
+    }
+}
+
+/// The counterbalanced order of one repetition ([`AB_ORDER`]).
+pub fn counterbalanced_sides(pairs: usize, repetition: u32) -> Vec<AbSide> {
+    (0..pairs)
+        .flat_map(|pair| pair_sides(pair, repetition))
+        .collect()
+}
+
+/// The order of the first repetition: off, on, on, off, off, on, ...
 pub fn interleaved_sides(pairs: usize) -> Vec<AbSide> {
-    (0..pairs).flat_map(|_| [AbSide::Off, AbSide::On]).collect()
+    counterbalanced_sides(pairs, 0)
 }
 
 /// The provider configuration of one side, `None` for no router.
@@ -202,11 +228,12 @@ pub async fn run_ab(
     let mut samples = Vec::with_capacity(config.pairs * 2 * config.repetitions as usize);
     let mut sequence = 0u64;
     for repetition in 0..config.repetitions {
-        // Untimed warm-up of both sides, so a cold cache is charged to neither.
-        for side in [AbSide::Off, AbSide::On] {
+        // Untimed warm-up of both sides, so a cold cache is charged to
+        // neither; the first side alternates per repetition.
+        for side in pair_sides(0, repetition) {
             call(pool, router(side), config.read, &config.query, config.limit).await?;
         }
-        for side in interleaved_sides(config.pairs) {
+        for side in counterbalanced_sides(config.pairs, repetition) {
             let start = Instant::now();
             call(pool, router(side), config.read, &config.query, config.limit).await?;
             let latency_ms = start.elapsed().as_secs_f64() * 1_000.0;
@@ -250,33 +277,94 @@ pub async fn run_all(
 
 /// Whether `samples` are one interleaved run: sequence numbers strictly
 /// increasing from 0 without gaps, one toggle, repetitions non-decreasing,
-/// and within each repetition the sides alternate off, on, off, on, ...
-/// starting with off and ending with on.
+/// and each repetition made of consecutive pairs that hold one off and one
+/// on sample, in either order (counterbalanced, F04).
 pub fn is_interleaved(samples: &[AbSample]) -> bool {
     let Some(first) = samples.first() else {
         return false;
     };
-    let mut expected = AbSide::Off;
-    let mut repetition = first.repetition;
     for (index, sample) in samples.iter().enumerate() {
         if sample.sequence != index as u64 || sample.toggle != first.toggle {
             return false;
         }
-        if sample.repetition != repetition {
-            if sample.repetition < repetition || expected != AbSide::Off {
-                return false;
-            }
-            repetition = sample.repetition;
-        }
-        if sample.side != expected {
+        if index > 0 && sample.repetition < samples[index - 1].repetition {
             return false;
         }
-        expected = match expected {
-            AbSide::Off => AbSide::On,
-            AbSide::On => AbSide::Off,
-        };
     }
-    expected == AbSide::Off
+    let mut start = 0;
+    while start < samples.len() {
+        let repetition = samples[start].repetition;
+        let end = samples[start..]
+            .iter()
+            .position(|s| s.repetition != repetition)
+            .map_or(samples.len(), |offset| start + offset);
+        let block = &samples[start..end];
+        if block.len() % 2 != 0 {
+            return false;
+        }
+        if !block.chunks(2).all(|pair| pair[0].side != pair[1].side) {
+            return false;
+        }
+        start = end;
+    }
+    true
+}
+
+/// The P95 delta (on minus off) per pair order: what an order effect would
+/// show as a difference between the two.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct OrderDeltas {
+    /// Pairs that ran off first.
+    pub off_first_pairs: u64,
+    pub off_first_delta_p95_ms: Option<f64>,
+    /// Pairs that ran on first.
+    pub on_first_pairs: u64,
+    pub on_first_delta_p95_ms: Option<f64>,
+}
+
+/// [`OrderDeltas`] of `samples` (pairs counted within each repetition).
+pub fn order_deltas(samples: &[AbSample]) -> OrderDeltas {
+    let mut off_first = (Vec::new(), Vec::new());
+    let mut on_first = (Vec::new(), Vec::new());
+    let mut pairs = (0u64, 0u64);
+    let mut start = 0;
+    while start < samples.len() {
+        let repetition = samples[start].repetition;
+        let end = samples[start..]
+            .iter()
+            .position(|s| s.repetition != repetition)
+            .map_or(samples.len(), |offset| start + offset);
+        for pair in samples[start..end].chunks(2) {
+            let [a, b] = pair else { continue };
+            if a.side == b.side {
+                continue;
+            }
+            let (off, on) = if a.side == AbSide::Off {
+                (a, b)
+            } else {
+                (b, a)
+            };
+            let target = if a.side == AbSide::Off {
+                pairs.0 += 1;
+                &mut off_first
+            } else {
+                pairs.1 += 1;
+                &mut on_first
+            };
+            target.0.push(off.latency_ms);
+            target.1.push(on.latency_ms);
+        }
+        start = end;
+    }
+    let delta = |(off, on): &(Vec<f64>, Vec<f64>)| {
+        difference(summarise_latency(on).p95_ms, summarise_latency(off).p95_ms)
+    };
+    OrderDeltas {
+        off_first_pairs: pairs.0,
+        off_first_delta_p95_ms: delta(&off_first),
+        on_first_pairs: pairs.1,
+        on_first_delta_p95_ms: delta(&on_first),
+    }
 }
 
 /// One repetition's sides.
@@ -335,6 +423,12 @@ pub struct AbSummary {
     /// Range of each side's per-repetition P95.
     pub off_p95_spread: Spread,
     pub on_p95_spread: Spread,
+    /// The order rule ([`AB_ORDER`]).
+    #[serde(default)]
+    pub order: String,
+    /// The P95 delta per pair order.
+    #[serde(default)]
+    pub order_deltas: OrderDeltas,
 }
 
 fn difference(on: Option<f64>, off: Option<f64>) -> Option<f64> {
@@ -384,6 +478,8 @@ pub fn summarise(run: &AbRun) -> AbSummary {
         delta_p95_spread: Spread::of(repetitions.iter().map(|r| r.delta_p95_ms)),
         off_p95_spread: Spread::of(repetitions.iter().map(|r| r.off.p95_ms)),
         on_p95_spread: Spread::of(repetitions.iter().map(|r| r.on.p95_ms)),
+        order: AB_ORDER.to_string(),
+        order_deltas: order_deltas(&run.samples),
         off,
         on,
         repetitions,
@@ -545,10 +641,20 @@ mod tests {
         for run in &runs {
             assert_eq!(run.samples.len(), 12, "{run:?}");
             assert!(is_interleaved(&run.samples), "{run:?}");
+            // Counterbalanced: ABBA within the first repetition, and the
+            // second repetition starts on the other side.
             let sides: Vec<AbSide> = run.samples.iter().take(4).map(|s| s.side).collect();
-            assert_eq!(sides, [AbSide::Off, AbSide::On, AbSide::Off, AbSide::On]);
+            assert_eq!(sides, [AbSide::Off, AbSide::On, AbSide::On, AbSide::Off]);
+            assert_eq!(run.samples[6].repetition, 1);
+            assert_eq!(run.samples[6].side, AbSide::On);
             let summary = summarise(run);
             assert!(summary.interleaved);
+            assert_eq!(summary.order, AB_ORDER);
+            assert_eq!(
+                summary.order_deltas.off_first_pairs + summary.order_deltas.on_first_pairs,
+                6
+            );
+            assert_eq!(summary.order_deltas.off_first_pairs, 3);
             assert_eq!(summary.off.samples, 6);
             assert_eq!(summary.on.samples, 6);
             assert_eq!(summary.repetitions.len(), 2);
@@ -573,6 +679,20 @@ mod tests {
         ];
         assert!(!is_interleaved(&open));
         assert!(!is_interleaved(&[]));
+        // Both pair orders are interleaved.
+        let abba = [
+            sample(AbSide::Off, 0, 0),
+            sample(AbSide::On, 1, 0),
+            sample(AbSide::On, 2, 0),
+            sample(AbSide::Off, 3, 0),
+            sample(AbSide::On, 4, 1),
+            sample(AbSide::Off, 5, 1),
+        ];
+        assert!(is_interleaved(&abba));
+        assert_eq!(
+            counterbalanced_sides(2, 1),
+            [AbSide::On, AbSide::Off, AbSide::Off, AbSide::On]
+        );
     }
 
     #[test]

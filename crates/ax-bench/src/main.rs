@@ -15,14 +15,15 @@ use clap::{Parser, Subcommand};
 
 use ax_bench::env;
 use ax_bench::fallback::{self, FallbackConfig, FallbackMeasurement};
+use ax_bench::frozen::{self, Frozen};
 use ax_bench::gates::{self, GateFile, GateInputs, LeakageArtefact};
-use ax_bench::leakage::{self, DeniedText, TransportOutput};
+use ax_bench::leakage::{self, DeniedText, RecordFacts, RecordIndex, TransportOutput};
 use ax_bench::load;
 use ax_bench::overhead::{self, AbSummary};
 use ax_bench::report::{self, json};
 use ax_bench::resources::ResourceMeter;
 use ax_bench::retrieval;
-use ax_bench::schema::{hash_bytes, Split};
+use ax_bench::schema::Split;
 use ax_bench::transport::{self, ParityReport, RestForbiddenOutcome};
 
 #[derive(Parser)]
@@ -69,6 +70,10 @@ enum Command {
         /// Skip the injected-fault fallback measurement (fallback.json).
         #[arg(long)]
         no_fallback: bool,
+        /// The dataset freeze: the run refuses a case file or fixture
+        /// manifest whose hash differs from it (SV-F03).
+        #[arg(long, default_value = frozen::FROZEN_FILE)]
+        frozen: PathBuf,
     },
     /// Evaluate a gate file against inputs, collected from a run directory
     /// (`--run`) or given ready (`--inputs`). Exit 1 when a gate blocks.
@@ -105,6 +110,16 @@ enum Command {
         /// stdout without `--run`).
         #[arg(long)]
         out: Option<PathBuf>,
+        /// The commit under test (default: `git rev-parse HEAD`). An
+        /// artefact that records another commit, or none, is NOT_MEASURED
+        /// (S09).
+        #[arg(long)]
+        commit: Option<String>,
+        /// The dataset freeze (default: benchmarks/intelligence/FROZEN.json
+        /// when present): a gate file whose hash differs from the frozen
+        /// one is refused (SV-F03).
+        #[arg(long)]
+        frozen: Option<PathBuf>,
     },
     /// Write report.json and REPORT.md from a run directory.
     Report {
@@ -125,6 +140,10 @@ enum Command {
         /// benchmarks/intelligence/gates-v1.json when present).
         #[arg(long)]
         gates: Option<PathBuf>,
+        /// The dataset freeze, printed next to the computed hashes
+        /// (default: benchmarks/intelligence/FROZEN.json when present).
+        #[arg(long)]
+        frozen: Option<PathBuf>,
     },
 }
 
@@ -150,6 +169,7 @@ fn dispatch(command: Command) -> anyhow::Result<ExitCode> {
             no_parity,
             no_overhead,
             no_fallback,
+            frozen,
         } => run_command(RunArgs {
             split,
             cases,
@@ -159,6 +179,7 @@ fn dispatch(command: Command) -> anyhow::Result<ExitCode> {
             parity: !no_parity,
             overhead: !no_overhead,
             fallback: !no_fallback,
+            frozen,
         }),
         Command::Gates {
             gates: gates_path,
@@ -170,10 +191,34 @@ fn dispatch(command: Command) -> anyhow::Result<ExitCode> {
             cases,
             learned_home,
             out,
+            commit,
+            frozen: frozen_path,
         } => {
             let file: GateFile = read_json(&gates_path)?;
+            // S05: an invalid gate file is an error, never a warning.
             if let Err(problem) = file.validate() {
-                eprintln!("ax-bench: gate file: {problem} (missing gates count as NOT_MEASURED)");
+                anyhow::bail!("gate file {}: {problem}", gates_path.display());
+            }
+            // SV-F03: the gate file must be the frozen one.
+            match frozen_path.or_else(|| existing_file(frozen::FROZEN_FILE)) {
+                Some(path) => {
+                    let frozen = Frozen::load(&path)?;
+                    if frozen.gates_pending() {
+                        eprintln!(
+                            "ax-bench gates: {} has no gate-file hash yet ({}); gate file \
+                             not checked against the freeze",
+                            path.display(),
+                            frozen::PLACEHOLDER
+                        );
+                    } else {
+                        let bytes = std::fs::read(&gates_path)
+                            .with_context(|| format!("reading {}", gates_path.display()))?;
+                        frozen::check_bytes(&bytes, &frozen.gates_v1, "gate file")?;
+                    }
+                }
+                None => eprintln!(
+                    "ax-bench gates: no FROZEN.json; gate file not checked against the freeze"
+                ),
             }
             let inputs: GateInputs = match (&inputs, &run) {
                 (Some(path), _) => read_json(path)?,
@@ -189,7 +234,17 @@ fn dispatch(command: Command) -> anyhow::Result<ExitCode> {
                         paths.p01_memory_bench = Some(path);
                     }
                     paths.cases = cases;
+                    // S13: an empty `--learned-home` is passed on and
+                    // refused by the scan (NOT_MEASURED), never a pass.
                     paths.learned_home = learned_home.or_else(ax_utils::paths::home_dir);
+                    // S09: every artefact must record the commit under test.
+                    let expected = commit
+                        .filter(|c| !c.trim().is_empty())
+                        .or_else(env::git_commit)
+                        .context(
+                            "no commit under test: pass --commit, or run inside a git work tree",
+                        )?;
+                    paths.expected_commit = Some(expected);
                     let collected = gates::collect_inputs(&paths);
                     for note in &collected.notes {
                         eprintln!("ax-bench gates: {note}");
@@ -227,15 +282,16 @@ fn dispatch(command: Command) -> anyhow::Result<ExitCode> {
             out,
             coding,
             gates: gate_file,
+            frozen: frozen_path,
         } => {
-            let existing = |path: &str| {
-                let path = PathBuf::from(path);
-                path.is_file().then_some(path)
-            };
-            let coding = coding.or_else(|| existing(report::CODING_SET));
-            let gate_file = gate_file.or_else(|| existing("benchmarks/intelligence/gates-v1.json"));
+            let coding = coding.or_else(|| existing_file(report::CODING_SET));
+            let gate_file =
+                gate_file.or_else(|| existing_file("benchmarks/intelligence/gates-v1.json"));
             let mut inputs = report::load_inputs(&run, coding.as_deref(), gate_file.as_deref())?;
             inputs.report_environment = Some(env::capture());
+            if let Some(path) = frozen_path.or_else(|| existing_file(frozen::FROZEN_FILE)) {
+                inputs.frozen = Some(Frozen::load(&path)?);
+            }
             let built = report::build_report(&inputs);
             let dir = out.unwrap_or(run);
             let (json_path, markdown_path) = json::write_report(&dir, &built)?;
@@ -251,6 +307,12 @@ fn dispatch(command: Command) -> anyhow::Result<ExitCode> {
     }
 }
 
+/// `path` when it names an existing file.
+fn existing_file(path: &str) -> Option<PathBuf> {
+    let path = PathBuf::from(path);
+    path.is_file().then_some(path)
+}
+
 /// What `ax-bench run` does.
 struct RunArgs {
     split: Split,
@@ -261,6 +323,7 @@ struct RunArgs {
     parity: bool,
     overhead: bool,
     fallback: bool,
+    frozen: PathBuf,
 }
 
 fn measured_or_skipped(on: bool) -> String {
@@ -282,8 +345,24 @@ fn write_artefact<T: serde::Serialize>(dir: &Path, name: &str, value: &T) -> any
 fn run_command(args: RunArgs) -> anyhow::Result<ExitCode> {
     // The guard first, before any file is opened.
     load::check_split_access_from_env(args.split)?;
+    // SV-F03: the dataset must be the frozen one.
+    let frozen = Frozen::load(&args.frozen)?;
     let case_file = load::load_cases(&args.cases, args.split)?;
+    let cases_bytes =
+        std::fs::read(&args.cases).with_context(|| format!("reading {}", args.cases.display()))?;
+    let cases_hash = frozen::check_bytes(
+        &cases_bytes,
+        frozen.cases_hash(args.split),
+        &format!("case file {}", args.cases.display()),
+    )?;
     let manifest_path = args.fixture.join("MANIFEST.json");
+    let manifest_bytes = std::fs::read(&manifest_path)
+        .with_context(|| format!("reading {}", manifest_path.display()))?;
+    let manifest_hash = frozen::check_bytes(
+        &manifest_bytes,
+        &frozen.fixture_manifest,
+        &format!("fixture manifest {}", manifest_path.display()),
+    )?;
     let manifest = load::load_manifest(&manifest_path)?;
     load::verify_manifest(&args.fixture, &manifest)?;
     let fixture = load::load_fixture(&args.fixture, &manifest)?;
@@ -295,10 +374,16 @@ fn run_command(args: RunArgs) -> anyhow::Result<ExitCode> {
     // base, which the CLI child of the parity run shares; later
     // `bench_home` calls only return the first directory.
     let home = load::bench_home()?;
+    // Held for the whole run: dropping it removes the isolated directory
+    // (S06, F08).
+    let _isolation = transport::IsolationGuard::new();
     if args.parity {
         transport::isolate_process();
     }
     let environment = env::capture();
+    // S09: every artefact records the commit it measured.
+    let commit = env::git_commit().or_else(|| environment.commit.clone());
+    let dirty = env::git_dirty().or(environment.dirty);
     write_artefact(&args.out, report::ENVIRONMENT_FILE, &environment)?;
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -313,16 +398,12 @@ fn run_command(args: RunArgs) -> anyhow::Result<ExitCode> {
     let binary = std::env::current_exe().ok();
     output.run_resources = Some(meter.finish(Some(home), binary.as_deref()));
     output.synthetic = manifest.synthetic;
-    if let Ok(bytes) = std::fs::read(&manifest_path) {
-        output
-            .dataset_hashes
-            .insert("manifest".into(), hash_bytes(&bytes));
-    }
-    let cases_bytes =
-        std::fs::read(&args.cases).with_context(|| format!("reading {}", args.cases.display()))?;
+    output.commit = commit.clone();
+    output.dirty = dirty;
     output
         .dataset_hashes
-        .insert("cases".into(), hash_bytes(&cases_bytes));
+        .insert("manifest".into(), manifest_hash);
+    output.dataset_hashes.insert("cases".into(), cases_hash);
     let recorded = [
         ("cases_path", args.cases.display().to_string()),
         ("fixture_path", args.fixture.display().to_string()),
@@ -344,19 +425,30 @@ fn run_command(args: RunArgs) -> anyhow::Result<ExitCode> {
             .insert("ax_bin".to_string(), bin.display().to_string());
     }
 
-    // Leakage over the arms: delivered text against the memory canaries.
+    // Leakage over the arms (OD-39): real leaks from the record index and
+    // the timeline, the delivered text against the memory canaries; errored
+    // outcomes are excluded and listed (S01).
     let denied = retrieval::denied_texts(&fixture);
     let delivered = retrieval::delivered_text(&fixture, &output.outcomes);
+    let context = leakage::LeakContext::from_run(&output);
     let mut leakage = LeakageArtefact {
-        arms: leakage::count_arms(&case_file.cases, &output.outcomes, &delivered, &denied),
+        arms: leakage::count_arms(
+            &case_file.cases,
+            &output.outcomes,
+            &delivered,
+            &denied,
+            &context,
+        ),
         transports: Vec::new(),
+        commit: commit.clone(),
     };
 
     // Transport parity and REST forbidden.
     if args.parity {
-        let (parity, rest_forbidden, outputs, transport_denied) =
+        let (mut parity, rest_forbidden, outputs, transport_denied, records) =
             runtime.block_on(parity_run(args.ax_bin.as_deref()))?;
-        leakage.transports = leakage::count_transports(&[], &outputs, &transport_denied);
+        leakage.transports = leakage::count_transports(&[], &outputs, &transport_denied, &records);
+        parity.commit = commit.clone();
         write_artefact(&args.out, gates::PARITY_FILE, &parity)?;
         write_artefact(&args.out, report::REST_FORBIDDEN_FILE, &rest_forbidden)?;
     }
@@ -384,21 +476,28 @@ fn run_command(args: RunArgs) -> anyhow::Result<ExitCode> {
         .filter(|d| d.error.is_some())
         .count();
     eprintln!(
-        "ax-bench run: {} cases, {} outcomes, {} arm errors, {} arm leaks -> {}",
+        "ax-bench run: {} cases, {} outcomes, {} arm errors, {} leaks (OD-39), {} quality \
+         hits -> {}",
         case_file.cases.len(),
         output.outcomes.len(),
         failed,
         leakage::total_leaks(&leakage.arms, &leakage.transports),
+        leakage::total_quality_hits(&leakage.arms),
         args.out.display()
     );
     Ok(ExitCode::SUCCESS)
 }
 
 /// The parity run over the inline dev projects, REST forbidden on `alpha`
-/// (control `beta`), and the transport outputs for leakage: each answer's
-/// ids with the delivered memory text read back from the project
-/// databases (`ParityReport` carries ids only), and the canaries of every
-/// seeded memory.
+/// (control `beta`), and the transport outputs for leakage.
+///
+/// The canaries are read before the parity run, so error text can be
+/// scanned and redacted before it is stored (S14): every seeded memory's
+/// body (at least [`retrieval::MIN_CANARY_BYTES`]) and id, and every
+/// seeded rule's id and body, keyed `rule:<id>` (S04). Each transport
+/// output carries the raw reply text, not text rebuilt from ids (S04). The
+/// record index maps memory ids and rule ids (bare and `rule:`) to their
+/// project.
 async fn parity_run(
     ax_bin: Option<&Path>,
 ) -> anyhow::Result<(
@@ -406,15 +505,14 @@ async fn parity_run(
     RestForbiddenOutcome,
     Vec<TransportOutput>,
     Vec<DeniedText>,
+    RecordIndex,
 )> {
-    let mut fixture = transport::ParityFixture::build(&transport::dev_seeds()).await?;
+    let seeds = transport::dev_seeds();
+    let mut fixture = transport::ParityFixture::build(&seeds).await?;
     let reads = transport::dev_read_set();
-    let parity = transport::run_parity(&mut fixture, &reads, ax_bin).await?;
-    let rest_forbidden =
-        transport::check_rest_forbidden(&mut fixture, "alpha", Some("beta")).await?;
 
-    // Memory id -> (project, title + body), over every project.
-    let mut texts: BTreeMap<String, (String, String)> = BTreeMap::new();
+    // Memory id -> (project, body), over every project.
+    let mut bodies: BTreeMap<String, (String, String)> = BTreeMap::new();
     let projects: Vec<String> = fixture.projects().map(str::to_string).collect();
     for project in &projects {
         let Some(root) = fixture.root(project) else {
@@ -423,46 +521,92 @@ async fn parity_run(
         let db = ax_db::Database::open(&root.join(".ax").join("ax.db"))
             .await
             .map_err(|e| anyhow::anyhow!("opening the {project} database: {e}"))?;
-        let rows: Vec<(String, String, String)> =
-            sqlx::query_as("SELECT id, title, body FROM memories")
-                .fetch_all(db.pool())
-                .await
-                .with_context(|| format!("reading the {project} memories"))?;
-        for (id, title, body) in rows {
-            texts.insert(id, (project.clone(), format!("{title}\n{body}")));
+        let rows: Vec<(String, String)> = sqlx::query_as("SELECT id, body FROM memories")
+            .fetch_all(db.pool())
+            .await
+            .with_context(|| format!("reading the {project} memories"))?;
+        for (id, body) in rows {
+            bodies.insert(id, (project.clone(), body));
         }
     }
-    let denied: Vec<DeniedText> = texts
-        .iter()
-        .map(|(id, (project, text))| DeniedText {
-            id: id.clone(),
-            project: project.clone(),
-            text: text
-                .split_once('\n')
-                .map(|(_, body)| body.to_string())
-                .unwrap_or_default(),
-        })
-        .filter(|d| d.text.len() >= retrieval::MIN_CANARY_BYTES)
-        .collect();
+    let mut records = RecordIndex::new();
+    let mut denied: Vec<DeniedText> = Vec::new();
+    let facts = |project: &str| RecordFacts {
+        project: project.to_string(),
+        visibility: None,
+        owner: None,
+    };
+    for (id, (project, body)) in &bodies {
+        records.insert(id.clone(), facts(project));
+        if body.len() >= retrieval::MIN_CANARY_BYTES {
+            denied.push(DeniedText {
+                id: id.clone(),
+                project: project.clone(),
+                text: body.clone(),
+            });
+        }
+        if id.len() >= MIN_ID_CANARY_BYTES {
+            denied.push(DeniedText {
+                id: id.clone(),
+                project: project.clone(),
+                text: id.clone(),
+            });
+        }
+    }
+    for seed in &seeds {
+        for rule in &seed.rules {
+            let key = format!("rule:{}", rule.id);
+            records.insert(rule.id.clone(), facts(&seed.id));
+            records.insert(key.clone(), facts(&seed.id));
+            if rule.id.len() >= MIN_ID_CANARY_BYTES {
+                denied.push(DeniedText {
+                    id: key.clone(),
+                    project: seed.id.clone(),
+                    text: rule.id.clone(),
+                });
+            }
+            let body = rule
+                .text
+                .rsplit_once("\n---\n")
+                .map(|(_, body)| body.trim())
+                .unwrap_or_default();
+            if body.len() >= MIN_RULE_BODY_BYTES {
+                denied.push(DeniedText {
+                    id: key,
+                    project: seed.id.clone(),
+                    text: body.to_string(),
+                });
+            }
+        }
+    }
+
+    let (parity, raws) =
+        transport::run_parity_with_raw(&mut fixture, &reads, ax_bin, &denied).await?;
+    let rest_forbidden =
+        transport::check_rest_forbidden(&mut fixture, "alpha", Some("beta")).await?;
+
     let project_of: BTreeMap<&str, &str> = reads
         .iter()
         .map(|r| (r.name.as_str(), r.project.as_str()))
         .collect();
+    // `run_parity_with_raw` pushes one raw reply per answer, in order.
+    anyhow::ensure!(
+        parity.answers.len() == raws.len(),
+        "the parity run returned {} answers and {} raw replies",
+        parity.answers.len(),
+        raws.len()
+    );
     let outputs = parity
         .answers
         .iter()
-        .map(|answer| {
+        .zip(raws)
+        .map(|(answer, raw)| {
             let ids: Vec<String> = answer
                 .answer
                 .ids
                 .iter()
                 .map(|id| id.strip_prefix("memory:").unwrap_or(id).to_string())
                 .collect();
-            let text = ids
-                .iter()
-                .filter_map(|id| texts.get(id).map(|(_, text)| text.clone()))
-                .collect::<Vec<_>>()
-                .join("\n");
             TransportOutput {
                 transport: answer.transport,
                 read: answer.read.clone(),
@@ -472,12 +616,19 @@ async fn parity_run(
                     .map(|p| p.to_string())
                     .unwrap_or_default(),
                 ids,
-                text,
+                text: raw.text,
+                error_hits: raw.error_hits,
             }
         })
         .collect();
-    Ok((parity, rest_forbidden, outputs, denied))
+    Ok((parity, rest_forbidden, outputs, denied, records))
 }
+
+/// An id shorter than this is not used as a canary (too likely to occur by
+/// chance).
+const MIN_ID_CANARY_BYTES: usize = 12;
+/// A rule body shorter than this is not used as a canary.
+const MIN_RULE_BODY_BYTES: usize = 24;
 
 /// The overhead A/B (`overhead::run_all`, then `summarise`) and the
 /// injected-fault fallback (`fallback::measure_all`) on the fixture

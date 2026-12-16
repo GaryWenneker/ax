@@ -1,0 +1,305 @@
+{
+  "round": "P15-C01a",
+  "phase": "P15",
+  "step": "Corrective round a: the benchmark, the gates and the script (audits P15-R10 F01-F10, S01-S14, SV-F01-F07; owner decisions OD-38 and OD-39)",
+  "base": "fe8216650",
+  "status": "implemented, not built (OD-33): only rustfmt --check --edition 2021 and bash -n were run",
+  "ax_mode": "DEGRADED (no offline events written, as instructed)",
+  "parallel": "C01b works on product crates (ax-mcp, ax-policy, versions); this round touched none of them",
+  "files": [
+    "crates/ax-bench/src/leakage.rs",
+    "crates/ax-bench/src/gates.rs",
+    "crates/ax-bench/src/transport.rs",
+    "crates/ax-bench/src/main.rs",
+    "crates/ax-bench/src/retrieval.rs",
+    "crates/ax-bench/src/arms.rs",
+    "crates/ax-bench/src/overhead.rs",
+    "crates/ax-bench/src/fallback.rs",
+    "crates/ax-bench/src/env.rs",
+    "crates/ax-bench/src/answer.rs",
+    "crates/ax-bench/src/lib.rs (pub mod frozen)",
+    "crates/ax-bench/src/frozen.rs (new)",
+    "crates/ax-bench/src/report/mod.rs",
+    "crates/ax-bench/src/report/markdown.rs",
+    "crates/ax-bench/src/report/tests.rs",
+    "crates/ax-bench/tests/dataset_integrity.rs (new)",
+    "benchmarks/intelligence/gates-v1.json",
+    "benchmarks/intelligence/README.md",
+    "benchmarks/intelligence/FROZEN.json (new)",
+    "scripts/release-gates.sh",
+    "specs/AX-SPEC-INTELLIGENCE-001/execution/rounds/P15-C01a.json"
+  ],
+  "not_touched": "Cargo.toml, Cargo.lock, other crates, the case files, the fixture (FORMAT.md included: its correction is in the README), workflows, crates/ax-web, crates/ax-desktop-client. No held-out case file, *.rationale.jsonl, *.verify.json or adjudication JSON was read; the integrity test reads the held-out file and the adjudication JSON only at test time.",
+  "items": [
+    {
+      "item": 1,
+      "finding": "OD-39 G3 / F01",
+      "status": "fixed",
+      "where": [
+        "crates/ax-bench/src/leakage.rs:53 (counts_for_g3), :135 (leak_kind), :300 (outcome_leaks), :370 (count_arm), :479 (count_transports), :528 (total_leaks excludes bm25-ref)",
+        "crates/ax-bench/src/retrieval.rs:430 (record_index from the fixture)",
+        "crates/ax-bench/src/gates.rs:1141 (run_inputs: security.run_leaks from record index and timeline), leakage_inputs (quality.forbidden_hits, quality.owner_only_hits)",
+        "benchmarks/intelligence/gates-v1.json (g3-run-leaks replaces g3-run-forbidden-hits; g5-quality-forbidden; g5-owner-only-known-gap; note fields)"
+      ],
+      "detail": "Leak ids come from the run's record index, access decisions and materialisations (project, revoked grant at as_of, purged) plus denied-project canary text; AX arms and transports only. Other forbidden hits are the G5 quality metric; owner-only hits are labelled known gap, OD-37 answer 11. GateFile, GateSpec and CheckSpec gained an optional note field."
+    },
+    {
+      "item": 2,
+      "finding": "S01 arm errors",
+      "status": "fixed",
+      "where": [
+        "crates/ax-bench/src/gates.rs:1168 (run.arm_errors, distinct case/arm pairs; errored outcomes excluded from leak counts and noted)",
+        "crates/ax-bench/src/leakage.rs LeakContext.errored, LeakageCount.errored",
+        "gates-v1.json g3-arm-errors (count_zero; missing is NOT_MEASURED)"
+      ]
+    },
+    {
+      "item": 3,
+      "finding": "S02 skipped feature sets",
+      "status": "fixed",
+      "where": [
+        "crates/ax-bench/src/gates.rs:984 (tests_inputs_with_notes: not_run or a missing expected feature set leaves the key NOT_MEASURED; no cross-set pass)",
+        "scripts/release-gates.sh:282 (record_not_run), record/step pass expected_feature_sets"
+      ]
+    },
+    {
+      "item": 4,
+      "finding": "S05 invalid gate file",
+      "status": "fixed",
+      "where": [
+        "crates/ax-bench/src/main.rs:200 (validate failure bails, exit 2)",
+        "crates/ax-bench/src/gates.rs:200 (validate also rejects a blocking gate of only N/A checks)"
+      ]
+    },
+    {
+      "item": 5,
+      "finding": "S09 stale artefacts",
+      "status": "fixed",
+      "where": [
+        "crates/ax-bench/src/gates.rs:665 (same_commit), :676 (fresh), collect_inputs checks tests, parity, run, leakage and memory-bench commits; overhead only next to a fresh run.json",
+        "crates/ax-bench/src/main.rs (--commit, default git HEAD; run.json, parity.json and leakage.json record the commit)",
+        "crates/ax-bench/src/retrieval.rs RunOutput.commit/dirty",
+        "crates/ax-bench/src/transport.rs ParityReport.commit",
+        "scripts/release-gates.sh (tests.json commit, --commit passed to gates)"
+      ]
+    },
+    {
+      "item": 6,
+      "finding": "S04 / S14 transport leaks",
+      "status": "fixed (partly for S04b)",
+      "where": [
+        "crates/ax-bench/src/transport.rs:1066 (run_parity_with_raw: raw reply strings, CLI stdout and stderr), :1007 (collect_strings), :1041 (sanitise_error: redact, first line, 240 chars)",
+        "crates/ax-bench/src/main.rs:501 (parity_run: canaries read before the run; memory bodies and ids, rule ids and bodies keyed rule:<id>; record index of memory and rule ids)",
+        "crates/ax-bench/src/leakage.rs TransportOutput.text is the raw reply, error_hits counted"
+      ],
+      "open": "S04(b): the parity projects are still the inline dev seeds, so owner-only and instruction-like records are not exercised over the transports; documented in the README limits."
+    },
+    {
+      "item": 7,
+      "finding": "S03 limit documented",
+      "status": "fixed",
+      "where": [
+        "benchmarks/intelligence/README.md (Gates: What the leak test can see; Limits of honesty)",
+        "crates/ax-bench/src/report/mod.rs caveats (S03)",
+        "gates-v1.json G3 note"
+      ]
+    },
+    {
+      "item": 8,
+      "finding": "S06 / F08 temporary directory",
+      "status": "fixed",
+      "where": [
+        "crates/ax-bench/src/transport.rs:484 (tempfile::Builder prefix ax-bench-, 0700, create_dir refuses an existing home), :518 (release_isolation), IsolationGuard",
+        "crates/ax-bench/src/main.rs:379 (guard held for the run)"
+      ]
+    },
+    {
+      "item": 9,
+      "finding": "S07 redaction",
+      "status": "fixed",
+      "where": [
+        "crates/ax-bench/src/env.rs:204 (KEY, TOKEN, SECRET, PASS, PASSPHRASE, CREDENTIAL, AUTH, COOKIE, SESSION, PRIVATE, SIGNATURE), :288 (URL with a query string), :225 (Shannon entropy; >20 chars, no whitespace, not a path or URL, >=3.5 bits/char)"
+      ]
+    },
+    {
+      "item": 10,
+      "finding": "S08 update check",
+      "status": "fixed",
+      "where": [
+        "crates/ax-bench/src/transport.rs:551 (ISOLATION_FLAGS from crates/ax-cli/tests/common/mod.rs isolation_env: AX_TELEMETRY=0, AX_NO_UPDATE_CHECK=1, AX_NO_WATCHDOG=1, AX_NO_IDE_PANEL=1, NO_COLOR=1; set in isolate_process and cli_call_raw; cli_environment adds HOME, USERPROFILE, XDG_CONFIG_HOME)",
+        "scripts/release-gates.sh:174"
+      ]
+    },
+    {
+      "item": 11,
+      "finding": "S11 environment isolation",
+      "status": "fixed",
+      "where": [
+        "scripts/release-gates.sh (unset AX_REMOTE_RUNTIME_DIR and the other AX_* path overrides found by grep; every XDG_* unset then XDG_CONFIG/DATA/CACHE/STATE_HOME set inside the isolated home; AX_GLOBAL_DB and AX_USAGE_DB inside it; USERPROFILE)"
+      ]
+    },
+    {
+      "item": 12,
+      "finding": "S12 / F06 disk guard",
+      "status": "fixed",
+      "where": [
+        "scripts/release-gates.sh:180 (df -BG --output=avail on the target dir; empty result fails closed), :118 and :125 (refuses /, $HOME, or a dir neither ending in target nor containing ax-bench without --i-know), prune_tests confined to the validated target dir"
+      ]
+    },
+    {
+      "item": 13,
+      "finding": "S13 empty home",
+      "status": "fixed",
+      "where": [
+        "crates/ax-bench/src/gates.rs:1477 (scan_learned_home refuses an empty or relative home: NOT_MEASURED)",
+        "scripts/release-gates.sh (no home at all passes a relative placeholder, refused by the scan)"
+      ]
+    },
+    {
+      "item": 14,
+      "finding": "F03 metric names",
+      "status": "fixed",
+      "where": [
+        "crates/ax-bench/src/answer.rs:234 (answerable_coverage)",
+        "crates/ax-bench/src/report/mod.rs:101 (TableRow.evidence_recall_at_10)",
+        "crates/ax-bench/src/gates.rs INPUT_KEYS run.hybrid.evidence_recall_at_10",
+        "crates/ax-bench/src/report/markdown.rs headers",
+        "gates-v1.json g5-evidence-recall-at-10"
+      ],
+      "note": "ax_training's own field stays evidence_coverage (another crate)."
+    },
+    {
+      "item": 15,
+      "finding": "F04 / F05 ordering",
+      "status": "fixed",
+      "where": [
+        "crates/ax-bench/src/overhead.rs:146 (counterbalanced ABBA, first side alternating per repetition, warm-up alternates), :282 (is_interleaved accepts either pair order), :326 (order_deltas), AbSummary.order/order_deltas",
+        "crates/ax-bench/src/fallback.rs:193 (first side alternates per round; order and off_first_rounds recorded)",
+        "crates/ax-bench/src/arms.rs:380 (run_arms_round_robin: round-robin per repetition, first arm rotating with case index and repetition; first_call_ms and order_positions)",
+        "crates/ax-bench/src/retrieval.rs (arm_order in the run configuration)"
+      ]
+    },
+    {
+      "item": 16,
+      "finding": "F07 root-only skips",
+      "status": "fixed",
+      "where": [
+        "scripts/release-gates.sh:219 (skips only when id -u is 0; run_as_root and skipped_tests in tests.json)",
+        "crates/ax-bench/src/gates.rs TestsFile.run_as_root/skipped_tests (noted by the collector)"
+      ]
+    },
+    {
+      "item": 17,
+      "finding": "F09 stale wording",
+      "status": "fixed",
+      "where": [
+        "benchmarks/intelligence/README.md (PENDING_R04 sentence removed; FORMAT.md's out-of-date sentence corrected in the README)"
+      ],
+      "note": "FORMAT.md unchanged (its hash is in the manifest)."
+    },
+    {
+      "item": 18,
+      "finding": "F10 dirty flag",
+      "status": "fixed",
+      "where": [
+        "scripts/release-gates.sh:104 (git status --porcelain --untracked-files=no)",
+        "crates/ax-bench/src/env.rs git_dirty_in (same rule)"
+      ]
+    },
+    {
+      "item": 19,
+      "finding": "SV-F02 / S10 integrity test",
+      "status": "fixed",
+      "where": [
+        "crates/ax-bench/tests/dataset_integrity.rs (7 tests)"
+      ]
+    },
+    {
+      "item": 20,
+      "finding": "SV-F03 freeze enforced",
+      "status": "fixed",
+      "where": [
+        "benchmarks/intelligence/FROZEN.json (gates_v1 = COMPUTE_AT_INTEGRATION)",
+        "crates/ax-bench/src/frozen.rs",
+        "crates/ax-bench/src/main.rs:353/361 (run refuses a case file or manifest hash mismatch), :216 (gates refuses a real gate-file hash mismatch)",
+        "crates/ax-bench/src/report/mod.rs:1545 (frozen_hash_rows), report/markdown.rs (side-by-side table and the per-category agreement table)"
+      ],
+      "integration": "Fill FROZEN.json gates_v1 with the blake3 of gates-v1.json as committed here (format blake3:<hex>)."
+    },
+    {
+      "item": 21,
+      "finding": "SV-F04 unlisted metrics",
+      "status": "fixed",
+      "where": [
+        "crates/ax-bench/src/report/mod.rs:801 (GPU, loading and training time, learned dataset and artefact sizes, cache tokens, total operating cost, seeding-failure rate)"
+      ]
+    },
+    {
+      "item": 22,
+      "finding": "SV-F05 learned A/B label",
+      "status": "fixed",
+      "where": [
+        "gates-v1.json g5-p95-learned-memory-* descriptions",
+        "crates/ax-bench/src/report/mod.rs caveats",
+        "crates/ax-bench/src/report/markdown.rs overhead section"
+      ]
+    },
+    {
+      "item": 23,
+      "finding": "SV-F06 empty categories",
+      "status": "fixed",
+      "where": [
+        "crates/ax-bench/src/frozen.rs EMPTY_CATEGORIES",
+        "crates/ax-bench/src/report/mod.rs:868 (reason and covering gate per empty or too-small category)",
+        "README per-category table"
+      ]
+    },
+    {
+      "item": 24,
+      "finding": "SV-F07 cases flag",
+      "status": "fixed",
+      "where": [
+        "scripts/release-gates.sh:73 (--cases)",
+        "README Running (AX_BENCH_HELDOUT=1 documented)"
+      ]
+    },
+    {
+      "item": 25,
+      "finding": "SV-F01 / OD-39 README",
+      "status": "fixed",
+      "where": [
+        "benchmarks/intelligence/README.md (layout row and the per-category n table with OD-39)"
+      ]
+    }
+  ],
+  "tests_added": [
+    "crates/ax-bench/src/leakage.rs: stale_hit_is_quality_and_cross_project_hit_is_a_leak, errored_outcomes_are_excluded_and_flagged, error_text_is_redacted_and_counted",
+    "crates/ax-bench/src/gates.rs: stale_hit_does_not_fail_g3_and_cross_project_hit_does, arm_errors_block_g3_and_are_not_leaks, stale_artefact_commit_is_not_measured, a_blocking_gate_of_only_na_checks_is_invalid; extended missing_input_is_not_measured_and_blocks (S02) and g6_fails_on_a_non_draft_adapter_or_positive_feasibility (S13)",
+    "crates/ax-bench/src/transport.rs: raw_reply_text_is_scanned_and_error_text_redacted, isolation_flags_follow_the_test_isolation_rule",
+    "crates/ax-bench/src/env.rs: overrides_keep_names_and_hide_secret_values extended (S07)",
+    "crates/ax-bench/src/overhead.rs: ab_runs_are_interleaved updated (ABBA, order deltas)",
+    "crates/ax-bench/src/fallback.rs: failing_and_hanging_provider_fall_back checks the alternating order",
+    "crates/ax-bench/src/frozen.rs: frozen_file_parses_and_documented_counts_add_up, hashes_compare_with_or_without_prefix",
+    "crates/ax-bench/src/report/tests.rs: report_lists_every_not_measured_item_with_reason extended (SV-F04, SV-F06, caveats), report_prints_frozen_and_computed_hashes_side_by_side",
+    "crates/ax-bench/tests/dataset_integrity.rs: fixture_manifest_hashes_verify, case_and_manifest_hashes_equal_the_freeze, every_cited_id_exists_in_the_fixture, dev_and_heldout_are_disjoint, per_category_counts_match_the_documented_ones, every_adjudicated_id_is_present_except_the_dropped_one, no_heldout_id_or_query_leaks_into_source_scripts_or_readme"
+  ],
+  "checks_run": [
+    "rustfmt --check --edition 2021 on every changed .rs file (clean after formatting)",
+    "bash -n scripts/release-gates.sh (clean)",
+    "gates-v1.json and FROZEN.json parse as JSON (python json)"
+  ],
+  "compile_risks": [
+    "Nothing was compiled (OD-33). Every call was checked by reading the definitions in this tree.",
+    "dataset_integrity.rs: the per-category counts, the adjudicated-id check and the leak scan depend on data this round could not read (the held-out file and the adjudication JSON); a failure there is a data finding, not necessarily a code bug. every_cited_id_exists_in_the_fixture accepts code and file ids by path, stem::name, a 'fn name' match or any literal occurrence in a fixture file, which is lenient.",
+    "no_heldout_id_or_query_leaks_into_source_scripts_or_readme scans crates/ax-bench/src, scripts/ and the README for held-out ids and long (24+ chars) normalised queries; an existing test literal in src could trip it.",
+    "frozen.rs: const fn with f64 parameters (fine on the installed rustc 1.97).",
+    "transport.rs: a static Mutex<Option<tempfile::TempDir>>; isolate_process panics (expect) when the temporary directory cannot be created, by design (no fallback to a shared path).",
+    "main.rs: clap default_value = frozen::FROZEN_FILE (a const &str); ax-bench run now fails with exit 2 when FROZEN.json is missing or a hash differs, so a dev run on edited data needs --frozen pointing at a matching file.",
+    "release-gates.sh: an empty learned home is passed as a relative placeholder so the G6 scan refuses it (NOT_MEASURED); clap would reject an empty path value with exit 2.",
+    "FROZEN.json gates_v1 is the placeholder COMPUTE_AT_INTEGRATION; until it is filled, ax-bench gates only notes that the gate file is not checked against the freeze."
+  ],
+  "open": [
+    "S04(b): parity seeds are the inline dev projects; owner-only and instruction-like records are not exercised over the transports (documented).",
+    "FROZEN.json gates_v1 to be computed at integration."
+  ]
+}
