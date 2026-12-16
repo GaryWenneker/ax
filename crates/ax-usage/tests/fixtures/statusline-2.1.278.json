@@ -1,0 +1,67 @@
+{
+  "session_id": "4b1f2a60-d754-488e-a4eb-f0c3ba216993",
+  "transcript_path": "/Users/dev/.claude/projects/-Users-dev-work/4b1f2a60-d754-488e-a4eb-f0c3ba216993.jsonl",
+  "cwd": "/Users/dev/work",
+  "scratchpad_dir": "/private/tmp/claude-501/-Users-dev-work/4b1f2a60-d754-488e-a4eb-f0c3ba216993/scratchpad",
+  "prompt_id": "3af227b0-4512-44a8-9f01-9695a76c869d",
+  "model": {
+    "id": "claude-haiku-4-5-20251001",
+    "display_name": "Haiku 4.5"
+  },
+  "workspace": {
+    "current_dir": "/Users/dev/work",
+    "project_dir": "/Users/dev/work",
+    "added_dirs": []
+  },
+  "version": "2.1.278",
+  "output_style": {
+    "name": "default"
+  },
+  "cost": {
+    "total_cost_usd": 0.078927,
+    "total_duration_ms": 7257,
+    "total_api_duration_ms": 1528,
+    "total_lines_added": 0,
+    "total_lines_removed": 0
+  },
+  "context_window": {
+    "total_input_tokens": 39301,
+    "total_output_tokens": 67,
+    "context_window_size": 200000,
+    "current_usage": {
+      "input_tokens": 10,
+      "output_tokens": 67,
+      "cache_creation_input_tokens": 39291,
+      "cache_read_input_tokens": 0
+    },
+    "used_percentage": 20,
+    "remaining_percentage": 80
+  },
+  "exceeds_200k_tokens": false,
+  "prompt_cache": {
+    "warm": true,
+    "caching_observed": true,
+    "ttl": "1h",
+    "expires_at": 1797092275,
+    "requests": 1,
+    "misses": 0,
+    "expected_rebuilds": 0,
+    "hit_ratio": 0,
+    "cache_write_tokens": 39291,
+    "miss_recache_tokens": 0,
+    "last_miss_at": null,
+    "last_miss_cause": null,
+    "miss_causes": {},
+    "recache_tokens_if_cold": 39301
+  },
+  "fast_mode": false,
+  "thinking": {
+    "enabled": true
+  },
+  "rate_limits": {
+    "seven_day": {
+      "used_percentage": 78,
+      "resets_at": 1797429600
+    }
+  }
+}

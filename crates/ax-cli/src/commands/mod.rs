@@ -1,8 +1,11 @@
 //! CLI command implementations.
 
+#[cfg(feature = "admin")]
+pub mod admin;
 pub mod admin_cmd;
 pub mod affected;
 pub mod agent;
+pub mod answer;
 pub mod api;
 pub(crate) mod ax_process;
 pub mod bootstrap;
@@ -13,6 +16,7 @@ pub mod callers;
 pub mod capabilities_cmd;
 pub(crate) mod cli_engine;
 pub mod context;
+pub mod context_hook;
 pub mod costs;
 pub mod cursor;
 pub mod cycles;
@@ -36,6 +40,7 @@ pub mod init;
 pub mod insights;
 pub mod install;
 pub mod instructions_cmd;
+pub mod intel_cmd;
 #[cfg(feature = "intelligence")]
 pub mod intelligence;
 pub mod learned_memory;
@@ -43,6 +48,7 @@ pub mod lsp;
 pub mod mcp;
 pub mod memory;
 pub mod memory_manage;
+pub mod model;
 pub mod neural;
 pub mod node;
 pub mod offline;
@@ -52,6 +58,7 @@ pub mod orch;
 pub mod path;
 pub mod plugins_cmd;
 pub mod policy;
+pub mod policy_managers;
 pub mod policy_pull;
 pub mod policy_share;
 pub mod preflight;
@@ -67,10 +74,12 @@ pub mod session_cmd;
 pub mod session_hook;
 pub mod settings_cmd;
 pub mod share;
+pub mod shared_policy;
 pub mod ship;
 pub mod skill_catalog;
 pub mod spec;
 pub mod status;
+pub mod statusline;
 pub mod stop_hook;
 pub mod sync;
 pub mod telemetry;
@@ -144,8 +153,14 @@ pub fn find_project_root(start: &Path) -> Option<PathBuf> {
     start
         .ancestors()
         .filter(|dir| Some(*dir) != home.as_deref() && Some(*dir) != home_canonical.as_deref())
-        .find(|dir| ax_context::directory::is_initialized(dir))
-        .map(Path::to_path_buf)
+        .find_map(|dir| {
+            if ax_context::directory::is_initialized(dir) {
+                return Some(dir.to_path_buf());
+            }
+            // A linked git worktree without its own ax uses its main checkout's.
+            ax_context::directory::worktree_main_checkout(dir)
+                .filter(|main| ax_context::directory::is_initialized(main))
+        })
 }
 
 fn current_dir() -> PathBuf {

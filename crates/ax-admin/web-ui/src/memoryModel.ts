@@ -1,7 +1,10 @@
 // Memories and agent sessions as ax-admin shows them. Server answers are
 // checked field by field; anything unexpected is left out, not guessed.
 
+import { cleanTitle, readableLine, unwrapMessage, type EnvelopeKind } from './envelopeModel.ts';
+
 type Fields = Record<string, unknown>;
+import { UI_LOCALE } from './locale.ts';
 const fields = (v: unknown): Fields => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Fields) : {});
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
@@ -38,12 +41,15 @@ export function memoryFrom(value: unknown): Memory | null {
   const id = str(f.id);
   if (!id) return null;
   const body = typeof f.body === 'string' ? f.body : null;
-  const title = str(f.title) || (body ?? '').split('\n')[0]?.slice(0, 120) || id;
+  // A turn kept from a wrapped message is titled by its human text (envelopeModel), never by a tag.
+  const opened = body ? unwrapMessage(body) : null;
+  const rawTitle = str(f.title) || (body ?? '').split('\n')[0]?.slice(0, 120) || id;
+  const title = (opened?.kind ? cleanTitle(body!, 120) : null) ?? (readableLine(rawTitle, 120) || (opened?.kind ? `${opened.kind} message` : id));
   return {
     id,
     kind: str(f.kind) || 'note',
     title,
-    summary: str(f.summary) || (body ? body.replace(/\s+/g, ' ').slice(0, 200) : ''),
+    summary: readableLine(opened?.kind && opened.text ? opened.text.replace(/\s+/g, ' ').slice(0, 200) : str(f.summary) || (body ? body.replace(/\s+/g, ' ').slice(0, 200) : ''), 200),
     body,
     tags: strings(f.tags),
     files: strings(f.files),
@@ -122,7 +128,7 @@ function registryFrom(f: Record<string, unknown>): SessionRegistry {
     status: statusFrom(f.status),
     source: str(f.source),
     origin: str(f.origin),
-    title: str(f.title),
+    title: readableLine(str(f.title)),
     createdAt: toMs(f.createdAt),
     completedAt: toMs(f.completedAt),
     registered: typeof f.registered === 'boolean' ? f.registered : null,
@@ -205,8 +211,12 @@ export interface SessionTurn {
   startedAt: number | null;
   /** Absent while the turn is still active. */
   endedAt: number | null;
-  /** One-line prompt summary, when the prompt hook recorded one. */
+  /** One-line prompt summary, when the prompt hook recorded one, without envelopes. */
   summary: string;
+  /** The envelope the request came in ("Coordinator", "Task update", …), shown as a chip. */
+  envelope: EnvelopeKind | null;
+  /** The stored form when it differs from the clean summary; shown only when the turn is expanded. */
+  raw: string | null;
   status: 'active' | 'finished' | 'failed';
   calls: number;
   tools: TurnTool[];
@@ -225,14 +235,17 @@ export function sessionTurnFrom(value: unknown): SessionTurn | null {
   }).filter((t) => t.tool);
   const memories = (Array.isArray(f.memories) ? f.memories : []).map((m) => {
     const mem = fields(m);
-    return { id: str(mem.id), kind: str(mem.kind) || 'note', title: str(mem.title) || str(mem.id) };
+    return { id: str(mem.id), kind: str(mem.kind) || 'note', title: readableLine(str(mem.title)) || str(mem.id) };
   }).filter((m) => m.id);
   return {
     id,
     number: num(f.number),
     startedAt: toMs(f.startedAt),
     endedAt: toMs(f.endedAt),
-    summary: str(f.summary),
+    // Clean text; the envelope as a chip; the stored form only for the expanded turn.
+    summary: readableLine(str(f.summary)),
+    envelope: (str(f.envelope) || unwrapMessage(str(f.summary)).kind || null) as EnvelopeKind | null,
+    raw: str(f.raw) || (readableLine(str(f.summary)) !== str(f.summary).trim() ? str(f.summary) : null),
     status: f.status === 'active' ? 'active' : f.failed === true || f.state === 'failed' ? 'failed' : 'finished',
     calls: num(f.calls) ?? tools.reduce((sum, t) => sum + t.count, 0),
     tools,
@@ -267,7 +280,7 @@ export function sessionSummaryFrom(value: unknown): SessionSummary | null {
   const count = (k: string) => num(c[k]) ?? 0;
   return {
     id,
-    objective: str(f.objective),
+    objective: readableLine(str(f.objective)),
     updatedAt: toMs(f.updatedAt),
     lastActivityAt: toMs(f.lastActivityAt ?? f.lastCallAt),
     counts: { facts: count('facts'), decisions: count('decisions'), openQuestions: count('openQuestions'), files: count('files'), symbols: count('symbols') },
@@ -298,7 +311,7 @@ export function sessionDetailFrom(structured: unknown): { session: SessionDetail
   return {
     session: {
       id,
-      objective: str(s.objective),
+      objective: readableLine(str(s.objective)),
       facts: strings(s.facts),
       files: strings(s.files),
       symbols: strings(s.symbols),
@@ -337,7 +350,7 @@ export function ago(ms: number | null, now = Date.now()): string {
   if (h < 36) return `${h} h ago`;
   const d = Math.round(h / 24);
   if (d < 60) return `${d} days ago`;
-  return new Date(ms).toLocaleDateString();
+  return new Date(ms).toLocaleDateString(UI_LOCALE);
 }
 
 // ---------- Context from ax ----------

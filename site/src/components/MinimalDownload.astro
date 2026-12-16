@@ -1,6 +1,6 @@
 ---
 import { platformIcons } from '../lib/agent-icons';
-import { INSTALL_SLIM, INSTALL_SLIM_WINDOWS } from '../lib/install-command.ts';
+import { INSTALL_SLIM, INSTALL_SLIM_WINDOWS, packages } from '../lib/install-command.ts';
 import { defaultProduct, installProducts } from '../scripts/minimal-download.ts';
 import { AX_RELEASE_VERSION } from '../lib/version';
 
@@ -10,8 +10,10 @@ const osOptions = [
   { id:'windows', label:'Windows', icon: platformIcons.Windows },
   { id:'wsl2', label:'WSL2', icon: platformIcons.Linux },
 ];
-// Ax (the headless build) first, then the admin app.
+// The headless build is the only product; `ax admin` brings the visual interface with it.
+// The product group is shown only when there is more than one product to choose from.
 const productOptions = Object.entries(installProducts).map(([id, product]) => ({ id, label: product.label }));
+const showProducts = productOptions.length > 1;
 ---
 <div class="ax-download" data-ax-downloader data-ax-reveal>
   <div class="ax-download-row">
@@ -23,15 +25,17 @@ const productOptions = Object.entries(installProducts).map(([id, product]) => ({
   </div>
   <!-- Always visible: what to install and on which platform, chosen without opening a menu. -->
   <div class="ax-platform-panel" id="ax-platform-menu" data-ax-platform-panel>
-    <p class="ax-panel-title">Select what to install</p>
-    <div class="ax-platform-options ax-product-options" role="group" aria-label="What to install">
-      {productOptions.map(product => (
-        <button type="button" data-ax-product={product.id} aria-pressed={product.id === defaultProduct ? 'true' : 'false'}>
-          {product.label}
-        </button>
-      ))}
-    </div>
-    <p class="ax-panel-title ax-panel-title-next">Select platform</p>
+    {showProducts && (
+      <p class="ax-panel-title">Select what to install</p>
+      <div class="ax-platform-options ax-product-options" role="group" aria-label="What to install">
+        {productOptions.map(product => (
+          <button type="button" data-ax-product={product.id} aria-pressed={product.id === defaultProduct ? 'true' : 'false'}>
+            {product.label}
+          </button>
+        ))}
+      </div>
+    )}
+    <p class={showProducts ? 'ax-panel-title ax-panel-title-next' : 'ax-panel-title'}>Select platform</p>
     <div class="ax-platform-options" role="group" aria-label="Operating system">
       {osOptions.map(os => (
         <button type="button" data-ax-os={os.id} aria-pressed={os.id === 'macos' ? 'true' : 'false'}>
@@ -39,7 +43,17 @@ const productOptions = Object.entries(installProducts).map(([id, product]) => ({
         </button>
       ))}
     </div>
-    <p class="ax-platform-help" data-ax-platform-help>The installer selects the correct CPU architecture.</p>
+    <p class="ax-platform-help" data-ax-platform-help>{installProducts[defaultProduct].help}</p>
+    {Object.entries(packages).map(([id, pkg]) => (
+      <div class="ax-package" data-ax-package={id} hidden>
+        <span>Or use <a href={pkg.url} target="_blank" rel="noopener noreferrer">{pkg.name} ↗</a></span>
+        <div class="ax-package-command">
+          <code>{pkg.command}</code>
+          <button type="button" aria-label={`Copy ${pkg.name} command`} data-ax-package-copy>Copy</button>
+        </div>
+      </div>
+    ))}
+    <p class="ax-package-status" data-ax-package-status role="status"></p>
   </div>
   <div id="ax-install-command" class="ax-install-command" hidden data-ax-install-panel>
     <p data-ax-install-instruction>Copy and run in Terminal.</p>
@@ -48,7 +62,14 @@ const productOptions = Object.entries(installProducts).map(([id, product]) => ({
     <p data-ax-install-status role="status" aria-live="polite"></p>
     <p>Your browser cannot run terminal commands. Paste the command into your terminal and press Enter.</p>
   </div>
-  <noscript><p>Run in a macOS, Linux or WSL2 terminal: <code>{INSTALL_SLIM}</code>. Run in Windows PowerShell: <code>{INSTALL_SLIM_WINDOWS}</code>. This installs headless ax, the CLI and MCP server: <a href="/getting-started/installation/">guide</a>. Admin app, the visual interface: <a href="/guides/remote-admin/">guide</a>.</p></noscript>
+  <noscript>
+    <p>In a macOS, Linux or WSL2 terminal, run <code>{INSTALL_SLIM}</code> or use Homebrew with <code>{packages.brew.command}</code>.</p>
+    <p>In Windows PowerShell, run <code>{INSTALL_SLIM_WINDOWS}</code> or use Chocolatey with <code>{packages.choco.command}</code>.</p>
+    <p>Run <code>ax admin</code> to open the <a href="/guides/remote-admin/#ax-admin-in-headless-ax">visual interface</a>.</p>
+  </noscript>
+  <p class="ax-download-admin">
+    The visual interface comes with it: run <a href="/guides/remote-admin/#ax-admin-in-headless-ax"><code>ax admin</code></a>.
+  </p>
   <p class="ax-download-caption" aria-live="polite">
     <span data-ax-platform-label>macOS · Terminal</span><span aria-hidden="true">·</span>
     <span>Latest release: v{AX_RELEASE_VERSION.replace(/^v/, '')}</span><span aria-hidden="true">·</span>

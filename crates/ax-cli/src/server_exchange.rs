@@ -477,6 +477,7 @@ async fn publish_excluding(
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::server_config::ProjectRegistration;
     use ax_memory::types::MemoryRow;
 
@@ -583,6 +584,7 @@ mod tests {
     }
     #[tokio::test]
     async fn history_is_durable_idempotent_and_rejects_cross_cluster() {
+        let _usage = crate::test_env::own_usage_db().await;
         let dir = tempfile::tempdir().unwrap();
         let ax = ax_core::Ax::init(dir.path()).await.unwrap();
         let c = config(dir.path());
@@ -608,6 +610,7 @@ mod tests {
 
     #[tokio::test]
     async fn returning_to_an_earlier_revision_preserves_history_and_publishes_current_value() {
+        let _usage = crate::test_env::own_usage_db().await;
         let dir = tempfile::tempdir().unwrap();
         let ax = ax_core::Ax::init(dir.path()).await.unwrap();
         let c = config(dir.path());
@@ -651,6 +654,7 @@ mod tests {
 
     #[tokio::test]
     async fn populated_replica_seeds_empty_primary_and_other_replica_without_echo() {
+        let _usage = crate::test_env::own_usage_db().await;
         let primary_dir = tempfile::tempdir().unwrap();
         let primary_ax = ax_core::Ax::init(primary_dir.path()).await.unwrap();
         let primary = config(primary_dir.path());
@@ -737,6 +741,7 @@ mod tests {
 
     #[tokio::test]
     async fn empty_snapshot_retains_imports_and_local_edits_are_not_overwritten() {
+        let _usage = crate::test_env::own_usage_db().await;
         let dir = tempfile::tempdir().unwrap();
         let ax = ax_core::Ax::init(dir.path()).await.unwrap();
         let mut replica = config(dir.path());
@@ -778,6 +783,7 @@ mod tests {
 
     #[tokio::test]
     async fn received_policy_is_pending_and_unchanged_imports_do_not_loop() {
+        let _usage = crate::test_env::own_usage_db().await;
         let dir = tempfile::tempdir().unwrap();
         let ax = ax_core::Ax::init(dir.path()).await.unwrap();
         let c = config(dir.path());
@@ -854,6 +860,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn concurrent_exchanges_queue_instead_of_failing_busy() {
+        let _usage = crate::test_env::own_usage_db().await;
         let dir = tempfile::tempdir().unwrap();
         let _ax = ax_core::Ax::init(dir.path()).await.unwrap();
         let c = std::sync::Arc::new(config(dir.path()));
@@ -910,6 +917,7 @@ mod tests {
 
     #[tokio::test]
     async fn history_of_a_changing_node_is_compacted_without_losing_records() {
+        let _usage = crate::test_env::own_usage_db().await;
         let dir = tempfile::tempdir().unwrap();
         let ax = ax_core::Ax::init(dir.path()).await.unwrap();
         let c = config(dir.path());
@@ -940,6 +948,7 @@ mod tests {
 
     #[tokio::test]
     async fn history_above_the_retention_cap_recovers_by_compaction() {
+        let _usage = crate::test_env::own_usage_db().await;
         let dir = tempfile::tempdir().unwrap();
         let ax = ax_core::Ax::init(dir.path()).await.unwrap();
         let c = config(dir.path());
@@ -964,6 +973,7 @@ mod tests {
 
     #[tokio::test]
     async fn oversized_union_is_rejected_without_pruning_accepted_data() {
+        let _usage = crate::test_env::own_usage_db().await;
         let dir = tempfile::tempdir().unwrap();
         let ax = ax_core::Ax::init(dir.path()).await.unwrap();
         let c = config(dir.path());

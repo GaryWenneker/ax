@@ -6,12 +6,14 @@
 pub mod access;
 pub mod act_r;
 pub mod anchors;
+pub mod artifacts;
 pub mod backfill;
 pub mod backup;
 pub mod bench;
 pub mod bm25f;
 pub mod brain;
 pub mod capture;
+pub mod commit_show;
 pub mod embed;
 pub mod episodes;
 pub mod extract;
@@ -21,10 +23,12 @@ pub mod format;
 pub mod fusion;
 pub mod history;
 pub mod instruction_like;
+pub mod intel;
 pub mod lexicon;
 pub mod offline;
 pub mod pagerank;
 pub mod pmi;
+pub mod project_notes;
 pub mod prospective;
 pub mod provenance;
 pub mod provider;
@@ -33,6 +37,7 @@ pub mod search_text;
 pub mod store;
 pub mod sync;
 pub mod sync_capture;
+pub mod topic_lines;
 pub mod turns;
 pub mod types;
 pub mod vault_folders;
@@ -47,8 +52,9 @@ pub use backup::{
 pub use bm25f::{bm25_term, bm25f_combine, B as BM25_B, K1 as BM25_K1};
 pub use brain::{
     capture_activity_engrams, capture_graph_episodes, capture_graph_episodes_on, confirm_memory,
-    consolidate, cues_for, normalize_cue, rebuild_vector_index, reembed_all_foreign, reembed_stale,
-    search, suggested_triggers, Depth, SearchRequest,
+    consolidate, cues_for, matches_with_origin, normalize_cue, rebuild_vector_index,
+    recall_explicit, reembed_all_foreign, reembed_stale, search, suggested_triggers, Depth,
+    SearchRequest,
 };
 pub use capture::{capture_git_history, GitCaptureResult};
 pub use episodes::{record_episode, EpisodeInput};
@@ -64,7 +70,8 @@ pub use format::{format_memories_inject_block, format_memory_match_titles};
 pub use fusion::{fuse_scores, should_abstain, why_from_hits, WhyRecalled, ABSTAIN_THRESHOLD};
 pub use history::{
     continuation_turns, format_history, format_turn_history_block, format_when, history,
-    history_entry, is_history_question, parse_since, related_turns, HistoryEntry, HistoryQuery,
+    history_entry, is_history_question, is_period_only, named_period, parse_since, parse_until,
+    period_in_question, period_since, period_until, related_turns, HistoryEntry, HistoryQuery,
 };
 pub use instruction_like::is_instruction_like;
 pub use lexicon::expand_token;
@@ -75,10 +82,11 @@ pub use provenance::{origin_for, trust_level_for};
 pub use scope::{assert_scope, scope_paths};
 pub use search_text::normalize_search_text;
 pub use store::{
-    apply_memory_filter, delete, effective_confidence, find_similar, fts_query_from_text, get,
-    kind_counts, link_catalog, link_memories, list, list_filtered, list_for_session,
-    purge_memories, purge_memory, recall, recall_filtered, reindex_memory_fts, remember,
-    session_ids, set_enabled, turn_rows, update, MemoryListFilter, MemoryScope, MEMORY_LINK_KINDS,
+    apply_memory_filter, count_holding, delete, effective_confidence, find_similar,
+    fts_query_from_text, get, kind_counts, link_catalog, link_memories, list, list_filtered,
+    list_for_session, purge_memories, purge_memory, recall, recall_filtered, reindex_memory_fts,
+    remember, session_ids, set_enabled, turn_rows, update, MemoryListFilter, MemoryScope,
+    MEMORY_LINK_KINDS,
 };
 pub use sync::{
     default_shared_path, export_shared, import_shared, memory_sync_enabled, MemoryExportResult,
@@ -92,8 +100,8 @@ pub use turns::{
     commit_revs, compress_hunk, conversation_from_body, conversation_key, file_changes_from_body,
     git_web_file_url, insert_conversation_line, link_turn_conversations, parse_git_name_status,
     parse_unified_diff, prune_turns, redact_secrets, request_id_from_body, safe_diff_path,
-    save_file_change_with_hunk, save_file_changes, save_turn, turn_outcome, DiffFile, DiffHunk,
-    DiffLine, DiffLineKind, FileChangeKind, ParsedDiff, TurnRecord, CONVERSATION_PREFIX,
+    save_file_change_with_hunk, save_file_changes, save_turn, save_turn_of, turn_outcome, DiffFile,
+    DiffHunk, DiffLine, DiffLineKind, FileChangeKind, ParsedDiff, TurnRecord, CONVERSATION_PREFIX,
     DIFF_LINE_CAP, FILE_CHANGE_KIND, HUNK_CAP_BYTES, OUTCOME_MARKER, TURN_KIND,
     TURN_RETENTION_DAYS, TURN_SOURCE,
 };

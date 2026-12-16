@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { parseInline, parseMarkdown } from './markdownModel.ts';
+import { parseInline, parseMarkdown, safeHref } from './markdownModel.ts';
 
 test('inline code and strong text are separated from plain text', () => {
   assert.deepEqual(parseInline('call `ax_sync` then **wait** here'), [
@@ -178,4 +178,18 @@ test('links_leave_code_in_bold_prose_backticks_and_syntax_tables_alone', () => {
   if (table?.type !== 'table') return;
   assert.deepEqual(table.rows.map((row) => row.length), [4, 4, 5]);
   assert.deepEqual(table.rows[2]?.[0], [link('[[p|q]]', 'p', 'q')]);
+});
+
+test('web links only with urls on, and only with a safe scheme', () => {
+  const text = 'See [the docs](https://example.com/a?b=1) or https://ax.dev/x. Not [this](javascript:alert(1)) nor `https://in.code`';
+  assert.deepEqual(parseInline(text), [{ kind: 'text', text: text.slice(0, text.indexOf('`')) }, { kind: 'code', text: 'https://in.code' }]);
+  const parts = parseInline(text, { urls: true });
+  assert.deepEqual(parts.filter((p) => p.kind === 'url'), [
+    { kind: 'url', text: 'the docs', href: 'https://example.com/a?b=1' },
+    { kind: 'url', text: 'https://ax.dev/x', href: 'https://ax.dev/x' },
+  ]);
+  assert.ok(parts.some((p) => p.kind === 'text' && p.text.includes('[this](javascript:alert(1))')));
+  assert.equal(safeHref('mailto:a@b.c'), 'mailto:a@b.c');
+  assert.equal(safeHref('data:text/html,x'), null);
+  assert.equal(safeHref('javascript:alert(1)'), null);
 });

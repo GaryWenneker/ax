@@ -27,3 +27,5 @@ Turns without file changes must still be finished when useful work occurred.
 **Memory:** {{ax:memory_procedure}}
 
 {{ax:offline_procedure}}
+
+**Answer model:** when `ax preflight` prints `<ax_model_pending job=...>` (no rules yet), tell the user in one line that ax is still searching and they can say skip, keep your turn, and poll `ax preflight --model-job <job> --wait` (up to 7 s per call) until it prints the preflight; on skip run `--skip`. See `.agents/skills/ax-model-wait/SKILL.md`.

@@ -1,6 +1,6 @@
 [package]
 name = "ax-neural"
-version = "2026.3.0"
+version = "2026.13.3"
 license = "MIT"
 edition = "2021"
 description = "Required Ax Neural Intelligence. Stays on without ax.json. Does not link an ML runtime by default."
@@ -10,7 +10,13 @@ default = []
 ## Pure-Rust CPU backend (ADR 003). Still no Candle/ONNX link.
 neural-runtime = []
 ## Optional ONNX Runtime + HuggingFace tokenizer for local MiniLM (offline; model under ~/.ax/models).
-neural-ort = ["dep:ort", "dep:tokenizers", "neural-runtime"]
+neural-ort = ["dep:ort", "dep:tokenizers", "tokenizers/onig", "neural-runtime"]
+## Pure-Rust ONNX embeddings (tract + tokenizers with fancy-regex) for semantic memory
+## search with a model from `ax model pull`. No native library, no extra file to ship.
+neural-tract = ["dep:tract-onnx", "dep:tokenizers", "tokenizers/fancy-regex"]
+## The answer model: a small local model (quantized Qwen2, GGUF) that writes short answers
+## from what ax found. Pure Rust (candle): Metal on a Mac (see below), the CPU elsewhere.
+neural-answer = ["dep:candle-core", "dep:candle-nn", "dep:candle-transformers", "dep:tokenizers", "tokenizers/fancy-regex"]
 ## Retrieval experiments (query prior, code-aware discovery, recovery, learn validation).
 ## Nothing in dispatch reaches them; they build for tests and with this feature only.
 neural-lab = []
@@ -31,8 +37,20 @@ futures-util = { workspace = true }
 ## Graph, prediction and fixture harness work runs on the blocking pool.
 tokio = { workspace = true }
 ort = { version = "2.0.0-rc.10", optional = true, default-features = false, features = ["download-binaries", "ndarray", "std", "tls-rustls"] }
-tokenizers = { version = "0.23", optional = true, default-features = false, features = ["onig"] }
+tokenizers = { version = "0.23", optional = true, default-features = false }
+tract-onnx = { version = "0.23.11", optional = true }
+candle-core = { version = "0.11.1", optional = true, default-features = false }
+candle-transformers = { version = "0.11.1", optional = true, default-features = false }
+candle-nn = { version = "0.11.1", optional = true, default-features = false }
+## Model downloads for semantic search (`ax model pull`), checked with SHA-256.
+reqwest = { workspace = true }
+sha2 = "0.11"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+## On a Mac the answer model runs on the GPU (Metal): several times faster than the CPU.
+## Same optional crates as above; `neural-answer` turns them on, this adds Metal.
+candle-core = { version = "0.11.1", optional = true, default-features = false, features = ["metal"] }
+candle-nn = { version = "0.11.1", optional = true, default-features = false, features = ["metal"] }
+candle-transformers = { version = "0.11.1", optional = true, default-features = false, features = ["metal"] }
 ## Reads process RSS with proc_pidinfo instead of spawning `ps`.
 libc = "0.2"

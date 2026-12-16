@@ -40,6 +40,8 @@ In a folder that is already an ax project (it has `.ax/` or `ax.json`), the inst
 
 ## Agent loop
 
+![ax tool --list in a terminal](/screenshots/cli-tool-list.png)
+
 ```bash
 SESSION=$(ax session start --json | jq -r .session)
 TURN=$(printf '%s' "$PROMPT" | ax turn begin --session "$SESSION" --prompt-stdin --json | jq -r .turnId)
@@ -50,7 +52,7 @@ printf '%s' '{"outcome":"…","decisions":[]}' \
 
 ### Session binding
 
-Every agent-facing CLI command is bound to a registered session before it runs, just like an MCP chat, so **Logging**, **Sessions**, the call log, activity and session events fill without extra flags. The session is, in order: `--session <id>`, `AX_SESSION`, the turn an IDE hook opened, the project's current CLI session (`.ax/cli-session.json`, reused while it was used in the last 4 hours — `AX_CLI_SESSION_IDLE_MINUTES`), or a new one. Its id is printed in `<ax_chat session=…>` and by `ax turn begin`. The shortest loop is therefore:
+Every agent-facing CLI command is bound to a registered session before it runs, just like an MCP chat, so **Logging**, **Sessions**, the call log, activity and session events fill without extra flags. The session is, in order: `--session <id>`, `AX_SESSION`, the turn an IDE hook opened, the project's current CLI session (`.ax/cli-session.json`, reused while it was used in the last 4 hours — `AX_CLI_SESSION_IDLE_MINUTES`), or a new one. A `--session` or `AX_SESSION` id that was never issued in this project is refused (`session not found in this project`) by every command except `ax preflight` and `ax session start`, which may name a new one. Its id is printed in `<ax_chat session=…>` and by `ax turn begin`. The shortest loop is therefore:
 
 ```bash
 printf '%s' "$PROMPT" | ax turn begin --prompt-stdin --json   # opens a turn in the current session
@@ -108,5 +110,6 @@ ax doctor --mode cli --json
 
 - [CLI reference — sessions & turns](/reference/cli/#sessions-turns--cli-only-parity)
 - [Policy Engine](/guides/policy-engine/)
+- [Agent hooks](/guides/agent-hooks/) — the hooks a CLI-only install adds, and how to leave them out
 - [MCP Logging & Quality](/guides/mcp-quality/)
 - Repo guide: [`docs/CLI_ONLY.md`](https://github.com/GaryWenneker/ax/blob/main/docs/CLI_ONLY.md)

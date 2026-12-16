@@ -564,6 +564,254 @@ pub async fn search(
     Ok(matches)
 }
 
+/// Explicit recall, as `ax recall` and `ax_recall` run it.
+///
+/// With a query it is [`search`], plus the turns that match: preflight never
+/// injects a turn, but a person who asks with the words of an earlier request
+/// is asking for that turn, and a turn of last week is in neither the
+/// injectable set nor the archive. Curated memories come first; turns take up
+/// to a third of the answer. `filter` then applies to both.
+///
+/// Without a query, cue or id, a `filter` that names a session or a turn lists
+/// the memories written there, newest first.
+pub async fn recall_explicit(
+    pool: &SqlitePool,
+    request: &SearchRequest,
+    filter: &crate::types::MemoryFilter,
+) -> Result<Vec<MemoryMatch>, AxError> {
+    let limit = request.limit.max(1);
+    let named = request.id.as_deref().is_some_and(|id| !id.is_empty())
+        || request.cue.as_deref().is_some_and(|cue| !cue.is_empty());
+    if !named
+        && request.query.trim().is_empty()
+        && filter.session.is_none()
+        && filter.turn.is_none()
+    {
+        // No query and no session: a file names what to list.
+        let Some(file) = filter.file.as_deref().filter(|f| !f.trim().is_empty()) else {
+            return Ok(Vec::new());
+        };
+        let rows = store::memories_with_file(pool, file, (limit * 20).max(200)).await?;
+        let mut matches: Vec<MemoryMatch> = rows
+            .into_iter()
+            .map(|memory| MemoryMatch {
+                memory,
+                score: 1.0,
+                why: None,
+            })
+            .collect();
+        // Without a kind, the turns that changed the file: the history of a file.
+        let rest = crate::types::MemoryFilter {
+            file: None,
+            kind: filter.kind.clone().or_else(|| Some("turn".into())),
+            ..filter.clone()
+        };
+        store::apply_memory_filter(pool, &mut matches, &rest).await?;
+        matches.truncate(limit);
+        return Ok(matches);
+    }
+    if !named && request.query.trim().is_empty() {
+        let rows = store::memories_of(
+            pool,
+            filter.session.as_deref(),
+            filter.turn.as_deref(),
+            limit,
+        )
+        .await?;
+        let mut matches: Vec<MemoryMatch> = rows
+            .into_iter()
+            .map(|memory| MemoryMatch {
+                memory,
+                score: 1.0,
+                why: None,
+            })
+            .collect();
+        // The session and turn are answered by the listing itself; the other
+        // filters (kind, since, ...) still narrow it.
+        let rest = crate::types::MemoryFilter {
+            session: None,
+            turn: None,
+            ..filter.clone()
+        };
+        store::apply_memory_filter(pool, &mut matches, &rest).await?;
+        return Ok(matches);
+    }
+    // A period or a file narrows a ranking: rank many more first so that the
+    // filter still leaves `limit` of them.
+    let narrowing = filter.since.is_some()
+        || filter.until.is_some()
+        || filter.file.is_some()
+        || filter.symbol.is_some();
+    let mut matches = if narrowing && !named {
+        let mut wide = request.clone();
+        wide.limit = (limit * 20).clamp(200, 1000);
+        search(pool, &wide).await?
+    } else {
+        search(pool, request).await?
+    };
+    // A period lists every memory of it that holds the query's words, after the
+    // ranked ones.
+    if !named && (filter.since.is_some() || filter.until.is_some()) {
+        let words: Vec<String> = request
+            .query
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_lowercase)
+            .take(12)
+            .collect();
+        if !words.is_empty() {
+            let floor = matches.iter().map(|m| m.score).fold(0.0_f64, f64::min);
+            for id in store::ids_in_period_holding(pool, &words, filter.since, filter.until, 500)
+                .await
+                .unwrap_or_default()
+            {
+                if matches.iter().any(|m| m.memory.id == id) {
+                    continue;
+                }
+                if let Some(memory) = store::get(pool, &id).await? {
+                    matches.push(MemoryMatch {
+                        memory,
+                        score: floor,
+                        why: None,
+                    });
+                }
+            }
+        }
+    }
+    store::apply_memory_filter(pool, &mut matches, filter).await?;
+    if narrowing && !named {
+        matches.truncate(limit);
+    }
+    if named || request.depth == Depth::Backup {
+        return Ok(matches);
+    }
+    let slots = limit.div_ceil(3);
+    // A filter may leave few of the best turns: rank more of them first.
+    let mut turns = store::recall_turns(pool, &request.query, (slots * 4).max(40)).await?;
+    turns.retain(|turn| !matches.iter().any(|m| m.memory.id == turn.memory.id));
+    store::apply_memory_filter(pool, &mut turns, filter).await?;
+    turns.truncate(slots);
+    matches.truncate(limit - turns.len().min(limit));
+    matches.extend(turns);
+    // A memory that holds a whole phrase word for word is what was asked for:
+    // it comes first, whatever the ranking of its separate words says.
+    let phrase = request.query.trim();
+    // A commit id is asked for word for word too: the turn and the commit memory name it.
+    let commit_id = (7..=40).contains(&phrase.len())
+        && phrase.chars().all(|c| c.is_ascii_hexdigit())
+        && phrase.chars().any(|c| c.is_ascii_digit());
+    if matches!(request.depth, Depth::Hot | Depth::Archive)
+        && (commit_id || (phrase.chars().count() >= 12 && phrase.contains(' ')))
+    {
+        let top = matches.iter().map(|m| m.score).fold(0.0_f64, f64::max);
+        let mut first = Vec::new();
+        let mut holding = store::ids_holding(pool, phrase, limit)
+            .await
+            .unwrap_or_default();
+        // A full commit id is written short in a turn or a commit memory: the
+        // first seven characters are what git prints.
+        if commit_id && phrase.len() > 7 {
+            for id in store::ids_holding(pool, &phrase[..7], limit)
+                .await
+                .unwrap_or_default()
+            {
+                if !holding.contains(&id) {
+                    holding.push(id);
+                }
+            }
+        }
+        for id in holding {
+            let found = match matches.iter().position(|m| m.memory.id == id) {
+                Some(at) => Some(matches.remove(at)),
+                None => store::get(pool, &id).await?.map(|memory| MemoryMatch {
+                    memory,
+                    score: top,
+                    why: None,
+                }),
+            };
+            first.extend(found);
+        }
+        store::apply_memory_filter(pool, &mut first, filter).await?;
+        first.extend(matches);
+        matches = first;
+        matches.truncate(limit);
+    }
+    // A number or id in the query tells memories apart that share every other
+    // word: the memories that hold all the query's words come first.
+    // Only a short query: a pasted document is not a lookup by number, and one
+    // SQL term per word of it would exceed what SQLite accepts.
+    const WORDS_MAX: usize = 12;
+    let mut words: Vec<String> = Vec::new();
+    for word in phrase
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+    {
+        if !words.contains(&word) {
+            words.push(word);
+        }
+        if words.len() > WORDS_MAX {
+            break;
+        }
+    }
+    if request.depth == Depth::Hot
+        && (2..=WORDS_MAX).contains(&words.len())
+        && words
+            .iter()
+            .any(|word| word.chars().any(|c| c.is_ascii_digit()))
+    {
+        let top = matches.iter().map(|m| m.score).fold(0.0_f64, f64::max);
+        let mut first = Vec::new();
+        // The ranked answer stands when this extra look fails.
+        let holding = store::ids_holding_words(pool, &words, limit)
+            .await
+            .unwrap_or_default();
+        for id in holding {
+            let found = match matches.iter().position(|m| m.memory.id == id) {
+                Some(at) => Some(matches.remove(at)),
+                None => store::get(pool, &id).await?.map(|memory| MemoryMatch {
+                    memory,
+                    score: top,
+                    why: None,
+                }),
+            };
+            first.extend(found);
+        }
+        store::apply_memory_filter(pool, &mut first, filter).await?;
+        first.extend(matches);
+        matches = first;
+        matches.truncate(limit);
+    }
+    Ok(matches)
+}
+
+/// `matches` as JSON, each with the `sessionId` and `turnId` it was written in
+/// when it has them, so a recalled memory leads back to its session and turn.
+pub async fn matches_with_origin(
+    pool: &SqlitePool,
+    matches: &[MemoryMatch],
+) -> Result<Vec<serde_json::Value>, AxError> {
+    let ids: Vec<String> = matches.iter().map(|m| m.memory.id.clone()).collect();
+    let origins = store::origins(pool, &ids).await?;
+    Ok(matches
+        .iter()
+        .map(|m| {
+            let mut value = serde_json::to_value(m).unwrap_or(serde_json::Value::Null);
+            if let (Some(map), Some((session, turn))) =
+                (value.as_object_mut(), origins.get(&m.memory.id))
+            {
+                if !session.is_empty() {
+                    map.insert("sessionId".into(), serde_json::json!(session));
+                }
+                if !turn.is_empty() {
+                    map.insert("turnId".into(), serde_json::json!(turn));
+                }
+            }
+            value
+        })
+        .collect())
+}
+
 async fn search_backups(
     pool: &SqlitePool,
     query: &str,
@@ -785,33 +1033,48 @@ pub async fn prompt_cues(
     for (cue, count) in counts {
         document_frequency.insert(cue, count);
     }
-    let mut best = std::collections::BTreeMap::<String, f64>::new();
+    // Per memory: its best score and the cue (with its source) that gave it.
+    let mut best = std::collections::BTreeMap::<String, (f64, String, String)>::new();
     for (id, source, cue) in rows {
         let score = cue_match_score(&source, document_frequency.get(&cue).copied().unwrap_or(1));
         best.entry(id)
             .and_modify(|current| {
-                if score > *current {
-                    *current = score;
+                if score > current.0 {
+                    *current = (score, source.clone(), cue.clone());
                 }
             })
-            .or_insert(score);
+            .or_insert((score, source, cue));
     }
-    let mut ranked: Vec<(String, f64)> = best.into_iter().collect();
-    ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    let mut ranked: Vec<(String, (f64, String, String))> = best.into_iter().collect();
+    ranked.sort_by(|a, b| b.1 .0.total_cmp(&a.1 .0).then(a.0.cmp(&b.0)));
     ranked.truncate(limit);
     let mut hits = Vec::new();
-    for (id, score) in ranked {
+    for (id, (score, source, cue)) in ranked {
         if let Some(memory) = store::get(pool, &id).await? {
             if memory.enabled && injectable(&memory) {
                 hits.push(MemoryMatch {
                     memory,
                     score,
-                    why: None,
+                    // `cue:trigger` tells preflight's relevance gate the prompt
+                    // named this memory on purpose (see [`is_trigger_hit`]).
+                    why: Some(crate::fusion::WhyRecalled {
+                        signals: vec![format!("cue:{source}")],
+                        matched_terms: vec![cue],
+                        ..Default::default()
+                    }),
                 });
             }
         }
     }
     Ok(hits)
+}
+
+/// Whether the prompt named this memory by one of its trigger cues: such a
+/// hit is always sent, whatever a relevance score says.
+pub fn is_trigger_hit(hit: &MemoryMatch) -> bool {
+    hit.why
+        .as_ref()
+        .is_some_and(|why| why.signals.iter().any(|s| s == "cue:trigger"))
 }
 
 fn cue_match_score(source: &str, document_frequency: i64) -> f64 {
@@ -1250,6 +1513,13 @@ pub async fn capture_graph_episodes(pool: &SqlitePool) -> Result<usize, AxError>
     Ok(written)
 }
 
+/// Episodes already written under one base id: the base itself and its
+/// `base-N` copies. A range on the primary key, not `LIKE 'base-%'`: `LIKE`
+/// cannot use the BINARY index, so it scanned every memory once per changed
+/// symbol and made a large sync take minutes (`-` is 0x2D, `.` is 0x2E).
+const EARLIER_EPISODES_SQL: &str =
+    "SELECT COUNT(*) FROM memories WHERE id = ?1 OR (id >= ?2 AND id < ?3)";
+
 async fn write_graph_episode(
     conn: &mut sqlx::SqliteConnection,
     symbol_id: &str,
@@ -1264,13 +1534,13 @@ async fn write_graph_episode(
         "graph-{}",
         stable_id(&format!("{symbol_id}|{change}|{fingerprint}"))
     );
-    let earlier: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM memories WHERE id = ? OR id LIKE ?")
-            .bind(&base)
-            .bind(format!("{base}-%"))
-            .fetch_one(&mut *conn)
-            .await
-            .map_err(|e| db_err_at(db_path.as_deref(), e))?;
+    let earlier: i64 = sqlx::query_scalar(EARLIER_EPISODES_SQL)
+        .bind(&base)
+        .bind(format!("{base}-"))
+        .bind(format!("{base}."))
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(|e| db_err_at(db_path.as_deref(), e))?;
     let memory_id = if earlier == 0 {
         base
     } else {
@@ -1525,6 +1795,7 @@ pub async fn archive_history(
             outcome: Some(hit.memory.body.chars().take(600).collect()),
             files: hit.memory.files,
             commits: vec![],
+            commits_after: Vec::new(),
             request_id: None,
         });
     }
@@ -1689,4 +1960,96 @@ pub fn files_overlap(open: &[String], memory_files: &[String]) -> bool {
             .iter()
             .any(|stored| stored == file || stored.ends_with(file) || file.ends_with(stored))
     })
+}
+
+#[cfg(test)]
+mod episode_id_tests {
+    use super::*;
+
+    async fn open_db(dir: &std::path::Path) -> ax_db::Database {
+        ax_db::Database::open(&dir.join("ax.db")).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn earlier_episode_count_searches_the_primary_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open_db(dir.path()).await;
+        let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "EXPLAIN QUERY PLAN {EARLIER_EPISODES_SQL}"
+        )))
+        .bind("graph-0123456789abcdef")
+        .bind("graph-0123456789abcdef-")
+        .bind("graph-0123456789abcdef.")
+        .fetch_all(db.pool())
+        .await
+        .unwrap();
+        let detail = plan
+            .iter()
+            .map(|row| row.3.as_str())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(
+            detail.contains("SEARCH") && !detail.contains("SCAN"),
+            "the count must use the primary key, not scan every memory: {detail}"
+        );
+    }
+
+    /// Each graph episode replaces its cues by memory id; on a key of
+    /// (cue, memory_id) that scanned every cue without its own index.
+    #[tokio::test]
+    async fn replacing_a_memorys_cues_searches_by_memory_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open_db(dir.path()).await;
+        let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(
+            "EXPLAIN QUERY PLAN DELETE FROM memory_cues WHERE memory_id = ? AND source != 'trigger'",
+        )
+        .bind("graph-0123456789abcdef")
+        .fetch_all(db.pool())
+        .await
+        .unwrap();
+        let detail = plan
+            .iter()
+            .map(|row| row.3.as_str())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(
+            detail.contains("idx_memory_cues_memory"),
+            "uses the memory_id index: {detail}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_repeated_episode_gets_the_next_suffix() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open_db(dir.path()).await;
+        ensure_vec_table(db.pool()).await.unwrap();
+        let mut conn = db.pool().acquire().await.unwrap();
+        for _ in 0..3 {
+            write_graph_episode(
+                &mut conn, "sym-1", "changed", "save", "function", "src/a.rs", "fp",
+            )
+            .await
+            .unwrap();
+        }
+        // Another base that shares the prefix must not be counted.
+        write_graph_episode(
+            &mut conn, "sym-10", "changed", "save", "function", "src/a.rs", "fp",
+        )
+        .await
+        .unwrap();
+        let base = format!("graph-{}", stable_id("sym-1|changed|fp"));
+        let mut ids: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM memories WHERE kind = 'graph_diff' AND id >= ? AND id < ?",
+        )
+        .bind(&base)
+        .bind(format!("{base}/"))
+        .fetch_all(&mut *conn)
+        .await
+        .unwrap();
+        ids.sort();
+        assert_eq!(
+            ids,
+            vec![base.clone(), format!("{base}-2"), format!("{base}-3")]
+        );
+    }
 }

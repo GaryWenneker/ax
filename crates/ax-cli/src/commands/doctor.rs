@@ -22,9 +22,21 @@ pub enum DoctorMode {
     All,
 }
 
-pub async fn run(mode: DoctorMode, path: Option<String>, json: bool) -> Result<(), String> {
+pub async fn run(
+    mode: DoctorMode,
+    path: Option<String>,
+    json: bool,
+    fix: bool,
+) -> Result<(), String> {
     let root = resolve_project_root(path);
     let mut checks = Vec::new();
+    if fix {
+        for action in self_repair(&root).await {
+            if !json {
+                println!("fixed: {action}");
+            }
+        }
+    }
 
     checks.push(check(
         "cli_version",
@@ -107,11 +119,26 @@ pub async fn run(mode: DoctorMode, path: Option<String>, json: bool) -> Result<(
             },
         )
         .await;
+        let transient_only = !integrity.findings.is_empty()
+            && integrity
+                .findings
+                .iter()
+                .all(|finding| ax_db::integrity::is_transient(&finding.code));
         if integrity.ok {
             checks.push(check(
                 "database_integrity",
                 "operational",
                 "quick check passed".into(),
+                None,
+            ));
+        } else if transient_only {
+            // A write-ahead log with frames, or a server writing, is how a
+            // database in use looks; it is not damage.
+            checks.push(check(
+                "database_integrity",
+                "operational",
+                "quick check passed; the write-ahead log is checkpointed when the servers are idle"
+                    .into(),
                 None,
             ));
         } else {
@@ -130,6 +157,8 @@ pub async fn run(mode: DoctorMode, path: Option<String>, json: bool) -> Result<(
         }
         if let Ok(db) = ax_db::Database::open(&project_db).await {
             let mine = ax_db::builds::current_build_stamp(env!("CARGO_PKG_VERSION"));
+            // A server that has exited is no longer reported.
+            let _ = ax_db::builds::prune_exited(db.pool()).await;
             match ax_db::builds::mcp_stamps(db.pool()).await {
                 Ok(rows) => {
                     let lines = ax_db::builds::stale_mcp_lines(&mine, &rows);
@@ -145,7 +174,10 @@ pub async fn run(mode: DoctorMode, path: Option<String>, json: bool) -> Result<(
                             "mcp_builds",
                             "degraded",
                             lines.join(" "),
-                            Some("Restart the MCP server in Cursor".into()),
+                            Some(format!(
+                                "Restart the MCP server in {}, or reload its window",
+                                agent_name()
+                            )),
                         ));
                     }
                 }
@@ -159,6 +191,9 @@ pub async fn run(mode: DoctorMode, path: Option<String>, json: bool) -> Result<(
             db.close().await;
         }
     }
+
+    checks.push(last_turn_check(&root).await);
+    checks.push(statusline_check());
 
     match ax_usage::load_cache_status(None).await.context_error {
         None => checks.push(check(
@@ -308,6 +343,35 @@ pub async fn run(mode: DoctorMode, path: Option<String>, json: bool) -> Result<(
         }
     }
     Ok(())
+}
+
+/// Claude Code's status line: `ax statusline` records Claude's plan limits.
+/// Off by choice is fine; not set or another command is a hint, not a failure.
+fn statusline_check() -> serde_json::Value {
+    use ax_installer::statusline::{self, StatuslineState};
+    let (Some(settings), Some(config)) = (
+        statusline::claude_settings_path(),
+        statusline::config_path(),
+    ) else {
+        return check("statusline", "skipped", "no home directory".into(), None);
+    };
+    let state = statusline::state(
+        &settings,
+        &config,
+        &ax_installer::ax_command::current().path,
+    );
+    let detail = super::statusline::describe(&state);
+    match state {
+        StatuslineState::Ax { .. } => check("statusline", "operational", detail, None),
+        StatuslineState::OptedOut { .. } => check("statusline", "skipped", detail, None),
+        StatuslineState::Unreadable(_) => check("statusline", "degraded", detail, None),
+        StatuslineState::NotSet | StatuslineState::Other(_) => check(
+            "statusline",
+            "restricted",
+            detail,
+            Some("ax statusline install".into()),
+        ),
+    }
 }
 
 fn check(id: &str, status: &str, detail: String, repair: Option<String>) -> serde_json::Value {
@@ -891,6 +955,147 @@ async fn feature_checks(root: &std::path::Path) -> Vec<serde_json::Value> {
         },
     );
     out
+}
+
+/// The agent this command runs under, for a repair text: Copilot in VS Code,
+/// Cursor, Claude Code, or a generic name when it cannot be told.
+fn agent_name() -> &'static str {
+    match ax_usage::detect_cli_agent().as_deref() {
+        Some("cursor") => "Cursor",
+        Some("claude") => "Claude Code",
+        Some("copilot") | Some("vscode") => "VS Code (Copilot)",
+        Some("codex") => "Codex",
+        _ if std::env::var_os("TERM_PROGRAM").is_some_and(|v| v == "vscode") => "VS Code (Copilot)",
+        _ => "your editor or agent (Cursor, VS Code, Claude Code)",
+    }
+}
+
+/// Days without a recorded turn after which hooks that are installed are
+/// reported: a hook that fails silently shows up here.
+const TURN_SILENCE_DAYS: i64 = 3;
+
+/// Whether agent turns are still recorded while turn hooks are installed.
+async fn last_turn_check(root: &std::path::Path) -> serde_json::Value {
+    let home = ax_utils::paths::home_dir().unwrap_or_default();
+    let hooked = std::fs::read_to_string(home.join(".claude").join("settings.json"))
+        .is_ok_and(|t| t.contains("turn-hook start"))
+        || home.join(".copilot").join("hooks").join("ax.json").exists()
+        || std::fs::read_to_string(home.join(".cursor").join("hooks.json"))
+            .is_ok_and(|t| t.contains("turn-hook"));
+    if !hooked {
+        return check(
+            "turn_hooks",
+            "operational",
+            "no agent turn hooks are installed".into(),
+            None,
+        );
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64);
+    // The project's log first, then the home fallback older hooks wrote to.
+    let mut logs = super::turn_hook::hook_error_logs(root);
+    if logs.is_empty() {
+        logs.push(super::turn_hook::hook_error_log_path(Some(root)));
+    }
+    let errors = logs
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect::<Vec<_>>()
+        .join(" and ");
+    match ax_usage::last_turn_started(root).await {
+        Some(at) if now - at < TURN_SILENCE_DAYS * 86_400_000 => check(
+            "turn_hooks",
+            "operational",
+            format!("last turn recorded {} h ago", (now - at) / 3_600_000),
+            None,
+        ),
+        None => check(
+            "turn_hooks",
+            "operational",
+            "turn hooks are installed; this project has no recorded turn yet".into(),
+            None,
+        ),
+        Some(at) => check(
+            "turn_hooks",
+            "degraded",
+            format!(
+                "turn hooks are installed, but no turn was recorded for {} days",
+                (now - at) / 86_400_000
+            ),
+            Some(match super::turn_hook::last_hook_error(root) {
+                Some(last) => format!(
+                    "See {errors} for what the hooks could not record (latest: {last}), then run ax install for your agent"
+                ),
+                None => format!(
+                    "See {errors} for what the hooks could not record, then run ax install for your agent"
+                ),
+            }),
+        ),
+    }
+}
+
+/// Session ids that hook tests leave behind (`copilot-hooktest`, …).
+fn is_hook_test_session(id: &str) -> bool {
+    id.contains("hooktest")
+}
+
+/// The repairs ax can make on its own, without stopping a server or touching
+/// anything the user wrote. Run by `ax doctor --fix` and by `ax init --all`
+/// (which the installers run), so an install leaves a project green. Returns
+/// what was changed.
+pub async fn self_repair(root: &std::path::Path) -> Vec<String> {
+    let mut done = Vec::new();
+    let project_db = root.join(".ax").join("ax.db");
+    if project_db.is_file() {
+        if let Ok(db) = ax_db::Database::open(&project_db).await {
+            if let Ok(n) = ax_db::builds::prune_exited(db.pool()).await {
+                if n > 0 {
+                    done.push(format!(
+                        "removed {n} MCP server record(s) of processes that have exited"
+                    ));
+                }
+            }
+            // Leaves the log alone while a server is writing.
+            let _ = ax_db::checkpoint_truncate_nowait(db.pool()).await;
+            db.close().await;
+        }
+    }
+    if let Ok(sessions) = ax_usage::list_sessions(root, &ax_usage::SessionFilter::default()).await {
+        for id in sessions
+            .into_iter()
+            .filter(|s| is_hook_test_session(&s.session_id) && s.stored_status == "completed")
+            .map(|s| s.session_id)
+        {
+            if matches!(ax_usage::delete_session(root, &id).await, Ok(true)) {
+                done.push(format!("deleted the hook test session {id}"));
+            }
+        }
+    }
+    if root.join(".ax").is_dir() {
+        // The project belongs in the recent list the admin shows.
+        let _ = ax_agent::config::touch_recent_project(root, true);
+    }
+    if let Ok(report) = ax_installer::targets::refresh_agent_hooks() {
+        let mut paths: Vec<String> = report
+            .files
+            .into_iter()
+            .filter(|f| {
+                matches!(
+                    f.action,
+                    ax_installer::report::FileAction::Created
+                        | ax_installer::report::FileAction::Updated
+                )
+            })
+            .map(|f| f.path.display().to_string())
+            .collect();
+        paths.sort();
+        paths.dedup();
+        for path in paths {
+            done.push(format!("agent hooks written again: {path}"));
+        }
+    }
+    done
 }
 
 #[cfg(test)]

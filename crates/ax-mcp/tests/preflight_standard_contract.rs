@@ -108,22 +108,30 @@ async fn wire_preflight_preserves_cold_warm_reset_delivery() {
     let _env = env_shared().await;
     let (dir, _ax) = fixture().await;
     let mut engine = McpEngine::with_project_root(dir.path().to_path_buf());
+    // Bodies are withheld only for the caller that passes its marker back;
+    // a reset brings them again even with that marker.
+    let mut ctx = Value::Null;
     for (reset, expected_source, value) in [
         (false, true, json!("ste-inspired")),
         (false, false, json!(null)),
         (true, true, json!("unknown")),
     ] {
+        let mut args = json!({"session":"wire-standard", "textStyle":value, "context_reset":reset});
+        if ctx.is_string() {
+            args["ctx"] = ctx.clone();
+        }
         let out = handle_request(
             &mut engine,
             "tools/call",
-            json!({"name":"ax_preflight", "arguments": {
-                "session":"wire-standard", "textStyle":value, "context_reset":reset
-            }}),
+            json!({"name":"ax_preflight", "arguments": args}),
         )
         .await
         .result
         .unwrap();
         assert_eq!(out["isError"], false);
+        let text = out["content"][0]["text"].as_str().unwrap();
+        let start = text.find("<ax_ctx id=\"").expect("ctx marker") + "<ax_ctx id=\"".len();
+        ctx = json!(text[start..].split('"').next().unwrap());
         let text = out["content"][0]["text"].as_str().unwrap();
         assert_standard(&out["structuredContent"], text);
         assert_eq!(text.contains(POLICY), expected_source);

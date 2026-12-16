@@ -65,11 +65,13 @@ async fn send(app: &Router, method: &str, path: &str, headers: &[(&str, &str)], 
     for (k, v) in headers {
         req = req.header(*k, *v);
     }
-    let res = app
-        .clone()
-        .oneshot(req.body(Body::from(body.to_string())).unwrap())
-        .await
-        .unwrap();
+    let mut req = req.body(Body::from(body.to_string())).unwrap();
+    // The person at this computer: global pages are theirs to change while
+    // web sign-in is off (see `tests/global_policy_guard.rs` for everybody else).
+    let peer: std::net::SocketAddr = "127.0.0.1:50000".parse().unwrap();
+    req.extensions_mut()
+        .insert(axum::extract::ConnectInfo(peer));
+    let res = app.clone().oneshot(req).await.unwrap();
     let status = res.status();
     let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
         .await

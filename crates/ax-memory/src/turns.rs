@@ -241,9 +241,36 @@ pub async fn save_file_change_with_hunk(
 }
 
 /// Insert `record` as a `turn` memory. Returns `false` when a memory with that id exists.
+/// The memory gets the session and turn of `.ax/turns/current.json`: the chat
+/// that started a turn last in this project. A caller that knows whose turn it
+/// is (the turn hook) uses [`save_turn_of`].
 pub async fn save_turn(
     pool: &SqlitePool,
     record: &TurnRecord,
+    now_ms: i64,
+) -> Result<bool, AxError> {
+    insert_turn(pool, record, None, now_ms).await
+}
+
+/// [`save_turn`] for the turn `turn` of chat `session`. Several chats share a
+/// project's `current.json`, so a turn that ends after another chat started
+/// one would otherwise be filed under that other chat.
+pub async fn save_turn_of(
+    pool: &SqlitePool,
+    record: &TurnRecord,
+    session: &str,
+    turn: &str,
+    now_ms: i64,
+) -> Result<bool, AxError> {
+    let owner = (!session.trim().is_empty() && !turn.trim().is_empty())
+        .then_some((session.trim(), turn.trim()));
+    insert_turn(pool, record, owner, now_ms).await
+}
+
+async fn insert_turn(
+    pool: &SqlitePool,
+    record: &TurnRecord,
+    owner: Option<(&str, &str)>,
     now_ms: i64,
 ) -> Result<bool, AxError> {
     let (vector, model) = crate::embed::embed_labeled(&format!("{} {}", record.title, record.body));
@@ -266,7 +293,20 @@ pub async fn save_turn(
     .await
     .map_err(db_err)?;
     if result.rows_affected() > 0 {
-        crate::store::stamp_current_turn(pool, &record.id).await?;
+        match owner {
+            Some((session, turn)) => {
+                sqlx::query(
+                    "UPDATE memories SET session_id = ?, turn_id = ? WHERE id = ? AND session_id = '' AND turn_id = ''",
+                )
+                .bind(session)
+                .bind(turn)
+                .bind(&record.id)
+                .execute(pool)
+                .await
+                .map_err(db_err)?;
+            }
+            None => crate::store::stamp_current_turn(pool, &record.id).await?,
+        }
         crate::store::link_follows_in_session(pool, &record.id).await?;
         crate::brain::stamp_memory(pool, &record.id, TURN_KIND, model).await?;
         if let Some(row) = crate::store::get(pool, &record.id).await? {

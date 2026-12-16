@@ -1,0 +1,97 @@
+.init-body { display: grid; gap: 16px; padding: 0 24px 24px; }
+.init-body .env-form { padding: 16px 0 0; overflow: visible; }
+.init-fields { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; gap: 14px; }
+.init-check { display: flex; align-items: center; gap: 8px; padding: 3px 0; flex-wrap: wrap; }
+.init-check input[type="checkbox"], .init-check input[type="radio"] { margin: 0; }
+.init-check--fixed { color: var(--text-muted); }
+.init-ides { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 2px 12px; padding-left: 22px; }
+.env-form .init-check .init-port { width: 10ch; flex: 0 0 auto; }
+.init-rerun { border: 1px solid var(--warn, #b45309); border-radius: 8px; padding: 8px 10px; margin-top: 6px; background: color-mix(in srgb, var(--warn) 8%, transparent); }
+.init-log { max-height: 420px; overflow: auto; border-radius: 10px; }
+.init-output, .init-commands { display: grid; gap: 8px; min-width: 0; }
+.start-ax { display: grid; gap: 10px; border: 1px solid var(--warn, #b45309); border-radius: 10px; padding: 14px 16px; margin-bottom: 16px; }
+.start-ax-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.start-ax-head strong { font-size: 15px; }
+.start-ax-folder { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.start-ax-folder .settings-input { flex: 1; min-width: 240px; }
+.start-ax pre { max-height: 220px; overflow: auto; }
+.init-sub { display: grid; gap: 4px; padding: 6px 0 0 22px; min-width: 0; }
+.init-sub .settings-input { max-width: 520px; }
+.init-warn { color: var(--warn); padding-left: 22px; }
+
+/* The folder field: a button that opens the folder picker. */
+.fp-field { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 8px 12px; border: 1px solid var(--border-hi); border-radius: 8px; background: var(--bg-input); color: var(--text-hi); text-align: left; cursor: pointer; font: inherit; }
+.fp-field:hover, .fp-field:focus-visible { border-color: var(--accent); }
+.fp-field--empty .fp-field-path { color: var(--text-dim); font-family: var(--font-text); }
+.fp-field-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fp-field-action { color: var(--accent); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; }
+.fp-icon { color: var(--accent); }
+.chip.fp-chip--ax { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+
+/* The folder picker. */
+.fp { display: grid; gap: 10px; min-width: 0; }
+.fp-bar { display: flex; align-items: center; gap: 4px; min-width: 0; padding: 4px; border: 1px solid var(--border); border-radius: 8px; }
+.fp-crumbs { display: flex; align-items: center; flex-wrap: wrap; gap: 2px; list-style: none; margin: 0; padding: 0 4px; flex: 1; min-width: 0; font-family: var(--font-mono); font-size: 12.5px; }
+.fp-crumbs li + li::before { content: '/'; color: var(--text-dim); margin: 0 4px 0 2px; }
+.fp-crumbs li:first-child:has(> [data-root]) + li::before { content: ''; margin: 0; }
+.fp-crumb { background: none; border: 0; padding: 2px 4px; border-radius: 4px; color: var(--text); font: inherit; cursor: pointer; }
+.fp-crumb:hover { background: var(--bg-hover); color: var(--text-hi); }
+.fp-crumbs [aria-current] { color: var(--text-hi); font-weight: 600; padding: 2px 4px; }
+.fp-type { margin-left: auto; white-space: nowrap; }
+.fp-goto { display: flex; gap: 8px; }
+.fp-goto .settings-input { flex: 1; }
+.fp-shortcuts { display: flex; flex-wrap: wrap; gap: 6px; }
+.fp-shortcut { cursor: pointer; font-family: var(--font-mono); font-size: 12px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fp-shortcut:hover { border-color: var(--accent); color: var(--text-hi); }
+.fp-tools { display: flex; align-items: center; gap: 12px; }
+.fp-filter { flex: 1; }
+.fp-list { height: min(46vh, 420px); overflow: auto; border: 1px solid var(--border); border-radius: 8px; padding: 4px; }
+.fp-list > .hint { padding: 12px; }
+.fp-row { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px; border: 0; border-radius: 6px; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.fp-row:hover, .fp-row:focus-visible { background: var(--bg-hover); color: var(--text-hi); }
+.fp-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fp-go { color: var(--text-dim); }
+.fp-footer { display: flex; align-items: center; gap: 8px; width: 100%; }
+.fp-current { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-hi); font-size: 13px; }
+
+/* Command output, drawn as a terminal. */
+.term { border: 1px solid var(--border-hi); border-radius: 10px; background: var(--bg); overflow: hidden; font-family: var(--font-mono); font-size: 12.5px; line-height: 1.55; }
+.term-head { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--text) 4%, transparent); }
+.term-dots { display: inline-flex; gap: 5px; }
+.term-dots i { width: 9px; height: 9px; border-radius: 50%; background: var(--border-hi); }
+.term-title { flex: 1; color: var(--text-dim); font-size: 11px; text-transform: uppercase; letter-spacing: .08em; }
+.term-body { list-style: none; margin: 0; padding: 10px 14px 12px; display: grid; gap: 3px; }
+.term-line { display: flex; align-items: baseline; gap: 8px; color: var(--text); overflow-wrap: anywhere; }
+.term-line .codicon { flex: 0 0 auto; font-size: 13px; position: relative; top: 2px; }
+.term-mark-space { width: 13px; flex: 0 0 auto; }
+.term-line--title { color: var(--text-hi); margin-bottom: 4px; }
+.term-line--title .codicon { color: var(--accent); }
+.term-line--ok .term-mark { color: var(--ok); }
+.term-line--changed .term-mark { color: var(--warn); }
+.term-line--info .term-mark { color: var(--accent); }
+.term-line--warn { color: var(--warn); }
+.term-line--error { color: var(--danger); }
+.term-line--plain { color: var(--text-dim); }
+.term-note { margin: 8px 0 4px; border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border)); border-radius: 8px; overflow: hidden; }
+.term-note-title { display: flex; align-items: center; gap: 8px; padding: 6px 10px; color: var(--accent); font-weight: 600; background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.term-note-body { display: grid; gap: 4px; padding: 8px 10px; }
+.term-cmd { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.term-cmd pre, .term-cmd .code-block { margin: 0; padding: 0; background: none; border: 0; }
+.term-comment { color: var(--text-dim); font-style: italic; }
+.term-comment::before { content: '# '; }
+.term-note-text { margin: 0; color: var(--text); }
+.term-prompt { display: flex; align-items: flex-start; gap: 8px; padding: 6px 8px; margin-bottom: 6px; border-radius: 6px; background: var(--bg-raised); }
+.term-ps { color: var(--accent); font-weight: 700; }
+.term-prompt pre, .term-prompt .code-block { margin: 0; padding: 0; background: none; border: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.term-log { color: var(--text-dim); font-size: 11.5px; opacity: .8; }
+.term-level { flex: 0 0 auto; min-width: 4.5ch; text-transform: uppercase; font-size: 10px; letter-spacing: .06em; padding: 0 4px; border-radius: 3px; border: 1px solid var(--border-hi); }
+.term-log--warn { color: var(--warn); opacity: 1; }
+.term-log--error { color: var(--danger); opacity: 1; }
+.term-done { display: flex; align-items: center; gap: 8px; margin-top: 8px; padding: 8px 10px; border-radius: 8px; color: var(--ok); font-weight: 600; background: color-mix(in srgb, var(--ok) 10%, transparent); }
+.term-done--fail { color: var(--danger); background: color-mix(in srgb, var(--danger) 10%, transparent); }
+.term-spin { display: inline-block; width: 8px; height: 14px; background: var(--accent); animation: term-blink 1s steps(2) infinite; }
+@keyframes term-blink { 50% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .term-spin { animation: none; } }
+/* What runs: the commands as a terminal prompt block. */
+.init-commands > .code-block > pre.hl, .init-commands > pre.hl { border: 1px solid var(--border-hi); border-radius: 10px; background: var(--bg); padding: 12px 14px; font-size: 12.5px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.term pre.hl { font-size: inherit; line-height: inherit; }

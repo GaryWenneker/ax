@@ -38,9 +38,10 @@ fn version_names_the_headless_build() {
         .replace("\u{1b}[36m", "")
         .replace("\u{1b}[39m", "")
         .replace("\u{1b}[0m", "");
+    // First line names the build; a second line may carry the commit stamp.
     assert_eq!(
-        plain,
-        format!("ax {} (headless)\n", env!("CARGO_PKG_VERSION"))
+        plain.lines().next().unwrap_or(""),
+        format!("ax {} (headless)", env!("CARGO_PKG_VERSION"))
     );
 }
 

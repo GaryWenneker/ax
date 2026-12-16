@@ -800,6 +800,9 @@ fn push_ref(out: &mut Vec<String>, raw: &str, strict: bool) {
     {
         return;
     }
+    if is_illustrative_path(path) {
+        return;
+    }
     let has_extension = PATH_EXTENSIONS.iter().any(|ext| path.ends_with(ext));
     let looks = if strict {
         has_extension || skill_reference_name(path).is_some()
@@ -809,6 +812,41 @@ fn push_ref(out: &mut Vec<String>, raw: &str, strict: bool) {
     if looks {
         out.push(path.to_string());
     }
+}
+
+/// A path written as an example, not a file the skill needs: it names a
+/// made-up company or placeholder folder (`com/acme/...`, `path/to/...`,
+/// `example/...`, `your-project/...`, `foo/bar`), or carries a placeholder
+/// suffix such as `:line`.
+pub fn is_illustrative_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    let parts: Vec<&str> = lower.split(['/', '\\']).collect();
+    let placeholder_part = |part: &str| {
+        let stem = part.split('.').next().unwrap_or(part);
+        matches!(
+            stem,
+            "acme"
+                | "example"
+                | "examples"
+                | "sample"
+                | "foo"
+                | "bar"
+                | "baz"
+                | "my-app"
+                | "myapp"
+                | "your-project"
+                | "yourproject"
+                | "your-app"
+                | "placeholder"
+        ) || stem.starts_with("your-")
+            || stem.starts_with("your_")
+    };
+    lower.contains("path/to/")
+        || lower.contains("path\\to\\")
+        || lower.ends_with(":line")
+        || lower.contains(":line:")
+        || lower.contains("example.com")
+        || parts.iter().any(|part| placeholder_part(part))
 }
 
 fn list_files(
@@ -863,10 +901,17 @@ fn rel_path(root: &Path, path: &Path) -> String {
         .join("/")
 }
 
+/// A finding an older audit stored that is no longer one: a missing-file
+/// warning about an illustrative example path.
+fn is_stale_finding(finding: &MechanicalFinding) -> bool {
+    finding.check == "missing-file" && is_illustrative_path(&finding.evidence)
+}
+
 pub fn needs_edit(report: &SkillAuditReport) -> bool {
     if report
         .mechanical
         .iter()
+        .filter(|finding| !is_stale_finding(finding))
         .any(|finding| finding.severity == "warn" || finding.severity == "fail")
     {
         return true;
@@ -916,7 +961,8 @@ pub fn agent_brief(report: &SkillAuditReport, file: &str) -> String {
     }
     body.push_str("Edit this file. Leave it enabled.\n");
     for finding in &report.mechanical {
-        if finding.severity == "info" && finding.check != "truncated" {
+        if (finding.severity == "info" && finding.check != "truncated") || is_stale_finding(finding)
+        {
             continue;
         }
         body.push_str(&format!(
@@ -946,32 +992,65 @@ pub fn agent_brief(report: &SkillAuditReport, file: &str) -> String {
 pub fn open_briefs(root: &Path) -> Result<String, String> {
     let mut blocks = Vec::new();
     let mut extra = Vec::new();
-    push_open(root, &mut blocks, &mut extra)?;
+    push_open(root, None, &mut blocks, &mut extra)?;
     finish_briefs(blocks, extra)
 }
 
 pub fn project_briefs(project: &Path) -> Result<String, String> {
+    project_briefs_for(project, None)
+}
+
+/// [`project_briefs`] limited to the skills and rules named in `only` (the
+/// ones a preflight matched); `None` keeps every open audit.
+pub fn project_briefs_for(project: &Path, only: Option<&[String]>) -> Result<String, String> {
     let mut blocks = Vec::new();
     let mut extra = Vec::new();
     push_open(
         &project.join(".ax").join("skill-audits"),
+        only,
         &mut blocks,
         &mut extra,
     )?;
     push_open(
         &project.join(".ax").join("rule-audits"),
+        only,
         &mut blocks,
         &mut extra,
     )?;
     finish_briefs(blocks, extra)
 }
 
-fn push_open(root: &Path, blocks: &mut Vec<String>, extra: &mut Vec<String>) -> Result<(), String> {
+/// The names of the skills and rules with an open audit (edits needed).
+pub fn open_audit_names(project: &Path) -> Vec<String> {
+    let mut names = Vec::new();
+    for dir in ["skill-audits", "rule-audits"] {
+        let root = project.join(".ax").join(dir);
+        if !root.exists() {
+            continue;
+        }
+        for report in latest_reports(&root).unwrap_or_default() {
+            if !report.candidate && needs_edit(&report) {
+                names.push(report.name);
+            }
+        }
+    }
+    names
+}
+
+fn push_open(
+    root: &Path,
+    only: Option<&[String]>,
+    blocks: &mut Vec<String>,
+    extra: &mut Vec<String>,
+) -> Result<(), String> {
     if !root.exists() {
         return Ok(());
     }
     for report in latest_reports(root)? {
         if report.candidate || !needs_edit(&report) {
+            continue;
+        }
+        if only.is_some_and(|names| !names.iter().any(|n| n.eq_ignore_ascii_case(&report.name))) {
             continue;
         }
         if blocks.len() >= 8 {
@@ -1059,6 +1138,26 @@ fn civil_from_days(z: i64) -> (i32, u32, u32) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn example_paths_are_not_missing_files() {
+        for path in [
+            "src/main/java/com/acme/billing/InvoiceService.java:line",
+            "path/to/file.rs",
+            "examples/foo/bar.ts",
+            "https://example.com/x",
+            "your-project/src/app.ts",
+        ] {
+            assert!(super::is_illustrative_path(path), "{path}");
+        }
+        for path in [
+            ".ax/policy/",
+            "crates/ax-mcp/src/tools.rs",
+            "docs/specs/x/SPEC.md",
+        ] {
+            assert!(!super::is_illustrative_path(path), "{path}");
+        }
+    }
+
     use super::*;
 
     fn write_skill(dir: &Path, body: &str) {

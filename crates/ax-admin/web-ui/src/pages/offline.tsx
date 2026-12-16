@@ -13,10 +13,12 @@ import {
 import { bytes } from '../statsModel';
 import { useQuery, useToast } from '../store/hooks';
 import Icon from '../ui/Icon';
-import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
+import { PageCard, PageEmpty, PageHero, PageShell, Skeleton, Unknown } from '../ui/Layout';
 import { Problem, useAccess } from './settingsAccess';
 import '../styles/pages/environment.css';
 import '../styles/pages/settings.css';
+import { VirtualItems } from '../ui/VirtualList';
+import { UI_LOCALE } from '../locale.ts';
 
 const STATUS_ARGS = { action: 'status' };
 const REFRESH_MS = 15_000;
@@ -25,13 +27,15 @@ const REFRESH_MS = 15_000;
 function when(iso: string | null, none = UNKNOWN): string {
   if (!iso) return none;
   const t = Date.parse(iso);
-  return Number.isNaN(t) ? iso : new Date(t).toLocaleString();
+  return Number.isNaN(t) ? iso : new Date(t).toLocaleString(UI_LOCALE);
 }
 
-function Stat({ value, label, tone }: { value: string; label: string; tone?: 'danger' | 'ok' | 'warn' | undefined }) {
+function Stat({ value, label, tone, why }: { value: string; label: string; tone?: 'danger' | 'ok' | 'warn' | undefined; why?: string | undefined }) {
+  // A value that is not known is a dash with the reason in its tooltip, never a shouted word in a figure.
+  const unknown = value === UNKNOWN;
   return (
-    <span className={`stat${tone ? ` stat--${tone}` : ''}`}>
-      <span className="stat-value num">{value}</span>
+    <span className={`stat${tone && !unknown ? ` stat--${tone}` : ''}`}>
+      <span className="stat-value num">{unknown ? <Unknown why={why ?? `${label}: ${UNKNOWN.toLowerCase()}`} /> : value}</span>
       <span className="stat-label">{label}</span>
     </span>
   );
@@ -70,7 +74,7 @@ function Dashboard({ status }: { status: OfflineStatus }) {
             <Stat value={shown(c?.conflicts ?? null)} label="conflicts" tone={(c?.conflicts ?? 0) > 0 ? 'warn' : undefined} />
             <Stat value={shown(c?.rejected ?? null)} label="rejected" tone={(c?.rejected ?? 0) > 0 ? 'danger' : undefined} />
             <Stat value={shown(c?.synced ?? null)} label="synced" tone="ok" />
-            <Stat value={age(status.oldestPendingAgeSeconds)} label="oldest pending" />
+            <Stat value={age(status.oldestPendingAgeSeconds)} label="oldest pending" why={status.counts?.pending === 0 ? 'Nothing is pending' : undefined} />
           </div>
           {status.available && (
             <div className="offline-storage" aria-label="Storage">
@@ -85,7 +89,7 @@ function Dashboard({ status }: { status: OfflineStatus }) {
             </div>
           )}
           <Meta items={[
-            ['Transport', <>MCP connected (this page) · CLI {UNKNOWN} from here</>],
+            ['Transport', <>MCP connected (this page) · CLI <Unknown why="This page cannot check the CLI: run ax offline status on the machine" /></>],
             ['Project', status.databaseProject ?? UNKNOWN],
             ['Spool', status.spool ?? 'not created'],
             ['Snapshot', status.snapshot?.present === false ? 'none yet' : status.snapshot?.ageSeconds !== null && status.snapshot ? `${age(status.snapshot.ageSeconds)} old${status.snapshot.stale ? ' (stale)' : ''}` : UNKNOWN],
@@ -351,12 +355,12 @@ function Events({ status, onChanged }: { status: OfflineStatus; onChanged: () =>
               <PageEmpty title={filterArg ? 'No event matches' : `Nothing in ${folder}/`} />
             ) : (
               <div className="admin-table-wrap">
-                <table className="admin-table offline-table">
+                <VirtualItems items={listing.events} what="events">{(shown) => (<table className="admin-table offline-table">
                   <thead>
                     <tr><th>Event</th><th>Type</th><th>Agent</th><th>Session</th><th>Plan / step</th><th>Status</th><th>Reason</th><th className="num">Age</th></tr>
                   </thead>
                   <tbody>
-                    {listing.events.map((e: EventRow) => (
+                    {shown.map((e: EventRow) => (
                       <tr
                         key={e.eventId}
                         className={`offline-row${selected === e.eventId ? ' offline-row--selected' : ''}`}
@@ -376,7 +380,7 @@ function Events({ status, onChanged }: { status: OfflineStatus; onChanged: () =>
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                </table>)}</VirtualItems>
               </div>
             )}
           </>
@@ -405,30 +409,30 @@ function AuditAndDoctor({ version }: { version: number }) {
       <PageCard title="Decisions" description="Every retry, dismissal and authorized delete, newest last (.ax/offline/resolutions.jsonl).">
         <div className="card-body">
           {audit.length === 0 ? <p className="hint">No decisions recorded yet.</p> : (
-            <ul className="calm-list offline-audit">
-              {audit.slice().reverse().map((a, i) => (
-                <li key={`${a.eventId}-${i}`} className="offline-audit-row">
+            <VirtualItems items={audit.slice().reverse()} what="decisions">{(shown, first) => (<ul className="calm-list offline-audit">
+              {shown.map((a, i) => (
+                <li key={`${a.eventId}-${first + i}`} className="offline-audit-row">
                   <Badge icon={a.action === 'apply' ? 'shield' : a.action === 'dismiss' ? 'circle-slash' : 'debug-restart'} label={a.action} tone={a.action === 'apply' ? 'warn' : undefined} />
                   <span className="mono">{a.eventId.slice(0, 13)}…</span>
                   <span className="hint">{a.from ?? '?'} → {a.to ?? '?'} · {a.actor ?? UNKNOWN} · {when(a.at)}</span>
                   {a.note && <span className="offline-audit-note">{a.note}</span>}
                 </li>
               ))}
-            </ul>
+            </ul>)}</VirtualItems>
           )}
         </div>
       </PageCard>
       <PageCard title="Doctor" description="Problems with the spool and what to do about them.">
         <div className="card-body">
           {doctor.loading && <Skeleton lines={2} />}
-          <ul className="calm-list">
-            {findings.map((f) => (
+          <VirtualItems items={findings} what="findings">{(shown) => (<ul className="calm-list">
+            {shown.map((f) => (
               <li key={`${f.code}-${f.detail}`} className="offline-audit-row">
                 <Badge icon={f.level === 'error' ? 'error' : f.level === 'warn' ? 'warning' : 'info'} label={f.code} tone={f.level === 'error' ? 'danger' : f.level === 'warn' ? 'warn' : 'info'} />
                 <span>{f.detail}</span>
               </li>
             ))}
-          </ul>
+          </ul>)}</VirtualItems>
         </div>
       </PageCard>
     </>
@@ -455,10 +459,10 @@ function Clients() {
             <p className="hint"><Icon name="question" /> A client that never uploaded is not listed: its state is {UNKNOWN}, not empty.</p>
             {clients.length > 0 && (
               <div className="admin-table-wrap">
-                <table className="admin-table">
+                <VirtualItems items={clients} what="clients">{(clientRows) => (<table className="admin-table">
                   <thead><tr><th>Client</th><th>State</th><th>Reported</th><th className="num">Pending</th><th className="num">Conflicts</th><th className="num">Rejected</th><th className="num">Oldest pending</th><th className="num">Uploads</th></tr></thead>
                   <tbody>
-                    {clients.map((c) => (
+                    {clientRows.map((c) => (
                       <tr key={c.clientId}>
                         <td><span className="mono">{c.clientId}</span>{c.label && <span className="hint"> {c.label}</span>}</td>
                         <td><Badge icon={c.state === 'RECENT' ? 'pass' : 'history'} label={c.state} tone={c.state === 'RECENT' ? 'ok' : 'info'} /></td>
@@ -471,7 +475,7 @@ function Clients() {
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                </table>)}</VirtualItems>
               </div>
             )}
           </>
@@ -556,6 +560,7 @@ function Settings({ onChanged }: { onChanged: () => void }) {
           {groups.map(([group, label]) => (
             <fieldset key={group} className="admin-fieldset offline-settings-group">
               <legend className="offline-sub">{label}</legend>
+              {/* fixed-list: the settings of one group, defined in the code */}
               {SETTINGS.filter((d) => d.group === group).map((def) => (
                 <SettingRow key={def.key} def={def} value={valueOf(def.key)} fromUser={settings.userKeys.includes(def.key)}
                   error={errors[def.key] ?? null} onChange={(v) => setDraft((d) => ({ ...d, [def.key]: v }))} />

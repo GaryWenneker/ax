@@ -5,6 +5,12 @@ use ax_utils::errors::AxError;
 
 pub const LAST_FULL_SYNC_METADATA_KEY: &str = "last_full_sync";
 
+/// When a sync or index last compared the index with the files on disk, also
+/// when it found nothing to change. `GraphStats::last_updated` is the newest
+/// node write, so an index of a checkout nobody edited looked stale although
+/// every sync confirmed it current.
+pub const LAST_INDEX_CHECK_METADATA_KEY: &str = "last_index_check";
+
 /// Match the global-sync TypeScript policy: weekly full rebuild at most.
 const FULL_REBUILD_INTERVAL_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
@@ -37,5 +43,20 @@ impl QueryBuilder {
     pub async fn record_full_sync(&self) -> Result<(), AxError> {
         self.set_metadata(LAST_FULL_SYNC_METADATA_KEY, &now_ms().to_string())
             .await
+    }
+
+    /// Records that a sync or index just reconciled the index with the disk.
+    pub async fn record_index_check(&self) -> Result<(), AxError> {
+        self.set_metadata(LAST_INDEX_CHECK_METADATA_KEY, &now_ms().to_string())
+            .await
+    }
+
+    /// Unix ms of the last [`Self::record_index_check`], if any.
+    pub async fn last_index_check(&self) -> Result<Option<i64>, AxError> {
+        Ok(self
+            .get_metadata(LAST_INDEX_CHECK_METADATA_KEY)
+            .await?
+            .and_then(|s| s.parse::<i64>().ok())
+            .filter(|ms| *ms > 0))
     }
 }

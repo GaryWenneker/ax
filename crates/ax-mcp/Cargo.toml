@@ -1,11 +1,12 @@
 [package]
 name = "ax-mcp"
-version = "2026.3.0"
+version = "2026.13.3"
 license = "MIT"
 edition = "2021"
 
 [dependencies]
 base64 = "0.22"
+regex = { workspace = true }
 ax-types = { workspace = true }
 ax-utils = { workspace = true }
 ax-global-db = { workspace = true }
@@ -39,6 +40,7 @@ toml = { workspace = true }
 uuid = { workspace = true }
 tracing = { workspace = true }
 ax-usage = { workspace = true }
+ax-installer = { workspace = true }
 ax-pi = { workspace = true }
 ax-sync = { workspace = true }
 ax-lsp = { workspace = true }
@@ -51,6 +53,8 @@ sha2 = "0.11"
 hex = "0.4"
 blake3 = { workspace = true }
 axum = "0.8"
+notify = { workspace = true }
+async-stream = { workspace = true }
 reqwest = { workspace = true }
 jsonwebtoken = { version = "12.0.0", features = ["aws_lc_rs"] }
 oauth2 = { version = "5", default-features = false, features = ["reqwest", "rustls-tls", "timing-resistant-secret-traits"] }
@@ -74,6 +78,9 @@ replication = ["dep:ax-replication-setup"]
 intelligence = ["dep:ax-intelligence"]
 
 [dev-dependencies]
+# The preflight retrieval eval ranks by meaning when a model is on, as the
+# shipped ax (ax-cli `semantic`) does.
+ax-neural = { workspace = true, features = ["neural-runtime", "neural-tract"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 tempfile = "3"
 serde_yaml = { workspace = true }

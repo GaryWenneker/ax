@@ -15,6 +15,7 @@ pub mod process;
 pub mod redact;
 pub mod security;
 pub mod sqlite_busy;
+pub mod stdout_tap;
 pub mod text;
 pub mod text_encoding;
 

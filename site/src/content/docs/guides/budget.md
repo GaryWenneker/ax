@@ -18,7 +18,30 @@ ax budget set --monthly 60 --currency eur --usd-per-eur 1.08 --working-days 22 -
 ax budget plan
 ```
 
-EUR converts only when `usdPerEur` is set (how many USD equal 1 EUR). Leave it unset and Ax will not invent an exchange rate.
+EUR converts only when `usdPerEur` is set (how many USD equal 1 EUR). Leave it unset and Ax will not invent an exchange rate. With a rate, ax-admin shows every amount on the Usage page in euros (dollars / `usdPerEur`); without one every amount stays in dollars, so one card never mixes $ and €.
+
+### API billing or a subscription
+
+Every cost Ax shows is an **API list price**: tokens times the catalog price of the model, per token class (input, output, cache read at the cache-read price, cache write at the cache-write price). That is money spent only when you pay per token through the API. On a plan with a fixed price (Claude Max, Cursor Pro) it is what the same calls would have cost through the API.
+
+Set `budget.billing` to say which applies:
+
+```json
+{ "budget": { "monthly": 180, "currency": "EUR", "usdPerEur": 1.08, "billing": "subscription" } }
+```
+
+- `api` (the default): list prices are spend and are compared with the budget as above.
+- `subscription`: nothing is blocked or warned for the budget. `ax_budget` answers **allow**, no budget banner is shown, and ax-admin shows the figures as what the calls are worth at API prices, with the budget as advice and without a ring.
+
+`ax_budget` `action: "set"` takes `billing: "api"` or `"subscription"`; the Edit budget form on the Usage page has the same choice.
+
+When `budget.billing` is not set, ax looks for a Claude plan on the machine: `~/.claude.json` holds the signed-in Claude Code account. ax reads only its billing type, organization type and rate-limit tier (never a token, name or address). A Pro or Max plan paid through a subscription makes billing `subscription` (ax-admin then shows what you pay and the plan's week first, and the API value and API budget below it as advice); `ax_budget` reports `billingSource: "detected"` and the plan (`Claude Max 20x`, $200 a month). A `budget.billing` you set always wins.
+
+![The Budget card names the plan found on the machine](/screenshots/ax-admin-detail-usage-budget-plan.png)
+
+### Model prices
+
+A model id from a transcript is matched to the catalog with dots and dashes in a version treated alike: Claude Code's `claude-opus-5-5` is the catalog's `anthropic/claude-opus-5.5`. Before v2026.12 that id matched the shorter `claude-opus-5` first and was priced at its higher rates (cache reads $0.50 instead of $0.20 per million tokens), which more than doubled the cost of a month of Claude Code use.
 
 Warning, critical, and hard thresholds default to 75, 90, and 100 percent. Crossing the hard limit returns **deny** from `ax_budget`. That tool sets `enforced: false`. Ax does not block the provider HTTP call. An integration can refuse to start a turn when it sees deny.
 
@@ -53,10 +76,11 @@ ax budget reset --project --undo
 A reset restarts the comparison with the budget from that moment. Spend from earlier in the month is no longer counted against the budget, so the percentage, the amount left, the projection and the allow, warn or deny decision start again from zero. Use it when the month's figure no longer says anything, for example after raising the budget or after a one-off expensive job.
 
 - Nothing is deleted. `ax costs`, the savings figures and every usage row stay as they are; only the budget lines of `ax costs` follow the reset.
-- The moment is stored as `budget.resetAt` (Unix milliseconds) in `~/.ax/config.json`, or in the project's `ax.json` with `--project`. No other key changes.
+- The moment is stored as `budget.resetAt` (Unix milliseconds) in `~/.ax/config.json`, or with `--project` in the project's own `.ax/settings.json` (in `ax.json` when the project has no `.ax`). No other key changes. The budget is personal: see [Personal settings](/getting-started/configuration/#personal-settings-axsettingsjson).
 - `--undo` removes it, and the whole month counts again.
 - A reset lasts until the end of its month. From the first day of the next month it has no effect.
 - The projection uses the working days since the reset, not the whole month.
+- Weekend days with spend count as worked days in the projection, before and after a reset.
 - A usage event counts when it happened at or after the reset. An imported session without priced events counts when it started at or after the reset; one that started before and ran past it is counted as before.
 
 In ax-admin the Usage page has a **Reset** button on the Budget card. `ax_budget` takes `action: "reset"`, with `undo: true` to remove it.
@@ -75,7 +99,7 @@ Cycles are fully priced turns. The monthly figure is average cycle cost times cy
 - Sync prices (`ax pricing sync`) so known models stop showing as unknown.
 - Import sessions (`ax savings import --all`) before reading `ax costs`.
 - Prefer a cheaper input-price band with `agent.budgetMode` (`cheap`, `balanced`, `quality`). Bands use configured dollars per million input tokens, not a model name list.
-- Set `context.budgetTokens` to drop optional context blocks whole. Always-apply rules stay. Once that budget is spent, preflight omits the context catalog and the memory-title list.
+- Set `context.budgetTokens` (kept in `.ax/settings.json` in a project) to drop optional context blocks whole. Always-apply rules stay. Once that budget is spent, preflight omits the context catalog and the memory-title list.
 - Ask `ax_budget` before a long run. Treat warn as a reason to shorten the turn, and deny as a reason for the integration to stop. Ax will not stop the provider for you.
 
 ## Limits for orchestrated runs

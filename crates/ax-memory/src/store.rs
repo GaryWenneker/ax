@@ -209,6 +209,147 @@ pub(crate) async fn matching_turn_rows(
     Ok(rows.into_iter().map(row_from_db).collect())
 }
 
+/// Ids of the hot memories of any kind that hold `text` word for word in their
+/// title or body, newest first.
+pub(crate) async fn ids_holding(
+    pool: &SqlitePool,
+    text: &str,
+    limit: usize,
+) -> Result<Vec<String>, AxError> {
+    sqlx::query_scalar(
+        "SELECT id FROM memories
+         WHERE enabled = 1 AND COALESCE(tier, 't1') != 't3'
+           AND (instr(title, ?1) > 0 OR instr(body, ?1) > 0)
+         ORDER BY created_at DESC, id LIMIT ?2",
+    )
+    .bind(text)
+    .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+    .fetch_all(pool)
+    .await
+    .map_err(|e| db_err(pool, e))
+}
+
+/// Ids of the memories written in a period whose title or body holds every one of
+/// `words` (case ignored), newest first: a period filter lists all of them, not
+/// only those that ranked.
+pub(crate) async fn ids_in_period_holding(
+    pool: &SqlitePool,
+    words: &[String],
+    since: Option<i64>,
+    until: Option<i64>,
+    limit: usize,
+) -> Result<Vec<String>, AxError> {
+    let mut sql = String::from(
+        "SELECT id FROM memories WHERE enabled = 1 AND created_at >= ? AND created_at <= ?",
+    );
+    for _ in words {
+        sql.push_str(" AND instr(lower(title || ' ' || body), ?) > 0");
+    }
+    sql.push_str(" ORDER BY created_at DESC, id LIMIT ?");
+    let mut query = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql))
+        .bind(since.unwrap_or(i64::MIN))
+        .bind(until.unwrap_or(i64::MAX));
+    for word in words {
+        query = query.bind(word.to_lowercase());
+    }
+    query
+        .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+        .fetch_all(pool)
+        .await
+        .map_err(|e| db_err(pool, e))
+}
+
+/// Ids of the hot memories whose title or body holds every one of `words` as a
+/// whole word (case ignored), newest first. A number or id in a query is such a
+/// word: `37` finds "Number 37" and not "Number 137".
+pub(crate) async fn ids_holding_words(
+    pool: &SqlitePool,
+    words: &[String],
+    limit: usize,
+) -> Result<Vec<String>, AxError> {
+    if words.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut sql = String::from(
+        "SELECT id, title, body FROM memories WHERE enabled = 1 AND COALESCE(tier, 't1') != 't3'",
+    );
+    for _ in words {
+        sql.push_str(" AND instr(lower(title || ' ' || body), ?) > 0");
+    }
+    sql.push_str(" ORDER BY created_at DESC, id LIMIT 500");
+    let mut query = sqlx::query_as::<_, (String, String, String)>(sqlx::AssertSqlSafe(sql));
+    for word in words {
+        query = query.bind(word.to_lowercase());
+    }
+    let rows = query.fetch_all(pool).await.map_err(|e| db_err(pool, e))?;
+    Ok(rows
+        .into_iter()
+        .filter(|(_, title, body)| {
+            let text = format!("{title} {body}").to_lowercase();
+            let held: std::collections::HashSet<&str> = text
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|part| !part.is_empty())
+                .collect();
+            words
+                .iter()
+                .all(|word| held.contains(word.to_lowercase().as_str()))
+        })
+        .map(|(id, _, _)| id)
+        .take(limit)
+        .collect())
+}
+
+/// Ids of the turn memories that hold `text` word for word in their title or
+/// body, newest first.
+pub(crate) async fn turn_ids_holding(
+    pool: &SqlitePool,
+    text: &str,
+    limit: usize,
+) -> Result<Vec<String>, AxError> {
+    sqlx::query_scalar(
+        "SELECT id FROM memories
+         WHERE kind = ?2 AND enabled = 1 AND (instr(title, ?1) > 0 OR instr(body, ?1) > 0)
+         ORDER BY created_at DESC, id LIMIT ?3",
+    )
+    .bind(text)
+    .bind(crate::turns::TURN_KIND)
+    .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+    .fetch_all(pool)
+    .await
+    .map_err(|e| db_err(pool, e))
+}
+
+/// How many enabled memories hold `text` in their title or body, matched exactly
+/// (case and all); the archive tier counts too.
+pub async fn count_holding(pool: &SqlitePool, text: &str) -> Result<i64, AxError> {
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM memories
+         WHERE enabled = 1 AND (instr(title, ?1) > 0 OR instr(body, ?1) > 0)",
+    )
+    .bind(text)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| db_err(pool, e))
+}
+
+/// Enabled turn memories created after `after`, oldest first. At most `limit` rows.
+pub(crate) async fn turns_after(
+    pool: &SqlitePool,
+    after: i64,
+    limit: usize,
+) -> Result<Vec<MemoryRow>, AxError> {
+    let rows = sqlx::query_as::<_, MemoryDbRow>(sqlx::AssertSqlSafe(format!(
+        "{MEMORY_SELECT} WHERE kind = ? AND enabled = 1 AND created_at > ? ORDER BY created_at, id LIMIT ?"
+    )))
+    .bind(crate::turns::TURN_KIND)
+    .bind(after)
+    .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+    .fetch_all(pool)
+    .await
+    .map_err(|e| db_err(pool, e))?;
+    Ok(rows.into_iter().map(row_from_db).collect())
+}
+
 /// Newest enabled turn memories, with no prompt or file filter.
 pub(crate) async fn recent_turn_rows(
     pool: &SqlitePool,
@@ -231,7 +372,9 @@ pub(crate) async fn turn_by_request_id(
     request_id: &str,
 ) -> Result<Option<MemoryRow>, AxError> {
     let id = request_id.trim();
-    if id.is_empty() || id.contains(['%', '_', '\n', '\r']) {
+    // A request id is one short token: a long question is not one, and SQLite
+    // refuses a LIKE pattern over 50,000 bytes.
+    if id.is_empty() || id.len() > 256 || id.contains(['%', '_', '\n', '\r']) {
         return Ok(None);
     }
     let rows = sqlx::query_as::<_, MemoryDbRow>(sqlx::AssertSqlSafe(format!(
@@ -697,6 +840,25 @@ async fn retain_filtered(
         {
             let files: Vec<String> = serde_json::from_str(&files_json).unwrap_or_default();
             if !files.iter().any(|path| path == want || path.contains(want)) {
+                continue;
+            }
+        }
+        if let Some(want) = filter
+            .symbol
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            // A symbol is named word for word in the title or the body.
+            let hit: Option<i64> = sqlx::query_scalar(
+                "SELECT 1 FROM memories WHERE id = ? AND (instr(title, ?2) > 0 OR instr(body, ?2) > 0)",
+            )
+            .bind(&id)
+            .bind(want)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| db_err(pool, e))?;
+            if hit.is_none() {
                 continue;
             }
         }
@@ -1301,6 +1463,15 @@ const COVERAGE_STOPWORDS: &[&str] = &[
     "the", "and", "for", "with", "that", "this", "from", "into", "using", "only", "how", "are",
     "was", "were", "been", "have", "has", "had", "will", "can", "may", "not", "but", "its", "you",
     "your", "our", "all", "any", "few",
+    // Dutch function words: Gary asks in Dutch. "Waar haalt ax zijn embedding-modellen
+    // vandaan?" counted "waar", "zijn" and "vandaan" as content, so a memory that held
+    // only "modellen" fell under the coverage floor (2026-12-13 end-to-end run).
+    "wat", "waar", "wanneer", "welke", "welk", "hoe", "wie", "waarom", "zijn", "heb", "hebt",
+    "heeft", "hebben", "ben", "bent", "werd", "worden", "wordt", "het", "een", "van", "voor",
+    "met", "over", "naar", "door", "uit", "bij", "aan", "die", "dat", "deze", "dit", "ook", "nog",
+    "maar", "als", "dan", "wel", "niet", "geen", "mijn", "jouw", "jij", "jou", "hij", "zij", "wij",
+    "ons", "onze", "mij", "mag", "kan", "kun", "kunt", "moet", "zou", "zal", "vandaan", "erover",
+    "daar", "hier", "er",
 ];
 
 fn query_terms(query: &str) -> Vec<String> {
@@ -1759,7 +1930,29 @@ fn contains_pattern(text: &str) -> String {
         .replace('\\', "\\\\")
         .replace('%', "\\%")
         .replace('_', "\\_");
-    format!("%{escaped}%")
+    format!("%{}%", bounded_like_text(&escaped))
+}
+
+/// SQLite refuses a LIKE pattern over 50,000 bytes. A longer escaped text is cut
+/// at a character boundary, never in the middle of an escape, so a very long
+/// query is answered (by its start) instead of failing with a database error.
+pub(crate) fn bounded_like_text(escaped: &str) -> &str {
+    const MAX_BYTES: usize = 40_000;
+    if escaped.len() <= MAX_BYTES {
+        return escaped;
+    }
+    let mut end = MAX_BYTES;
+    while !escaped.is_char_boundary(end) {
+        end -= 1;
+    }
+    let cut = &escaped[..end];
+    // An odd run of trailing backslashes is half an escape: drop the last one.
+    let trailing = cut.len() - cut.trim_end_matches('\\').len();
+    if trailing % 2 == 1 {
+        &cut[..cut.len() - 1]
+    } else {
+        cut
+    }
 }
 
 /// The `WHERE` clause of `filter` and the values it binds, in order. `kind`
@@ -1875,6 +2068,126 @@ pub async fn session_ids(
         }
     }
     Ok(found)
+}
+
+/// The session and turn each of `ids` was written in: `(session_id, turn_id)`,
+/// either empty when the memory has none.
+pub async fn origins(
+    pool: &SqlitePool,
+    ids: &[String],
+) -> Result<std::collections::HashMap<String, (String, String)>, AxError> {
+    let mut found = std::collections::HashMap::new();
+    for chunk in ids.chunks(200) {
+        if chunk.is_empty() {
+            continue;
+        }
+        let marks = vec!["?"; chunk.len()].join(", ");
+        let sql = format!(
+            "SELECT id, COALESCE(session_id, ''), COALESCE(turn_id, '') FROM memories WHERE id IN ({marks})"
+        );
+        let mut query = sqlx::query_as::<_, (String, String, String)>(sqlx::AssertSqlSafe(sql));
+        for id in chunk {
+            query = query.bind(id);
+        }
+        let rows = query.fetch_all(pool).await.map_err(|e| db_err(pool, e))?;
+        for (id, session, turn) in rows {
+            found.insert(id, (session, turn));
+        }
+    }
+    Ok(found)
+}
+
+/// The id of the memory a CLI turn writes: fixed by its session and its turn.
+pub fn turn_memory_id(session: &str, turn: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(format!("{session}:{turn}").as_bytes());
+    let hex: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    format!("turn-{hex}")
+}
+
+/// The enabled memories written in a session, in one of its turns, or in a
+/// turn named alone, newest first. A turn memory stored before turns were
+/// recorded on the row is found by its id and gets its turn recorded.
+pub async fn memories_of(
+    pool: &SqlitePool,
+    session: Option<&str>,
+    turn: Option<&str>,
+    limit: usize,
+) -> Result<Vec<MemoryRow>, AxError> {
+    let session = session.map(str::trim).filter(|s| !s.is_empty());
+    let turn = turn.map(str::trim).filter(|s| !s.is_empty());
+    let limit = limit.clamp(1, 500) as i64;
+    let rows = match (session, turn) {
+        (None, None) => return Ok(Vec::new()),
+        (Some(session), Some(turn)) => {
+            let turn_memory = turn_memory_id(session, turn);
+            sqlx::query(
+                "UPDATE memories SET turn_id = ?1 WHERE id = ?2 AND session_id = ?3 AND COALESCE(turn_id, '') = ''",
+            )
+            .bind(turn)
+            .bind(&turn_memory)
+            .bind(session)
+            .execute(pool)
+            .await
+            .map_err(|e| db_err(pool, e))?;
+            sqlx::query_as::<_, MemoryDbRow>(sqlx::AssertSqlSafe(format!(
+                "{MEMORY_SELECT} WHERE enabled = 1 AND session_id = ? AND (turn_id = ? OR id = ?) \
+                 ORDER BY created_at DESC, id LIMIT ?"
+            )))
+            .bind(session)
+            .bind(turn)
+            .bind(turn_memory)
+            .bind(limit)
+            .fetch_all(pool)
+            .await
+        }
+        (Some(session), None) => {
+            sqlx::query_as::<_, MemoryDbRow>(sqlx::AssertSqlSafe(format!(
+                "{MEMORY_SELECT} WHERE enabled = 1 AND session_id = ? \
+                 ORDER BY created_at DESC, id LIMIT ?"
+            )))
+            .bind(session)
+            .bind(limit)
+            .fetch_all(pool)
+            .await
+        }
+        (None, Some(turn)) => {
+            sqlx::query_as::<_, MemoryDbRow>(sqlx::AssertSqlSafe(format!(
+                "{MEMORY_SELECT} WHERE enabled = 1 AND turn_id = ? \
+                 ORDER BY created_at DESC, id LIMIT ?"
+            )))
+            .bind(turn)
+            .bind(limit)
+            .fetch_all(pool)
+            .await
+        }
+    }
+    .map_err(|e| db_err(pool, e))?;
+    Ok(rows.into_iter().map(row_from_db).collect())
+}
+
+/// The memories whose file list names `file` (a path, or a part of one), newest
+/// first: `ax recall --file` without a query lists them.
+pub async fn memories_with_file(
+    pool: &SqlitePool,
+    file: &str,
+    limit: usize,
+) -> Result<Vec<MemoryRow>, AxError> {
+    let file = file.trim();
+    if file.is_empty() {
+        return Ok(Vec::new());
+    }
+    let limit = limit.clamp(1, 500) as i64;
+    let rows = sqlx::query_as::<_, MemoryDbRow>(sqlx::AssertSqlSafe(format!(
+        "{MEMORY_SELECT} WHERE enabled = 1 AND instr(files, ?) > 0 \
+         ORDER BY created_at DESC, id LIMIT ?"
+    )))
+    .bind(file)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| db_err(pool, e))?;
+    Ok(rows.into_iter().map(row_from_db).collect())
 }
 
 /// Lightweight title catalog for stable wiki-link disambiguation. Bodies, tags
@@ -2326,6 +2639,14 @@ mod tests {
             || t == "404"));
         assert!(terms.iter().any(|t| t == "medieval"));
         assert!(terms.iter().any(|t| t == "symphony"));
+    }
+
+    #[test]
+    fn coverage_terms_drop_dutch_function_words() {
+        let terms = coverage_terms("Waar haalt ax zijn embedding-modellen vandaan?");
+        assert_eq!(terms, ["embedding", "haalt", "modellen"]);
+        let terms = coverage_terms("Welke regel heb ik ingesteld voor screenshots?");
+        assert_eq!(terms, ["ingesteld", "regel", "screenshots"]);
     }
 
     #[test]

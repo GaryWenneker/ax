@@ -8,14 +8,26 @@ use crate::commands::resolve_project_root;
 
 #[derive(Debug, Clone)]
 pub enum DurableAction {
-    Append { kind: String },
-    Read,
-    Search { query: String },
+    Append {
+        kind: String,
+    },
+    /// Without an offset or a limit the whole transcript, from its first entry.
+    Read {
+        offset: Option<u64>,
+        limit: Option<u64>,
+    },
+    Search {
+        query: String,
+    },
     Compact,
     Fork,
     Handoff,
-    DocPut { kind: String },
-    DocGet { kind: String },
+    DocPut {
+        kind: String,
+    },
+    DocGet {
+        kind: String,
+    },
     TaskStart,
     TaskCheckpoint,
     TaskResume,
@@ -96,8 +108,23 @@ fn apply_action(action: &DurableAction, request: &mut Value) -> Result<&'static 
             }
             "append"
         }
-        DurableAction::Read => {
+        DurableAction::Read { offset, limit } => {
             merge_action(request, "read");
+            if let Some(obj) = request.as_object_mut() {
+                match (offset, limit) {
+                    (None, None) => {
+                        obj.entry("all").or_insert(json!(true));
+                    }
+                    _ => {
+                        if let Some(offset) = offset {
+                            obj.insert("offset".into(), json!(offset));
+                        }
+                        if let Some(limit) = limit {
+                            obj.insert("limit".into(), json!(limit));
+                        }
+                    }
+                }
+            }
             "read"
         }
         DurableAction::Search { query } => {
@@ -196,6 +223,12 @@ pub enum DurableCliAction {
         session: String,
         #[arg(long)]
         path: Option<String>,
+        /// First entry to show (0 is the first); without --offset and --limit all entries are shown
+        #[arg(long)]
+        offset: Option<u64>,
+        /// Most entries to show
+        #[arg(long)]
+        limit: Option<u64>,
         #[arg(long)]
         json: bool,
     },
@@ -327,9 +360,11 @@ impl From<DurableCliAction> for DurableArgs {
             DurableCliAction::Read {
                 session,
                 path,
+                offset,
+                limit,
                 json,
             } => DurableArgs {
-                action: DurableAction::Read,
+                action: DurableAction::Read { offset, limit },
                 session,
                 path,
                 body_stdin: false,
@@ -480,7 +515,10 @@ mod tests {
             DurableAction::Append {
                 kind: "user".into(),
             },
-            DurableAction::Read,
+            DurableAction::Read {
+                offset: None,
+                limit: None,
+            },
             DurableAction::Compact,
             DurableAction::Fork,
             DurableAction::Handoff,
@@ -505,7 +543,14 @@ mod tests {
         for payload in [json!([1, 2]), json!("text"), json!(3)] {
             let mut request = payload.clone();
             assert!(
-                apply_action(&DurableAction::Read, &mut request).is_err(),
+                apply_action(
+                    &DurableAction::Read {
+                        offset: None,
+                        limit: None,
+                    },
+                    &mut request
+                )
+                .is_err(),
                 "{payload}"
             );
         }

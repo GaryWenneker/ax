@@ -1,3 +1,4 @@
+import Codicon from '../ui/Icon';
 import { useState } from 'react';
 import DataTable, { type DataColumn } from '../components/DataTable';
 import { OffPanel, QueryView } from '../components/QueryView';
@@ -5,9 +6,9 @@ import { runTabsState, type AgentPageTab } from '../agentPageModel';
 import { cost, runRows, scheduleRows, when, type Row } from '../orchestrationModel';
 import { useQuery } from '../store/hooks';
 import { PageEmpty } from '../ui/Layout';
-import { RunDetail, short, State, time, useTruthfulSchedules } from './orchestration';
+import { RunDetail, short, State, time, useRunsSource, useTruthfulSchedules, windowed } from './orchestration';
 import { NextRunCell, ScheduleActions, ScheduleDetail, ScheduleStatus } from './orchestrationScheduling';
-import { Facts, ScheduleEditor } from './orchestrationEditors';
+import { Facts, ScheduleDialog } from './orchestrationEditors';
 import { RunDialog } from './runDialog';
 
 // The run tabs of the one Agents page (SPEC-07 U6). They read and change
@@ -119,10 +120,10 @@ function SchedulesTab({ id }: { id: string }) {
   return (
     <div className="orch-tab">
       <div className="orch-facts">
-        {!creating && <button type="button" className="btn btn-subtle btn-sm" onClick={() => setCreating(true)}>New schedule</button>}
+        {!creating && <button type="button" className="btn btn-secondary btn-sm orch-tab-action" onClick={() => setCreating(true)}><Codicon name="add" /> New schedule</button>}
       </div>
-      {creating && <ScheduleEditor agents={[id]} onClose={() => setCreating(false)} />}
-      {editing && <ScheduleEditor key={editing} agents={[]} editId={editing} onClose={() => setEditing(null)} />}
+      {creating && <ScheduleDialog agents={[id]} onClose={() => setCreating(false)} />}
+      {editing && <ScheduleDialog key={editing} agents={[]} editId={editing} onClose={() => setEditing(null)} />}
       <QueryView query={query} what="the schedules" lines={3} empty={`No schedules for ${id}. New schedules are paused.`}
         options={{ isEmpty: (data) => mine(data).length === 0 }}>
         {(data) => (
@@ -180,11 +181,13 @@ const LOG_LIMIT = 100;
 
 /** The agent's runs; open one for its state changes and output. */
 function LogsTab({ id }: { id: string }) {
-  const query = useQuery(TOOL, { action: 'runs', id, limit: LOG_LIMIT }, { refreshMs: 5_000 });
+  // Every run of the agent is one virtual list: only the window in view is read.
+  const { query, source } = useRunsSource({ action: 'runs', id, limit: LOG_LIMIT });
   return (
     <QueryView query={query} what="the runs" lines={4} keepLastRead empty={`${id} has not run yet.`} options={{ isEmpty: (data) => runRows(data).length === 0 }}>
       {(data) => (
-        <DataTable label={`Runs of ${id}`} what="runs" rows={runRows(data)} columns={RUN_COLUMNS} initialSort="created" initialDescending limit={LOG_LIMIT}
+        <DataTable label={`Runs of ${id}`} what="runs" rows={runRows(data)} columns={RUN_COLUMNS} initialSort="created" initialDescending
+          {...(windowed(data) ? { source } : {})}
           rowName={(row) => `run ${short(row.id)}`} detail={(row) => <RunDetail id={row.id} />} />
       )}
     </QueryView>

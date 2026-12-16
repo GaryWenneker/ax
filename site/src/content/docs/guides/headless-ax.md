@@ -3,7 +3,7 @@ title: Headless ax
 description: Install or build headless ax, the CLI and MCP server without a built-in interface, on Linux, macOS, Windows and WSL2, and in sandboxes and containers.
 ---
 
-Headless ax is ax: the CLI and the MCP server, without a built-in interface. It runs on Linux, macOS and Windows, in WSL2 and in containers, including places with no screen and no browser: a server, a Vercel Sandbox, an Azure Container Apps job, a CI runner. Its interface is [ax-admin](/guides/remote-admin/), a separate application on your own computer.
+Headless ax is ax: the CLI and the MCP server, without a built-in interface. It runs on Linux, macOS and Windows, in WSL2 and in containers, including places with no screen and no browser: a server, a Vercel Sandbox, an Azure Container Apps job, a CI runner. Its interface is [ax-admin](/guides/remote-admin/): run `ax admin` on your own computer.
 
 :::note[The only ax that is released]
 The full ax is no longer released. Headless ax is ax on Linux, macOS, Windows and WSL2 and in containers, with [ax-admin](/guides/remote-admin/) as the only visual interface. See [Headless ax and ax-admin](/guides/phase-out/).
@@ -20,6 +20,7 @@ It keeps the CLI, MCP over stdio (`ax serve --mcp`), `ax mcp remote serve`, inde
 | Policy, skills, specs, memory vault, sessions, `preflight` | `ax ship --watch` (dashboard) |
 | `ax ship --evaluate` / `--ci`, `diff`, `affected` (need `git`) | `ax upgrade` and the update notice |
 | Neural ranking (pure-Rust runtime) | |
+| [`ax admin`](/guides/remote-admin/#ax-admin-in-headless-ax): the ax-admin interface, served by ax itself | |
 | `ax server` (replication Primary or Replica) and the `ax_replication` tool | |
 | Core tree-sitter languages (see [Languages](#languages)) | Grammars for Kotlin, C#, C++, Swift, Dart, Scala, Luau, Objective-C, R, Razor and Pascal |
 
@@ -92,6 +93,97 @@ With options, download the script first: `.\install-slim.ps1 -Version vX.Y.Z` pi
 An older full ax under `%LOCALAPPDATA%\ax` is replaced: the installer stops it, removes its program folders and `PATH` entries, replaces a full ax in `%USERPROFILE%\.cargo\bin`, and runs `ax init --all` (skip with `AX_SKIP_PROJECT_INIT=1`). When another `ax` still comes first on `PATH`, the installer names it.
 
 `ax diff`, `ax affected` and `ax ship` call `git`, so they need Git for Windows on `PATH`. The program carries no Authenticode signature; `gh attestation verify` checks that a downloaded archive was built by the Release workflow. See [Signatures and privacy](/reference/code-signing/).
+
+#### A managed Windows computer
+
+On a computer with device policy (a company laptop with AppLocker or App Control for Business, attack surface reduction rules, a proxy or a restricted PowerShell), the installer is built to work without administrator rights:
+
+- It writes only under `%LOCALAPPDATA%\ax-slim` and to the `PATH` of your own account (`HKCU\Environment`). When policy blocks the .NET registry calls it uses `reg.exe`; when the `PATH` cannot be changed at all it says so, prints the full path of `ax.exe` and the command to add the folder yourself, and ax works by its full path in the meantime.
+- It checks the download against the release's `SHA256SUMS`, and the signature as well when `cosign` is installed or the GitHub CLI is signed in ([what the installers check](/reference/code-signing/#what-the-installers-check)). `AX_VERIFY=require` refuses an install it cannot check that way.
+- It runs the new `ax.exe` once (`ax version`) inside the install folder, not in `%TEMP%`, and replaces the installed program only when that worked. A program that policy blocks is not installed; the message names the folder.
+- When it upgrades an installed ax, it keeps the program it replaces as `bin\ax.exe.previous`, so there is [a way back](#back-to-the-previous-ax).
+- When the GitHub API is blocked or rate-limited it reads the newest version from `https://getax.wenneker.io/releases/latest.txt`, then from GitHub's latest-release page.
+
+The computer must reach these hosts over HTTPS; ask for them when a proxy blocks one:
+
+| Host | Used for |
+|---|---|
+| `getax.wenneker.io` | the installer script and the newest version number |
+| `api.github.com` | the newest release (optional; see above) |
+| `github.com` and the host it redirects downloads to (`release-assets.githubusercontent.com`, earlier `objects.githubusercontent.com`) | the release archive, `SHA256SUMS` and the signature; later also the pages of [`ax admin`](/guides/remote-admin/#the-interface-is-downloaded-on-first-start), once, on its first start |
+
+Check the PowerShell session before you start:
+
+```powershell
+$ExecutionContext.SessionState.LanguageMode
+Get-ExecutionPolicy -List
+```
+
+`FullLanguage` runs the installer as it is. `irm … | iex` does not start a script file, so the execution policy does not apply to it. When your organization does not allow `irm … | iex`, download the script, read it and run the file:
+
+```powershell
+Invoke-WebRequest https://getax.wenneker.io/install-slim.ps1 -OutFile install-slim.ps1 -UseBasicParsing
+powershell -ExecutionPolicy Bypass -File .\install-slim.ps1
+```
+
+`-ExecutionPolicy Bypass` applies to that one process. An execution policy set by Group Policy (`MachinePolicy` or `UserPolicy` in the list) wins over it; the script is not Authenticode-signed, so `AllSigned` refuses it.
+
+In `ConstrainedLanguage` mode PowerShell refuses most .NET calls, and the installer can stop with "Method invocation is supported only on core types in this language mode". Nothing is installed then. Install by hand instead; these steps use only built-in cmdlets:
+
+```powershell
+$base = 'https://github.com/GaryWenneker/ax/releases/latest/download'
+$asset = 'ax-slim-win32-x64'          # ax-slim-win32-arm64 on an arm64 computer
+$dir = "$env:LOCALAPPDATA\ax-slim"
+New-Item -ItemType Directory -Force "$dir\bin", "$dir\download" | Out-Null
+Invoke-WebRequest "$base/$asset.zip" -OutFile "$dir\download\$asset.zip" -UseBasicParsing
+Invoke-WebRequest "$base/SHA256SUMS" -OutFile "$dir\download\SHA256SUMS" -UseBasicParsing
+Get-FileHash "$dir\download\$asset.zip" -Algorithm SHA256
+Select-String -Path "$dir\download\SHA256SUMS" -Pattern "$asset.zip"
+```
+
+The hash that `Get-FileHash` prints must be the one on the `SHA256SUMS` line (capitals do not matter). Stop when they differ. Then unpack, put the program in place and try it:
+
+```powershell
+Expand-Archive "$dir\download\$asset.zip" -DestinationPath "$dir\download" -Force
+Copy-Item "$dir\download\$asset\ax.exe" "$dir\bin\ax.exe" -Force
+& "$dir\bin\ax.exe" version
+```
+
+`ax version` prints the version, ending in `(headless)`. Add `%LOCALAPPDATA%\ax-slim\bin` to your `PATH`: Start, **Edit environment variables for your account**, **Path**, **New**. Open a new terminal afterwards. To upgrade, repeat the steps; stop the programs that run `ax.exe` first (an agent's MCP server, `ax watch`), because Windows does not overwrite a running program.
+
+To install a specific release instead of the newest, use `https://github.com/GaryWenneker/ax/releases/download/vX.Y.Z` as `$base`. An archive downloaded with a browser is marked as coming from the internet; run `Unblock-File` on the zip before you unpack it. With the GitHub CLI signed in, `gh attestation verify "$dir\download\$asset.zip" --repo GaryWenneker/ax` checks that the archive was built by the Release workflow.
+
+When `& "$dir\bin\ax.exe" version` answers "Access is denied" or "This program is blocked by group policy", application control covers that folder too. Set `AX_SLIM_INSTALL_DIR` (or `$dir` in the steps above) to a folder where programs may run, or ask your IT department to allow `ax.exe`. The program has no Authenticode signature, so a publisher rule cannot allow it; a file hash rule or a path rule can. The SHA-256 of `ax.exe` changes with every release. See also [Troubleshooting](/troubleshooting/#windows-access-is-denied-during-install).
+
+The visual interface needs no second program: start it from ax itself with [`ax admin`](/guides/remote-admin/#ax-admin-in-headless-ax). There is only `ax.exe` to allow. ax downloads the pages of the interface on the first start, as files for the browser and not as a program.
+
+##### Back to the previous ax
+
+A device policy can refuse a new program some seconds after its first start. Reputation checks (Smart App Control, Microsoft Defender, other antivirus) let an unknown program start and decide afterwards, so the new `ax.exe` passes the installer's trial start and its last check, and then Windows answers:
+
+```text
+Program 'ax.exe' failed to run: Access is denied
+```
+
+The installer cannot see that coming. That is why an upgrade keeps the ax it replaces, one copy, as `%LOCALAPPDATA%\ax-slim\bin\ax.exe.previous`, and ends with the command that puts it back:
+
+```powershell
+$env:AX_ROLLBACK = '1'; irm https://getax.wenneker.io/install-slim.ps1 | iex
+```
+
+With the downloaded script file it is a switch:
+
+```powershell
+.\install-slim.ps1 -Rollback
+```
+
+A rollback downloads nothing. It swaps the two programs, runs `ax version` on the one it put back and says what it did. The same command swaps them again, so you can return to the new ax once your IT department allows it. Programs that were already running (an agent, an MCP server) keep their version until they restart. When there is no previous program (a first install, or after an uninstall) it says so and changes nothing; install a release by name instead, for example `$env:AX_VERSION = 'v2026.5.0'`.
+
+![install-slim.ps1 upgrades ax and names the rollback command; -Rollback puts the previous ax back](/screenshots/install-slim-ps1-rollback.png)
+
+The picture is the real installer, run with PowerShell 7 against a local test release of two test versions; on Windows the folder is `%LOCALAPPDATA%\ax-slim` and the lines about the `PATH` follow.
+
+Installing the same version again leaves the kept copy alone, and `-Uninstall` removes it. A new program that Windows refuses usually needs its file hash or its publisher allowed; send your IT department the SHA-256 from the release's `SHA256SUMS`.
 
 ### WSL2 on Windows
 
@@ -371,7 +463,7 @@ A web service from `render.yaml` in the repository (plan `starter`). Render gene
 ### Koyeb
 
 <div class="ax-deploy-row">
-<a class="ax-deploy" data-provider="koyeb" href="https://app.koyeb.com/deploy?type=docker&amp;name=ax-mcp&amp;image=ghcr.io%2Fgarywenneker%2Fax-slim%3A2026.3.0-server&amp;ports=8080%3Bhttp%3B%2F&amp;env%5BPORT%5D=8080&amp;env%5BAX_REPO_URL%5D=https%3A%2F%2Fgithub.com%2FOWNER%2FREPO&amp;env%5BAX_API_KEY%5D=CHANGE_ME&amp;env%5BAX_PROJECT_ID%5D=project" target="_blank" rel="noopener noreferrer">Deploy to Koyeb</a>
+<a class="ax-deploy" data-provider="koyeb" href="https://app.koyeb.com/deploy?type=docker&amp;name=ax-mcp&amp;image=ghcr.io%2Fgarywenneker%2Fax-slim%3A2026.13.2-server&amp;ports=8080%3Bhttp%3B%2F&amp;env%5BPORT%5D=8080&amp;env%5BAX_REPO_URL%5D=https%3A%2F%2Fgithub.com%2FOWNER%2FREPO&amp;env%5BAX_API_KEY%5D=CHANGE_ME&amp;env%5BAX_PROJECT_ID%5D=project" target="_blank" rel="noopener noreferrer">Deploy to Koyeb</a>
 </div>
 
 A web service from the image. Replace `AX_REPO_URL` and `AX_API_KEY` in the form before you deploy; the placeholder key is rejected on purpose.
@@ -453,13 +545,13 @@ Clients connect to `https://<your domain>/projects/project/mcp` with `Authorizat
 
 ## An interface for headless ax
 
-[ax-admin](/guides/remote-admin/) is the interface of headless ax, and the only visual interface of Ax. It is a separate application that runs on your own computer and manages the environment through `ax mcp remote serve`. Install it there, not in the container:
+[ax-admin](/guides/remote-admin/) is the interface of headless ax, and the only visual interface of Ax. It runs on your own computer and manages the environment through `ax mcp remote serve`. Start it with headless ax on your own computer, not in the container:
 
 ```bash
-curl -fsSL https://getax.wenneker.io/install-admin.sh | sh
+ax admin
 ```
 
-It runs on Windows, macOS and Linux; on Windows use `install-admin.ps1` (see [Install](/guides/remote-admin/#install)). It connects to a hosted server from the section above with that server's address and `AX_API_KEY`. Its pages cover status, search, nodes, explore, insights, rules, skills, memory and sessions. To re-index, sync and read the MCP call log from it, the key needs the [admin grant](/guides/remote-mcp/#admin-access) in the server's remote MCP configuration; the configuration that `ax-serve-repo` writes does not grant it.
+The first start downloads the pages of the interface. It runs on Windows, macOS and Linux (see [`ax admin` in headless ax](/guides/remote-admin/#ax-admin-in-headless-ax)). It connects to a hosted server from the section above with that server's address and `AX_API_KEY`. Its pages cover status, search, nodes, explore, insights, rules, skills, memory and sessions. To re-index, sync and read the MCP call log from it, the key needs the [admin grant](/guides/remote-mcp/#admin-access) in the server's remote MCP configuration; the configuration that `ax-serve-repo` writes does not grant it.
 
 ## Limits
 

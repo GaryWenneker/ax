@@ -1,6 +1,6 @@
 [package]
 name = "ax-orchestrator"
-version = "2026.3.0"
+version = "2026.13.3"
 license = "MIT"
 edition = "2021"
 description = "Agent registry for ax: definitions, revisions, inheritance and overrides. Runs nothing."
@@ -19,7 +19,7 @@ chrono-tz = "0.10"
 serde_yaml = { workspace = true }
 tokio = { workspace = true }
 uuid = { workspace = true }
-getrandom = "0.3"
+getrandom = "0.4"
 
 [dev-dependencies]
 ax-db = { workspace = true }

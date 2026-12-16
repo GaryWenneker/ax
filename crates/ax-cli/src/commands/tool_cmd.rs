@@ -93,6 +93,7 @@ pub async fn run(args: ToolArgs) -> Result<(), String> {
                 &binding,
                 &prompt,
                 agent.as_deref(),
+                false,
             )
             .await
             {

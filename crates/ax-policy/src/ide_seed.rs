@@ -41,6 +41,26 @@ const MISSING_OFFLINE_PROCEDURE: &str = "missing offline procedure";
 
 const MISSING_MEMORY_PROCEDURE: &str = "missing memory procedure";
 
+// Main's paragraphs of the MCP-mode blocks (topic notes, the capture skill,
+// the answer model), next to the generated procedures.
+macro_rules! capture_text {
+    () => {
+        r#"At the end of a turn, store what matters in the right layer (skill `capture`): a decision, fix, lesson or convention → `ax_remember` with a trigger name; durable topic knowledge or a user preference → a project note (`ax_project_memory` / `ax notes`); a phase outcome ("did X, result Y, next Z") → a dated line appended to the topic note; a plan or report → `ax_artifact` (versioned). Never store trivia or secrets. Preflight's `earlier_work` section shows what earlier turns did on the prompt's topic."#
+    };
+}
+
+macro_rules! topic_notes_text {
+    () => {
+        r#"After every turn ax itself adds durable lines to the topic notes in `.ax/memory/` (per person, outside git): a directive the user stated, approved specs and rules, and vault decisions with a trigger, each line with its source (session and turn, spec revision, rule id, memory). Add topic knowledge yourself with `ax_remember` `topic` (CLI `ax remember --topic <topic>`) or the skill `capture`. Never a line without a source, never from a draft, never a secret."#
+    };
+}
+
+macro_rules! answer_model_text {
+    () => {
+        r#"when preflight returns `<ax_model_pending job=...>` (no rules yet), ax's local answer model needs longer. Tell the user in one line that ax is still searching and they can say skip, keep your turn, and call `ax_preflight {"modelJob":"<job>","choice":"wait"}` again while it says still running (up to 7 s per call), or `"choice":"skip"` when the user says skip. `modelWaitMs` (0-7000) sets the quick wait."#
+    };
+}
+
 const AX_SECTION_START: &str = AX_MARKERS.start;
 const AX_SECTION_END: &str = AX_MARKERS.end;
 
@@ -255,6 +275,10 @@ const CLAUDE_INSTRUCTIONS_BLOCK: &str = concat!(
     turn_start_text!(),
     " Full workflow: see `.claude/rules/ax.md`.\n\n**Memory:** ",
     memory_procedure_text!(),
+    "\n\n**Capture:** ",
+    capture_text!(),
+    "\n\n**Topic notes (automatic):** ",
+    topic_notes_text!(),
     "\n\n**Directive capture:** ",
     directive_capture_text!(),
     "\n\n**Spec:** ",
@@ -265,6 +289,8 @@ const CLAUDE_INSTRUCTIONS_BLOCK: &str = concat!(
     version_freshness_text!(),
     "\n\n**CLI-only / MCP unavailable:** ",
     cli_fallback_text!(),
+    "\n\n**Answer model:** ",
+    answer_model_text!(),
     "\n\n",
     transport_mode_text!(),
     "\n\n",
@@ -294,6 +320,10 @@ const AGENTS_BLOCK_HEAD: &str = concat!(
 
 **Memory:** "#,
     memory_procedure_text!(),
+    "\n\n**Capture:** ",
+    capture_text!(),
+    "\n\n**Topic notes (automatic):** ",
+    topic_notes_text!(),
     "\n\n**Directive capture:** ",
     directive_capture_text!(),
     "\n\n**Spec:** ",
@@ -309,6 +339,8 @@ const AGENTS_BLOCK_HEAD: &str = concat!(
 const AGENTS_BLOCK_TAIL: &str = concat!(
     "\n\nPrefer these MCP tools over shelling out to the CLI when MCP is connected.\n\n**CLI-only / MCP unavailable:** ",
     cli_fallback_text!(),
+    "\n\n**Answer model:** ",
+    answer_model_text!(),
     "\n\nRun preflight exactly once per turn. ",
     transport_mode_text!(),
     "\n\n",

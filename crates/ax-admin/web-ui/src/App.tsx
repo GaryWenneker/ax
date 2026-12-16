@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { lookOf, nextDelay, reaction, WATCH_BASE_MS, type Look } from './healthWatch';
 import Icon from './ui/Icon';
 import { ErrorBoundary } from './ui/ErrorBoundary';
 import { PageCard, PageLoading } from './ui/Layout';
-import { disconnectConnection, listConnections, remoteInfo, type Connection, type RemoteInfo } from './api';
+import { disconnectConnection, listConnections, remoteHealth, remoteInfo, type Connection, type RemoteInfo } from './api';
 import ConnectionForm from './components/ConnectionForm';
 import QuickStart from './components/QuickStart';
+import { CONNECTIONS_CHANGED, EnvironmentsView } from './pages/environments';
 import ConnectionsPanel from './components/ConnectionsPanel';
 import GridBackdrop from './components/GridBackdrop';
 import SavedConnections from './components/SavedConnections';
@@ -39,6 +41,8 @@ export default function App() {
   const [startupError, setStartupError] = useState<string | null>(null);
   const [remote, setRemote] = useState<Remote>({ state: 'loading' });
   const [panel, setPanel] = useState(false);
+  // The environment chosen on the connect screen: Ax on this computer follows it.
+  const [chosen, setChosen] = useState<Connection | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const latest = useRef(0);
 
@@ -76,6 +80,49 @@ export default function App() {
   }, [reload]);
 
   const reloadSoon = useCallback(() => { void reload(); }, [reload]);
+  // The health watch: a light look at the active environment while the tab is
+  // visible, so "ax isn't running" shows (and goes) without a reload.
+  const watched = remote.state === 'ready' ? 'ready' : remote.state === 'error' ? 'error' : null;
+  useEffect(() => {
+    if (!watched) return;
+    let live = true;
+    let delay = WATCH_BASE_MS;
+    let timer = 0;
+    const look = async () => {
+      if (!live) return;
+      if (document.hidden) return; // Resumed by visibilitychange.
+      let seen: Look = 'failed';
+      let error: string | null = null;
+      try {
+        const h = await remoteHealth();
+        seen = lookOf(h.status);
+        error = h.error;
+      } catch {
+        seen = 'failed';
+      }
+      if (!live) return;
+      const r = reaction(watched, seen);
+      if (r === 'down') { setRemote({ state: 'error', message: error ? `ax stopped answering: ${error}.` : 'ax stopped answering.' }); return; }
+      // Loading again may still fail while ax starts: keep looking until the page changes.
+      if (r === 'back') void reload();
+      delay = nextDelay(delay, seen);
+      timer = window.setTimeout(() => void look(), delay);
+    };
+    const visible = () => {
+      if (document.hidden) { window.clearTimeout(timer); return; }
+      window.clearTimeout(timer);
+      void look();
+    };
+    timer = window.setTimeout(() => void look(), delay);
+    document.addEventListener('visibilitychange', visible);
+    return () => { live = false; window.clearTimeout(timer); document.removeEventListener('visibilitychange', visible); };
+  }, [watched, reload]);
+  // The Environments page switched or added the active connection.
+  useEffect(() => {
+    const changed = () => { setPanel(false); void reload(); };
+    window.addEventListener(CONNECTIONS_CHANGED, changed);
+    return () => window.removeEventListener(CONNECTIONS_CHANGED, changed);
+  }, [reload]);
   const [disconnecting, setDisconnecting] = useState(false);
   const disconnect = useCallback(async () => {
     setDisconnecting(true);
@@ -144,7 +191,7 @@ export default function App() {
           {saved ? (
             <ErrorBoundary fallbackTitle="The saved connections failed to render">
               <PageCard title="Choose an environment" description="Add, test, edit or remove environments with Connections, top right.">
-                <SavedConnections connections={connections} onChanged={reload} />
+                <SavedConnections connections={connections} onChanged={reload} onSelected={setChosen} />
               </PageCard>
             </ErrorBoundary>
           ) : (
@@ -154,6 +201,9 @@ export default function App() {
               </PageCard>
             </ErrorBoundary>
           )}
+          <ErrorBoundary fallbackTitle="The environments failed to render">
+            <EnvironmentsView compact chosen={saved ? chosen : null} />
+          </ErrorBoundary>
           <ErrorBoundary fallbackTitle="The quick start failed to render">
             <QuickStart />
           </ErrorBoundary>

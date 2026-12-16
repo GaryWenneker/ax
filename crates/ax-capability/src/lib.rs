@@ -519,6 +519,20 @@ pub static CAPABILITIES: &[Capability] = &[
         Never,
     )
     .with_native("history"),
+    // The answer model's jobs (merge of main f0748efa): a read grant is
+    // enough; choosing or probing this machine's answer CLI (`backend`,
+    // `test`) needs `admin:nodes` on a client token.
+    cap(
+        "ax_answer",
+        Unlisted,
+        RemoteTier::Context,
+        ClientScope::PerAction {
+            read: "memory:read",
+            write: "admin:nodes",
+        },
+        PerAction("answer_backends_writes"),
+    )
+    .with_native("answer"),
     cap("ax_expand", Core, RemoteTier::Context, CONTEXT_READ, Never).with_native("cache expand"),
     cap(
         "ax_stash",
@@ -579,6 +593,46 @@ pub static CAPABILITIES: &[Capability] = &[
         PerAction("memory_manage_writes"),
     )
     .with_native("memory"),
+    // Project intelligence (merge of main f0748efa): project notes, versioned
+    // artifacts and the intel review. Reads with any project grant, changes
+    // with the write grant (`tool_permitted`); offered remotely by
+    // `rewrite_tool_list`.
+    cap(
+        "ax_project_memory",
+        Core,
+        ContextGated,
+        ClientScope::PerAction {
+            read: "memory:read",
+            write: "memory:write",
+        },
+        PerAction("project_memory_writes"),
+    )
+    .by_policy()
+    .with_native("notes"),
+    cap(
+        "ax_artifact",
+        Core,
+        ContextGated,
+        ClientScope::PerAction {
+            read: "memory:read",
+            write: "memory:write",
+        },
+        PerAction("intel_writes"),
+    )
+    .by_policy()
+    .with_native("artifact"),
+    cap(
+        "ax_intel",
+        GatedByDesign,
+        ContextGated,
+        ClientScope::PerAction {
+            read: "memory:read",
+            write: "memory:write",
+        },
+        PerAction("intel_writes"),
+    )
+    .by_policy()
+    .with_native("intel"),
     // Remote admin tier, in the order of the old `ADMIN_TOOLS`.
     cap("ax_sync", Core, AdminMutating, ADMIN, Always)
         .by_policy()
@@ -616,6 +670,19 @@ pub static CAPABILITIES: &[Capability] = &[
     .with_native("offline")
     .with_actions(actions::OFFLINE_ACTIONS)
     .with_errors(&[ErrorCode::Disabled]),
+    // Model management (merge of main f0748efa): a change (`pull`, `use`,
+    // `off`, ...) needs `admin:nodes` on a client token.
+    cap(
+        "ax_neural_model",
+        Unlisted,
+        RemoteTier::Admin,
+        ClientScope::PerAction {
+            read: "context:read",
+            write: "admin:nodes",
+        },
+        PerAction("model_tool_writes"),
+    )
+    .with_native("model"),
     cap(
         "ax_optimization_advice",
         Core,
@@ -668,7 +735,39 @@ pub static CAPABILITIES: &[Capability] = &[
         PerAction("settings_set"),
     )
     .with_native("settings"),
+    // Merge of main f0748efa: read-only remotely (manifest, artifact);
+    // `replay` is refused by the remote server.
+    cap(
+        "ax_delivery",
+        Unlisted,
+        RemoteTier::Admin,
+        ADMIN,
+        PerAction("delivery_replay"),
+    )
+    .with_native("delivery"),
     cap("ax_neural_status", Core, RemoteTier::Admin, ADMIN, Never).with_native("neural status"),
+    // Read-only Neural Intelligence answers, admin remotely since main
+    // f0748efa (they were local-only before).
+    cap("ax_neural_search", Core, RemoteTier::Admin, ADMIN, Never).with_native("neural search"),
+    cap("ax_neural_rank", Core, RemoteTier::Admin, ADMIN, Never).with_native("neural rank"),
+    cap("ax_neural_predict", Core, RemoteTier::Admin, ADMIN, Never).with_native("neural predict"),
+    cap("ax_neural_explain", Core, RemoteTier::Admin, ADMIN, Never).with_native("neural explain"),
+    cap(
+        "ax_neural_model_list",
+        Core,
+        RemoteTier::Admin,
+        ADMIN,
+        Never,
+    )
+    .with_native("neural models"),
+    cap(
+        "ax_neural_model_status",
+        Core,
+        RemoteTier::Admin,
+        ADMIN,
+        Never,
+    )
+    .with_native("neural model-status"),
     cap(
         "ax_intelligence",
         Unlisted,
@@ -713,6 +812,15 @@ pub static CAPABILITIES: &[Capability] = &[
         "ax_access",
         Unlisted,
         RemoteOnly("access_actor"),
+        OWN,
+        Always,
+    ),
+    // Merge of main f0748efa: the machine's global policy level, decided
+    // by `global_policy_actor`.
+    cap(
+        "ax_global_policy",
+        Unlisted,
+        RemoteOnly("global_policy_actor"),
         OWN,
         Always,
     ),
@@ -841,12 +949,6 @@ pub static CAPABILITIES: &[Capability] = &[
     cap("ax_spec_policy", Unlisted, NotRemote, LOCAL, Always).with_native("spec-policy"),
     cap("ax_spec_compatibility", Unlisted, NotRemote, LOCAL, Never)
         .with_native("spec-compatibility"),
-    cap("ax_neural_search", Core, NotRemote, LOCAL, Never).with_native("neural search"),
-    cap("ax_neural_rank", Core, NotRemote, LOCAL, Never).with_native("neural rank"),
-    cap("ax_neural_predict", Core, NotRemote, LOCAL, Never).with_native("neural predict"),
-    cap("ax_neural_explain", Core, NotRemote, LOCAL, Never).with_native("neural explain"),
-    cap("ax_neural_model_list", Core, NotRemote, LOCAL, Never).with_native("neural models"),
-    cap("ax_neural_model_status", Core, NotRemote, LOCAL, Never).with_native("neural model-status"),
     cap("ax_neural_benchmark", Core, NotRemote, LOCAL, Never).with_native("neural benchmark"),
     cap("ax_neural_benchmark_abc", Unlisted, NotRemote, LOCAL, Never)
         .with_native("neural benchmark-abc"),

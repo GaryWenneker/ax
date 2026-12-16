@@ -81,6 +81,10 @@ One process per project runs the service, the holder of its lease. A second proc
 
 ## Define an agent
 
+In a terminal, with one agent and one schedule defined:
+
+![ax agent list and ax schedule list in a terminal](/screenshots/cli-agents.png)
+
 A project agent is a policy agent: the file `.agents/agents/<id>.md`, indexed into `.ax/ax.db` like rules and skills (see [Policy engine](/guides/policy-engine/)). The policy `name` is the agent id that schedules, workflows and runs use. `ax agent …`, the remote `ax_orchestration` tool and `ax_policy_manage kind=agent` all read and write that one file, and all of them refuse a save that widens an inherited restriction. `ax agent create` takes a YAML or JSON definition and writes it as that file:
 
 An `ax agent …` command in an indexed project, and each `ax_orchestration` action that passes the module gate (all but `module`), reads `.agents/agents` in first. When that fails (for example the lock file `.ax/agents.lock` cannot be opened), the answer still comes, from the agents indexed before, with a warning: the CLI prints it on stderr, and the remote tool puts it in a `warning` field and at the end of its text. An error answer carries it too, so an agent that was not read in never just looks missing.
@@ -214,8 +218,11 @@ Everything ax does with a vendor goes through one adapter with twelve operations
 
 ## Run an agent
 
+![ax-admin: the Runs page](/screenshots/ax-admin-page-agent-runs.png)
+
 ```bash
 ax agent run reviewer --prompt "Review the last commit"
+ax agent run reviewer --prompt "Review the last commit" --workspace ../review-run --base 3f1063eb  # in its own kept worktree
 ax run list
 ax run show <run-id>
 ax run logs <run-id> --follow
@@ -226,7 +233,7 @@ ax run snapshot <run-id>
 
 ax resolves the agent, stores a snapshot of what the run was given with its hash, starts the vendor runtime as a child process, records its output line by line, and stops it at the timeout.
 
-`ax run list` filters on the server: `--state`, `--trigger`, `--agent`, `--vendor`, `--from` and `--to` (UTC days or milliseconds) and `--query` (text in the run's id, agent or reason). A run that is not among the newest is found all the same, and `--cursor` reads the next, older page. In ax-admin the Runs page has the same filters above its table (**Apply filters**, **Clear filters**), and **Load older runs** reads the next page with the cursor; a page that could not be read says so, and is never shown as the end of the list. A run's detail shows its agent revision, runtime, model, trigger with its reference, attempt, cost with its kind, the reason it is blocked and its snapshot. The output is read in pages of 500 lines after the last line shown (`ax run logs --after-seq --limit`, remote `run` with `afterSeq` and `limit`).
+`ax run list` filters on the server: `--state`, `--trigger`, `--agent`, `--vendor`, `--from` and `--to` (UTC days or milliseconds) and `--query` (text in the run's id, agent or reason). A run that is not among the newest is found all the same, and `--cursor` reads the next, older page. In ax-admin the Runs page has the same filters above its table (**Apply filters**, **Clear filters**), and scrolling to the end of the table reads the next, older runs with the cursor; a read that failed says so with **Try again**, and is never shown as the end of the list. A run's detail shows its agent revision, runtime, model, trigger with its reference, attempt, cost with its kind, the reason it is blocked and its snapshot. The output is read in pages of 500 lines after the last line shown (`ax run logs --after-seq --limit`, remote `run` with `afterSeq` and `limit`).
 
 The person who starts a run by hand (`ax agent run`, remote `runStart`) is in the audit trail as `run.start`; a scheduled, event or workflow run is not, its trigger names it. A retry (`run.retry`), an automatic requeue after a failure (`run.requeue`) and every refusal by a budget (`run.budget_refused`, with the reason: at the start, at a retry or requeue, and at an approval over the limit) are audited as well.
 
@@ -270,6 +277,8 @@ An agent that allowed pushing or deployment before grants existed now needs the 
 
 ### Cost
 
+![ax-admin: the Budgets page](/screenshots/ax-admin-page-agent-budgets.png)
+
 A run's cost is `reported` when the runtime printed one, otherwise `unknown`. Unknown is never shown or counted as zero. For Claude Code, ax reads the JSON result Claude Code prints (`--output-format json`): the run's stored output is its `result` text, and `total_cost_usd`, `num_turns` and `session_id` go to the run's cost (`reported`), `turns` and `vendorSession` (`ax run show` prints the last two). The raw JSON stays in the run's logs. When there is no `result` (a run that hit its turn limit, for example) the output is the printed text, as for any other runtime, and when the text is not JSON, cost, turns and session are unknown. Claude Code's documentation calls `total_cost_usd` a client-side estimate, not billing data. This reading follows Claude Code's documented result shape and is not yet checked against a recorded run.
 
 ```bash
@@ -283,6 +292,8 @@ ax run budget           # each limit with its kind, used and remaining, and the 
 ax run budget --json    # the same as MCP `limits`
 ax budget               # the ax-usage budget, and the orchestration limits with their use
 ```
+
+A limit with scope `agent` names a stored agent: `ax run budget` and remote `limitsSet` refuse one for an agent that does not exist.
 
 Orchestration limits are part of the budget settings, under `orchestrationLimits`. Each limit has a scope, a period and at least one amount:
 
@@ -331,6 +342,8 @@ ax run kill-switch off
 While it is on, no run is created, claimed or started, and running runs are asked to stop.
 
 ## Schedule an agent
+
+![ax-admin: the Schedules page](/screenshots/ax-admin-page-agent-schedules.png)
 
 ```yaml
 id: nightly-review
@@ -458,7 +471,7 @@ ax workflow restore review-flow 1 --based-on 2
 ax workflow delete review-flow
 ```
 
-Nodes are `agent`, `approval` and `wait`. Nodes with the same `needs` run in parallel; a node that needs several waits for all of them (a join). A cycle is refused when the workflow is stored. A workflow run ends `completed` when every node completed or was skipped, `failed` when a node failed, and `cancelled` when a node was cancelled: a cancelled agent run cancels its node, and the nodes that need it are skipped.
+Nodes are `agent`, `approval` and `wait`. Nodes with the same `needs` run in parallel; a node that needs several waits for all of them (a join). A cycle is refused when the workflow is stored. `ax workflow cancel` on a run that already completed or failed is refused; cancelling a cancelled run again changes nothing. A workflow run ends `completed` when every node completed or was skipped, `failed` when a node failed, and `cancelled` when a node was cancelled: a cancelled agent run cancels its node, and the nodes that need it are skipped.
 
 **Inputs.** A workflow may declare `inputs`, each with a `type` (`string`, `number`, `boolean` or `enum` with its `values`), `required` and a `default`. They are checked when the run starts: a missing required input, a value of the wrong type or an input the workflow does not declare refuses the start and names the input, and nothing is stored. Defaults fill what is not given. The values are stored redacted. A workflow without `inputs` takes one text, `--input` (the remote `input`; `prompt` is its older name), as before.
 
@@ -535,7 +548,7 @@ The install stores two paused schedules that start the workflow: `website-mainta
 
 A workflow with an active run cannot be deleted: the refusal names the run. Nor can a workflow that a schedule starts: the refusal names the schedule, so delete it or point it at another workflow first. Finished runs stay readable after a delete, because each run keeps its own copy of the definition.
 
-A save creates or changes whatever is stored under the id. `--create` (`create: true` in the admin) refuses a taken id with `exists`, so a new workflow or schedule never overwrites another. `--based-on <version>` (`basedOn`) refuses the save with `conflict` when another version is stored by then, also when two saves land at the same time. A remote `workflowSave` may also name the stored workflow it starts from with `id`; a body with another id is then refused and nothing is stored, so an edit of one workflow cannot overwrite another one. The admin sends `id` with every edit. `ax audit` lists who changed, started or stopped what, newest first.
+A save with the CLI creates or changes whatever is stored under the id. Over remote MCP, where several people change the same definitions, `agentSave`, `scheduleSave` and `workflowSave` of a stored definition must name `create` or `basedOn`; a save that names neither is refused with `conflict` and nothing changes. `--create` (`create: true` in the admin) refuses a taken id with `exists`, so a new workflow or schedule never overwrites another. `--based-on <version>` (`basedOn`) refuses the save with `conflict` when another version is stored by then, also when two saves land at the same time. A remote `workflowSave` may also name the stored workflow it starts from with `id`; a body with another id is then refused and nothing is stored, so an edit of one workflow cannot overwrite another one. The admin sends `id` with every edit. `ax audit` lists who changed, started or stopped what, newest first. That includes agents (`agent.create`, `agent.update`, `agent.restore`, `agent.delete`) and every change of an `orchestration.*` setting (`settings.change`).
 
 ## Templates
 
@@ -547,6 +560,8 @@ ax agent install website-maintainer --with-schedule
 Sixteen agent templates ship with ax; `website-deployer` is the deploy step of the Website Maintainer workflow. Installing one creates an ordinary agent that is disabled and has no permissions and no budget; you set those. Its vendor is this machine's `orchestration.defaultRuntime` when you have set one (`ax settings set orchestration.defaultRuntime=claude`), else none. In a project, the agent is a policy agent: `ax agent install code-reviewer` writes `.agents/agents/code-reviewer.md`. With `--global` it is a global agent in the machine's store, which is not a policy file and is not written to any project. `--with-schedule` also stores the reference schedule (every 30 minutes, one run at a time), paused.
 
 ## Events
+
+![ax-admin: the Events page](/screenshots/ax-admin-page-agent-events.png)
 
 A schedule can fire on an event instead of a time:
 
@@ -728,10 +743,12 @@ This is a gate, not a sandbox. It stops an agent from changing orchestration thr
 
 ## ax-admin and remote MCP
 
+![ax-admin: the Orchestration overview with readiness, health and run figures](/screenshots/ax-admin-page-agent-overview.png)
+
 A remote ax offers the tool `ax_orchestration` to a credential with the admin grant. ax-admin uses it for the pages of the **Orchestration** group: Overview, Schedules, Workflows, Runs, Events, Workers, Vendors, Budgets and Audit trail. The group appears only while the module is on. Agents are on one page, under **Policy > Agents**, because an agent is a policy file: its Definition tab shows the file, and its Run, Schedules, History and Logs tabs show what it runs with, its schedules, its versions and its runs. While the module is off those tabs say so and make no call.
 
 - **Overview** says whether runs can execute here: the module, the orchestration service, the vendor runtimes found and the kill switch, each with what is missing. Its **Health** card shows each part of the health model (see [The orchestration service](#the-orchestration-service)) with the server field it comes from. Below that come the run figures: running, queued, waiting for approval (with how many wait in workflows), blocked, recent failures, success rate, cost, enabled agents and schedules, and the next scheduled runs. Each figure names the server field it comes from. A figure the server did not send reads *not reported*, never 0. A cost the runtime did not report is *unknown*, never $0.00. Running, queued, waiting for approval and blocked are counted over every run; recent failures, success rate and cost count the latest runs only, and the page says how many and which figures. A blocked run (one a gate refused before it ran, with the message `blocked: <reason>`) is counted as blocked only: it is not a failure, it is left out of the success rate, and it has no cost to be unknown. *Unknown cost* counts finished runs that started.
-- Every list is one kind of table. A column head sorts. A search box looks in the text columns and a filter narrows to one value of a column. The table shows 25 rows a page. **Open** shows a row in a drawer: a run's state changes and output, a schedule's next fire times, a workflow run's nodes, an event's payload, a vendor's capabilities. Events and the audit trail load the latest 200 entries, and the footer says so when older ones are not shown. Runs reads 100 runs a page, filtered by the server (see [Run an agent](#run-an-agent)), and **Load older runs** reads the next page. On Runs, rows can be selected and cancelled together; that asks first and names how many active runs it stops.
+- Every list is one kind of table. A column head sorts. A search box looks in the text columns and a filter narrows to one value of a column. The table is a virtual list: its scrollbar spans every row at once and only the rows in view are drawn, so there are no pages to turn and nothing to load more of. **Open** shows a row in a drawer: a run's state changes and output, a schedule's next fire times, a workflow run's nodes, an event's payload, a vendor's capabilities. Events and the audit trail load the latest 200 entries, and the footer says so when older ones are not shown. Runs counts every run that matches, filtered by the server (see [Run an agent](#run-an-agent)), and reads only the hundred runs in view, at their offset; dragging to the end reads only the oldest. An agent's own runs tab does the same. On Runs, rows can be selected and cancelled together; that asks first and names how many active runs it stops.
 - **Schedules** says, for each schedule, the server's description in words and its last fire. When the last fire of an enabled schedule was refused, its status is a *Not firing* badge with a warning mark, with the server's sentence below it: *Not firing: <reason> — <advice>* (an older server sends no sentence; the admin then shows *Not firing: <reason>* and the drawer adds what to do, for example *Enable the agent, or pause this schedule*). The Status column filters on *Not firing* and *finished*. An enabled *once*, cron or interval schedule that the server plans no fire time for (`nextFire` is null and `nextFireError` is null: a *once* that fired, or a cron or interval whose next time would fall after its `endAt`, also while that end is still ahead, such as a daily 09:00 cron that ends today at 17:00 once today's 09:00 fired) is *finished*, with the reason below it, the same words the drawer's next fire times and the agent editor's next fire use for it: *No fire time left: the once time has passed.* for a *once* (*No fire time left: its time falls outside its start and end.* for a *once* stored, before that check, with its time before its *Starts at* or after its *Ends at*; the editor now refuses such a *once*: *The once time must lie between Starts at (startAt) and Ends at (endAt).*); *No fire time left: its next time would fall after its end (endAt).* for a cron or interval with an `endAt`; otherwise *No fire time left.* Event, startup and manual triggers have no fire time of their own and are never finished. An enabled schedule whose next fire the server cannot work out (`nextFireError`: a stored zone or cron expression that no longer parses, saved before a check that refuses it now) is not finished: the list still loads, its status is *Not firing* with *Not firing: its next fire time cannot be worked out: <error> — fix the schedule or pause it* below it, and the drawer and the agent editor say the same sentence instead of next fire times. **Next run** is the server's planned next fire (`nextFire`), the first time the drawer's next fire times list: a stored time more than 90 seconds late that the missed policy skips (skip, start again from now) is not shown, and a time that passed without a fire and still fires reads *(overdue)*, with the full note (*overdue: passed without a fire; the scheduler fires it on its next pass once it runs*) as its description. A paused schedule has no next run. The drawer shows the same sentence, then *Refused at <time>.*, then the fire's facts. It describes that fire, and saving or resuming the schedule clears it. A fire held back by a cooldown or by `maxRunsPerHour` is not a problem: the schedule stays active and its drawer notes *Last fire held back by cooldown: <reason>* (or *by maxRunsPerHour*). **Duplicate** (in the row and the drawer) makes a paused copy. **Upcoming** lists the fire times of every enabled schedule from now to the end of the seventh day (today included), as a list or a week calendar that show the same days, each in your zone and on the schedule's own clock, with clock changes said in words; a read that fails says so with **Try again**, never as an empty list. An enabled schedule the server cannot plan is named in a warning above the times, *<id>: its next fire time cannot be worked out: <error>*, and the other times stay listed; the Overview's next runs say the same. The schedule editor has the fields of each trigger kind, the event fields above among them, and offers the event types the server lists plus a custom type; it starts a new schedule with missed set to `runOnce`. A refused save shows the server's text and keeps the draft. The agent editor's **Scheduling** section shows the same status for each of the agent's schedules, with its description and its next fire in your zone and on the schedule's own clock. The Overview's **Next scheduled runs** lists the next ten fire times of the coming seven days the same way; a read that fails says so with **Try again**.
 - **Events** lists recorded events, newest first, with their source label (outside sources read *external: …*), correlation id, cause, depth and outcome summary, filtered by the server. An event's drawer shows the payload and one row per listening schedule with its outcome, reason and run. The page lists the event types that exist and what records each.
 - **Budgets** lists each limit with its kind, used and remaining, and the cost per agent, and lists, adds, changes and removes the limits per scope (project, agent, schedule, workflow, vendor, installation) and period (UTC day, ISO week, calendar month). The form checks the numbers and the target and asks before it saves; a change keeps the scope, target and period. A refusal shows the server's words, and a list that cannot be read shows the error, never an empty page. Limits that cannot be read are shown with their file and text, with a button to clear them.
@@ -749,6 +766,8 @@ The switches are enable, run, pause, resume, approve, cancel, retry and the kill
 The server records runs, and the orchestration service in that same server executes them.
 
 ### The workflow designer
+
+![ax-admin: the workflow designer with an agent node and an approval node](/screenshots/ax-admin-detail-workflow-designer.png)
 
 **New workflow** and a workflow's **Edit** on the Workflows page open the designer: a canvas, a configuration panel, a list view of the same graph, and the source.
 
@@ -782,6 +801,8 @@ The server records runs, and the orchestration service in that same server execu
 - **Nodes as a list** lists every node with its state, reason or error and output in words, as buttons that select them, for screen readers and keyboards.
 
 ### The agent editor
+
+![ax-admin: an agent with its Run tab open](/screenshots/ax-admin-detail-agent-run.png)
 
 **Edit** on an agent's Definition tab, and **New agent**, open one editor for the whole agent. It saves the policy file through `ax_policy_manage`, the one write path: a new agent with `create: true`, a change with `basedOn` the version it opened. Keys ax does not know are kept, in their place; a key that is a whole number (such as `2024`) keeps its value but moves before the other keys, as the browser orders such keys first. The editor has these sections: General, Instructions, Context, Skills and rules, Specifications and plans, Vendor and model, Permissions, Execution, Scheduling, Budget, Version history and Advanced. **Edit as Source** shows the frontmatter as YAML or JSON beside the body; a text that does not read names its line and blocks **Save**, and the form keeps its values until the text reads. A YAML alias (`*name`) does not read: write the value itself, and quote text that starts with `*`. The name of a stored agent does not change here: a source with another `name` blocks **Save** and points to **Duplicate**.
 

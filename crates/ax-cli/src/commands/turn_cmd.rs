@@ -28,6 +28,9 @@ pub struct TurnArgs {
     pub outcome_stdin: bool,
     pub reason_stdin: bool,
     pub agent: Option<String>,
+    /// `ax turn finish --used`: the preflight blocks this turn used, as
+    /// feedback for the relevance gate (`rule:<id>,skill:<name>,…`).
+    pub used: Option<String>,
     pub json: bool,
 }
 
@@ -35,6 +38,22 @@ pub async fn run(mut args: TurnArgs) -> Result<(), String> {
     let root = resolve_project_root(args.path.clone());
     // Bind to the named session, else AX_SESSION / the current CLI session / a new
     // one; registered either way. Without --turn, the turn `ax turn begin` opened.
+    // A `--session` nobody issued is refused before anything is bound or logged
+    // under it, so a mistyped id never becomes a session.
+    // A hook names its agent: `ax turn begin --session <chat> --agent <name>`
+    // starts that chat's session when it is new (hooks written before
+    // 2026.8 rely on it). Without --agent an unknown id is still refused.
+    let hook_begin = matches!(args.action, TurnAction::Begin) && args.agent.is_some();
+    if hook_begin {
+        // The id is taken as given.
+    } else if let Err(error) =
+        ax_usage::cli_session::require_known(&root, args.session.as_deref()).await
+    {
+        return Err(match args.action {
+            TurnAction::Status => format!("turn not found: {error}"),
+            _ => error,
+        });
+    }
     let binding = ax_usage::cli_session::resolve(&root, args.session.as_deref()).await;
     let session = binding.session_id.clone();
     if args.turn.is_none() && !matches!(args.action, TurnAction::Begin | TurnAction::Status) {
@@ -48,7 +67,7 @@ pub async fn run(mut args: TurnArgs) -> Result<(), String> {
                 String::new()
             };
             let agent = args.agent.clone().or_else(ax_usage::detect_cli_agent);
-            let snap = begin_cli_turn(&root, &binding, &prompt, agent.as_deref()).await?;
+            let snap = begin_cli_turn(&root, &binding, &prompt, agent.as_deref(), true).await?;
 
             // Shared preflight after turn begin.
             let preflight = invoke_shared_tool(
@@ -124,6 +143,15 @@ pub async fn run(mut args: TurnArgs) -> Result<(), String> {
                 ax_usage::turn_finish(&root, ax.db_pool(), &session, &turn_id, finish).await?
             };
             clear_open_turn(&root, &session, &turn_id);
+            if let Some(used) = args.used.as_deref() {
+                let used: Vec<String> = used
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .collect();
+                ax_mcp::preflight_gate::record_feedback(&root, &[], &used);
+            }
             print_json_or(
                 args.json,
                 &serde_json::to_value(&receipt).map_err(|e| e.to_string())?,
@@ -183,25 +211,38 @@ pub(crate) fn auto_turn_enabled() -> bool {
 /// Open a CLI turn for `prompt` in the binding's session. A turn still open for the
 /// same prompt is reused; a turn still open for another prompt (or left open by an
 /// idle session) is finished first, so every turn ends with its memory written.
+///
+/// `explicit` is `ax turn begin`: it reuses a turn ax opened itself for the same
+/// prompt (preflight came first), and after that every begin is a new turn, so
+/// two begins with the same request never share a turn id.
 pub(crate) async fn begin_cli_turn(
     root: &std::path::Path,
     binding: &ax_usage::CliBinding,
     prompt: &str,
     agent: Option<&str>,
+    explicit: bool,
 ) -> Result<ax_usage::TurnSnapshot, String> {
     let session = binding.session_id.as_str();
     if let Some((old_session, old_turn)) = &binding.previous_open_turn {
         auto_finish(root, old_session, old_turn).await;
     }
     if let Some(open) = ax_usage::cli_session::open_cli_turn(root, session) {
+        let reusable = !explicit
+            || prompt.trim().is_empty()
+            || ax_usage::cli_session::open_turn_is_auto(root, session);
         let snap = ax_usage::turn_status(root, session, Some(&open))
             .ok()
             .and_then(|v| serde_json::from_value::<ax_usage::TurnSnapshot>(v).ok());
         match snap {
             Some(snap)
-                if snap.state == ax_usage::TurnState::Open
+                if reusable
+                    && snap.state == ax_usage::TurnState::Open
                     && (prompt.trim().is_empty() || snap.prompt.trim() == prompt.trim()) =>
             {
+                if explicit {
+                    // From here on the turn is the caller's own.
+                    ax_usage::cli_session::set_open_turn(root, session, Some(&snap.turn_id));
+                }
                 return Ok(snap);
             }
             Some(snap) if snap.state == ax_usage::TurnState::Open => {
@@ -211,7 +252,7 @@ pub(crate) async fn begin_cli_turn(
         }
     }
     let snap = ax_usage::turn_begin(root, session, prompt, agent).await?;
-    ax_usage::cli_session::set_open_turn(root, session, Some(&snap.turn_id));
+    ax_usage::cli_session::set_open_turn_by(root, session, Some(&snap.turn_id), !explicit);
     Ok(snap)
 }
 
@@ -411,6 +452,9 @@ pub enum TurnCliAction {
         outcome_stdin: bool,
         #[arg(long = "input-stdin", action = clap::ArgAction::SetTrue)]
         input_stdin: bool,
+        /// Preflight blocks this turn used, comma-separated (rule:<id>, skill:<name>, …): feedback for the relevance gate
+        #[arg(long)]
+        used: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -457,6 +501,7 @@ impl From<TurnCliAction> for TurnArgs {
                 outcome_stdin: false,
                 reason_stdin: false,
                 agent,
+                used: None,
                 json,
             },
             TurnCliAction::Event {
@@ -475,6 +520,7 @@ impl From<TurnCliAction> for TurnArgs {
                 outcome_stdin: false,
                 reason_stdin: false,
                 agent: None,
+                used: None,
                 json,
             },
             TurnCliAction::Checkpoint {
@@ -493,6 +539,7 @@ impl From<TurnCliAction> for TurnArgs {
                 outcome_stdin: false,
                 reason_stdin: false,
                 agent: None,
+                used: None,
                 json,
             },
             TurnCliAction::Finish {
@@ -501,6 +548,7 @@ impl From<TurnCliAction> for TurnArgs {
                 path,
                 outcome_stdin,
                 input_stdin,
+                used,
                 json,
             } => TurnArgs {
                 action: TurnAction::Finish,
@@ -512,6 +560,7 @@ impl From<TurnCliAction> for TurnArgs {
                 outcome_stdin,
                 reason_stdin: false,
                 agent: None,
+                used,
                 json,
             },
             TurnCliAction::Fail {
@@ -530,6 +579,7 @@ impl From<TurnCliAction> for TurnArgs {
                 outcome_stdin: false,
                 reason_stdin,
                 agent: None,
+                used: None,
                 json,
             },
             TurnCliAction::Status {
@@ -547,6 +597,7 @@ impl From<TurnCliAction> for TurnArgs {
                 outcome_stdin: false,
                 reason_stdin: false,
                 agent: None,
+                used: None,
                 json,
             },
         }

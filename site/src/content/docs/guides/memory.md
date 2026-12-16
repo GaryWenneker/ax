@@ -9,7 +9,11 @@ Current vault behavior (schema 44+): FTS ranks over normalized `search_text` wit
 
 ## What ax remembers
 
+![ax-admin: the Vault with kept memories and an open memory](/screenshots/ax-admin-page-memory-vault.png)
+
 There are five tiers. Forgetting moves a memory down. It does not erase it.
+
+For notes every turn should see, such as how the project is released, use [project memory](/guides/project-memory/): Markdown notes in `.ax/memory/`, kept outside git for you and shown in every preflight. What the whole team must follow belongs in a rule or skill.
 
 **Working notes** are this chat only. `ax session` and `ax_session` hold the objective, the facts, and the open questions. They do not enter the vault.
 
@@ -48,6 +52,8 @@ Embeddings stay on this machine. Every build stores one local hash model, `hash-
 In [ax-admin](/guides/remote-admin/), the **Memory** page searches memories and history with the same tools (`ax_recall`, `ax_history`). **Add memory** appears there when the connection has write access. See [ax-admin](#ax-admin) below.
 
 ## Tiers
+
+![ax-admin: the Sessions page with one agent session open](/screenshots/ax-admin-page-memory-sessions.png)
 
 ```mermaid
 flowchart TD
@@ -96,6 +102,8 @@ flowchart LR
 ```
 
 ## MCP and CLI
+
+![ax remember with a trigger name, then ax recall with that name as cue](/screenshots/cli-memory.png)
 
 ```mermaid
 flowchart LR
@@ -155,9 +163,9 @@ ax-admin: Add memory ────────────────┼──�
 
 ### Ingest paths
 
-1. **Automatic — git commits.** Post-commit and post-merge hooks run `ax capture-git` after every commit. Non-trivial commit messages become `kind: git` archive memories linked to the files they touched. Preflight does not inject them. A commit that states a decision becomes a candidate until a second source or `--confirm` enables it. Trivial subjects (merges, bumps, WIPs, typos, formatting, anything under 12 characters) are skipped. IDs are derived from the commit hash (`git-{hash12}`) so re-running never duplicates.
+1. **Automatic — git commits.** Post-commit and post-merge hooks run `ax capture-git` after every commit. Non-trivial commit messages become `kind: git` archive memories linked to the files they touched. Below the message the memory holds the full commit id and its date, the agent turn that made the commit when the hooks recorded one (`Turn: turn-…`), and the changed files with their added and deleted lines (the first 20). A commit memory that an older build wrote with the message only gets these details on the next capture, unless you edited it. `ax recall <commit id> --depth archive` finds the commit memory, and `ax recall <commit id>` the turn that made it. Preflight does not inject them. A commit that states a decision becomes a candidate until a second source or `--confirm` enables it. Trivial subjects (merges, bumps, WIPs, typos, formatting, anything under 12 characters) are skipped. IDs are derived from the commit hash (`git-{hash12}`) so re-running never duplicates.
 
-2. **Automatic — agent turns.** In Cursor and Claude Code, every agent turn that changed files or made a commit becomes a local `kind: turn` memory with the prompt, the agent's final reply (the outcome), the files, and the commit subjects. Preflight gives related past turns back to the agent, and `ax_history` answers "when did I change X". See [Per-turn memories](#per-turn-memories).
+2. **Automatic — agent turns.** In Cursor and Claude Code, every agent turn becomes a local `kind: turn` memory with the prompt, the agent's final reply (the outcome), and the files and commit subjects when it changed any. The request and the answer are also written to the session's conversation (`ax durable read`). Preflight gives related past turns back to the agent, and `ax_history` answers "when did I change X". See [Per-turn memories](#per-turn-memories).
 
 3. **Manual — you or your agent.** Run `ax remember` from the CLI, let agents store knowledge by calling `ax_remember` via MCP, or use **Add memory** on the ax-admin Memory page (it calls `ax_remember` and needs write access). All three paths run duplicate detection after saving.
 
@@ -212,6 +220,22 @@ Confidence starts at 1.0 when a memory is created or updated. It halves every 90
 
 Updating or re-saving a memory resets its confidence to 1.0. This prevents stale, outdated knowledge from dominating agent context while keeping fresh memories highly ranked.
 
+### Step 5 — Use
+
+ax counts every time a search, a recall or the pre-flight returns a memory (the table `ax_history_use` in the project's `.ax/history.db`). The score is then multiplied by a use weight:
+
+```
+weight = (0.6 + 0.4 * 0.5 ^ (idle_days / 90)) * (1 + min(0.15, 0.05 * ln(1 + uses)))
+```
+
+`idle_days` counts from the last time the memory was returned, or from when it was made if it never was. A memory consulted yesterday keeps its full score however old it is; one nobody consulted for 90 days keeps 80%, and never less than 60%. Frequent use adds at most 15%. A strong match still beats a weak one: the weight only reorders memories that match about equally well. Recall by exact `id` or `cue` is not reweighed.
+
+### Clean up what nobody uses
+
+Nothing is ever removed because it was not used. `ax_memory_manage` with `action: "cleanup"` lists the kept memories that no search, recall or pre-flight returned for `idleDays` (default 180), longest first, with how often each was used. It is a suggestion only. In ax-admin, **Memory → Vault** shows the same list in a **Clean up** card (90, 180 or 365 days); **Forget** on one row asks first and then removes that one memory. Forgetting a memory also forgets its use.
+
+![ax-admin, Memory, Vault: the Clean up card with kept memories nobody consulted for a year, each with Forget](/screenshots/ax-admin-detail-memory-cleanup.png)
+
 ## Automatic injection via `ax_preflight`
 
 This is the mechanism that makes memories useful without agent action:
@@ -240,9 +264,13 @@ Besides automatic injection, agents can explicitly search memories when they nee
 
 - **By name.** `ax_recall` with `cue`, or `ax recall --cue NAME`. Exact match, every tier, including a demoted turn. An unknown cue is empty.
 - **By id.** `ax_recall` with `id`, or `ax recall --id ID`. Returns that row and its cues.
-- **Free text.** `ax_recall` with `query` and `depth` (`hot`, `archive`, or `backup`), or `ax recall QUERY --depth hot|archive|backup`. Hot skips the archive. Archive is only the archive, then one hop. Backup scans `.ax/backups/memory/` snapshots (`.zst` / `.jsonl`) and is not injected. Default depth is hot. `limit` defaults to 5.
+- **Free text.** `ax_recall` with `query` and `depth` (`hot`, `archive`, or `backup`), or `ax recall QUERY --depth hot|archive|backup`. Hot skips the archive. Archive is only the archive, then one hop. Backup scans `.ax/backups/memory/` snapshots (`.zst` / `.jsonl`) and is not injected. Default depth is hot. `limit` defaults to 5. A turn is found by its original request, and each match names the session and turn it was written in (`sessionId`, `turnId`, and a **Written in** list in the text).
+- **One turn.** `ax recall --session SESSION --turn TURN` (MCP: `fromSession`, `turn`) lists the memories of that turn without a query.
+- **Count.** `ax_recall` with `countText` answers how many stored memories hold that exact text in their title or body. It is a count, not a ranked search, and `limit` does not apply.
 - **History.** `ax_history` and `ax history --depth archive` list old turns, graph changes, and selected logs.
 - **ax-admin.** The Memory page searches memories and history through `ax_recall` and `ax_history`.
+
+![ax tool recall with countText answers a count; a session id that was never issued is refused](/screenshots/cli-memory-count.png)
 
 Use explicit recall when you want to check "have we solved this before?" with more results than preflight delivers.
 
@@ -426,13 +454,14 @@ You can also run `ax capture-git` manually to backfill history.
 
 | Moment | Cursor | Claude Code | What runs |
 |---|---|---|---|
-| Turn start | `beforeSubmitPrompt` | `UserPromptSubmit` | `ax turn-hook start` saves a snapshot in `.ax/turns/`: the prompt (first 300 characters, secrets redacted), `HEAD`, and a content hash of every dirty file (a file over 32 MiB is fingerprinted by its size and modification time instead of being read) |
+| Turn start | `beforeSubmitPrompt` | `UserPromptSubmit` | `ax turn-hook start` saves a snapshot in `.ax/turns/`: the prompt (first 4,000 characters, secrets redacted), `HEAD`, and a content hash of every dirty file (a file over 32 MiB is fingerprinted by its size and modification time instead of being read) |
 | Agent reply | `afterAgentResponse` | — | `ax turn-hook response` keeps the latest reply in the snapshot, secrets redacted |
 | Turn end | `stop` | `Stop` (inside `ax stop-hook`) | `ax turn-hook end` compares the tree with the snapshot and writes one memory. Claude Code's reply comes from `last_assistant_message` |
 
 Rules:
 
-- **Only turns that did something.** Files whose content changed since the snapshot, new or deleted files, and commits made during the turn count. Files that were already dirty and not touched again do not, and neither do ax's own files under `.ax/` (database, logs, snapshots) except `.ax/policy/` and `.ax/memory/`. A turn that only answered a question writes nothing.
+- **Every turn.** A turn that changed files or made a commit is recorded with them: files whose content changed since the snapshot, new or deleted files, and commits made during the turn count. Files that were already dirty and not touched again do not, and neither do ax's own files under `.ax/` (database, logs, snapshots) except `.ax/policy/` and `.ax/memory/`. A turn that only answered a question is recorded too, with its request and its answer and no files, so `ax recall` and `ax history` find a chat that changed nothing.
+- **The whole exchange in the conversation.** At turn start the hook writes the full request to the session's conversation as a `user` entry, and at turn end the answer as an `assistant` entry, secrets redacted. A text over 8,000 bytes is written as several entries in order. `ax durable read --session <id>` gives the exchange back. This needs a project with Git and `.ax/`; a client that only speaks MCP has no hooks, so its conversation holds what the agent itself writes with `ax_durable`.
 - **One memory per turn.** The id comes from the conversation and the turn (Cursor's `generation_id`, or a per-conversation counter for Claude Code), so a retried hook never duplicates.
 - **With the outcome.** The memory ends with `Outcome:` and the agent's final reply, up to 20,000 characters (longer replies end with `[truncated]`). A turn without a captured reply has no outcome section.
 - **Parallel sessions keep their own turn.** Each conversation's snapshot names its own turn, so when two sessions work in the same project, a later session starting does not stop the first one's turn end from recording its outcome, files and commits.
@@ -452,14 +481,313 @@ When a sync or the file watcher re-indexes a file, ax writes a `file_change` mem
 
 ### When did I change X?
 
-`ax_history` (MCP) and `ax history` (CLI) list the turns and git commits that touched a file, a symbol, or a topic, newest first, with date and time, the prompt, the outcome (first 600 characters), the files, and the commits. For a topic, a commit is listed when its message contains every significant word of the query (four letters or more, not a stop word), in any letter case.
+`ax_history` (MCP) and `ax history` (CLI) list the turns and git commits that touched a file, a symbol, or a topic, newest first, with date and time, the prompt, the outcome (first 600 characters), the files, and the commits.
+
+A turn that recorded no commit of its own shows **Commits after the turn** (`commitsAfter` in JSON): the commits made after it ended that touch one of its files, up to the next turn that changed those files. This covers a commit you or the agent made once the turn was over.
 
 - A **file path** matches exactly or by its end (`review_language.rs` finds `crates/ax-core/src/review_language.rs`). `git log` for that path adds the commits.
 - A **symbol name** resolves to the file it is defined in, then works like a path.
-- **Anything else** is a topic: turns that `ax_recall` finds and that share a word with it.
-- `since` (`--since`, `YYYY-MM-DD`) drops older entries. `id` (`--id`) shows one turn with its full outcome.
+- **Anything else** is a topic. See [Questions about a topic](#questions-about-a-topic).
+- `since` (`--since`, `YYYY-MM-DD`) drops older entries and `until` (`--until`) newer ones. `id` (`--id`) shows one turn with its full outcome.
+- `id` with a **commit hash** (`ax history --id 5cfaca1`) shows that commit in full: author, date, message, every changed file with its status (A added, M modified, D deleted, R renamed) and line counts, and the diff. The diff stops at 60,000 characters; `diffChars` asks for more and `path` for one file's diff. The commit is read with `git show` from the project's repository, or from a folder a recorded chat ran in (`folder`); no other path is read.
+- A JSON answer carries the repository's `remote` (the `origin` URL, without a user name or password), so a page can link a commit or pull request to the forge it lives on.
+- `conversations` (`--conversations`) searches what was asked and answered in every session of the project, word for word, and names the session of each hit. Use it when you remember the words of a chat but not which chat it was.
 
-When a prompt asks "wanneer heb ik…", "when did I…" or "what did I change…", preflight adds an `<ax_history_hint>` telling the agent to call `ax_history`.
+When a prompt asks "wanneer heb ik…", "when did I…", "what did I change…" or "wat heb ik vorige week gedaan", preflight adds an `<ax_history_hint>` telling the agent to call `ax_history`.
+
+<a id="what-did-i-do-last-week"></a>
+
+### What did I do when?
+
+Ask ax what you did in a period, about a topic, in a folder, with an agent or in a commit. `ax history` (CLI), `ax_history` (MCP) and the **History** page in AX Admin answer the same question.
+
+Chats of other agents on this machine (Codex, Cursor, Copilot, Gemini) join this history through **Import chats** on the History page or `ax history import --vendor all`: see [Import agent chats](/guides/import-chats/). Chats you had on claude.ai can join it too: the same **Import chats** panel (or [`ax history import`](/reference/cli/#ax-history-import)) reads the claude.ai data export, shows per project how many turns it would add, and imports them. Conversations about ax that name no project are listed under **Unassigned** in the same panel, to assign to this project or remove. Each project keeps its history in its own `.ax/history.db` ([Where ax keeps your data](/getting-started/configuration/#where-ax-keeps-your-data)).
+
+**A period alone** gives an overview: per day, every chat with what was asked and what was answered, and every commit. No search word is needed.
+
+```bash
+ax history "vorige week"
+```
+
+**A period with a topic** gives the turns, commits and chats about that topic in that period:
+
+```bash
+ax history "release flow" --since "last month"
+```
+
+A period can be English or Dutch. Put it in `--since` or `--until`, or inside the question:
+
+- a date, `YYYY-MM-DD` (`2026-12-09`);
+- `today` / `vandaag`, `yesterday` / `gisteren`, `eergisteren` (the day before yesterday);
+- `this week` / `deze week`, `last week` / `vorige week` (Monday to Sunday);
+- `this month`, `last month` / `vorige maand`;
+- `last 3 days` / `laatste 3 dagen`.
+
+**Filters** narrow the answer. They combine with a period and a topic:
+
+| Filter | Gives |
+|---|---|
+| `--agent copilot` | Only the chats of that agent |
+| `--folder ax-validator` | Only the chats and commits of folders whose path holds that text |
+| `--commit d3a22b86` | That commit, and the turns that made it |
+| `--from-session <id>` | Only that session |
+| `--all` | Every project and folder on this machine |
+
+```bash
+ax history eergisteren
+ax history --agent copilot --since yesterday
+ax history --folder ax-validator "last 3 days"
+ax history --commit d3a22b86
+ax history --since 2026-12-01 --until 2026-12-07
+```
+
+- The overview covers the chats of every project and folder this machine ran an agent in, so work done in a parent folder or another repository is in it too. Each chat names its folder.
+- `--json` (MCP: the default JSON reply) gives the days, chats, turns and commits as data.
+
+![ax history today lists per day the chats with their requests and answers, and the commits](/screenshots/cli-history-period.png)
+
+**What was delivered.** A period question that asks what was delivered ("staat er iets over oplevering van functionaliteiten vandaag?", "what shipped this week?") starts with the period's merges and commits on every branch, grouped by feature: each merge's commits under the feature it names, other commits under the feature their subject names (`History chat: …`). JSON: `delivered`.
+
+**Over MCP**, `ax_history` takes the same: `query`, `previous`, `since`, `until`, `agent`, `fromSession`, `folder`, `commit`, `conversations`, `kind`, `allProjects`, `limit`, `depth` and `id`.
+
+<a id="questions-about-a-topic"></a>
+
+### Questions about a topic
+
+A question about a subject ("geef mij informatie over het animeren van de icons in de sidebar", "what did we decide about pull requests?") is answered from every source over all time, unless the question names a period or you pass `since` / `until`:
+
+- the requests and answers of every chat;
+- agent turns and the Vault;
+- rules and skills;
+- specs (`docs/specs/<slug>/SPEC.md`, with their approval date);
+- project memory and the docs;
+- commits on every branch, and the commits that implement a matching spec or rule.
+
+How ax gets there:
+
+1. **The question becomes a topic.** Question and filler words are dropped, in Dutch and English: "geef", "mij", "informatie over", "met betrekking tot", "kan je", "tell me about", "what". What is left is the topic ("animeren icons sidebar"). Each topic word also matches its other forms and a few synonyms (icon / icoon, sidebar / nav / navigation, animate / animatie / plays).
+2. **A match needs the topic, not one loose word.** A text counts when it holds two of the topic's terms (half of them for a long topic). In a long text they must sit close together, and terms next to each other score higher. A broad word such as "admin" or "page" never counts alone.
+3. **Ranking.** What was asked comes first, then the spec or rule, then the commits, then chats, turns, memories and docs. When the search model is on ([Semantic search](/guides/semantic-search/)), the candidates are reranked by meaning with it. The answer says how it ranked: `retrieval: {"mode": "semantic", "model": "multilingual-e5-small"}`, or `"mode": "lexical"` with a `note` saying why (no model on, or the model took longer than 4 seconds). Every answer backend (the local model, Claude Code, Copilot, Codex, Cursor, or ax alone) words the same findings, so they all get this ranking.
+4. **A threshold, never noise.** When nothing passes, the answer says so and names what was searched: `Nothing relevant found about "kubernetes autoscaling". Searched chats and requests, agent turns, Vault, … over all time.` A question that holds no topic at all, such as praise ("heel erg leuk!"), is not searched.
+
+A long message is scored item by item (numbered or bulleted items, else paragraphs); one item is quoted alone, and an item under a line that introduces asks counts as an ask.
+
+A follow-up without a topic of its own ("heel erg leuk, maar ik bedoel natuurlijk hoe laat.") is read as a refinement of the chat's previous question: pass that question as `previous`.
+
+<a id="questions-about-ax-itself"></a>
+
+### Questions about ax itself
+
+Questions about the program are answered from ax's own state, never from a search of the history: the build ("hoe laat is deze laatste versie gebouwd?"), the index ("wanneer was de laatste index?"), the models, the answer backend, the server, the cache and token usage. `ax_history` answers them with `system` set to `build`, `index`, `models`, `backend`, `server`, `cache` or `usage`.
+
+Every ax program carries the commit it was built from and when it was built:
+
+```bash
+ax version
+# ax 2026.11.0
+# commit 5f2c1a9e0, built 2026-12-12 15:40 (UTC+01:00)
+```
+
+`ax_status` has it as `build` and in its text (`Program: …`), together with the last index time in local time. The MCP `serverInfo` carries `commit` and `builtAt`, and AX Admin's `/api/remote/info` shows both programs: `serverBuild` (the ax server it is connected to) and `adminBuild` (AX Admin itself).
+
+**Rerun the retrieval check.** Every question that got a bad answer is kept in `crates/ax-usage/tests/fixtures/history_questions.json` with what a good answer holds. The check reads a project's databases read-only and prints the top three findings before and after, the hit rate and the latency:
+
+```bash
+AX_EVAL_ROOT=~/io/ax cargo test -p ax-usage --test history_eval -- --ignored --nocapture
+```
+
+**Memories in a period.** `ax recall` and `ax_recall` take `--since` and `--until` (MCP: `since`, `until`) as dates or as periods in words too:
+
+```bash
+ax recall "lock" --since "vorige week"
+```
+
+To find memories by meaning instead of by their words, see [Semantic search](/guides/semantic-search/).
+
+#### History in AX Admin
+
+**Persistent Memory → History** (`/memory/history`) shows the same in the browser, with one search box at the top:
+
+- Ask in your own words, in English or Dutch: "what did I do yesterday?", "why was the ledger total wrong?", a topic, a file, a symbol or a commit.
+- The box searches all history at once: agent turns, commits, chats from every folder, and the memories (decisions, fixes, lessons). Memories are found by their words and, with [semantic search](/guides/semantic-search/) on, by meaning; such a hit says **found by meaning**.
+- A period in the question ("gisteren", "vorige week", "last 3 days") is understood and shows those days.
+- The period buttons narrow the search: **All time** (the default), **Today**, **Yesterday**, **This week**, **Last week**, **Last 30 days**, **This month**, **Last month** and **Dates** for a range of your own.
+- With an empty box, the page shows every chat and commit on a timeline, newest first; older weeks load while you scroll.
+- **Filters** opens fields for agent, folder or project, commit and session.
+
+The timeline has one section per day. Its header stays at the top while you scroll the day and counts its chats, requests and commits. Down the left runs a rail with the time of each row:
+
+- A **chat** (speech bubble, accent colour) shows its title, the agent, the folder it ran in and its number of requests.
+- A **commit** (commit icon, blue) shows its short hash, its subject and its repository. The hash opens the commit on its forge in a new tab, and a pull request, issue or work item in the subject, such as `(#42)`, `Merge pull request #43` or `AB#123`, opens there too.
+- Three or more commits in a row, with no chat between them, fold into one **burst**: the number of commits, their time span and repositories. Open it for the list.
+
+![AX Admin History: one search box over all history, and the timeline of a day](/screenshots/ax-admin-page-memory-history.png)
+
+**Commits link to their forge.** Wherever AX Admin shows a commit (the timeline and a day, the commits that followed a chat, the sources of an answer, the files changed in a period, a commit in the Vault), its short hash links to that commit on the repository's own site. ax reads the address from the repository's git remote (`origin`, else the first one), in https or ssh form, without any user name or password: GitHub and GitHub Enterprise (`/commit/<sha>`), GitLab, also self-hosted (`/-/commit/<sha>`), Azure DevOps on dev.azure.com and visualstudio.com (`/commit/<sha>`) and Bitbucket (`/commits/<sha>`). References in a subject open the pull request (GitHub `/pull/N`, GitLab `/-/merge_requests/N`, Azure DevOps `/pullrequest/N`, Bitbucket `/pull-requests/N`); `AB#123` opens the work item in Azure Boards when the remote is on Azure DevOps. A hash whose repository has no remote stays plain, with a button that copies it.
+
+![AX Admin History: yesterday's commits, each hash a link to GitHub and the pull request in a subject linked too](/screenshots/ax-admin-detail-history-commit-links.png)
+
+Open a chat to see:
+
+- its requests as a small timeline, each with its time and the answer; a request whose text was not recorded takes the first sentence of its answer as its title, with *no request recorded* beside it;
+- **Show more** where a request or answer is longer than the row, and **Read the full chat** where the history kept only its first line;
+- the files the session touched and the commits that followed in its folder;
+- the files the chat changed as a folder tree: changed files highlighted, folders with their counts, and per folder **Show N other files**, which lists the files of that folder the chat did not change, greyed out as *not included*;
+- the other memories it stored as a short list; a memory whose title was a client wrapper (a relayed message, a background task) gets a readable title;
+- the session by its name with its short id beside it, and **Open session**, **Its memories** and **Its calls**.
+
+![AX Admin History: an open chat with its requests, answers and the commits that followed](/screenshots/ax-admin-detail-history-chat.png)
+
+**Tree | List** above the files switches the folder tree to a flat list: one line per file with its full path, sorted **By path** or **By changes**, the changed files bright and, with **Show the other files of these folders**, the rest greyed out as *not included*. The choice is remembered in this browser, per place: History, the Vault, the Files page, a commit's files, Specs, Rules and Skills (where List is *No grouping*) and every Raw data view each keep their own.
+
+![AX Admin History: the files of a chat in the List view, with full paths and the files not included greyed out](/screenshots/ax-admin-detail-history-chat-list.png)
+
+On top comes the answer, in the language of the question, built from what was found:
+
+- **The topic.** The question's own words are kept and the frame is left out ("kan je mij in een lijstje opsommen wat je met betrekking tot geheugenopslag gedaan hebt" is about *geheugenopslag*). Related words in both languages are added, also for parts of a Dutch compound: *geheugenopslag* searches *memory*, *storage*, *vault*, *remember* and *engram* too. Each word is a search of its own over turns, commits and chats, and the memories are searched with all of them.
+- **The evidence.** Only what holds a topic word is kept; near-identical turns, chats and commits fold into one, so the same work is not listed three times.
+- **The answer.** A list of what was **done**: one line per piece of work, said as its outcome (a turn's outcome, a commit's subject), never a chat snippet cut off inside a word. A turn and the commits it made are one line. Each line ends in small numbered chips, its **citations**.
+- **The sources** under it are numbered cards: a chip scrolls to its card. A card links to where the item lives: a **chat** by its session's name (it opens in a blade with the chat's requests and answers), a **commit** by its short hash (it opens in a blade, below), an **agent turn** (its request and answer in a blade), a **memory** (the Vault), **files** (the Files page), and the **pull requests**, **issues** and **work items** the text names, which open on the forge in a new tab.
+
+A **period in the question** ("gisteren", "vorige week", "in het verleden") wins over the period button, and the answer says so: *Using Yesterday from your question*.
+
+**How much time?** A question such as "hoeveel tijd is er gisteren besteed?" is worked out from the request times, never guessed: per chat, the time between requests less than 15 minutes apart counts, a request on its own counts 2 minutes, and time when chats ran side by side counts once. The answer shows the total, how it was worked out, the time per agent, and each chat with its time, requests and span, linked to the chat. The answer model does not write this answer.
+
+**Which files changed?** A question such as "welke bestanden zijn vandaag aangepast" is answered from the real commits of the period (in the folders your chats ran in), never by the model: the files as a tree, each with its status (**A**dded, **M**odified, **D**eleted, **R**enamed), its added and removed lines, the commits that touched it (a hash opens the commit) and links to the Files page and the forge.
+
+![AX Admin History: the files changed yesterday as a tree with status, lines and commits](/screenshots/ax-admin-detail-history-files.png)
+
+**The model never makes things up.** ax gathers the evidence and computes what can be computed (file lists, counts, time spent, dates, hashes, session names); the model only words it. Every answer it writes is checked against its evidence before you see it, in ax (`ax_answer`) and again in AX Admin: a line that names a file, code name, commit, number or date the evidence does not hold is dropped, and with numbered evidence every bullet must cite a source. When nothing survives, or nothing was found, the answer says *Nothing found for …* or shows ax's own answer.
+
+The **Chats** and **Memories** lists under the answer keep to the period, put the closest matches first, give a relayed or wrapped message its readable title (or leave it out when it has none), and list unconfirmed *Candidate* memories after the confirmed ones. Their sessions are shown by name and open the chat in a blade; their commits open the commit.
+
+![AX Admin History: an answer as a list of what was done, each line citing its numbered sources](/screenshots/ax-admin-detail-history-answer.png)
+
+**A commit** opens like a git UI: its short hash links to the commit on the forge, with the author and date, the message as Markdown, `Co-Authored-By` and other trailers as people, the pull requests, issues and work items it names, and a diffstat bar with the lines added and removed. The changed files form a folder tree with their status letter, `+added` in green and `−removed` in red, or *binary*. A file opens its coloured diff, and its link opens the file as it was in that commit on the forge. A long diff shows **Show more**.
+
+![AX Admin History: a commit in a blade with its files as a tree and a coloured diff](/screenshots/ax-admin-detail-history-commit.png)
+
+The **Vault** shows a commit memory the same way, also one kept by an older build: its message, the files and their line counts are read from the memory, and the status letters, the author and the diffs from the repository when the commit is there.
+
+![AX Admin Vault: a commit memory shown like a git UI](/screenshots/ax-admin-detail-vault-commit.png)
+
+**Wrapped messages read as people wrote them.** Agents often receive a message inside an envelope: a coordinator's `<relay>` with the person's message cited in it, a `<wake>`, a `<task-notification>`, an `<agent-message>`, or the preamble of a conversation that was continued. ax takes the human text out of it everywhere a title or a turn is shown: the person's own message for a relay (else the coordinator's note), the message of a wake, the summary of a task notification, and the first sentence of an agent report. A small chip names the envelope: **Coordinator**, **Wake**, **Task update**, **Agent report** or **Continued**. A session's title is its first real request, cut at a word, never a tag or a bare link. In a chat where every prompt came in a relay, that is the person's first cited message, read from the turn memory, since older records kept only the relay's first line. Sessions, the Vault, History, `ax sessions`, `ax history` and `ax_history` all show this clean text. Older sessions and memories are cleaned when they are read; nothing in the database is changed. New turn memories get the clean title when they are kept.
+
+In **Sessions** each turn shows its clean line with the chip; the stored form appears only when you open the turn, under **Raw**, in colour.
+
+![AX Admin Sessions: clean titles and turns with an envelope chip, never a tag](/screenshots/ax-admin-detail-sessions-clean.png)
+
+In the **Vault** a turn kept from a relay reads like a conversation: the person's message first, quoted with their name and the time; the coordinator's context and note after it, labelled; then the answer as Markdown. The chat is a chip that opens the session. The original envelope is in a closed **Raw** section. History's turn blade and chat panel show a request the same way.
+
+![AX Admin Vault: a turn from a coordinator relay, the person's message quoted first](/screenshots/ax-admin-detail-vault-turn.png)
+
+**Links to the forge** are built from the repository's remote, over https or ssh: GitHub and GitHub Enterprise, GitLab (also self-hosted, with nested groups), Bitbucket Cloud and Bitbucket Server, Gitea and Forgejo (and Codeberg), Azure DevOps (`dev.azure.com`, `*.visualstudio.com` and the ssh `v3` form), and any other https host as a plain repository page. References found in commit messages, turns and branch names: `#42`, `(#42)`, `PR 564`, `pull request #12`, `Merged PR 1234`, `!8` and `MR 8` (GitLab), `AB#1234` and `work item 1234` (Azure Boards), and full pull request, issue and work item URLs. On Azure DevOps a bare `#55` is a work item.
+
+The same references are links in all text AX Admin shows: turns and coordinator notes, Vault memories, History answers, evidence and blades, Sessions, Markdown answers, and under a prompt in the call log. In free text, `PR 564`, `PR #564`, `pull request 564`, `owner/repo#564` and forge URLs link straight away; a bare `#564` links only in `(#564)` or after words such as *fixes*, *closes*, *issue* or *see*, so `#fff`, a `## heading` or *step #2* stay text. The project's remote comes from `ax_status` (`remote`).
+
+While the answer is on its way, the page shows the CLI's spinner with its changing words. While the answer is on its way, the page shows the CLI's spinner with its changing words:
+
+![AX Admin History: the spinner and its words while a question is answered](/screenshots/ax-admin-detail-history-thinking.png)
+
+With an [answer model](/guides/semantic-search/#answers) on, the answer on top is written by that model instead, from the same numbered evidence: one bullet per piece of work in the past tense, facts about the same work merged, facts off the topic left out, and each bullet ending in the numbers of its sources, which show as the same citation chips. It streams in as Markdown, with code, JSON and XML in coloured blocks (JSON and XML pretty-printed), and links in lists and tables are links. Without an answer model the page writes the summary itself. Animations stop when the system asks for reduced motion. The answer model never replaces your agent; it only words what ax found.
+
+![AX Admin History: the answer model's streamed answer with its reaction on the question](/screenshots/ax-admin-detail-history-model-answer.png)
+
+**A chat with ax.** The answer is the start of a chat, like a chat with Claude, over the panel's full width: your question at the right edge in a soft bubble, ax's answers at the left edge in a card with the small ax mark at the far left, each with its time; the newest at the bottom. Prose keeps a readable line length. The header names the answer backend chosen under Settings ("Answers by Claude CLI", "Answers by ax's local model"), so do the lines shown while it writes, and an answer says which backend wrote it. The search bar above folds away with its chevron, so the chat sits at the top of the page; folded, it is one line with the question and the period, and a click opens it again. The page remembers whether it is folded. A period in the question also selects that period's chip, so the chips, the composer chip and the answer agree; the note "Using … from your question" only shows when you pick another chip afterwards. Tables use the whole column, wrap their cells and keep their header in view. The panel grows with the conversation up to most of the window; then the messages scroll inside it, and the composer stays in view at the bottom of the panel or of the window: a raised card with chips for what the chat is about (the period and filters here), a **+** menu (**New chat**, **Reply to the last answer**, **Copy the chat as Markdown**), the answer model's name (or *No model*) and send, or **Stop** while ax writes. While an answer is written your question stays in view at the top of the thread with the answer growing under it; scroll and the thread stays where you put it, and **Jump to latest** brings you back. Under the thread is the composer: **Enter** sends, **Shift+Enter** starts a new line, and while ax writes a **Stop** button ends the answer. A follow-up keeps its context: the last six turns go to the answer model together with the same numbered evidence as the first answer, so "and the second one?" works, and every answer, also a follow-up, a regenerated one and one sent again, passes the same check against that evidence before it is shown. The chat is kept per page for the browser tab, so it survives a reload; **New chat** starts over. A new question in the search box starts a new chat. Without an answer model the page answers the first question itself, and follow-ups ask you to turn a model on. A question that only names a period ("wat deed je gisteren", "what did I do last week") is always answered by ax itself from that period's chats, requests and commits; the model adds a short summary on top when it has one that passes the check. Under it the period's work is a row of closed disclosures (*14 merged*, *3 pull requests*, *84 commits*, *5 chats*); the rows open only when you click one or ask for them ("toon de commits", "in een tabel", "welke bestanden"). Whenever the model gives no usable answer (an error, no answer in time, or nothing left after the check) ax shows its own answer with a small note, never an empty failure; a period with nothing in it says so with its dates, such as "Nothing found for yesterday (Fri 11 Dec)". A follow-up that names another period ("wat gebeurde er vandaag?") is answered with that period's own overview, and one that names a period and a layout ("toon dat van vandaag in een tabel", "laat de bestanden van vandaag als boom zien") gets that period in that layout; the composer's period chip moves with it, and one that corrects the date ("dat klopt niet, het is zaterdag") gets a direct answer from the clock, in the language you wrote in. A follow-up that asks for the same answer in another layout ("zet het in een tabel", "as a list", "per day", "per project", "only the commits") is laid out by ax itself from the period's data, with each commit hash and pull request linked; one that asks to group the work ("kan je dat groeperen qua functionaliteit?", "group it by feature") is grouped by ax itself, at once and without the model, by area (AX Admin, History and search, Docs and site, Release and deploy, Dependencies and so on, from a commit's scope or "Area:" prefix, the branch a merge names, or its words), the biggest group first and what fits nowhere under *Other*; grouped and in a table ("geef mij gegroepeerd alle activiteiten qua functionaliteit in een tabel") it is one row per area with its commits, chats and a few examples, also when that is the first question; a follow-up about code, rules, calls, status, specs or notes goes to [Ask ax](#ask-ax-anything-about-your-project), which looks it up with ax's own tools.
+
+- **What ax found, as components.** Under a period's answer ax lists its chats and commits: a chat as a thread row with its agent, folder and time, its last requests under a connector line, and its name as a link to the session; a commit as a row with its hash linked to the forge and its pull requests as chips, merged ones (from a merge commit) grouped as *N merged*. Point at, or tab to, a hash, pull request or session for a card with what ax holds about it: the subject, repository and number, author, date, files and lines, or the agent, folder, requests and time span; a field ax does not have is left out, and **Escape** closes the card. "In een tabel" shows the same rows as a table you sort by a column head, "als lijst" as the list, and "als boom" as a tree per day; the text that is copied stays Markdown.
+- **Files and code.** "Welke bestanden heb ik gisteren gewijzigd?", "which files changed today", "laat de bestanden als boom zien" and "wat is er aan ledger.rs veranderd?" are answered from the period's commits: the files in the same tree as a chat's files, with **Tree** and **List**, git's status letters in colour and `+added −removed`; choose a file for a blade with every commit that changed it, newest first, each with its diff and old and new line numbers. "Laat de code van record_payment zien" or "show the source of Ledger::record" shows the symbol's source from the index, in colour with a copy button. None of this is written by a model.
+- **Reactions.** Every message can get emoji reactions; ax adds none of its own, except 👀 on your question while a slow answer is looked up, gone when the answer is there. The picker has a search field, a **Recent** row (kept in this browser), the emoji by category with a category bar at the bottom, and the name of the emoji under the pointer; the arrow keys move through it, **Enter** picks, **Escape** closes. Reactions show as chips with a count under the message; click one to add or take away yours.
+- **The action bar.** Under every message, shown when you point at it or tab to it: **Add reaction**, **Reply** (puts the message in the composer as a quote), **Copy** (the text, with a *Copied* toast) and **More**: **Copy as Markdown**, **Edit & resend** for your own messages (what came after it goes), **Regenerate** for an answer, and **Delete from this chat**.
+
+![AX Admin History: a chat with ax of two turns, a reaction, the reaction picker and the action bar](/screenshots/ax-admin-detail-history-chat-thread.png)
+
+![AX Admin History: a period's chats and commits as threads and rows, a commit's hover card, and the same data as a tree](/screenshots/ax-admin-detail-history-chat-components.png)
+
+![AX Admin History: a follow-up laid out as a sortable table with linked hashes and pull requests](/screenshots/ax-admin-detail-history-chat-table.png)
+
+**Scopes.** The composer's chips say what the next question is about. The question's own period is a dashed chip; click it to choose another, or remove it. Type **/** in the composer for the scope picker: periods, sources (Chats, Commits, Vault, Specs, Rules, Project memory, Code), agents, folders, sessions, and a file or folder you type as a path. Typing filters it, the arrow keys move, **Enter** adds and **Escape** closes. It opens at once; the agents, folders and sessions of the last 30 days load once, the first time. Each chosen scope is a chip you change with a click or remove with its ×, and it narrows the search: the period, agent, session and folder go to `ax_history`, a file is searched for, and the sources choose what the answer is drawn from (Code, Specs and Rules go to Ask ax). A follow-up about a topic of its own ("kan je mij informatie geven over de animatie van de border?") is searched afresh over all time, not in the chat's period, unless you set a period scope; its answer has no period overview or commit rows under it. A follow-up that points back ("en wat was daarvan het belangrijkste?") stays with what the chat found.
+
+The chat has one scroll area: a table in an answer grows with its rows and only scrolls sideways when its columns do not fit, so the wheel over it scrolls the chat, and the end of the chat is never hidden behind the composer. The composer shows the focus lap like the other text boxes, with a faint border tint as the keyboard cue and no ring.
+
+![AX Admin History: the scope chips in the composer and the / picker with periods and sources](/screenshots/ax-admin-detail-history-chat-scopes.png)
+
+![AX Admin History: the search bar folded to one line, the work grouped by area in a table, and today's work in a table after a question about yesterday](/screenshots/ax-admin-detail-history-chat-gary.png)
+
+![AX Admin History: a file of the period in a blade with its diff and line numbers](/screenshots/ax-admin-detail-history-chat-files.png)
+
+![AX Admin History: the source of a symbol in the chat, in colour with a copy button](/screenshots/ax-admin-detail-history-chat-code.png)
+
+**Ask ax from anywhere.** With an answer model on, the **Jump to** palette in the header (⌘K) also takes a whole question: **Ask ax: …** comes first when the text reads as a question or matches no page, and last otherwise. Choosing it opens History with that question as the first message of a new chat. Without an answer model the palette only jumps.
+
+![AX Admin Jump to: a question with the Ask ax entry on top](/screenshots/ax-admin-detail-palette-ask.png)
+
+A question, answered from all history and the memories:
+
+![AX Admin History: a question in plain words, with the memories that answer it](/screenshots/ax-admin-detail-history-question.png)
+
+**An agent turn** opens in a blade. Its header has the request as the title (cut at a word, never in the middle of one), then chips for when it was, the agent, and the chat it happened in (a link to the chat by its name), with **Open in the Vault** at the end. Under it come sections, each only when it has something: **Request**, the whole ask; **Answer**, the agent's outcome as Markdown with its bold lead words; **Commits**, each with its hash linked to the forge, its title, the branch it was pushed to when the answer says so, and a card with author, date and size when you point at the hash; and **Files**, each file once as a tree (or a list) with its status letter and lines added and removed. Choose a file to see its diff. ax reads these sections from the turn memory's `Files:`, `Commits:`, `Changes:` and `Outcome:` blocks, so the blocks never show as raw text. A session whose first message starts with a link is named by its words, not by the link.
+
+![AX Admin History: an agent turn in a blade with its request, answer, commit and files](/screenshots/ax-admin-detail-history-turn.png)
+
+**How ax searched.** Under a topic answer a small note says how ax found its sources: *searched by meaning (multilingual-e5-small)* when the search model ranked them, or *searched by words*; point at it for the details. Specs, rules, skills, project notes and docs that ax_history finds join the numbered sources. A question that names no period is asked over all time: the period chip only narrows it when you chose that chip yourself since the last question. A question about ax itself ("hoe laat is deze laatste versie gebouwd", "en wanneer was de laatste index dan gedaan?") is answered from ax's own state as it comes, and a follow-up without a topic of its own ("ik bedoel natuurlijk hoe laat") refines the question before it.
+
+**Code → Search** finds names in the code. A question typed there ("wat is er eergisteren gedaan?") is recognised, and **Search in History** asks it on the History page:
+
+![AX Admin Search: a question is sent to History](/screenshots/ax-admin-detail-search-question.png)
+
+Over MCP, `ax_history` with `format: "json"` returns the answer's JSON as its text, so a long answer kept in the context cache reads back as data through `ax_expand`.
+
+### Chats from every folder
+
+Every agent turn is kept in the running ax, also when the folder has no `.ax` and is no git repository. The turn keeps the folder it came from (`source_dir`):
+
+- In a folder inside an ax project, the turn belongs to that project.
+- In a git worktree, the turn belongs to the worktree's main checkout, with the worktree as its folder.
+- In any other folder, the turn is kept in the central store under that folder.
+
+`ax history <words>` also searches what was asked and answered in the chats of every folder, through a full-text index, and lists the best hit of each chat. `ax_history` with `allProjects: true` and `conversations: true` does the same over MCP.
+
+**Older chats.** `ax history import --vendor all` (or `ax history --import-chats`) reads the chats of every agent on this machine, Claude Code transcripts under `~/.claude/projects/` included, and adds every request and answer to the store, with its folder and time. After that, new chats are added on their own (at most every 5 minutes). The first run reads everything. A chat that ax already recorded is not added twice. See [Import agent chats](/guides/import-chats/).
+
+### Ask ax anything about your project
+
+The History page, Code search and **Ask ax** in Jump to take more than history questions. ax sorts a question into the kinds it can answer from its own data, in Dutch or English, and several at once:
+
+| Kind | Example | Where the facts come from |
+|---|---|---|
+| Activity in a period | *Wat heb ik gisteren gedaan?* | `ax_history` |
+| Files changed | *Welke bestanden zijn vandaag aangepast?* | `ax_history` (commits of the period) |
+| Time spent | *Hoeveel tijd heb ik gisteren besteed?* | worked out from `ax_history` request times |
+| A commit, PR, issue or work item | *What did PR #42 change?* | `ax_history` (by hash or reference) |
+| Chats and sessions | *Which sessions ran today?* | `ax_sessions` |
+| Decisions and memories | *Wat hebben we besloten over de opslag?* | `ax_recall` |
+| Project notes | *What do the project notes say about releases?* | `ax_project_memory` |
+| Code: where, how, who calls, impact | *Wie roept record_payment aan?* | `ax_search`, `ax_explore`, `ax_callers`, `ax_impact` |
+| Rules and skills | *Which rules apply to AX Admin?* | `ax_rules` |
+| Tool calls, savings, costs, failures | *Welke tool calls zijn vandaag mislukt?* | `ax_logs`, `ax_tool_economics` |
+| Index, models, status | *Is de index bijgewerkt?* | `ax_status` |
+| Specs and plans | *Welke specs zijn goedgekeurd?* | `ax_specs` |
+
+The words of the question decide the kind first. Only when none fits does the answer model choose, and then only from the numbered list of read-only tools in the [answer catalogue](/reference/answer-tools/). That catalogue is generated from ax's own tool registry. Every tool is marked a **fact source** (it reads), an **action** (it writes or changes) or **internal**, and a test fails when a new tool is not marked. The model picks tools, never values: ax fills in the arguments and checks them against the tool's schema. Only actions that read are allowed, so an answer can never call a tool that writes.
+
+ax runs the calls. Each line a tool returns becomes a numbered fact; headings, notices and source listings are left out. Counts and time spent are worked out by ax. The model words the answer over the numbered facts, and ax drops every line that names a file, code name, commit, number or date the facts do not hold. Without a model, the facts themselves are the answer. A question ax has no data for gets the list of questions it can answer, never a guess.
+
+Under the answer, **Consulted** shows a chip per source, such as *Code · 1 snippet* or *Rules · 12 rules*, with the tools behind it. A chip opens the exact calls: the tool, its arguments, the same call on the command line (`ax tool <name> --args '…'`, and the dedicated command where there is one) and what it returned. AX Admin's own reads are not written to the call log, so they are shown here.
+
+![AX Admin History: a code question answered from ax's code tools, with the facts and the sources consulted](/screenshots/ax-admin-detail-ask-ax-code.png)
+
+![AX Admin History: a source chip opened, with the exact call, its CLI form and its result](/screenshots/ax-admin-detail-ask-ax-calls.png)
+
+![AX Admin History: a rules and status question, two kinds in one answer](/screenshots/ax-admin-detail-ask-ax-rules.png)
+
+### History in the preflight
+
+- A prompt that asks about a period ("wat heb ik eergisteren gedaan") gets the overview of that period in an `<ax_period_history>` block.
+- Other prompts can get `<ax_chat_history>`: up to 3 earlier chats about the same topic, from any folder.
+- `<ax_recent_work>` lists the latest requests in this project's other chats from the last two days, so a new chat starts where the others ended.
+
+The last two are optional blocks: they drop out first when the context budget is tight.
 
 ```bash
 ax history review_language.rs
@@ -473,7 +801,21 @@ To switch it off for a project, set this in `ax.json`:
 { "memory": { "perTurn": false } }
 ```
 
+To record only the turns that changed files or made a commit, and write nothing to the conversation from the hooks, set `chatTurns` to `false`:
+
+```json
+{ "memory": { "chatTurns": false } }
+```
+
+![A turn that changed no file, recorded by the hooks: the session's turn and its conversation](/screenshots/cli-chat-turn.png)
+
 `AX_NO_STOP_HOOK=1` switches it off (together with the Claude turn-end policy check) for one environment.
+
+### What a turn delivered
+
+A turn memory is a summary. The delivery is the original: when `ax turn finish` closes a turn, ax also writes an immutable manifest and keeps the bytes of the request, the output, the patch and the changed files in the project database. `ax delivery manifest`, `artifact` and `replay` read them back and rebuild the delivered tree in a separate directory, verified against the tree id of the manifest. See [`ax delivery`](/reference/cli/#ax-delivery-manifestartifactreplay).
+
+![ax delivery manifest and ax delivery replay in a terminal](/screenshots/cli-delivery.png)
 
 ## Benchmark
 

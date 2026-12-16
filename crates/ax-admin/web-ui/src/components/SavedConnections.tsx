@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Codicon from '../ui/Icon';
 import { activateConnection, type Connection } from '../api';
 import Badge from './Badge';
@@ -8,17 +8,22 @@ interface Props {
   connections: Connection[];
   /** Called after connecting, so the application loads the environment. */
   onChanged: () => Promise<void>;
+  /** The connection chosen in the list, as it changes (the first one at the start). */
+  onSelected?: (connection: Connection | null) => void;
 }
 
 /**
  * The saved connections on the connect screen: choose one and connect.
  * Testing, editing and removing are in the Connections panel (top right).
  */
-export default function SavedConnections({ connections, onChanged }: Props) {
-  const [selected, setSelected] = useState<string | null>(connections[0]?.id ?? null);
+export default function SavedConnections({ connections, onChanged, onSelected }: Props) {
+  const [selected, setSelected] = useState<string | null>(connections.find((c) => c.active)?.id ?? connections[0]?.id ?? null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const current = connections.find((c) => c.id === selected) ?? connections[0] ?? null;
+  const told = useRef(onSelected);
+  useEffect(() => { told.current = onSelected; }, [onSelected]);
+  useEffect(() => { told.current?.(current); }, [current]);
 
   // The application leaves the connect screen once the connection is active.
   const connect = async (connection: Connection) => {

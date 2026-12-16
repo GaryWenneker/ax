@@ -3089,6 +3089,19 @@ pub async fn cancel(registry: &Registry, id: &str, actor: &str) -> Result<Workfl
     if found == 0 {
         return Err(Error::not_found("workflow run", id.to_string()));
     }
+    // A run that has ended keeps its outcome: there is nothing left to cancel,
+    // and the audit trail gets no cancel for it. Cancelling a cancelled run
+    // again stays a success that changes nothing.
+    let state: String = sqlx::query_scalar("SELECT state FROM orch_workflow_runs WHERE id = ?1")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+    if matches!(state.as_str(), "completed" | "failed") {
+        return Err(Error::InvalidTransition {
+            from: state,
+            to: "cancelled".into(),
+        });
+    }
     sqlx::query(
         "UPDATE orch_workflow_nodes SET state = 'cancelled', message = ?1
          WHERE workflow_run_id = ?2 AND state NOT IN ('completed', 'failed', 'skipped', 'cancelled')",

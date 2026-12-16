@@ -53,6 +53,10 @@ const GRAPH_READ_TOOLS: &[&str] = &[
     "ax_affected",
     "ax_insights",
     "ax_report",
+    // A history answer is the answer to a question about earlier work. As a bare
+    // stub the agent read only "Work from 2026-11-30 – 2026-12-06: 49 requests",
+    // asked history again with dates of its own and reported the wrong week.
+    "ax_history",
 ];
 const DEFAULT_GRAPH_INLINE_TOKENS: i64 = 12_000;
 
@@ -283,7 +287,7 @@ async fn cache_reply(root: &std::path::Path, tool: &str, body: &str) -> CacheOut
     if sent >= original {
         return CacheOutcome::Passthrough;
     }
-    match open_pool().await {
+    match crate::project_store::open_project_pool(root).await {
         Ok(pool) => {
             if store_project_body(&pool, Some(root), &id, tool, body, original)
                 .await
@@ -329,7 +333,9 @@ async fn stash(
     let tool: String = tool.chars().filter(|c| !c.is_control()).take(64).collect();
     let id = project_cache_id(root, text);
     let original_tokens = count_tokens(text) as i64;
-    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let pool = crate::project_store::open_project_pool(root)
+        .await
+        .map_err(|e| e.to_string())?;
     store_project_body(&pool, Some(root), &id, &tool, text, original_tokens).await?;
     Ok(StashReceipt {
         id,
@@ -484,7 +490,9 @@ pub async fn expand_project_cached(
     offset: usize,
     limit: Option<usize>,
 ) -> Result<ExpandPage, String> {
-    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let pool = crate::project_store::open_project_pool(root)
+        .await
+        .map_err(|e| e.to_string())?;
     let body = load_project_body(&pool, root, id).await?;
     if offset > body.chars().count() {
         return Err("offset is past the end of the cached reply".into());
@@ -1021,6 +1029,7 @@ mod tests {
         assert_eq!(threshold_for_with("ax_node", 3_000, 12_000), 12_000);
         assert_eq!(threshold_for_with("ax_callers", 3_000, 12_000), 12_000);
         assert_eq!(threshold_for_with("ax_recall", 3_000, 12_000), 3_000);
+        assert_eq!(threshold_for_with("ax_history", 3_000, 12_000), 12_000);
         assert_eq!(threshold_for_with("ax_explore", 20_000, 12_000), 20_000);
     }
 

@@ -212,9 +212,11 @@ mod tests {
         );
     }
 
-    /// The literal lists the registry replaced (P02-R01), verbatim. The derived
-    /// tiers must hold exactly these names: changing a tier is a reviewed
-    /// registry change that also updates this snapshot.
+    /// The literal lists the registry replaced (P02-R01), verbatim, with the
+    /// tools main added to them since (`ax_project_memory`, `ax_artifact`,
+    /// `ax_intel`; merge of main f0748efa). The derived tiers must hold exactly
+    /// these names: changing a tier is a reviewed registry change that also
+    /// updates this snapshot.
     const OLD_CORE_TOOLS: &[&str] = &[
         // Turn contract
         "ax_preflight",
@@ -243,6 +245,8 @@ mod tests {
         "ax_remember",
         "ax_recall",
         "ax_history",
+        "ax_project_memory",
+        "ax_artifact",
         "ax_expand",
         "ax_stash",
         "ax_cache_status",
@@ -280,6 +284,9 @@ mod tests {
         "ax_sync",
         "ax_remember",
         "ax_recall",
+        "ax_project_memory",
+        "ax_artifact",
+        "ax_intel",
         "ax_index",
         "ax_lsp",
         "ax_ship",
@@ -294,6 +301,9 @@ mod tests {
         "ax_policy_index",
         // Recovery of the offline spool: an operator tool, not a turn tool.
         "ax_offline",
+        // Project intelligence review (proposals, topics, dedupe): AX Admin and `ax intel`;
+        // the turn itself writes through ax_remember, ax_project_memory and ax_artifact.
+        "ax_intel",
     ];
 
     fn as_set(names: &[&'static str]) -> HashSet<&'static str> {

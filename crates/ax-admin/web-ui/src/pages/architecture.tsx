@@ -30,6 +30,8 @@ import Icon from '../ui/Icon';
 import { PageCard, PageEmpty, PageShell, Skeleton } from '../ui/Layout';
 import '../styles/pages/insight.css';
 import '../styles/pages/architecture-graph.css';
+import { VirtualItems } from '../ui/VirtualList';
+import { UI_LOCALE } from '../locale.ts';
 
 type Tab = 'map' | 'insights' | 'report';
 type Selection = string | null;
@@ -215,7 +217,7 @@ function InsightsView({ insights, refreshing, onOpen, onAsk }: { insights: Insig
       <div className="arch-layout">
         <div className="arch-side">
           <Detail map={map} selected={selected} godById={godById} communityById={communityById} insights={insights} onSelect={select} onOpen={onOpen} onAsk={onAsk} onClose={() => setSelected(null)} />
-          <PageCard title="Communities" description={`${insights.numCommunities.toLocaleString()} found${insights.numCommunities > insights.communities.length ? `; the ${insights.communities.length.toLocaleString()} largest are listed` : ''}${map.hiddenCommunities ? `, ${map.hiddenCommunities.toLocaleString()} of them not on the map` : ''}.`} className="arch-communities">
+          <PageCard title="Communities" description={`${insights.numCommunities.toLocaleString(UI_LOCALE)} found${insights.numCommunities > insights.communities.length ? `; the ${insights.communities.length.toLocaleString(UI_LOCALE)} largest are listed` : ''}${map.hiddenCommunities ? `, ${map.hiddenCommunities.toLocaleString(UI_LOCALE)} of them not on the map` : ''}.`} className="arch-communities">
             <CommunityList communities={insights.communities} hueOf={hueOf} open={openCommunity} onToggle={toggleCommunity} onOpen={onOpen} />
           </PageCard>
         </div>
@@ -260,6 +262,7 @@ function InsightsView({ insights, refreshing, onOpen, onAsk }: { insights: Insig
       {insights.questions.length > 0 && (
         <PageCard title="Questions worth asking" description="Open one on the Explore page.">
           <ul className="chip-list arch-questions">
+            {/* fixed-list: a few questions generated for this graph */}
             {insights.questions.map((q, i) => (
               <li key={q} className="ex-suggest-item" style={{ animationDelay: `${i * 40}ms` }}>
                 <button type="button" className="chip chip--button" onClick={() => onAsk(q)}><Icon name="compass" /> {plainQuestion(q)}</button>
@@ -277,11 +280,11 @@ function InsightsView({ insights, refreshing, onOpen, onAsk }: { insights: Insig
 function MemberChips({ names, onOpen }: { names: readonly string[]; onOpen: (name: string) => void }) {
   if (names.length === 0) return <span className="hint">No key members listed.</span>;
   return (
-    <ul className="chip-list arch-members">
-      {names.map((m) => (
+    <VirtualItems items={names} what="members">{(shown) => (<ul className="chip-list arch-members">
+      {shown.map((m) => (
         <li key={m}><button type="button" className="chip chip--button mono" onClick={() => onOpen(m)} title={`Open ${m} on the Symbol page`}>{m}</button></li>
       ))}
-    </ul>
+    </ul>)}</VirtualItems>
   );
 }
 
@@ -333,8 +336,8 @@ function Detail({ map, selected, godById, communityById, insights, onSelect, onO
             <button type="button" className="btn btn-secondary btn-sm" onClick={() => onAsk(`Why does ${a?.label ?? 'one part'} depend on ${b?.label ?? 'the other'}?`)}><Icon name="compass" /> Ask why they are linked</button>
           </div>
         </div>
-        <ul className="arch-detail-edges">
-          {link.links.map((s, i) => (
+        <VirtualItems items={link.links} what="links">{(shown) => (<ul className="arch-detail-edges">
+          {shown.map((s, i) => (
             <li key={`${s.sourceId}-${s.targetId}-${i}`}>
               <button type="button" className="chip chip--button mono" onClick={() => onOpen(s.sourceName)}>{s.sourceName}</button>
               <Icon name="arrow-right" />
@@ -342,7 +345,7 @@ function Detail({ map, selected, godById, communityById, insights, onSelect, onO
               <span className="hint arch-detail-edge-meta">{[s.kind, s.confidence, `${s.sourceModule} → ${s.targetModule}`].filter(Boolean).join(' · ')}</span>
             </li>
           ))}
-        </ul>
+        </ul>)}</VirtualItems>
       </section>
     );
   }
@@ -399,8 +402,8 @@ function GodLinks({ g, insights, communityById, onOpen }: { g: GodNode; insights
   return (
     <>
       <h3 className="arch-detail-sub">Surprising links ({links.length})</h3>
-      <ul className="arch-detail-edges">
-        {links.slice(0, 12).map((s, i) => {
+      <VirtualItems items={links} what="links">{(shown) => (<ul className="arch-detail-edges">
+        {shown.map((s, i) => {
           const other = s.sourceName === g.name ? { name: s.targetName, c: s.targetCommunity } : { name: s.sourceName, c: s.sourceCommunity };
           return (
             <li key={`${s.sourceId}-${s.targetId}-${i}`}>
@@ -409,7 +412,7 @@ function GodLinks({ g, insights, communityById, onOpen }: { g: GodNode; insights
             </li>
           );
         })}
-      </ul>
+      </ul>)}</VirtualItems>
     </>
   );
 }
@@ -444,11 +447,11 @@ function CommunityDetail({ node, c, map, insights, communityById, onSelect, onOp
           {close}
         </div>
         <div className="detail-badges">
-          <Badge icon="organization" label={`${c.size.toLocaleString()} members`} />
+          <Badge icon="organization" label={`${c.size.toLocaleString(UI_LOCALE)} members`} />
           {links.length > 0 && <Badge icon="git-compare" label={`${links.length} surprising`} tone="warn" />}
         </div>
         <dl className="detail-meta">
-          <dt>Size</dt><dd>#{rank.toLocaleString()} of {insights.communities.length.toLocaleString()} communities</dd>
+          <dt>Size</dt><dd>#{rank.toLocaleString(UI_LOCALE)} of {insights.communities.length.toLocaleString(UI_LOCALE)} communities</dd>
           {share !== null && <><dt>Share</dt><dd>{share < 0.1 ? '< 0.1' : share.toFixed(1)}% of all symbols</dd></>}
           <dt>Id</dt><dd className="mono">{c.id}</dd>
         </dl>
@@ -459,11 +462,11 @@ function CommunityDetail({ node, c, map, insights, communityById, onSelect, onOp
         {gods.length > 0 && (
           <>
             <h3 className="arch-detail-sub">Most connected here</h3>
-            <ul className="chip-list">
-              {gods.map((g) => (
+            <VirtualItems items={gods} what="symbols">{(shown) => (<ul className="chip-list">
+              {shown.map((g) => (
                 <li key={g.id}><button type="button" className="chip chip--button mono" onClick={() => onSelect(g.id)}><Icon name="pulse" /> {g.label} <span className="hint">{g.weight}</span></button></li>
               ))}
-            </ul>
+            </ul>)}</VirtualItems>
           </>
         )}
         {partnerList.length > 0 && (
@@ -542,7 +545,7 @@ const CommunityList = memo(function CommunityList({ communities, hueOf, open, on
       {matching.length > shown.length && (
         <div className="arch-more">
           <button type="button" className="btn btn-subtle btn-sm" onClick={() => setLimit((l) => l + COMMUNITY_PAGE * 4)}>
-            Show {Math.min(COMMUNITY_PAGE * 4, matching.length - shown.length).toLocaleString()} more <span className="hint">of {(matching.length - shown.length).toLocaleString()}</span>
+            Show {Math.min(COMMUNITY_PAGE * 4, matching.length - shown.length).toLocaleString(UI_LOCALE)} more <span className="hint">of {(matching.length - shown.length).toLocaleString(UI_LOCALE)}</span>
           </button>
         </div>
       )}
@@ -553,10 +556,10 @@ const CommunityList = memo(function CommunityList({ communities, hueOf, open, on
 function GodRanking({ gods, selected, onSelect, onOpen }: { gods: readonly GodNode[]; selected: Selection; onSelect: (g: GodNode) => void; onOpen: (name: string) => void }) {
   const max = Math.max(1, ...gods.map((g) => g.degree));
   return (
-    <ol className="arch-rank">
-      {gods.slice(0, 16).map((g, i) => (
+    <VirtualItems items={gods} what="symbols">{(shown, first) => (<ol className="arch-rank">
+      {shown.map((g, i) => (
         <li key={g.id} style={{ animationDelay: `${Math.min(i, 16) * 30}ms` }} className={selected === godNodeId(g.id) ? 'is-selected' : ''}>
-          <span className="arch-rank-n num">{i + 1}</span>
+          <span className="arch-rank-n num">{first + i + 1}</span>
           <button type="button" className="arch-rank-main" onClick={() => onSelect(g)} title={g.qualifiedName}>
             <span className="arch-rank-name mono">{g.name}</span>
             <span className="arch-rank-bar" aria-hidden="true">
@@ -571,6 +574,6 @@ function GodRanking({ gods, selected, onSelect, onOpen }: { gods: readonly GodNo
           </button>
         </li>
       ))}
-    </ol>
+    </ol>)}</VirtualItems>
   );
 }

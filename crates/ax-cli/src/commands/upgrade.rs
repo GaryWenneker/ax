@@ -133,6 +133,8 @@ fn refresh_ide_files_for_version(
     {
         return None;
     }
+    // Hooks follow the new binary and its hook contract.
+    let _ = ax_installer::targets::refresh_agent_hooks();
     match ax_policy::seed_ide_agent_workflow(project_root) {
         Ok(mut seed) => {
             match crate::installer::reseed_cli_only(project_root, false) {
@@ -1312,6 +1314,39 @@ fn clear_promotion(install_root: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The refresh rewrites the agent hooks in `~/.claude/settings.json` when ax
+    /// installed them there. In a test that home is the temporary one: the
+    /// developer's settings, ax hooks and all, are never rewritten.
+    #[test]
+    fn the_hook_refresh_writes_the_test_home_not_the_real_one() {
+        let home = crate::test_env::isolated_home();
+        let settings = home.join(".claude").join("settings.json");
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        std::fs::write(
+            &settings,
+            r#"{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"ax turn-hook start"}]}]}}"#,
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".ax")).unwrap();
+        assert!(refresh_ide_files_once_per_version(dir.path(), "9.9.9"));
+
+        let written: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+        assert!(
+            written["statusLine"]["command"]
+                .as_str()
+                .is_some_and(|c| c.ends_with("statusline")),
+            "the refresh went to the test home: {written}"
+        );
+        if let Some(real) = crate::test_env::original_home() {
+            assert!(
+                !settings.starts_with(&real) || real == home,
+                "{settings:?} is outside {real:?}"
+            );
+        }
+    }
 
     #[test]
     fn ide_files_refresh_once_per_ax_version() {

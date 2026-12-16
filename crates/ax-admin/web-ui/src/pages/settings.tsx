@@ -26,12 +26,17 @@ import { SEEDING_SECTION, SeedingPanel } from './settingsSeeding';
 import { SIGN_INS_SECTION, SignInsPanel } from './settingsSignIns';
 import { VAULT_SECTION, VaultPanel } from './settingsVault';
 import { REVIEW_SECTION, ReviewPanel } from './settingsReview';
+import { GLOBAL_POLICY_SECTION, GlobalPolicyPanel } from './settingsGlobalPolicy';
 import { PACK_SECTION, PackPanel } from './settingsPack';
 import { SHARE_SECTION, SharePanel } from './settingsShare';
 import { LOGIN_SECTION, LoginPanel } from './settingsLogin';
+import { SEMANTIC_SECTION, SemanticPanel } from './settingsSemantic';
+import { ANSWER_MODEL_SECTION, AnswerModelPanel } from './settingsAnswerModel';
+import { CHAT_STYLE_SECTION, ChatStylePanel } from './settingsChatStyle';
 import { parseNeural, type NeuralFacts } from '../neuralModel';
 import { parseServer, stopAsk, stopped, type ServerFacts } from '../serverModel';
 import '../styles/pages/settings.css';
+import Code from '../components/Code';
 
 const STATUS = 'status';
 const BROWSER = 'browser';
@@ -138,11 +143,13 @@ function Control({ def, value, onChange, id, describedBy, invalid }: {
   }
 }
 
-function Row({ def, value, saved, problem, onChange }: {
+function Row({ def, value, saved, problem, source, onChange }: {
   def: SettingDef;
   value: SettingValue;
   saved: SettingValue;
   problem: string | undefined;
+  /** Where the saved value comes from, for a personal setting. */
+  source?: string | undefined;
   onChange: (next: SettingValue) => void;
 }) {
   const id = useId();
@@ -164,6 +171,7 @@ function Row({ def, value, saved, problem, onChange }: {
           <code className="stg-key">{def.key}</code>
           {def.scope === 'machine' && <Badge icon="server" label="whole machine" tone="info" />}
           {def.readOnly && <Badge icon="lock" label="read-only" />}
+          {source && source !== 'default' && <Badge icon="file" label={`from ${source}`} tone="info" />}
           {!def.readOnly && changed && <Badge icon="edit" label="modified" tone="warn" />}
           {!def.readOnly && !changed && isDefault && <Badge icon="circle-outline" label="default" />}
         </div>
@@ -250,6 +258,7 @@ function StatusPanel({ data, connection, neural, server, onStop, notBuiltIn }: {
       <h3 className="stg-sub">Managed on the machine itself</h3>
       <p className="stg-panel-about">These are done with the <code>ax</code> command on the machine that runs Ax.</p>
       <ul className="stg-local">
+        {/* fixed-list: the commands that only run on the machine itself */}
         {LOCAL_ONLY.map((item) => (
           <li key={item.label}>
             <Icon name={item.icon} className="stg-local-icon" />
@@ -297,7 +306,7 @@ function BrowserPanel({ locked }: { locked: boolean }) {
 function CopyEntry({ client, url }: { client: ClientId; url: string }) {
   const def = CLIENTS.find((c) => c.id === client) ?? CLIENTS[0];
   const [copied, setCopied] = useState(false);
-  const field = useRef<HTMLTextAreaElement>(null);
+  const field = useRef<HTMLPreElement>(null);
   const entry = entryFor(client, url);
   const copy = async () => {
     try {
@@ -305,7 +314,11 @@ function CopyEntry({ client, url }: { client: ClientId; url: string }) {
       setCopied(true);
     } catch {
       // No clipboard permission: select the text so it can be copied by hand.
-      field.current?.select();
+      const range = document.createRange();
+      if (field.current) range.selectNodeContents(field.current);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
     }
   };
   return (
@@ -315,7 +328,7 @@ function CopyEntry({ client, url }: { client: ClientId; url: string }) {
         <button type="button" className="stg-btn" onClick={() => void copy()} aria-label={`Copy the entry for ${def?.label}`}><Icon name={copied ? 'check' : 'copy'} /> {copied ? 'Copied' : 'Copy'}</button>
       </div>
       <p className="stg-panel-about">{def?.about}</p>
-      <textarea ref={field} className="stg-input stg-input--mono stg-readonly" readOnly rows={entry.split('\n').length - 1} value={entry} aria-label={`Entry for ${def?.label}`} spellCheck={false} />
+      <Code ref={field} className="stg-entry-code" tabIndex={0} text={entry} language="json" aria-label={`Entry for ${def?.label}`} />
     </div>
   );
 }
@@ -333,7 +346,7 @@ function ConnectPanel({ url }: { url: string }) {
   );
 }
 
-const NO_SETTINGS: SettingsData = { settings: {}, schema: [], embeddings: null, remote: null, warnings: [], modules: { orchestration: null, learnedMemory: null } };
+const NO_SETTINGS: SettingsData = { settings: {}, schema: [], embeddings: null, remote: null, warnings: [], modules: { orchestration: null, learnedMemory: null }, sources: {}, chat: null };
 
 /** The state the server enforces for Agent orchestration, above its rows. */
 function ModuleState({ facts }: { facts: ModuleFacts | null }) {
@@ -378,7 +391,10 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
   const hasSeeding = tools.some((tool) => tool.name === 'ax_seeding');
   const hasSignIns = tools.some((tool) => tool.name === 'ax_sign_ins');
   const hasVault = tools.some((tool) => tool.name === 'ax_vault_folders');
+  const hasSemantic = tools.some((tool) => tool.name === 'ax_neural_model');
+  const hasAnswer = tools.some((tool) => tool.name === 'ax_answer');
   const hasReview = tools.some((tool) => tool.name === 'ax_policy_review');
+  const hasGlobalPolicy = tools.some((tool) => tool.name === 'ax_global_policy');
   const hasPack = tools.some((tool) => tool.name === 'ax_policy_pack');
   const hasShare = tools.some((tool) => tool.name === 'ax_policy_share');
   const hasLogin = tools.some((tool) => tool.name === 'ax_login');
@@ -394,7 +410,8 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
   const { id: connectionId, changed: connectionChanged } = connection;
   const [load, setLoad] = useState<Load>({ state: 'loading' });
   const [draft, setDraft] = useState<Record<string, SettingValue>>({});
-  const [section, setSection] = useState(hasSettings ? 'agent' : '');
+  // `#/system/settings/semantic-search` (the hint on recall surfaces) opens that section.
+  const [section, setSection] = useState(() => (window.location.hash.endsWith(`/${SEMANTIC_SECTION}`) ? SEMANTIC_SECTION : window.location.hash.endsWith(`/${ANSWER_MODEL_SECTION}`) ? ANSWER_MODEL_SECTION : hasSettings ? 'agent' : ''));
   const [access, setAccess] = useState<AccessInfo | null>(null);
   const [filter, setFilter] = useState('');
   const [saving, setSaving] = useState(false);
@@ -623,7 +640,7 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
   const rows = (defs: readonly SettingDef[]): ReactNode => defs
     .filter((def) => isVisible(def, draft))
     .map((def) => (
-      <Row key={def.key} def={def} value={draft[def.key] ?? null} saved={server[def.key] ?? null} problem={problemOf(def.key)} onChange={(value) => change(def.key, value)} />
+      <Row key={def.key} def={def} value={draft[def.key] ?? null} saved={server[def.key] ?? null} problem={problemOf(def.key)} source={data?.sources[def.key]} onChange={(value) => change(def.key, value)} />
     ));
   const found = query ? sections.map((s) => ({ ...s, defs: s.defs.filter((def) => matches(def, query) && isVisible(def, draft)) })).filter((s) => s.defs.length > 0) : [];
   const countIn = (defs: readonly SettingDef[]) => defs.filter((def) => changed.includes(def.key)).length;
@@ -635,7 +652,11 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
   ];
   const navItems: { id: string; label: string; icon: string; count: number; group?: string }[] = [
     ...sections.map((s) => ({ id: s.section.id, label: s.section.label, icon: s.section.icon, count: countIn(s.defs) })),
+    ...(data.chat ? [{ id: CHAT_STYLE_SECTION, label: 'Chat style', icon: 'smiley', count: 0 }] : []),
+    ...(hasSemantic ? [{ id: SEMANTIC_SECTION, label: 'Local models', icon: 'chip', count: 0 }] : []),
+    ...(hasAnswer ? [{ id: ANSWER_MODEL_SECTION, label: 'Answer model', icon: 'comment-discussion', count: 0 }] : []),
     ...(hasReview ? [{ id: REVIEW_SECTION, label: 'Review', icon: 'checklist', count: 0 }] : []),
+    ...(hasGlobalPolicy ? [{ id: GLOBAL_POLICY_SECTION, label: 'Global policy', icon: 'globe', count: 0 }] : []),
     ...(hasPack ? [{ id: PACK_SECTION, label: 'Policy pack', icon: 'package', count: 0 }] : []),
     ...(hasShare ? [{ id: SHARE_SECTION, label: 'Policy sharing', icon: 'organization', count: 0 }] : []),
     ...(hasKnowledge ? [{ id: KNOWLEDGE_SECTION, label: 'Knowledge export', icon: 'export', count: 0 }] : []),
@@ -678,6 +699,7 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
             <input type="search" placeholder="Filter settings" aria-label="Filter settings" value={filter} onChange={(e) => setFilter(e.target.value)} />
           </label>}
           <ul className="stg-nav-list">
+            {/* fixed-list: the sections of Settings */}
             {navItems.map((item) => {
               const selected = !query && item.id === shownSection;
               return (
@@ -704,8 +726,12 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
                 <div className="stg-rows">{rows(s.defs)}</div>
               </section>
             ))
+          ) : shownSection === CHAT_STYLE_SECTION && data.chat ? (
+            <ChatStylePanel style={data.chat} onSaved={(chat) => setLoad({ state: 'ready', data: { ...data, chat } })} />
           ) : shownSection === REVIEW_SECTION ? (
             <ReviewPanel />
+          ) : shownSection === GLOBAL_POLICY_SECTION ? (
+            <GlobalPolicyPanel />
           ) : shownSection === PACK_SECTION ? (
             <PackPanel />
           ) : shownSection === SHARE_SECTION ? (
@@ -716,6 +742,10 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
             <SeedingPanel />
           ) : shownSection === PLUGINS_SECTION ? (
             <PluginsPanel />
+          ) : shownSection === SEMANTIC_SECTION ? (
+            <SemanticPanel />
+          ) : shownSection === ANSWER_MODEL_SECTION ? (
+            <AnswerModelPanel />
           ) : shownSection === VAULT_SECTION ? (
             <VaultPanel />
           ) : shownSection === LOGIN_SECTION ? (

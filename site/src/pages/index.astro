@@ -5,7 +5,8 @@ import { DOCS_SITE } from '../lib/brand';
 import { ogImagePath } from '../lib/og-card.mjs';
 import { pageLockScript } from '../lib/page-lock';
 
-const description = 'Ax is a local-first CLI and MCP server for code intelligence, persistent memory and policy-driven development. Install it on Linux, macOS, Windows or WSL2, or run it in a container. ax-admin is the visual interface.';
+const title = 'AI changes. AX remembers.';
+const description = 'Shared memory for your AI agents and tools. AX remembers what you built, what you decided and why, even when you switch AI.';
 const ogImage = new URL(ogImagePath('/'), DOCS_SITE).href;
 const pageLock = pageLockScript();
 ---
@@ -16,10 +17,10 @@ const pageLock = pageLockScript();
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <script is:inline set:html={pageLock} />
     <link rel="icon" href="/favicon.svg" />
-    <title>Ax — Your context. Your rules. Your control.</title>
+    <title>{title}</title>
     <link rel="canonical" href={DOCS_SITE} />
     <meta name="description" content={description} />
-    <meta property="og:title" content="Ax — Your context. Your rules. Your control." />
+    <meta property="og:title" content={title} />
     <meta property="og:description" content={description} />
     <meta property="og:type" content="website" />
     <meta property="og:image" content={ogImage} />

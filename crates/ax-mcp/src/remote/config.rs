@@ -126,6 +126,60 @@ fn resolve_config_path_with(raw: &Path, home: Option<PathBuf>, cwd: Option<PathB
     raw.to_path_buf()
 }
 
+/// File name of a remote MCP configuration, in a project's `.ax` folder or in `~/.ax`.
+pub const DEFAULT_CONFIG_FILE: &str = "remote-mcp.json";
+
+/// Port `ax mcp remote serve` listens on when `--port` is not given.
+pub const DEFAULT_PORT: u16 = 7081;
+
+/// The configuration `ax mcp remote init` writes for a project folder:
+/// `<project>/.ax/remote-mcp.json`.
+pub fn project_config_path(project: &Path) -> PathBuf {
+    project.join(".ax").join(DEFAULT_CONFIG_FILE)
+}
+
+/// The configuration `ax mcp remote serve` uses without `--config`: the first
+/// `.ax/remote-mcp.json` in the current folder or a folder above it, else
+/// `~/.ax/remote-mcp.json`. The error lists every place it looked.
+pub fn default_config_path() -> Result<PathBuf, String> {
+    default_config_path_with(std::env::current_dir().ok(), ax_utils::paths::home_dir())
+}
+
+fn default_config_path_with(
+    cwd: Option<PathBuf>,
+    home: Option<PathBuf>,
+) -> Result<PathBuf, String> {
+    let mut looked = Vec::new();
+    if let Some(cwd) = &cwd {
+        for dir in cwd.ancestors() {
+            let candidate = project_config_path(dir);
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+            if looked.is_empty() {
+                looked.push(candidate.display().to_string());
+            }
+        }
+    }
+    if let Some(home) = home {
+        let candidate = project_config_path(&home);
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
+        looked.push(candidate.display().to_string());
+    }
+    Err(format!(
+        "No remote MCP configuration found.\n\
+         Looked for {} in this folder and the folders above it, then {}.\n\
+         Create one with `ax mcp remote init`, or pass --config <file>.",
+        Path::new(".ax").join(DEFAULT_CONFIG_FILE).display(),
+        looked
+            .last()
+            .cloned()
+            .unwrap_or_else(|| "~/.ax/remote-mcp.json".into())
+    ))
+}
+
 impl RemoteConfig {
     /// Loads and validates the configuration at `path`, after
     /// [`resolve_config_path`]. Errors name the resolved path.
@@ -234,6 +288,36 @@ impl RemoteConfig {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn default_config_prefers_the_nearest_project_then_home() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        let project = temp.path().join("work").join("project");
+        let nested = project.join("src").join("deep");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::create_dir_all(home.join(".ax")).unwrap();
+        let find = |cwd: &Path| {
+            super::default_config_path_with(Some(cwd.to_path_buf()), Some(home.clone()))
+        };
+
+        // Nothing anywhere: a clear error that names init and --config.
+        let error = find(&nested).unwrap_err();
+        assert!(error.contains("ax mcp remote init"), "{error}");
+        assert!(error.contains("--config"), "{error}");
+
+        // Only the user-wide file: that one.
+        let user = home.join(".ax").join("remote-mcp.json");
+        std::fs::write(&user, "{}").unwrap();
+        assert_eq!(find(&nested).unwrap(), user);
+
+        // A project file wins over the user-wide one, also from a subfolder.
+        let local = super::project_config_path(&project);
+        std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+        std::fs::write(&local, "{}").unwrap();
+        assert_eq!(find(&nested).unwrap(), local);
+        assert_eq!(find(&project).unwrap(), local);
+    }
+
     #[test]
     fn config_paths_resolve_home_and_relative_forms_on_every_platform() {
         let home = PathBuf::from("/home/someone");

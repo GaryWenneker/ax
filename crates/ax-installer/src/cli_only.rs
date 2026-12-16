@@ -15,6 +15,7 @@ const COPILOT_INSTRUCTIONS: &str = include_str!("templates/cli_only_copilot_inst
 const COPILOT_SKILL: &str = include_str!("templates/cli_only_copilot_skill.md");
 const CURSOR_RULE: &str = include_str!("templates/cli_only_cursor_rule.mdc");
 const AGENTS_SKILL: &str = include_str!("templates/cli_only_agents_skill.md");
+const MODEL_WAIT_SKILL: &str = include_str!("templates/cli_only_model_wait_skill.md");
 const AGENTS_SNIPPET: &str = include_str!("templates/cli_only_agents_snippet.md");
 const WINDSURF_SNIPPET: &str = include_str!("templates/cli_only_windsurf_snippet.md");
 const GEMINI_SNIPPET: &str = include_str!("templates/cli_only_gemini_snippet.md");
@@ -748,6 +749,15 @@ fn install_shared(project_root: &Path, force: bool) -> Result<TargetReport, Stri
         &learned_file(&rendered(AGENTS_SKILL), learned),
         legacy::CLI_AGENTS_SKILL,
         force,
+    )?;
+    write_file(
+        &mut report,
+        project_root
+            .join(".agents")
+            .join("skills")
+            .join("ax-model-wait")
+            .join("SKILL.md"),
+        MODEL_WAIT_SKILL,
     )?;
     upsert_marked_file(
         project_root,

@@ -1,6 +1,6 @@
 [package]
 name = "ax-usage"
-version = "2026.3.0"
+version = "2026.13.3"
 license = "MIT"
 edition = "2021"
 description = "Context-token savings metrics for ax MCP graph queries"
@@ -25,6 +25,11 @@ toml.workspace = true
 reqwest = { workspace = true }
 tracing = { workspace = true }
 sha2 = "0.11"
+zip = { workspace = true }
+blake3 = { workspace = true }
+zstd = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"
+# The retrieval evaluation reranks with the semantic model when one is on.
+ax-neural = { workspace = true, features = ["neural-tract"] }

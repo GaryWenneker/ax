@@ -2,7 +2,7 @@
 // localStorage. The colors themselves live in styles/design.css; the table
 // here names them for the picker and for the contrast test.
 
-export type AccentId = 'lime' | 'vscode' | 'cursor' | 'graphite' | 'steel' | 'sand';
+export type AccentId = 'lime' | 'vscode' | 'cursor' | 'graphite' | 'steel' | 'sand' | 'multi';
 
 export interface AccentDef {
   id: AccentId;
@@ -25,7 +25,28 @@ export const ACCENTS: readonly AccentDef[] = [
   { id: 'graphite', label: 'Graphite', accent: '#c9d3cc', dim: '#98a39c', ink: '#0c110e' },
   { id: 'steel', label: 'Steel', accent: '#b7c6d9', dim: '#8b99ab', ink: '#0a0f16' },
   { id: 'sand', label: 'Sand', accent: '#d9cfb8', dim: '#a89f8a', ink: '#14100a' },
+  // Multi color: every navigation group has its own color (PILLAR_ACCENTS). These three are
+  // what applies where no group does, such as the connect screen.
+  { id: 'multi', label: 'Multi color', accent: '#b9ff6a', dim: '#8fc94f', ink: '#0b1206' },
 ];
+
+/** The colors of one accent in one theme. */
+export interface AccentTriple { accent: string; dim: string; ink: string }
+
+/**
+ * Multi color: the accent of each navigation group, in the dark and the light theme. The page
+ * takes the color of the group it belongs to, and the sidebar shows every group in its own.
+ * The keys are the ids of NAV_GROUPS in pages.ts.
+ */
+export const PILLAR_ACCENTS: Readonly<Record<string, { label: string; dark: AccentTriple; light: AccentTriple }>> = {
+  home: { label: 'Lime', dark: { accent: '#b9ff6a', dim: '#8fc94f', ink: '#0b1206' }, light: { accent: '#3a6b00', dim: '#47800a', ink: '#ffffff' } },
+  policy: { label: 'Violet', dark: { accent: '#c4a7ff', dim: '#9a80d4', ink: '#130a24' }, light: { accent: '#5b3cc4', dim: '#6d50d0', ink: '#ffffff' } },
+  agents: { label: 'Orange', dark: { accent: '#ffb86b', dim: '#cc8f4c', ink: '#1c1004' }, light: { accent: '#8f4400', dim: '#a35207', ink: '#ffffff' } },
+  code: { label: 'Cyan', dark: { accent: '#6ee7f2', dim: '#4fb3bd', ink: '#04181a' }, light: { accent: '#006172', dim: '#0a7384', ink: '#ffffff' } },
+  reference: { label: 'Pink', dark: { accent: '#ff9ecb', dim: '#cc7aa0', ink: '#1f0612' }, light: { accent: '#a81e63', dim: '#b93474', ink: '#ffffff' } },
+  activity: { label: 'Yellow', dark: { accent: '#ffe066', dim: '#c9ae45', ink: '#1a1503' }, light: { accent: '#6e5200', dim: '#80610a', ink: '#ffffff' } },
+  system: { label: 'Blue', dark: { accent: '#8fb8ff', dim: '#6b8fd1', ink: '#06101f' }, light: { accent: '#1d4fb0', dim: '#2f62c2', ink: '#ffffff' } },
+};
 
 /** A stored or typed value as a variant; anything unknown is the default. */
 export function accentFrom(value: unknown): AccentId {

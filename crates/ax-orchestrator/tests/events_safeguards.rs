@@ -988,14 +988,16 @@ async fn a_manual_trigger_is_one_run_per_request_id_or_two_second_bucket() {
     assert_ne!(first.id, other.id);
     // Without a request id, a double click falls in one 2-second bucket.
     let (a, b) = loop {
+        let bucket = runs::now_ms() / 2_000;
         let a = schedule::trigger_now(&f.registry, "button", "gary")
             .await
             .unwrap();
         let b = schedule::trigger_now(&f.registry, "button", "gary")
             .await
             .unwrap();
-        // Retry when the two clicks straddled a bucket edge.
-        if runs::now_ms() % 2_000 > 100 {
+        // Retry when the two clicks straddled a bucket edge (a slow runner can
+        // take longer than a bucket's margin between them).
+        if runs::now_ms() / 2_000 == bucket {
             break (a, b);
         }
     };

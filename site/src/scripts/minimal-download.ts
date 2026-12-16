@@ -1,6 +1,5 @@
 import {
-  detectInstallOS, INSTALL_ADMIN_UNIX, INSTALL_ADMIN_WINDOWS, INSTALL_SLIM, INSTALL_SLIM_WINDOWS,
-  type InstallOS,
+  detectInstallOS, INSTALL_SLIM, INSTALL_SLIM_WINDOWS, packageFor, packages, type InstallOS,
 } from '../lib/install-command.ts';
 
 export type Arch = 'arm64' | 'x64';
@@ -12,18 +11,21 @@ const archives = (prefix: string): Record<InstallOS, Record<Arch, string>> => ({
   wsl2: { arm64: `${prefix}-linux-arm64.tar.gz`, x64: `${prefix}-linux-x64.tar.gz` },
   windows: { arm64: `${prefix}-win32-arm64.zip`, x64: `${prefix}-win32-x64.zip` },
 });
-/** Headless ax and ax-admin are the only programs a release ships. */
+/** The homepage offers the headless ax archives. ax-admin archives stay on the release page. */
 export const releaseAssets: Record<Product, Record<InstallOS, Record<Arch, string>>> = {
   slim: archives('ax-slim'),
-  admin: archives('ax-admin'),
 };
 export const getReleaseAsset = (os: InstallOS, arch: Arch, product: Product = 'slim') => release + releaseAssets[product][os][arch];
 export const getDefaultArch = (os: InstallOS): Arch => os === 'macos' ? 'arm64' : 'x64';
 
 const osLabel: Record<InstallOS, string> = { macos: 'macOS', linux: 'Linux', windows: 'Windows', wsl2: 'WSL2' };
 
-/** `slim` is ax, the headless build; `admin` is ax-admin. The full ax is not distributed. */
-export type Product = 'slim' | 'admin';
+/**
+ * `slim` is ax, the headless build, and the only product the homepage installs.
+ * `ax admin` downloads and serves the visual interface, so the site offers no separate admin download.
+ * The full ax is not distributed.
+ */
+export type Product = 'slim';
 /** What the installer offers first: ax, the headless build. */
 export const defaultProduct: Product = 'slim';
 /** What the homepage installer offers, in menu order; platforms are in menu order too. */
@@ -32,18 +34,11 @@ export const installProducts: Record<Product, { label: string; platforms: Instal
     label: 'Headless ax',
     platforms: ['macos', 'linux', 'windows', 'wsl2'],
     guide: '/getting-started/installation/',
-    help: 'Ax, the CLI and MCP server, for macOS, Linux, Windows and WSL2. The installer selects the correct CPU architecture.',
-  },
-  admin: {
-    label: 'Admin app',
-    platforms: ['macos', 'linux', 'windows'],
-    guide: '/guides/remote-admin/',
-    help: 'Separate admin application, the visual interface. It manages a remote Ax over its remote MCP server.',
+    help: 'Choose a platform to see the Homebrew or Chocolatey command.',
   },
 };
 const commands: Record<Product, Partial<Record<InstallOS, string>>> = {
   slim: { macos: INSTALL_SLIM, linux: INSTALL_SLIM, wsl2: INSTALL_SLIM, windows: INSTALL_SLIM_WINDOWS },
-  admin: { macos: INSTALL_ADMIN_UNIX, linux: INSTALL_ADMIN_UNIX, windows: INSTALL_ADMIN_WINDOWS },
 };
 /** The install command for a product on a platform it supports. */
 export const installerCommand = (os: InstallOS, product: Product = defaultProduct): string =>
@@ -57,8 +52,8 @@ export function platformFor(product: Product, os: InstallOS | null): InstallOS |
   return supported[0];
 }
 const productTitle = (product: Product, os: InstallOS): string =>
-  product === 'slim' ? `Copy ${osLabel[os]} install command`
-  : `Copy ax-admin ${osLabel[os]} install command`;
+  product === defaultProduct ? `Copy ${osLabel[os]} install command`
+  : `Copy ${installProducts[product].label} ${osLabel[os]} install command`;
 export const installerShell = (os: InstallOS): string => os === 'windows' ? 'PowerShell' : os === 'wsl2' ? 'your WSL2 Linux terminal' : os === 'macos' ? 'Terminal' : 'your Linux shell';
 
 export function mountMinimalDownload(): void {
@@ -75,6 +70,8 @@ export function mountMinimalDownload(): void {
   const copy = root.querySelector<HTMLButtonElement>('[data-ax-install-copy]');
   const status = root.querySelector<HTMLElement>('[data-ax-install-status]');
   const guide = root.querySelector<HTMLAnchorElement>('[data-ax-guide]');
+  const packageRows = [...root.querySelectorAll<HTMLElement>('[data-ax-package]')];
+  const packageStatus = root.querySelector<HTMLElement>('[data-ax-package-status]');
   if (!main || !title || !icon || !summary || !help || !install || !code || !instruction || !copy || !status) return;
   root.dataset.ready = 'true';
   let os: InstallOS | null = null;
@@ -83,6 +80,23 @@ export function mountMinimalDownload(): void {
   const productButtons = [...root.querySelectorAll<HTMLButtonElement>('[data-ax-product]')];
   const icons = new Map(buttons.map(button => [button.dataset.axOs, button.querySelector('.ax-os-icon')?.innerHTML || '']));
   let dismissTimer = 0;
+  let request = 0;
+  // Switching methods must also retire any pending clipboard feedback.
+  function clearFeedback(): void {
+    request++;
+    if (!main || !copy) return;
+    delete main.dataset.copied;
+    delete copy.dataset.copied;
+    copy.textContent = 'Copy install command';
+    if (packageStatus) {
+      packageStatus.textContent = '';
+      delete packageStatus.dataset.error;
+    }
+    for (const row of packageRows) {
+      const button = row.querySelector<HTMLButtonElement>('[data-ax-package-copy]');
+      if (button) button.textContent = 'Copy';
+    }
+  }
   function concealInstall(immediate: boolean): void {
     window.clearTimeout(dismissTimer);
     if (!install) return;
@@ -115,7 +129,11 @@ export function mountMinimalDownload(): void {
       button.setAttribute('aria-pressed', String(button.dataset.axOs === os));
     });
     productButtons.forEach(button => button.setAttribute('aria-pressed', String(button.dataset.axProduct === product)));
-    if (help) help.textContent = installProducts[product].help;
+    if (help) {
+      help.hidden = !!os;
+      help.textContent = installProducts[product].help;
+    }
+    for (const row of packageRows) row.hidden = !os || row.dataset.axPackage !== packageFor[os];
     if (guide) guide.href = installProducts[product].guide;
     status.textContent = '';
     title.textContent = os ? productTitle(product, os) : 'Choose your platform';
@@ -138,32 +156,62 @@ export function mountMinimalDownload(): void {
   }));
   productButtons.forEach(button => button.addEventListener('click', () => {
     const selected = button.dataset.axProduct;
-    if (selected !== 'slim' && selected !== 'admin') return;
-    product = selected;
+    if (!selected || !(selected in installProducts)) return;
+    product = selected as Product;
     os = platformFor(product, os);
     render();
   }));
   function copyCommand(selected: InstallOS): void {
+    clearFeedback();
+    const current = request;
     revealInstall();
     const chosen = product;
     const command = installerCommand(selected, chosen);
     code.textContent = command;
     void navigator.clipboard?.writeText(command).then(() => {
-      if (os !== selected || product !== chosen || !title || !main) return;
+      if (current !== request || os !== selected || product !== chosen || !title || !main) return;
       status.textContent = 'Install command copied. Paste into your terminal and press Enter.';
       title.textContent = 'Copied';
       copy.textContent = 'Copied';
       main.dataset.copied = 'true';
       copy.dataset.copied = 'true';
       window.setTimeout(() => {
-        if (os !== selected || product !== chosen) return;
+        if (current !== request || os !== selected || product !== chosen) return;
         title.textContent = productTitle(chosen, selected);
         copy.textContent = 'Copy install command';
         delete main.dataset.copied;
         delete copy.dataset.copied;
       }, 2000);
-    }).catch(() => { if (os === selected && product === chosen) status.textContent = 'Select and copy the command above.'; });
+    }).catch(() => { if (current === request) status.textContent = 'Select and copy the command above.'; });
     if (!navigator.clipboard) status.textContent = 'Select and copy the command above.';
+  }
+  for (const row of packageRows) {
+    const button = row.querySelector<HTMLButtonElement>('[data-ax-package-copy]');
+    if (!button || !packageStatus) continue;
+    button.addEventListener('click', async () => {
+      if (!os || row.dataset.axPackage !== packageFor[os]) return;
+      const pkg = packages[packageFor[os]];
+      const selected = os;
+      concealInstall(true);
+      clearFeedback();
+      render();
+      const current = request;
+      try {
+        await navigator.clipboard.writeText(pkg.command);
+        if (current !== request) return;
+        button.textContent = 'Copied';
+        packageStatus.textContent = `${pkg.name} command copied. Paste into ${installerShell(selected)}.`;
+        window.setTimeout(() => {
+          if (current !== request) return;
+          button.textContent = 'Copy';
+          packageStatus.textContent = '';
+        }, 2500);
+      } catch {
+        if (current !== request) return;
+        packageStatus.dataset.error = 'true';
+        packageStatus.textContent = 'Select the command above and copy it manually.';
+      }
+    });
   }
   main.addEventListener('click', () => {
     if (!os) { buttons.find(button => !button.hidden)?.focus(); return; }

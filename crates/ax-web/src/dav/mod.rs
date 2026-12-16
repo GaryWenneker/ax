@@ -52,6 +52,15 @@ fn prefix_router(hub: WebHub, prefix: &'static str) -> Router {
             if let Some(status) = refuse(&req, readonly, port) {
                 return status.into_response();
             }
+            if changes_global_page(&req) {
+                let member = crate::global_policy_guard::signed_in_member(req.extensions());
+                let allowed =
+                    crate::global_policy_guard::require(req.headers(), member.as_deref(), "vault")
+                        .await;
+                if let Err(refused) = allowed {
+                    return *refused;
+                }
+            }
             dav.handle(req).await.map(Body::new).into_response()
         }
     };
@@ -92,6 +101,22 @@ fn is_folder(raw: &str) -> bool {
 fn is_global_page(raw: &str) -> bool {
     vault_path(raw)
         .is_some_and(|p| matches!(pages::classify(&p), Target::Page(area, _) if area.is_global()))
+}
+
+/// A request that writes a page of the global rules or skills, as its target
+/// or as the destination of a move or copy. Those apply to every project, so
+/// they need [`crate::global_policy_guard`].
+fn changes_global_page(req: &Request) -> bool {
+    if is_read(req.method()) {
+        return false;
+    }
+    let destination = req
+        .headers()
+        .get("destination")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<Uri>().ok())
+        .map(|u| u.path().to_string());
+    is_global_page(req.uri().path()) || destination.as_deref().is_some_and(is_global_page)
 }
 
 fn refuse(req: &Request, readonly: bool, port: u16) -> Option<StatusCode> {

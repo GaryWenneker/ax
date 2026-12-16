@@ -16,7 +16,7 @@ files → Extraction (tree-sitter) → DB (nodes/edges/files, schema v7)
             ↓
       Context building (markdown / JSON for AI consumption)
             ↓
-      Policy match (.ax/policy/ → MCP preflight, guard, prompt-hook)
+      Policy match (.agents/ → MCP preflight, guard, prompt-hook)
             ↓
       Memory recall (decisions, git capture → preflight inject)
 ```

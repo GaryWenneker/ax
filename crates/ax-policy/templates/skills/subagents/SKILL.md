@@ -4,7 +4,7 @@ description: Mandatory ax MCP workflow for Cursor Task and background subagents.
 triggers: ["Task tool", "subagent", "background agent", "run_in_background", "explore agent"]
 tags: ["subagents", "preflight"]
 priority: 95
-seedVersion: 6
+seedVersion: 7
 group: agent-orchestration
 ---
 # ax Subagent Protocol
@@ -44,6 +44,10 @@ ax_preflight({ "prompt": "<verbatim user intent in English>", "files": [] })
 ```
 
 Then follow matched CRITICAL rules and any skill workflows from `inject`.
+
+Leave `ctx` out of that first preflight: you do not have the parent's context window, so the rule and skill bodies must come to you in full. Do not set `--session` / `AX_SESSION` to the parent's chat either; the CLI starts your own chat when your prompt differs from the parent's turn.
+
+Before you build a feature or change UI, ask ax for the past on that topic: read `<ax_earlier>` in the inject, then `ax_specs` / `ax_recall` / `ax_history` with the topic words. Follow an approved spec and earlier decisions instead of designing from scratch, and report back what is unclear rather than guessing.
 
 ## Parent agent checklist
 

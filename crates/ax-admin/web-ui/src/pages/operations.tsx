@@ -16,6 +16,8 @@ import { useTool, type ToolState } from '../useTool';
 import { CHANGING_TOOLS } from './management';
 import { FreshnessPill, useNow } from './stats';
 import '../styles/pages/environment.css';
+import { VirtualItems } from '../ui/VirtualList';
+import { UI_LOCALE } from '../locale.ts';
 
 // ---------- Runs of this browser session ----------
 
@@ -171,7 +173,7 @@ function Operation({ tool, title, about, icon, args = NO_ARGS, button, runs, onF
         {last ? (
           <>
             <span className={`env-op-last-dot${last.ok ? '' : ' env-op-last-dot--failed'}`} aria-hidden="true" />
-            Last run <span title={new Date(last.endedAt).toLocaleString()}>{ago(last.endedAt) || 'just now'}</span>: {last.line}
+            Last run <span title={new Date(last.endedAt).toLocaleString(UI_LOCALE)}>{ago(last.endedAt) || 'just now'}</span>: {last.line}
           </>
         ) : 'Not run from this browser session.'}
       </p>
@@ -224,9 +226,9 @@ const EXCLUSIONS = { action: 'exclusions' };
 
 function Chips({ items, mono = true }: { items: readonly string[]; mono?: boolean }) {
   return (
-    <ul className="chip-list env-excl-chips">
-      {items.map((item) => <li key={item} className={`chip${mono ? ' mono' : ''}`}>{item}</li>)}
-    </ul>
+    <VirtualItems items={items} what="items">{(shown) => (<ul className="chip-list env-excl-chips">
+      {shown.map((item) => <li key={item} className={`chip${mono ? ' mono' : ''}`}>{item}</li>)}
+    </ul>)}</VirtualItems>
   );
 }
 
@@ -359,16 +361,16 @@ function RemovedPolicyCard({ onRestored }: { onRestored: () => void }) {
     <PageCard title="Removed policy" description={removedSummary(items)} className="env-removed-card">
       {error && <div className="card-body"><p className="hint" role="alert"><Icon name="error" /> {error}</p></div>}
       {items.length > 0 && (
-        <ul className="env-removed" data-testid="removed-policy">
-          {items.map((item) => (
+        <VirtualItems items={items} what="items">{(shown) => (<ul className="env-removed" data-testid="removed-policy">
+          {shown.map((item) => (
             <li key={`${item.kind}:${item.id}`} className="env-removed-row">
               <Badge icon={item.kind === 'rule' ? 'law' : 'mortar-board'} label={item.kind} />
               <span className="env-removed-name mono">{item.name}</span>
-              <span className="hint" title={item.at ? new Date(item.at).toLocaleString() : undefined}>{item.at ? `removed ${ago(item.at, now)}` : 'removed'}</span>
+              <span className="hint" title={item.at ? new Date(item.at).toLocaleString(UI_LOCALE) : undefined}>{item.at ? `removed ${ago(item.at, now)}` : 'removed'}</span>
               <button type="button" className="btn btn-subtle" disabled={busy !== null} aria-label={`Restore the ${item.kind} ${item.name}`} onClick={() => setAsk(item)}>{busy === item.id ? 'Restoring…' : 'Restore'}</button>
             </li>
           ))}
-        </ul>
+        </ul>)}</VirtualItems>
       )}
       {ask && (
         <ConfirmDialog
@@ -403,7 +405,7 @@ export function OperationsPage({ tools }: { tools: readonly Tool[] }) {
         eyebrow="System"
         title="Index & sync"
         subtitle={`Keeps the index of ${connection.name} current. Every operation asks first and runs on the environment; one runs at a time per project and a second one waits.`}
-        actions={stats ? <FreshnessPill at={stats.lastUpdated} now={now} /> : undefined}
+        actions={stats ? <FreshnessPill stats={stats} now={now} /> : undefined}
       />
 
       <div className="env-ops-layout">
@@ -429,7 +431,7 @@ export function OperationsPage({ tools }: { tools: readonly Tool[] }) {
                     <span className="figure"><span className="figure-value num"><CountUp value={stats.edges} /></span><span className="figure-label">links</span></span>
                   </div>
                   <dl className="env-status-list">
-                    <dt>Last write</dt><dd title={stats.lastUpdated ? new Date(stats.lastUpdated).toLocaleString() : undefined}>{stats.lastUpdated ? ago(stats.lastUpdated, now) : 'never'}</dd>
+                    <dt>Last write</dt><dd title={stats.lastUpdated ? new Date(stats.lastUpdated).toLocaleString(UI_LOCALE) : undefined}>{stats.lastUpdated ? ago(stats.lastUpdated, now) : 'never'}</dd>
                     <dt>Waiting</dt><dd>{stats.pending.length === 0 ? 'nothing' : `${stats.pending.length} ${stats.pending.length === 1 ? 'file' : 'files'}${stats.pending.some((p) => p.indexing) ? ', indexing' : ''}`}</dd>
                     <dt>Database</dt><dd>{bytes(stats.dbSizeBytes)}</dd>
                     {stats.policy && <><dt>Policy</dt><dd>{stats.policy.rules} rules · {stats.policy.skills} skills{stats.policy.indexed ? '' : ' (not indexed)'}</dd></>}
@@ -448,21 +450,21 @@ export function OperationsPage({ tools }: { tools: readonly Tool[] }) {
             {runs.length === 0 ? (
               <PageEmpty title="Nothing ran yet"><span className="hint">Runs you start here are listed until you close this tab.</span></PageEmpty>
             ) : (
-              <ol className="env-runs">
-                {runs.map((r, index) => (
+              <VirtualItems items={runs} what="runs">{(shown) => (<ol className="env-runs">
+                {shown.map((r, index) => (
                   <li key={r.id} className={`env-run${r.ok ? '' : ' env-run--failed'}`} style={{ animationDelay: `${Math.min(index, 10) * 30}ms` }}>
                     <span className="env-run-dot" aria-label={r.ok ? 'succeeded' : 'failed'} role="img" />
                     <span className="env-run-main">
                       <span className="env-run-title">{r.title}</span>
                       <span className="env-run-line">{r.line}</span>
                     </span>
-                    <span className="env-run-when mono" title={new Date(r.startedAt).toLocaleString()}>
+                    <span className="env-run-when mono" title={new Date(r.startedAt).toLocaleString(UI_LOCALE)}>
                       {ago(r.endedAt, now) || 'just now'}
                       <span className="hint">{elapsed(r.endedAt - r.startedAt)}</span>
                     </span>
                   </li>
                 ))}
-              </ol>
+              </ol>)}</VirtualItems>
             )}
           </PageCard>
         </aside>

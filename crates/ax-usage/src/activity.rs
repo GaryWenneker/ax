@@ -12,7 +12,6 @@ use sqlx::SqlitePool;
 
 use crate::context_cache::project_scope;
 use crate::domain_log::log_domain_event;
-use crate::store::open_pool;
 
 pub const ACTIVITY_SCHEMA_VERSION: i32 = 1;
 
@@ -262,7 +261,9 @@ pub async fn record_activity(
         error: record.error.clone().map(|e| redact_summary(&e)),
     };
 
-    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let pool = crate::project_store::open_project_pool(root)
+        .await
+        .map_err(|e| e.to_string())?;
 
     let result = sqlx::query(
         "INSERT OR IGNORE INTO ax_activity_event (
@@ -422,7 +423,9 @@ pub struct CliTurn {
 /// Sessions with CLI turns in this project, newest activity first. Agents that use ax
 /// through the CLI leave no MCP events, so this is how their sessions are found.
 pub async fn project_cli_sessions(root: &Path, limit: usize) -> Result<Vec<CliSession>, String> {
-    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let pool = crate::project_store::open_project_pool(root)
+        .await
+        .map_err(|e| e.to_string())?;
     let rows: Vec<(String, i64, i64)> = sqlx::query_as(
         "SELECT session_id, MAX(timestamp_ms),
                 COUNT(DISTINCT CASE WHEN operation = 'turn.started' THEN turn_id END)
@@ -451,7 +454,9 @@ pub async fn project_cli_sessions(root: &Path, limit: usize) -> Result<Vec<CliSe
 
 /// The CLI turns of one session in this project, newest first.
 pub async fn session_cli_turns(root: &Path, session_id: &str) -> Result<Vec<CliTurn>, String> {
-    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let pool = crate::project_store::open_project_pool(root)
+        .await
+        .map_err(|e| e.to_string())?;
     let rows: Vec<(String, String, i64, String)> = sqlx::query_as(
         "SELECT turn_id, operation, timestamp_ms, summary
          FROM ax_activity_event
@@ -496,7 +501,9 @@ pub async fn list_activity(
     session_id: Option<&str>,
     limit: i64,
 ) -> Result<Vec<ActivityEvent>, String> {
-    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let pool = crate::project_store::open_project_pool(root)
+        .await
+        .map_err(|e| e.to_string())?;
     let project_id = project_scope(root);
     let limit = limit.clamp(1, 500);
 
@@ -1003,7 +1010,7 @@ mod tests {
     }
 
     async fn insert_old_event(root: &Path, id: &str) {
-        let pool = open_pool().await.unwrap();
+        let pool = crate::project_store::open_project_pool(root).await.unwrap();
         sqlx::query(
             "INSERT INTO ax_activity_event (event_id, idempotency_key, timestamp_ms, source,
                project_id, operation, status, summary)

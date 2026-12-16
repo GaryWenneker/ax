@@ -57,6 +57,7 @@ export const THEMES: readonly [ThemeDef, ThemeDef] = [
       graphite: { accent: '#4a544d', dim: '#5d6860', ink: '#ffffff' },
       steel: { accent: '#3f546f', dim: '#52698a', ink: '#ffffff' },
       sand: { accent: '#6b5a2e', dim: '#7d6b3a', ink: '#ffffff' },
+      multi: { accent: '#3a6b00', dim: '#47800a', ink: '#ffffff' },
     },
   },
 ];

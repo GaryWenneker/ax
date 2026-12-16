@@ -1,0 +1,6 @@
+{"role":"user","message":{"content":[{"type":"text","text":"<timestamp>Mon, Dec 7, 2026, 10:12 PM (UTC+1)</timestamp>\n<available_subagents>SUBAGENT_LIST_TEXT</available_subagents>\n<user_query>\nFix the flaky login test\n</user_query>"}]}}
+{"role":"assistant","message":{"content":[{"type":"text","text":"Looking at the test."},{"type":"tool_use","name":"Shell","input":{"command":"TOOL_CALL_TEXT"}}]}}
+{"type":"status","status":"STATUS_TEXT"}
+{"role":"assistant","message":{"content":[{"type":"text","text":"The wait was missing; it passes now."}]}}
+{"role":"user","message":{"content":[{"type":"text","text":"<timestamp>Mon, Dec 7, 2026, 10:30 PM (UTC+1)</timestamp>\n<user_query>\nCommit it\n</user_query>"}]}}
+{"role":"assistant","message":{"content":[{"type":"text","text":"Committed."}]}}

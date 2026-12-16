@@ -208,7 +208,10 @@ docker compose up -d
 docker compose ps
 docker compose logs -f primary
 curl -fsS http://127.0.0.1:9070/health
+curl -fsS http://127.0.0.1:9070/openapi.json   # the server's public routes as an OpenAPI 3.1 document
 ```
+
+`/openapi.json` needs no credential and names routes and their answers only, never a project, node or key. A project route asks for the node credential first: without one the answer is `401`, also for a project id the server does not hold, so project ids cannot be probed.
 
 The image compiles the whole Rust workspace, so the build needs room. Give Docker or the Podman machine at least **8 GB of memory and 60 GB of free disk**. With 4 GB the compiler is killed for lack of memory: limit the parallel jobs with `docker compose build --build-arg CARGO_BUILD_JOBS=2`, the same `--build-arg` works with `podman build`. On Podman, `--layers=false` keeps the large build stage from being stored as a layer when disk is tight.
 

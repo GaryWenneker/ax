@@ -1,0 +1,25 @@
+/* Ask ax: a routed, grounded answer with the sources it consulted. */
+.ask-answer { display: flex; flex-direction: column; gap: 10px; font-size: 13.5px; }
+.ask-kinds { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 12px; }
+.ask-model > :first-child { margin-top: 0; }
+.ask-check { margin: 6px 0 0; font-size: 11.5px; }
+.ask-facts { border: 1px solid var(--border); border-radius: 6px; background: var(--bg-input); }
+.ask-facts > summary { padding: 8px 12px; cursor: pointer; font-size: 12.5px; color: var(--text-dim); }
+.ask-fact-list { margin: 0; padding: 4px 16px 10px 40px; display: flex; flex-direction: column; gap: 3px; font-size: 12.5px; max-height: 320px; overflow: auto; }
+.ask-fact-source { display: inline-block; min-width: 0; padding: 0 6px; margin-right: 4px; border: 1px solid var(--border); border-radius: 999px; font-size: 10.5px; color: var(--text-dim); }
+.ask-sources { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.ask-sources-label { font-size: 10.5px; letter-spacing: .08em; text-transform: uppercase; color: var(--text-dim); }
+.ask-chip { display: inline-flex; align-items: center; gap: 6px; padding: 1px 9px; border: 1px solid var(--border); border-radius: 999px; background: none; font: inherit; font-size: 11.5px; color: var(--accent-text); cursor: pointer; }
+.ask-chip:hover, .ask-chip:focus-visible { border-color: var(--accent-text); }
+.ask-chip-tools { font-size: 10.5px; color: var(--text-dim); }
+.ask-chip--off { color: var(--text-dim); text-decoration: line-through; }
+.ask-examples { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+.ask-example { padding: 0; border: 0; background: none; color: var(--accent-text); font: inherit; text-align: left; cursor: pointer; }
+.ask-example:hover, .ask-example:focus-visible { text-decoration: underline; }
+.ask-calls { display: flex; flex-direction: column; gap: 18px; padding: 16px 24px 24px; }
+.ask-call { display: flex; flex-direction: column; gap: 6px; }
+.ask-call h4 { margin: 6px 0 0; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--text-dim); }
+.ask-call-title { margin: 0; font-size: 14px; }
+.ask-call-error { margin: 0; color: var(--danger); font-size: 13px; }
+.ask-call-log { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.ask-call-log .ga-link { padding: 0; border: 0; background: none; color: var(--accent-text); font: inherit; text-decoration: underline; cursor: pointer; }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { bytes, cacheStatusFrom, freshness, indexStatsFrom, outcomeLine, rowsFrom, runOutcomeFrom, toMillis, topRows } from './statsModel.ts';
+import { bytes, cacheStatusFrom, freshness, indexStatsFrom, lastKnownCurrent, outcomeLine, rowsFrom, runOutcomeFrom, toMillis, topRows } from './statsModel.ts';
 
 test('ax_status reads the nested stats, pending files, policy and integrity', () => {
   const s = indexStatsFrom({
@@ -81,4 +81,17 @@ test('operation outcomes come from the data or the text', () => {
   assert.equal(outcomeLine(rebuild), '120 files in 2.3 s');
   const policy = runOutcomeFrom(null, 'Policy indexed: 3 rules, 1 skills (force=false)');
   assert.equal(outcomeLine(policy), '3 rules, 1 skill');
+});
+
+test('an index a sync just confirmed is fresh, however old its last change', () => {
+  const now = 1_800_000_000_000;
+  const twoDaysAgo = now - 2 * 86_400_000;
+  const s = indexStatsFrom({ stats: { nodeCount: 1, edgeCount: 1, fileCount: 1, lastUpdated: twoDaysAgo, lastChecked: now - 60_000 } });
+  assert.equal(s?.lastUpdated, twoDaysAgo);
+  assert.equal(s?.lastChecked, now - 60_000);
+  assert.equal(freshness(s ? lastKnownCurrent(s) : null, now), 'fresh');
+  // A server too old to report the check still goes by the last change.
+  const old = indexStatsFrom({ stats: { nodeCount: 1, edgeCount: 1, fileCount: 1, lastUpdated: twoDaysAgo } });
+  assert.equal(old?.lastChecked, null);
+  assert.equal(freshness(old ? lastKnownCurrent(old) : null, now), 'stale');
 });

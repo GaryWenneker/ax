@@ -12,6 +12,12 @@
 //!    used within the idle window (`AX_CLI_SESSION_IDLE_MINUTES`, default 240);
 //! 5. a new session id.
 //!
+//! `ax preflight` adds one step after this: when the chat came from the hook's
+//! open turn (3) and the preflight's prompt is not that turn's prompt, the
+//! caller is another agent in the chat (a subagent started by the agent the
+//! user talks to). It gets a new chat linked to the parent
+//! ([`fork_for_other_caller`]), never the parent's chat.
+//!
 //! The chosen id is registered in the session registry (source `cli`), stored
 //! as the project's current CLI session, and kept for the rest of the process,
 //! so the call log, the verbose log, activity and session events of this
@@ -49,6 +55,10 @@ struct CurrentFile {
     session_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     turn_id: Option<String>,
+    /// True when `turn_id` was opened by ax itself (preflight or a tool call)
+    /// and not by `ax turn begin`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    turn_auto: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     agent: Option<String>,
     updated_at_ms: i64,
@@ -169,6 +179,47 @@ fn hook_turn_session(root: &Path) -> Option<String> {
     crate::mcp_verbose_log::open_turn_session(root)
 }
 
+/// Whether `session_id` is a session of this project: registered, or left in
+/// older records (notes, activity, CLI turns). An id nobody issued is not.
+pub async fn known_session(root: &Path, session_id: &str) -> bool {
+    if matches!(
+        crate::session_registry::get_session(root, session_id).await,
+        Ok(Some(_))
+    ) {
+        return true;
+    }
+    if matches!(
+        crate::working_context::project_working_context(root, session_id).await,
+        Ok(Some(_))
+    ) {
+        return true;
+    }
+    if crate::activity::session_cli_turns(root, session_id)
+        .await
+        .is_ok_and(|turns| !turns.is_empty())
+    {
+        return true;
+    }
+    crate::context_cache::project_session_activity(root, 5_000)
+        .await
+        .is_ok_and(|rows| rows.iter().any(|a| a.session_id == session_id))
+}
+
+/// Refuse a `--session` that names a session this project does not hold, so a
+/// mistyped id is reported instead of becoming a session. `None` (no flag) and
+/// ids that are not usable at all are left to the caller.
+pub async fn require_known(root: &Path, explicit: Option<&str>) -> Result<(), String> {
+    let Some(id) = usable(explicit) else {
+        return Ok(());
+    };
+    if known_session(root, &id).await {
+        return Ok(());
+    }
+    Err(format!(
+        "session not found in this project: {id}. Start one with `ax session start`, or leave --session out to use the current session."
+    ))
+}
+
 /// Pick, register and remember the session this command runs under.
 /// `explicit` is the command's `--session`. Never fails the command: a
 /// registry error is logged and the id is still used.
@@ -250,6 +301,7 @@ async fn resolve_with(root: &Path, explicit: Option<&str>, mint: bool) -> Option
             Some(CurrentFile {
                 session_id,
                 turn_id,
+                turn_auto: false,
                 agent,
                 updated_at_ms: now,
             })
@@ -266,6 +318,86 @@ async fn resolve_with(root: &Path, explicit: Option<&str>, mint: bool) -> Option
     Some(binding)
 }
 
+/// The prompt of the turn the IDE hook opened in `session_id`
+/// (`.ax/turns/<hash>.json`, written by `ax turn-hook start`).
+pub fn hook_turn_prompt(root: &Path, session_id: &str) -> Option<String> {
+    let name = &blake3::hash(session_id.as_bytes()).to_hex()[..16];
+    let path = root.join(".ax").join("turns").join(format!("{name}.json"));
+    let raw = std::fs::read(path).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+    value
+        .get("prompt")
+        .and_then(|p| p.as_str())
+        .map(str::to_string)
+}
+
+fn prompt_words(text: &str) -> std::collections::BTreeSet<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= 3)
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// Whether `prompt` is (most of) the prompt the hook recorded for the open
+/// turn: the agent that got the user's message is calling preflight itself.
+pub fn same_caller_prompt(hook_prompt: &str, prompt: &str) -> bool {
+    let theirs = prompt_words(prompt);
+    if theirs.is_empty() {
+        return true;
+    }
+    let hook = prompt_words(hook_prompt);
+    if hook.is_empty() {
+        return true;
+    }
+    let shared = theirs.iter().filter(|w| hook.contains(*w)).count();
+    shared * 10 >= theirs.len() * 6
+}
+
+/// A CLI preflight that joined the chat of the hook's open turn without
+/// naming it (`--session` / `AX_SESSION`), with a prompt that is not that
+/// turn's prompt, comes from another agent working in the chat: a subagent.
+/// It gets a chat of its own, linked to the parent (`parent_session_id`), so
+/// it never inherits what the parent received. The project's current CLI
+/// session stays the parent's. Pass the printed `--session` to stay in the
+/// new chat.
+pub async fn fork_for_other_caller(
+    root: &Path,
+    binding: &CliBinding,
+    explicit: Option<&str>,
+    prompt: &str,
+) -> Option<CliBinding> {
+    if binding.origin != "hook-turn" || usable(explicit).is_some() || prompt.trim().is_empty() {
+        return None;
+    }
+    let hook_prompt = hook_turn_prompt(root, &binding.session_id)?;
+    if same_caller_prompt(&hook_prompt, prompt) {
+        return None;
+    }
+    let session_id = mint_cli_session_id();
+    let register = crate::session_registry::RegisterSession {
+        session_id: session_id.clone(),
+        source: "cli".into(),
+        agent: detect_cli_agent(),
+        parent_session_id: Some(binding.session_id.clone()),
+        ..Default::default()
+    };
+    if let Err(error) = crate::session_registry::register_session(root, register).await {
+        crate::log_cli(
+            Some(root),
+            format!("session registry: subagent chat {session_id} not registered ({error})"),
+        );
+    }
+    let forked = CliBinding {
+        session_id,
+        turn_id: None,
+        origin: "subagent",
+        created: true,
+        previous_open_turn: None,
+    };
+    set_process(forked.clone());
+    Some(forked)
+}
+
 /// Make `session_id` the project's current CLI session (after `ax session
 /// start`, for example) and this process's binding.
 pub fn bind(root: &Path, session_id: &str, origin: &'static str) {
@@ -277,12 +409,13 @@ pub fn bind(root: &Path, session_id: &str, origin: &'static str) {
     let id_for_file = id.clone();
     let mut kept_turn = None;
     write_current(root, |current| {
-        kept_turn = current
-            .filter(|c| c.session_id == id_for_file)
-            .and_then(|c| c.turn_id);
+        let kept = current.filter(|c| c.session_id == id_for_file);
+        let turn_auto = kept.as_ref().is_some_and(|c| c.turn_auto);
+        kept_turn = kept.and_then(|c| c.turn_id);
         Some(CurrentFile {
             session_id: id_for_file,
             turn_id: kept_turn.clone(),
+            turn_auto: turn_auto && kept_turn.is_some(),
             agent,
             updated_at_ms: now,
         })
@@ -298,6 +431,12 @@ pub fn bind(root: &Path, session_id: &str, origin: &'static str) {
 
 /// Remember the CLI turn that is open in `session_id` (or none).
 pub fn set_open_turn(root: &Path, session_id: &str, turn_id: Option<&str>) {
+    set_open_turn_by(root, session_id, turn_id, false);
+}
+
+/// [`set_open_turn`], saying whether ax opened the turn itself (`auto`) or
+/// `ax turn begin` did.
+pub fn set_open_turn_by(root: &Path, session_id: &str, turn_id: Option<&str>, auto: bool) {
     let Some(id) = usable(Some(session_id)) else {
         return;
     };
@@ -309,6 +448,7 @@ pub fn set_open_turn(root: &Path, session_id: &str, turn_id: Option<&str>) {
         let agent = current.as_ref().and_then(|c| c.agent.clone()).or(agent);
         Some(CurrentFile {
             session_id: id,
+            turn_auto: auto && turn_for_file.is_some(),
             turn_id: turn_for_file,
             agent,
             updated_at_ms: now,
@@ -327,6 +467,12 @@ pub fn open_cli_turn(root: &Path, session_id: &str) -> Option<String> {
     read_current(root)
         .filter(|f| f.session_id == session_id)
         .and_then(|f| f.turn_id)
+}
+
+/// Whether the open turn of `session_id` was opened by ax itself and not by
+/// `ax turn begin`.
+pub fn open_turn_is_auto(root: &Path, session_id: &str) -> bool {
+    read_current(root).is_some_and(|f| f.session_id == session_id && f.turn_auto)
 }
 
 /// Forget the project's current CLI session when it is `session_id` (after
@@ -350,6 +496,72 @@ pub(crate) fn reset_process_for_tests() {
 mod tests {
     use super::*;
     use crate::store::UsageDbEnv;
+
+    #[test]
+    fn the_hook_turn_prompt_decides_who_is_calling() {
+        let user = "admin polish: budgets page and all AX Admin pages professional layout";
+        assert!(same_caller_prompt(
+            user,
+            "admin polish: budgets page and all AX Admin pages professional layout"
+        ));
+        assert!(same_caller_prompt(user, "polish the budgets page layout"));
+        assert!(!same_caller_prompt(
+            user,
+            "find where the budget banner is rendered in preflight"
+        ));
+        assert!(same_caller_prompt("", "anything"));
+    }
+
+    #[tokio::test]
+    async fn a_subagent_preflight_in_the_hook_turn_gets_its_own_chat() {
+        let (_env, dir) = setup().await;
+        let root = dir.path();
+        let parent = "parent-chat-1";
+        std::fs::create_dir_all(root.join(".ax/turns")).unwrap();
+        std::fs::write(
+            root.join(".ax/turns/current.json"),
+            serde_json::json!({ "session_id": parent, "turn_id": "3" }).to_string(),
+        )
+        .unwrap();
+        let name = &blake3::hash(parent.as_bytes()).to_hex()[..16];
+        std::fs::write(
+            root.join(format!(".ax/turns/{name}.json")),
+            serde_json::json!({ "turn": "3", "prompt": "fix the admin budgets page layout" })
+                .to_string(),
+        )
+        .unwrap();
+        let binding = resolve(root, None).await;
+        assert_eq!(binding.origin, "hook-turn");
+        assert_eq!(binding.session_id, parent);
+        // The parent's own prompt: same chat.
+        assert!(
+            fork_for_other_caller(root, &binding, None, "fix the admin budgets page layout")
+                .await
+                .is_none()
+        );
+        // An explicit --session is never forked.
+        assert!(
+            fork_for_other_caller(root, &binding, Some(parent), "search the call log code")
+                .await
+                .is_none()
+        );
+        // A subagent's own prompt: a new chat, linked to the parent.
+        let forked = fork_for_other_caller(root, &binding, None, "search the call log code")
+            .await
+            .expect("forked");
+        assert_ne!(forked.session_id, parent);
+        assert_eq!(forked.origin, "subagent");
+        let row = crate::session_registry::get_session(root, &forked.session_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.parent_session_id.as_deref(), Some(parent));
+        // The project's current CLI session is still the parent's.
+        assert_ne!(
+            read_current(root).map(|c| c.session_id).as_deref(),
+            Some(forked.session_id.as_str())
+        );
+    }
 
     /// A project folder with `.ax/`, a fresh usage database and no inherited binding.
     async fn setup() -> (UsageDbEnv, tempfile::TempDir) {

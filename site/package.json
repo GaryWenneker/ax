@@ -14,18 +14,18 @@
   },
   "dependencies": {
     "@astrojs/starlight": "^0.43.2",
-    "@fontsource-variable/archivo": "^5.2.8",
-    "@fontsource-variable/oxanium": "^5.3.0",
-    "@fontsource/bebas-neue": "^5.2.7",
-    "@fontsource/ibm-plex-mono": "^5.2.7",
-    "astro": "^7.4.13",
-    "jose": "^6.2.19",
+    "@fontsource-variable/archivo": "^5.3.1",
+    "@fontsource-variable/oxanium": "^5.3.1",
+    "@fontsource/bebas-neue": "^5.3.1",
+    "@fontsource/ibm-plex-mono": "^5.3.2",
+    "astro": "^7.4.14",
+    "jose": "^6.3.1",
     "sharp": "^0.35.6"
   },
   "devDependencies": {
-    "@netlify/functions": "^6.1.2",
-    "puppeteer": "^25.19.0",
-    "simple-icons": "16.39.0",
+    "@netlify/functions": "^6.2.0",
+    "puppeteer": "^26.0.0",
+    "simple-icons": "16.40.0",
     "typescript": "^5.0.0"
   },
   "overrides": {

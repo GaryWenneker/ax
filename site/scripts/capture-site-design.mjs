@@ -84,7 +84,7 @@ try {
           lines: lines.map(el => el.textContent),
           colors: lines.map(el => getComputedStyle(el).color),
           accent,
-          font: [...document.fonts].some(face => face.family === 'Oxanium Variable' && face.status === 'loaded') && getComputedStyle(document.querySelector('h1')).fontFamily.includes('Oxanium Variable'),
+          font: getComputedStyle(document.querySelector('h1')).fontFamily === getComputedStyle(document.body).fontFamily,
           clipped: [...lines, ...document.querySelectorAll('.ax-download-row > *, .ax-footer')].some(el => {
             const box = el.getBoundingClientRect();
             return box.left < 0 || box.right > innerWidth + 1 || (innerWidth >= 900 && box.bottom > innerHeight + 1);
@@ -92,8 +92,8 @@ try {
           rows: lines.map(el => el.getBoundingClientRect().top),
         };
       });
-      if (hero.lines.join(' ') !== 'Your context. Your rules. Your control.' || !hero.font || hero.clipped ||
-          hero.colors[2] !== hero.accent || hero.colors.slice(0, 2).some(color => color === hero.accent) ||
+      if (hero.lines.join(' ') !== 'AI changes. AX remembers.' || !hero.font || hero.clipped ||
+          hero.colors[1] !== hero.accent || hero.colors[0] === hero.accent ||
           !hero.rows.every((top, i) => i === 0 || top > hero.rows[i - 1])) {
         throw new Error(name + ': incorrect slogan, font, accent or layout: ' + JSON.stringify(hero));
       }
@@ -135,7 +135,7 @@ try {
   await page.setViewport({ width: 1440, height: 900 });
   await page.goto("http://127.0.0.1:4422/", { waitUntil: "networkidle0" });
   const text = await page.$eval("h1", el => el.textContent);
-  if (!["Your context.", "Your rules.", "Your control."].every(line => text.includes(line))) {
+  if (!["AI changes.", "AX remembers."].every(line => text.includes(line))) {
     throw new Error("Expected minimal homepage headline is missing");
   }
   if ((await page.$$(".signal-ambient, .ax-ares-architecture, .integrated-console")).length) {

@@ -7,7 +7,7 @@ Run `ax <command> --help` for the same information from the installed binary. Gl
 
 The MCP server (`ax serve --mcp`) is started by your agent — you do not run it manually. See [MCP Server](/reference/mcp-server/).
 
-This page describes the CLI of the headless ax: the CLI and the MCP server, without a built-in interface. The visual interface is [`ax-admin`](#ax-admin), a separate program.
+This page describes the CLI of the headless ax: the CLI and the MCP server, without a built-in interface. The visual interface comes with it: run [`ax admin`](#ax-admin).
 
 ## Which build has which command
 
@@ -55,7 +55,7 @@ A command given a `path` uses that path. Without one, a command that reads or up
 | `AX_NO_POLICY=1` | Skip policy injection in prompt-hook |
 | `AX_NO_POLICY_CAPTURE=1` | Skip directive capture hints in prompt-hook |
 | `AX_READ_GUARD=off` | Disable the read-guard hook (every Read/Grep passes) |
-| `AX_READ_GUARD_STATE` | Path of the read-guard state file (default `~/.ax/read-guard.json`) |
+| `AX_READ_GUARD_STATE` | Path of the read-guard state file (default `<project>/.ax/read-guard.json`; `~/.ax/read-guard.json` outside an ax project) |
 | `AX_POLICY_MAX_CHARS` | Cap contextual policy inject (default `16000`). Always-apply rules are never hard-truncated. |
 | `AX_DAEMON_EXE_CHECK_MS` | How often the MCP daemon checks whether its binary was replaced, in milliseconds (default `30000`; `0` turns the check off). See [`ax daemon`](#ax-daemon-path-statusstoprestart) |
 | `AX_TELEMETRY=0` / `DO_NOT_TRACK=1` | Disable anonymous telemetry |
@@ -67,7 +67,7 @@ A command given a `path` uses that path. Without one, a command that reads or up
 | File | Scope | Contents |
 |---|---|---|
 | `~/.ax/config.json` | Global | `index`, `offload`, `policy.storage` |
-| `<project>/ax.json` | Per-project | `share`, policy overrides, `memory.perTurn` — each project has its own remote share config |
+| `<project>/ax.json` | Per-project | `share`, policy overrides, `memory.perTurn`, `memory.chatTurns` — each project has its own remote share config |
 | `<project>/.ax/` | Per-project | `ax.db`, lock file, optional `policy/`. `.ax/.gitignore` keeps everything except `policy/` out of git |
 
 See [Configuration](/getting-started/configuration/) for the full schema.
@@ -86,7 +86,11 @@ Interactive installer — writes MCP config for detected AI agents (Cursor, Clau
 | `--all` | flag | Configure every supported agent, not only detected ones |
 | `--target <id>` | string | Wire a single agent (e.g. `vscode`, `cursor`); ids are case-insensitive |
 | `--path <dir>` | string | Project root for workspace MCP files (default: current directory). |
+| `--no-statusline` | flag | Do not set Claude Code's status line to [`ax statusline`](#ax-statusline); it stays off on upgrade (also `AX_NO_STATUSLINE=1`) |
+| `--shared-policy` | string | Register a shared global location (a folder or a team policy git address) for every project; see [`ax policy shared`](#ax-policy-shared) |
 | `--mode <mode>` | `full` \| `cli-only` | `full` (default) wires MCP/hooks; `cli-only` (also `cli_only`, any case) seeds IDE instruction files and the same Claude/Cursor agent hooks as `full` (opt out with `AX_CLI_ONLY_NO_HOOKS=1`), without MCP server configs, plugins or daemons (all supported IDEs — see [CLI-only mode](/guides/cli-only/)). Any other value is rejected |
+
+For Claude Code, install also sets the [status line](#ax-statusline) to `ax statusline`, which records Claude's plan limits; a status line you had keeps running first. `ax init` (when it runs the agent installer) and `ax upgrade` do the same; `--no-statusline` or `ax statusline uninstall` turns it off.
 
 Agent configs and hooks get the first `ax` on your `PATH`, exactly as found there: a shim such as `~/.local/bin/ax` stays the shim, so a later upgrade of the binary behind it needs no reinstall. With no `ax` on `PATH`, the binary running the install is written, and the report says so. When the two differ, the report names both. A Claude Code hook whose `ax` path is stale is repaired in place; your own hooks stay as they are.
 
@@ -143,6 +147,8 @@ On **first init**, runs a full index. If `.ax/ax.db` already exists, runs an inc
 | `--select <ids>` | list | Enable these skills and rules (comma-separated); with `--profile`, on top of it |
 | `--import <file>` | path | Apply a selection saved with `ax configure --export` |
 | `--non-interactive` | flag | Never prompt. A new project without other options starts clean |
+| `--no-hooks` | flag | Do not add the git hooks that run `ax sync` after commit, merge and checkout. Keep the index fresh with `ax sync` or `ax sync --watch` instead |
+| `--shared-policy` | string | Register a shared global location (a folder or a team policy git address) for every project; see `ax policy shared add` |
 
 **Optional skills and rules.** Bundled skills and rules are optional; see [Optional skills and rules](/guides/skills-and-rules/). On a terminal, a new project is asked for a profile (Custom opens a checklist) and shown the plan before anything is written. Without a terminal a new project is clean. An existing project keeps its selection unless `--profile`, `--select` or `--import` is given.
 
@@ -158,6 +164,9 @@ ax init ./services/api
 ax init --workspace
 ax init --all
 ```
+
+
+When an ax server is updating the index of an initialized project at that moment (it holds `.ax/ax.lock`), `ax init` and `ax init --all` leave the sync to it and say which process that is, instead of waiting up to three minutes for the lock and then failing.
 
 ### `ax configure [path]`
 
@@ -622,12 +631,13 @@ Store a durable project memory (decision, fix, convention). Flags similar existi
 
 | Argument / flag | Type | Description |
 |---|---|---|
-| `text` | optional | The memory content — what to remember and why. Omit with `--confirm` |
+| `text` | optional | The memory content — what to remember and why. Omit with `--confirm`. An empty text is refused. A value that looks like a credential is stored as `[redacted]` |
 | `--title` | string | Short title (defaults to first line) |
 | `--kind` | string | `decision` \| `bug_fix` \| `architecture` \| `convention` \| `note` |
 | `--tag` | string (repeat) | Tag |
 | `--file` | string (repeat) | Related file path |
 | `--trigger` | string (repeat) | Exact cue name. Same as `ax_remember` `triggers` |
+| `--topic` | string | Add the title as a dated line to this [project memory](/guides/project-memory/) note, such as `release-flow`. Same as `ax_remember` `topic` |
 | `--confirm` | string | Confirm a candidate memory by id. Same as `ax_remember` `action=confirm` |
 | `--purge` | string | Purge a memory by id (row, cues, links, vectors, tombstone). Same as `ax_remember` `action=purge` |
 | `--when` | string | Prospective trigger (`file:glob` \| `symbol:name` \| `error:pat` \| `command:pat`). Stored as a `when:` tag. A file glob matches the whole project-relative path: `*` stays within one folder, `**` spans folders, and a pattern without `/` (`*.sql`, `Cargo.toml`) matches the file name in any folder. For the other kinds, a glob must match the whole value and plain text matches anywhere in it |
@@ -637,6 +647,7 @@ Store a durable project memory (decision, fix, convention). Flags similar existi
 ```bash
 ax remember "We use tiktoken o200k_base for token counts" --kind decision --tag tokenizer
 ax remember "Sonar proxy strips Content-Encoding after decompression" --kind bug_fix --file crates/ax-web/src/sonar_proxy.rs
+ax remember "Release only from main after CI is green" --kind decision --topic release-flow
 ```
 
 ### `ax recall [query]`
@@ -650,34 +661,171 @@ Exact cue, id, or free-text search. `--cue` and `--id` see every tier, including
 | `--id` | string | — | Full body and its cues. Same as `ax_recall` `id` |
 | `--depth` | `hot` \| `archive` \| `backup` | `hot` | `archive` searches the permanent tier. `backup` searches memory snapshots. Same as `ax_recall` `depth` |
 | `--limit` | number | `5` | Max results (≤50) |
-| `--json` | flag | — | JSON output (`matches`, `cues`) |
+| `--session` | string | — | Only memories written in this session. Same as `ax_recall` `fromSession` |
+| `--turn` | string | — | Only memories of this turn. With `--session` it needs no query |
+| `--file` | string | — | Only memories that name this file. Without a query it lists the turns that changed it, newest first (`--kind` lists another kind) |
+| `--symbol` | string | — | Only memories that name this symbol word for word |
+| `--since` / `--until` | date, period or epoch ms | — | Only memories written in this period: every one of them that holds the query's words, up to `--limit`. A date (`YYYY-MM-DD`) or a period in English or Dutch (`yesterday`, `vorige week`, `last 3 days`); see [periods](#periods) |
+| `--json` | flag | — | JSON output (`matches` with `sessionId` and `turnId` where known, `cues`) |
+
+A turn memory keeps the first 4,000 characters of a request. When no recalled memory holds the query word for word, recall looks in the recorded conversations of the project and puts first the turn whose request holds it, so a word from the middle or the end of a long request still leads to its turn. A full commit id finds the turn and the commit memory that name its short form.
+
+![ax recall finds the turn of a long request by a word from its middle](/screenshots/cli-recall-long-request.png)
 
 ```bash
 ax recall --cue reinstall-all
+ax recall --session axs_1a2b3c4d5e6f7a8b --turn trn_1a2b3c4d5e6f7a8b
 ax recall "why tiktoken"
 ax recall --id mem-123 --json
 ax recall "old graph change" --depth archive
+ax recall "lock" --since "vorige week"
 ax recall "purged phrase" --depth backup
+ax recall --file src/ledger.rs --json
+ax recall f9ab242fa34f66d9a0ccc1bc0b5eb203112671ba
+```
+
+### `ax model list|check|pull|use|off|remove|status|preflight`
+
+The [local models](/guides/semantic-search/): embedding models for search by meaning (they cannot write text) and answer models that write short answers. Same code as the MCP tool `ax_neural_model` and **Settings → Local models** in AX Admin. Every subcommand takes `--json`. An answer model never replaces the agent in your IDE; it only helps ax find and present information.
+
+| Command | Description |
+|---|---|
+| `ax model list` | The models ax knows, by what they can do (Search by meaning, Writes answers): size, speed, license, languages, installed, on |
+| `ax model check [id]` | Whether the GitHub release and the Hugging Face fallback can be reached, or the error |
+| `ax model pull [id] [--from <folder>] [--use]` | Download (GitHub, Hugging Face as fallback) or copy from a folder; SHA-256 checked. `--use` turns semantic search on |
+| `ax model use <id>` | Turn semantic search on with an installed embedding model, or use an installed answer model for answers |
+| `ax model off [--answers]` | Turn semantic search off (or answers, with `--answers`); the files stay |
+| `ax model preflight [off\|mcp\|all] [--budget <ms>]` | Where the answer model helps preflight and how long preflight waits for it (default `all`, 250 ms) |
+| `ax model remove <id>` | Delete a model |
+| `ax model status` | What semantic search does now |
+
+Without an id, `check` and `pull` use the recommended model, `multilingual-e5-small`. `AX_MODELS_DIR` moves the models folder (default `~/.ax/models`).
+
+![ax model list](/screenshots/cli-model-list.png)
+
+```bash
+ax model check
+ax model pull --use
+ax model pull multilingual-e5-small --from ~/Downloads/ax-models --use
+ax recall "wanneer onderzochten we database vergrendeling"
+ax model pull qwen2.5-1.5b-instruct --use
+ax model preflight all --budget 250
+```
+
+### `ax answer <question>`
+
+A short Markdown answer from the [answer model](/guides/semantic-search/#answers), streamed to the terminal. ax finds the history and memories for the question first; the model only words them, in the language of the question, starting with one reaction emoji. Prints tokens and tokens per second at the end. `--json` prints `{text, reaction, done, tokens, tokensPerSec}` at the end instead. Without an answer model it says how to get one.
+
+```bash
+ax answer "wat heb ik gisteren gedaan?"
+ax answer --json "which decision did we make about pull requests?"
 ```
 
 ### `ax history [query]`
 
-When did I change X: dated agent turns (prompt, outcome, files, commits) and git commits that touched a file, symbol, or topic, newest first. See [Memory](/guides/memory/#when-did-i-change-x).
+What did I do when: dated agent turns (prompt, outcome, files, commits), chats and git commits, by period, topic, file, symbol, agent, folder, commit or session, newest first. See [Memory](/guides/memory/#what-did-i-do-when).
+
+```text
+ax history [QUERY] [--since X] [--until Y] [--agent NAME] [--folder TEXT] [--commit HASH_OR_TEXT]
+           [--from-session ID] [--conversations] [--session ID] [--kind user|assistant|tool] [--all]
+           [--depth hot|archive] [--limit N] [--json]
+```
 
 | Argument / flag | Type | Default | Description |
 |---|---|---|---|
-| `query` | optional | — | File path, symbol name, or topic (required unless `--id`) |
-| `--since` | `YYYY-MM-DD` | — | Only entries on or after this date |
-| `--limit` | number | `20` | Max entries (1–50) |
+| `query` | optional | — | A period, a file path, a symbol name or a topic, or a topic with a period in it (`"release flow last month"`). Optional when a filter or `--id` is given |
+| `--since` | date or period | — | Only entries on or after this date or the start of this period |
+| `--until` | date or period | — | Only entries on or before this date or the end of this period (the whole day counts) |
+| `--agent` | string | — | Only the chats of this agent, such as `copilot`, `claude-code` or `cursor` |
+| `--folder` | text | — | Only chats and commits of folders whose path holds this text, such as `ax-validator` |
+| `--commit` | hash or text | — | That commit, and the turns that made it. A short or full hash, or words of the commit message |
+| `--from-session` | string | — | Only this session: its turns, chats and commits. Same as `ax_history` `fromSession` |
+| `--conversations` | flag | — | Search the requests and answers of every session instead of turns and commits. Every word of the query must be in the entry, in any letter case; an entry holding the query word for word comes first, then newest first |
+| `--session` | string | — | With `--conversations`: only this session |
+| `--kind` | `user` \| `assistant` \| `tool` | — | With `--conversations`: only requests, answers, or tool entries |
+| `--all` | flag | — | Every project and folder on this machine, not only this project. Same as `ax_history` `allProjects` |
+| `--limit` | number | `20` | Max entries (1–50; 1–100 with `--conversations`) |
 | `--id` | string | — | Show one turn memory with its full outcome |
 | `--depth` | `hot` \| `archive` \| `backup` | `hot` | `archive` includes demoted turns, graph diffs, and activity; `backup` searches like `hot`. Same as `ax_history` `depth` |
-| `--json` | flag | — | JSON output (`entries`, `count`) |
+| `--json` | flag | — | JSON output (`entries`, `count`; for a period the days with their chats, turns and commits; with `--conversations`: `hits`, `count`) |
+
+The filters combine with a period and a topic.
+
+#### `ax history import`
+
+Imports chats from a claude.ai data export (claude.ai → Settings → Privacy → Export data) into the history of your projects.
+
+```text
+ax history import <EXPORT> [--project PATH] [--dry-run] [--json]
+```
+
+| Argument / flag | Description |
+|---|---|
+| `EXPORT` | The export zip, or the `conversations.json` inside it (also the JSON of a claude.ai project export) |
+| `--project` | Put every conversation of the export into this ax project, whatever it mentions |
+| `--dry-run` | Count only: per project the conversations and the new turns; nothing is written |
+| `--json` | The counts as JSON (`dryRun`, `conversations`, `skipped`, `projects`, `unassigned`) |
+
+Without `--project`, a conversation goes to the known project whose path, repository or name it mentions most clearly. A conversation about ax that names no project waits under **Unassigned** (History page of AX Admin, or `ax_history` `action: "unassigned"`, `"assign"` and `"drop"`); other conversations are left out. Each request with Claude's answer becomes one turn of a session named after the conversation, with source `claude.ai` and the original times, in that project's `.ax/history.db`. Messages the claude.ai app adds itself (status lines, routing notices, activity) are not part of the answer. Importing the same export again adds only what is new: a conversation and a message are known by their claude.ai ids.
 
 ```bash
-ax history review_language.rs
-ax history "review comment language" --since 2026-09-01
-ax history --id turn-1a2b3c4d5e6f7a8b
+ax history import ~/Downloads/data-2026-12-12.zip --dry-run
+ax history import conversations.json --project ~/code/my-app
 ```
+
+With `--vendor` instead of an export, `ax history import` reads the chats each coding agent keeps on this machine ([Import agent chats](/guides/import-chats/)):
+
+```text
+ax history import --vendor <all|claude|codex|cursor-cli|cursor-ide|copilot-cli|vscode-copilot|gemini[,…]> [--dry-run | --sources] [--since PERIOD] [--project PATH] [--json] [--quiet]
+```
+
+| Flag | Description |
+|---|---|
+| `--vendor` | `all`, or one or more agents separated by commas |
+| `--dry-run` | Count per agent what would be added; nothing is written |
+| `--sources` | Only the counts per agent (same as `--dry-run`) |
+| `--since` | Only turns from this date (`YYYY-MM-DD`) or period on |
+| `--project` | Only the chats of this ax project |
+| `--json` | The report as JSON: per agent `vendor`, `label`, `detected`, `path`, `sessionsFound`, `newSessions`, `updatedSessions`, `newTurns`, `alreadyIndexed`, `unchangedSessions`, `unassignedSessions`, `lastImportMs` |
+| `--quiet` | Print nothing (for hooks) |
+
+`ax history --import-chats` is the same as `ax history import --vendor all`.
+
+#### Periods
+
+A period works in `--since`, in `--until` and inside the question itself. It can be English or Dutch:
+
+| Period | Means |
+|---|---|
+| `today` / `vandaag` | Today |
+| `yesterday` / `gisteren` | Yesterday |
+| `eergisteren` / `the day before yesterday` | Two days ago |
+| `this week` / `deze week` | Monday of this week until now |
+| `last week` / `vorige week` | Monday to Sunday of the week before |
+| `last month` / `vorige maand`, `this month` | That calendar month |
+| `last 3 days` / `laatste 3 dagen` | The last 3 days, today included |
+| `2026-12-09` | That date |
+
+A period alone gives an overview: every chat and commit of that period, per day. With a topic it gives the turns, commits and chats about that topic in that period.
+
+```bash
+ax history "vorige week"
+ax history "release flow" --since "last month"
+ax history --since 2026-12-01 --until 2026-12-07
+ax history --agent copilot --since yesterday
+ax history --folder ax-validator "last 3 days"
+ax history --commit d3a22b86
+ax history --from-session axs_1a2b3c4d5e6f7a8b
+ax history review_language.rs
+ax history --id turn-1a2b3c4d5e6f7a8b
+ax history --conversations "late fees cents" --kind assistant
+```
+
+![ax history today lists per day the chats with their requests and answers, and the commits](/screenshots/cli-history-period.png)
+
+A conversation hit names the date and time, the session, the entry kind and id, and about 240 characters around the match (`session`, `entry`, `kind`, `atMs`, `wordForWord`, `snippet` in JSON). `ax durable read --session <id>` gives the whole exchange. The search reads the conversations the agent hooks and `ax_durable` wrote for this project; a query takes at most 12 different words.
+
+![ax history --conversations: an answer found across sessions](/screenshots/cli-history-conversations.png)
 
 ### `ax capture-git`
 
@@ -696,6 +844,62 @@ ax capture-git
 ax capture-git --limit 50
 ax capture-git --limit 1 --quiet    # same as the post-commit hook
 ```
+
+### `ax notes`
+
+The [project memory](/guides/project-memory/): a short index and one Markdown note per topic in `.ax/memory/` of the project, kept outside git for one person. `ax_preflight` shows the index and the notes a prompt is about.
+
+| Command | Does |
+|---|---|
+| `ax notes` | List the notes: topic, description and date |
+| `ax notes show <topic>` | Print one note |
+| `ax notes set <topic> --description "..." --body "..."` | Create or replace a note. Without `--body`, the body is read from standard input |
+| `ax notes append <topic> "line"` | Add one line to a note, and create it when it does not exist |
+| `ax notes delete <topic>` | Remove a note and its line in the index |
+| `ax notes preflight "<prompt>"` | Show the block `ax_preflight` would add for this prompt (at most 6000 characters) |
+
+Every command takes `--json`. Same as MCP `ax_project_memory`.
+
+```bash
+ax notes set release-flow --description "How this project is released" --body "Run the Release workflow by hand after CI is green."
+ax notes append release-flow "Publish the site after each release"
+ax notes
+ax notes preflight "how do we release?"
+```
+
+![ax notes lists the project memory notes and previews the preflight block for a prompt](/screenshots/cli-notes.png)
+
+### `ax artifact`
+
+[Artifacts](/guides/project-intelligence/#artifacts): versioned plans, reports and overviews in `.ax/artifacts/<slug>/` (`v1.md`, `v2.md`, ... and `meta.json`), outside git. Same as MCP `ax_artifact`.
+
+| Command | Does |
+|---|---|
+| `ax artifact` / `ax artifact list` | Every artifact, newest first |
+| `ax artifact search <words>` | Artifacts about these words (title and topic count most) |
+| `ax artifact show <slug> [--version N]` | One version, the newest without `--version` |
+| `ax artifact create --title "..." [--kind plan] [--topic t]` | A new artifact. Kinds: `plan`, `report`, `overview`, `spec`, `review`, `notes`, `document`. The body is read from `--body` or standard input |
+| `ax artifact update <slug> [--note "..."]` | A new version; the same text writes none |
+| `ax artifact diff <slug> [--from N] [--to M]` | Unified diff of two versions (default: the two newest) |
+| `ax artifact restore <slug> <N>` | Write version N again as the newest |
+| `ax artifact delete <slug>` | Remove the artifact with every version |
+
+Every command takes `--json`. `AX_SESSION` names the session a new version comes from.
+
+### `ax intel`
+
+[Project intelligence](/guides/project-intelligence/): kept turns, earlier work per topic and proposed memories in `.ax/intel/`. Same as MCP `ax_intel`.
+
+| Command | Does |
+|---|---|
+| `ax intel` / `ax intel overview` | Every topic with its note, artifacts and pending proposals |
+| `ax intel topic <topic>` | One topic: note, memories, artifacts and recent turns |
+| `ax intel turns` | Kept turns with their summaries, newest first |
+| `ax intel earlier "<prompt>"` | The Earlier work section `ax_preflight` adds for this prompt |
+| `ax intel proposals` | Proposed memories (pending by default) |
+| `ax intel accept <id>` / `dismiss <id>` | Save a proposal as a memory (merged into the memory it repeats) or dismiss it |
+| `ax intel dedupe [--apply]` | List duplicate vault memories; `--apply` keeps the newest and switches the others off |
+| `ax intel summarize` | Write the answer model's summaries of the newest turns. ax starts this itself after a turn; `AX_INTEL_MODEL_SUMMARY=0` stops that |
 
 ### `ax memory list|get|edit|enable|disable|forget`
 
@@ -886,11 +1090,18 @@ ax preflight --prompt "How does auth refresh work?"
 printf '%s' "$PROMPT" | ax preflight --prompt-stdin --json
 ```
 
+With an answer model on (and `ax model preflight all`, the default), preflight asks a warm worker for search terms. The first `ax preflight` starts that worker and runs without the model; it stays loaded for 15 minutes after its last step. When it needs longer than the quick wait (`--model-wait-ms`, default 250), it prints only `<ax_model_pending job="pf_…">` and no rules. Then poll until the preflight comes, or skip:
+
+```bash
+ax preflight --model-job pf_1a2b3c4d5e6f --wait   # up to 7 s per call; prints the preflight when the model is done
+ax preflight --model-job pf_1a2b3c4d5e6f --skip   # the standard preflight now
+```
+
 ### `ax session`
 
 Working-context notes for a conversation (`add`, `get`, `update`, `compact`, `clear`, `fork`, `handoff`) and the session's lifecycle (`start`, `end`, `resume`).
 
-`ax session start` registers the session at once, so `ax sessions list` and `ax sessions get` show it before it has an objective, notes or turns. `--agent`, `--external-chat`, `--title` and `--parent` are optional and stored with it; without `--title` the first turn's prompt becomes a provisional title. `ax session end` marks the session `completed`: its notes, turns and memories stay and it stays listed. Running `end` twice changes nothing. `ax session resume` makes a completed session `active` again; a new turn in a completed session does the same. `ax session clear` only deletes the notes, never the session.
+`ax session start` registers the session at once, so `ax sessions list` and `ax sessions get` show it before it has an objective, notes or turns. `--agent`, `--external-chat`, `--title` and `--parent` are optional and stored with it; without `--title` the first turn's prompt becomes a provisional title. `ax session end` marks the session `completed`: its notes, turns and memories stay and it stays listed. Running `end` twice changes nothing. `ax session resume` makes a completed session `active` again; a new turn in a completed session does the same. With `--turn` it resumes at that recorded turn: the answer names the checkpoint (its turn id, sequence, state, memory and whether it is the last turn), and a turn the session does not hold is refused with exit code 1. Resuming adds no turn, so running it twice changes nothing. `ax session clear` only deletes the notes, never the session.
 
 ```bash
 SESSION=$(ax session start --agent claude --title "Fix auth refresh" --json | jq -r .session)
@@ -899,17 +1110,22 @@ printf '%s' '{"action":"add","facts":["Auth uses SameSite=Lax"]}' \
 ax session get --session "$SESSION"
 ax session end --session "$SESSION"
 ax session resume --session "$SESSION"
+ax session resume --session "$SESSION" --turn trn_1a2b3c4d5e6f7a8b
 ```
 
-### `ax sessions list|get|doctor|repair`
+![ax session resume at a recorded turn, and a turn the session does not hold](/screenshots/cli-session-resume.png)
+
+### `ax sessions list|get|doctor|repair|delete`
 
 Every session of this project, by last activity, with its status, source, title or objective, agent, model and counts (`list`), or one session with its working context, its turns in order, the memories it left behind, its recent activity and what ax put into its context per part and tool (`get`). Same engine as MCP `ax_sessions`, which a remote MCP server offers to admin credentials only; the CLI works on the local project.
 
-Every session is kept in a registry in the usage store (`~/.ax/usage.db`): sessions started with `ax session start`, by an agent's first ax MCP call, or by `ax turn begin`. A registered session is never pruned, also after it is completed. Its status is `active`, `completed`, `interrupted` (a turn has been open for more than 6 hours) or `abandoned` (no activity for 7 days while still active). Each turn has a sequence number in its session; a retried `ax turn begin` with the same turn id adds nothing.
+Every session is kept in a registry in the project's `.ax/history.db` (in `~/.ax/usage.db` for a folder without `.ax`; see [Where ax keeps your data](/getting-started/configuration/#where-ax-keeps-your-data)): sessions started with `ax session start`, by an agent's first ax MCP call, or by `ax turn begin`. A registered session is never pruned, also after it is completed. Its status is `active`, `completed`, `interrupted` (a turn has been open for more than 6 hours) or `abandoned` (no activity for 7 days while still active). Each turn has a sequence number in its session; a retried `ax turn begin` with the same turn id adds nothing.
 
 `list` filters: `--status`, `--agent`, `--source` (`cli`, `mcp`, `hook`, `replica`, or `recovered` when repair could not tell), `--spec`, `--plan`, `--since` (last activity on or after) and `--until` (started on or before). Times are `YYYY-MM-DD` or Unix milliseconds.
 
 `doctor` compares the registry with the older records (working-context notes, the activity log, the MCP call index, durable transcripts, turn snapshots under `.ax/cli-turns/` and turn memories) and lists what is missing or does not agree. It writes nothing. `repair --dry-run` lists the changes `repair` would make. `repair` first copies this project's registry rows to `backups/sessions-<hash>-<run>.db` beside the usage store (`~/.ax/backups/` by default), then registers the missing sessions and turns with their original times (`origin: recovered`), records the run, and runs the check again. A second `repair` adds nothing. Conflicts it cannot settle (a snapshot in the wrong folder, a turn memory that no longer exists) are reported and left alone.
+
+A session that `repair` rebuilt has `origin` `recovered`. `get` and `list` then add `notRecorded`, which names what the older records never held: `agent`, `externalChatId` or `turns`. An absent value with its name in `notRecorded` was never stored; ax does not guess it.
 
 ```bash
 ax sessions list --limit 20
@@ -918,6 +1134,12 @@ ax sessions get axs_870896cd466d482f --json
 ax sessions doctor
 ax sessions repair --dry-run --json
 ax sessions repair
+```
+
+`ax sessions delete <id>` removes a session and its turns from this project's registry, for a test or stray session. The call log rows and memories it wrote stay. A session the project does not hold is refused with exit code 1.
+
+```bash
+ax sessions delete copilot-hooktest
 ```
 
 ### `ax specs list|get|plan|save|import|approve`
@@ -931,9 +1153,31 @@ ax specs save ax-admin-pillars --based-on 3 --file SPEC.md
 ax specs approve ax-admin-pillars --version 4
 ```
 
+### `ax delivery manifest|artifact|replay`
+
+What a finished turn delivered, exactly as it was. When `ax turn finish` closes a turn, ax writes one manifest for it into the project database and never changes it. The manifest covers the session up to that turn: the commit the session started from, the commit and tree at the end of the turn, every request and output so far, the patch, the change list and each added or changed file, all with their size and sha256. Same engine as MCP `ax_delivery`.
+
+| Command | What it gives |
+|---|---|
+| `ax delivery manifest --session S --turn T` | The manifest as JSON, with its digest |
+| `ax delivery artifact --session S --turn T --role R [--index N]` | The original bytes of one artifact on standard output, nothing added. `--out FILE` writes a file, `--json` gives the manifest entry and the bytes as base64 (`content`), `--sha256` refuses another artifact |
+| `ax delivery replay --session S --turn T --destination DIR` | The delivered tree rebuilt in a new or empty directory and verified. `--base` and `--final` refuse a delivery with other commits |
+
+Roles are `user_request`, `assistant_output`, `patch`, `changes` and `file`; `--index` is the position within the role, from 0. Every read checks the stored bytes against their sha256. A missing or changed object is an error with exit code 1, and `replay` checks all of them before it writes anything. The rebuilt tree is hashed by git and must have the tree id of the manifest. A second `replay` into a directory that already holds exactly that tree succeeds and writes nothing; a directory with other content is refused. The session, its turns and your working tree are not touched.
+
+A request or output holds what the turn record holds, so a credential that was redacted there is not stored here either. One artifact is kept up to 8 MB; what is not kept is named in the manifest with `stored: false`. A turn that ended before ax wrote manifests has none, and a turn without a commit since the session's base has `status: uncommitted`.
+
+![ax delivery manifest and ax delivery replay in a terminal](/screenshots/cli-delivery.png)
+
+```bash
+ax delivery manifest --session axs_1a2b3c4d5e6f7a8b --turn trn_1a2b3c4d5e6f7a8b
+ax delivery artifact --session axs_1a2b3c4d5e6f7a8b --turn trn_1a2b3c4d5e6f7a8b --role patch --out delivered.patch
+ax delivery replay --session axs_1a2b3c4d5e6f7a8b --turn trn_1a2b3c4d5e6f7a8b --destination ../rebuilt
+```
+
 ### `ax durable`
 
-Transcript and task persistence (same engine as `ax_durable`).
+Transcript and task persistence (same engine as `ax_durable`). `ax durable read` shows the whole transcript from its first entry; `--offset` and `--limit` show one page. A command records itself in a chat's transcript only when it runs for that chat: `--session`, `AX_SESSION`, or the turn an agent hook opened, never the CLI's last session.
 
 ```bash
 ax durable append --session "$SESSION" --kind user --body-stdin <<'EOF'
@@ -987,7 +1231,11 @@ ax doctor --mode all --json
 
 `--mode` takes `cli` (the default) or `all`; any other value is rejected.
 
-`ax doctor` also runs a quick integrity check of `.ax/ax.db` and names `ax db repair` when that check finds a problem. When an older MCP build is registered, it names that process and says to restart the MCP server in Cursor. It does not stop the server.
+`ax doctor` also runs a quick integrity check of `.ax/ax.db` and names `ax db repair` when that check finds a problem. When an older MCP build is registered, it names that process and its version and says to restart that MCP server in the agent you run (Cursor, VS Code with Copilot, Claude Code or Codex). It does not stop the server. A registered MCP process that has exited is removed first, so only servers that still run are named.
+
+The `turn_hooks` check tells whether agent turns are still recorded. When turn hooks are installed (Claude Code, Copilot or Cursor) and this project has no recorded turn for three days, it reports `degraded`, points to the hook error log (the project's `.ax/hook-errors.log` first, then `~/.ax/hook-errors.log`, the log of hooks outside an ax project and of older ax versions) and quotes its latest line. A hook never fails the agent's turn: when it cannot record a turn it writes one line there and exits 0.
+
+![ax doctor with the turn_hooks and mcp_builds checks](/screenshots/cli-doctor.png)
 
 `--capabilities` reports what this machine can actually do, in three separate parts, and changes nothing:
 
@@ -1202,7 +1450,7 @@ Pre-tool hook target, wired automatically by `ax install` and not meant to be ru
 - The **first search for a bare symbol name** that the graph knows (`Grep`, `rg`, `grep`, `git grep`) is denied. The reply lists the matches with file and line and points to `ax_node`, `ax_callers`, and `ax_impact`.
 - **Repeating the identical call is allowed**, so an agent that really needs the raw file (for example right before an edit) is never stuck.
 
-Partial reads (`offset`/`limit`, `head`, `sed -n`, a piped `cat`) pass where the IDE sends the range to the hook. Cursor's `preToolUse` payload carries only `file_path`, so in Cursor a partial Read of an indexed file is denied once too, and the identical retry passes. Non-source files, regex or free-text searches, symbols the graph does not know, and anything outside an indexed project always pass. Shell commands are only inspected for their first simple command. Every error allows the call. Memory of denied calls is kept per conversation for 4 hours in `~/.ax/read-guard.json`.
+Partial reads (`offset`/`limit`, `head`, `sed -n`, a piped `cat`) pass where the IDE sends the range to the hook. Cursor's `preToolUse` payload carries only `file_path`, so in Cursor a partial Read of an indexed file is denied once too, and the identical retry passes. Non-source files, regex or free-text searches, symbols the graph does not know, and anything outside an indexed project always pass. Shell commands are only inspected for their first simple command. Every error allows the call. Memory of denied calls is kept per conversation for 4 hours in the project's `.ax/read-guard.json` (per person, not shared); outside an ax project in `~/.ax/read-guard.json`. The guard never creates `.ax/` in a folder that is not an ax project.
 
 | `--ide` | Hooks file | Event (matcher) |
 |---|---|---|
@@ -1213,6 +1461,12 @@ Partial reads (`offset`/`limit`, `head`, `sed -n`, a piped `cat`) pass where the
 | `windsurf` | `~/.codeium/windsurf/hooks.json` | `pre_read_code`, `pre_run_command` |
 
 Zed, Continue, Kiro, opencode, Antigravity, and Hermes have no blocking tool hook; they get the graph-first instructions only. A hooks file that is not valid JSON is left unchanged and reported by `ax install`. `ax uninstall` removes only the read-guard and turn-hook entries.
+
+#### Turn hooks
+
+`ax install` also wires the turn hooks that record every agent turn: `ax turn-hook start` when a prompt is sent and `ax stop-hook` / `ax turn-hook end` when the agent stops. Claude Code and Copilot in VS Code read them from `~/.claude/settings.json`; the GitHub Copilot CLI reads `~/.copilot/hooks/ax.json` (`$COPILOT_HOME/hooks/ax.json` when set), which `ax install --ide vscode` writes with `userPromptSubmitted` and `agentStop`. Copilot's camelCase payload (`sessionId`, `cwd`, `prompt`) is read as it comes, and the session is registered with agent `copilot`. After `ax upgrade` the hooks that were installed are written again for the new binary, so they keep to the hook contract of that version.
+
+A hook script of your own that runs `ax turn begin --session <chat id> --agent <name>` gets that chat's session started when it is new. Without `--agent`, a `--session` the project does not hold is still refused, so a mistyped id is reported. A hook that cannot record a turn writes one line to the project's `.ax/hook-errors.log` (outside an ax project to `~/.ax/hook-errors.log`) and exits 0; `ax doctor` reports it under `turn_hooks`.
 
 | Env var | Effect |
 |---|---|
@@ -1278,12 +1532,14 @@ Every downloaded archive is checked against the release's `SHA256SUMS` (fetched 
 |---|---|---|
 | `version` | optional | Pin a release tag (e.g. `v3.0.0`) |
 | `--check` | flag | Check for updates without installing |
+| `--json` | flag | With `--check`: print `current`, `latest`, `updateAvailable` and `releaseNotes` as JSON. Works in headless ax too; offline gives `"latest": null` |
 | `--local [archive]` | flag / path | Install from local `dist/ax-<platform>.zip` (maintainers); optional explicit archive path |
 
 ```bash
 ax upgrade
 ax upgrade v3.0.0
 ax upgrade --check
+ax upgrade --check --json
 ax upgrade --local
 ax upgrade --local dist/ax-win32-x64.zip
 ```
@@ -1324,6 +1580,10 @@ ax telemetry off
 
 Estimated context-token savings from graph queries. Stored locally in `~/.ax/usage.db`. Each graph MCP call, and each CLI command with that MCP twin (`ax explore`, `ax query`, `ax node`, and the rest of the graph commands), logs response size and a counterfactual file-read estimate. Commands with no twin, such as `ax install`, are not logged. The combined total is what `ax savings` reports.
 
+Every CLI command that has an MCP twin (`ax recall` and `ax_recall`, `ax history` and `ax_history`, `ax sync` and `ax_sync`, and so on) writes the same call log row as that MCP call when an agent runs it through a pipe: the characters and estimated tokens of what it printed, the savings, the session and the request, with transport `cli`. The output still reaches the caller unchanged. A command typed in a terminal is logged without its reply size, because nothing is captured from a terminal. The **Call log** in AX Admin shows CLI and MCP rows side by side.
+
+![CLI calls in the call log, transport cli, with their reply size](/screenshots/cli-call-log.png)
+
 | Flag | Type | Default | Description |
 |---|---|---|---|
 | `--period` | string | `month_to_date` | `week` \| `month_to_date` \| `month` \| `year` \| `custom`. Any other value is an error (also for `ax costs`) |
@@ -1344,7 +1604,7 @@ ax savings hook install
 
 | Subcommand | Description |
 |---|---|
-| `import --all` | Import Cursor + Claude Code session transcripts |
+| `import --all` | Import Cursor, Claude Code and GitHub Copilot CLI session transcripts. Copilot CLI sessions are read from `~/.copilot/session-state` (or `$COPILOT_HOME/session-state`); a session's tokens are the per-model totals of its `session.shutdown` event, so a session that is still open is counted once it ends. Its project is the known ax project that holds the session's git root or working folder |
 | `tag-session` | Manually record model name for a session id |
 | `hook install` | Install the Cursor sessionStart hook into `~/.cursor/hooks/` (executable) and merge it into `~/.cursor/hooks.json`; a `hooks.json` that is not valid JSON is left untouched with a message |
 
@@ -1384,12 +1644,33 @@ Quote imported agent turns from the price catalog. Known events are estimates. M
 | `session` | Breakdown labeled by model within each reported group |
 | `model` | Breakdown by model |
 | `project` | Breakdown by project |
+| `limits` | Plan limits according to Claude (week, 5h when sent) recorded by `ax statusline`, with resets, the same week in ax's transcript tokens (with and without cache reads) and the top threads. `--range 24h\|7d\|30d\|90d\|all` (default `30d`), `--json` |
 
 ```bash
 ax costs
 ax costs today
 ax costs month
 ax costs model
+ax costs limits --range 7d
+ax costs limits --json
+```
+
+### `ax statusline`
+
+Claude Code's status line command. Claude Code pipes a JSON object on stdin after each response; when the plan has limits it holds `rate_limits.<window>.used_percentage` and `resets_at`. `ax statusline` stores them in `~/.ax/usage.db` (when a value changes, and at least hourly) and prints `model · ctx % · week %` (and every other window Claude Code sent, such as `5h`). A status line you had before runs first with the same input; its output stays. It never fails loudly: bad input still prints a line and exits 0. See [Plan limits according to Claude](/guides/token-savings/#plan-limits-according-to-claude).
+
+| Subcommand | Description |
+|---|---|
+| (none) | The status line itself (what Claude Code runs) |
+| `install` | Set `statusLine` in `~/.claude/settings.json` to `ax statusline`; an existing command is kept in `~/.ax/statusline.json` and chained, never overwritten. Clears an earlier opt-out |
+| `uninstall` | Put your own status line back (or remove ax's) and keep it off on `ax install`, `ax init` and `ax upgrade` |
+| `status` | What the status line runs now |
+
+```bash
+ax statusline install
+ax statusline status
+ax statusline uninstall
+echo '{"model":{"display_name":"Opus"},"rate_limits":{"seven_day":{"used_percentage":78,"resets_at":1797429600}}}' | ax statusline
 ```
 
 ### `ax agent economics`
@@ -1439,13 +1720,13 @@ ax budget reset --project --undo
 
 ### `ax mcp remote`
 
-Run project-scoped MCP behind your existing HTTPS tunnel. The dedicated listener uses an available loopback port; it does not expose the Command Center administration API of the full ax. Native browser login uses Authorization Code + PKCE and the operating system credential store.
+Run project-scoped MCP behind your existing HTTPS tunnel. The dedicated listener uses loopback port 7081 unless `--port` says otherwise; it does not expose the Command Center administration API of the full ax. Native browser login uses Authorization Code + PKCE and the operating system credential store.
 
 `ax mcp remote init` writes a new configuration for one project: the project folder (it needs `ax init` first), the built-in sign-in and one API key. It prints the key once, the `serve` command and the local address to connect to, and stores only the key's SHA-256. It never replaces an existing file; add keys to one with `ax mcp remote key`.
 
 | Flag | Description |
 |---|---|
-| `--config` | Configuration file to create (required) |
+| `--config` | Configuration file to create (default: `.ax/remote-mcp.json` in the project folder) |
 | `--path` | Project folder (default: the current folder) |
 | `--project` | Project ID in the MCP address (default: made from the folder name, for example `vlk-ai-marketplace`) |
 | `--public-url` | HTTPS origin of a tunnel or proxy in front of the server (default `https://localhost`, for use on this computer) |
@@ -1454,11 +1735,12 @@ Run project-scoped MCP behind your existing HTTPS tunnel. The dedicated listener
 | `--json` | JSON output, with the token |
 
 ```bash
-ax mcp remote init --config ~/.ax/remote-mcp.json
+ax mcp remote init
 ax mcp remote init --config ~/.ax/remote-mcp.json --path /absolute/path/my-project --project my-project
 ax mcp remote init --config /etc/ax/remote-mcp.json --public-url https://ax.example.com --key-id ci --grant read
 ax mcp remote register --config /absolute/path/remote-mcp.json --name "Team Ax"
 ax mcp remote register --config /absolute/path/remote-mcp.json --native-client-id YOUR_NATIVE_PUBLIC_CLIENT_ID --cursor-client-id YOUR_CURSOR_PUBLIC_CLIENT_ID --vscode-client-id YOUR_VSCODE_PUBLIC_CLIENT_ID
+ax mcp remote serve
 ax mcp remote serve --config /absolute/path/remote-mcp.json --port 0
 ax mcp remote serve --config /absolute/path/remote-mcp.json --port 0 --socket /absolute/path/ax-remote.sock
 ax mcp remote key --config /absolute/path/remote-mcp.json
@@ -1476,7 +1758,7 @@ ax mcp remote logout --url https://ax.example.com/projects/my-project/mcp
 ax mcp remote serve --config ~/.ax/remote-mcp.json --port 0
 ```
 
-`register` saves validated public project export metadata without starting the server or signing in. `serve` registers metadata automatically. `key` creates an API key: it prints the token once and its SHA-256, and with `--config` adds the hash to that configuration under `--id` (default `admin`). `--grant` is `read`, `write` or `admin` (default `admin`, what [ax-admin](/guides/remote-admin/) needs for its management pages); `--project` limits the key to the named projects, and without it the key covers every project in the configuration. The file is changed only when the result is a configuration `serve` accepts; restart `serve` to load the key. Without `--config` nothing is written and the entry to paste is printed. The optional Unix socket supports macOS/Linux. `login --write` requests additional memory/policy permissions; the server must also grant them. Configure your OAuth issuer and client registrations before connecting. See [Remote MCP and browser login](/guides/remote-mcp/) for configuration, Cloudflare routing, ChatGPT registration and deployment limits.
+Without `--config`, `init` writes `<project>/.ax/remote-mcp.json`, and `serve` uses the first `.ax/remote-mcp.json` in the current folder or a folder above it, else `~/.ax/remote-mcp.json`. `serve` listens on port `7081` unless `--port` says otherwise. `register` saves validated public project export metadata without starting the server or signing in. `serve` registers metadata automatically. `key` creates an API key: it prints the token once and its SHA-256, and with `--config` adds the hash to that configuration under `--id` (default `admin`). `--grant` is `read`, `write` or `admin` (default `admin`, what [ax-admin](/guides/remote-admin/) needs for its management pages); `--project` limits the key to the named projects, and without it the key covers every project in the configuration. The file is changed only when the result is a configuration `serve` accepts; restart `serve` to load the key. Without `--config` nothing is written and the entry to paste is printed. The optional Unix socket supports macOS/Linux. `login --write` requests additional memory/policy permissions; the server must also grant them. Configure your OAuth issuer and client registrations before connecting. See [Remote MCP and browser login](/guides/remote-mcp/) for configuration, Cloudflare routing, ChatGPT registration and deployment limits.
 
 ### `ax mcp audit`
 
@@ -1647,7 +1929,7 @@ ax neural export --out neural-feedback.json
 
 Full ax only. Not in headless ax. The full ax is no longer released; see [Headless ax and ax-admin](/guides/phase-out/).
 
-For a visual interface next to headless ax, use [`ax-admin`](#ax-admin).
+For a visual interface next to headless ax, run [`ax admin`](#ax-admin).
 
 ### `ax web [path]`
 
@@ -1716,7 +1998,7 @@ Most policy subcommands accept an optional `[path]` project root (default: curre
 
 ### `ax policy index [path]`
 
-Index `.ax/policy/` into SQLite. In **database** mode without `--force`, shows DB counts only.
+Index the rules and skills on disk (`.agents/`, and the older `.ax/policy/`) into SQLite. In **database** mode without `--force`, shows DB counts only.
 
 | Flag | Description |
 |---|---|
@@ -1767,6 +2049,25 @@ ax policy pull https://github.com/acme/ax-org-policy.git
 ax policy pull git@github.com:acme/ax-org-policy.git --name org
 ```
 
+### `ax policy shared`
+
+Shared global locations: a folder colleagues fill (a synced drive) or a team policy git repository, read for every project on this computer and shown in [AX Admin](/guides/shared-by-colleagues/#shared-global-locations) with their source. Nothing is copied into a project until you adopt an item there.
+
+| Command | Description |
+|---|---|
+| `ax policy shared add <folder or git address> [--name <name>]` | Register a location. A folder must exist and be absolute, and may not be the disk root or your home folder. A git address is cloned into `~/.ax/shared/<id>`. An address with a password or token in it is refused. |
+| `ax policy shared list [--json]` | The locations, with when each was last synced and the last error |
+| `ax policy shared sync [<id>]` | Pull now (`git pull --ff-only`). Without an id, every location. |
+| `ax policy shared remove <id>` | Forget a location. Its files stay on disk. |
+
+The list is kept in `~/.ax/shared-sources.json`. Git runs without prompts, using your SSH key or credential helper. `ax init --shared-policy <location>` and `ax install --shared-policy <location>` register a location while setting up.
+
+```bash
+ax policy shared add ~/Drive/team-policy --name "Team drive"
+ax policy shared add git@github.com:acme/ax-policy.git
+ax policy shared list
+```
+
 ### `ax policy export [path]`
 
 Export database policy to files.
@@ -1808,6 +2109,21 @@ ax policy rules
 ax policy rules --json
 ```
 
+### `ax policy managers`
+
+Who besides the owners may change the global rules and skills of this machine. The CLI acts as the owner of `~/.ax`. See [Global rules and skills](/guides/global-policy/#appoint-managers-from-the-command-line).
+
+| Command | Description |
+|---|---|
+| `ax policy managers list [--json]` | Owners, appointed managers (with whether each holds the capability now) and who could be appointed |
+| `ax policy managers grant <member> [--json]` | Appoint an active, not read-only team member |
+| `ax policy managers revoke <member> [--json]` | Revoke the appointment; it works at once, also for tokens in use |
+
+```bash
+ax policy managers list
+ax policy managers grant dana
+```
+
 ### `ax policy skills [path]`
 
 List indexed skills.
@@ -1823,11 +2139,11 @@ ax policy skill startup
 
 ### `ax policy agents [path]`
 
-List the project's agent definitions: the files in `.agents/agents/`, the third kind of policy next to rules and skills. Each line says whether the agent is disabled and whether its copy in `.claude/agents/` was written by Ax or is in conflict with a file Ax did not write. Files in `.claude/agents/` that no agent is named after are listed as `not managed`. Policy files Ax could not use are listed on standard error as `not used`, with the reason.
+List the project's agent definitions: the files in `.agents/agents/`, the third kind of policy next to rules and skills. Each line says whether the agent is disabled and whether its copy in `.claude/agents/` was written by Ax or is in conflict with a file Ax did not write. Agent files that policy does not hold yet are listed as `found`, each with the name it would get on import: files in `.claude/agents/` of the project (subfolders included), in `~/.claude/agents/`, and in the agent folders of Cursor, GitHub Copilot, Codex, Gemini CLI, OpenCode, Kiro and Qwen Code in the project. Import one in ax-admin (**Import agents**) or with `ax tool ax_policy_manage` (`action: "import"`, `source`, `path`). Policy files Ax could not use are listed on standard error as `not used`, with the reason.
 
 | Flag | Description |
 |---|---|
-| `--json` | `{ agents, unmanaged, problems }`, the same rows as the MCP tool `ax_agents` |
+| `--json` | `{ agents, unmanaged, found, problems }`, the same rows as the MCP tool `ax_agents` |
 
 ```bash
 ax policy agents
@@ -2293,6 +2609,8 @@ Not for daily use — invoked by agents, installers, or upgrade helpers.
 
 ## Specifications and plans
 
+![ax-admin: Specs & plans](/screenshots/ax-admin-page-policy-specs.png)
+
 `ax spec <id>` prints the stored body (`id` or `id@version`). Specifications and plans can also be stored as separate rows. That hierarchy stays off until you turn it on, and turning it off restores the flat list and the previous capture path. Rows already written stay. Nothing is dropped.
 
 When a turn finishes, each changed `docs/specs/*.md` or `docs/plans/*.md` file is stored as a draft. `docs/specs/<id>/SPEC.md` belongs to spec `<id>`. The Markdown copy of an existing spec, such as the `SPEC.md` written on approval, is compared with the approved body instead of being stored as another spec. A body equal to the latest revision adds no draft, and a changed file binds the session only when it has no spec yet. Trailing newlines are ignored when bodies and the Markdown copy are compared.
@@ -2380,6 +2698,20 @@ The Command Center of the full ax serves the same operations over HTTP. Headless
 
 `GET /api/specs` stays the flat list while the flag is off. While the flag is on it returns the hierarchy and does not import legacy plan files. Failures use `{ "ok": false, "error": "..." }`.
 
+### Replay references and runs
+
+These commands belong to the measurement of context replay: giving a later run the context of an earlier turn and comparing the result. They print JSON and exit non-zero on a failure. A replay run's score stays `not_tested` until it is measured, and the pilot commands do not pass or fail a release gate.
+
+| Command | What it does |
+|---|---|
+| `ax replay-reference '<json>'` | Parse a replay reference and print its session, turn, agent and provider chat id. An id the reference does not carry is not invented |
+| `ax replay-run <manifest-id>` | Start a replay run from a sealed context manifest and print its receipt |
+| `ax replay-status <run-id>` | Print a stored replay run receipt |
+| `ax replay-pilot-prepare <dir>` | Create the pilot folders, one per arm, and `frozen-task.json` in `<dir>` |
+| `ax replay-pilot-score <dir>` | Score a pilot bundle in `<dir>` with the fixture adapter |
+
+To run an agent run again, see [`ax run replay`](#agents-schedules-workflows-and-runs).
+
 ## Agents, schedules, workflows and runs
 
 Full guide: [Agents, schedules and workflows](/guides/agent-orchestration/). Agent orchestration is an optional module and is off until `ax settings set orchestration.enabled=true` (or ax-admin, Settings > Optional modules). While it is off, every command that starts or changes work is refused; reading and stopping work on what is stored, and nothing is created.
@@ -2445,6 +2777,14 @@ ax agent templates
 ax agent install website-maintainer --with-schedule
 ax agent install website-maintainer --id site-bot  # under a chosen id
 ax agent run reviewer --prompt "Review the last commit"
+```
+
+`ax agent run <id> --workspace DIR` runs the agent in a folder you name instead of the project folder: ax makes `DIR` a Git worktree of the project, at `--base <commit>` or at the project's head, and keeps it after the run, so the result can be read and compared there. `DIR` must be new or empty, the base must be a commit of this repository, and a project without Git is refused; in each case the run ends `failed` with the reason and nothing is written to `DIR`. `--context none` gives the run the prompt alone; `--context latest` (the default) adds the ax context of today's policy and memory. Both options need a run that executes here, so they do not go with `--no-wait`. A run starts the agent's runtime and is billed by it.
+
+![ax agent run --help with the workspace, base and context options](/screenshots/cli-agent-run.png)
+
+```bash
+ax agent run reviewer --prompt "Review the last commit" --workspace ../review-run --base 3f1063eb
 ```
 
 A project agent is the policy file `.agents/agents/<id>.md`; these commands write that file. `validate` makes every check of a save (references, the parent chain, narrowing) and names an unknown key with its section (`permissions.colour`). `preview` shows an agent, or a definition file that is not stored, as it would run: the merged fields and the layers that set each one (`origins`), the context built for `--prompt` by the function a run uses, each restriction with whether the vendor enforces it, the cost bound the queue would reserve, and what keeps a run from starting. It runs nothing and checks no sign-in. `ax agent sync --vendor claude` runs policy export, the one writer of `.claude/agents`. `ax agent migrate` moves agents that an older build kept in its own tables into policy files: `--dry-run` lists each agent as `imported`, `merged` or `conflict` and writes nothing, a run writes a backup to `.ax/backups/` first, and `--rollback` restores the last backup. `--json` prints the report.
@@ -2633,34 +2973,55 @@ ax upgrade
 ax upgrade --local
 ```
 
-## `ax-admin`
+## `ax admin`
 
-`ax-admin` is a separate program with its own installer. It manages a remote Ax through that environment's remote MCP address and serves its interface on this computer only. See the [ax-admin guide](/guides/remote-admin/).
+The visual interface, ax-admin, served by headless ax itself. It manages a remote Ax through that environment's remote MCP address and serves its interface on this computer only. There is nothing else to install. A headless build made without the `admin` feature does not have the command. See [`ax admin` in headless ax](/guides/remote-admin/#ax-admin-in-headless-ax).
 
 ```bash
-ax-admin
+ax admin
 ```
 
 ```bash
-ax-admin --port 0 --no-open
+ax admin --port 0 --no-open
 ```
 
 ```bash
-ax-admin connections
+ax admin connections
 ```
 
 ```bash
-ax-admin version
+ax admin version
+ax admin prepare
 ```
+
+![ax admin in a terminal: the version, the saved connections and the options](/screenshots/cli-admin.png)
 
 | Option or command | Meaning |
 |---|---|
 | `--port N` | Loopback port for the interface (default 7080; `0` picks a free port and prints it) |
 | `--no-open` | Do not open the browser |
-| `connections` | List saved connections: name, address and kind of credential. Never keys |
-| `version` | Print the version |
+| `--allow-sleep` | Let the computer sleep as usual while the interface runs (also `AX_ADMIN_ALLOW_SLEEP=1`) |
+| `--verbose` | Log the interface's own debug diagnostics to standard error (default: warnings and errors). `AX_ADMIN_LOG` takes a full filter |
+| `ax admin connections` | List saved connections: name, address and kind of credential. Never keys |
+| `ax admin version` | Print the version of the interface in this `ax`, and the SHA-256 of the interface archive it was built for |
+| `ax admin prepare` | Download and check the interface of this `ax`, then stop. The update in AX Admin runs it on the new `ax` before it restarts. In `ax-admin` it only says the interface is built in |
 
 `AX_ADMIN_HOME` selects the folder that holds `connections.json` (default `~/.ax-admin`).
+
+ax holds the server and not the pages. On the first start `ax admin` downloads `ax-admin-ui.tar.gz` of its own version from the GitHub release, checks its SHA-256 against the one fixed in the program, and keeps the pages in `ui/<version>/` under `AX_ADMIN_HOME`. Later starts need no network.
+
+| Variable | Meaning |
+|---|---|
+| `AX_ADMIN_UI_DIR` | Serve the interface from this folder (an unpacked `ax-admin-ui.tar.gz`) and download nothing |
+| `AX_ADMIN_UI_URL` | Download `ax-admin-ui.tar.gz` from this address instead of the GitHub release. The SHA-256 check stays |
+
+```bash
+AX_ADMIN_UI_DIR=~/ax-admin-ui ax admin --port 0 --no-open
+```
+
+### Separate `ax-admin` program (optional)
+
+For a computer without `ax`, the same interface exists as a separate program, `ax-admin`. It takes the same options and commands (`ax-admin`, `ax-admin connections`, `ax-admin version`), uses the same `AX_ADMIN_HOME` folder and key store, and holds its pages itself. See [Separate ax-admin program (optional)](/guides/remote-admin/#separate-ax-admin-program-optional) for where to get it.
 
 ## `ax server sync`, `apply` and `run`
 

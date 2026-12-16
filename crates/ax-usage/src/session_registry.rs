@@ -197,6 +197,23 @@ pub fn checked_session_id(raw: &str) -> Result<&str, String> {
     Ok(id)
 }
 
+/// A request as the turn registry keeps it.
+pub(crate) fn summary_line(prompt: &str) -> String {
+    clean_summary(prompt)
+}
+
+/// A request's readable line: its human text without envelopes, cut at a word;
+/// a message with no words of its own is named by its envelope ("Task update").
+pub fn clean_summary(prompt: &str) -> String {
+    let redacted = crate::redact::redact_text(prompt);
+    crate::envelope::clean_title(&redacted, SUMMARY_MAX_CHARS).unwrap_or_else(|| {
+        crate::envelope::unwrap(&redacted)
+            .kind
+            .map(|k| format!("{} message", k.label()))
+            .unwrap_or_default()
+    })
+}
+
 fn clip_line(text: &str, max: usize) -> String {
     let line = text
         .lines()
@@ -215,8 +232,65 @@ fn clip_line(text: &str, max: usize) -> String {
 
 /// A provisional session title from a prompt: its first non-empty line, redacted and clipped.
 pub fn provisional_title(prompt: &str) -> Option<String> {
-    let title = clip_line(&crate::redact::redact_text(prompt), TITLE_MAX_CHARS);
-    (!title.is_empty()).then_some(title)
+    // A request a project or coordinator wrapped is titled by what the person asked;
+    // a message with no words of its own (a notification, a bare link) is no title.
+    crate::envelope::clean_title(&crate::redact::redact_text(prompt), TITLE_MAX_CHARS)
+}
+
+/// Tags whose content is what the person typed: kept, the tags dropped.
+const SPOKEN_TAGS: &[&str] = &["command-args", "user-prompt", "user_query", "user-message"];
+
+/// What the person wrote, without what a client wraps around it: blocks such as
+/// `<skill-context>`, `<system-reminder>`, `<command-message>` or `<ide_selection>`
+/// (any tag with a `-` or `_` in its name) are left out, and a line that only
+/// names a slash command is skipped. Ordinary HTML-like text stays.
+pub fn spoken_text(prompt: &str) -> String {
+    let mut out = String::with_capacity(prompt.len());
+    let mut rest = prompt;
+    while let Some(start) = rest.find('<') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let name: String = after
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .collect();
+        let wrapper = !name.is_empty() && name.contains(['-', '_']);
+        let Some(open_end) = after.find('>').filter(|_| wrapper) else {
+            out.push('<');
+            rest = after;
+            continue;
+        };
+        let body_start = start + 1 + open_end + 1;
+        let close = format!("</{name}>");
+        let (inner, next) = match rest[body_start..].find(&close) {
+            Some(at) => (
+                &rest[body_start..body_start + at],
+                body_start + at + close.len(),
+            ),
+            // An unclosed wrapper runs to the end of the prompt.
+            None => (&rest[body_start..], rest.len()),
+        };
+        if SPOKEN_TAGS.contains(&name.as_str()) {
+            out.push_str(inner);
+        }
+        out.push('\n');
+        rest = &rest[next..];
+    }
+    out.push_str(rest);
+    let kept: Vec<&str> = out
+        .lines()
+        .map(str::trim)
+        .filter(|line| {
+            !line.is_empty()
+                && !(line.starts_with('/') && !line.contains(' ') && line.len() < 40)
+                && !line.starts_with("Caveat:")
+        })
+        .collect();
+    if kept.is_empty() {
+        String::new()
+    } else {
+        kept.join("\n")
+    }
 }
 
 fn non_empty(value: Option<String>) -> Option<String> {
@@ -234,7 +308,9 @@ pub async fn register_session(
     root: &Path,
     input: RegisterSession,
 ) -> Result<SessionRecord, String> {
-    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let pool = crate::project_store::open_project_pool(root)
+        .await
+        .map_err(|e| e.to_string())?;
     register_session_with(&pool, &project_scope(root), input).await
 }
 
@@ -293,7 +369,9 @@ pub(crate) async fn register_session_with(
 /// Mark a session completed. Notes, turns and memories stay. Returns the session and
 /// whether this call changed it (ending an ended session changes nothing).
 pub async fn end_session(root: &Path, session_id: &str) -> Result<(SessionRecord, bool), String> {
-    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let pool = crate::project_store::open_project_pool(root)
+        .await
+        .map_err(|e| e.to_string())?;
     end_session_with(&pool, &project_scope(root), session_id).await
 }
 
@@ -334,11 +412,39 @@ pub(crate) async fn end_session_with(
 }
 
 /// Make a completed (or interrupted) session active again. Idempotent.
+/// The recorded turn a session is resumed at, as JSON: `turnId`, `seq`, `state`,
+/// `memoryId`, whether it is the session's last turn, and the turn count. An
+/// error when the session has no such turn, so a resume never starts from a
+/// checkpoint that was not recorded. Nothing is written.
+pub async fn checkpoint(
+    root: &Path,
+    session_id: &str,
+    turn_id: &str,
+) -> Result<serde_json::Value, String> {
+    let turns = session_turn_records(root, session_id).await?;
+    let Some(at) = turns.iter().position(|turn| turn.turn_id == turn_id) else {
+        return Err(format!(
+            "turn {turn_id} is not a recorded turn of session {session_id}"
+        ));
+    };
+    let turn = &turns[at];
+    Ok(serde_json::json!({
+        "turnId": turn.turn_id,
+        "seq": turn.seq,
+        "state": turn.state,
+        "memoryId": turn.memory_id,
+        "last": at + 1 == turns.len(),
+        "turnCount": turns.len(),
+    }))
+}
+
 pub async fn resume_session(
     root: &Path,
     session_id: &str,
 ) -> Result<(SessionRecord, bool), String> {
-    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let pool = crate::project_store::open_project_pool(root)
+        .await
+        .map_err(|e| e.to_string())?;
     resume_session_with(&pool, &project_scope(root), session_id).await
 }
 
@@ -376,7 +482,9 @@ pub async fn link_session_spec(
     spec_id: Option<&str>,
     plan_id: Option<&str>,
 ) -> Result<(), String> {
-    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let pool = crate::project_store::open_project_pool(root)
+        .await
+        .map_err(|e| e.to_string())?;
     let project = project_scope(root);
     let id = checked_session_id(session_id)?;
     register_session_with(
@@ -417,13 +525,18 @@ pub struct TurnStart {
     pub started_at_ms: i64,
     /// `registered` (default) or `recovered`.
     pub origin: Option<String>,
+    /// The folder the agent ran in (a worktree, a subfolder, or a folder that is
+    /// no project at all), when it differs from the project.
+    pub source_dir: Option<String>,
 }
 
 /// Record that a turn began: registers the session (a completed session becomes
 /// active again), gives it a title from the first prompt, and adds the turn with the
 /// next sequence number. A retry with the same turn id adds nothing.
 pub async fn record_turn_start(root: &Path, start: TurnStart) -> Result<TurnRecord, String> {
-    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let pool = crate::project_store::open_project_pool(root)
+        .await
+        .map_err(|e| e.to_string())?;
     record_turn_start_with(&pool, &project_scope(root), start).await
 }
 
@@ -463,17 +576,14 @@ pub(crate) async fn record_turn_start_with(
     let inserted = sqlx::query(
         "INSERT OR IGNORE INTO ax_session_turn
            (project_id, session_id, turn_id, seq, state, prompt_summary, agent_turn_id,
-            source, origin, started_at_ms, updated_at_ms)
-         SELECT ?1, ?2, ?3, COALESCE(MAX(seq), 0) + 1, 'open', ?4, ?5, ?6, ?7, ?8, ?9
+            source, origin, started_at_ms, updated_at_ms, source_dir)
+         SELECT ?1, ?2, ?3, COALESCE(MAX(seq), 0) + 1, 'open', ?4, ?5, ?6, ?7, ?8, ?9, ?10
          FROM ax_session_turn WHERE project_id = ?1 AND session_id = ?2",
     )
     .bind(project)
     .bind(&session)
     .bind(&turn)
-    .bind(clip_line(
-        &crate::redact::redact_text(&start.prompt),
-        SUMMARY_MAX_CHARS,
-    ))
+    .bind(clean_summary(&start.prompt))
     .bind(non_empty(start.agent_turn_id))
     .bind(non_empty(Some(start.source)).unwrap_or_else(|| "cli".into()))
     .bind(&origin)
@@ -483,6 +593,7 @@ pub(crate) async fn record_turn_start_with(
     } else {
         now_ms()
     })
+    .bind(non_empty(start.source_dir))
     .execute(&mut *conn)
     .await;
     let finish = if inserted.is_ok() {
@@ -509,7 +620,9 @@ pub async fn record_turn_end(
     memory_id: Option<&str>,
     ended_at_ms: i64,
 ) -> Result<Option<TurnRecord>, String> {
-    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let pool = crate::project_store::open_project_pool(root)
+        .await
+        .map_err(|e| e.to_string())?;
     record_turn_end_with(
         &pool,
         &project_scope(root),
@@ -612,7 +725,9 @@ fn session_from_row(row: &sqlx::sqlite::SqliteRow, now: i64) -> Result<SessionRe
 
 /// One registered session of this project.
 pub async fn get_session(root: &Path, session_id: &str) -> Result<Option<SessionRecord>, String> {
-    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let pool = crate::project_store::open_project_pool(root)
+        .await
+        .map_err(|e| e.to_string())?;
     get_session_with(&pool, &project_scope(root), session_id).await
 }
 
@@ -638,7 +753,9 @@ pub async fn list_sessions(
     root: &Path,
     filter: &SessionFilter,
 ) -> Result<Vec<SessionRecord>, String> {
-    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let pool = crate::project_store::open_project_pool(root)
+        .await
+        .map_err(|e| e.to_string())?;
     list_sessions_with(&pool, &project_scope(root), filter).await
 }
 
@@ -758,7 +875,9 @@ pub async fn session_turn_records(
     root: &Path,
     session_id: &str,
 ) -> Result<Vec<TurnRecord>, String> {
-    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let pool = crate::project_store::open_project_pool(root)
+        .await
+        .map_err(|e| e.to_string())?;
     session_turns_with(&pool, &project_scope(root), session_id).await
 }
 
@@ -780,9 +899,139 @@ pub(crate) async fn session_turns_with(
     rows.iter().map(turn_from_row).collect()
 }
 
+/// Gives each recalled match without a `sessionId` the session and turn the
+/// registry records for its memory. A memory written before sessions were
+/// stored on the memory itself, or in a session registered later by repair,
+/// is found this way. A match that already names its session is left alone.
+pub async fn fill_origins(root: &Path, matches: &mut [serde_json::Value]) {
+    let missing: Vec<String> = matches
+        .iter()
+        .filter(|m| m.get("sessionId").is_none())
+        .filter_map(|m| m.get("id").and_then(|id| id.as_str()).map(str::to_owned))
+        .collect();
+    if missing.is_empty() {
+        return;
+    }
+    let Ok(pool) = crate::project_store::open_project_pool(root).await else {
+        return;
+    };
+    let Ok(rows) = sqlx::query(
+        "SELECT memory_id, session_id, turn_id FROM ax_session_turn
+         WHERE project_id = ?1 AND memory_id IN (SELECT value FROM json_each(?2))
+         ORDER BY started_at_ms DESC",
+    )
+    .bind(project_scope(root))
+    .bind(serde_json::to_string(&missing).unwrap_or_else(|_| "[]".into()))
+    .fetch_all(&pool)
+    .await
+    else {
+        return;
+    };
+    for row in rows {
+        let (Ok(memory), Ok(session), Ok(turn)) = (
+            row.try_get::<String, _>("memory_id"),
+            row.try_get::<String, _>("session_id"),
+            row.try_get::<String, _>("turn_id"),
+        ) else {
+            continue;
+        };
+        for entry in matches.iter_mut() {
+            let Some(map) = entry.as_object_mut() else {
+                continue;
+            };
+            if map.get("id").and_then(|id| id.as_str()) == Some(memory.as_str()) {
+                map.insert("sessionId".into(), serde_json::json!(session));
+                map.entry("turnId").or_insert(serde_json::json!(turn));
+            }
+        }
+    }
+}
+
+/// The first real ask of each session, from its recorded turns: the first turn whose
+/// stored prompt holds words of its own once envelopes are taken off, and whether
+/// that is the session's very first turn. A session whose turns kept only an
+/// envelope's first line (`<relay …>`) gets none here.
+pub async fn first_asks(
+    root: &Path,
+    session_ids: &[String],
+) -> Result<std::collections::HashMap<String, (bool, String)>, String> {
+    let mut out = std::collections::HashMap::new();
+    if session_ids.is_empty() {
+        return Ok(out);
+    }
+    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let rows = sqlx::query(
+        "SELECT session_id, prompt_summary FROM ax_session_turn
+         WHERE project_id = ?1 AND session_id IN (SELECT value FROM json_each(?2))
+         ORDER BY session_id, seq, started_at_ms, turn_id",
+    )
+    .bind(project_scope(root))
+    .bind(serde_json::to_string(session_ids).unwrap_or_else(|_| "[]".into()))
+    .fetch_all(&pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let mut seen = std::collections::HashSet::new();
+    for row in rows {
+        let (Ok(session), Ok(prompt)) = (
+            row.try_get::<String, _>("session_id"),
+            row.try_get::<String, _>("prompt_summary"),
+        ) else {
+            continue;
+        };
+        let first = seen.insert(session.clone());
+        if out.contains_key(&session) {
+            continue;
+        }
+        if let Some(title) = crate::envelope::clean_title(&prompt, TITLE_MAX_CHARS) {
+            out.insert(session, (first, title));
+        }
+    }
+    Ok(out)
+}
+
 /// JSON shape shared by CLI `--json`, MCP `structuredContent` and ax-admin.
 pub fn session_json(record: &SessionRecord) -> serde_json::Value {
     serde_json::to_value(record).unwrap_or(serde_json::Value::Null)
+}
+
+/// When this project's last turn started (any source), if it has one.
+pub async fn last_turn_started(root: &Path) -> Option<i64> {
+    let pool = crate::project_store::open_project_pool(root).await.ok()?;
+    let project = project_scope(root);
+    sqlx::query_scalar::<_, Option<i64>>(
+        "SELECT MAX(started_at_ms) FROM ax_session_turn WHERE project_id = ? AND source != 'import'",
+    )
+    .bind(project)
+    .fetch_one(&pool)
+    .await
+    .ok()
+    .flatten()
+}
+
+/// Removes a session and its turns from this project's registry. The call
+/// log and memories it wrote stay. Returns whether the session existed.
+pub async fn delete_session(root: &Path, session_id: &str) -> Result<bool, String> {
+    let id = checked_session_id(session_id)?;
+    let pool = crate::project_store::open_project_pool(root)
+        .await
+        .map_err(|e| e.to_string())?;
+    let project = project_scope(root);
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    sqlx::query("DELETE FROM ax_session_turn WHERE project_id = ? AND session_id = ?")
+        .bind(&project)
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    let removed = sqlx::query("DELETE FROM ax_session WHERE project_id = ? AND session_id = ?")
+        .bind(&project)
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?
+        .rows_affected();
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(removed > 0)
 }
 
 #[cfg(test)]
@@ -806,6 +1055,7 @@ mod tests {
 
     fn start(session: &str, turn: &str, prompt: &str, at: i64) -> TurnStart {
         TurnStart {
+            source_dir: None,
             session_id: session.into(),
             turn_id: turn.into(),
             prompt: prompt.into(),
@@ -1082,6 +1332,20 @@ mod tests {
             Some("Fix the login page")
         );
         assert!(provisional_title("   \n").is_none());
+        assert_eq!(
+            provisional_title("<skill-context name=\"deploy\">\nlong skill text\n</skill-context>\nShip the new release notes").as_deref(),
+            Some("Ship the new release notes")
+        );
+        assert_eq!(
+            provisional_title("<command-message>review is running</command-message>\n<command-name>/review</command-name>\n<command-args>the payment module</command-args>").as_deref(),
+            Some("the payment module")
+        );
+        assert_eq!(
+            provisional_title("<system-reminder>x</system-reminder>Why does <div> wrap?")
+                .as_deref(),
+            Some("Why does <div> wrap?")
+        );
+        assert!(provisional_title("<skill-context>only context</skill-context>").is_none());
         assert!(checked_session_id("../x").is_err());
         assert!(checked_session_id("a/b").is_err());
         assert!(checked_session_id("").is_err());

@@ -142,7 +142,13 @@ impl ToolHandler {
             "ax_learned_memory" => learned_memory_tool(ax, params).await,
             "ax_agents" => agents(ax, params).await,
             "ax_memory_manage" => memory_manage(ax, params).await,
+            "ax_project_memory" => project_memory_tool(ax, params),
+            "ax_artifact" => crate::intel_tool::artifact_call(ax.project_root(), &params),
+            "ax_intel" => {
+                crate::intel_tool::intel_call(ax.project_root(), Some(ax.db_pool()), &params).await
+            }
             "ax_sessions" => sessions_tool(ax, params).await,
+            "ax_delivery" => crate::delivery_tool::tool(ax, params).await,
             "ax_specs" => specs_tool(ax, params).await,
             "ax_guard" => guard(ax, params).await,
             "ax_diagnostics" => diagnostics(ax, params).await,
@@ -158,8 +164,21 @@ impl ToolHandler {
                     )
                     .await
                     .map_err(|e| e.to_string())?;
-                let text = format_search_results_text(&format!("Search: {query}"), &results);
-                Ok(json!({ "text": text, "results": results }))
+                let mut text = format_search_results_text(&format!("Search: {query}"), &results);
+                if results.is_empty() {
+                    if let Some(line) =
+                        crate::checkout_note::elsewhere_for(ax.project_root(), query).await
+                    {
+                        text = format!("{text}\n{line}");
+                    }
+                }
+                let mut out = json!({ "text": text, "results": results });
+                // By meaning as well, when asked: an active embedding model ranks symbols.
+                if params.get("semantic").and_then(Value::as_bool) == Some(true) {
+                    let limit = capped_limit(&params, 20, MAX_SEARCH_LIMIT);
+                    crate::code_meaning::attach(ax, query, limit, &mut out).await;
+                }
+                Ok(out)
             }
             "ax_status" => status(ax).await,
             "ax_capabilities" => crate::capabilities::tool(ax.project_root(), &params),
@@ -170,7 +189,16 @@ impl ToolHandler {
             "ax_settings" => {
                 // An MCP server an agent run started is part of that run.
                 let identity = ax_orchestrator::gate::detect_local(Some(ax.db_pool())).await;
-                crate::settings_tool::settings_tool_as(ax.project_root(), &params, &identity)
+                let out =
+                    crate::settings_tool::settings_tool_as(ax.project_root(), &params, &identity)?;
+                crate::settings_tool::audit_orchestration_changes(
+                    ax.db_pool(),
+                    &identity,
+                    &params,
+                    &out,
+                )
+                .await;
+                Ok(out)
             }
             #[cfg(not(feature = "orchestration"))]
             "ax_settings" => crate::settings_tool::settings_tool_local(ax.project_root(), &params),
@@ -209,11 +237,43 @@ impl ToolHandler {
                         )
                         .await?
                     };
-                    return Ok(json!({ "text": text, "session": child }));
+                    // The child is a session of its own from here on: listed, found
+                    // by id, and it names the session it came from.
+                    let parent = ax_usage::get_session(ax.project_root(), &conversation)
+                        .await
+                        .ok()
+                        .flatten();
+                    if let Err(error) = ax_usage::register_session(
+                        ax.project_root(),
+                        ax_usage::RegisterSession {
+                            session_id: child.clone(),
+                            source: parent
+                                .as_ref()
+                                .map(|p| p.source.clone())
+                                .unwrap_or_else(|| "mcp".into()),
+                            agent: parent.as_ref().and_then(|p| p.agent.clone()),
+                            parent_session_id: Some(conversation.clone()),
+                            ..ax_usage::RegisterSession::default()
+                        },
+                    )
+                    .await
+                    {
+                        tracing::warn!("session registry: {child} not registered ({error})");
+                    }
+                    return Ok(
+                        json!({ "text": text, "session": child, "parentSession": conversation }),
+                    );
                 }
                 // Lifecycle: ending keeps notes, turns and memories; `clear` is the
                 // separate, explicit way to drop the notes.
                 if matches!(action, "end" | "resume") {
+                    // Resuming at a turn: it must be a recorded turn of this session.
+                    let at = match (action, checkpoint_turn(&params)) {
+                        ("resume", Some(turn)) => Some(
+                            ax_usage::checkpoint(ax.project_root(), &conversation, turn).await?,
+                        ),
+                        _ => None,
+                    };
                     let (record, changed) = if action == "end" {
                         ax_usage::end_session(ax.project_root(), &conversation).await?
                     } else {
@@ -225,12 +285,21 @@ impl ToolHandler {
                         record.status.as_str(),
                         if changed { "" } else { " (no change)" }
                     );
-                    return Ok(json!({
+                    let mut reply = json!({
                         "text": text,
                         "session": record.session_id,
                         "changed": changed,
                         "record": ax_usage::session_json(&record),
-                    }));
+                    });
+                    if let Some(at) = at {
+                        reply["text"] = json!(format!(
+                            "{} Resumed at turn {}.",
+                            reply["text"].as_str().unwrap_or_default(),
+                            at["turnId"].as_str().unwrap_or_default()
+                        ));
+                        reply["checkpoint"] = at;
+                    }
+                    return Ok(reply);
                 }
                 let text = ax_usage::working_context_apply(
                     ax.project_root(),
@@ -465,6 +534,14 @@ impl ToolHandler {
                     ax_utils::paths::home_dir().as_deref(),
                 ))
             }
+            "ax_files" if params.get("action").and_then(|v| v.as_str()) == Some("table") => {
+                let files = ax
+                    .queries()
+                    .get_all_files()
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(files_table(&files))
+            }
             "ax_files" => {
                 let files = ax
                     .queries()
@@ -513,6 +590,8 @@ impl ToolHandler {
             "ax_insights" => insights(ax, params).await,
             "ax_graph" => crate::graph_view::tool(ax, params).await,
             "ax_report" => report(ax, params).await,
+            "ax_neural_model" => crate::model_tool::handle(&params).await,
+            "ax_answer" => answer_tool(ax, params).await,
             name if name.starts_with("ax_neural_") => {
                 ax_neural::dispatch::handle(ax.project_root(), name, &params, Some(ax.db_pool()))
                     .await
@@ -968,7 +1047,12 @@ async fn explore(ax: &mut Ax, params: Value) -> Result<Value, String> {
         source: "mcp_explore",
         project,
     });
-    let text = maybe_synthesize_explore(query, &raw, meta).await;
+    let mut text = maybe_synthesize_explore(query, &raw, meta).await;
+    // A file or symbol the question names that exists only on main: say so first,
+    // or the agent reports it does not exist.
+    if let Some(line) = crate::checkout_note::elsewhere_for(ax.project_root(), query).await {
+        text = format!("{line}\n{text}");
+    }
     Ok(json!({
         "text": text,
         "query": result.query,
@@ -994,11 +1078,62 @@ async fn pi_economics_tool(ax: &Ax, params: Value) -> Result<Value, String> {
                 json!({ "text": "AX_PI_INTEGRATION_ERROR", "degraded": true, "error": err })
             }
         };
+    // The month's model use comes from agent transcripts. Read them here, so a
+    // machine where nobody runs `ax costs` still has figures to show.
+    let forced = params.get("import").and_then(Value::as_bool) == Some(true);
+    // `wait: false` answers with the figures as they are while a stale import runs
+    // on: AX Admin's live feed refreshes the card when the import writes usage.db.
+    let no_wait = params.get("wait").and_then(Value::as_bool) == Some(false);
+    let wait = if forced {
+        ax_usage::IMPORT_FORCED_WAIT
+    } else if no_wait {
+        std::time::Duration::ZERO
+    } else {
+        ax_usage::IMPORT_READ_WAIT
+    };
+    let import = ax_usage::refresh_agent_logs(forced, wait).await;
     let usage = ax_usage::month_usage(Some(ax.project_root())).await;
     if let Err(err) = &usage {
         tracing::warn!("AX_USAGE_ERROR {err}");
     }
-    Ok(attach_month_usage(session_report, usage))
+    let savings = ax_usage::project_savings_month(ax.project_root()).await;
+    if let Err(err) = &savings {
+        tracing::warn!("AX_USAGE_ERROR {err}");
+    }
+    let result = attach_month_usage(session_report, usage);
+    Ok(attach_savings(attach_import(result, &import), savings))
+}
+
+/// Add the transcript import's status to an `ax_cost` result as `import`.
+fn attach_import(result: Value, import: &ax_usage::ImportStatus) -> Value {
+    let Value::Object(mut out) = result else {
+        return result;
+    };
+    out.insert("import".into(), json!(import));
+    Value::Object(out)
+}
+
+/// Add this month's savings of the project to an `ax_cost` result as
+/// `savings`, and its one-line summary to the text. When the call log could
+/// not be read, `savings` is null and `savingsError` says why.
+fn attach_savings(result: Value, savings: Result<Value, String>) -> Value {
+    let Value::Object(mut out) = result else {
+        return result;
+    };
+    match savings {
+        Ok(savings) => {
+            if let Some(Value::String(text)) = out.get_mut("text") {
+                text.push('\n');
+                text.push_str(&ax_usage::project_savings_line(&savings));
+            }
+            out.insert("savings".into(), savings);
+        }
+        Err(err) => {
+            out.insert("savings".into(), Value::Null);
+            out.insert("savingsError".into(), Value::String(err));
+        }
+    }
+    Value::Object(out)
 }
 
 /// Add this month's recorded model use to an `ax_cost` result as `usage`, and
@@ -1052,11 +1187,48 @@ async fn pi_optimization_tool(ax: &Ax, _params: Value) -> Result<Value, String> 
 }
 
 async fn pi_cost_tool(ax: &Ax, params: Value) -> Result<Value, String> {
-    pi_economics_tool(ax, params).await
+    match params.get("action").and_then(Value::as_str).map(str::trim) {
+        None | Some("") | Some("usage") => pi_economics_tool(ax, params).await,
+        Some("limits") => {
+            let range = params.get("range").and_then(Value::as_str).unwrap_or("30d");
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            let mut report = ax_usage::plan_limits::limits_report(range, now).await?;
+            if let (Some(settings), Some(config)) = (
+                ax_installer::statusline::claude_settings_path(),
+                ax_installer::statusline::config_path(),
+            ) {
+                let state = ax_installer::statusline::state(
+                    &settings,
+                    &config,
+                    &ax_installer::ax_command::current().path,
+                );
+                report["statusline"] = statusline_state_json(&state);
+            }
+            Ok(report)
+        }
+        Some(other) => Err(format!("action {other:?} is not one of usage, limits")),
+    }
+}
+
+/// Whether Claude Code's status line runs ax, for the Usage page's empty state.
+fn statusline_state_json(state: &ax_installer::statusline::StatuslineState) -> Value {
+    use ax_installer::statusline::StatuslineState as S;
+    match state {
+        S::NotSet => json!({ "state": "not-set" }),
+        S::Ax { command, chained } => {
+            json!({ "state": "ax", "command": command, "chained": chained })
+        }
+        S::Other(command) => json!({ "state": "other", "command": command }),
+        S::OptedOut { .. } => json!({ "state": "opted-out" }),
+        S::Unreadable(error) => json!({ "state": "unreadable", "error": error }),
+    }
 }
 
 /// Read-only page of this project's MCP call log. No arguments or result bodies.
-async fn logs_tool(ax: &Ax, params: Value) -> Result<Value, String> {
+async fn logs_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
     let limit = ax_usage::mcp_call_log_limit(params.get("limit").and_then(Value::as_i64));
     let before = params.get("before").and_then(Value::as_i64);
     let tool = params
@@ -1074,18 +1246,252 @@ async fn logs_tool(ax: &Ax, params: Value) -> Result<Value, String> {
         _ => None,
     };
     let project = ax.project_root().display().to_string();
-    let entries = ax_usage::recent_mcp_calls(&project, Some(limit), before, tool, session).await?;
+    if let Some(summary) = params.get("summary").filter(|v| !v.is_null()) {
+        return logs_summary(&project, summary).await;
+    }
+    if let Some(quality) = params.get("quality").filter(|v| !v.is_null()) {
+        if let Some(prompt) = quality.get("probe").and_then(Value::as_str) {
+            return quality_probe(ax, prompt, quality.get("files")).await;
+        }
+        return logs_quality(&project, quality).await;
+    }
+    if let Some(id) = params.get("callId").and_then(Value::as_i64) {
+        let entry = ax_usage::mcp_call_entry(&project, id)
+            .await?
+            .ok_or_else(|| format!("call {id} is not in this project's call log"))?;
+        return Ok(json!({
+            "text": format!("Call {id}: {}", entry.tool),
+            "call": entry,
+            "previewMaxBytes": ax_usage::PREVIEW_MAX_BYTES,
+        }));
+    }
+    // `offset`: a window of the list (virtual lists), with the total it scrolls over.
+    // Without it the page is read as before, by `before` alone.
+    let offset = match params.get("offset") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_i64()
+                .filter(|n| *n >= 0)
+                .ok_or("offset is a number of calls to skip: 0 or more")?,
+        ),
+    };
+    // `outcome`: only failed calls, or only calls that saved tokens.
+    let outcome = match params.get("outcome").and_then(Value::as_str).map(str::trim) {
+        None | Some("") | Some("all") => None,
+        Some(o @ ("failed" | "saving")) => Some(o),
+        Some(other) => {
+            return Err(format!(
+                "outcome {other:?} is not one of all, failed, saving"
+            ))
+        }
+    };
+    let entries = match offset {
+        Some(offset) => {
+            ax_usage::mcp_call_window(
+                &project,
+                Some(limit),
+                offset,
+                before,
+                tool,
+                session,
+                outcome,
+            )
+            .await?
+        }
+        None => ax_usage::recent_mcp_calls(&project, Some(limit), before, tool, session).await?,
+    };
+    let total = match offset {
+        Some(_) => Some(ax_usage::mcp_call_count(&project, before, tool, session, outcome).await?),
+        None => None,
+    };
+    // Average noise of the preflight calls this filter covers; an unreadable
+    // figure leaves the page as it is. A window after the first needs none.
+    let noise = match offset {
+        Some(n) if n > 0 => None,
+        _ => ax_usage::mcp_call_noise(&project, tool, session).await.ok(),
+    };
     let text = ax_usage::format_mcp_call_log(&entries);
     // A full page may have older rows behind it; a short page is the end.
     let next_before = (entries.len() as i64 == limit)
         .then(|| entries.last().map(|entry| entry.id))
         .flatten();
-    Ok(json!({
+    let mut out = json!({
         "text": text,
         "entries": entries,
         "limit": limit,
         "nextBefore": next_before,
+        "noise": noise,
+        "previewMaxBytes": ax_usage::PREVIEW_MAX_BYTES,
+    });
+    if let (Some(offset), Some(total)) = (offset, total) {
+        out["offset"] = json!(offset);
+        out["total"] = json!(total);
+    }
+    Ok(out)
+}
+
+/// `ax_logs` with `summary`: the Usage page's figures over every call of a
+/// period (`since`, Unix ms, with an optional `until`) or of the latest `latest` calls, computed here
+/// instead of from one page of the log.
+async fn logs_summary(project: &str, summary: &Value) -> Result<Value, String> {
+    use ax_usage::call_summary::{call_log_summary, CallScope};
+    let since = summary.get("since").and_then(Value::as_i64);
+    let latest = summary.get("latest").and_then(Value::as_i64);
+    let until = summary.get("until").and_then(Value::as_i64);
+    let scope = match (since, latest) {
+        (Some(ms), None) => match until {
+            Some(end) if end > ms => CallScope::Between(ms, end),
+            Some(_) => return Err("summary until must be after since".into()),
+            None => CallScope::Since(ms),
+        },
+        (None, Some(n)) if n > 0 => CallScope::Latest(n),
+        _ => {
+            return Err(
+                "summary needs exactly one of since (Unix ms) or latest (a number of calls)".into(),
+            )
+        }
+    };
+    let buckets = summary.get("buckets").and_then(Value::as_u64).unwrap_or(24) as usize;
+    let figures = call_log_summary(project, scope, buckets).await?;
+    let text = format!(
+        "{} calls, {} tokens saved of {} without ax, {} calls that count",
+        figures.calls, figures.saved, figures.without_ax, figures.counting_calls
+    );
+    Ok(json!({ "text": text, "summary": figures }))
+}
+
+/// `ax_logs` with `quality.probe`: what `ax_preflight` gives a new chat for
+/// this prompt, without a turn. It runs as a fresh agent would (no chat of the
+/// caller is read or counted) and is not a preflight call in the quality list.
+async fn quality_probe(ax: &mut Ax, prompt: &str, files: Option<&Value>) -> Result<Value, String> {
+    let prompt = prompt.trim();
+    if prompt.is_empty() {
+        return Err("probe needs a prompt".into());
+    }
+    let started = std::time::Instant::now();
+    let mut params = json!({ "prompt": prompt });
+    if let Some(files) = files.filter(|f| f.is_array()) {
+        params["files"] = files.clone();
+    }
+    let reply = preflight_as(ax, params, None).await?;
+    let ms = started.elapsed().as_millis() as i64;
+    let inject = reply.get("inject").and_then(Value::as_str).unwrap_or("");
+    let tokens = ax_usage::count_tokens(inject) as i64;
+    Ok(json!({
+        "text": format!("Preflight for this prompt: {tokens} tokens in {ms} ms"),
+        "probe": {
+            "prompt": prompt,
+            "inject": inject,
+            "tokens": tokens,
+            "chars": inject.chars().count(),
+            "ms": ms,
+            "blocks": reply.get("blocks").cloned().unwrap_or(Value::Null),
+            "rules": reply.get("rules").cloned().unwrap_or(Value::Null),
+            "skills": reply.get("skills").cloned().unwrap_or(Value::Null),
+        },
     }))
+}
+
+/// `ax_logs` with `quality`: how good the context of each preflight call was
+/// (relevance, noise, missing context, size and latency; see
+/// `ax_usage::preflight_quality`). One call by `callId` with every item; the
+/// trend (`trend`: day or week, `byAgent`) with averages; or a window of the
+/// list (`offset`, `limit`, `before`) with the total it scrolls over.
+async fn logs_quality(project: &str, quality: &Value) -> Result<Value, String> {
+    use ax_usage::preflight_quality as pq;
+    let num = |key: &str| quality.get(key).and_then(Value::as_i64);
+    if let Some(id) = num("callId") {
+        let call = pq::quality_call(project, id)
+            .await?
+            .ok_or_else(|| format!("call {id} is not a preflight call of this project"))?;
+        let text = format!(
+            "Preflight call {id}: {} of {} items used, {} missing fetches",
+            call.row.quality.used_items, call.row.quality.items, call.row.quality.missing
+        );
+        return Ok(json!({ "text": text, "call": call }));
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let since = num("since").unwrap_or(now - 30 * 86_400_000).max(0);
+    if let Some(rule) = quality.get("violations").and_then(Value::as_str) {
+        if rule != "emoji" {
+            return Err(format!("violations {rule:?} is not one of emoji"));
+        }
+        let limit = num("limit").unwrap_or(50).clamp(1, 500);
+        // Rows stored before the detector learnt to skip quoted rule text are checked again
+        // from their sample, so a turn that only quoted the rule no longer counts.
+        let style = ax_policy::emoji::EmojiStyle::load(std::path::Path::new(project));
+        let report = ax_usage::rule_violations::report(
+            project,
+            ax_policy::emoji::RULE_ID,
+            since,
+            limit,
+            |sample| ax_policy::emoji::scan(sample, &style).violations > 0,
+        )
+        .await?;
+        let violations: i64 = report.agents.iter().map(|a| a.violations).sum();
+        return Ok(json!({
+            "text": format!("Rule violations: emoji: {violations} in {} turns", report.total),
+            "since": since,
+            "rule": ax_policy::emoji::RULE_ID,
+            "total": report.total,
+            "agents": report.agents,
+            "entries": report.entries,
+        }));
+    }
+    if let Some(trend) = quality.get("trend").and_then(Value::as_str) {
+        let week = match trend {
+            "day" => false,
+            "week" => true,
+            other => return Err(format!("trend {other:?} is not one of day, week")),
+        };
+        let by_agent = quality
+            .get("byAgent")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let rows = pq::quality_rows_since(project, since, 5_000).await?;
+        let refs: Vec<&pq::QualityRow> = rows.iter().collect();
+        let overall = pq::averages(&refs);
+        let mut agents: Vec<String> = rows.iter().map(|r| r.agent.clone()).collect();
+        agents.sort();
+        agents.dedup();
+        let text = format!(
+            "{} preflight calls ({} with a score, {} from the agent's transcript): relevance {}, noise {}, missing {}",
+            overall.calls,
+            overall.observed_calls,
+            overall.transcript_calls,
+            share(overall.relevance),
+            share(overall.noise),
+            share(overall.missing)
+        );
+        return Ok(json!({
+            "text": text,
+            "since": since,
+            "bucket": trend,
+            "overall": overall,
+            "agents": agents,
+            "trend": pq::trend(&rows, week, by_agent),
+        }));
+    }
+    let offset = num("offset").unwrap_or(0).max(0);
+    let limit = num("limit").unwrap_or(100).clamp(1, 500);
+    let before = num("before");
+    let total = pq::quality_count(project, since, before).await?;
+    let entries = pq::quality_window(project, since, before, offset, limit).await?;
+    Ok(json!({
+        "text": format!("{} of {total} preflight calls from {offset}", entries.len()),
+        "since": since,
+        "offset": offset,
+        "total": total,
+        "entries": entries,
+    }))
+}
+
+/// "62%" or "–".
+fn share(v: Option<f64>) -> String {
+    v.map_or("–".into(), |v| format!("{}%", (v * 100.0).round()))
 }
 
 /// `ax_budget` actions that change the stored budget.
@@ -1127,18 +1533,25 @@ fn budget_settings_json(settings: &ax_usage::BudgetSettings, root: &std::path::P
         "monthly": settings.monthly,
         "currency": currency,
         "usdPerEur": settings.usd_per_eur,
+        "billing": settings.billing.as_str(),
+        // configured, detected (a plan found on this machine) or default.
+        "billingSource": settings.billing_source.as_str(),
+        "plan": settings.plan,
         "workingDays": settings.working_days,
         "warningPercent": settings.warning_percent,
         "criticalPercent": settings.critical_percent,
         "hardLimitPercent": settings.hard_limit_percent,
         "resetAt": settings.reset_at_ms,
         "projectFile": root.join("ax.json").is_file(),
+        "localFile": ax_usage::local_settings::local_settings_path(root).is_some_and(|p| p.is_file()),
+        // Where the budget comes from: .ax/settings.json (personal), ax.json or the default.
+        "source": ax_usage::local_settings::source_of(root, "budget").label(),
     })
 }
 
 /// Restart budget counting from now, or with `undo` count the whole month
-/// again. Stored as `budget.resetAt` in the project's `ax.json`; no usage row
-/// is touched.
+/// again. Stored as `budget.resetAt` in the project's personal `.ax/settings.json`
+/// (`ax.json` in a folder without `.ax/`); no usage row is touched.
 fn budget_reset(root: &std::path::Path, params: &Value) -> Result<Value, String> {
     let undo = match params.get("undo") {
         None | Some(Value::Null) => false,
@@ -1158,7 +1571,8 @@ fn budget_reset(root: &std::path::Path, params: &Value) -> Result<Value, String>
     }))
 }
 
-/// Store the budget in the project's `ax.json`. Remote admins manage one
+/// Store the budget for this project in `.ax/settings.json`, the personal
+/// settings that win over `ax.json` (`ax.json` without `.ax/`). Remote admins manage one
 /// project, so the host-wide `~/.ax/config.json` stays untouched.
 fn budget_set(root: &std::path::Path, params: &Value) -> Result<Value, String> {
     let number = |key: &str| -> Result<Option<f64>, String> {
@@ -1180,6 +1594,11 @@ fn budget_set(root: &std::path::Path, params: &Value) -> Result<Value, String> {
         Some(Value::String(s)) => Some(s.trim().to_ascii_uppercase()),
         Some(_) => return Err("currency must be USD or EUR".into()),
     };
+    let billing = match params.get("billing") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.trim().to_ascii_lowercase()),
+        Some(_) => return Err("billing must be api or subscription".into()),
+    };
     let working_days = match number("workingDays")? {
         None => None,
         Some(d) if d.fract() == 0.0 && (0.0..=u32::MAX as f64).contains(&d) => Some(d as u32),
@@ -1190,6 +1609,7 @@ fn budget_set(root: &std::path::Path, params: &Value) -> Result<Value, String> {
         monthly: number("monthly")?,
         currency,
         usd_per_eur: number("usdPerEur")?,
+        billing,
         working_days,
         ..Default::default()
     };
@@ -1197,10 +1617,12 @@ fn budget_set(root: &std::path::Path, params: &Value) -> Result<Value, String> {
         && patch.monthly.is_none()
         && patch.currency.is_none()
         && patch.usd_per_eur.is_none()
+        && patch.billing.is_none()
         && patch.working_days.is_none()
     {
         return Err(
-            "set needs at least one of monthly, currency, usdPerEur, workingDays, enabled".into(),
+            "set needs at least one of monthly, currency, usdPerEur, billing, workingDays, enabled"
+                .into(),
         );
     }
     ax_usage::validate_budget_patch(&patch)?;
@@ -1249,6 +1671,72 @@ fn config_exclude_patterns(path: &Path, pointer: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// `ax_files action=table`: every indexed file as one compact table, for a page
+/// that shows the whole list. Folders and languages are named once and each row
+/// refers to them by position, so the answer is a fraction of the plain list and
+/// its short text keeps it out of the context cache: a client reads it in one call.
+fn files_table(files: &[ax_types::FileRecord]) -> Value {
+    use std::collections::HashMap;
+    let mut dirs: Vec<String> = Vec::new();
+    let mut dir_at: HashMap<String, usize> = HashMap::new();
+    let mut languages: Vec<Value> = Vec::new();
+    let mut language_at: HashMap<String, usize> = HashMap::new();
+    let mut rows = Vec::with_capacity(files.len());
+    let mut errors = serde_json::Map::new();
+    for (index, file) in files.iter().enumerate() {
+        let path = file.path.replace('\\', "/");
+        let (dir, name) = match path.rfind('/') {
+            Some(cut) => (&path[..cut], &path[cut + 1..]),
+            None => ("", path.as_str()),
+        };
+        let dir_index = match dir_at.get(dir) {
+            Some(at) => *at,
+            None => {
+                dirs.push(dir.to_string());
+                dir_at.insert(dir.to_string(), dirs.len() - 1);
+                dirs.len() - 1
+            }
+        };
+        let language = serde_json::to_value(file.language).unwrap_or(Value::Null);
+        let language_key = language.as_str().unwrap_or("unknown").to_string();
+        let language_index = match language_at.get(&language_key) {
+            Some(at) => *at,
+            None => {
+                languages.push(Value::String(language_key.clone()));
+                language_at.insert(language_key, languages.len() - 1);
+                languages.len() - 1
+            }
+        };
+        let hash: String = file.content_hash.chars().take(16).collect();
+        rows.push(json!([
+            dir_index,
+            name,
+            language_index,
+            file.size,
+            file.node_count,
+            file.modified_at,
+            file.indexed_at,
+            hash,
+        ]));
+        if let Some(list) = file.errors.as_ref().filter(|list| !list.is_empty()) {
+            errors.insert(index.to_string(), json!(list));
+        }
+    }
+    json!({
+        "text": format!(
+            "{} indexed files in {} folders, {} with parser problems",
+            files.len(),
+            dirs.len(),
+            errors.len(),
+        ),
+        "columns": ["dir", "name", "language", "size", "nodeCount", "modifiedAt", "indexedAt", "contentHash"],
+        "dirs": dirs,
+        "languages": languages,
+        "rows": rows,
+        "errors": errors,
+    })
+}
+
 /// `ax_files action=exclusions`: what the index scan leaves out and why. Read-only;
 /// returns folder names and patterns, never other file contents.
 fn exclusions_report(project_root: &Path, home: Option<&Path>) -> Value {
@@ -1293,15 +1781,34 @@ async fn status(ax: &mut Ax) -> Result<Value, String> {
     let last = ax.get_last_indexed_at().await.map_err(|e| e.to_string())?;
     let pending = ax.get_pending_files().await;
     let text = ax_core::stats_format::format_status_text(&stats, last, &pending);
+    // A time a person (or a model wording an answer) can read, and which program this is.
+    let text = text.replace(
+        &format!("Last indexed: {last}\n"),
+        &format!(
+            "Last indexed: {}\nProgram: {}\n",
+            if last > 0 {
+                crate::build_info::local_time(last)
+            } else {
+                "never".to_string()
+            },
+            crate::build_info::line("ax")
+        ),
+    );
     let (pending, pending_total) = ax_core::stats_format::listed_pending(&pending);
     let mut out = json!({
         "text": text,
         "stats": stats,
+        "build": crate::build_info::json("ax"),
         "lastIndexedAt": last,
+        "lastIndexedAtLocal": if last > 0 { crate::build_info::local_time(last) } else { String::new() },
         "pendingFiles": pending,
         "pendingFilesTotal": pending_total,
         "integrity": ax_core::database_incident_value(ax.project_root()),
     });
+    // The project's git remote (credentials dropped), so clients link PRs and commits to the forge.
+    if let Some(remote) = ax_memory::commit_show::repo_remote(ax.project_root()) {
+        out["remote"] = json!(remote);
+    }
     if let Some(note) = ax_core::database_incident_notice(ax.project_root()) {
         let text = out["text"].as_str().unwrap_or("");
         out["text"] = serde_json::Value::String(format!("{text}{note}"));
@@ -1349,6 +1856,7 @@ async fn sync_tool(ax: &mut Ax) -> Result<Value, String> {
             return Err(e.to_string());
         }
     };
+    crate::index_stats_cache::forget(&root);
     ax_usage::log_workspace(
         Some(&root),
         format!(
@@ -1390,6 +1898,7 @@ async fn index_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             return Err(e.to_string());
         }
     };
+    crate::index_stats_cache::forget(&root);
     ax_usage::log_workspace(
         Some(&root),
         format!(
@@ -1545,6 +2054,103 @@ async fn policy_index_tool(ax: &mut Ax, params: Value) -> Result<Value, String> 
                 "count": events.len(),
             }));
         }
+        Some("shared") => {
+            let external: Vec<ax_policy::shared::ExternalItem> = params
+                .get("external")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|e| format!("external: {e}"))?
+                .unwrap_or_default();
+            let sync = params.get("sync").and_then(Value::as_bool) == Some(true);
+            let root = ax.project_root().to_path_buf();
+            let pool = ax.db_pool().clone();
+            return Ok(ax_policy::shared::catalog_with(&pool, &root, &external, sync).await);
+        }
+        Some("export") => {
+            return Ok(ax_policy::shared::export(ax.db_pool(), ax.project_root()).await);
+        }
+        Some("adopt") => {
+            let kind = params
+                .get("kind")
+                .and_then(Value::as_str)
+                .ok_or("kind is required")?;
+            let id = params
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or("id is required")?;
+            let overwrite = params.get("overwrite").and_then(Value::as_bool) == Some(true);
+            let text = match params.get("text").and_then(Value::as_str) {
+                Some(t) => t.to_string(),
+                None => {
+                    let source = params
+                        .get("source")
+                        .and_then(Value::as_str)
+                        .ok_or("text, or source and path, is required")?;
+                    let path = params
+                        .get("path")
+                        .and_then(Value::as_str)
+                        .ok_or("path is required")?;
+                    ax_policy::shared_sources::file_text(source, path)?
+                }
+            };
+            return ax_policy::shared::adopt(
+                ax.db_pool(),
+                ax.project_root(),
+                kind,
+                id,
+                &text,
+                overwrite,
+            )
+            .await;
+        }
+        Some("resolve") => {
+            let choice: ax_policy::shared::resolve::Resolution =
+                serde_json::from_value(params.clone()).map_err(|e| format!("resolve: {e}"))?;
+            return ax_policy::shared::resolve::resolve(ax.db_pool(), ax.project_root(), &choice)
+                .await;
+        }
+        Some("trash") => {
+            return Ok(json!({
+                "batches": ax_policy::shared::resolve::trash_list(ax.project_root()),
+            }));
+        }
+        Some("trash-restore") => {
+            let id = params
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or("id is required")?;
+            return ax_policy::shared::resolve::trash_restore(ax.db_pool(), ax.project_root(), id)
+                .await;
+        }
+        Some("sources") => {
+            return Ok(json!({
+                "file": ax_policy::shared_sources::sources_file(),
+                "sources": ax_policy::shared_sources::list(),
+            }));
+        }
+        Some("source-add") => {
+            let location = params
+                .get("location")
+                .and_then(Value::as_str)
+                .ok_or("location is required")?;
+            let name = params.get("name").and_then(Value::as_str);
+            let source = ax_policy::shared_sources::add(location, name)?;
+            return Ok(json!({ "source": source }));
+        }
+        Some("source-remove") => {
+            let id = params
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or("id is required")?;
+            return Ok(json!({ "removed": ax_policy::shared_sources::remove(id)? }));
+        }
+        Some("source-sync") => {
+            return Ok(match params.get("id").and_then(Value::as_str) {
+                Some(id) => json!({ "sources": [ax_policy::shared_sources::sync_one(id)?] }),
+                None => json!({ "sources": ax_policy::shared_sources::sync(true) }),
+            });
+        }
         Some("restore") => {
             let id = params
                 .get("id")
@@ -1633,7 +2239,14 @@ fn resolve_preflight_cwd(ax: &Ax, params: &Value) -> Result<PathBuf, String> {
 }
 
 async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
-    preflight_as(ax, params, None).await
+    match crate::preflight_model::before(&params).await {
+        crate::preflight_model::Before::Run(params) => {
+            let mut out = preflight_as(ax, params.clone(), None).await?;
+            crate::preflight_model::after(&params, &mut out);
+            Ok(out)
+        }
+        crate::preflight_model::Before::Reply(reply) => Ok(reply),
+    }
 }
 
 /// What one agent run asks of the preflight engine (agent-orchestration-overhaul
@@ -1845,6 +2458,22 @@ async fn preflight_as(
         Ok(routed) => (routed.value, routed.providers),
         Err(_) => (Vec::new(), None),
     };
+    // The answer model's search terms (both languages) find memories the prompt's own
+    // words miss; they join the same memory block.
+    let mut model_added: Option<usize> = None;
+    if let Some(terms) = crate::preflight_model::terms_of(&params) {
+        let extra = ax_memory::recall_for_prompt_near(ax.db_pool(), &terms, &files, 3)
+            .await
+            .unwrap_or_default();
+        let mut added = 0;
+        for hit in extra {
+            if !memories.iter().any(|m| m.memory.id == hit.memory.id) {
+                memories.push(hit);
+                added += 1;
+            }
+        }
+        model_added = Some(added);
+    }
     stages.lap("memories");
     // The policy rows are read at most once per preflight: link expansion
     // and the provenance list below both use them.
@@ -1949,25 +2578,103 @@ async fn preflight_as(
             memories.clear();
         }
     }
+    // The relevance gate: an interactive preflight with a prompt sends only
+    // what concerns it. An agent run keeps what its agent names.
+    let gate_on = run.is_none()
+        && !prompt.trim().is_empty()
+        && crate::preflight_gate::gate_enabled(ax.project_root());
+    let feedback = if gate_on {
+        crate::preflight_gate::load_feedback(ax.project_root())
+    } else {
+        Default::default()
+    };
+    let mut gate = crate::preflight_gate::Gate::new(&prompt, &files, feedback, gate_on);
+    if gate_on && policy_rows.is_none() {
+        policy_rows = ax.policy_rows().await.ok();
+    }
+    if gate_on {
+        let before = memories.len();
+        memories.retain(|m| {
+            // A memory the prompt names by its trigger is the point of cues:
+            // it is never left out as unrelated.
+            if ax_memory::brain::is_trigger_hit(m) {
+                return true;
+            }
+            let mut labels: Vec<&str> = m.memory.tags.iter().map(String::as_str).collect();
+            labels.push(&m.memory.title);
+            gate.score(
+                &format!("memory:{}", m.memory.id),
+                &ax_policy::relevance::Item {
+                    labels,
+                    text: &m.memory.body,
+                    ..Default::default()
+                },
+            )
+            .related()
+        });
+        let dropped = before - memories.len();
+        if dropped > 0 {
+            gate.leave_out(format!("{dropped} memories"), "ax_recall");
+        }
+    }
+    let follow_up = params.get("modelJob").is_some();
+    let shown_once: Vec<String> = params
+        .get(crate::server::SESSION_ARG)
+        .and_then(|s| s.get("shownOnce"))
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+    let mut newly_shown: Vec<String> = Vec::new();
     stages.lap("links");
     let meta = ax_policy::build_preflight_meta(&status, &result);
     let session_delivered: Option<std::collections::HashMap<String, u64>> = params
         .get(crate::server::SESSION_ARG)
         .and_then(|s| s.get("delivered"))
         .and_then(|d| serde_json::from_value(d.clone()).ok());
-    let required_result = MatchResult {
-        rules: result
+    let selection = {
+        let (rule_rows, skill_rows) = policy_rows
+            .as_ref()
+            .map(|(r, k)| (r.as_slice(), k.as_slice()))
+            .unwrap_or((&[], &[]));
+        gate.select_policy(&result, rule_rows, skill_rows)
+    };
+    // Approved specs this prompt touches (shown in <ax_earlier> with their
+    // Vault decision); their decision memories are not listed twice.
+    let spec_hits = if gate.enabled {
+        let bodies: Vec<(String, String)> = selection
+            .required
             .rules
             .iter()
-            .filter(|r| r.always_apply || r.level.eq_ignore_ascii_case("CRITICAL"))
-            .cloned()
-            .collect(),
-        skills: result
-            .skills
+            .chain(selection.optional.rules.iter())
+            .map(|r| (format!("rule:{}", r.id), r.body.clone()))
+            .collect();
+        crate::preflight_gate::matching_specs(ax.project_root(), &gate, &bodies, 2)
+    } else {
+        Vec::new()
+    };
+    memories.retain(|m| {
+        !spec_hits
             .iter()
-            .filter(|s| s.always_apply)
-            .cloned()
+            .any(|h| m.memory.source == crate::spec_decisions::source_of(&h.id))
+    });
+    // CRITICAL and alwaysApply bodies are required; a rule the gate promoted
+    // for relevance leads the optional blocks, so the budget may still drop it.
+    let (required_rules, promoted_rules): (Vec<_>, Vec<_>) = selection
+        .required
+        .rules
+        .iter()
+        .cloned()
+        .partition(|r| r.always_apply || r.level.eq_ignore_ascii_case("CRITICAL"));
+    let required_result = MatchResult {
+        rules: required_rules,
+        skills: selection.required.skills.clone(),
+        inject: String::new(),
+    };
+    let optional_result = MatchResult {
+        rules: promoted_rules
+            .into_iter()
+            .chain(selection.optional.rules.iter().cloned())
             .collect(),
+        skills: selection.optional.skills.clone(),
         inject: String::new(),
     };
     let session = params.get(crate::server::SESSION_ARG);
@@ -1975,15 +2682,99 @@ async fn preflight_as(
     if policy_error.is_some() {
         policy_inject.push_str(&result.inject);
     }
-    if let Ok(audits) = ax_skill_catalog::project_briefs(ax.project_root()) {
-        if !audits.is_empty() {
-            policy_inject.push_str(&audits);
+    gate.count("policy", policy_inject.len(), true);
+    if gate.enabled {
+        for r in &selection.required.rules {
+            gate.shown.insert(format!("rule:{}", r.id));
+        }
+        for k in &selection.required.skills {
+            gate.shown.insert(format!("skill:{}", k.name));
+        }
+        for p in &selection.pointers {
+            gate.shown.insert(format!("ref:{}", p.id));
+        }
+    }
+    // Rules that still apply but are not about this prompt: their names go in
+    // the left-out line, not a block of their own (Preflight quality counted
+    // every pointer as noise).
+    let (always, named): (Vec<_>, Vec<_>) = selection
+        .pointers
+        .iter()
+        .cloned()
+        .partition(|p| p.always || !gate_on);
+    for p in &named {
+        gate.leave_out(format!("rule {}", p.id), format!("ax_rules name={}", p.id));
+    }
+    let refs = crate::preflight_gate::Gate::pointer_block(&always);
+    gate.count("policy_refs", refs.len(), false);
+    policy_inject.push_str(&refs);
+    // Audits: only those of the rules and skills this prompt matched, once per
+    // session, and never in a follow-up of a model job (same turn).
+    if !gate_on {
+        if let Ok(audits) = ax_skill_catalog::project_briefs(ax.project_root()) {
+            if !audits.is_empty() {
+                policy_inject.push_str(&audits);
+            }
+        }
+    } else if !follow_up {
+        let selected: Vec<String> = selection
+            .required
+            .rules
+            .iter()
+            .chain(selection.optional.rules.iter())
+            .map(|r| r.id.clone())
+            .chain(
+                selection
+                    .required
+                    .skills
+                    .iter()
+                    .chain(selection.optional.skills.iter())
+                    .map(|s| s.name.clone()),
+            )
+            .collect();
+        let open = ax_skill_catalog::open_audit_names(ax.project_root());
+        let (related, unrelated): (Vec<String>, Vec<String>) = open
+            .into_iter()
+            .partition(|name| selected.iter().any(|s| s.eq_ignore_ascii_case(name)));
+        let (earlier, fresh): (Vec<String>, Vec<String>) = related
+            .into_iter()
+            .partition(|name| shown_once.contains(&format!("audit:{name}")));
+        // Audits are work to do on a rule or skill: only with a prompt that asks
+        // for a change.
+        if !fresh.is_empty() && !gate.change {
+            gate.leave_out(
+                format!("open audits of {}", fresh.join(", ")),
+                "ax skill brief <name>",
+            );
+        } else if !fresh.is_empty() {
+            if let Ok(audits) =
+                ax_skill_catalog::project_briefs_for(ax.project_root(), Some(&fresh))
+            {
+                gate.count("audits", audits.len(), true);
+                gate.shown
+                    .extend(fresh.iter().map(|n| format!("audit:{n}")));
+                policy_inject.push_str(&audits);
+                newly_shown.extend(fresh.iter().map(|n| format!("audit:{n}")));
+            }
+        }
+        if !earlier.is_empty() {
+            policy_inject.push_str(&format!(
+                "<ax_audits_note>{} open audit(s) shown earlier in this session: {}. `ax skill brief <name>` shows one again.</ax_audits_note>\n",
+                earlier.len(),
+                earlier.join(", ")
+            ));
+        }
+        if !unrelated.is_empty() {
+            gate.leave_out(
+                format!("open audits of {}", unrelated.join(", ")),
+                "ax skill brief <name>",
+            );
         }
     }
     if let Some(note) = ax_core::database_incident_notice(ax.project_root()) {
         policy_inject.push_str(&note);
     }
-    let policy_blocks = optional_policy_blocks(ax, session, &result, &mut delivered);
+    let policy_blocks = optional_policy_blocks(ax, session, &optional_result, &mut delivered);
     crate::verbose::push_line(format!(
         "enrich policy matched_rules={} matched_skills={} inject_chars={} mode={}",
         meta.matched_rules,
@@ -1995,14 +2786,39 @@ async fn preflight_as(
     stages.lap("policy_blocks");
     // Index snapshot rides along with policy inject — failures must never
     // break preflight; stats are additive context.
-    let index_stats = ax.get_stats().await.ok();
+    // Counted at most once per `index_stats_cache::FRESH_FOR` and never waited
+    // for longer than its budget: a full count of a large index took 12 s.
+    let index_stats = {
+        let queries = ax_db::queries::QueryBuilder::new(ax.db_pool().clone());
+        crate::index_stats_cache::stats_within(
+            ax.project_root(),
+            crate::index_stats_cache::PREFLIGHT_BUDGET,
+            async move { queries.get_stats().await.ok() },
+        )
+        .await
+    };
     stages.lap("index_stats");
     let pending = ax.get_pending_files().await;
     stages.lap("pending_files");
 
     let mut optional_blocks: Vec<ax_usage::ContextBlock> = policy_blocks;
+    // Before the rules: a long policy block pushes a line at its end out of sight.
+    let checkout = crate::checkout_note::note_for(ax.project_root())
+        .await
+        .map(|line| format!("{line}\n\n"))
+        .unwrap_or_default();
+    // A question about a rule, in a checkout far behind main: the rules made since.
+    let checkout = if !checkout.is_empty() && asks_about_rules(&prompt) {
+        match crate::checkout_note::policy_for(ax.project_root(), &prompt).await {
+            Some(note) => format!("{checkout}{note}\n\n"),
+            None => checkout,
+        }
+    } else {
+        checkout
+    };
+    stages.lap("checkout_note");
     let mut inject = format!(
-        "# Ax context\n\nProject: `{}`\n\n{}",
+        "# Ax context\n\nProject: `{}`\n\n{checkout}{}",
         ax_usage::project_scope(ax.project_root()),
         crate::smart_output::policy_markdown(&policy_inject)
     );
@@ -2019,7 +2835,16 @@ async fn preflight_as(
     optional_blocks.extend(memory_blocks(ax, &prompt, &files, &memories, archive).await);
     stages.lap("memory_blocks");
     if run.is_none() {
-        optional_blocks.extend(turn_history_block(ax, &prompt, &files).await);
+        optional_blocks.extend(turn_history_block(ax, &prompt, &files, &gate).await);
+        let (period, blocks) = chat_history_blocks(ax, &prompt, &params).await;
+        // The overview of a named period is the answer itself: it is always sent.
+        if let Some(period) = period {
+            if !inject.is_empty() {
+                inject.push('\n');
+            }
+            inject.push_str(&period);
+        }
+        optional_blocks.extend(blocks);
     }
     stages.lap("turn_history");
     if let Some(run) = run {
@@ -2038,7 +2863,7 @@ async fn preflight_as(
         if !inject.is_empty() {
             inject.push('\n');
         }
-        inject.push_str("<ax_history_hint>This asks when something changed: call ax_history with the file, symbol, or topic. It lists dated agent turns (prompt, outcome, files, commits) and git commits.</ax_history_hint>");
+        inject.push_str("<ax_history_hint>This asks about earlier work: call ax_history with the file, symbol, topic or period (\"last week\", \"gisteren\", a date). A period alone lists every chat and commit per day; a topic lists dated turns, commits and the chats about it from every folder.</ax_history_hint>");
     }
 
     match ax_core::review_language::resolve_for_project(ax.project_root()) {
@@ -2046,7 +2871,15 @@ async fn preflight_as(
             if !inject.is_empty() {
                 inject.push('\n');
             }
-            inject.push_str(&ax_core::review_language::review_language_line(language));
+            let line = ax_core::review_language::review_language_line(language);
+            if gate.keep(
+                "review_language",
+                &["pr", "pull request", "review", "comment", "github"],
+                &line,
+                "ax_status",
+            ) {
+                inject.push_str(&line);
+            }
         }
         Err(error) => {
             if !inject.is_empty() {
@@ -2077,27 +2910,131 @@ async fn preflight_as(
             &mut delivered,
             &mut inject,
             &mut optional_blocks,
+            &mut gate,
         )
         .await;
         stages.lap("session_context");
 
+        let notes = ax_memory::project_notes::preflight_block(
+            ax.project_root(),
+            params.get("prompt").and_then(Value::as_str).unwrap_or(""),
+            ax_memory::project_notes::PREFLIGHT_BUDGET_CHARS,
+        );
+        // Only the notes whose own line is about the prompt: the whole list went
+        // with every prompt that shared one word with it, and was not used.
+        // A question needs a note line that is clearly about it: one shared word
+        // ("commit") brought the commit conventions to "what did commit X do".
+        let min = if gate.change { 0.3 } else { 0.6 };
+        if let Some(notes) = gate.filter_lines_at(
+            "project_memory",
+            &notes,
+            "ax_project_memory / ax notes show",
+            min,
+        ) {
+            if !inject.is_empty() {
+                inject.push('\n');
+            }
+            inject.push_str(&ax_section("project_memory", &notes));
+        }
+        stages.lap("project_memory");
+
+        earlier_work_section(
+            ax,
+            params.get("prompt").and_then(Value::as_str).unwrap_or(""),
+            session_delivered.as_ref(),
+            &mut delivered,
+            &mut inject,
+        )
+        .await;
+        stages.lap("earlier_work");
+
+        let chat = chat_of(&params);
         let spec_text =
-            ax_usage::gated_preflight_block(ax.db_pool(), ax.project_root(), &chat_of(&params))
-                .await;
+            ax_usage::gated_preflight_block(ax.db_pool(), ax.project_root(), &chat).await;
         stages.lap("spec");
-        if !spec_text.is_empty() {
+        let spec_shown = !spec_text.is_empty()
+            && spec_text != "none"
+            && (!gate.enabled
+                || ax_usage::session_has_bound_spec(ax.db_pool(), &chat).await
+                || (gate.change
+                    && gate.keep("spec", &[spec_text.as_str()], &spec_text, "ax spec show")));
+        if gate.enabled && !spec_shown && !spec_text.is_empty() && spec_text != "none" {
+            gate.leave_out("spec", "ax spec show");
+        }
+        if spec_shown {
+            gate.shown.insert("spec".into());
+        }
+        if spec_shown || (!gate.enabled && !spec_text.is_empty()) {
             if !inject.is_empty() {
                 inject.push('\n');
             }
             inject.push_str(&ax_section("spec", &spec_text));
         }
 
-        if let Ok((decision, text)) = ax_usage::budget_check(Some(ax.project_root())).await {
-            if decision != "allow" && !text.is_empty() {
+        // Approved specs (docs/specs/<id>/SPEC.md) this prompt touches: the
+        // ones a sent rule names, and the closest by topic.
+        if gate.enabled {
+            let hits = spec_hits.as_slice();
+            let mut decisions = Vec::new();
+            for h in hits {
+                decisions.push(crate::spec_decisions::decision_of(ax.db_pool(), &h.id).await);
+            }
+            let block = crate::preflight_gate::earlier_block(hits, &decisions);
+            if !block.is_empty() {
+                gate.count("earlier", block.len(), true);
+                for (h, d) in hits.iter().zip(decisions.iter()) {
+                    if d.is_some() {
+                        gate.shown.insert(format!("decision:{}", h.id));
+                    }
+                    gate.shown.insert(format!("spec:{}", h.id));
+                    gate.reasons.push((format!("spec:{}", h.id), h.via.clone()));
+                }
                 if !inject.is_empty() {
                     inject.push('\n');
                 }
-                inject.push_str(&text);
+                inject.push_str(&block);
+            }
+        }
+
+        if let Ok((decision, text)) = ax_usage::budget_check(Some(ax.project_root())).await {
+            if decision != "allow" && !text.is_empty() {
+                // The budget notice is shown once per session and compact,
+                // unless the prompt is about budget or cost.
+                let about_budget = gate
+                    .score(
+                        "budget",
+                        &ax_policy::relevance::Item {
+                            labels: vec![
+                                "cost",
+                                "costs",
+                                "spend",
+                                "spending",
+                                "kosten",
+                                "euro",
+                                "overspend",
+                            ],
+                            ..Default::default()
+                        },
+                    )
+                    .related();
+                let first_time = !shown_once.iter().any(|n| n == "budget") && !follow_up;
+                if !gate.enabled {
+                    if !inject.is_empty() {
+                        inject.push('\n');
+                    }
+                    inject.push_str(&text);
+                } else if about_budget || first_time {
+                    let line = compact_budget_notice(&text);
+                    gate.count("budget", line.len(), about_budget);
+                    if !inject.is_empty() {
+                        inject.push('\n');
+                    }
+                    inject.push_str(&line);
+                    newly_shown.push("budget".into());
+                    gate.shown.insert("budget".into());
+                } else {
+                    gate.leave_out("budget notice (shown earlier)", "ax_status");
+                }
             }
         }
     }
@@ -2160,6 +3097,16 @@ async fn preflight_as(
     // ICE is opt-in until retrieval quality and budget gates are verified.
     // It cannot call ax_reasoning, an external model, or read the working tree.
     stages.lap("directive");
+    // Where the symbols and files the prompt names live: a few lines, part of
+    // the required context (the agent fetched exactly these right after
+    // preflight; see tests/preflight_retrieval_eval.rs).
+    if !follow_up {
+        if let Some(block) = crate::prompt_code::block(ax.db_pool(), &prompt).await {
+            inject.push_str("\n\n");
+            inject.push_str(&block);
+        }
+    }
+    stages.lap("prompt_code");
     let (ice_context, ice_error) = source_context(ax, &params, &prompt, &files, &result).await;
     stages.lap("source_context");
     let settings = ax_usage::load_settings(Some(ax.project_root()));
@@ -2170,6 +3117,37 @@ async fn preflight_as(
     let reserve = settings
         .context_memory_tokens
         .unwrap_or(ax_usage::MEMORY_RESERVE_TOKENS);
+    if gate.enabled {
+        optional_blocks = optional_blocks
+            .into_iter()
+            .filter_map(|mut block| {
+                match block.id.as_str() {
+                    "history:chats" | "history:recent" => {
+                        let fetch = "ax_history";
+                        block.text = gate.filter_lines(&block.id, &block.text, fetch)?;
+                    }
+                    "metamemory" => {
+                        let text = block.text.clone();
+                        if !gate.keep(
+                            "archive cues",
+                            &[text.as_str()],
+                            &text,
+                            "ax_recall depth=archive",
+                        ) {
+                            return None;
+                        }
+                    }
+                    _ => gate.count(&block.id, block.text.len(), true),
+                }
+                Some(block)
+            })
+            .collect();
+        let line = gate.left_out_line();
+        if !line.is_empty() {
+            inject.push('\n');
+            inject.push_str(&line);
+        }
+    }
     let mut blocks = vec![ax_usage::ContextBlock {
         id: "required".into(),
         class: ax_usage::ContextClass::HardRequired,
@@ -2312,6 +3290,48 @@ async fn preflight_as(
         k if policy_blocks_id(k, &blocks) => kept(k),
         _ => true,
     });
+    let ctx_id = params
+        .get(crate::server::SESSION_ARG)
+        .and_then(|s| s.get("ctx"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    if let Some(ctx_id) = &ctx_id {
+        // The marker the caller passes back as `ctx`: only then are bodies it
+        // already holds sent as references.
+        let mut held: std::collections::BTreeSet<&str> = session_delivered
+            .as_ref()
+            .map(|m| m.keys().map(String::as_str).collect())
+            .unwrap_or_default();
+        held.extend(delivered.iter().map(|(k, _)| k.as_str()));
+        let marker = format!(
+            "\n<ax_ctx id=\"{ctx_id}\" held=\"{}\">Pass ctx=\"{ctx_id}\" (CLI --ctx {ctx_id}) on your next preflight in this context window to get references instead of bodies you hold. A subagent, or this agent after a compaction or /clear, leaves it out.</ax_ctx>",
+            held.len()
+        );
+        if let Some(text) = out.get("inject").and_then(Value::as_str) {
+            out["inject"] = json!(format!("{text}{marker}"));
+        }
+        out["ctx"] = json!({ "id": ctx_id, "held": held.len() });
+        out[crate::server::CTX_KEY] = json!(ctx_id);
+    }
+    if !newly_shown.is_empty() {
+        out[crate::server::SHOWN_ONCE_KEY] = json!(newly_shown);
+    }
+    if gate.enabled {
+        let total = out
+            .get("inject")
+            .and_then(Value::as_str)
+            .map_or(0, str::len);
+        out["noise"] = gate.noise(total);
+        let used = crate::preflight_gate::used_arg(&params);
+        let shown: Vec<String> = gate.shown.iter().cloned().collect();
+        crate::preflight_gate::record_feedback(ax.project_root(), &shown, &used);
+        out["blocks"] = json!(shown);
+        out["relevance"] = json!(gate
+            .reasons
+            .iter()
+            .map(|(k, v)| (k.clone(), json!(v)))
+            .collect::<serde_json::Map<_, _>>());
+    }
     if !delivered.is_empty() {
         out[crate::server::DELIVERED_KEY] = json!(delivered);
     }
@@ -2342,6 +3362,9 @@ async fn preflight_as(
             ));
         }
     }
+    if let Some(added) = model_added {
+        out["modelContext"] = json!({ "addedMemories": added });
+    }
     // A run's context build is not an interactive preflight: it adds no
     // `preflight.*` timings.
     if run.is_none() {
@@ -2350,6 +3373,20 @@ async fn preflight_as(
         out["timings"] = timings;
     }
     Ok(out)
+}
+
+/// The budget notice on one line: `AX BUDGET … · 1078% of monthly budget consumed · …`.
+fn compact_budget_notice(text: &str) -> String {
+    let line = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    format!(
+        "<ax_budget>{}</ax_budget>",
+        ax_utils::truncate_chars(&line, 240, "…")
+    )
 }
 
 /// One bounded offline import for preflight. `None` when there is nothing
@@ -2398,11 +3435,7 @@ fn optional_policy_blocks(
     delivered: &mut Vec<(String, u64)>,
 ) -> Vec<ax_usage::ContextBlock> {
     let mut policy_blocks = Vec::new();
-    for r in result
-        .rules
-        .iter()
-        .filter(|r| !r.always_apply && !r.level.eq_ignore_ascii_case("CRITICAL"))
-    {
+    for r in result.rules.iter() {
         let item = MatchResult {
             rules: vec![r.clone()],
             skills: vec![],
@@ -2416,7 +3449,7 @@ fn optional_policy_blocks(
             text: crate::smart_output::policy_markdown(&text),
         });
     }
-    for s in result.skills.iter().filter(|s| !s.always_apply) {
+    for s in result.skills.iter() {
         let item = MatchResult {
             rules: vec![],
             skills: vec![s.clone()],
@@ -2442,8 +3475,8 @@ fn index_block(
     delivered: &mut Vec<(String, u64)>,
 ) -> Option<ax_usage::ContextBlock> {
     let mut found = None;
-    if let Some(stats) = index_stats {
-        let block = crate::smart_output::index_context(stats, pending);
+    if index_stats.is_some() || !pending.is_empty() {
+        let block = crate::smart_output::index_context(index_stats, pending);
         if !block.is_empty() {
             let mut index_text = String::new();
             push_once(
@@ -2457,7 +3490,9 @@ fn index_block(
                 found = Some(ax_usage::ContextBlock {
                     id: "block:index".into(),
                     class: if pending.is_empty()
-                        && ax_core::stats_format::source_store_warning(stats).is_none()
+                        && index_stats
+                            .and_then(ax_core::stats_format::source_store_warning)
+                            .is_none()
                     {
                         ax_usage::ContextClass::Optional
                     } else {
@@ -2547,16 +3582,280 @@ async fn memory_blocks(
     blocks
 }
 
+/// Characters the chat history blocks of a preflight may use.
+const CHAT_HISTORY_CHARS: usize = 1_500;
+const OVERVIEW_CHARS: usize = 4_000;
+const TOPIC_PERIOD_CHARS: usize = 3_000;
+
+/// History from the chats of every folder: for a question about a period the
+/// overview of that period; otherwise the earlier chats about the prompt and
+/// this project's latest turns from other chats.
+/// "Which pull requests were merged yesterday?": a question about merges, not words to search.
+/// A question about what was asked, said or decided: its answer is in the chats of the
+/// period, not in the overview of the work ("wat heb ik vorige week gedaan").
+fn asks_what_was_said(rest: &str) -> bool {
+    const VERBS: &[&str] = &[
+        "gevraagd",
+        "vroeg",
+        "gezegd",
+        "zei",
+        "verteld",
+        "besloten",
+        "besloot",
+        "afgesproken",
+        "asked",
+        "said",
+        "told",
+        "decided",
+        "agreed",
+    ];
+    rest.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| VERBS.contains(&w))
+}
+
+/// A prompt that asks about a rule, agreement or convention.
+fn asks_about_rules(prompt: &str) -> bool {
+    let lower = prompt.to_lowercase();
+    [
+        "regel",
+        "afspraak",
+        "afgesproken",
+        "conventie",
+        "beleid",
+        "rule",
+        "policy",
+        "convention",
+        "agreement",
+    ]
+    .iter()
+    .any(|w| lower.contains(w))
+}
+
+fn asks_merged_pull_requests(rest: &str) -> bool {
+    let text = format!(" {} ", rest.to_lowercase());
+    let pr = [
+        "pull request",
+        "pull-request",
+        " pr ",
+        " pr's",
+        " prs ",
+        " pr-",
+    ]
+    .iter()
+    .any(|w| text.contains(w));
+    pr && text.contains("merge")
+}
+
+/// The pull requests merged in the period, from the commits of every folder worked in.
+async fn merged_pull_requests(since: i64, until: i64) -> Option<String> {
+    let json = ax_usage::work_overview::overview_text(None, since, until, 300, true)
+        .await
+        .ok()?;
+    let value: Value = serde_json::from_str(&json).ok()?;
+    let lines: Vec<String> = value
+        .get("commits")?
+        .as_array()?
+        .iter()
+        .filter_map(|c| {
+            let subject = c.get("subject")?.as_str()?;
+            let merged = subject.starts_with("Merge pull request #")
+                || (subject.trim_end().ends_with(')') && subject.contains(" (#"));
+            if !merged {
+                return None;
+            }
+            let at = c.get("atMs").or_else(|| c.get("at_ms"))?.as_i64()?;
+            let hash = c.get("hash")?.as_str()?;
+            Some(format!(
+                "- {} {hash} {subject}",
+                ax_usage::work_overview::local_time(at, "%Y-%m-%d %H:%M")
+            ))
+        })
+        .collect();
+    let from = ax_usage::work_overview::local_time(since, "%Y-%m-%d");
+    let to = ax_usage::work_overview::local_time(until - 1, "%Y-%m-%d");
+    Some(format!(
+        "<ax_period_history>Pull requests merged {from} – {to}, from the git history of every folder worked in ({} in all):\n{}</ax_period_history>",
+        lines.len(),
+        if lines.is_empty() { "(none)".to_string() } else { lines.join("\n") }
+    ))
+}
+
+/// The answer to a prompt that names a period: the pull requests merged in it, the
+/// history answer for a topic in it, or the overview of the whole period. The prompt
+/// hook sends it too, for an agent that skips preflight.
+pub async fn period_answer(ax: &Ax, spoken: &str, now: i64) -> Option<String> {
+    if let Some(((since, until), rest)) = ax_memory::period_in_question(spoken, now) {
+        if asks_merged_pull_requests(&rest) {
+            if let Some(list) = merged_pull_requests(since, until).await {
+                return Some(list);
+            }
+        }
+        // "Wat heb ik je gisterochtend gevraagd over de embedding-modellen?": a topic in
+        // a named period. Its answer is what ax_history gives; sent here, the agent
+        // need not pick search words and dates of its own.
+        if !ax_memory::is_period_only(&rest) && asks_what_was_said(&rest) {
+            let ask = ax_usage::work_overview::HistoryAsk {
+                query: Some(spoken.to_string()),
+                now_ms: now,
+                ..Default::default()
+            };
+            if let Ok(answer) =
+                ax_usage::work_overview::answer_history(ax.db_pool(), ax.project_root(), &ask).await
+            {
+                let mut text: String = answer.text.chars().take(TOPIC_PERIOD_CHARS).collect();
+                if text.chars().count() == TOPIC_PERIOD_CHARS {
+                    if let Some(end) = text.rfind('\n') {
+                        text.truncate(end);
+                    }
+                    text.push_str("\n…");
+                }
+                if !text.trim().is_empty() {
+                    return Some(format!(
+                        "<ax_period_history>What ax_history answers for this question (call it for more):\n{text}</ax_period_history>"
+                    ));
+                }
+            }
+        }
+        if ax_memory::is_period_only(&rest) {
+            if let Ok(text) =
+                ax_usage::work_overview::overview_text(None, since, until, 300, false).await
+            {
+                let mut text: String = text.chars().take(OVERVIEW_CHARS).collect();
+                if text.chars().count() == OVERVIEW_CHARS {
+                    // Whole lines only; ax_history has the rest.
+                    if let Some(end) = text.rfind('\n') {
+                        text.truncate(end);
+                    }
+                    text.push_str("\n…");
+                }
+                return Some(format!(
+                    "<ax_period_history>The work of the period this prompt names, from every chat and folder (ax_history gives it in full):\n{text}</ax_period_history>"
+                ));
+            }
+        }
+    }
+    None
+}
+
+async fn chat_history_blocks(
+    ax: &Ax,
+    prompt: &str,
+    params: &Value,
+) -> (Option<String>, Vec<ax_usage::ContextBlock>) {
+    let mut blocks = Vec::new();
+    let spoken = ax_usage::spoken_text(prompt);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64);
+    if let Some(period) = period_answer(ax, &spoken, now).await {
+        return (Some(period), blocks);
+    }
+    let current = chat_of(params);
+    let hits = ax_usage::work_overview::chat_hits(None, &spoken, None, None, 6)
+        .await
+        .unwrap_or_default();
+    let hits: Vec<_> = hits
+        .into_iter()
+        .filter(|h| h.session != current && h.score >= 0.5)
+        .take(3)
+        .collect();
+    if !hits.is_empty() {
+        let mut text = ax_usage::work_overview::format_chat_hits(&hits, true);
+        text.truncate(text.floor_char_boundary(CHAT_HISTORY_CHARS));
+        let sessions: Vec<String> = hits.iter().map(|h| h.session.clone()).collect();
+        ax_usage::history_use::record_use(
+            ax.project_root(),
+            ax_usage::history_use::UseKind::Conversation,
+            &sessions,
+            ax_usage::history_use::UseVia::Preflight,
+        )
+        .await;
+        blocks.push(ax_usage::ContextBlock {
+            id: "history:chats".into(),
+            class: ax_usage::ContextClass::Optional,
+            text: format!(
+                "<ax_chat_history>Earlier chats about this (ax durable read --session <id> for one in full):\n{text}</ax_chat_history>"
+            ),
+        });
+    }
+    // This project's latest work in other chats, so a new chat starts where they ended.
+    let project = ax_usage::project_scope(ax.project_root());
+    let since = now - RECENT_WORK_MS;
+    if let Ok(chats) =
+        ax_usage::work_overview::chats_in_period(Some(&project), since, now, 40).await
+    {
+        let mut lines = Vec::new();
+        let mut chats = chats;
+        chats.sort_by_key(|c| std::cmp::Reverse(c.turns.last().map_or(0, |t| t.at_ms)));
+        for chat in chats.iter().filter(|c| c.session != current).take(4) {
+            if let Some(turn) = chat.turns.iter().rev().find(|t| !t.request.is_empty()) {
+                let mut line = format!(
+                    "- {} \"{}\"",
+                    ax_memory::format_when(turn.at_ms),
+                    turn.request
+                );
+                if let Some(answer) = &turn.answer {
+                    line.push_str(&format!(" → {answer}"));
+                }
+                if let Some(dir) = &chat.source_dir {
+                    line.push_str(&format!(" (in {dir})"));
+                }
+                lines.push(line);
+            }
+        }
+        if !lines.is_empty() {
+            blocks.push(ax_usage::ContextBlock {
+                id: "history:recent".into(),
+                class: ax_usage::ContextClass::Optional,
+                text: format!(
+                    "<ax_recent_work>Latest requests in this project's other chats (last two days):\n{}</ax_recent_work>",
+                    lines.join("\n")
+                ),
+            });
+        }
+    }
+    (None, blocks)
+}
+
+/// How far back a preflight looks for this project's recent work.
+const RECENT_WORK_MS: i64 = 2 * 24 * 60 * 60 * 1000;
+
 /// Earlier agent turns about the prompt or the open files.
 async fn turn_history_block(
     ax: &Ax,
     prompt: &str,
     files: &[String],
+    gate: &crate::preflight_gate::Gate,
 ) -> Option<ax_usage::ContextBlock> {
     let open_files = project_relative_files(ax.project_root(), files).await;
-    let turns = ax_memory::related_turns(ax.db_pool(), prompt, &open_files, 3)
+    let mut turns = ax_memory::related_turns(ax.db_pool(), prompt, &open_files, 3)
         .await
         .unwrap_or_default();
+    if gate.enabled {
+        // A turn is sent when it is about the prompt's topic and recent, or
+        // when it is very close to the prompt.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        turns.retain(|row| {
+            let touched_file = row.files.iter().any(|f| open_files.contains(f));
+            let mut labels: Vec<&str> = row.tags.iter().map(String::as_str).collect();
+            labels.push(&row.title);
+            let score = gate.score(
+                "history",
+                &ax_policy::relevance::Item {
+                    labels,
+                    text: &row.body,
+                    ..Default::default()
+                },
+            );
+            touched_file
+                || (score.related()
+                    && crate::preflight_gate::turn_is_current(row.created_at, score.score, now))
+        });
+    }
     let turn_block = ax_memory::format_turn_history_block(&turns, 1_200);
     if turn_block.is_empty() {
         return None;
@@ -2583,18 +3882,14 @@ async fn session_context(
     delivered: &mut Vec<(String, u64)>,
     inject: &mut String,
     optional_blocks: &mut Vec<ax_usage::ContextBlock>,
+    gate: &mut crate::preflight_gate::Gate,
 ) {
     if ax_usage::cache_enabled() {
         if !inject.is_empty() {
             inject.push('\n');
         }
-        push_once(
-            inject,
-            "block:cache_help",
-            CONTEXT_CACHE_LINE,
-            session_delivered,
-            delivered,
-        );
+        // The context-tool help is in the server instructions; sent here it was
+        // never used (Preflight quality).
         let conversation = chat_of(params);
         // One row of the index generation; hashes are loaded only for the
         // files the listed replies cite.
@@ -2653,7 +3948,14 @@ async fn session_context(
                 .lines()
                 .next()
                 .is_some_and(|header| header.contains("stale=true"));
-            if let Some(nudge) = ax_usage::session_nudge(turns, stale) {
+            if let Some(nudge) = ax_usage::session_nudge(turns, stale).filter(|nudge| {
+                gate.keep(
+                    "nudge",
+                    &["session", "notes", "working context", "compact"],
+                    nudge,
+                    "ax_session action=get",
+                )
+            }) {
                 inject.push('\n');
                 inject.push_str(&ax_section("nudge", &nudge));
             }
@@ -2967,6 +4269,49 @@ fn chat_of(params: &Value) -> String {
     }
 }
 
+/// "Earlier work on <topic>": for the prompt's topic, the last turns about it
+/// (with their session), commits, decisions, the note and the artifacts. A
+/// later turn of the same session that would get the same block gets one line
+/// instead, as the session already holds it (the delivered-hash mechanism).
+async fn earlier_work_section(
+    ax: &Ax,
+    prompt: &str,
+    session_delivered: Option<&std::collections::HashMap<String, u64>>,
+    delivered: &mut Vec<(String, u64)>,
+    inject: &mut String,
+) {
+    let root = ax.project_root().to_path_buf();
+    let text = prompt.to_string();
+    let work = tokio::task::spawn_blocking(move || ax_memory::intel::earlier_work(&root, &text, 4))
+        .await
+        .ok()
+        .flatten();
+    let Some(work) = work else {
+        return;
+    };
+    let decisions =
+        crate::intel_tool::topic_memories(ax.db_pool(), &work.topic.replace('-', " "), 3).await;
+    let block = ax_memory::intel::format_earlier_work(
+        &work,
+        &decisions,
+        ax_memory::intel::EARLIER_WORK_BUDGET_CHARS,
+    );
+    let key = format!("block:earlier_work:{}", work.topic);
+    let hash = ax_policy::format::content_hash(&block);
+    let body = if session_delivered.and_then(|d| d.get(&key)) == Some(&hash) {
+        ax_memory::intel::earlier_work_reminder(&work)
+    } else {
+        if session_delivered.is_some() {
+            delivered.push((key, hash));
+        }
+        block
+    };
+    if !inject.is_empty() {
+        inject.push('\n');
+    }
+    inject.push_str(&ax_section("earlier_work", &body));
+}
+
 fn ax_section(name: &str, body: &str) -> String {
     format!("<ax_section name=\"{name}\">\n{body}\n</ax_section>")
 }
@@ -2988,6 +4333,12 @@ fn session_policy_inject(
 ) -> (String, Vec<(String, u64)>) {
     let delivered: std::collections::HashMap<String, u64> = session
         .get("delivered")
+        .and_then(|d| serde_json::from_value(d.clone()).ok())
+        .unwrap_or_default();
+    // Bodies this connection sent earlier, for a caller that passed no known
+    // `ctx`: its always-apply rules become one-line reminders.
+    let reminded: std::collections::HashMap<String, u64> = session
+        .get("connectionDelivered")
         .and_then(|d| serde_json::from_value(d.clone()).ok())
         .unwrap_or_default();
     let client = session.get("client").and_then(|v| v.as_str()).unwrap_or("");
@@ -3012,6 +4363,7 @@ fn session_policy_inject(
             client_loaded: Some(&client_loaded),
             skill_inline_chars: None,
             rule_inline_chars: None,
+            reminded: Some(&reminded),
         },
     );
     (out.text, out.delivered)
@@ -3146,12 +4498,45 @@ async fn specs_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 .and_then(Value::as_i64)
                 .ok_or("version is required")?;
             let revision = ax_usage::approve_revision(pool, &root, id, version, &[]).await?;
+            // The approval is also a decision in the Vault, so recall,
+            // history and preflight find it by topic.
+            let path = format!("docs/specs/{id}/SPEC.md");
+            let approval =
+                crate::spec_decisions::parse(id, &path, &revision.body).unwrap_or_else(|| {
+                    let mut spec = crate::spec_decisions::parse(
+                        id,
+                        &path,
+                        &format!(
+                            "Status: approved on {} (\"approved v{} with ax_specs\")\n{}",
+                            today_ymd(),
+                            revision.version,
+                            revision.body
+                        ),
+                    )
+                    .unwrap_or_default();
+                    spec.id = id.to_string();
+                    spec
+                });
+            let decision = crate::spec_decisions::sync(pool, &approval, true)
+                .await
+                .ok()
+                .and_then(|(_, memory)| memory);
             Ok(json!({
                 "text": format!("Approved {id} v{}.", revision.version),
                 "ok": true,
                 "version": revision.version,
                 "status": revision.status,
+                "decision": decision,
             }))
+        }
+        "decisions" => {
+            // Backfill or refresh the Vault decision of every approved spec
+            // under docs/specs. A dry run unless apply=true.
+            let apply = params
+                .get("apply")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            crate::spec_decisions::sync_all(pool, &root, apply).await
         }
         "import" => {
             // The project's own agent plan folders only (.claude/plans, .cursor/plans, …);
@@ -3164,7 +4549,7 @@ async fn specs_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             }))
         }
         other => Err(format!(
-            "unknown action: {other} (list, get, plan, save, approve, import)"
+            "unknown action: {other} (list, get, plan, save, approve, decisions, import)"
         )),
     }
 }
@@ -3288,6 +4673,42 @@ async fn remember(ax: &mut Ax, params: Value) -> Result<Value, String> {
         let operation = operation_id(&params).ok_or("operationId required for action=status")?;
         return operation_status(ax.project_root(), ax.db_pool(), operation).await;
     }
+    let stored = remember_inner(ax, &params).await?;
+    note_decision(ax.project_root(), &params, stored)
+}
+
+/// A decision stored with a `topic` also lands in that project memory note,
+/// as a dated line, so the next chat starts with it.
+fn note_decision(root: &Path, params: &Value, mut stored: Value) -> Result<Value, String> {
+    let Some(topic) = params
+        .get("topic")
+        .and_then(Value::as_str)
+        .filter(|t| !t.trim().is_empty())
+    else {
+        return Ok(stored);
+    };
+    if params.get("action").is_some() {
+        return Ok(stored);
+    }
+    let body = params.get("body").and_then(Value::as_str).unwrap_or("");
+    let title = params.get("title").and_then(Value::as_str).unwrap_or("");
+    let line = if title.is_empty() {
+        body.lines().next().unwrap_or("").to_string()
+    } else {
+        title.to_string()
+    };
+    if line.trim().is_empty() {
+        return Ok(stored);
+    }
+    let note = ax_memory::project_notes::append(root, topic, &line, "")?;
+    if let Some(obj) = stored.as_object_mut() {
+        obj.insert("projectMemory".into(), json!(note.topic));
+    }
+    Ok(stored)
+}
+
+async fn remember_inner(ax: &mut Ax, params: &Value) -> Result<Value, String> {
+    let params = params.clone();
     if params.get("action").and_then(Value::as_str) == Some("confirm") {
         let id = params
             .get("id")
@@ -3342,6 +4763,14 @@ async fn remember(ax: &mut Ax, params: Value) -> Result<Value, String> {
         .and_then(|v| v.as_str())
         .ok_or("body required")?
         .to_string();
+    if body.trim().is_empty() {
+        return Err("memory body is empty: give the text to remember".into());
+    }
+    // A memory is injected into later prompts and synced to other machines: a
+    // credential in it is replaced before it is stored, as in a turn record.
+    let stored_body = ax_utils::redact::redact_text(&body);
+    let body_redacted = stored_body != body;
+    let body = stored_body;
     let input = ax_memory::RememberInput {
         title: params
             .get("title")
@@ -3391,17 +4820,23 @@ async fn remember(ax: &mut Ax, params: Value) -> Result<Value, String> {
     .await
     .unwrap_or_default();
     let suggestions = ax_memory::suggested_triggers(&row.title, &row.files, &row.body, &triggers);
-    let instruction = if similar.is_empty() {
+    let mut instruction = if similar.is_empty() {
         "Memory saved. It will surface in future ax_preflight and ax_recall calls when relevant."
             .to_string()
     } else {
         "Memory saved, but very similar memories already exist (see similar[]). If they contradict the new memory, tell the user and consider deleting the stale one.".to_string()
     };
+    if body_redacted {
+        instruction.push_str(
+            " A value that reads as a credential was replaced with [redacted] before storing.",
+        );
+    }
     Ok(json!({
         "ok": true,
         "id": row.id,
         "title": row.title,
         "kind": row.kind,
+        "redacted": body_redacted,
         "similar": similar,
         "suggested_triggers": suggestions,
         "instruction": instruction,
@@ -3423,7 +4858,26 @@ fn memory_router(ax: &Ax, params: &Value) -> Option<ax_memory::provider::Router>
     )
 }
 
+/// The turn a `resume` names as its checkpoint, when it names one.
+fn checkpoint_turn(params: &Value) -> Option<&str> {
+    ["turnId", "turn_id", "turn"]
+        .iter()
+        .find_map(|key| params.get(*key).and_then(Value::as_str))
+        .filter(|turn| !turn.is_empty())
+}
+
 async fn recall(ax: &mut Ax, params: Value) -> Result<Value, String> {
+    // A count instead of a search: exact, not ranked and not limited.
+    if let Some(text) = params.get("countText") {
+        let text = text
+            .as_str()
+            .filter(|text| !text.is_empty())
+            .ok_or("countText must be a text of at least one character")?;
+        let count = ax_memory::count_holding(ax.db_pool(), text)
+            .await
+            .map_err(|e| e.to_string())?;
+        return Ok(json!({ "count": count, "inject": count.to_string() }));
+    }
     let depth =
         ax_memory::Depth::parse(params.get("depth").and_then(Value::as_str).unwrap_or("hot"))?;
     let limit = params
@@ -3446,22 +4900,65 @@ async fn recall(ax: &mut Ax, params: Value) -> Result<Value, String> {
         files: string_array(params.get("files")),
         limit,
     };
+    let filter = memory_filter_from_params(&params);
+    // Without a query, a session or a turn to list the memories of is enough.
     if request.id.as_deref().unwrap_or("").is_empty()
         && request.cue.as_deref().unwrap_or("").is_empty()
         && request.query.trim().is_empty()
+        && filter.session.is_none()
+        && filter.turn.is_none()
+        && filter.file.is_none()
     {
-        return Err("query, cue, or id required".into());
+        return Err(
+            "query, cue, or id required (or fromSession / turn / file to list their memories)"
+                .into(),
+        );
     }
-    // Off (the default), this is `ax_memory::search` alone (P12.E).
-    let router = memory_router(ax, &params);
-    let routed = ax_memory::provider::route_recall(router.as_ref(), ax.db_pool(), &request)
-        .await
-        .map_err(|e| e.to_string())?;
-    let mut matches = routed.value;
-    let filter = memory_filter_from_params(&params);
-    ax_memory::apply_memory_filter(ax.db_pool(), &mut matches, &filter)
-        .await
-        .map_err(|e| e.to_string())?;
+    // With `memoryProviders.enabled` a free-text recall at hot depth runs
+    // through the memory providers (P12.E) and then the filter. Off (the
+    // default), or for an id, a cue or another depth, this is
+    // `recall_explicit` alone.
+    let router = memory_router(ax, &params).filter(|_| {
+        request.id.as_deref().unwrap_or("").is_empty()
+            && request.cue.as_deref().unwrap_or("").is_empty()
+            && request.depth == ax_memory::Depth::Hot
+            && !request.query.trim().is_empty()
+    });
+    let (mut matches, recall_providers) = match router {
+        Some(router) => {
+            let routed = ax_memory::provider::route_recall(Some(&router), ax.db_pool(), &request)
+                .await
+                .map_err(|e| e.to_string())?;
+            let mut matches = routed.value;
+            ax_memory::apply_memory_filter(ax.db_pool(), &mut matches, &filter)
+                .await
+                .map_err(|e| e.to_string())?;
+            (matches, routed.providers)
+        }
+        None => (
+            ax_memory::recall_explicit(ax.db_pool(), &request, &filter)
+                .await
+                .map_err(|e| e.to_string())?,
+            None,
+        ),
+    };
+    if request.id.is_none() && request.cue.is_none() && request.depth != ax_memory::Depth::Backup {
+        ax_usage::add_turns_from_conversations(
+            ax.project_root(),
+            ax.db_pool(),
+            &request.query,
+            &mut matches,
+            limit,
+        )
+        .await;
+    }
+    // A memory not consulted for a long time weighs less; one consulted often a
+    // little more (ax_usage::history_use). An exact id or cue is not re-ranked.
+    if request.id.is_none() && request.cue.is_none() {
+        ax_usage::history_use::weigh_memory_matches(ax.project_root(), &mut matches).await;
+    }
+    crate::model_tool::fuse_recall(ax.db_pool(), &request, &filter, &mut matches, limit).await;
+    ax_usage::history_use::record_recalled(ax.project_root(), &matches).await;
     let cues = match request.id.as_deref().filter(|id| !id.is_empty()) {
         Some(id) => ax_memory::cues_for(ax.db_pool(), id)
             .await
@@ -3495,13 +4992,46 @@ async fn recall(ax: &mut Ax, params: Value) -> Result<Value, String> {
     } else {
         crate::smart_output::memory_results(&matches)
     };
+    let found = matches;
+    let mut matches = ax_memory::matches_with_origin(ax.db_pool(), &found)
+        .await
+        .map_err(|e| e.to_string())?;
+    // A page lists the matches without parsing the text: title and when.
+    for (value, hit) in matches.iter_mut().zip(found.iter()) {
+        if let Some(object) = value.as_object_mut() {
+            object.insert("title".into(), json!(hit.memory.title));
+            object.insert("createdAt".into(), json!(hit.memory.created_at));
+            if let Some(why) = hit.why.as_ref() {
+                object.entry("why").or_insert_with(|| json!(why));
+            }
+        }
+    }
+    ax_usage::fill_origins(ax.project_root(), &mut matches).await;
+    // The text names the session and turn of each memory that has them, so a
+    // reader of the text alone can go on to `ax_sessions get` or `ax_history`.
+    let mut text = text;
+    let origins: Vec<String> = matches
+        .iter()
+        .filter_map(|m| {
+            let session = m.get("sessionId").and_then(Value::as_str)?;
+            let id = m.get("id").and_then(Value::as_str).unwrap_or("");
+            Some(match m.get("turnId").and_then(Value::as_str) {
+                Some(turn) => format!("- {id}: session {session}, turn {turn}"),
+                None => format!("- {id}: session {session}"),
+            })
+        })
+        .collect();
+    if !origins.is_empty() {
+        text.push_str("\n\nWritten in:\n");
+        text.push_str(&origins.join("\n"));
+    }
     let mut out = json!({
         "matches": matches,
         "cues": cues,
         "inject": text,
     });
     // Additive, and only while provider routing is on.
-    if let Some(providers) = routed.providers {
+    if let Some(providers) = recall_providers {
         out["providers"] = json!(providers);
     }
     Ok(out)
@@ -3545,8 +5075,10 @@ mod provider_routing_tests {
         (dir, ax)
     }
 
-    /// The `ax_recall` answer exactly as it was built before P12.E, for
-    /// free-text requests (no id, no cue).
+    /// The memories `ax_recall` finds with routing off, for free-text
+    /// requests (no id, no cue): `recall_explicit` for the same request and
+    /// filter. Since the merge of main f0748efa, recall shapes its matches
+    /// (origins, titles) after the search, so the tests compare ids and keys.
     async fn todays_recall(ax: &Ax, params: &Value) -> Value {
         let depth =
             ax_memory::Depth::parse(params.get("depth").and_then(Value::as_str).unwrap_or("hot"))
@@ -3563,14 +5095,10 @@ mod provider_routing_tests {
                 .unwrap_or(5)
                 .min(25) as usize,
         };
-        let mut matches = ax_memory::search(ax.db_pool(), &request).await.unwrap();
-        ax_memory::apply_memory_filter(
-            ax.db_pool(),
-            &mut matches,
-            &memory_filter_from_params(params),
-        )
-        .await
-        .unwrap();
+        let matches =
+            ax_memory::recall_explicit(ax.db_pool(), &request, &memory_filter_from_params(params))
+                .await
+                .unwrap();
         let text = if matches.is_empty() {
             format!("No memories match '{}'.", request.query)
         } else {
@@ -3592,11 +5120,21 @@ mod provider_routing_tests {
             let out = recall(&mut ax, params.clone()).await.unwrap();
             assert!(out.get("providers").is_none(), "{out}");
             let today = todays_recall(&ax, &params).await;
-            assert_eq!(
-                serde_json::to_string(&out).unwrap(),
-                serde_json::to_string(&today).unwrap(),
-                "{params}"
-            );
+            let keys = |value: &Value| -> Vec<String> {
+                let mut keys: Vec<String> = value.as_object().unwrap().keys().cloned().collect();
+                keys.sort();
+                keys
+            };
+            assert_eq!(keys(&out), keys(&today), "{params}");
+            let ids = |value: &Value| -> Vec<Value> {
+                value["matches"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|m| m["id"].clone())
+                    .collect()
+            };
+            assert_eq!(ids(&out), ids(&today), "{params}");
         }
     }
 
@@ -3670,49 +5208,634 @@ mod provider_routing_tests {
     }
 }
 
-const HISTORY_OUTCOME_CHARS: usize = 600;
+/// Count each recalled memory and turn as consulted (best effort).
+/// `ax_answer`: with no history or memories passed, ax finds them for the question first
+/// (the history search and recall agents use), then the answer model words them.
+/// Topic answers rerank by meaning with the semantic model that is on, for every
+/// caller and answer backend: the backend only words what ax found.
+pub fn register_topic_embedder() {
+    ax_usage::topic_search::set_embedder(std::sync::Arc::new(|query: &str, texts: &[String]| {
+        let spec = ax_neural::semantic::search_active()
+            .ok_or("no semantic model is on (ax model use), or this ax is built without it")?;
+        Ok(ax_usage::topic_search::Embedded {
+            model: spec.id.to_string(),
+            query: ax_neural::semantic::embed_query(spec, query)?,
+            passages: if texts.is_empty() {
+                Vec::new()
+            } else {
+                ax_neural::semantic::embed_passages(spec, texts)?
+            },
+        })
+    }));
+}
+
+/// A question about ax itself ("hoe laat is deze versie gebouwd?", "wanneer was de
+/// laatste index?"), answered from this program's own state: its build stamp,
+/// the index times, the models and the answer backend. Never a history search.
+async fn system_answer(
+    ax: &mut Ax,
+    kind: ax_usage::system_ask::SystemAsk,
+    question: &str,
+) -> Result<Value, String> {
+    use ax_usage::system_ask::SystemAsk;
+    let build = crate::build_info::json("ax");
+    let program = crate::build_info::line("ax");
+    let mut value = json!({
+        "system": kind.id(),
+        "question": question,
+        "build": build,
+        "entries": [],
+        "chats": [],
+        "findings": [],
+        "searched": ["ax's own state"],
+    });
+    let text = match kind {
+        SystemAsk::Build | SystemAsk::Server => {
+            let built = crate::build_info::built_at_ms();
+            let when = if built > 0 {
+                format!("was built on {}", crate::build_info::local_time(built))
+            } else {
+                "carries no build time".to_string()
+            };
+            let commit = if crate::build_info::COMMIT.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " from commit {}{}",
+                    crate::build_info::COMMIT,
+                    if crate::build_info::COMMIT_TIME.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" (committed {})", crate::build_info::COMMIT_TIME)
+                    }
+                )
+            };
+            format!(
+                "The ax program that answers here (this ax server, version {}) {when}{commit}.\n{program}",
+                crate::build_info::VERSION
+            )
+        }
+        SystemAsk::Index => {
+            let last = ax.get_last_indexed_at().await.map_err(|e| e.to_string())?;
+            let stats = ax.get_stats().await.map_err(|e| e.to_string())?;
+            let stats_value = serde_json::to_value(&stats).unwrap_or(Value::Null);
+            let at = |ms: Option<i64>| ms.filter(|ms| *ms > 0).map(crate::build_info::local_time);
+            let pending = ax.get_pending_files().await.len();
+            value["lastIndexedAt"] = json!(last);
+            value["stats"] = stats_value.clone();
+            let mut text = if last > 0 {
+                format!(
+                    "The index of {} was last indexed on {}.",
+                    ax.project_root().display(),
+                    crate::build_info::local_time(last)
+                )
+            } else {
+                format!("{} has not been indexed yet.", ax.project_root().display())
+            };
+            if let Some(checked) = at(stats.last_checked) {
+                text.push_str(&format!(" Last checked for changes: {checked}."));
+            }
+            if let Some(updated) = at(Some(stats.last_updated)) {
+                text.push_str(&format!(" Last change written: {updated}."));
+            }
+            text.push_str(&if pending == 0 {
+                " No files are waiting to be synced.".to_string()
+            } else {
+                format!(" {pending} file(s) are waiting to be synced.")
+            });
+            text
+        }
+        SystemAsk::Models | SystemAsk::Backend => {
+            let search = ax_neural::semantic::status_json();
+            let answer = crate::answer_tool::handle(&json!({"action": "status"}), |_| async {
+                crate::answer_tool::Found {
+                    history: None,
+                    memories: None,
+                }
+            })
+            .await
+            .unwrap_or(Value::Null);
+            let search_model = ax_neural::semantic::search_active()
+                .map(|m| m.id.to_string())
+                .unwrap_or_else(|| "none (word search, hash-v1)".to_string());
+            value["search"] = search;
+            value["answer"] = answer.clone();
+            format!(
+                "Search model: {search_model}. {}",
+                answer["text"].as_str().unwrap_or("No answer model is on.")
+            )
+        }
+        SystemAsk::Cache | SystemAsk::Usage => {
+            let status = status(ax).await?;
+            value["status"] = status.clone();
+            format!(
+                "{} For cache and token numbers, see ax_cache_status and ax_tool_economics.",
+                program
+            )
+        }
+    };
+    value["text"] = json!(text);
+    Ok(value)
+}
+
+async fn answer_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
+    let needs_context = params.get("action").and_then(Value::as_str) == Some("start")
+        && !params.get("history").is_some_and(Value::is_object)
+        && !params.get("memories").is_some_and(Value::is_object)
+        && ax_neural::semantic::answer_model::can_answer();
+    let mut found = None;
+    if needs_context {
+        let question = params
+            .get("question")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let history = history_tool(
+            ax,
+            json!({ "query": question, "format": "json", "limit": 200 }),
+        )
+        .await
+        .ok();
+        let memories = recall(ax, json!({ "query": question, "limit": 8 }))
+            .await
+            .ok();
+        found = Some(crate::answer_tool::Found { history, memories });
+    }
+    // How ax found what the answer is written from, whichever backend writes it.
+    let retrieval = found
+        .as_ref()
+        .and_then(|f| f.history.as_ref())
+        .and_then(|h| h.get("retrieval"))
+        .cloned();
+    let mut value = crate::answer_tool::handle(&params, |_| async move {
+        found.unwrap_or(crate::answer_tool::Found {
+            history: None,
+            memories: None,
+        })
+    })
+    .await?;
+    if let (Some(retrieval), Some(map)) = (retrieval, value.as_object_mut()) {
+        map.insert("retrieval".into(), retrieval);
+    }
+    Ok(value)
+}
+
+/// `ax_history` actions for the claude.ai data export: `import` (a `path` on
+/// the server, or the file's bytes as `dataBase64`), `unassigned` (the
+/// conversations about ax that name no project), `assign` (`id`, the
+/// conversation uuid, into `project`, this project by default) and `drop`
+/// (`id` removed without importing; also `assign` with `drop: true`).
+async fn history_import_tool(ax: &Ax, action: &str, params: &Value) -> Result<Value, String> {
+    use ax_usage::claude_ai_import as cai;
+    let text = |key: &str| {
+        params
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+    };
+    let project = match text("project") {
+        Some(path) => {
+            let path = std::path::PathBuf::from(path);
+            if ax_usage::history_db_path(&path).is_none() {
+                return Err(format!("{} is not an ax project", path.display()));
+            }
+            Some(path)
+        }
+        None => None,
+    };
+    match action {
+        "import" => {
+            let dry_run = params.get("dryRun").and_then(Value::as_bool) == Some(true);
+            let report = if let Some(data) = text("dataBase64") {
+                use base64::Engine as _;
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(data.as_bytes())
+                    .map_err(|e| format!("dataBase64: {e}"))?;
+                cai::import_export_bytes(&bytes, project.as_deref(), dry_run).await?
+            } else if let Some(path) = text("path") {
+                cai::import_export(std::path::Path::new(&path), project.as_deref(), dry_run).await?
+            } else {
+                return Err("import needs path (a file on this machine) or dataBase64".into());
+            };
+            let mut out = serde_json::to_value(&report).map_err(|e| e.to_string())?;
+            out["text"] = json!(cai::format_report(&report));
+            Ok(out)
+        }
+        "unassigned" => {
+            let list = cai::list_unassigned().await?;
+            let lines: Vec<String> = list
+                .iter()
+                .map(|c| format!("- {} {} ({} turns)", c.uuid, c.title, c.turns))
+                .collect();
+            Ok(json!({
+                "text": if lines.is_empty() { "No unassigned conversations.".to_string() } else { lines.join("\n") },
+                "conversations": list,
+            }))
+        }
+        "assign" | "drop" => {
+            let uuid = text("id")
+                .or_else(|| text("uuid"))
+                .ok_or("assign needs id: the conversation uuid")?;
+            let drop =
+                action == "drop" || params.get("drop").and_then(Value::as_bool) == Some(true);
+            let target = if drop {
+                None
+            } else {
+                Some(
+                    project
+                        .or_else(|| Some(ax.project_root().to_path_buf()))
+                        .ok_or("assign needs project")?,
+                )
+            };
+            let turns = cai::assign_unassigned(&uuid, target.as_deref()).await?;
+            let text = match &target {
+                Some(root) => format!(
+                    "Assigned {uuid} to {}: {turns} turn(s) written.",
+                    root.display()
+                ),
+                None => format!("Removed {uuid} from the unassigned conversations."),
+            };
+            Ok(json!({ "text": text, "turns": turns }))
+        }
+        other => Err(format!(
+            "unknown ax_history action {other:?}: use sources, import, import_status, unassigned, assign or drop"
+        )),
+    }
+}
+
+/// `ax_history` actions for the chats of the agents on this machine:
+/// `sources` (per vendor: found, new, already indexed; writes nothing),
+/// `import` with `vendor` (one vendor or `all`; `dryRun`, `since`, `project`)
+/// and `import_status` (`jobId`). A run that takes longer than a moment goes on
+/// in the background and answers with its job id. Same fields as
+/// `ax history import --vendor … --json`.
+async fn history_chat_import_tool(action: &str, params: &Value) -> Result<Value, String> {
+    use ax_usage::chat_sources as cs;
+    let text = |key: &str| {
+        params
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+    };
+    if action == "import_status" {
+        let id = text("jobId").ok_or("import_status needs jobId")?;
+        let number = |key: &str| params.get(key).and_then(Value::as_u64).map(|n| n as usize);
+        let range = match (number("offset"), number("limit")) {
+            (None, None) => None,
+            (offset, limit) => Some((offset.unwrap_or(0), limit.unwrap_or(100))),
+        };
+        let mut status = cs::job_status(&id, range).ok_or_else(|| format!("no import job {id}"))?;
+        status["text"] = json!(chat_job_text(&status));
+        return Ok(status);
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64);
+    let options = chat_import_options(
+        text("vendor").as_deref(),
+        action == "sources" || params.get("dryRun").and_then(Value::as_bool) == Some(true),
+        text("since").as_deref(),
+        text("project").as_deref(),
+        now,
+    )?;
+    let home = cs::SourceHome::detect().ok_or("no home folder to find agent chats in")?;
+    if action == "sources" {
+        let report = cs::import_chats(&home, &options, &ax_context::directory::chat_place).await?;
+        let mut out = serde_json::to_value(&report).map_err(|e| e.to_string())?;
+        out["text"] = json!(cs::format_report(&report));
+        return Ok(out);
+    }
+    // An import, or its dry run, runs as a job: its preview rows are read a
+    // range at a time with import_status (jobId, offset, limit).
+    let id = cs::start_import_job(home, options, &ax_context::directory::chat_place);
+    // A short run answers at once; a long one is followed with import_status.
+    let wait_until = std::time::Instant::now() + CHAT_IMPORT_WAIT;
+    loop {
+        let status = cs::job_status(&id, None).ok_or("the import job went missing")?;
+        if status["status"] != "running" || std::time::Instant::now() >= wait_until {
+            let mut out = match status.get("report") {
+                Some(report) if report.is_object() => {
+                    let mut out = report.clone();
+                    out["jobId"] = status["jobId"].clone();
+                    out["status"] = status["status"].clone();
+                    out
+                }
+                _ => status.clone(),
+            };
+            out["text"] = json!(chat_job_text(&status));
+            return Ok(out);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
+/// How long `ax_history action=import` waits for a run before it answers with the job id.
+const CHAT_IMPORT_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The options of a chat import, from the `ax_history` / `ax history import` arguments.
+pub fn chat_import_options(
+    vendor: Option<&str>,
+    dry_run: bool,
+    since: Option<&str>,
+    project: Option<&str>,
+    now_ms: i64,
+) -> Result<ax_usage::chat_sources::ImportOptions, String> {
+    let since_ms = match since {
+        Some(text) => Some(
+            ax_memory::period_since(text, now_ms)
+                .ok_or("since takes a date (YYYY-MM-DD) or a period")?,
+        ),
+        None => None,
+    };
+    let project = match project {
+        Some(path) => {
+            let path = std::path::PathBuf::from(path);
+            let path = path.canonicalize().unwrap_or(path);
+            if ax_usage::history_db_path(&path).is_none() {
+                return Err(format!("{} is not an ax project", path.display()));
+            }
+            Some(path)
+        }
+        None => None,
+    };
+    Ok(ax_usage::chat_sources::ImportOptions {
+        vendors: ax_usage::chat_sources::parse_vendors(vendor)?,
+        dry_run,
+        since_ms,
+        project,
+        ..Default::default()
+    })
+}
+
+fn chat_job_text(status: &Value) -> String {
+    let id = status["jobId"].as_str().unwrap_or("");
+    match status["status"].as_str() {
+        Some("done") => serde_json::from_value::<ax_usage::chat_sources::ChatImportReport>(
+            status["report"].clone(),
+        )
+        .map(|r| ax_usage::chat_sources::format_report(&r))
+        .unwrap_or_else(|_| "Import done.".into()),
+        Some("failed") => format!(
+            "Import {id} failed: {}",
+            status["error"].as_str().unwrap_or("unknown error")
+        ),
+        _ => {
+            let p = &status["progress"];
+            format!(
+                "Import {id} is running: {} of {} chats read ({}), {} new turns so far. Follow it with ax_history action=import_status jobId={id}.",
+                p["sessionsDone"], p["sessionsTotal"], p["vendor"].as_str().unwrap_or(""), p["newTurns"]
+            )
+        }
+    }
+}
 
 async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
+    if let Some(action) = params.get("action").and_then(Value::as_str) {
+        let vendor_import = matches!(action, "sources" | "import_status")
+            || (action == "import"
+                && params.get("path").is_none()
+                && params.get("dataBase64").is_none());
+        if vendor_import {
+            return history_chat_import_tool(action, &params).await;
+        }
+        return history_import_tool(ax, action, &params).await;
+    }
+    // `ids`: the changed files of many commits at once (a period's file tree), two git
+    // calls in all instead of several per commit.
+    if let Some(ids) = params.get("ids").and_then(Value::as_array) {
+        let ids: Vec<String> = ids
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect();
+        let root = ax.project_root().to_path_buf();
+        let place = match params
+            .get("folder")
+            .and_then(Value::as_str)
+            .filter(|f| !f.trim().is_empty())
+            .map(std::path::PathBuf::from)
+        {
+            Some(folder) if folder != root && known_history_folder(&folder).await => folder,
+            _ => root,
+        };
+        let commits = tokio::task::spawn_blocking(move || {
+            ax_memory::commit_show::commits_changes(&place, &ids)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        let text = format!("{} commits with their changed files", commits.len());
+        return Ok(json!({ "text": text, "commits": commits }));
+    }
     if let Some(id) = params.get("id").and_then(|v| v.as_str()) {
         let entry = ax_memory::history_entry(ax.db_pool(), id)
             .await
             .map_err(|e| e.to_string())?;
-        let text = match entry {
-            Some(entry) => ax_memory::format_history(&[entry], usize::MAX),
-            None => format!("No turn memory with id {id}."),
-        };
-        return Ok(json!({ "text": text }));
+        if let Some(entry) = entry {
+            return Ok(json!({ "text": ax_memory::format_history(&[entry], usize::MAX) }));
+        }
+        // A commit hash: the commit in full (message, files, diff) from the project's
+        // repository, or from a folder History listed it in.
+        if ax_memory::commit_show::is_commit_hash(id) {
+            let diff_chars = params
+                .get("diffChars")
+                .and_then(Value::as_u64)
+                .map_or(ax_memory::commit_show::DEFAULT_DIFF_CHARS, |n| n as usize);
+            let root = ax.project_root().to_path_buf();
+            let folder = params
+                .get("folder")
+                .and_then(Value::as_str)
+                .filter(|f| !f.trim().is_empty())
+                .map(std::path::PathBuf::from);
+            let mut places = vec![root.clone()];
+            if let Some(folder) = folder {
+                if folder != root && known_history_folder(&folder).await {
+                    places.insert(0, folder);
+                }
+            }
+            let id = id.to_string();
+            let path = params
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let found = tokio::task::spawn_blocking(move || {
+                places.iter().find_map(|p| {
+                    ax_memory::commit_show::commit_detail_for(p, &id, diff_chars, path.as_deref())
+                })
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+            if let Some(detail) = found {
+                return Ok(json!({
+                    "text": ax_memory::commit_show::format_commit(&detail),
+                    "commit": detail,
+                }));
+            }
+        }
+        // A chat id as a conversation search shows it: `<session>` or `<session>#<entry>`.
+        if let Some(text) = ax_usage::read_chat(id).await {
+            return Ok(json!({ "text": text }));
+        }
+        return Ok(json!({ "text": format!("No turn memory, commit or chat with id {id}.") }));
     }
-    let query = params
-        .get("query")
-        .and_then(|v| v.as_str())
-        .filter(|q| !q.trim().is_empty())
-        .ok_or("query or id required")?;
-    let since_ms = match params.get("since").and_then(|v| v.as_str()) {
-        Some(date) => Some(ax_memory::parse_since(date).ok_or("since must be YYYY-MM-DD")?),
-        None => None,
+    // `first`: when the history starts, so a client can size one scrollbar over all of it.
+    if params.get("first").and_then(Value::as_bool) == Some(true) {
+        let first = ax_usage::work_overview::first_activity_ms(ax.project_root()).await;
+        let text = match first {
+            Some(ms) => format!("The history starts at {ms} (ms since 1970)."),
+            None => "There is no history yet.".to_string(),
+        };
+        return Ok(json!({ "text": text, "firstMs": first }));
+    }
+    let text_param = |key: &str| {
+        params
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|v| !v.trim().is_empty())
+            .map(str::to_string)
     };
-    let limit = params
-        .get("limit")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(20)
-        .clamp(1, 50) as usize;
-    let depth =
-        ax_memory::Depth::parse(params.get("depth").and_then(Value::as_str).unwrap_or("hot"))?;
-    let history_query = ax_memory::HistoryQuery {
-        query: query.to_string(),
-        since_ms,
-        limit,
-        archive: depth == ax_memory::Depth::Archive,
+    // A follow-up without a topic of its own refines the previous question.
+    let query = text_param("query")
+        .map(|q| ax_usage::system_ask::with_previous(&q, text_param("previous").as_deref()));
+    // Questions about ax itself are answered from its own state, not from history.
+    if params.get("id").is_none()
+        && params.get("conversations").and_then(Value::as_bool) != Some(true)
+    {
+        if let Some(kind) = query.as_deref().and_then(ax_usage::system_ask::system_ask) {
+            return system_answer(ax, kind, query.as_deref().unwrap_or("")).await;
+        }
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64);
+    // Chats the hooks missed (another client, a folder without hooks) are found too; at
+    // most once in CHAT_IMPORT_EVERY_MS, so a page that reads many weeks in a row does not
+    // scan the chat folders for each of them.
+    if chat_import_due(now) {
+        // Every vendor's new chats, in the background: a first run reads them all.
+        tokio::spawn(ax_usage::chat_sources::import_new_chats(
+            &ax_context::directory::chat_place,
+            None,
+        ));
+    }
+    if params.get("conversations").and_then(Value::as_bool) != Some(true) {
+        let depth =
+            ax_memory::Depth::parse(params.get("depth").and_then(Value::as_str).unwrap_or("hot"))?;
+        register_topic_embedder();
+        let ask = ax_usage::work_overview::HistoryAsk {
+            query: query.clone(),
+            // `period` is what agents and models reach for ("today", "last week").
+            since: text_param("since").or_else(|| text_param("period")),
+            until: text_param("until"),
+            limit: params
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as usize),
+            archive: depth == ax_memory::Depth::Archive,
+            now_ms: now,
+            agent: text_param("agent"),
+            // `session` names the caller's own chat on the remote server.
+            session: text_param("fromSession"),
+            folder: text_param("folder"),
+            commit: text_param("commit"),
+        };
+        let answer =
+            ax_usage::work_overview::answer_history(ax.db_pool(), ax.project_root(), &ask).await?;
+        let mut value = answer.value;
+        // format=json: the text is the JSON itself, so a long answer that is kept
+        // in the context cache still reads back as data through ax_expand.
+        value["text"] = if params.get("format").and_then(Value::as_str) == Some("json") {
+            json!(serde_json::to_string(&value).map_err(|e| e.to_string())?)
+        } else {
+            json!(answer.text)
+        };
+        return Ok(value);
+    }
+    let plan = ax_usage::work_overview::plan_history(
+        text_param("query").as_deref(),
+        text_param("since")
+            .or_else(|| text_param("period"))
+            .as_deref(),
+        text_param("until").as_deref(),
+        now,
+    )?;
+    let (query, since_ms, until_ms) = match plan {
+        ax_usage::work_overview::HistoryPlan::Search {
+            query,
+            since_ms,
+            until_ms,
+        } => (query, since_ms, until_ms),
+        ax_usage::work_overview::HistoryPlan::Overview { since_ms, until_ms } => (
+            text_param("query").unwrap_or_default(),
+            Some(since_ms),
+            Some(until_ms),
+        ),
     };
-    let entries = ax_memory::history(ax.db_pool(), ax.project_root(), &history_query)
+    {
+        let text = |key: &str| {
+            params
+                .get(key)
+                .and_then(Value::as_str)
+                .filter(|v| !v.trim().is_empty())
+                .map(str::to_string)
+        };
+        let search = ax_usage::ConversationSearch {
+            all_projects: params.get("allProjects").and_then(Value::as_bool) == Some(true),
+            query: query.to_string(),
+            // `session` names the caller's own chat on the remote server.
+            session: text("fromSession"),
+            kind: text("kind"),
+            since_ms,
+            until_ms,
+            limit: params
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(20)
+                .clamp(1, 100) as usize,
+        };
+        let hits = ax_usage::search_conversations(ax.project_root(), &search).await?;
+        Ok(json!({
+            "text": ax_usage::format_conversation_hits(&hits),
+            "count": hits.len(),
+            "hits": hits,
+        }))
+    }
+}
+
+/// How often an `ax_history` read looks for chats the hooks missed.
+const CHAT_IMPORT_EVERY_MS: i64 = 20_000;
+static LAST_CHAT_IMPORT_MS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+/// Whether this read should look for new chats: the first one, then one every
+/// CHAT_IMPORT_EVERY_MS.
+fn chat_import_due(now_ms: i64) -> bool {
+    use std::sync::atomic::Ordering;
+    let last = LAST_CHAT_IMPORT_MS.load(Ordering::Relaxed);
+    if last != 0 && now_ms.saturating_sub(last) < CHAT_IMPORT_EVERY_MS {
+        return false;
+    }
+    LAST_CHAT_IMPORT_MS
+        .compare_exchange(last, now_ms, Ordering::Relaxed, Ordering::Relaxed)
+        .is_ok()
+}
+
+/// A folder History may read a commit from: one a recorded chat ran in during the
+/// last year. Any other path is refused, so a caller cannot read arbitrary repositories.
+async fn known_history_folder(folder: &Path) -> bool {
+    if !folder.is_absolute() || !folder.is_dir() {
+        return false;
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64);
+    let year = 366 * 86_400_000;
+    ax_usage::work_overview::chat_folders(now - year, now)
         .await
-        .map_err(|e| e.to_string())?;
-    Ok(json!({
-        "text": ax_memory::format_history(&entries, HISTORY_OUTCOME_CHARS),
-        "count": entries.len(),
-        "entries": entries,
-    }))
+        .iter()
+        .any(|known| Path::new(known) == folder)
 }
 
 /// Preflight `files` as project-relative `/` paths, the form turn memories store.
@@ -3889,14 +6012,19 @@ async fn rules(ax: &mut Ax, params: Value) -> Result<Value, String> {
     if let Some(p) = prompt {
         let files = string_array(params.get("files"));
         let input = MatchInput {
-            prompt: p,
+            prompt: p.clone(),
             cwd: ax.project_root().to_path_buf(),
             open_files: files.iter().map(PathBuf::from).collect(),
             changed_files: vec![],
         };
         let result = ax.match_policy(input).await.map_err(|e| e.to_string())?;
         let ids: Vec<String> = result.rules.iter().map(|rule| rule.id.clone()).collect();
-        Ok(json!({ "rules": result.rules, "audits": rule_audit_briefs(ax, &ids) }))
+        let mut out = json!({ "rules": result.rules, "audits": rule_audit_briefs(ax, &ids) });
+        // A checkout far behind main misses rules made since; name them.
+        if let Some(note) = crate::checkout_note::policy_for(ax.project_root(), &p).await {
+            out["on_main"] = json!(note);
+        }
+        Ok(out)
     } else {
         let mut all = ax_policy::list_rules(ax.db_pool())
             .await
@@ -4039,7 +6167,7 @@ async fn skill(ax: &mut Ax, params: Value) -> Result<Value, String> {
         .and_then(Value::as_u64);
     if seen == Some(hash) {
         let mut value = json!({
-            "text": format!("Skill '{name}' is unchanged since you loaded it earlier in this session; use the copy in your context."),
+            "text": format!("Skill '{name}' is unchanged since you loaded it earlier in this context window (ctx); use the copy in your context, or call again without ctx."),
             "name": name,
             "unchanged": true,
         });
@@ -4049,8 +6177,13 @@ async fn skill(ax: &mut Ax, params: Value) -> Result<Value, String> {
     let source_path = row.source_path.clone();
     let mut value = json!(row);
     attach_skill_audit(&mut value, ax, name, &source_path);
-    if session.is_some() {
+    if let Some(session) = session {
         value[crate::server::DELIVERED_KEY] = json!([[key, hash]]);
+        // The body went to the caller's context: recorded under its marker.
+        if let Some(ctx) = session.get("ctx").and_then(Value::as_str) {
+            value[crate::server::CTX_KEY] = json!(ctx);
+            value["ctx"] = json!(ctx);
+        }
     }
     Ok(value)
 }
@@ -4212,8 +6345,16 @@ async fn managed_item(
 }
 
 /// A write may only touch a project item that lives in the project itself.
-fn writable_project_item(kind: PolicyKind, id: &str, item: &ManagedItem) -> Result<(), String> {
-    if item.scope != "project" {
+/// `wide` is set for the holder of the global policy capability
+/// ([`crate::policy_scope_grant`]): the scope of the item is then free, a
+/// configured policy root still is not.
+fn writable_project_item(
+    kind: PolicyKind,
+    id: &str,
+    item: &ManagedItem,
+    wide: bool,
+) -> Result<(), String> {
+    if item.scope != "project" && !wide {
         return Err(format!(
             "{} '{id}' has scope {}; only project scope can be changed here",
             kind.label(),
@@ -4227,6 +6368,74 @@ fn writable_project_item(kind: PolicyKind, id: &str, item: &ManagedItem) -> Resu
         ));
     }
     Ok(())
+}
+
+/// The scope a save writes to. Without the capability that is the project,
+/// and any other scope in the frontmatter is refused. With it, an existing
+/// item stays where it is and a new one goes where the frontmatter says.
+fn save_scope(
+    kind: PolicyKind,
+    id: &str,
+    frontmatter: &Value,
+    existing: Option<&ManagedItem>,
+    wide: bool,
+) -> Result<String, String> {
+    if !wide {
+        return match save_shape_problem(frontmatter) {
+            Some(problem) => Err(problem),
+            None => Ok("project".into()),
+        };
+    }
+    if frontmatter.get("rootId").is_some_and(|v| !v.is_null())
+        || frontmatter.get("root_id").is_some_and(|v| !v.is_null())
+    {
+        return Err("rootId is not accepted; a policy root cannot be changed here".into());
+    }
+    let asked = match frontmatter.get("scope") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(scope)) => Some(
+            ax_policy::PolicyScope::parse(scope)
+                .ok_or_else(|| {
+                    format!(
+                        "unknown scope {scope}: use project, {}",
+                        crate::policy_scope_grant::WIDE_SCOPES.join(", ")
+                    )
+                })?
+                .as_str(),
+        ),
+        Some(_) => return Err("scope must be a text".into()),
+    };
+    match existing {
+        Some(item) => match asked {
+            Some(asked) if asked != item.scope => Err(format!(
+                "{} '{id}' is in scope {}; it cannot be moved to {asked} here",
+                kind.label(),
+                item.scope
+            )),
+            _ => Ok(item.scope.clone()),
+        },
+        None => Ok(asked.unwrap_or("project").into()),
+    }
+}
+
+/// The audit row of a change outside the project scope by the holder of the
+/// global policy capability.
+async fn audit_wide_change(ax: &Ax, kind: PolicyKind, id: &str, scope: &str, change: &str) {
+    if scope == "project" {
+        return;
+    }
+    let Some(grant) = crate::policy_scope_grant::current() else {
+        return;
+    };
+    crate::policy_scope_grant::audit(
+        &grant,
+        &format!("policy_scope.{}_{change}", kind.label()),
+        kind.label(),
+        id,
+        scope,
+        &ax.project_root().to_string_lossy(),
+    )
+    .await;
 }
 
 /// One agent as `ax_agents` lists it: no body.
@@ -4262,6 +6471,7 @@ async fn agents(ax: &mut Ax, params: Value) -> Result<Value, String> {
     let ax_policy::AgentList {
         agents,
         unmanaged,
+        found,
         problems,
     } = ax_policy::list_agents(ax.db_pool(), &root).await?;
     let mut text = format!("{} agents. Load one with ax_agents(name).\n", agents.len());
@@ -4275,8 +6485,22 @@ async fn agents(ax: &mut Ax, params: Value) -> Result<Value, String> {
             fm.description.lines().next().unwrap_or("")
         ));
     }
-    for file in &unmanaged {
+    // A file `found` names with more detail is not said twice.
+    for file in unmanaged
+        .iter()
+        .filter(|file| !found.iter().any(|f| f.path == file.path))
+    {
         text.push_str(&format!("Not managed by Ax: {}\n", file.path));
+    }
+    for file in &found {
+        let note = match file.state {
+            "new" => "can be imported".to_string(),
+            _ => file.reason.clone().unwrap_or_default(),
+        };
+        text.push_str(&format!(
+            "Found, not in policy: {} as {} ({note})\n",
+            file.path, file.name
+        ));
     }
     for problem in &problems {
         text.push_str(&format!(
@@ -4290,7 +6514,9 @@ async fn agents(ax: &mut Ax, params: Value) -> Result<Value, String> {
         .iter()
         .map(|p| json!({ "path": p.path, "reason": p.reason }))
         .collect();
-    Ok(json!({ "text": text, "agents": rows, "unmanaged": unmanaged, "problems": problems }))
+    Ok(
+        json!({ "text": text, "agents": rows, "unmanaged": unmanaged, "found": found, "problems": problems }),
+    )
 }
 
 /// What `ax_policy_manage` refuses in a frontmatter before it maps it: a scope
@@ -4576,6 +6802,47 @@ async fn agent_manage(ax: &mut Ax, action: &str, params: &Value) -> Result<Value
             value["export"] = json!(export);
             value["policyFileLeft"] = json!(deleted.policy_file_left);
             Ok(value)
+        }
+        // A file the listing found (`ax_agents` `found`), named by its source
+        // and path. `name` gives the agent another name; `replace` lets it
+        // take the place of the agent that has the name.
+        "import" if params.get("path").is_some_and(|v| !v.is_null()) => {
+            let text_of = |key: &str| match params.get(key) {
+                None | Some(Value::Null) => Ok(None),
+                Some(Value::String(s)) => Ok(Some(s.as_str())),
+                Some(_) => Err(format!("{key} must be text")),
+            };
+            let path = text_of("path")?.unwrap_or_default();
+            let source = text_of("source")?.ok_or("source is required with path")?;
+            let name = text_of("name")?;
+            let replace = match params.get("replace") {
+                None | Some(Value::Null) => false,
+                Some(Value::Bool(replace)) => *replace,
+                Some(_) => return Err("replace is true or false".into()),
+            };
+            let read = ax_policy::read_found_agent(&root, source, path, name)?;
+            let id = read.frontmatter.name.clone();
+            let stored = ax_policy::get_agent(&pool, &root, &id).await?.is_some();
+            if stored && !replace {
+                return Err(format!(
+                    "exists: agent {id} is stored already; pass another name, or replace: true"
+                ));
+            }
+            // The file is held to the same rules as a save (SPEC-04 R3).
+            agent_checks::check_policy_agent(&pool, &root, &read.frontmatter, &read.body).await?;
+            let grants_before = agent_checks::grants_of(&pool, &root, &id).await;
+            let saved = if read.found.in_place && !stored {
+                // `.claude/agents/<name>.md` as Ax expects it stays untouched.
+                ax_policy::import_agent(&pool, &root, &id).await?
+            } else {
+                ax_policy::import_found_agent(&pool, &root, read, replace).await?
+            };
+            agent_checks::audit_policy_grants(&pool, &root, &id, &grants_before).await?;
+            Ok(answer(
+                format!("agent {id} imported from {path}"),
+                &id,
+                Some(&saved),
+            ))
         }
         "import" => {
             let id = id_param()?;
@@ -4920,6 +7187,8 @@ async fn policy_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
     };
     let store = PolicyStore::new(ax.db_pool().clone(), ax.project_root().to_path_buf());
     let label = kind.label();
+    // Set by the remote server for the holder of the global policy capability.
+    let wide = crate::policy_scope_grant::current().is_some();
     let id_param = || -> Result<String, String> {
         let id = params
             .get("id")
@@ -4952,17 +7221,20 @@ async fn policy_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 .and_then(Value::as_str)
                 .ok_or("item.body is required")?
                 .to_string();
-            if let Some(problem) = save_shape_problem(fm) {
-                return Err(problem);
+            if !wide {
+                if let Some(problem) = save_shape_problem(fm) {
+                    return Err(problem);
+                }
             }
             // The id and any external source file are checked like every caller's.
             let id = checked_caller_paths(&store, kind, fm).await?;
             let existing = managed_item(&store, kind, &id).await?;
             if let Some(existing) = &existing {
-                writable_project_item(kind, &id, existing)?;
+                writable_project_item(kind, &id, existing, wide)?;
             }
+            let scope = save_scope(kind, &id, fm, existing.as_ref(), wide)?;
             let mut fm = fm.clone();
-            fm["scope"] = json!("project");
+            fm["scope"] = json!(scope);
             let saved = match kind {
                 PolicyKind::Rule => {
                     let fm: RuleFrontmatter = serde_json::from_value(fm)
@@ -4982,6 +7254,7 @@ async fn policy_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
             } else {
                 "created"
             };
+            audit_wide_change(ax, kind, &id, &scope, "saved").await;
             Ok(json!({
                 "text": format!("{label} {id} {verb}"),
                 "ok": true,
@@ -4999,7 +7272,7 @@ async fn policy_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
             let existing = managed_item(&store, kind, &id)
                 .await?
                 .ok_or_else(|| format!("{label} not found: {id}"))?;
-            writable_project_item(kind, &id, &existing)?;
+            writable_project_item(kind, &id, &existing, wide)?;
             // Same steps as PolicyStore::set_enabled, but for this kind only:
             // a rule and a skill may share an id.
             let saved = match kind {
@@ -5031,6 +7304,7 @@ async fn policy_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 }
             };
             let state = if enabled { "enabled" } else { "disabled" };
+            audit_wide_change(ax, kind, &id, &existing.scope, state).await;
             Ok(json!({
                 "text": format!("{label} {id} {state}"),
                 "ok": true,
@@ -5044,7 +7318,7 @@ async fn policy_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
             let existing = managed_item(&store, kind, &id)
                 .await?
                 .ok_or_else(|| format!("{label} not found: {id}"))?;
-            writable_project_item(kind, &id, &existing)?;
+            writable_project_item(kind, &id, &existing, wide)?;
             let removed = match kind {
                 PolicyKind::Rule => store.delete_rule(&id).await,
                 PolicyKind::Skill => store.delete_skill(&id).await,
@@ -5053,6 +7327,7 @@ async fn policy_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
             if !removed {
                 return Err(format!("{label} not found: {id}"));
             }
+            audit_wide_change(ax, kind, &id, &existing.scope, "deleted").await;
             Ok(json!({
                 "text": format!("{label} {id} deleted"),
                 "ok": true,
@@ -5078,6 +7353,106 @@ const MEMORY_FILTER_MAX_CHARS: usize = 200;
 
 /// `ax_memory_manage` actions that change a memory. The rest only read.
 pub const MEMORY_MANAGE_WRITE_ACTIONS: &[&str] = &["update", "set_enabled", "forget"];
+/// `ax_project_memory` actions that change a note.
+pub const PROJECT_MEMORY_WRITE_ACTIONS: &[&str] = &["set", "append", "delete"];
+
+/// Project memory (`.ax/memory/`): the index and one note per topic that
+/// every preflight reads. list, get, preflight (what a prompt would get), set,
+/// append (a dated line), delete.
+fn project_memory_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
+    project_memory_call(ax.project_root(), &params)
+}
+
+/// `ax_project_memory` for the project at `root`; `ax notes` gives the same answers.
+pub fn project_memory_call(root: &Path, params: &Value) -> Result<Value, String> {
+    use ax_memory::project_notes as notes;
+    let root = root.to_path_buf();
+    let text = |key: &str| {
+        params
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
+    let topic = text("topic");
+    let need_topic = || {
+        if topic.trim().is_empty() {
+            Err("give topic".to_string())
+        } else {
+            Ok(())
+        }
+    };
+    match params
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("list")
+    {
+        "list" => {
+            let all = notes::list(&root);
+            let listing = if all.is_empty() {
+                format!(
+                    "No project memory yet. Add a note with action=set; it is kept in {}/.",
+                    notes::NOTES_DIR
+                )
+            } else {
+                notes::index_text(&all)
+            };
+            Ok(json!({
+                "text": listing,
+                "folder": notes::notes_dir(&root).display().to_string(),
+                "budgetChars": notes::PREFLIGHT_BUDGET_CHARS,
+                "count": all.len(),
+                "notes": all.iter().map(|n| json!({
+                    "topic": n.topic, "description": n.description, "updated": n.updated, "chars": n.chars,
+                })).collect::<Vec<_>>(),
+            }))
+        }
+        "get" => {
+            need_topic()?;
+            match notes::get(&root, &topic)? {
+                Some(note) => Ok(
+                    json!({ "text": format!("# {}\n{}\n\n{}", note.topic, note.description, note.body), "note": note }),
+                ),
+                None => Err(format!("No project memory note \"{topic}\".")),
+            }
+        }
+        "preflight" => {
+            let block =
+                notes::preflight_block(&root, &text("prompt"), notes::PREFLIGHT_BUDGET_CHARS);
+            Ok(
+                json!({ "text": if block.is_empty() { "No project memory yet.".to_string() } else { block.clone() }, "block": block, "budgetChars": notes::PREFLIGHT_BUDGET_CHARS, "picks": notes::preflight_picks(&root, &text("prompt"), notes::PREFLIGHT_BUDGET_CHARS) }),
+            )
+        }
+        "set" => {
+            need_topic()?;
+            let note = notes::set(&root, &topic, &text("body"), &text("description"))?;
+            Ok(
+                json!({ "text": format!("Saved project memory note {} ({} characters).", note.topic, note.chars), "note": note }),
+            )
+        }
+        "append" => {
+            need_topic()?;
+            let line = text("body");
+            if line.trim().is_empty() {
+                return Err("give body: the line to add".into());
+            }
+            let note = notes::append(&root, &topic, &line, &text("description"))?;
+            Ok(
+                json!({ "text": format!("Added to project memory note {}.", note.topic), "note": note }),
+            )
+        }
+        "delete" => {
+            need_topic()?;
+            let gone = notes::delete(&root, &topic)?;
+            Ok(
+                json!({ "text": if gone { format!("Deleted project memory note {topic}.") } else { format!("No project memory note \"{topic}\".") }, "deleted": gone }),
+            )
+        }
+        other => Err(format!(
+            "unknown action {other}: list, get, preflight, set, append or delete"
+        )),
+    }
+}
 
 fn page_params(params: &Value) -> Result<(usize, usize), String> {
     let number = |key: &str, default: u64| -> Result<u64, String> {
@@ -5153,6 +7528,23 @@ fn memory_list_row(row: &ax_memory::MemoryRow, session: Option<&String>) -> Valu
     });
     if let Some(session) = known_session(session) {
         item["sessionId"] = json!(session);
+    }
+    // A turn kept from a wrapped message (a relay, a wake, a task notification) is
+    // titled and summarised by its human text, at read time: the row is not changed.
+    if row.kind == "turn" {
+        let opened = ax_usage::envelope::unwrap(&row.body);
+        if let Some(kind) = opened.kind {
+            item["envelope"] = json!(kind.label());
+            if !opened.text.is_empty() {
+                item["summary"] = json!(memory_summary(&opened.text));
+            }
+        }
+        let title = ax_usage::envelope::clean_title(&row.body, 120)
+            .or_else(|| ax_usage::envelope::clean_title(&row.title, 120))
+            .or_else(|| opened.kind.map(|k| format!("{} message", k.label())));
+        if let Some(title) = title.filter(|t| *t != row.title) {
+            item["title"] = json!(title);
+        }
     }
     item
 }
@@ -5258,7 +7650,7 @@ async fn memory_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
     let action = params
         .get("action")
         .and_then(Value::as_str)
-        .ok_or("action is required: list, get, update, set_enabled or forget")?;
+        .ok_or("action is required: list, get, cleanup, update, set_enabled or forget")?;
     let pool = ax.db_pool();
     match action {
         "list" => {
@@ -5424,6 +7816,79 @@ async fn memory_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 "enabled": enabled,
             }))
         }
+        "cleanup" => {
+            // Suggestions only: what was not consulted for long. Removing one is a
+            // separate forget the owner confirms (AX Admin, Memory, Clean up).
+            let idle_days = match params.get("idleDays") {
+                None | Some(Value::Null) => ax_usage::history_use::DEFAULT_IDLE_DAYS,
+                Some(v) => v
+                    .as_i64()
+                    .filter(|d| (0..=36_500).contains(d))
+                    .ok_or("idleDays must be a whole number of days, 0 to 36500")?,
+            };
+            let limit = match params.get("limit") {
+                None | Some(Value::Null) => 50,
+                Some(v) => v
+                    .as_u64()
+                    .filter(|n| (1..=500).contains(n))
+                    .ok_or("limit must be 1 to 500")? as usize,
+            };
+            let filter = memory_list_filter(&params)?;
+            let (rows, _) = ax_memory::list_filtered(pool, &filter, 100_000, 0)
+                .await
+                .map_err(|e| e.to_string())?;
+            let candidates: Vec<ax_usage::history_use::CleanupCandidate> = rows
+                .iter()
+                .map(|row| ax_usage::history_use::CleanupCandidate {
+                    id: row.id.clone(),
+                    title: row.title.clone(),
+                    created: row.created_at,
+                })
+                .collect();
+            let suggestions = ax_usage::history_use::cleanup_suggestions(
+                ax.project_root(),
+                ax_usage::history_use::UseKind::Memory,
+                &candidates,
+                idle_days,
+                limit,
+            )
+            .await?;
+            let kinds: std::collections::HashMap<&str, &str> = rows
+                .iter()
+                .map(|row| (row.id.as_str(), row.kind.as_str()))
+                .collect();
+            let suggestions: Vec<Value> = suggestions
+                .into_iter()
+                .map(|s| {
+                    let mut v = json!(s);
+                    v["memoryKind"] = json!(kinds.get(s.id.as_str()).copied().unwrap_or(""));
+                    v
+                })
+                .collect();
+            let mut text = if suggestions.is_empty() {
+                format!("Every memory was consulted in the last {idle_days} days.")
+            } else {
+                format!(
+                    "{} memories not consulted in {idle_days} days or more, longest first. Nothing is removed: forget one to remove it.\n",
+                    suggestions.len()
+                )
+            };
+            for s in &suggestions {
+                text.push_str(&format!(
+                    "- {} ({}): {} days, {} uses\n",
+                    s["title"].as_str().unwrap_or(""),
+                    s["id"].as_str().unwrap_or(""),
+                    s["idleDays"],
+                    s["uses"]
+                ));
+            }
+            Ok(json!({
+                "text": text,
+                "idleDays": idle_days,
+                "considered": rows.len(),
+                "suggestions": suggestions,
+            }))
+        }
         "forget" => {
             let id = memory_id_param(&params)?;
             // Purge, not a plain delete: the memory's cues, links and vectors go too,
@@ -5434,6 +7899,12 @@ async fn memory_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
             if !purged {
                 return Err(format!("memory not found: {id}"));
             }
+            ax_usage::history_use::forget_use(
+                ax.project_root(),
+                ax_usage::history_use::UseKind::Memory,
+                &id,
+            )
+            .await;
             let caches = clear_reply_caches_after_purge(ax.project_root()).await;
             Ok(json!({
                 "text": format!("Memory {id} forgotten."),
@@ -5444,14 +7915,21 @@ async fn memory_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
             }))
         }
         other => Err(format!(
-            "unknown action {other}: use list, get, update, set_enabled or forget"
+            "unknown action {other}: use list, get, cleanup, update, set_enabled or forget"
         )),
     }
 }
 
 /// Unix seconds (working-context rows) as Unix milliseconds, like every other time here.
-fn seconds_to_ms(seconds: i64) -> i64 {
-    seconds.saturating_mul(1000)
+/// A stored time in milliseconds. Most rows hold seconds; turn memories hold
+/// milliseconds already (a value past the year 5138 in seconds), and stay as they are.
+fn seconds_to_ms(stored: i64) -> i64 {
+    const ALREADY_MS: i64 = 100_000_000_000;
+    if stored >= ALREADY_MS {
+        stored
+    } else {
+        stored.saturating_mul(1000)
+    }
 }
 
 /// Turns returned by `ax_sessions get`, newest first.
@@ -5499,7 +7977,7 @@ fn session_turns_json(
                 item["endedAt"] = json!(turn.last_at_ms);
             }
             if let Some(title) = &turn.title {
-                item["summary"] = json!(title);
+                put_turn_summary(&mut item, title);
             }
             if turn.context_tokens > 0 {
                 item["contextTokens"] = json!(turn.context_tokens);
@@ -5631,7 +8109,7 @@ fn cli_turns_json(turns: &[ax_usage::CliTurn]) -> Vec<Value> {
                 item["failed"] = json!(true);
             }
             if !turn.summary.is_empty() {
-                item["summary"] = json!(turn.summary);
+                put_turn_summary(&mut item, &turn.summary);
             }
             item
         })
@@ -5718,6 +8196,37 @@ fn session_filter(params: &Value) -> Result<ax_usage::SessionFilter, String> {
         since_ms: time("since")?,
         until_ms: time("createdBefore")?,
     })
+}
+
+/// The lowercased words of `ax_sessions list` `text`; empty when it is not given.
+fn session_words(params: &Value) -> Vec<String> {
+    params
+        .get("text")
+        .and_then(Value::as_str)
+        .map(|t| t.split_whitespace().map(str::to_lowercase).collect())
+        .unwrap_or_default()
+}
+
+/// Whether every word is in the session's id, objective, title, agent or source.
+fn session_has_words(
+    words: &[String],
+    id: &str,
+    stored: Option<&ax_usage::StoredWorkingContext>,
+    record: &ax_usage::SessionRecord,
+) -> bool {
+    if words.is_empty() {
+        return true;
+    }
+    let hay = format!(
+        "{} {} {} {} {}",
+        id,
+        stored.map(|s| s.context.objective.as_str()).unwrap_or(""),
+        record.title.as_deref().unwrap_or(""),
+        record.agent.as_deref().unwrap_or(""),
+        record.source
+    )
+    .to_lowercase();
+    words.iter().all(|w| hay.contains(w.as_str()))
 }
 
 /// Specs and plans each session is linked to in the project database: explicit links,
@@ -5830,7 +8339,7 @@ fn registry_turns_json(turns: &[ax_usage::TurnRecord]) -> Vec<Value> {
                 item["failed"] = json!(true);
             }
             if !turn.prompt_summary.is_empty() {
-                item["summary"] = json!(turn.prompt_summary);
+                put_turn_summary(&mut item, &turn.prompt_summary);
             }
             if let Some(memory) = &turn.memory_id {
                 item["memoryId"] = json!(memory);
@@ -5843,6 +8352,92 @@ fn registry_turns_json(turns: &[ax_usage::TurnRecord]) -> Vec<Value> {
             item
         })
         .collect()
+}
+
+/// A title, objective or request as people read it: the human text without
+/// envelopes (`<relay>`, `<wake>`, `<task-notification>`, …), one line, cut at a word.
+/// Empty when it holds no words of its own (also an old row that stored only a tag).
+fn readable_line(text: &str) -> String {
+    ax_usage::envelope::clean_title(text, 160).unwrap_or_default()
+}
+
+/// A turn's `summary` as clean text, its envelope as `envelope` ("Coordinator",
+/// "Task update", …) and the stored form as `raw` when the two differ.
+fn put_turn_summary(item: &mut Value, stored: &str) {
+    let clean = ax_usage::clean_summary(stored);
+    if let Some(kind) = ax_usage::envelope::unwrap(stored).kind {
+        item["envelope"] = json!(kind.label());
+    }
+    if clean != stored.trim() {
+        item["raw"] = json!(stored);
+    }
+    item["summary"] = json!(clean);
+}
+
+/// Each session's first real ask, for one whose stored title is only an envelope:
+/// its first turn when that holds words of its own, else the earliest turn memory's
+/// ask (a relay's cited user message: memories keep the whole prompt), else the
+/// first later turn with words.
+async fn first_real_asks(
+    root: &std::path::Path,
+    pool: &sqlx::SqlitePool,
+    session_ids: &[String],
+) -> std::collections::HashMap<String, String> {
+    let turns = ax_usage::first_asks(root, session_ids)
+        .await
+        .unwrap_or_default();
+    let memories = first_turn_memory_asks(pool, session_ids).await;
+    pick_first_asks(session_ids, &turns, &memories)
+}
+
+fn pick_first_asks(
+    session_ids: &[String],
+    turns: &std::collections::HashMap<String, (bool, String)>,
+    memories: &std::collections::HashMap<String, String>,
+) -> std::collections::HashMap<String, String> {
+    session_ids
+        .iter()
+        .filter_map(|id| {
+            let turn = turns.get(id);
+            turn.filter(|(first, _)| *first)
+                .map(|(_, t)| t.clone())
+                .or_else(|| memories.get(id).cloned())
+                .or_else(|| turn.map(|(_, t)| t.clone()))
+                .map(|t| (id.clone(), t))
+        })
+        .collect()
+}
+
+/// The ask of each session's earliest turn memory that holds one, unwrapped: a
+/// relay's cited user message, a wake's message. Turn memories keep the whole
+/// prompt, where the registry kept only its first line.
+async fn first_turn_memory_asks(
+    pool: &sqlx::SqlitePool,
+    session_ids: &[String],
+) -> std::collections::HashMap<String, String> {
+    let mut out = std::collections::HashMap::new();
+    if session_ids.is_empty() {
+        return out;
+    }
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT session_id, body FROM memories
+         WHERE kind = 'turn' AND session_id IN (SELECT value FROM json_each(?1))
+         ORDER BY session_id, created_at, id",
+    )
+    .bind(serde_json::to_string(session_ids).unwrap_or_else(|_| "[]".into()))
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    for (session, body) in rows {
+        if out.contains_key(&session) {
+            continue;
+        }
+        let request = body.split("\n\nOutcome: ").next().unwrap_or(&body);
+        if let Some(title) = ax_usage::envelope::clean_title(request, 80) {
+            out.insert(session, title);
+        }
+    }
+    out
 }
 
 /// Registry fields shared by a list row and `get`.
@@ -5863,7 +8458,12 @@ fn put_registry_fields(
     if let Some(done) = record.completed_at_ms {
         item["completedAt"] = json!(done);
     }
-    if let Some(title) = &record.title {
+    if let Some(title) = record
+        .title
+        .as_deref()
+        .map(readable_line)
+        .filter(|t| !t.is_empty())
+    {
         item["title"] = json!(title);
     }
     if let Some(chat) = &record.external_chat_id {
@@ -5874,6 +8474,28 @@ fn put_registry_fields(
     }
     if record.agent.is_some() && item.get("agent").is_none() {
         item["agent"] = json!(record.agent);
+    }
+    // A recovered session was rebuilt from older stores. What those stores never
+    // held is named, so an absent field reads as "not recorded", not as unknown.
+    if record.origin == "recovered" {
+        let mut missing: Vec<&str> = Vec::new();
+        if item.get("agent").is_none_or(Value::is_null) {
+            missing.push("agent");
+        }
+        if record.external_chat_id.is_none() {
+            missing.push("externalChatId");
+        }
+        let shown_turns = item
+            .get("turnCount")
+            .or_else(|| item.get("turns"))
+            .and_then(Value::as_i64)
+            .unwrap_or(record.turn_count);
+        if shown_turns == 0 {
+            missing.push("turns");
+        }
+        if !missing.is_empty() {
+            item["notRecorded"] = json!(missing);
+        }
     }
     let mut specs: std::collections::BTreeSet<String> =
         links.map(|l| l.0.clone()).unwrap_or_default();
@@ -6011,6 +8633,8 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             // The registry holds every session from its creation on, completed ones too;
             // the older stores are merged in so nothing listed before disappears.
             let filter = session_filter(&params)?;
+            // `text`: every word must be in the session's id, objective, title, agent or source.
+            let words = session_words(&params);
             let registry =
                 ax_usage::list_sessions(&root, &ax_usage::SessionFilter::default()).await?;
             let records: std::collections::HashMap<&str, &ax_usage::SessionRecord> = registry
@@ -6039,6 +8663,7 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                     }
                 };
                 session_passes(record, &filter, links.get(&m.id))
+                    && session_has_words(&words, &m.id, m.stored, record)
             })
             .collect();
             let total = merged.len();
@@ -6073,12 +8698,15 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             let page_ids: Vec<String> = page.iter().map(|entry| entry.id.clone()).collect();
             let mut activities = ax_usage::session_activity_many(&root, &page_ids).await?;
             let call_lists = ax_usage::session_calls_many(&page_ids).await?;
+            // Titles for sessions whose stored title is only an envelope (`<relay …>`):
+            // the first turn with words of its own, else the earliest turn memory's ask.
+            let first_asks = first_real_asks(&root, pool, &page_ids).await;
             for entry in page {
                 let ctx = entry.stored.map(|row| &row.context).unwrap_or(&empty);
                 let memories = memory_counts.get(&entry.id).copied().unwrap_or(0);
                 let mut item = json!({
                     "id": entry.id,
-                    "objective": ctx.objective,
+                    "objective": readable_line(&ctx.objective),
                     "updatedAt": entry.last_ms,
                     "notes": entry.stored.is_some(),
                     "counts": {
@@ -6138,9 +8766,17 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                     registered.is_some(),
                     links.get(&entry.id),
                 );
-                // A provisional title: the first prompt the MCP hook recorded.
+                // A provisional title: the first real ask of a recorded turn or turn memory,
+                // else the first prompt the MCP hook recorded. Never a tag.
                 if item.get("title").is_none() {
-                    if let Some(title) = mcp_turns.last().and_then(|t| t.title.clone()) {
+                    let title = first_asks.get(&entry.id).cloned().or_else(|| {
+                        mcp_turns
+                            .last()
+                            .and_then(|t| t.title.as_deref())
+                            .map(readable_line)
+                            .filter(|t| !t.is_empty())
+                    });
+                    if let Some(title) = title {
                         item["title"] = json!(title);
                     }
                 }
@@ -6148,8 +8784,9 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 if !warnings.is_empty() {
                     item["warnings"] = json!(warnings);
                 }
-                let objective = if !ctx.objective.is_empty() {
-                    ctx.objective.as_str()
+                let clean_objective = readable_line(&ctx.objective);
+                let objective = if !clean_objective.is_empty() {
+                    clean_objective.as_str()
                 } else {
                     item.get("title")
                         .and_then(Value::as_str)
@@ -6233,7 +8870,7 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 .max(newest_memory);
             let mut session = json!({
                 "id": id,
-                "objective": ctx.objective,
+                "objective": readable_line(&ctx.objective),
                 "facts": ctx.facts,
                 "files": ctx.files,
                 "symbols": ctx.symbols,
@@ -6265,14 +8902,14 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                     call
                 })
                 .collect();
-            let mut text = format!(
-                "Session {id}\nObjective: {}\n",
-                if ctx.objective.is_empty() {
-                    "(none)"
+            let mut text = format!("Session {id}\nObjective: {}\n", {
+                let clean = readable_line(&ctx.objective);
+                if clean.is_empty() {
+                    "(none)".to_string()
                 } else {
-                    ctx.objective.as_str()
+                    clean
                 }
-            );
+            });
             for (label, items) in [
                 ("Decisions", &ctx.decisions),
                 ("Open questions", &ctx.open_questions),
@@ -6319,7 +8956,18 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             let links = session_spec_links(pool).await;
             put_registry_fields(&mut session, record, registered.is_some(), links.get(&id));
             if session.get("title").is_none() {
-                if let Some(title) = all_turns.last().and_then(|t| t.title.clone()) {
+                let ids = [id.clone()];
+                let title = first_real_asks(&root, pool, &ids)
+                    .await
+                    .remove(&id)
+                    .or_else(|| {
+                        all_turns
+                            .last()
+                            .and_then(|t| t.title.as_deref())
+                            .map(readable_line)
+                            .filter(|t| !t.is_empty())
+                    });
+                if let Some(title) = title {
                     session["title"] = json!(title);
                 }
             }
@@ -6370,20 +9018,33 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 .and_then(Value::as_str)
                 .ok_or("id is required")?;
             let id = session_id_checked(id)?.to_string();
+            let at = match (action, checkpoint_turn(&params)) {
+                ("resume", Some(turn)) => Some(ax_usage::checkpoint(&root, &id, turn).await?),
+                _ => None,
+            };
             let (record, changed) = if action == "end" {
                 ax_usage::end_session(&root, &id).await?
             } else {
                 ax_usage::resume_session(&root, &id).await?
             };
-            Ok(json!({
-                "text": format!(
-                    "Session {id} is {}{}. Notes, turns and memories are kept.",
-                    record.status.as_str(),
-                    if changed { "" } else { " (no change)" }
-                ),
+            let mut text = format!(
+                "Session {id} is {}{}. Notes, turns and memories are kept.",
+                record.status.as_str(),
+                if changed { "" } else { " (no change)" }
+            );
+            let mut reply = json!({
                 "changed": changed,
                 "session": ax_usage::session_json(&record),
-            }))
+            });
+            if let Some(at) = at {
+                text.push_str(&format!(
+                    " Resumed at turn {}.",
+                    at["turnId"].as_str().unwrap_or_default()
+                ));
+                reply["checkpoint"] = at;
+            }
+            reply["text"] = json!(text);
+            Ok(reply)
         }
         "doctor" => recovery_json(&ax_usage::session_doctor(&root, Some(pool)).await?),
         "repair" => {
@@ -6819,12 +9480,55 @@ fn memory_filter_from_params(params: &Value) -> ax_memory::MemoryFilter {
         file: text("file"),
         symbol: text("symbol"),
         kind: text("kind"),
-        since: params.get("since").and_then(Value::as_i64),
+        since: params
+            .get("since")
+            .and_then(Value::as_i64)
+            .or_else(|| period_ms(params.get("since"), true)),
         until: params
             .get("as_of")
             .and_then(Value::as_i64)
-            .or_else(|| params.get("until").and_then(Value::as_i64)),
+            .or_else(|| params.get("until").and_then(Value::as_i64))
+            .or_else(|| period_ms(params.get("until"), false))
+            // A named `since` without `until` means that period ("last week").
+            .or_else(|| {
+                params
+                    .get("until")
+                    .is_none()
+                    .then(|| period_end(params.get("since")))
+                    .flatten()
+            }),
     }
+}
+
+fn wall_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+/// A date (YYYY-MM-DD) or a named period in English or Dutch as Unix ms:
+/// its start for `since`, its end for `until`.
+fn period_ms(value: Option<&Value>, start: bool) -> Option<i64> {
+    let text = value?.as_str()?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let now = wall_ms();
+    if start {
+        ax_memory::named_period(text, now).map(|(from, _)| from)
+    } else {
+        ax_memory::period_until(text, now)
+    }
+}
+
+/// The end of a named `since` period ("last week" ends last Sunday); a plain
+/// date has none.
+fn period_end(value: Option<&Value>) -> Option<i64> {
+    let text = value?.as_str()?.trim();
+    if text.is_empty() || ax_memory::parse_since(text).is_some() {
+        return None;
+    }
+    ax_memory::named_period(text, wall_ms()).map(|(_, end)| end)
 }
 
 /// One compact line for a node: `qualifiedName — file:start-end (Kind)`.
@@ -7010,6 +9714,7 @@ fn format_node_signatures(result: &ax_types::ExploreResult) -> String {
     out
 }
 
+#[cfg(test)]
 const CONTEXT_CACHE_LINE: &str = "## Context tools\n\nUse `ax_expand` with a cache ID and optional character offset to recover large replies; `ax_node` returns one symbol. Use `fresh: true` to rerun graph queries after context loss. Record decisions with `ax_session`; pass `known_context` only if you still hold that snapshot. After compaction or reset, retrieve missing rules with `ax_rules` and skills with `ax_skill`. Never assume an earlier delivery is still in the client context.";
 
 pub fn server_instructions(has_policy: bool) -> String {
@@ -7026,6 +9731,9 @@ pub fn server_instructions(has_policy: bool) -> String {
         ax_policy::instructions::Transport::Mcp,
     ));
     s.push_str("\n\n");
+    s.push_str(
+        "Answer model: when ax_preflight returns <ax_model_pending job=...> (no rules yet), tell the user in one line that ax is still searching and they can say skip; keep your turn and call ax_preflight {\"modelJob\": job, \"choice\": \"wait\"} again while it says still running (up to 7 s per call), or \"choice\": \"skip\" when the user says skip. modelWaitMs (0-7000) sets the quick wait.\n\n",
+    );
     if has_policy {
         s.push_str(
             "This project has team policy: apply CRITICAL rules before editing; do not Read or Grep .ax/policy/ on disk (policy is delivered in ax_preflight inject only); call ax_guard before Write/Delete when CRITICAL rules exist.\n\n",
@@ -7043,6 +9751,7 @@ pub fn server_instructions(has_policy: bool) -> String {
     ));
     s.push_str(
         "\n\n\
+         Project intelligence: preflight's earlier_work section shows what earlier turns did on the prompt's topic (turns, commits, decisions, the note, artifacts). At the end of a turn store what matters in the right layer (skill capture): a decision, fix or convention with ax_remember and a trigger; topic knowledge or a user preference in a project note (ax_project_memory); a phase outcome as a dated line in that note; a plan or report as a versioned artifact (ax_artifact). Never store trivia or secrets. `ax intel proposals` lists the memories ax proposes.\n\n\
          Context cache: an oversized graph reply keeps its head inline and ends with a footer id; other oversized replies become a short stub with an id. Call ax_expand with that id to read the rest. ax_stash stores a chat slice or another tool result the same way. Call ax_cache_status at any time for context-cache and file-token-cache counts (no bodies). Preflight lists recent ids and memory titles, not bodies. This is not a dump of the memory vault.\n\n\
          Conversation cache: A repeated graph call in this conversation returns a short `[ax cache hit]` reference; the answer is already in your context or in ax_expand with its id. Read <ax_session_context> in preflight before searching again; pass fresh: true to force a new query. Editing a cited file invalidates the entry.\n\n\
          Working context: Record a durable fact, file, symbol, decision, or open question with `ax_session` (actions add, update, compact, clear). Preflight shows `<ax_working_context>`; pass its hash as known_context and an unchanged snapshot comes back as one line. Pass the `session` id from `<ax_chat>` to every ax call in this chat; a preflight without it starts a new chat. A changed index marks it stale; compact confirms the notes against the current index.\n\n\
@@ -7982,8 +10691,53 @@ async fn intelligence_tool(ax: &mut Ax, params: Value) -> Result<Value, String> 
         .await
 }
 
+/// Today as `YYYY-MM-DD` (UTC).
+fn today_ymd() -> String {
+    let days = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() / 86_400)
+        .unwrap_or(0) as i64;
+    // Civil from days (Howard Hinnant).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_wrapped_turn_summary_reads_clean_with_its_envelope_and_raw_form() {
+        let mut item = json!({});
+        put_turn_summary(&mut item, "<task-notification>\n<summary>Background command \"Run e2e\" completed</summary>\n</task-notification>");
+        assert_eq!(item["summary"], "Background command \"Run e2e\" completed");
+        assert_eq!(item["envelope"], "Task update");
+        assert!(item["raw"]
+            .as_str()
+            .unwrap()
+            .starts_with("<task-notification>"));
+        let mut tag_only = json!({});
+        put_turn_summary(&mut tag_only, "<relay from=\"coordinator\" session=\"[redacted]\" current-time=\"2026-12-12T14:08:15Z\">");
+        assert_eq!(tag_only["summary"], "Coordinator message");
+        assert_eq!(tag_only["envelope"], "Coordinator");
+        let mut plain = json!({});
+        put_turn_summary(&mut plain, "Fix the login");
+        assert_eq!(plain["summary"], "Fix the login");
+        assert!(plain.get("raw").is_none() && plain.get("envelope").is_none());
+        assert_eq!(
+            readable_line("<wake reason=\"x\"><message from=\"human\">Status</message></wake>"),
+            "Status"
+        );
+        assert_eq!(readable_line("https://example.org/a"), "");
+    }
+
     use super::*;
 
     /// P12: a remote training dry run names no local path.
@@ -8270,6 +11024,30 @@ mod tests {
     }
 
     #[test]
+    fn only_a_question_about_what_was_said_gets_the_chat_answer() {
+        assert!(asks_what_was_said(
+            "wat heb ik je gevraagd over de embedding-modellen"
+        ));
+        assert!(!asks_what_was_said(
+            "wat heb ik aan ax gedaan? noem de belangrijkste onderwerpen"
+        ));
+    }
+
+    #[test]
+    fn a_question_about_merged_pull_requests_is_known() {
+        assert!(asks_merged_pull_requests(
+            "Welke pull requests van ax zijn er op main gemerged? Noem de PR-nummers."
+        ));
+        assert!(asks_merged_pull_requests("which PRs were merged"));
+        assert!(!asks_merged_pull_requests(
+            "wat heb ik gedaan aan de merge-logica"
+        ));
+        assert!(!asks_merged_pull_requests(
+            "hoe gaan we om met pull requests"
+        ));
+    }
+
+    #[test]
     fn preflight_tool_schema_includes_project_path() {
         let schema = preflight_tool()["inputSchema"].clone();
         let props = schema["properties"].clone();
@@ -8384,6 +11162,54 @@ mod tests {
 
     /// A typo in `core_tools()` would silently advertise nothing. Pin every core
     /// name to a tool that actually exists in the catalog.
+    #[test]
+    fn files_table_names_folders_and_languages_once() {
+        let file = |path: &str, language, errors| ax_types::FileRecord {
+            path: path.to_string(),
+            content_hash: "0123456789abcdef0123456789abcdef".to_string(),
+            language,
+            size: 10,
+            modified_at: 1,
+            indexed_at: 2,
+            node_count: 3,
+            errors,
+        };
+        let problem = ax_types::ExtractionError {
+            message: "bad".to_string(),
+            file_path: None,
+            line: Some(4),
+            column: None,
+            severity: ax_types::ExtractionSeverity::Error,
+            code: None,
+        };
+        let v = files_table(&[
+            file("src/a.rs", ax_types::Language::Rust, None),
+            file("src\\b.rs", ax_types::Language::Rust, Some(vec![problem])),
+            file("top.ts", ax_types::Language::Typescript, Some(vec![])),
+        ]);
+        assert_eq!(v["dirs"], json!(["src", ""]));
+        assert_eq!(v["languages"], json!(["rust", "typescript"]));
+        assert_eq!(
+            v["rows"][0],
+            json!([0, "a.rs", 0, 10, 3, 1, 2, "0123456789abcdef"])
+        );
+        assert_eq!(v["rows"][1][1], "b.rs");
+        assert_eq!(
+            v["rows"][2],
+            json!([1, "top.ts", 1, 10, 3, 1, 2, "0123456789abcdef"])
+        );
+        assert_eq!(v["errors"]["1"][0]["message"], "bad");
+        assert!(v["errors"].get("2").is_none());
+        assert_eq!(
+            v["columns"].as_array().unwrap().len(),
+            v["rows"][0].as_array().unwrap().len()
+        );
+        assert!(v["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("3 indexed files in 2 folders, 1 with"));
+    }
+
     #[test]
     fn exclusions_report_lists_sources_with_their_file() {
         let dir = std::env::temp_dir().join(format!("ax-exclusions-{}", std::process::id()));
@@ -8837,6 +11663,254 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn recall_counts_its_memories_and_cleanup_suggests_the_unconsulted_without_removing() {
+        let _env = crate::test_env::shared().await;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lib.rs"), "pub fn f() {}\n").unwrap();
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+        let mut ids = Vec::new();
+        for (title, body) in [
+            ("Zebra tokens decision", "We store zebra tokens per tenant."),
+            (
+                "Unrelated walrus note",
+                "The walrus importer runs at night.",
+            ),
+        ] {
+            let out = ToolHandler::call_tool(
+                &mut ax,
+                "ax_remember",
+                json!({ "title": title, "body": body, "kind": "decision" }),
+            )
+            .await
+            .unwrap();
+            let id = out["id"]
+                .as_str()
+                .or_else(|| out["memory"]["id"].as_str())
+                .unwrap_or_else(|| panic!("no id in {out}"))
+                .to_string();
+            ids.push(id);
+        }
+        let recalled =
+            ToolHandler::call_tool(&mut ax, "ax_recall", json!({ "query": "zebra tokens" }))
+                .await
+                .unwrap();
+        assert!(
+            recalled["inject"].as_str().unwrap().contains("Zebra"),
+            "{recalled}"
+        );
+
+        let pool = ax_usage::open_project_pool(ax.project_root())
+            .await
+            .unwrap();
+        let project = ax_usage::project_scope(ax.project_root());
+        let stats = ax_usage::history_use::use_stats_in(
+            &pool,
+            &project,
+            ax_usage::history_use::UseKind::Memory,
+            &ids,
+        )
+        .await
+        .unwrap();
+        assert_eq!(stats.get(&ids[0]).map(|s| s.uses), Some(1), "{stats:?}");
+        assert!(!stats.contains_key(&ids[1]));
+
+        // Suggestions only: the never-consulted memory comes first, and both stay.
+        let cleanup = ToolHandler::call_tool(
+            &mut ax,
+            "ax_memory_manage",
+            json!({ "action": "cleanup", "idleDays": 0, "scope": "kept" }),
+        )
+        .await
+        .unwrap();
+        let order: Vec<&str> = cleanup["suggestions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(order, [ids[1].as_str(), ids[0].as_str()], "{cleanup}");
+        assert_eq!(cleanup["suggestions"][1]["uses"], 1);
+        assert!(ax_memory::get(ax.db_pool(), &ids[1])
+            .await
+            .unwrap()
+            .is_some());
+        let none = ToolHandler::call_tool(
+            &mut ax,
+            "ax_memory_manage",
+            json!({ "action": "cleanup", "scope": "kept" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            none["suggestions"],
+            json!([]),
+            "fresh memories are not suggested"
+        );
+        assert!(ToolHandler::call_tool(
+            &mut ax,
+            "ax_memory_manage",
+            json!({ "action": "cleanup", "idleDays": -1 }),
+        )
+        .await
+        .is_err());
+
+        // Forgetting a memory forgets its use.
+        ToolHandler::call_tool(
+            &mut ax,
+            "ax_memory_manage",
+            json!({ "action": "forget", "id": ids[0] }),
+        )
+        .await
+        .unwrap();
+        let after = ax_usage::history_use::use_stats_in(
+            &pool,
+            &project,
+            ax_usage::history_use::UseKind::Memory,
+            &ids,
+        )
+        .await
+        .unwrap();
+        assert!(after.is_empty(), "{after:?}");
+    }
+
+    /// A coordinator chat: every prompt is a relay, so the registry kept only
+    /// `<relay from="coordinator" …>` as its title. It is named by the person's
+    /// first cited message, never by the tag, and never left without a title.
+    #[tokio::test]
+    async fn a_session_whose_every_prompt_is_a_relay_is_named_by_the_first_ask() {
+        let _env = crate::test_env::shared().await;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lib.rs"), "pub fn f() {}\n").unwrap();
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+        let id = "f2b2be56-relay-only-chat";
+        ax_usage::register_session(
+            dir.path(),
+            ax_usage::RegisterSession {
+                session_id: id.into(),
+                source: "hook".into(),
+                title: Some(r#"<relay from="coordinator" session="[redacted]" current-time="2026-12-11T07:39:30Z">"#.into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let relay = |cited: &str, note: &str| {
+            format!(
+                "<relay from=\"coordinator\" session=\"session_01T\" current-time=\"2026-12-11T07:39:30Z\">\n  The messages below are picked by the coordinator session.\n  <cited id=\"cmsg_01b\" author=\"user\" name=\"Gary\" at=\"2026-12-11T07:39:20Z\" where=\"timeline\">\n      {cited}\n  </cited>\n  <note>\n      {note}\n  </note>\n</relay>\n\nChat: {id}, turn 1\n\nOutcome: Done."
+            )
+        };
+        for (n, (cited, note)) in [
+            (
+                "Make the History answers a real chat, with reactions",
+                "Gary asks for a chat.",
+            ),
+            ("Now add a hover bar", "Second ask."),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            sqlx::query(
+                "INSERT INTO memories (id, kind, title, body, files, source, created_at, updated_at, session_id, tier)
+                 VALUES (?, 'turn', ?, ?, '[]', 'turn-hook', ?, ?, ?, 't1')",
+            )
+            .bind(format!("turn-relay-{n}"))
+            .bind(r#"<relay from="coordinator" session="session_01T" current-tim"#)
+            .bind(relay(cited, note))
+            .bind(1_800_000_000 + n as i64)
+            .bind(1_800_000_000 + n as i64)
+            .bind(id)
+            .execute(ax.db_pool())
+            .await
+            .unwrap();
+        }
+        let list = ToolHandler::call_tool(&mut ax, "ax_sessions", json!({"action": "list"}))
+            .await
+            .expect("list");
+        let list = list.get("structuredContent").unwrap_or(&list).clone();
+        let row = list["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == id)
+            .unwrap_or_else(|| panic!("listed: {list}"));
+        assert_eq!(
+            row["title"],
+            "Make the History answers a real chat, with reactions"
+        );
+        let text = list["text"].as_str().unwrap();
+        assert!(
+            text.contains("Make the History answers a real chat"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("<relay") && !text.contains("(no objective)"),
+            "{text}"
+        );
+        let got =
+            ToolHandler::call_tool(&mut ax, "ax_sessions", json!({"action": "get", "id": id}))
+                .await
+                .expect("get");
+        let got = got.get("structuredContent").unwrap_or(&got);
+        assert_eq!(
+            got["session"]["title"],
+            "Make the History answers a real chat, with reactions"
+        );
+        assert_eq!(
+            got["memories"][0]["title"]
+                .as_str()
+                .map(|t| t.contains('<')),
+            Some(false)
+        );
+    }
+
+    #[tokio::test]
+    async fn status_names_the_project_remote_without_credentials() {
+        let _env = crate::test_env::shared().await;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lib.rs"), "pub fn f() {}\n").unwrap();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(dir.path())
+                .output()
+                .unwrap()
+        };
+        git(&["init", "-q"]);
+        git(&[
+            "remote",
+            "add",
+            "origin",
+            "https://user:secret@github.com/acme/ledger.git",
+        ]);
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+        let out = ToolHandler::call_tool(&mut ax, "ax_status", json!({}))
+            .await
+            .unwrap();
+        let out = out.get("structuredContent").unwrap_or(&out);
+        let remote = out["remote"].as_str().expect("remote");
+        assert!(remote.contains("github.com/acme/ledger"), "{remote}");
+        assert!(!remote.contains("secret"), "{remote}");
+    }
+
+    #[test]
+    fn a_first_turn_with_words_wins_over_a_memory_and_a_later_turn_comes_last() {
+        let ids = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+        let turns = std::collections::HashMap::from([
+            ("a".to_string(), (true, "First turn".to_string())),
+            ("b".to_string(), (false, "Later turn".to_string())),
+            ("c".to_string(), (false, "Later turn".to_string())),
+        ]);
+        let memories = std::collections::HashMap::from([
+            ("a".to_string(), "Memory ask".to_string()),
+            ("b".to_string(), "Memory ask".to_string()),
+        ]);
+        let picked = pick_first_asks(&ids, &turns, &memories);
+        assert_eq!(picked["a"], "First turn");
+        assert_eq!(picked["b"], "Memory ask");
+        assert_eq!(picked["c"], "Later turn");
+    }
+
+    #[tokio::test]
     async fn a_session_that_only_left_memories_opens() {
         let _env = crate::test_env::shared().await;
         let dir = tempfile::tempdir().unwrap();
@@ -9005,6 +12079,78 @@ mod tests {
         assert_eq!(out["usage"]["events"], json!(1));
     }
 
+    // A7, B4, N1
+    #[test]
+    fn import_and_savings_are_added_and_the_rest_is_kept() {
+        let base = json!({
+            "text": "AX AGENT ECONOMICS\n\nMonth to date: $1.00, 3 model calls",
+            "report": { "turns": 2 },
+            "usage": { "events": 3 },
+            "degraded": false
+        });
+        let import = ax_usage::ImportStatus {
+            state: "done",
+            at: Some(1_700_000_000_000),
+            sources: vec![ax_usage::TranscriptSource {
+                agent: "claude".into(),
+                dir: Some("/home/me/.claude/projects".into()),
+                exists: true,
+                transcripts: 4,
+                imported: 1,
+            }],
+            error: None,
+        };
+        let savings =
+            json!({ "tokensSaved": 1000, "costSavedUsd": 0.003, "graphCalls": 2, "calls": 5 });
+        let out = attach_savings(attach_import(base.clone(), &import), Ok(savings.clone()));
+        assert_eq!(out["report"], base["report"]);
+        assert_eq!(out["usage"], base["usage"]);
+        assert_eq!(out["degraded"], json!(false));
+        assert_eq!(
+            out["import"],
+            json!({
+                "state": "done",
+                "at": 1_700_000_000_000_i64,
+                "sources": [{
+                    "agent": "claude",
+                    "dir": "/home/me/.claude/projects",
+                    "exists": true,
+                    "transcripts": 4,
+                    "imported": 1
+                }]
+            })
+        );
+        assert_eq!(out["savings"], savings);
+        assert!(out.get("savingsError").is_none(), "{out}");
+        assert_eq!(
+            out["text"],
+            json!("AX AGENT ECONOMICS\n\nMonth to date: $1.00, 3 model calls\nSaved this month: 1000 tokens ($0.00), 2 graph calls of 5 calls")
+        );
+    }
+
+    // A9, B3
+    #[test]
+    fn a_failed_import_or_savings_read_names_the_reason_and_keeps_the_rest() {
+        let base = json!({ "text": "AX AGENT ECONOMICS", "report": { "turns": 2 } });
+        let import = ax_usage::ImportStatus {
+            state: "failed",
+            at: Some(5),
+            sources: Vec::new(),
+            error: Some("disk full".into()),
+        };
+        let out = attach_savings(
+            attach_import(base.clone(), &import),
+            Err("database is locked".into()),
+        );
+        assert_eq!(out["report"], base["report"]);
+        assert_eq!(out["text"], base["text"]);
+        assert_eq!(out["import"]["state"], json!("failed"));
+        assert_eq!(out["import"]["error"], json!("disk full"));
+        assert!(out.as_object().unwrap().contains_key("savings"));
+        assert_eq!(out["savings"], Value::Null);
+        assert_eq!(out["savingsError"], json!("database is locked"));
+    }
+
     #[test]
     fn the_advice_result_names_a_call_log_error_and_is_not_degraded_by_it() {
         let report = json!({ "items": [], "total_estimated_avoidable_tokens": 0 });
@@ -9025,6 +12171,45 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_millis() as i64
+    }
+
+    #[tokio::test]
+    async fn history_imports_a_claude_ai_export_sent_as_bytes_once() {
+        use base64::Engine as _;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lib.rs"), "pub fn f() {}\n").unwrap();
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+        let export = json!([{
+            "uuid": "conv-mcp", "name": "Plan", "created_at": "2026-11-02T09:00:00Z",
+            "chat_messages": [
+                {"uuid": "q", "sender": "human", "created_at": "2026-11-02T09:00:00Z", "text": "Plan the change"},
+                {"uuid": "a", "sender": "assistant", "created_at": "2026-11-02T09:01:00Z", "text": "Here it is"}
+            ]
+        }]);
+        let data = base64::engine::general_purpose::STANDARD.encode(export.to_string());
+        let project = dir.path().display().to_string();
+        let args = |dry: bool| json!({"action": "import", "dataBase64": data, "project": project, "dryRun": dry});
+        let dry = ToolHandler::call_tool(&mut ax, "ax_history", args(true))
+            .await
+            .unwrap();
+        assert_eq!(dry["dryRun"], json!(true), "{dry}");
+        let scope = ax_usage::project_scope(dir.path());
+        assert_eq!(dry["projects"][&scope]["newTurns"], json!(1), "{dry}");
+        let done = ToolHandler::call_tool(&mut ax, "ax_history", args(false))
+            .await
+            .unwrap();
+        assert_eq!(done["projects"][&scope]["newTurns"], json!(1), "{done}");
+        let again = ToolHandler::call_tool(&mut ax, "ax_history", args(false))
+            .await
+            .unwrap();
+        assert_eq!(again["projects"][&scope]["newTurns"], json!(0), "{again}");
+        let pool = ax_usage::open_project_pool(dir.path()).await.unwrap();
+        let source: String =
+            sqlx::query_scalar("SELECT source FROM ax_session_turn WHERE turn_id = 'cai_q'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(source, "claude.ai");
     }
 
     #[tokio::test]
@@ -9054,11 +12239,17 @@ mod tests {
             reset["text"].as_str().unwrap().contains("not counted"),
             "{reset}"
         );
+        // The budget is personal: it moved out of the shared ax.json into .ax/settings.json.
+        let local = dir.path().join(".ax").join("settings.json");
         let stored: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(stored, json!({"name": "keep"}));
+        let personal: Value =
+            serde_json::from_str(&std::fs::read_to_string(&local).unwrap()).unwrap();
         assert_eq!(
-            stored,
-            json!({"name": "keep", "budget": {"enabled": false, "monthly": 180.0, "resetAt": at}})
+            personal,
+            json!({"budget": {"enabled": false, "monthly": 180.0, "resetAt": at}})
         );
+        assert_eq!(reset["settings"]["source"], json!(".ax/settings.json"));
 
         let undone = ToolHandler::call_tool(
             &mut ax,
@@ -9074,10 +12265,11 @@ mod tests {
             undone["text"].as_str().unwrap().contains("whole month"),
             "{undone}"
         );
-        let stored: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        let personal: Value =
+            serde_json::from_str(&std::fs::read_to_string(&local).unwrap()).unwrap();
         assert_eq!(
-            stored,
-            json!({"name": "keep", "budget": {"enabled": false, "monthly": 180.0}})
+            personal,
+            json!({"budget": {"enabled": false, "monthly": 180.0}})
         );
 
         // Undo with nothing to undo succeeds and changes nothing.
@@ -9454,20 +12646,31 @@ mod tests {
             source: None,
             value: Value::Null,
         };
-        assert!(writable_project_item(PolicyKind::Rule, "r", &item("project", None)).is_ok());
-        assert!(writable_project_item(PolicyKind::Rule, "r", &item("project", Some(""))).is_ok());
+        assert!(
+            writable_project_item(PolicyKind::Rule, "r", &item("project", None), false).is_ok()
+        );
+        assert!(
+            writable_project_item(PolicyKind::Rule, "r", &item("project", Some("")), false).is_ok()
+        );
         for scope in ["company", "private", "workspace"] {
-            let err =
-                writable_project_item(PolicyKind::Skill, "s", &item(scope, None)).unwrap_err();
+            let err = writable_project_item(PolicyKind::Skill, "s", &item(scope, None), false)
+                .unwrap_err();
             assert!(err.contains("only project scope"), "{err}");
         }
-        assert!(
-            writable_project_item(PolicyKind::Rule, "r", &item("project", Some("team"))).is_err()
-        );
+        assert!(writable_project_item(
+            PolicyKind::Rule,
+            "r",
+            &item("project", Some("team")),
+            false
+        )
+        .is_err());
     }
 
     #[tokio::test]
     async fn policy_manage_runs_on_stdio_and_refuses_bad_input() {
+        // Reaches global.db through AX_GLOBAL_DB / AX_HOME_DIR, which other
+        // tests change: read them only under the shared guard.
+        let _env = crate::test_env::shared().await;
         let dir = tempfile::tempdir().unwrap();
         let mut ax = Ax::init(dir.path()).await.unwrap();
         let save = json!({
@@ -9521,6 +12724,134 @@ mod tests {
         ToolHandler::call_tool(ax, "ax_policy_manage", args).await
     }
 
+    /// docs/specs/admin-context-menus/SPEC.md A2 to A5: the scopes outside the
+    /// project open for the holder of the global policy capability only.
+    #[tokio::test]
+    async fn policy_manage_changes_other_scopes_only_with_the_grant() {
+        let _env = crate::test_env::exclusive().await;
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::test_env::EnvVar::set("AX_HOME_DIR", home.path());
+        let _db = crate::test_env::EnvVar::set("AX_GLOBAL_DB", home.path().join("global.db"));
+        let dir = tempfile::tempdir().unwrap();
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+        let grant = || {
+            Some(crate::policy_scope_grant::Grant {
+                label: "key:test".into(),
+                member_id: None,
+                client_id: None,
+            })
+        };
+        let rule = |id: &str, scope: Option<&str>, body: &str| {
+            let mut fm = json!({"id": id, "level": "INFO", "alwaysApply": true});
+            if let Some(scope) = scope {
+                fm["scope"] = json!(scope);
+            }
+            json!({"action":"save","kind":"rule","item":{"frontmatter":fm,"body":body}})
+        };
+        let skill = json!({"action":"save","kind":"skill","item":{
+            "frontmatter":{"name":"wide-skill","description":"d","scope":"company"},"body":"Skill text."}});
+
+        // Without the grant every other scope is refused, as before.
+        for scope in ["company", "private_user", "workspace", "private_project"] {
+            let err = manage_tool(&mut ax, rule("wide-rule", Some(scope), "x"))
+                .await
+                .unwrap_err();
+            assert_eq!(err, "only project scope can be saved here", "{scope}");
+        }
+
+        // With it a private user rule and a company skill are written under the home of the machine.
+        let saved = crate::policy_scope_grant::with(
+            grant(),
+            manage_tool(
+                &mut ax,
+                rule("wide-rule", Some("private_user"), "Say alder."),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved["item"]["frontmatter"]["scope"], "private_user");
+        let rule_file = home.path().join(".ax/private_policy/rules/wide-rule.mdc");
+        assert!(rule_file.is_file());
+        let saved = crate::policy_scope_grant::with(grant(), manage_tool(&mut ax, skill))
+            .await
+            .unwrap();
+        assert_eq!(saved["item"]["frontmatter"]["scope"], "company");
+        assert!(home
+            .path()
+            .join(".ax/global_policy/skills/wide-skill")
+            .exists());
+
+        // An existing item keeps its scope; naming another one is refused.
+        let saved = crate::policy_scope_grant::with(
+            grant(),
+            manage_tool(&mut ax, rule("wide-rule", None, "Say alder twice.")),
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved["item"]["frontmatter"]["scope"], "private_user");
+        assert!(std::fs::read_to_string(&rule_file)
+            .unwrap()
+            .contains("twice"));
+        let err = crate::policy_scope_grant::with(
+            grant(),
+            manage_tool(&mut ax, rule("wide-rule", Some("company"), "x")),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("cannot be moved to company"), "{err}");
+        for bad in [
+            rule("wide-other", Some("nowhere"), "x"),
+            json!({"action":"save","kind":"rule","item":{"frontmatter":{"id":"wide-other","level":"INFO","rootId":"team"},"body":"x"}}),
+        ] {
+            assert!(
+                crate::policy_scope_grant::with(grant(), manage_tool(&mut ax, bad.clone()))
+                    .await
+                    .is_err(),
+                "{bad}"
+            );
+        }
+
+        // The caller without the grant cannot switch, overwrite or delete them.
+        for args in [
+            json!({"action":"set_enabled","kind":"rule","id":"wide-rule","enabled":false}),
+            json!({"action":"delete","kind":"rule","id":"wide-rule"}),
+            rule("wide-rule", None, "Overwritten."),
+            json!({"action":"delete","kind":"skill","id":"wide-skill"}),
+        ] {
+            let err = manage_tool(&mut ax, args.clone()).await.unwrap_err();
+            assert!(err.contains("only project scope"), "{args}: {err}");
+        }
+        assert!(std::fs::read_to_string(&rule_file)
+            .unwrap()
+            .contains("twice"));
+
+        // The holder can.
+        let off = crate::policy_scope_grant::with(
+            grant(),
+            manage_tool(
+                &mut ax,
+                json!({"action":"set_enabled","kind":"rule","id":"wide-rule","enabled":false}),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(off["item"]["frontmatter"]["enabled"], false);
+        assert_eq!(off["item"]["frontmatter"]["scope"], "private_user");
+        for (kind, id) in [("rule", "wide-rule"), ("skill", "wide-skill")] {
+            crate::policy_scope_grant::with(
+                grant(),
+                manage_tool(&mut ax, json!({"action":"delete","kind":kind,"id":id})),
+            )
+            .await
+            .unwrap();
+        }
+        assert!(!rule_file.exists());
+        assert!(!home
+            .path()
+            .join(".ax/global_policy/skills/wide-skill/SKILL.md")
+            .exists());
+    }
+
     fn agent_save(description: &str) -> Value {
         json!({
             "action": "save",
@@ -9542,6 +12873,9 @@ mod tests {
     /// SPEC-1B A1, A2, A5 to A9.
     #[tokio::test]
     async fn policy_manage_handles_agents_like_rules_and_skills() {
+        // Reaches global.db through AX_GLOBAL_DB / AX_HOME_DIR, which other
+        // tests change: read them only under the shared guard.
+        let _env = crate::test_env::shared().await;
         let dir = tempfile::tempdir().unwrap();
         let mut ax = Ax::init(dir.path()).await.unwrap();
         let saved = ToolHandler::call_tool(&mut ax, "ax_policy_manage", agent_save("Validates."))
@@ -9693,6 +13027,9 @@ mod tests {
     /// SPEC-1B A10, A11, C1, C4 to C6 through the tools.
     #[tokio::test]
     async fn ax_agents_lists_without_bodies_and_gets_one_with_its_body() {
+        // Reaches global.db through AX_GLOBAL_DB / AX_HOME_DIR, which other
+        // tests change: read them only under the shared guard.
+        let _env = crate::test_env::shared().await;
         let dir = tempfile::tempdir().unwrap();
         let mut ax = Ax::init(dir.path()).await.unwrap();
         let empty = ToolHandler::call_tool(&mut ax, "ax_agents", json!({}))
@@ -9800,7 +13137,101 @@ mod tests {
 
     /// SPEC-1B P6: an agent is not matched to a prompt and adds nothing to preflight.
     #[tokio::test]
+    async fn ax_agents_finds_files_outside_policy_and_imports_them() {
+        // Reaches global.db through AX_GLOBAL_DB / AX_HOME_DIR, which other
+        // tests change: read them only under the shared guard.
+        let _env = crate::test_env::shared().await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+        std::fs::create_dir_all(dir.path().join(".claude/agents/team")).unwrap();
+        std::fs::create_dir_all(dir.path().join(".cursor/agents")).unwrap();
+        std::fs::write(
+            dir.path().join(".claude/agents/team/Code_Reviewer.md"),
+            "---\nname: Code Reviewer\ndescription: Reviews code.\n---\nYou review.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join(".cursor/agents/helper.md"),
+            "---\ndescription: Helps.\n---\nYou help.\n",
+        )
+        .unwrap();
+        // The machine's own user folder may hold agents too: they are left out.
+        let found_here = |listed: &Value| -> Vec<Value> {
+            listed["found"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|f| f["source"] != "user")
+                .cloned()
+                .collect()
+        };
+        let listed = ToolHandler::call_tool(&mut ax, "ax_agents", json!({}))
+            .await
+            .unwrap();
+        let found = found_here(&listed);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0]["path"], ".claude/agents/team/Code_Reviewer.md");
+        assert_eq!(found[0]["name"], "code-reviewer");
+        assert_eq!(found[0]["declaredName"], "Code Reviewer");
+        assert_eq!(found[0]["state"], "new");
+        assert_eq!(found[1]["sourceLabel"], "Cursor");
+        assert!(listed["text"]
+            .as_str()
+            .unwrap()
+            .contains("Found, not in policy: .cursor/agents/helper.md as helper"));
+
+        let import = |source: &str, path: &str| json!({"action":"import","kind":"agent","source":source,"path":path});
+        let imported = ToolHandler::call_tool(
+            &mut ax,
+            "ax_policy_manage",
+            import("project", ".claude/agents/team/Code_Reviewer.md"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(imported["id"], "code-reviewer");
+        assert_eq!(imported["export"]["state"], "written");
+        assert!(dir.path().join(".claude/agents/code-reviewer.md").is_file());
+        assert!(!dir
+            .path()
+            .join(".claude/agents/team/Code_Reviewer.md")
+            .exists());
+
+        let helper = import("cursor", ".cursor/agents/helper.md");
+        ToolHandler::call_tool(&mut ax, "ax_policy_manage", helper.clone())
+            .await
+            .unwrap();
+        let listed = ToolHandler::call_tool(&mut ax, "ax_agents", json!({}))
+            .await
+            .unwrap();
+        assert!(found_here(&listed).is_empty());
+        assert_eq!(listed["agents"].as_array().unwrap().len(), 2);
+
+        // A taken name is refused until the caller renames or replaces.
+        let refused = ToolHandler::call_tool(&mut ax, "ax_policy_manage", helper.clone())
+            .await
+            .unwrap_err();
+        assert!(refused.starts_with("exists: agent helper"), "{refused}");
+        let mut renamed = helper.clone();
+        renamed["name"] = json!("helper-2");
+        let saved = ToolHandler::call_tool(&mut ax, "ax_policy_manage", renamed)
+            .await
+            .unwrap();
+        assert_eq!(saved["id"], "helper-2");
+        // A path the listing does not name is never read.
+        for path in ["../outside.md", ".cursor/agents/../../.ax/x.md"] {
+            assert!(
+                ToolHandler::call_tool(&mut ax, "ax_policy_manage", import("cursor", path))
+                    .await
+                    .is_err()
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn preflight_is_unchanged_by_agents() {
+        // Reaches global.db through AX_GLOBAL_DB / AX_HOME_DIR, which other
+        // tests change: read them only under the shared guard.
+        let _env = crate::test_env::shared().await;
         let dir = tempfile::tempdir().unwrap();
         let mut ax = Ax::init(dir.path()).await.unwrap();
         let prompt = json!({ "prompt": "check the implementation against the specification" });
@@ -9839,6 +13270,9 @@ mod tests {
 
     #[tokio::test]
     async fn policy_lists_carry_resolved_groups_and_catalog() {
+        // Reaches global.db through AX_GLOBAL_DB / AX_HOME_DIR, which other
+        // tests change: read them only under the shared guard.
+        let _env = crate::test_env::shared().await;
         let dir = tempfile::tempdir().unwrap();
         let mut ax = Ax::init(dir.path()).await.unwrap();
         for save in [
@@ -10107,7 +13541,11 @@ mod tests {
         .await;
         assert!(bad.unwrap_err().contains("YYYY-MM-DD"));
         let empty = ToolHandler::call_tool(&mut ax, "ax_history", json!({})).await;
-        assert!(empty.unwrap_err().contains("query"));
+        assert!(empty.unwrap_err().contains("period"));
+        // Agents and models ask with `period`; it means the same as `since`.
+        let today =
+            ToolHandler::call_tool(&mut ax, "ax_history", json!({ "period": "today" })).await;
+        assert!(today.is_ok(), "{today:?}");
     }
 
     #[tokio::test]

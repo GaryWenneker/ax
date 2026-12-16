@@ -82,6 +82,10 @@ async fn run_catch_up(root: PathBuf) {
     };
     match ax.sync(opts, None).await {
         Ok(result) if result.files_indexed > 0 => {
+            catch_up_results()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(root.clone(), (result.files_indexed, result.duration_ms));
             tracing::info!(
                 "connect-time catch-up: synced {} file(s) in {}ms",
                 result.files_indexed,
@@ -101,6 +105,43 @@ pub async fn seed_project_memories(root: PathBuf) {
         Ok(ax) => seed_memories_if_empty(ax.db_pool(), &root).await,
         Err(e) => tracing::warn!("memory seed could not open the project: {}", e),
     }
+}
+
+/// What a finished catch-up synced, per root, until an `ax_sync` or `ax_index`
+/// reply reports it. That call waits for the catch-up and then finds nothing
+/// left to do, so without this it answered "Synced 0 file(s)" after the
+/// catch-up had just re-indexed every changed file (`ax tool ax_sync`).
+fn catch_up_results() -> &'static std::sync::Mutex<std::collections::HashMap<PathBuf, (u32, u64)>> {
+    static RESULTS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<PathBuf, (u32, u64)>>,
+    > = std::sync::OnceLock::new();
+    RESULTS.get_or_init(Default::default)
+}
+
+/// Adds what the catch-up of `root` synced to an `ax_sync` or `ax_index` reply, once.
+fn add_catch_up_result(root: &Path, mut value: serde_json::Value) -> serde_json::Value {
+    let Some((files, ms)) = catch_up_results()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(root)
+    else {
+        return value;
+    };
+    let Some(obj) = value.as_object_mut() else {
+        return value;
+    };
+    obj.insert("catchUpFilesIndexed".into(), files.into());
+    obj.insert("catchUpDurationMs".into(), ms.into());
+    if let Some(own) = obj.get("filesIndexed").and_then(|v| v.as_u64()) {
+        obj.insert("filesIndexed".into(), (own + u64::from(files)).into());
+    }
+    if let Some(text) = obj.get("text").and_then(|t| t.as_str()) {
+        let text = format!(
+            "{text}\nThe startup catch-up synced {files} file(s) in {ms}ms just before this call."
+        );
+        obj.insert("text".into(), serde_json::Value::String(text));
+    }
+    value
 }
 
 fn default_catch_up_runner() -> CatchUpRunner {
@@ -521,6 +562,12 @@ impl McpEngine {
     /// Marks an `ax_status` reply while the catch-up sync still runs, so an agent
     /// knows the index may not show files changed while no server ran yet.
     pub fn note_catch_up(&self, tool: &str, mut value: serde_json::Value) -> serde_json::Value {
+        if waits_for_catch_up(tool) {
+            return match &self.project_root {
+                Some(root) => add_catch_up_result(root, value),
+                None => value,
+            };
+        }
         if tool != "ax_status" || !self.catch_up_running() {
             return value;
         }
@@ -681,6 +728,28 @@ mod tests {
         .expect("initialized");
         assert!(engine.lock_ax().await.is_some());
         assert!(engine.catch_up_running());
+    }
+
+    #[test]
+    fn a_sync_reply_reports_what_the_catch_up_synced_once() {
+        let root = PathBuf::from("/tmp/ax-catch-up-report-test");
+        catch_up_results()
+            .lock()
+            .unwrap()
+            .insert(root.clone(), (1314, 540_000));
+        let reply = serde_json::json!({"text": "Synced 0 file(s) in 113ms", "filesIndexed": 0});
+        let noted = add_catch_up_result(&root, reply.clone());
+        assert_eq!(noted["filesIndexed"], 1314);
+        assert_eq!(noted["catchUpFilesIndexed"], 1314);
+        assert!(noted["text"]
+            .as_str()
+            .unwrap()
+            .contains("catch-up synced 1314 file(s)"));
+        assert_eq!(
+            add_catch_up_result(&root, reply.clone()),
+            reply,
+            "reported once"
+        );
     }
 
     fn no_catch_up() -> CatchUpRunner {

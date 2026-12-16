@@ -130,6 +130,8 @@ impl RecentIds {
 }
 
 type HandleOwner = (String, String);
+/// The spare engines of one principal on one project (see `observer_lane`).
+type ObserverLane = Vec<Arc<Mutex<SessionEngine>>>;
 #[derive(Clone)]
 pub struct RemoteState {
     config: Arc<RemoteConfig>,
@@ -138,6 +140,9 @@ pub struct RemoteState {
     /// Per (principal id, project id): the engine of its stateless requests.
     /// Kept apart from `sessions`, so modern traffic never uses up the legacy cap.
     modern: Arc<Mutex<HashMap<HandleOwner, ModernEngine>>>,
+    /// Spare engines for an observer's reads (ax-admin), per principal and
+    /// project: see [`observer_lane`].
+    observer_lanes: Arc<Mutex<HashMap<HandleOwner, ObserverLane>>>,
     /// Per principal id: when its rate window opened and the requests in it.
     modern_rate: Arc<std::sync::Mutex<HashMap<String, (Instant, u32)>>>,
     modern_rate_limit: u32,
@@ -189,6 +194,7 @@ impl RemoteState {
             verifier,
             sessions: Arc::new(Mutex::new(HashMap::new())),
             modern: Arc::new(Mutex::new(HashMap::new())),
+            observer_lanes: Arc::new(Mutex::new(HashMap::new())),
             modern_rate: Arc::default(),
             modern_rate_limit: MODERN_REQUESTS_PER_MINUTE,
             handles: Arc::default(),
@@ -382,6 +388,7 @@ pub fn router(state: RemoteState) -> Router {
             get(super::tools_rest::openapi_route),
         )
         .merge(intelligence_routes())
+        .route("/projects/{project}/events", get(events))
         .layer(DefaultBodyLimit::max(128 * 1024))
         .with_state(state);
     match provider {
@@ -853,6 +860,25 @@ fn session_room(sessions: &mut HashMap<String, Session>, principal: &str) -> boo
 
 /// Whether this `ax_memory_manage` call changes a memory. Reads (list, get) need
 /// only the context grant, as `ax_recall` does; changes need write, as `ax_remember`.
+/// Whether this `ax_project_memory` call changes a note.
+fn project_memory_writes(args: &Value) -> bool {
+    args.get("action")
+        .and_then(Value::as_str)
+        .is_some_and(|action| crate::tools::PROJECT_MEMORY_WRITE_ACTIONS.contains(&action))
+}
+
+/// Whether this `ax_artifact` or `ax_intel` call changes something.
+fn intel_writes(name: &str, args: &Value) -> bool {
+    let action = args.get("action").and_then(Value::as_str);
+    match name {
+        "ax_artifact" => {
+            action.is_some_and(|a| crate::intel_tool::ARTIFACT_WRITE_ACTIONS.contains(&a))
+        }
+        "ax_intel" => action.is_some_and(|a| crate::intel_tool::INTEL_WRITE_ACTIONS.contains(&a)),
+        _ => false,
+    }
+}
+
 fn memory_manage_writes(args: &Value) -> bool {
     args.get("action")
         .and_then(Value::as_str)
@@ -906,6 +932,12 @@ pub fn tool_permitted(name: &str, args: &Value, write: bool) -> bool {
     }
     if name == "ax_memory_manage" {
         return write || !memory_manage_writes(args);
+    }
+    if name == "ax_project_memory" {
+        return write || !project_memory_writes(args);
+    }
+    if name == "ax_artifact" || name == "ax_intel" {
+        return write || !intel_writes(name, args);
     }
     // Learned memory (P06, P07, P08): status, show, conflicts, dataset_list,
     // dataset_show, dataset_validate, hardware, train_status and feasibility
@@ -1077,6 +1109,63 @@ async fn access_call(
         );
     };
     let result = match crate::access_tool::access_tool(&pool, actor, args).await {
+        Ok(mut value) => {
+            let text = value
+                .as_object_mut()
+                .and_then(|o| o.remove("text"))
+                .and_then(|t| t.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            json!({"content":[{"type":"text","text":text}],"structuredContent":value,"isError":false})
+        }
+        Err(message) => json!({"content":[{"type":"text","text":message}],"isError":true}),
+    };
+    rpc(id, Ok(result))
+}
+
+/// Who is offered `ax_global_policy`, and as what. The project admin grant
+/// has an owner's rights, as for `ax_access`. A client token changes with the
+/// `admin:global-policy` scope, which only an owner or an appointed manager
+/// can carry; a client token with another admin scope reads. Every other
+/// credential reads global rules and skills where it always did (`ax_rules`,
+/// `ax_skill`) and is not offered this tool.
+fn global_policy_actor(
+    principal: &Principal,
+    client: Option<&ax_global_db::access::ClientPrincipal>,
+    admin: bool,
+) -> Option<super::global_policy::Actor> {
+    match client {
+        Some(client) => {
+            let actor = super::global_policy::Actor::client(client);
+            (actor.manage || crate::access_tool::Actor::client(client).any()).then_some(actor)
+        }
+        None => admin.then(|| super::global_policy::Actor::project_admin(principal.id.clone())),
+    }
+}
+
+/// Runs `ax_global_policy` against the machine's access database. Like
+/// `ax_access` it does not go through the project engine: it is about the
+/// machine, not about the project of the connection. A change runs to its end
+/// also when this request is cancelled.
+async fn global_policy_call(
+    id: Option<Value>,
+    actor: super::global_policy::Actor,
+    args: Value,
+) -> Response {
+    let work = async move {
+        let path = ax_global_db::global_db_path().map_err(|_| ())?;
+        let home = ax_utils::paths::home_dir().ok_or(())?;
+        let pool = ax_global_db::open_and_init(&path).await.map_err(|_| ())?;
+        let result = super::global_policy::tool(&pool, &home, &actor, &args).await;
+        pool.close().await;
+        Ok::<_, ()>(result)
+    };
+    let Ok(Ok(result)) = tokio::spawn(work).await else {
+        return error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Access database unavailable",
+        );
+    };
+    let result = match result {
         Ok(mut value) => {
             let text = value
                 .as_object_mut()
@@ -2038,6 +2127,7 @@ const READ_TOOLS: &[&str] = &[
     "ax_report",
     "ax_recall",
     "ax_history",
+    "ax_answer",
     "ax_expand",
     "ax_cache_status",
     "ax_files",
@@ -2046,7 +2136,14 @@ const READ_TOOLS: &[&str] = &[
     "ax_optimization_advice",
     "ax_logs",
     "ax_sessions",
+    "ax_delivery",
     "ax_neural_status",
+    "ax_neural_search",
+    "ax_neural_rank",
+    "ax_neural_predict",
+    "ax_neural_explain",
+    "ax_neural_model_list",
+    "ax_neural_model_status",
 ];
 
 /// Whether a call only reads (SPEC-11 U7, Q11-11): a read tool, or an admin
@@ -2058,6 +2155,9 @@ fn admin_read(name: &str, args: &Value) -> bool {
             !admin_call_mutates(name, args)
         }
         "ax_memory_manage" => !memory_manage_writes(args),
+        "ax_project_memory" => !project_memory_writes(args),
+        "ax_artifact" | "ax_intel" => !intel_writes(name, args),
+        "ax_neural_model" => !crate::model_tool::writes(args),
         _ => READ_TOOLS.contains(&name),
     }
 }
@@ -2111,19 +2211,45 @@ fn remote_rule_frontmatter_allowed(frontmatter: &Value) -> bool {
 }
 
 /// Whether an `ax_policy_manage` item stays in this project: no other scope
-/// and no policy root of its own.
-fn remote_policy_manage_allowed(args: &Value) -> bool {
+/// and no policy root of its own. `wide` is the holder of the global policy
+/// capability: another scope is then the tool's to judge, a policy root is
+/// refused as before.
+fn remote_policy_manage_allowed(args: &Value, wide: bool) -> bool {
     let fm = &args["item"]["frontmatter"];
-    !(fm.get("scope")
-        .and_then(Value::as_str)
-        .is_some_and(|scope| scope != "project")
+    !((!wide
+        && fm
+            .get("scope")
+            .and_then(Value::as_str)
+            .is_some_and(|scope| scope != "project"))
         || fm.get("rootId").is_some_and(|id| !id.is_null())
         || fm.get("root_id").is_some_and(|id| !id.is_null()))
 }
 
+/// Who may change a rule or skill outside the project scope with
+/// `ax_policy_manage`: whoever may change the global level with
+/// `ax_global_policy` (docs/specs/admin-context-menus/SPEC.md, A1).
+fn policy_scope_grant(
+    principal: &Principal,
+    client: Option<&ax_global_db::access::ClientPrincipal>,
+    admin: bool,
+) -> Option<crate::policy_scope_grant::Grant> {
+    global_policy_actor(principal, client, admin)
+        .filter(|actor| actor.manage)
+        .map(|actor| crate::policy_scope_grant::Grant {
+            label: actor.label,
+            member_id: actor.member_id,
+            client_id: actor.client_id,
+        })
+}
+
 /// Whether this admin call changes the project (registry tier `AdminMutating`).
 fn admin_call_mutates(name: &str, args: &Value) -> bool {
-    if name == "ax_policy_index" && args.get("action").and_then(Value::as_str) == Some("history") {
+    if name == "ax_policy_index"
+        && matches!(
+            args.get("action").and_then(Value::as_str),
+            Some("history" | "shared" | "export" | "sources" | "trash")
+        )
+    {
         return false;
     }
     if name == "ax_policy_manage" && args.get("action").and_then(Value::as_str) == Some("get") {
@@ -2268,6 +2394,8 @@ fn client_tool_permitted(
     let scope = match name {
         // Decided by `access_actor`: the admin:* scopes, not a context scope.
         "ax_access" => return true,
+        // Decided by `global_policy_actor`: its own scope, or another admin scope to read.
+        "ax_global_policy" => return true,
         // Decided by `api_keys_caller`.
         "ax_api_keys" => return true,
         // Decided by `replication_caller`.
@@ -2292,10 +2420,16 @@ fn client_tool_permitted(
         // Decided by `server_stop_allowed`: the admin grant.
         "ax_login" => return true,
         "ax_preflight" => "preflight:read",
-        "ax_recall" | "ax_history" => "memory:read",
+        // Choosing or probing this machine's answer CLI is the model grant.
+        "ax_answer" if crate::answer_backends::writes(args) => "admin:nodes",
+        "ax_recall" | "ax_history" | "ax_answer" => "memory:read",
         "ax_remember" => "memory:write",
         "ax_offline" => "memory:write",
         "ax_memory_manage" if memory_manage_writes(args) => "memory:write",
+        "ax_project_memory" if project_memory_writes(args) => "memory:write",
+        "ax_project_memory" => "memory:read",
+        "ax_artifact" | "ax_intel" if intel_writes(name, args) => "memory:write",
+        "ax_artifact" | "ax_intel" => "memory:read",
         "ax_memory_manage" => "memory:read",
         // The admin grant decides consolidate, resolve, dataset_build, train,
         // train_cancel, evaluate, affected and sweep afterwards; a client
@@ -2304,6 +2438,7 @@ fn client_tool_permitted(
         // `memory:write` (fail closed).
         "ax_learned_memory" if crate::tools::learned_memory_writes(args) => "memory:write",
         "ax_learned_memory" => "memory:read",
+        "ax_neural_model" if crate::model_tool::writes(args) => "admin:nodes",
         "ax_policy_capture" if args.get("action").and_then(Value::as_str) == Some("save") => {
             "share:write"
         }
@@ -2326,6 +2461,56 @@ fn client_tool_permitted(
         _ => "context:read",
     };
     client.allows(scope)
+}
+
+/// The project's live changes as Server-Sent Events (see `remote::live`): one
+/// `change` event per settled burst of writes, naming the topics that changed.
+/// The caller authenticates as for `/mcp`; a lagging reader gets a `change` for
+/// every topic, so it reads everything once instead of missing something.
+async fn events(
+    State(state): State<RemoteState>,
+    Path(project_id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    use axum::response::sse::{Event, KeepAlive, Sse};
+    let (_principal, project, _client) = match authorize(&state, &headers, &project_id).await {
+        Ok(v) => v,
+        Err(e) => return *e,
+    };
+    let mut rx = match super::live::subscribe(&project.root) {
+        Ok(rx) => rx,
+        Err(e) => {
+            tracing::warn!(target: "ax_mcp::live", "{e}");
+            return error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Live changes are not available",
+            );
+        }
+    };
+    let stream = async_stream::stream! {
+        yield Ok::<Event, std::convert::Infallible>(Event::default().event("ready").data("{}"));
+        let stop = super::live::stopped();
+        tokio::pin!(stop);
+        loop {
+            let received = tokio::select! {
+                received = rx.recv() => received,
+                () = &mut stop => break,
+            };
+            let change = match received {
+                Ok(change) => change,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => super::live::Change {
+                    topics: vec!["usage", "history", "graph", "memory", "policy", "settings", "global"],
+                    at: 0,
+                },
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            };
+            let data = serde_json::to_string(&change).unwrap_or_else(|_| "{}".into());
+            yield Ok(Event::default().event("change").data(data));
+        }
+    };
+    Sse::new(stream)
+        .keep_alive(KeepAlive::new().interval(std::time::Duration::from_secs(20)))
+        .into_response()
 }
 
 async fn post(
@@ -2495,6 +2680,7 @@ pub(super) async fn post_request(
     let mut timeout = TOOL_TIMEOUT;
     let mut mutation = None;
     let mut shared = None;
+    let engine = observer_lane(&state, &principal, &project, event_source, &request, engine).await;
     let (mut engine, permit) = match engine.clone().try_lock_owned() {
         Ok(guard) => (guard, permit),
         Err(_) => {
@@ -2523,6 +2709,9 @@ pub(super) async fn post_request(
     // plan decision 5): the tool and its arguments, for the row's keys,
     // action and ids only.
     let mut audited: Option<(String, Value)> = None;
+    // Set for an `ax_policy_manage` call by the holder of the global policy
+    // capability: it may change an item outside the project scope.
+    let mut policy_grant = None;
     if request.method == "tools/call" {
         let params = request.params.get_or_insert_with(|| json!({}));
         let name = params
@@ -2598,6 +2787,27 @@ pub(super) async fn post_request(
                 );
             }
             return access_call(request.id, &actor, &args).await;
+        }
+        if name == "ax_global_policy" {
+            let Some(actor) = global_policy_actor(&principal, client.as_ref(), admin) else {
+                return error(StatusCode::FORBIDDEN, "Tool is unavailable remotely");
+            };
+            if !args.is_object() {
+                return rpc(
+                    request.id,
+                    Err(("Tool arguments must be an object", -32602)),
+                );
+            }
+            if args.get("projectPath").is_some() || args.get("project_path").is_some() {
+                return rpc(
+                    request.id,
+                    Err((
+                        "Project and policy session are selected by the authenticated connection",
+                        -32602,
+                    )),
+                );
+            }
+            return global_policy_call(request.id, actor, args).await;
         }
         if name == "ax_api_keys" {
             let Some(caller) = api_keys_caller(&principal, client.as_ref(), &project, admin) else {
@@ -2942,14 +3152,38 @@ pub(super) async fn post_request(
             // the project's removal history and restores a removed item of the
             // project. `audit`, and a restore of the machine's global policy,
             // reach policy that belongs to every project on this host.
+            // A rebuild writes a directory on this server; only the machine's
+            // own CLI does that.
+            if name == "ax_delivery" && args.get("action").and_then(Value::as_str) == Some("replay")
+            {
+                return error(
+                    StatusCode::FORBIDDEN,
+                    "Only action=manifest and artifact are available remotely",
+                );
+            }
             if name == "ax_policy_index"
                 && args.get("action").is_some_and(|action| {
-                    !matches!(action.as_str(), Some("index" | "history" | "restore"))
+                    !matches!(
+                        action.as_str(),
+                        Some(
+                            "index"
+                                | "history"
+                                | "restore"
+                                | "shared"
+                                | "export"
+                                | "adopt"
+                                | "resolve"
+                                | "trash"
+                                | "trash-restore"
+                                | "sources"
+                                | "source-sync"
+                        )
+                    )
                 })
             {
                 return error(
                     StatusCode::FORBIDDEN,
-                    "Only action=index, history and restore are available remotely",
+                    "Only action=index, history, restore, shared, export, adopt, resolve, trash, trash-restore, sources and source-sync are available remotely",
                 );
             }
             // OD-36: the machine-wide learned memory switches change every
@@ -2983,6 +3217,9 @@ pub(super) async fn post_request(
             if capability::is_remote_write(&name)
                 || name == "ax_policy_capture"
                 || name == "ax_memory_manage"
+                || name == "ax_project_memory"
+                || name == "ax_artifact"
+                || name == "ax_intel"
             {
                 let auth = format!("Bearer resource_metadata=\"{}\", scope=\"{} {}\", error=\"insufficient_scope\"",
                     state.config.metadata_url(), CONTEXT_SCOPE, WRITE_SCOPE);
@@ -3006,11 +3243,14 @@ pub(super) async fn post_request(
                 "Remote policy writes must remain project-local",
             );
         }
-        if name == "ax_policy_manage" && !remote_policy_manage_allowed(&args) {
-            return error(
-                StatusCode::FORBIDDEN,
-                "Remote policy writes must remain project-local",
-            );
+        if name == "ax_policy_manage" {
+            policy_grant = policy_scope_grant(&principal, client.as_ref(), admin);
+            if !remote_policy_manage_allowed(&args, policy_grant.is_some()) {
+                return error(
+                    StatusCode::FORBIDDEN,
+                    "Remote policy writes must remain project-local",
+                );
+            }
         }
         if name == "ax_seeding"
             && args
@@ -3110,7 +3350,10 @@ pub(super) async fn post_request(
             let outcome = crate::offline_tool::with_remote_caller(
                 submitter,
                 uploader,
-                as_caller!(caller, handle_request(&mut engine.engine, &method, params)),
+                crate::policy_scope_grant::with(
+                    policy_grant,
+                    as_caller!(caller, handle_request(&mut engine.engine, &method, params)),
+                ),
             )
             .await;
             restore_client(&mut engine.engine, task_pinned);
@@ -3178,7 +3421,10 @@ pub(super) async fn post_request(
             uploader,
             crate::server::recording(
                 unrecorded,
-                as_caller!(caller, handle_request(&mut engine.engine, &method, params)),
+                crate::policy_scope_grant::with(
+                    policy_grant,
+                    as_caller!(caller, handle_request(&mut engine.engine, &method, params)),
+                ),
             ),
         );
         let finished = tokio::time::timeout(timeout, call).await;
@@ -3466,6 +3712,84 @@ async fn modern_engine(
     engine
 }
 
+/// Spare engines an observer's reads may use beside its session's own.
+const OBSERVER_LANES: usize = 3;
+
+/// The engine a request runs on. One connection's calls share one engine and
+/// run one after another. A page in ax-admin asks for several figures at once,
+/// so an observer's read-only call that finds its engine busy runs on a spare
+/// one instead (up to [`OBSERVER_LANES`]). Its reads record nothing and keep no
+/// chat, so no state is split. Writes and agents' calls stay on their engine.
+async fn observer_lane(
+    state: &RemoteState,
+    principal: &Principal,
+    project: &Project,
+    source: crate::event_source::EventSource,
+    request: &JsonRpcRequest,
+    engine: Arc<Mutex<SessionEngine>>,
+) -> Arc<Mutex<SessionEngine>> {
+    if source != crate::event_source::EventSource::Observer || request.method != "tools/call" {
+        return engine;
+    }
+    let params = request.params.as_ref();
+    let name = params
+        .and_then(|p| p.get("name"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let args = params
+        .and_then(|p| p.get("arguments"))
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    if !crate::event_source::read_only_call(name, &args) {
+        return engine;
+    }
+    let mut lanes = state.observer_lanes.lock().await;
+    if lanes.len() >= MAX_SESSIONS {
+        lanes.retain(|_, lane| lane.iter().any(|e| Arc::strong_count(e) > 1));
+    }
+    let lane = lanes
+        .entry((principal.id.clone(), project.id.clone()))
+        .or_default();
+    // The first read of an observer opens all its spare engines at once, in the
+    // background: opening one (the project's databases, policy and graph) took
+    // 3 to 24 s, and a page asks for several figures at the same moment.
+    if lane.is_empty() {
+        for _ in 0..OBSERVER_LANES {
+            let spare = spare_engine(project, source);
+            lane.push(spare.clone());
+            tokio::spawn(async move {
+                let mut warm = spare.lock().await;
+                let _ = warm.engine.ensure_initialized().await;
+            });
+        }
+    }
+    if engine.try_lock().is_ok() {
+        return engine;
+    }
+    if let Some(free) = lane.iter().find(|e| e.try_lock().is_ok()) {
+        return free.clone();
+    }
+    if lane.len() < OBSERVER_LANES {
+        let spare = spare_engine(project, source);
+        lane.push(spare.clone());
+        return spare;
+    }
+    engine
+}
+
+/// A spare engine for an observer's reads on `project` (see `observer_lane`).
+fn spare_engine(
+    project: &Project,
+    source: crate::event_source::EventSource,
+) -> Arc<Mutex<SessionEngine>> {
+    let mut spare = McpEngine::for_remote(project.root.clone());
+    spare.set_event_source(source);
+    Arc::new(Mutex::new(SessionEngine {
+        engine: spare,
+        current_chat: None,
+    }))
+}
+
 /// Answers `initialize`: starts a session for `principal` on `project`.
 async fn initialize(
     state: &RemoteState,
@@ -3709,7 +4033,15 @@ fn rewrite_tool_list(
         });
         // Outside the local default catalog, but context tools remotely.
         // ax_graph feeds the admin's Architecture map (docs/specs/architecture-restore).
-        for name in ["ax_memory_manage", "ax_agents", "ax_graph"] {
+        for name in [
+            "ax_memory_manage",
+            "ax_project_memory",
+            "ax_artifact",
+            "ax_intel",
+            "ax_agents",
+            "ax_graph",
+            "ax_answer",
+        ] {
             if tool_permitted(name, &Value::Null, write)
                 && client_tool_permitted(client, name, &Value::Null)
                 && !tools.iter().any(|t| t["name"] == name)
@@ -3746,6 +4078,9 @@ fn rewrite_tool_list(
         }
         if access_actor(principal, client, admin).is_some() {
             tools.push(crate::access_tool::definition());
+        }
+        if global_policy_actor(principal, client, admin).is_some() {
+            tools.push(super::global_policy::definition());
         }
         if api_keys_caller(principal, client, project, admin).is_some() {
             tools.push(super::api_keys::definition());
@@ -3794,6 +4129,7 @@ fn rewrite_tool_list(
                 || matches!(
                     name.as_str(),
                     "ax_access"
+                        | "ax_global_policy"
                         | "ax_api_keys"
                         | "ax_replication"
                         | "ax_knowledge_export"
@@ -3832,6 +4168,7 @@ fn rewrite_tool_list(
                             | "ax_settings"
                             | "ax_learned_memory"
                             | "ax_access"
+                            | "ax_global_policy"
                             | "ax_api_keys"
                             | "ax_replication"
                             | "ax_knowledge_export"
@@ -3858,8 +4195,20 @@ fn rewrite_tool_list(
                 if name == "ax_policy_index" {
                     // Discovery shows the actions that are allowed remotely.
                     if let Some(action) = props.get_mut("action") {
-                        action["enum"] = json!(["index", "history", "restore"]);
-                        action["description"] = json!("index re-imports the project's policy files. history lists what was removed from and restored to this project. restore writes one removed bundled rule or skill of this project back; pass id.");
+                        action["enum"] = json!([
+                            "index",
+                            "history",
+                            "restore",
+                            "shared",
+                            "export",
+                            "adopt",
+                            "resolve",
+                            "trash",
+                            "trash-restore",
+                            "sources",
+                            "source-sync"
+                        ]);
+                        action["description"] = json!("index re-imports the project's policy files. history lists what was removed from and restored to this project. restore writes one removed bundled rule or skill of this project back; pass id. shared lists the agents, skills and rules colleagues share through the repository, the shared global locations of this server's user and the server items passed in external, with source, author and conflicts. export gives this project's rules, skills and agents as file text, for colleagues who pull them. adopt copies one shared item into this project's team policy and never replaces a different file without overwrite. resolve settles one conflict: keep lists the project files that get the merged body, trash moves project files to the policy trash, ignore hides it until a text changes. trash lists the policy trash; trash-restore puts one batch back. sources lists the shared global locations; source-sync pulls them.");
                     }
                 }
                 if learned_reads {
@@ -4050,6 +4399,7 @@ pub async fn serve_on(
     port: u16,
     socket: Option<PathBuf>,
 ) -> Result<(), String> {
+    ax_neural::semantic::answer_model::warm();
     serve_with_launch(config, host, port, socket, None).await
 }
 
@@ -4137,6 +4487,9 @@ async fn serve_with_launch(
             }
         }
     });
+    // Plan usage from Claude and GitHub Copilot, for the Usage page; the
+    // Claude desktop app never runs `ax statusline`.
+    let plan_fetch = ax_usage::vendor_quota::spawn_background();
     // Remote IDE/browser clients need a current graph without waiting for a
     // first tool call. Only explicitly registered projects are watched.
     let sync_tasks: Vec<_> = config
@@ -4204,6 +4557,8 @@ async fn serve_with_launch(
             // Container platforms stop with SIGTERM; shutting down cleanly releases the
             // publication lease so a restarted container can start at once.
             tokio::select! {_=tokio::signal::ctrl_c()=>{},_=terminate()=>{},_=receiver.changed()=>{}}
+            // Open live streams would hold the graceful shutdown up forever.
+            super::live::stop_all();
             // The orchestration service stops taking work at once, while open
             // connections are still being closed.
             #[cfg(feature = "orchestration")]
@@ -4242,6 +4597,7 @@ async fn serve_with_launch(
     }
     ax_memory::offline::set_principal_check(None);
     heartbeat.abort();
+    plan_fetch.abort();
     drop(announcement);
     if let Err(error) =
         ax_global_db::remote_mcp_publications::stop_lease(&catalogue, &snapshot.id, &instance).await
@@ -4749,8 +5105,10 @@ mod registry_tier_tests {
     use ax_remote_client::capability::{ClientScope, CAPABILITIES};
 
     // The literal tier lists the capability registry replaced (P02-R01),
-    // verbatim. Changing a remote tier is a reviewed registry change that also
-    // updates this snapshot.
+    // verbatim, plus what main added to them since (`ax_answer`,
+    // `ax_neural_model`, `ax_delivery` and the remote Neural Intelligence
+    // reads; merge of main f0748efa). Changing a remote tier is a reviewed
+    // registry change that also updates this snapshot.
     const OLD_CONTEXT_TOOLS: &[&str] = &[
         "ax_preflight",
         "ax_rules",
@@ -4776,6 +5134,8 @@ mod registry_tier_tests {
         "ax_status",
         "ax_recall",
         "ax_history",
+        // The answer model's jobs: a read grant is enough.
+        "ax_answer",
         "ax_expand",
         "ax_stash",
         "ax_cache_status",
@@ -4793,6 +5153,7 @@ mod registry_tier_tests {
         "ax_tool_economics",
         "ax_budget",
         "ax_offline",
+        "ax_neural_model",
         "ax_optimization_advice",
         "ax_logs",
         "ax_policy_manage",
@@ -4800,8 +5161,16 @@ mod registry_tier_tests {
         "ax_sessions",
         "ax_specs",
         "ax_settings",
-        // Read-only: what Neural Intelligence reports about itself.
+        // Read-only remotely: the manifest and the original artifacts of a turn.
+        "ax_delivery",
+        // Read-only: what Neural Intelligence reports about itself and finds.
         "ax_neural_status",
+        "ax_neural_search",
+        "ax_neural_rank",
+        "ax_neural_predict",
+        "ax_neural_explain",
+        "ax_neural_model_list",
+        "ax_neural_model_status",
         // Present only in a build with the `intelligence` feature. Admin for
         // every action; a write action also runs alone on the project.
         "ax_intelligence",
@@ -4894,10 +5263,16 @@ mod registry_tier_tests {
     #[test]
     fn tool_permitted_matches_the_old_lists() {
         for name in probe_names() {
-            // These three are decided by their own arms before the lists.
+            // These are decided by their own arms before the lists.
             if matches!(
                 name,
-                "ax_offline" | "ax_policy_capture" | "ax_memory_manage" | "ax_learned_memory"
+                "ax_offline"
+                    | "ax_policy_capture"
+                    | "ax_memory_manage"
+                    | "ax_learned_memory"
+                    | "ax_project_memory"
+                    | "ax_artifact"
+                    | "ax_intel"
             ) {
                 continue;
             }
@@ -4969,6 +5344,13 @@ mod registry_tier_tests {
             "ax_specs" => json!({"action": crate::tools::SPECS_WRITE_ACTIONS[0]}),
             "ax_seeding" => json!({"action": "apply"}),
             "ax_learned_memory" => json!({"action": "consolidate"}),
+            "ax_answer" => json!({"action": "backend"}),
+            "ax_neural_model" => json!({"action": crate::model_tool::WRITE_ACTIONS[0]}),
+            "ax_project_memory" => {
+                json!({"action": crate::tools::PROJECT_MEMORY_WRITE_ACTIONS[0]})
+            }
+            "ax_artifact" => json!({"action": crate::intel_tool::ARTIFACT_WRITE_ACTIONS[0]}),
+            "ax_intel" => json!({"action": crate::intel_tool::INTEL_WRITE_ACTIONS[0]}),
             other => panic!("no write arguments for {other}"),
         }
     }
@@ -5178,6 +5560,7 @@ mod registry_tier_tests {
         #[allow(unused_mut)]
         let mut definitions = vec![
             crate::access_tool::definition(),
+            crate::remote::global_policy::definition(),
             crate::remote::api_keys::definition(),
             crate::remote::knowledge_export::definition(),
             crate::remote::plugins::definition(),
@@ -5737,5 +6120,43 @@ mod audit_failure_tests {
         });
         assert_eq!(reported, (false, true));
         assert_eq!(count.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[cfg(test)]
+mod answer_args_tests {
+    use super::*;
+
+    fn project() -> Project {
+        Project {
+            id: "alpha".into(),
+            root: std::env::temp_dir(),
+            subjects: vec!["owner".into()],
+            write_subjects: Vec::new(),
+            admin_subjects: Vec::new(),
+        }
+    }
+
+    /// What AX Admin's History chat sends: the period's chats (Claude session uuids,
+    /// claude.ai and Codex ids in their `session` fields) and the earlier turns of the chat.
+    #[test]
+    fn an_answer_with_real_history_and_earlier_turns_passes_the_chat_id_check() {
+        let args = json!({
+            "action": "start",
+            "question": "wat deed je gisteren",
+            "history": {"chats": [
+                {"agent": "claude", "project": "/Users/gary/io", "session": "cc84e74d-f633-4ce1-9b1a-1f2e3d4c5b6a", "turns": [{"request": "fix it", "atMs": 1}]},
+                {"agent": "claude", "project": "/Users/gary/io", "session": "cmsg_01HXYZabc"},
+                {"agent": "codex", "project": "/Users/gary/io", "session": "rollout-2026-12-11T10-00-00-0193"}
+            ], "commits": [{"hash": "abc1234", "subject": "Fix (#42)"}], "remote": "git@github.com:acme/app.git"},
+            "earlierTurns": [{"role": "user", "text": "wat deed je gisteren"}, {"role": "assistant", "text": "- Ledger [1]"}]
+        });
+        let kept = validated_call_args(&Some(json!(1)), &project(), args)
+            .unwrap_or_else(|_| panic!("rejected"));
+        assert_eq!(kept["earlierTurns"].as_array().map(Vec::len), Some(2));
+        assert_eq!(kept["history"]["chats"][1]["session"], "cmsg_01HXYZabc");
+        // `conversation` is a chat id over remote MCP: an array there is still refused.
+        let old = json!({"action": "start", "question": "q", "conversation": [{"role": "user", "text": "q"}]});
+        assert!(validated_call_args(&Some(json!(1)), &project(), old).is_err());
     }
 }

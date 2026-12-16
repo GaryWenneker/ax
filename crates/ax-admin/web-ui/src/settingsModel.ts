@@ -1,6 +1,8 @@
 // What the Settings page knows without React: how an `ax_settings` answer is
 // read, which rows a section shows, what changed, and what may be sent.
 
+import { CHAT_KEYS, parseChatStyle, type ChatStyle } from './chatStyleModel.ts';
+
 export type SettingValue = string | number | boolean | null;
 export type SettingKind = 'boolean' | 'integer' | 'number' | 'string' | 'enum' | 'timezone' | 'envName' | 'text';
 /** Where a value is kept: the machine decides, a project only restricts. */
@@ -56,6 +58,10 @@ export interface SettingsData {
   warnings: string[];
   /** The optional modules as the server enforces them; `null` from an older server. */
   modules: { orchestration: ModuleFacts | null; learnedMemory: LearnedMemoryFacts | null };
+  /** Where a personal setting's value comes from (`.ax/settings.json`, `ax.json`, `default`), per key. */
+  sources: Record<string, string>;
+  /** Emoji in answers, edited in its own section; `null` from an older server. */
+  chat: ChatStyle | null;
 }
 
 /**
@@ -97,6 +103,7 @@ export const SECTIONS: readonly SectionDef[] = [
   { id: 'provider', label: 'PR provider', icon: 'git-pull-request', about: 'Where ship opens and updates pull requests.' },
   { id: 'policy', label: 'Policy', icon: 'law', about: 'How rules and skills are kept and shared for this project.' },
   { id: 'learned', label: 'Learned memory', icon: 'library', about: 'Derived knowledge records and training on the server machine, advisory only. The machine decides: its switches are changed only with `ax settings set` on the server. Here a project can only switch them off for itself. Limits and the trainer are set in the machine config file only.' },
+  { id: 'neural', label: 'Neural Intelligence', icon: 'sparkle', about: 'Learning from finished tasks: feedback, prediction, the statistical graph and semantic search. Each part is off until you switch it on, except semantic search, which waits for a measured model.' },
   { id: 'modules', label: 'Optional modules', icon: 'extensions', about: 'Parts of Ax that are off until you switch them on. A machine setting applies to every project on that machine; a project can only restrict it.' },
   // Sent by a full Ax only; a headless Ax keeps these two rows under Ship.
   { id: 'command-center', label: 'Dashboard (full Ax)', icon: 'dashboard', about: 'Settings of the dashboard that a full Ax runs on its machine. A headless Ax has none.' },
@@ -172,7 +179,8 @@ function parseRemote(raw: unknown): RemoteFacts | null {
 /** Reads the structured answer of `ax_settings`. `null` when it is not one. */
 export function parseSettings(raw: unknown): SettingsData | null {
   if (!isRecord(raw) || !isRecord(raw.settings) || !Array.isArray(raw.schema)) return null;
-  const schema = raw.schema.map(parseDef).filter((def): def is SettingDef => def !== null);
+  // The chat settings have their own section (Chat style), not generic rows.
+  const schema = raw.schema.map(parseDef).filter((def): def is SettingDef => def !== null && !CHAT_KEYS.includes(def.key));
   const settings: Record<string, SettingValue> = {};
   for (const def of schema) {
     const value = raw.settings[def.key];
@@ -189,6 +197,10 @@ export function parseSettings(raw: unknown): SettingsData | null {
       orchestration: isRecord(raw.status) && isRecord(raw.status.modules) ? parseModule(raw.status.modules.orchestration) : null,
       learnedMemory: isRecord(raw.status) && isRecord(raw.status.modules) ? parseLearnedMemory(raw.status.modules.learnedMemory) : null,
     },
+    sources: isRecord(raw.sources)
+      ? Object.fromEntries(Object.entries(raw.sources).filter((e): e is [string, string] => typeof e[1] === 'string' && e[1] !== ''))
+      : {},
+    chat: parseChatStyle(raw),
   };
 }
 

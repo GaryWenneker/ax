@@ -37,6 +37,8 @@
   --warn: #f5c35b;
   --danger: #ff7a7a;
   --info: #7cc7ff;
+  /* Tokens ax sent into the agent's context: a cost, so a warm red against the green savings. */
+  --sent: #ff5d4d;
 
   /* Type */
   --font-display: 'Oxanium Variable', 'Oxanium', system-ui, sans-serif;
@@ -52,6 +54,10 @@
   /* Space */
   --radius: 10px;
   --radius-sm: 6px;
+  /* One height scale for every control: buttons, inputs, selects and search fields. */
+  --control-h-sm: 28px;
+  --control-h: 32px;
+  --control-h-lg: 36px;
   --card-pad-x: 18px;
   --card-pad-y: 14px;
   --content-pad-x: clamp(16px, 3vw, 40px);
@@ -79,6 +85,16 @@
 :root[data-accent='graphite'] { --accent: #c9d3cc; --accent-dim: #98a39c; --accent-ink: #0c110e; }
 :root[data-accent='steel'] { --accent: #b7c6d9; --accent-dim: #8b99ab; --accent-ink: #0a0f16; }
 :root[data-accent='sand'] { --accent: #d9cfb8; --accent-dim: #a89f8a; --accent-ink: #14100a; }
+:root[data-accent='multi'] { --accent: #b9ff6a; --accent-dim: #8fc94f; --accent-ink: #0b1206; }
+/* Multi color: the page takes the color of its navigation group (data-pillar on the root), and
+   each group of the sidebar keeps its own. The table is PILLAR_ACCENTS in accentModel.ts. */
+:root[data-accent='multi'][data-pillar='home'], :root[data-accent='multi'] [data-pillar='home'] { --accent: #b9ff6a; --accent-dim: #8fc94f; --accent-ink: #0b1206; }
+:root[data-accent='multi'][data-pillar='policy'], :root[data-accent='multi'] [data-pillar='policy'] { --accent: #c4a7ff; --accent-dim: #9a80d4; --accent-ink: #130a24; }
+:root[data-accent='multi'][data-pillar='agents'], :root[data-accent='multi'] [data-pillar='agents'] { --accent: #ffb86b; --accent-dim: #cc8f4c; --accent-ink: #1c1004; }
+:root[data-accent='multi'][data-pillar='code'], :root[data-accent='multi'] [data-pillar='code'] { --accent: #6ee7f2; --accent-dim: #4fb3bd; --accent-ink: #04181a; }
+:root[data-accent='multi'][data-pillar='reference'], :root[data-accent='multi'] [data-pillar='reference'] { --accent: #ff9ecb; --accent-dim: #cc7aa0; --accent-ink: #1f0612; }
+:root[data-accent='multi'][data-pillar='activity'], :root[data-accent='multi'] [data-pillar='activity'] { --accent: #ffe066; --accent-dim: #c9ae45; --accent-ink: #1a1503; }
+:root[data-accent='multi'][data-pillar='system'], :root[data-accent='multi'] [data-pillar='system'] { --accent: #8fb8ff; --accent-dim: #6b8fd1; --accent-ink: #06101f; }
 
 /*
  * The light theme, chosen under Settings > This browser. The same tokens with
@@ -106,12 +122,21 @@
   --warn: #805200;
   --danger: #b3261e;
   --info: #0b5c96;
+  --sent: #c8321f;
 }
 :root[data-theme='light'][data-accent='vscode'] { --accent: #0b5cad; --accent-dim: #2a73c0; --accent-ink: #ffffff; }
 :root[data-theme='light'][data-accent='cursor'] { --accent: #1f6578; --accent-dim: #33798c; --accent-ink: #ffffff; }
 :root[data-theme='light'][data-accent='graphite'] { --accent: #4a544d; --accent-dim: #5d6860; --accent-ink: #ffffff; }
 :root[data-theme='light'][data-accent='steel'] { --accent: #3f546f; --accent-dim: #52698a; --accent-ink: #ffffff; }
 :root[data-theme='light'][data-accent='sand'] { --accent: #6b5a2e; --accent-dim: #7d6b3a; --accent-ink: #ffffff; }
+:root[data-theme='light'][data-accent='multi'] { --accent: #3a6b00; --accent-dim: #47800a; --accent-ink: #ffffff; }
+:root[data-theme='light'][data-accent='multi'][data-pillar='home'], :root[data-theme='light'][data-accent='multi'] [data-pillar='home'] { --accent: #3a6b00; --accent-dim: #47800a; --accent-ink: #ffffff; }
+:root[data-theme='light'][data-accent='multi'][data-pillar='policy'], :root[data-theme='light'][data-accent='multi'] [data-pillar='policy'] { --accent: #5b3cc4; --accent-dim: #6d50d0; --accent-ink: #ffffff; }
+:root[data-theme='light'][data-accent='multi'][data-pillar='agents'], :root[data-theme='light'][data-accent='multi'] [data-pillar='agents'] { --accent: #8f4400; --accent-dim: #a35207; --accent-ink: #ffffff; }
+:root[data-theme='light'][data-accent='multi'][data-pillar='code'], :root[data-theme='light'][data-accent='multi'] [data-pillar='code'] { --accent: #006172; --accent-dim: #0a7384; --accent-ink: #ffffff; }
+:root[data-theme='light'][data-accent='multi'][data-pillar='reference'], :root[data-theme='light'][data-accent='multi'] [data-pillar='reference'] { --accent: #a81e63; --accent-dim: #b93474; --accent-ink: #ffffff; }
+:root[data-theme='light'][data-accent='multi'][data-pillar='activity'], :root[data-theme='light'][data-accent='multi'] [data-pillar='activity'] { --accent: #6e5200; --accent-dim: #80610a; --accent-ink: #ffffff; }
+:root[data-theme='light'][data-accent='multi'][data-pillar='system'], :root[data-theme='light'][data-accent='multi'] [data-pillar='system'] { --accent: #1d4fb0; --accent-dim: #2f62c2; --accent-ink: #ffffff; }
 
 *, *::before, *::after { box-sizing: border-box; }
 html, body, #root { height: 100%; }
@@ -157,7 +182,7 @@ a { color: var(--accent-text); }
 .btn {
   --btn-bg: var(--accent); --btn-fg: var(--accent-ink); --btn-border: var(--accent);
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-  min-height: 32px; padding: 0 14px;
+  min-height: var(--control-h); padding: 0 14px;
   border: 1px solid var(--btn-border); border-radius: var(--radius-sm);
   background: var(--btn-bg); color: var(--btn-fg);
   font-weight: 600; font-size: var(--fs-sm); cursor: pointer; white-space: nowrap;
@@ -174,7 +199,11 @@ a { color: var(--accent-text); }
 .btn-subtle--remove, .btn-danger-subtle { --btn-bg: transparent; --btn-fg: var(--danger); --btn-border: transparent; font-weight: 500; }
 .btn-danger-subtle { --btn-border: color-mix(in srgb, var(--danger) 55%, transparent); }
 .btn-danger-subtle:hover:not(:disabled), .btn-subtle--remove:hover:not(:disabled) { --btn-bg: color-mix(in srgb, var(--danger) 10%, transparent); box-shadow: none; }
-.btn-sm { min-height: 26px; padding: 0 10px; font-size: var(--fs-xs); }
+.btn-sm { min-height: var(--control-h-sm); padding: 0 10px; font-size: var(--fs-xs); }
+.btn-lg { min-height: var(--control-h-lg); padding: 0 18px; }
+/* A row of controls is one height: a button beside a field takes the field's height, whatever its variant. */
+:is(.history-ask, .toolbar-row, .orch-filter-buttons, .admin-actions, .form-actions, .form-footer-actions, .filter-row) { align-items: center; }
+:has(> .search-field) > .btn, :has(> .search-field) > .btn-sm { min-height: var(--control-h-lg); padding: 0 14px; font-size: var(--fs-sm); }
 .icon-btn {
   display: inline-grid; place-items: center; width: 30px; height: 30px;
   border: 1px solid transparent; border-radius: var(--radius-sm);
@@ -185,7 +214,7 @@ a { color: var(--accent-text); }
 
 /* ---------- Inputs ---------- */
 .settings-input {
-  width: 100%; max-width: 520px; min-height: 34px; padding: 6px 10px;
+  width: 100%; max-width: 520px; min-height: var(--control-h); padding: 5px 10px;
   border: 1px solid var(--border-hi); border-radius: var(--radius-sm);
   background: var(--bg-input); color: var(--text-hi);
   transition: border-color var(--t-fast), box-shadow var(--t-med);
@@ -195,6 +224,7 @@ a { color: var(--accent-text); }
 .settings-input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
 .settings-input--grow { flex: 1; max-width: none; }
 .settings-input--mono { font-family: var(--font-mono); font-size: var(--fs-sm); }
+input.settings-input, select.settings-input { height: var(--control-h); }
 textarea.settings-input { min-height: 96px; resize: vertical; line-height: 1.5; }
 select.settings-input { appearance: none; padding-right: 28px;
   background-image: linear-gradient(45deg, transparent 50%, var(--text-dim) 50%), linear-gradient(135deg, var(--text-dim) 50%, transparent 50%);
@@ -297,6 +327,34 @@ input[type='checkbox'], input[type='radio'] { accent-color: var(--accent); }
   .policy-row-badges .admin-badge, .log-row .admin-badge { border-color: color-mix(in srgb, var(--badge-hue) 26%, transparent); }
 }
 
+/* ---------- Context menu ---------- */
+/* Opens on a right click, the Menu key or Shift+F10. Above the page and its dialogs, under the toasts. */
+.ctx-menu {
+  position: fixed; z-index: 55; display: flex; flex-direction: column; min-width: 210px; max-width: min(340px, calc(100vw - 16px));
+  max-height: calc(100vh - 16px); overflow-y: auto; padding: 5px;
+  border: 1px solid var(--border-hi); border-radius: 10px; background: var(--bg-panel);
+  box-shadow: 0 18px 48px rgb(0 0 0 / 0.55), 0 0 0 1px color-mix(in srgb, var(--accent) 8%, transparent);
+  animation: fade-in var(--t-fast) var(--ease-out);
+  /* Placed in one step: it is measured unseen first, and that must not fade or slide in afterwards. */
+  transition-property: none;
+}
+.ctx-item {
+  display: flex; align-items: flex-start; gap: 10px; width: 100%; padding: 7px 10px; border: 0; border-radius: 6px;
+  background: none; color: var(--text-hi); font: inherit; font-size: var(--fs-sm); text-align: left; cursor: pointer;
+}
+.ctx-item .codicon { margin-top: 2px; color: var(--text-dim); }
+.ctx-item:focus-visible, .ctx-item:focus { outline: none; background: var(--bg-hover); }
+.ctx-item:focus-visible { box-shadow: inset 0 0 0 1px var(--accent-dim); }
+.ctx-item--first { margin-top: 5px; position: relative; }
+.ctx-item--first::before { content: ''; position: absolute; left: 6px; right: 6px; top: -3px; border-top: 1px solid var(--border); }
+.ctx-item-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ctx-item-why { color: var(--text-dim); font-size: var(--fs-xs); line-height: 1.35; white-space: normal; }
+.ctx-item--danger:not(.ctx-item--blocked), .ctx-item--danger:not(.ctx-item--blocked) .codicon { color: var(--danger); }
+/* A blocked action is dimmed by colour, not opacity, so its reason keeps WCAG AA contrast. */
+.ctx-item--blocked { cursor: not-allowed; }
+.ctx-item--blocked .ctx-item-label { color: var(--text-dim); }
+@media (prefers-reduced-motion: reduce) { .ctx-menu { animation: none; } }
+
 /* ---------- Dialog ---------- */
 .dialog-overlay {
   position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 24px;
@@ -337,7 +395,10 @@ input[type='checkbox'], input[type='radio'] { accent-color: var(--accent); }
 @keyframes vt-in { from { opacity: 0; transform: translateY(8px); } }
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; scroll-behavior: auto !important; }
+  /* No transitions at all: a 1ms duration turned the default transition-property (all) on for
+     every element, so an SVG transform (the workflow canvas) was drawn at its old place until
+     the next frame. Animations keep 1ms so their end events still fire. */
+  *, *::before, *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 0s !important; transition-delay: 0s !important; scroll-behavior: auto !important; }
   ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }
 }
 
@@ -376,8 +437,8 @@ input[type='checkbox'], input[type='radio'] { accent-color: var(--accent); }
 :root { --focus-lap-time: 900ms cubic-bezier(0.45, 0, 0.25, 1); }
 @property --focus-lap { syntax: '<angle>'; inherits: false; initial-value: 0deg; }
 @property --focus-lap-fill { syntax: '<percentage>'; inherits: false; initial-value: 0%; }
-:is(input:not([type='checkbox'], [type='radio'], [type='range'], [type='file'], [type='color'], [type='button'], [type='submit'], [type='reset'], [type='hidden'], [type='image']), textarea):focus:not(:is(.search-field, .stg-filter, .pillar-ask, .code-search, .code-open, .ex-ask-form, .palette) *),
-:is(.search-field, .stg-filter, .pillar-ask, .code-search, .code-open, .ex-ask-form, .palette):focus-within {
+:is(input:not([type='checkbox'], [type='radio'], [type='range'], [type='file'], [type='color'], [type='button'], [type='submit'], [type='reset'], [type='hidden'], [type='image']), textarea):focus:not(:is(.search-field, .stg-filter, .pillar-ask, .code-search, .code-open, .ex-ask-form, .palette, .chat-compose-row, .emoji-search, .tag-input, .unit-input) *),
+:is(.search-field, .stg-filter, .pillar-ask, .code-search, .code-open, .ex-ask-form, .palette, .chat-compose-row, .emoji-search, .tag-input, .unit-input):focus-within {
   animation: focus-lap var(--focus-lap-time) 1;
 }
 @keyframes focus-lap {
@@ -407,7 +468,7 @@ input[type='checkbox'], input[type='radio'] { accent-color: var(--accent); }
 .palette:focus-within { animation: dialog-in var(--t-med) var(--ease-out), focus-lap var(--focus-lap-time) 1; }
 /* Reduced motion: no lap at all, not a 1 ms one. */
 @media (prefers-reduced-motion: reduce) {
-  :is(input, textarea):focus, :is(.search-field, .stg-filter, .pillar-ask, .code-search, .code-open, .ex-ask-form, .palette):focus-within { animation: none !important; }
+  :is(input, textarea):focus, :is(.search-field, .stg-filter, .pillar-ask, .code-search, .code-open, .ex-ask-form, .palette, .chat-compose-row, .emoji-search, .tag-input, .unit-input):focus-within { animation: none !important; }
 }
 
 /* ---------- Accent picker (Settings > This browser, gear dialog) ---------- */
@@ -434,3 +495,61 @@ input[type='checkbox'], input[type='radio'] { accent-color: var(--accent); }
 .accent-swatch[aria-checked='true'] { border-color: var(--accent); color: var(--text-hi); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent); }
 .accent-swatch-dot { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; font-size: 14px; }
 .accent-swatch-dot .codicon { font-size: 14px; color: inherit; }
+.accent-swatch-dot--multi { background: conic-gradient(#b9ff6a, #6ee7f2, #8fb8ff, #c4a7ff, #ff9ecb, #ffb86b, #ffe066, #b9ff6a); color: #0b1206; }
+
+/* Memory vault: clean-up suggestions (pages/memoryCleanup.tsx). */
+.cleanup-list { margin-top: var(--space-2, 8px); }
+.cleanup-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--border); }
+.cleanup-row:last-child { border-bottom: 0; }
+.cleanup-row .cleanup-title { justify-self: start; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-left: 0; }
+.cleanup-row > .hint { grid-column: 1; }
+.cleanup-row > .btn-secondary { grid-column: 2; grid-row: 1 / span 2; }
+
+/* Live changes (ui/liveChanges.ts): a value that changed while on screen glows briefly in the accent
+   colour; a bar that changed size eases to it and brightens once. Quiet by design: one short pulse. */
+.live-changed { animation: live-changed 1.5s ease-out; border-radius: 4px; }
+@keyframes live-changed {
+  0% { background-color: color-mix(in srgb, var(--accent) 26%, transparent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent); color: var(--accent); }
+  35% { color: var(--accent); }
+  100% { background-color: transparent; box-shadow: 0 0 0 2px transparent; }
+}
+.live-grew { animation: live-grew 1.4s ease-out; }
+@keyframes live-grew {
+  0% { filter: brightness(1.55) saturate(1.2); }
+  100% { filter: none; }
+}
+.tool-bar-track > span, .usage-pct-bar > span, .limit-bar > span, .compare-split > span, .thread-bar > span {
+  transition: width 0.6s cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .live-changed { animation: none; outline: 1px solid color-mix(in srgb, var(--accent) 55%, transparent); outline-offset: 1px; }
+  .live-grew { animation: none; filter: brightness(1.3); }
+  .tool-bar-track > span, .usage-pct-bar > span, .limit-bar > span, .compare-split > span, .thread-bar > span { transition: none; }
+}
+
+/* Charts and bars come in quietly: bars grow from their base, lines draw from left to right, card
+   rows and bar tracks ease in. A chart plays again only when the user picks another period or split
+   (its elements are keyed by that choice); a live update moves what is there (see liveChanges.ts). */
+@media (prefers-reduced-motion: no-preference) {
+  .usage-bar > rect:not(.usage-bar-hit) {
+    transform-box: fill-box; transform-origin: 50% 100%;
+    animation: chart-bar-in 0.6s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+    animation-delay: calc(var(--i, 0) * 16ms);
+  }
+  @keyframes chart-bar-in { from { transform: scaleY(0); opacity: 0.25; } }
+  .chart-draw { stroke-dasharray: 1; stroke-dashoffset: 1; animation: chart-draw 1.1s 0.2s ease-out forwards; }
+  @keyframes chart-draw { to { stroke-dashoffset: 0; } }
+  .pq-dot { transform-box: fill-box; transform-origin: center; animation: chart-dot-in 0.35s ease-out both; animation-delay: calc(0.3s + var(--i, 0) * 25ms); }
+  @keyframes chart-dot-in { from { transform: scale(0); opacity: 0; } }
+  .tool-bar-track > span, .usage-pct-bar > span, .limit-bar > span, .thread-bar > span, .compare-split > span {
+    transform-origin: left center; animation: hbar-in 0.7s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+  }
+  @keyframes hbar-in { from { transform: scaleX(0); } }
+  .usage-bar > rect:not(.usage-bar-hit) { transition: filter 0.18s ease, opacity 0.18s ease; }
+  .usage-bar--on > rect:not(.usage-bar-hit) { filter: brightness(1.3); }
+  .usage-chart-plot svg:has(.usage-bar--on) .usage-bar:not(.usage-bar--on) > rect:not(.usage-bar-hit) { opacity: 0.55; }
+  .usage-dash .card { transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease; }
+  .usage-dash .card:hover { border-color: color-mix(in srgb, var(--accent) 22%, var(--border, transparent)); box-shadow: 0 6px 24px -14px color-mix(in srgb, var(--accent) 40%, transparent); }
+  .usage-table tbody tr, .usage-bars li { transition: background-color 0.15s ease; }
+  .usage-chart-legend > span { transition: opacity 0.2s ease; }
+}

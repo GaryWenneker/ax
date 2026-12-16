@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { queryKey, type Entry, type QueryStore, type Result } from './queryStore';
 import { modeAllows, type Mode, type PageId } from '../pages';
+import { useLiveFeedUp } from './liveFeed';
 
 export const StoreContext = createContext<QueryStore | null>(null);
 
@@ -28,6 +29,13 @@ export interface Query {
  */
 export function useQuery(tool: string, args: Record<string, unknown> | null, opts: { maxAgeMs?: number; refreshMs?: number; enabled?: boolean } = {}): Query {
   const store = useStore();
+  const nav = useContext(NavigationContext);
+  /** A page kept mounted in the background does not read again; it catches up when shown. */
+  const pageActive = nav ? nav.active : true;
+  // Pushed changes keep a query current (store/liveFeed.ts); its own timer is only the fallback
+  // for when that feed is down.
+  const feedUp = useLiveFeedUp();
+  const refreshMs = pageActive && !feedUp ? opts.refreshMs ?? 0 : 0;
   const enabled = opts.enabled !== false && args !== null;
   const key = args === null ? '' : queryKey(tool, args);
   const entry = useSyncExternalStore(
@@ -39,16 +47,18 @@ export function useQuery(tool: string, args: Record<string, unknown> | null, opt
 
   useEffect(() => {
     if (!enabled || !argsRef) return;
+    // Also when the page comes back into view: a read older than its age limit is read again.
+    if (!pageActive) return;
     void store.fetch(tool, argsRef, maxAgeMs === undefined ? {} : { maxAgeMs }).catch(() => {});
-  }, [store, tool, argsRef, enabled, maxAgeMs]);
+  }, [store, tool, argsRef, enabled, maxAgeMs, pageActive]);
 
   useEffect(() => {
-    if (!enabled || !argsRef || !opts.refreshMs) return undefined;
+    if (!enabled || !argsRef || !refreshMs) return undefined;
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') void store.fetch(tool, argsRef, { force: true }).catch(() => {});
-    }, opts.refreshMs);
+    }, refreshMs);
     return () => window.clearInterval(timer);
-  }, [store, tool, argsRef, enabled, opts.refreshMs]);
+  }, [store, tool, argsRef, enabled, refreshMs]);
 
   const refetch = useCallback(
     () => (argsRef ? store.fetch(tool, argsRef, { force: true }).catch(() => null) : Promise.resolve(null)),

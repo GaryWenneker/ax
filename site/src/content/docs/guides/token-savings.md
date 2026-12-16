@@ -14,7 +14,7 @@ This guide covers two things: how ax measures savings, and a broader optimizatio
 ```bash
 ax savings                          # month-to-date summary
 ax savings --period week --json     # weekly breakdown as JSON
-ax savings import --all             # import Cursor + Claude Code session logs
+ax savings import --all             # import Cursor, Claude Code and Copilot CLI session logs
 ```
 
 ---
@@ -22,6 +22,8 @@ ax savings import --all             # import Cursor + Claude Code session logs
 ## How ax saves tokens
 
 Each MCP graph call (`ax_explore`, `ax_callers`, `ax_impact`, etc.) returns only the symbols and relationships the agent needs. ax logs how much context it returned versus how many tokens a full-file Read without ax would have cost.
+
+Calls an ax part makes itself never count: every call from ax-admin and the upkeep tools (`ax_sync`, `ax_index`, `ax_offline`, `ax_policy_index`, `ax_lsp`, `ax_cache_status`) are logged with 0 tokens sent and no savings, and the Call log tags them **internal**.
 
 ### Formula
 
@@ -68,7 +70,7 @@ See the [MCP server reference](/reference/mcp-server/#lean-responses-token-savin
 
 ### Context cache
 
-Oversized ax MCP replies, Claude prompts, and Cursor `beforeSubmitPrompt` prompts are indexed in `~/.ax/usage.db`. The body is stored only when it reaches the token threshold. `ax_preflight` lists entries from the current session only (no bodies), each entry once per MCP session, and one ledger line: row count, tokens stored, and tokens that stayed inline. Recover a stored body with `ax_expand`. `ax_stash` is the manual path for a slice the hooks did not see. On stop, oversized tool results already written to the Cursor or Claude transcript are stored when that text is not already cached. Nothing here is written to the memory vault, and nothing is summarized by a second model.
+Oversized ax MCP replies, Claude prompts, and Cursor `beforeSubmitPrompt` prompts are indexed in the project's `.ax/history.db` (in `~/.ax/usage.db` for a folder without `.ax`). The body is stored only when it reaches the token threshold. `ax_preflight` lists entries from the current session only (no bodies), each entry once per MCP session, and one ledger line: row count, tokens stored, and tokens that stayed inline. Recover a stored body with `ax_expand`. `ax_stash` is the manual path for a slice the hooks did not see. On stop, oversized tool results already written to the Cursor or Claude transcript are stored when that text is not already cached. Nothing here is written to the memory vault, and nothing is summarized by a second model.
 
 Replies at or above 3,000 tokens (override with `AX_CONTEXT_CACHE_TOKENS`; `0` or `AX_CONTEXT_CACHE=off` disables the cache, the index, and the ledger) are replaced with a stub. Graph reads such as `ax_explore` and `ax_node` stay inline up to `AX_GRAPH_INLINE_TOKENS` (default 12,000), and past that they keep their head inline with an `ax_expand` footer. The savings log records the stub size as the response and adds the removed tokens to `tokens_saved_est` for graph tools. Policy tools `ax_preflight`, `ax_guard`, `ax_rules`, `ax_skill`, and `ax_cache_status` are never stubbed. Install the Cursor prompt hook with `ax savings hook install`.
 
@@ -324,18 +326,50 @@ At Opus 4.8 pricing, an agent session burning 100K tokens costs **$0.50 input + 
 
 ## Reports: CLI and ax-admin
 
+![ax-admin: the Usage page with savings, budget, tokens and cost](/screenshots/ax-admin-page-activity-usage.png)
+
 Every figure on this page comes from a CLI command:
 
 | Command | What it reports |
 |---|---|
 | `ax savings` | Tokens saved for a period (`--period`, `--from`, `--to`), by tool, by model, and imported sessions; `--json` adds the daily breakdown |
 | `ax costs` | Spend quoted from the price catalog for imported agent turns: `today`, `month`, `session`, `model`, `project` |
+| `ax costs limits` | Plan limits according to Claude over time (`--range 7d`, `30d`, `90d`, `all`), recorded by `ax statusline`; see [Plan limits](#plan-limits-according-to-claude) |
 | `ax pricing` | Daily model rates: `sync`, `status`, `list`, `history <model>` |
 | `ax budget` | Monthly budget: `plan`, `simulate`, `set`. See [Agent budget](/guides/budget/) |
 | `ax agent economics`, `ax agent optimize` | Estimated tokens, cost, and avoidable context for a recorded Pi session. See [Pi integration](/guides/pi/) |
 | `ax mcp audit` | MCP quality score and tokens at risk. See [MCP Logging & Quality](/guides/mcp-quality/) |
 
-In [ax-admin](/guides/remote-admin/), the **Usage** page shows cost, tool economics, budget, and advice. It reads the `ax_cost`, `ax_tool_economics`, `ax_budget`, and `ax_optimization_advice` MCP tools and appears only when the connection has the admin grant. The **Logging** page lists the MCP calls handled for the project.
+In [ax-admin](/guides/remote-admin/), the **Usage** page shows cost, tool economics, budget, and advice. It reads the `ax_cost`, `ax_tool_economics`, `ax_budget`, and `ax_optimization_advice` MCP tools and appears only when the connection has the admin grant. It reads the agent transcripts by itself and lists the folders it looked in, and it shows what the project saved this month in tokens and in money. The **Logging** page lists the MCP calls handled for the project.
+
+## Plan limits according to Claude
+
+The cost on the Usage page is what the calls would cost at API list prices, counted from the transcripts on this machine. On a Claude subscription what runs out is the plan's limit, and only Claude knows that. Claude Code reports it to its **status line command** after each response, and ax records it there:
+
+```bash
+ax statusline install       # set Claude Code's statusLine to `ax statusline`
+ax costs limits --range 30d # the readings over time, and the same week in ax's tokens
+```
+
+`ax install`, `ax init` and `ax upgrade` set it for you in `~/.claude/settings.json`. A status line you already had is never overwritten: ax keeps it in `~/.ax/statusline.json`, runs it first with the same input and prints its output above its own line. `ax statusline uninstall` puts your command back and keeps the status line off on later installs and upgrades; `--no-statusline` on `ax install` / `ax init`, or `AX_NO_STATUSLINE=1`, does the same before anything is written. `ax doctor` reports what the status line runs.
+
+The status line shows the model, the context used and each limit window Claude Code sent, for example:
+
+```text
+Opus 4.7 · ctx 20% · week 78% (resets Wed 15:00)
+```
+
+**What Claude Code sends.** Claude Code 2.1.278 was checked with a real response: the input holds `rate_limits.seven_day` with `used_percentage` (78) and `resets_at` (Unix seconds), and no `five_hour` window. Other versions and plans may send more windows (`five_hour`, a per-model week such as Fable); ax records every window under `rate_limits` that has a `used_percentage`, under its own name, and shows only what was sent. An API-key account has no `rate_limits`, and nothing is recorded.
+
+**What is stored.** One row per window in the `claude_plan_limit` table of `~/.ax/usage.db`: when, the window, the percentage, when it resets, the session id, the model and the Claude Code version. A row is written when a value changes, and at least once an hour; the other runs read only a small state file (`~/.ax/statusline-state.json`), so the command takes a few milliseconds.
+
+**On the Usage page** three cards use it (`ax_cost` with `action: "limits"`):
+
+- **Plan limits (according to Claude)**: each window with its percentage, when it resets and a sparkline over 7, 30 or 90 days, with a dashed line at every reset.
+- **Claude vs ax** (according to Claude next to according to ax): Claude's week percentage next to the tokens ax saw in the same week, with and without cache reads, and why they differ: Claude reports a share of a limit, not tokens; cache reads are most of ax's total; cloud and remote sessions use the limit but leave no transcript on this machine (the card counts the sessions that reported to the status line without one); and list prices are not what a subscription costs.
+- **Top threads**: Claude Code sessions by share of the tokens in that week (subagents count toward their session), titled with Claude Code's own title from the transcript, else the session's first request without its envelope. The tokens ax cannot see are not computed: Claude gives a percentage, not a token total.
+
+![ax-admin Usage: plan limits according to Claude, the same week in ax's tokens, and the top threads](/screenshots/ax-admin-detail-usage-limits.png)
 
 The full ax, which is no longer released, also has Savings and Prices pages in its Command Center, with a savings timeline, an activity heatmap, a token path graph, and price charts; see [Command Center](/guides/command-center/).
 
@@ -353,6 +387,8 @@ ax savings import --all             # auto-detect and import all agent logs
 ax savings import --cursor          # Cursor only
 ax savings import --claude          # Claude Code only
 ```
+
+Claude Code transcripts include the subagents' own transcripts (`{chat}/subagents/agent-{id}.jsonl`), stored as session `{chat}/agent-{id}`. A subagent's API responses are in no chat transcript (their message ids do not repeat there), so leaving them out, as versions before v2026.12 did, undercounted Claude Code's model calls by about a third.
 
 Each transcript's usage is stored under its project. The agent's project folder name (for example `-Users-me-app` or `users-me-app`) is mapped back to the one project path ax has logged calls for with that folder name; without a single match the folder name is kept. Only rows stored under a project path are included in that project's history export. One API response counts once, even when the transcript repeats its usage on every content-block line.
 
@@ -402,3 +438,4 @@ Data is stored in `~/.ax/usage.db` (local only — no query strings or response 
 - [`ax savings` CLI](/reference/cli/#ax-savings) — command reference
 - [Agent budget](/guides/budget/) — spend against a monthly budget
 - [ax-admin](/guides/remote-admin/) — Usage and Logging pages
+- [Agent hooks](/guides/agent-hooks/) — the stop hook's transcript cache, the Cursor session-model hook and the status line

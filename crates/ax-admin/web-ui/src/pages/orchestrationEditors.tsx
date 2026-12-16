@@ -14,10 +14,13 @@ import { useQuery, useStore, useToast } from '../store/hooks';
 import { Segmented } from '../ui/Controls';
 import Dialog from '../ui/Dialog';
 import { PageCard, Skeleton } from '../ui/Layout';
+import Blade from '../ui/Blade';
 import { useLatest, useOnce } from '../useOnce';
 import { canonical, designEdges, designNodes, fromSource, problemsOf, problemText, shownWorkflow, toSource, workflowIdProblem, workflowSaveArgs, type Problem, type ShownWorkflow, type SourceFormat, type WorkflowDoc } from '../workflowDesign';
 import { WorkflowDesigner } from './workflowDesigner';
 import { failureOf } from '../viewState';
+import Code from '../components/Code';
+import { VirtualItems } from '../ui/VirtualList';
 
 const TOOL = 'ax_orchestration';
 type Fields = Record<string, unknown>;
@@ -109,7 +112,7 @@ function CompareStored({ version, stored, note, onTake, onKeep, disabled = false
   return (
     <section className="orch-compare" aria-label="Stored version">
       <h3>Stored now{version !== null ? ` (v${version})` : ''}</h3>
-      <pre className="orch-log">{stored}</pre>
+      <Code className="orch-log" text={stored} />
       {note}
       <div className="orch-facts">
         <button type="button" className="btn btn-secondary btn-sm" disabled={disabled} onClick={onTake}>Take the stored version</button>
@@ -168,7 +171,7 @@ export function StartDialog({ title, label, field, hint, count, over, error = nu
           <button type="submit" form="start-form" className="btn" disabled={once.busy || tooLong !== ''} aria-busy={once.busy}>{once.busy ? `${label}…` : label}</button>
         </div>
       }>
-      <form id="start-form" onSubmit={(e) => { e.preventDefault(); if (tooLong) return; void once.run(async () => { if (await onStart(prompt)) onClose(); }); }}>
+      <form id="start-form" className="dialog-pad" onSubmit={(e) => { e.preventDefault(); if (tooLong) return; void once.run(async () => { if (await onStart(prompt)) onClose(); }); }}>
         <label className="admin-field">
           <span className="admin-field-label">{field}</span>
           <textarea className="drawer-textarea" value={prompt} aria-invalid={tooLong ? true : undefined} aria-describedby={tooLong ? overId : undefined} onChange={(e) => change(e.target.value)} autoFocus />
@@ -461,7 +464,7 @@ function ScheduleFields({ edit, form, setForm, agents, targets, editId, storedZo
               {(form.agent && !agents.includes(form.agent) ? [form.agent, ...agents] : agents).map((agent) => <option key={agent}>{agent}</option>)}</select>
           </label>
         )}
-        <div className="admin-field"><span className="admin-field-label">Fires</span>
+        <div className="admin-field form-field--wide"><span className="admin-field-label">Fires</span>
           <Segmented label="Trigger" value={form.kind} options={['cron', 'interval', 'once', 'event', 'startup', 'manual'] as const} onChange={(kind) => set('kind', kind)} />
         </div>
         {form.kind === 'cron' && (
@@ -470,7 +473,7 @@ function ScheduleFields({ edit, form, setForm, agents, targets, editId, storedZo
               <input className="settings-input mono" value={form.expression} onChange={(e) => set('expression', e.target.value)} />
               <span className="admin-field-hint">{describeCron(form.expression)}</span>
             </label>
-            <div className="orch-facts" role="group" aria-label="Common schedules">
+            <div className="orch-facts form-presets" role="group" aria-label="Common schedules">
               {CRON_PRESETS.map((preset) => <button key={preset.expression} type="button" className="btn btn-subtle btn-sm" onClick={() => set('expression', preset.expression)}>{preset.label}</button>)}
             </div>
           </>
@@ -494,13 +497,15 @@ function ScheduleFields({ edit, form, setForm, agents, targets, editId, storedZo
           </label>
         ) : <label className="admin-field"><span className="admin-field-label">Prompt</span><textarea className="drawer-textarea" value={form.prompt} onChange={(e) => set('prompt', e.target.value)} /></label>}
       </div>
-      {problems.length > 0 && <ul className="hint">{problems.map((problem) => <li key={problem}>{problem}</li>)}</ul>}
+      {/* fixed-list: the problems of the form being filled in */}
+      {problems.length > 0 && <ul className="form-problems">{problems.map((problem) => <li key={problem}>{problem}</li>)}</ul>}
       {notice}
-      <div className="orch-facts">
-        <button type="button" className="btn btn-secondary btn-sm" disabled={problems.length > 0 || checking.busy} aria-busy={checking.busy} onClick={() => void check()}>{checking.busy ? 'Checking…' : 'Check and preview'}</button>
-        <button type="button" className="btn btn-sm" disabled={off || problems.length > 0 || preview === null || preview.error !== null || busy} aria-busy={busy} onClick={save}>{busy ? 'Saving…' : 'Save'}</button>
+      <div className="form-actions">
+        <button type="button" className="btn btn-secondary" disabled={problems.length > 0 || checking.busy} aria-busy={checking.busy} onClick={() => void check()}>{checking.busy ? 'Checking…' : 'Check and preview'}</button>
+        <span className="form-actions-gap" />
         {/* In a dialog its head has Close: this one backs out of the form, and waits while Save is in flight. */}
-        <button type="button" className="btn btn-subtle btn-sm" onClick={onClose} disabled={bare && busy}>{bare ? 'Cancel' : 'Close'}</button>
+        <button type="button" className="btn btn-secondary" onClick={onClose} disabled={bare && busy}>{bare ? 'Cancel' : 'Close'}</button>
+        <button type="button" className="btn" disabled={off || problems.length > 0 || preview === null || preview.error !== null || busy} aria-busy={busy} onClick={save}>{busy ? 'Saving…' : 'Save'}</button>
       </div>
       {refusalPanel}
       {compare}
@@ -513,6 +518,8 @@ function ScheduleFields({ edit, form, setForm, agents, targets, editId, storedZo
               <ol className="orch-times">{previewTimesOf(preview.times.slice(0, 10), form.timezone).map((time) => <FireTime key={time.at} at={time.at} local={time.local} />)}</ol>
               <h3>Calendar</h3>
               <p className="hint">{CALENDAR_HINT(form.timezone)}</p>
+              {/* fixed-list: the times of one day in the preview */}
+              {/* fixed-list: the days of the schedule preview */}
               <ul className="orch-calendar">{calendar(preview.times, form.timezone).map((day) => (
                 <li key={day.key}><strong>{day.day}</strong><span>{day.times.map((time, i) => <span key={time.at}>{i > 0 && ', '}{time.yours}{time.wall && <> <span className="mono">({time.wall})</span></>}{time.dst && <> <span className="orch-dst"><Badge icon="warning" label={time.dst} tone="warn" /></span></>}</span>)}</span></li>
               ))}</ul>
@@ -563,8 +570,8 @@ export function WorkflowTriggers({ id }: { id: string }) {
       <h3 className="wf-panel-title">{title}</h3>
       {failed && <p className="orch-degraded" role="alert">The schedules could not be read again: {failed.replace(/[.\s]+$/, '')}. This is the last list read.</p>}
       {triggers.length === 0 ? <p className="hint">No schedule or event starts this workflow. Make one on the Schedules page and choose Workflow under Starts.</p> : (
-        <ul className="wf-trigger-list">
-          {triggers.map((t) => (
+        <VirtualItems items={triggers} what="triggers">{(shown) => (<ul className="wf-trigger-list">
+          {shown.map((t) => (
             <li key={t.id} className="wf-trigger" data-trigger={t.id}>
               <Badge icon={TRIGGER_ICONS[t.kind] ?? 'symbol-misc'} label={t.kind} tone={t.kind === 'event' ? 'info' : undefined} />
               <span className="mono">{t.id}</span>
@@ -573,7 +580,7 @@ export function WorkflowTriggers({ id }: { id: string }) {
               {t.sentences.map((sentence) => <span key={sentence} className="hint wf-trigger-why" data-field="trigger-why">{sentence}</span>)}
             </li>
           ))}
-        </ul>
+        </ul>)}</VirtualItems>
       )}
     </section>
   );
@@ -587,7 +594,9 @@ const scheduleDescription = (editId: string | null) => (editId ? 'Saving stores 
  * open nothing under it can drop its form. Closing it with changes asks first; while its save
  * is in flight it does not close. On close the focus goes back to what opened it.
  */
-export function ScheduleDialog({ agents, editId = null, onClose }: { agents: readonly string[]; editId?: string | null; onClose: () => void }) {
+export function ScheduleDialog({ agents, editId = null, onClose, workflowTarget = false, agentsFailed = null }: {
+  agents: readonly string[]; editId?: string | null; onClose: () => void; workflowTarget?: boolean; agentsFailed?: string | null;
+}) {
   const [state, setState] = useState<ScheduleFormState>({ changed: false, busy: false });
   const [asking, setAsking] = useState(false);
   const requestClose = () => {
@@ -602,8 +611,9 @@ export function ScheduleDialog({ agents, editId = null, onClose }: { agents: rea
     return () => window.removeEventListener('beforeunload', warn);
   }, [state.changed]);
   return (
-    <Dialog title={scheduleTitle(editId)} subtitle={scheduleDescription(editId)} size="lg" onClose={requestClose}>
-      <ScheduleEditor agents={agents} editId={editId} bare onClose={onClose} onCancel={requestClose} onState={setState} />
+    // A blade (edit and create open beside the list); its own question guards the close, so the blade's is off.
+    <Blade title={scheduleTitle(editId)} subtitle={scheduleDescription(editId)} width="lg" onClose={requestClose} testId="schedule-blade">
+      <div className="dialog-pad"><ScheduleEditor agents={agents} editId={editId} bare workflowTarget={workflowTarget} agentsFailed={agentsFailed} onClose={onClose} onCancel={requestClose} onState={setState} /></div>
       {asking && (
         <ConfirmDialog
           title="Discard the schedule changes?"
@@ -614,7 +624,7 @@ export function ScheduleDialog({ agents, editId = null, onClose }: { agents: rea
           onConfirm={() => { setAsking(false); onClose(); }}
         />
       )}
-    </Dialog>
+    </Blade>
   );
 }
 
@@ -742,10 +752,32 @@ export function WorkflowEditor({ source: initial, version = null, unknownKeys: o
   const store = () => void save(workflowSaveArgs(canonical(doc), editId, base), 'The workflow was stored as a new version.');
   const keysText = unknownKeys.map((p) => p.field || p.message).join(', ');
   return (
-    <PageCard title="Workflow" description="Add nodes from the palette, connect them, and configure the selected one. Nodes with the same needs run in parallel; an approval node waits for a person.">
+    // A blade over the list (edit and create open in blades). The page asks before unsaved changes go, so the
+    // blade's own question is off; while a save is on its way its Close waits (review 10-R4 A1).
+    <Blade title={editId ? `Workflow ${editId}` : 'New workflow'} width="lg" busy={busy} onClose={onCancel ?? onClose} testId="workflow-blade"
+      subtitle="Add nodes from the palette, connect them, and configure the selected one. Nodes with the same needs run in parallel; an approval node waits for a person."
+      footer={(
+        <div className="blade-foot blade-foot--notes">
+          {/* What holds Save is said right above it, in the footer the person looks at before saving. */}
+          {(off || busy || pending || idProblem) && (
+            <div className="blade-foot-notes">
+              {off && <OffNote stale={failed !== null} />}
+              {busy && <p className="hint" role="status">{SAVE_WAIT}</p>}
+              {pending && <p className="hint" role="status">{pending}</p>}
+              {idProblem && <p className="hint" role="status">{idProblem}</p>}
+            </div>
+          )}
+          <span className="form-actions-gap" />
+          <button type="button" className="btn btn-secondary" disabled={!ready || busy || checking.busy} aria-busy={checking.busy} onClick={() => void check(doc, 'check')}>{checking.busy ? 'Checking…' : 'Check'}</button>
+          <button type="button" className="btn" disabled={off || !ready || busy || pending !== null || idProblem !== null || (editing && base === null)} aria-busy={busy}
+            onClick={() => (unknownKeys.length > 0 ? setAskDrop(true) : store())}>{busy ? 'Saving…' : 'Save'}</button>
+        </div>
+      )}>
+      <div className="dialog-pad wf-editor-body">
       {unknownKeys.length > 0 && (
         <section className="wf-unknown" aria-label="Keys ax does not know">
           <p><Badge icon="warning" label="Keys ax does not know" tone="warn" /> The stored version has keys this ax does not know. They are left out of the canvas and the source below. Saving stores the workflow without them; Save asks first. To keep them, close without saving and use the ax version that wrote them.</p>
+          {/* fixed-list: the problems of one stored version */}
           <ul className="hint">{unknownKeys.map((p, i) => <li key={`${i}-${p.message}`}>{problemText(p)}</li>)}</ul>
         </section>
       )}
@@ -767,17 +799,7 @@ export function WorkflowEditor({ source: initial, version = null, unknownKeys: o
       {verdict && <p className="hint" role="status">{verdict}</p>}
       {failed && <ReadFailed what={editId || 'The workflows'} failed={failed} />}
       {reloadFailed && <ReadFailed what={editId || 'The workflow'} failed={reloadFailed} />}
-      {off && <OffNote stale={failed !== null} />}
       <OtherRefusal refusal={refusal} what="workflow" advice="The draft is kept. The problems are shown on their nodes and connections and listed below the canvas." />
-      <div className="orch-facts">
-        <button type="button" className="btn btn-secondary btn-sm" disabled={!ready || busy || checking.busy} aria-busy={checking.busy} onClick={() => void check(doc, 'check')}>{checking.busy ? 'Checking…' : 'Check'}</button>
-        <button type="button" className="btn btn-sm" disabled={off || !ready || busy || pending !== null || idProblem !== null || (editing && base === null)} aria-busy={busy}
-          onClick={() => (unknownKeys.length > 0 ? setAskDrop(true) : store())}>{busy ? 'Saving…' : 'Save'}</button>
-        <button type="button" className="btn btn-subtle btn-sm" disabled={busy} onClick={onCancel ?? onClose}>Close</button>
-      </div>
-      {busy && <p className="hint" role="status">{SAVE_WAIT}</p>}
-      {pending && <p className="hint" role="status">{pending}</p>}
-      {idProblem && <p className="hint" role="status">{idProblem}</p>}
       {askDrop && (
         <ConfirmDialog title="Save without the unknown keys?"
           message={`The stored version has keys this ax does not know: ${keysText}. The new version is stored without them, and they are gone from then on.`}
@@ -791,6 +813,7 @@ export function WorkflowEditor({ source: initial, version = null, unknownKeys: o
           onTake={() => { take(storedNow.doc); setSavedDoc(storedNow.doc); setBase(storedNow.version); setUnknownKeys(storedNow.unknownKeys); setStoredNow(null); clearRefusal(); }}
           onKeep={() => { setBase(storedNow.version); setUnknownKeys(storedNow.unknownKeys); setStoredNow(null); clearRefusal(); }} />
       )}
-    </PageCard>
+      </div>
+    </Blade>
   );
 }

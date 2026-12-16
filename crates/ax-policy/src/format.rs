@@ -15,6 +15,11 @@ pub struct InjectOptions<'a> {
     pub skill_inline_chars: Option<usize>,
     /// Always-apply rules longer than this are sent as their directive sections with an `ax_rules` pointer.
     pub rule_inline_chars: Option<usize>,
+    /// Always-apply rule keys whose identical body this connection already
+    /// sent in full (earlier in the session, no compaction since), while the
+    /// caller passed no `ctx`: a one-line reminder goes out instead of the body.
+    /// `ax_guard` still enforces CRITICAL rules on every write.
+    pub reminded: Option<&'a HashMap<String, u64>>,
 }
 
 pub struct InjectOutput {
@@ -72,6 +77,7 @@ enum Delivery {
 
 struct Tracker<'a> {
     opts: InjectOptions<'a>,
+    reminders: Vec<String>,
     unchanged: Vec<String>,
     client_loaded: Vec<String>,
     delivered: Vec<(String, u64)>,
@@ -81,10 +87,19 @@ impl<'a> Tracker<'a> {
     fn new(opts: InjectOptions<'a>) -> Self {
         Self {
             opts,
+            reminders: Vec::new(),
             unchanged: Vec::new(),
             client_loaded: Vec::new(),
             delivered: Vec::new(),
         }
+    }
+
+    /// True when `key` with this body was sent in full to the connection and
+    /// not to the caller's own `ctx`: a reminder line is enough.
+    fn remind(&self, key: &str, body: &str) -> bool {
+        let hash = content_hash(body);
+        self.opts.delivered.and_then(|map| map.get(key)) != Some(&hash)
+            && self.opts.reminded.and_then(|map| map.get(key)) == Some(&hash)
     }
 
     /// Decide whether a body goes out, and record that decision.
@@ -110,7 +125,7 @@ impl<'a> Tracker<'a> {
         let mut out = String::new();
         if !self.unchanged.is_empty() {
             out.push_str(&format!(
-                "_Unchanged since earlier in this session (bodies not resent): {}. If they are not in your context, call `ax_rules` / `ax_skill` by name._\n\n",
+                "_Already sent to this context window (ctx), bodies not resent: {}. If they are not in your context, call `ax_rules` / `ax_skill` by name, or leave `ctx` out._\n\n",
                 self.unchanged.join(", ")
             ));
         }
@@ -152,6 +167,11 @@ pub fn format_inject_block_with(
         body.push_str("## Rules (always apply)\n\n");
         for r in &always {
             let label = format!("{} ({})", r.id, r.level);
+            let text = delivery_text(&r.body, &r.properties);
+            if tracker.remind(&rule_key(&r.id), text.as_ref()) {
+                tracker.reminders.push(reminder_line(r));
+                continue;
+            }
             if let Delivery::Send = tracker.decide(
                 rule_key(&r.id),
                 &label,
@@ -163,6 +183,13 @@ pub fn format_inject_block_with(
                 }
             }
         }
+    }
+    if !tracker.reminders.is_empty() {
+        body.push_str(
+            "_Sent in full earlier in this session, unchanged (one line each; full text: `ax_rules` by id). They still apply, and `ax_guard` enforces the CRITICAL ones:_\n",
+        );
+        body.push_str(&tracker.reminders.join("\n"));
+        body.push_str("\n\n");
     }
     if !out_of_scope.is_empty() {
         let ids: Vec<&str> = out_of_scope.iter().map(|r| r.id.as_str()).collect();
@@ -362,6 +389,23 @@ fn compact_rule_body(body: &str) -> String {
     kept.join("\n")
 }
 
+/// `- [CRITICAL] build-gate: Build only after Gary's yes` — the rule's title line.
+fn reminder_line(r: &MatchedRule) -> String {
+    let lines = || r.body.lines().map(str::trim);
+    // The `# Title`, else the first line of text.
+    let title = lines()
+        .find_map(|l| l.strip_prefix("# "))
+        .or_else(|| {
+            lines().find(|l| {
+                !l.is_empty() && !l.starts_with('#') && !l.starts_with("---") && !l.starts_with('>')
+            })
+        })
+        .map(|l| l.trim_start_matches(['-', '*', ' ']).trim())
+        .unwrap_or("");
+    let title: String = title.chars().take(120).collect();
+    format!("- [{}] {}: {}", r.level, r.id, title)
+}
+
 fn compact_rule_block(r: &MatchedRule) -> String {
     format!(
         "### [{}] {}\n\n{}\n\n_Full rule: `ax_rules` (\"{}\")._\n\n",
@@ -494,6 +538,55 @@ mod tests {
             out.delivered,
             vec![(rule_key("english-only"), content_hash("WRITE ENGLISH"))]
         );
+    }
+
+    #[test]
+    fn a_rule_the_connection_already_received_is_a_one_line_reminder() {
+        let rules = vec![
+            rule(
+                "build-gate",
+                true,
+                "# Build only after a yes\n\nLong body WITH DETAIL",
+            ),
+            rule("changed", true, "NEW TEXT"),
+            rule("matched", false, "CONTEXTUAL BODY"),
+        ];
+        let earlier = vec![
+            rule(
+                "build-gate",
+                true,
+                "# Build only after a yes\n\nLong body WITH DETAIL",
+            ),
+            rule("changed", true, "OLD TEXT"),
+            rule("matched", false, "CONTEXTUAL BODY"),
+        ];
+        let reminded = delivered_of(&earlier, &[]);
+        let opts = InjectOptions {
+            reminded: Some(&reminded),
+            ..Default::default()
+        };
+        let out = format_inject_block_with(&rules, &[], 16_000, opts);
+        assert!(!out.text.contains("WITH DETAIL"), "{}", out.text);
+        assert!(
+            out.text
+                .contains("- [CRITICAL] build-gate: Build only after a yes"),
+            "{}",
+            out.text
+        );
+        assert!(out.text.contains("ax_guard"), "{}", out.text);
+        assert!(
+            out.text.contains("NEW TEXT"),
+            "a changed rule is sent in full"
+        );
+        assert!(
+            out.text.contains("CONTEXTUAL BODY"),
+            "only always-apply rules are reminded"
+        );
+        // A reminder is not a delivery: the full body was recorded earlier.
+        assert!(!out
+            .delivered
+            .iter()
+            .any(|(k, _)| k == &rule_key("build-gate")));
     }
 
     #[test]

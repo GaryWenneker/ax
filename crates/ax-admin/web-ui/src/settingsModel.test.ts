@@ -521,3 +521,9 @@ test('machine-wide switches are read-only remotely with the server reason', () =
   assert.equal(loose?.schema.find((d) => d.key === 'memoryProviders.project.learned')?.readOnlyReason, undefined);
   assert.equal(loose?.schema.find((d) => d.key === PROVIDER_LAYER)?.readOnlyReason, undefined);
 });
+
+test('the source of a personal setting is read, other values are left out', () => {
+  const parsed = parseSettings({ ...ANSWER, sources: { 'context.budgetTokens': '.ax/settings.json', bad: 7, empty: '' } });
+  assert.deepEqual(parsed?.sources, { 'context.budgetTokens': '.ax/settings.json' });
+  assert.deepEqual(parseSettings(ANSWER)?.sources, {});
+});

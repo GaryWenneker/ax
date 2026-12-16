@@ -54,6 +54,30 @@ export function parseSignIns(raw: unknown): SignIn[] | null {
     .sort((a, b) => ORDER[a.status] - ORDER[b.status] || b.expires - a.expires || a.id.localeCompare(b.id));
 }
 
+/** The address a client signs in at, from the answer. Empty when the server does not say. */
+export function signInUrlOf(raw: unknown): string {
+  return isRecord(raw) ? text(raw.signInUrl) : '';
+}
+
+const originOf = (url: string): string => {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return '';
+  }
+};
+
+/**
+ * Why the list can stay empty: sign-ins start at `signInUrl`, and this
+ * connection reaches the server at another address. `null` when both are the
+ * same address or one of them is unknown.
+ */
+export function otherAddressNote(signInUrl: string, connectionUrl: string): string | null {
+  const [signIn, connected] = [originOf(signInUrl), originOf(connectionUrl)];
+  if (!signIn || !connected || signIn === connected) return null;
+  return `A browser sign-in starts at ${signInUrl}, the public address in the configuration of this server. ax-admin reaches the server at ${connected}, and a client that connects there cannot sign in with a browser. If ${signIn} does not lead to this server, no sign-in arrives in this list: give the client an API key, or set public_url to the HTTPS address of this server.`;
+}
+
 /** The decisions a row allows, in button order. */
 export function decisionsFor(row: SignIn): Decision[] {
   switch (row.status) {
