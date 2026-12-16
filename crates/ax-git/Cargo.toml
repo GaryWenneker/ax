@@ -1,6 +1,6 @@
 [package]
 name = "ax-git"
-version = "2026.13.1"
+version = "2026.13.2"
 license = "MIT"
 edition = "2021"
 

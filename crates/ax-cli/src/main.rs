@@ -1473,9 +1473,9 @@ enum RemoteMcpAction {
     Init {
         #[arg(
             long,
-            help = "Configuration file to create; an existing file is never replaced"
+            help = "Configuration file to create (default: <path>/.ax/remote-mcp.json); an existing file is never replaced"
         )]
-        config: std::path::PathBuf,
+        config: Option<std::path::PathBuf>,
         #[arg(
             long,
             default_value = ".",
@@ -1531,11 +1531,14 @@ enum RemoteMcpAction {
     },
     /// Serve registered projects behind an existing HTTPS tunnel
     Serve {
-        #[arg(long)]
-        config: std::path::PathBuf,
         #[arg(
             long,
-            default_value = "0",
+            help = "Configuration file (default: the nearest .ax/remote-mcp.json, else ~/.ax/remote-mcp.json)"
+        )]
+        config: Option<std::path::PathBuf>,
+        #[arg(
+            long,
+            default_value = "7081",
             help = "Local TCP port; 0 selects a free port"
         )]
         port: u16,
@@ -4217,9 +4220,14 @@ async fn async_main() {
                     }
                 }
                 RemoteMcpAction::Serve { config: config_path, port, bind, socket } => {
-                    let config_path = ax_mcp::remote::config::resolve_config_path(&config_path);
-                    match ax_mcp::remote::RemoteConfig::load(&config_path) {
-                        Ok(config) => {
+                    let config_path = match config_path {
+                        Some(path) => Ok(ax_mcp::remote::config::resolve_config_path(&path)),
+                        None => ax_mcp::remote::config::default_config_path().inspect(|path| {
+                            eprintln!("Using the remote MCP configuration {}", path.display());
+                        }),
+                    };
+                    match config_path.and_then(|config_path| ax_mcp::remote::RemoteConfig::load(&config_path).map(|config| (config, config_path))) {
+                        Ok((config, config_path)) => {
                             for project in &config.projects {
                                 start_replication(&project.root).await;
                             }
