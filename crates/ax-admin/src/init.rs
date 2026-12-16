@@ -241,7 +241,7 @@ pub fn plan(req: &Request, home: Option<&Path>) -> Result<Plan, PlanError> {
     }
     if existing && !req.rerun {
         return Err(PlanError::Initialized(format!(
-            "{} is already an ax project. Tick “Re-run on an existing project” to run ax init again; it only syncs and leaves .ax as it is.",
+            "{} is already an ax project. Tick “Re-run on an existing project” under the folder to run ax init again; it only syncs and leaves .ax as it is.",
             folder.display()
         )));
     }

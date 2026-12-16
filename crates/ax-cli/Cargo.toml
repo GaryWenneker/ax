@@ -1,6 +1,6 @@
 [package]
 name = "ax-cli"
-version = "2026.13.1"
+version = "2026.13.2"
 license = "MIT"
 edition = "2021"
 
@@ -81,7 +81,7 @@ ax-lsp = { workspace = true }
 ax-docs-catalog = { workspace = true }
 ax-global-db = { workspace = true }
 ax-plugins = { workspace = true }
-if-addrs = "0.15"
+if-addrs = "0.16"
 uuid = { workspace = true }
 tokio = { workspace = true }
 sysinfo = "0.40"

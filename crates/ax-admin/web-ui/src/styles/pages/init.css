@@ -6,7 +6,7 @@
 .init-check--fixed { color: var(--text-muted); }
 .init-ides { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 2px 12px; padding-left: 22px; }
 .env-form .init-check .init-port { width: 10ch; flex: 0 0 auto; }
-.init-rerun { border: 1px solid var(--warn, #b45309); border-radius: 8px; padding: 8px 10px; }
+.init-rerun { border: 1px solid var(--warn, #b45309); border-radius: 8px; padding: 8px 10px; margin-top: 6px; background: color-mix(in srgb, var(--warn) 8%, transparent); }
 .init-log { max-height: 420px; overflow: auto; border-radius: 10px; }
 .init-output, .init-commands { display: grid; gap: 8px; min-width: 0; }
 .start-ax { display: grid; gap: 10px; border: 1px solid var(--warn, #b45309); border-radius: 10px; padding: 14px 16px; margin-bottom: 16px; }

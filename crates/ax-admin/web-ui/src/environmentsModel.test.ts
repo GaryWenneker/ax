@@ -67,6 +67,16 @@ test('environmentFor prefers the linked environment, then the port', () => {
   assert.equal(environmentFor(null, { id: 'c1', url: 'x' }), null);
 });
 
+test('a running ax that is not in the list yet still answers for its connection', () => {
+  const announced = env({ id: null, name: '127.0.0.1:7081 / ax (this computer)', port: 7081, status: RUNNING, connections: [{ id: 'c1', name: '127.0.0.1 / ax', url: 'http://127.0.0.1:7081/projects/ax/mcp', active: true }] });
+  const other = env({ id: null, port: 7181, status: RUNNING });
+  const list = { host: undefined as never, file: null, environments: [], found: [other, announced], suggestedPort: null };
+  assert.equal(environmentFor(list, { id: 'c1', url: 'http://127.0.0.1:7081/projects/ax/mcp' })?.port, 7081, 'linked by its connection');
+  assert.equal(environmentFor(list, { id: 'c9', url: 'http://127.0.0.1:7181/projects/p/mcp' })?.port, 7181, 'by its port');
+  const saved = env({ id: 's', port: 7081 });
+  assert.equal(environmentFor({ ...list, environments: [saved] }, { id: 'c1', url: 'http://127.0.0.1:7081/projects/ax/mcp' })?.id, 's', 'a saved one on the port comes first');
+});
+
 test('a row that does not run says so in one plain sentence', () => {
   assert.equal(stateSentence(env({ status: RUNNING })), null);
   assert.equal(stateSentence(env({})), 'Not running. Start it to serve port 7291.');

@@ -76,10 +76,13 @@ export function localPort(url: string): number | null {
 export function environmentFor(list: EnvironmentList | null, connection: { id: string; url: string } | null): LocalEnvironment | null {
   if (!list || !connection) return null;
   const all = [...list.environments, ...list.found];
-  const linked = all.find((e) => e.id && e.connections.some((c) => c.id === connection.id));
-  if (linked) return linked;
+  const linked = all.find((e) => e.connections.some((c) => c.id === connection.id));
+  if (linked?.id) return linked;
   const port = localPort(connection.url);
-  return port === null ? null : all.find((e) => e.id && e.port === port) ?? null;
+  if (port === null) return linked ?? null;
+  // A saved environment on the port first; else the ax that announces itself there (not in the list yet),
+  // so a running ax is never shown as stopped because it was not added to Environments.
+  return all.find((e) => e.id && e.port === port) ?? linked ?? all.find((e) => e.port === port) ?? null;
 }
 
 
