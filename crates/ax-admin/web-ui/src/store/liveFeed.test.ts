@@ -7,6 +7,9 @@ test('a change reaches the tools that show it, and never the heavy ones', () => 
   assert.equal(toolFollows('ax_logs', ['policy']), false);
   assert.equal(toolFollows('ax_rules', ['policy']), true);
   assert.equal(toolFollows('ax_history', ['history']), true);
+  // New chats and turns land in usage.db, which reports `usage` (F-032).
+  assert.equal(toolFollows('ax_history', ['usage']), true);
+  assert.equal(toolFollows('ax_durable', ['usage']), false);
   assert.equal(toolFollows('ax_memory_manage', ['memory']), true);
   assert.equal(toolFollows('ax_explore', ['graph']), false, 'an exploration is read again only when asked');
   assert.equal(toolFollows('ax_search', ['graph']), false);

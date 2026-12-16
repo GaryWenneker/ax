@@ -114,7 +114,9 @@ export function HistoryPage({ pages = [] }: { pages?: readonly PageId[] }) {
   const [text, setText] = useState('');
   const [filterDraft, setFilterDraft] = useState<Filters>(NO_FILTERS);
   const [filtersApplied, setFiltersApplied] = useState<Filters>(NO_FILTERS);
-  const now = useMemo(() => Date.now(), [period, from, to, text, filtersApplied]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A page left open past midnight moves its period on with the date (a live update renders it again).
+  const today = new Date().toDateString();
+  const now = useMemo(() => Date.now(), [period, from, to, text, filtersApplied, today]); // eslint-disable-line react-hooks/exhaustive-deps
   const start = periodStart(period, now, from);
   const end = periodEnd(period, now, to);
   const filters = useMemo(() => filterArgs(filtersApplied), [filtersApplied]);

@@ -472,6 +472,67 @@ async fn a_chat_in_no_project_waits_unassigned_and_can_be_assigned() {
 }
 
 #[tokio::test]
+async fn an_assigned_chat_keeps_its_project_when_it_grows() {
+    let w = world().await;
+    // The Codex chat ran in a folder that is no ax project.
+    std::fs::remove_file(w.codex_file()).unwrap();
+    let lost = w
+        .home
+        .home
+        .join(".codex/sessions/2026/12/01/rollout-2026-12-01T10-00-00-0199-codex-1.jsonl");
+    write(&lost, &fixture("codex.jsonl"));
+    let report = w.import(false).await;
+    assert!(report.parked_total >= 1, "{report:?}");
+    assert!(format_report(&report).contains("wait under Unassigned"));
+    let body: String = sqlx::query_scalar(
+        "SELECT body_json FROM ax_import_unassigned WHERE conversation_uuid = 'cx_0199-codex-1'",
+    )
+    .fetch_one(&w.pool)
+    .await
+    .unwrap();
+    let body: Value = serde_json::from_str(&body).unwrap();
+    // Assigned, as `ax history assign` does it.
+    assert_eq!(write_parked(&w.pool, &w.root, &body).await.unwrap(), 2);
+    remember_assignment(&w.pool, &body, &w.root).await.unwrap();
+    sqlx::query("DELETE FROM ax_import_unassigned WHERE conversation_uuid = 'cx_0199-codex-1'")
+        .execute(&w.pool)
+        .await
+        .unwrap();
+    // The chat goes on: its new turn joins the project, it is not parked again.
+    let mut text = std::fs::read_to_string(&lost).unwrap();
+    text.push_str(concat!(
+        r#"{"timestamp":"2026-12-01T10:20:00.000Z","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-c"}}"#, "\n",
+        r#"{"timestamp":"2026-12-01T10:20:00.100Z","type":"event_msg","payload":{"type":"user_message","message":"Add a test for it"}}"#, "\n",
+        r#"{"timestamp":"2026-12-01T10:20:09.000Z","type":"event_msg","payload":{"type":"agent_message","message":"Added."}}"#, "\n",
+    ));
+    std::fs::write(&lost, text).unwrap();
+    let report = w.import(false).await;
+    let codex = report.vendors.iter().find(|v| v.vendor == "codex").unwrap();
+    assert_eq!(codex.unassigned_sessions, 0, "{codex:?}");
+    assert_eq!(
+        w.count(
+            "SELECT COUNT(*) FROM ax_import_unassigned WHERE conversation_uuid = 'cx_0199-codex-1'"
+        )
+        .await,
+        0
+    );
+    assert_eq!(
+        w.count("SELECT COUNT(*) FROM ax_session_turn WHERE session_id = 'cx_0199-codex-1'")
+            .await,
+        3
+    );
+}
+
+#[test]
+fn a_prompt_that_is_only_a_slash_command_is_kept() {
+    assert_eq!(spoken_prompt("/review"), "/review");
+    assert_eq!(
+        spoken_prompt("/review\nlook at the footer"),
+        "look at the footer"
+    );
+}
+
+#[tokio::test]
 async fn claude_turns_the_hooks_kept_are_not_imported_again() {
     let w = world().await;
     let project = crate::context_cache::project_scope(&w.root);

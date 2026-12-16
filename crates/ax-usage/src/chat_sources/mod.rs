@@ -428,9 +428,19 @@ pub(crate) fn spoken_prompt(text: &str) -> String {
             .map_or(text.len(), |e| start + e + "</timestamp>".len());
         text.replace_range(start..end, "");
     }
-    crate::session_registry::spoken_text(&text)
+    let spoken = crate::session_registry::spoken_text(&text)
         .trim()
-        .to_string()
+        .to_string();
+    if spoken.is_empty() {
+        // A request that is only a slash command (`/review`) is still a request;
+        // spoken_text drops such lines because they mostly sit next to real words.
+        let command = text.trim();
+        if command.starts_with('/') && !command.contains(char::is_whitespace) && command.len() < 40
+        {
+            return command.to_string();
+        }
+    }
+    spoken
 }
 
 /// A short stable hash of `text`.
@@ -544,6 +554,9 @@ pub struct ChatImportReport {
     pub new_sessions: usize,
     pub new_turns: usize,
     pub already_indexed: usize,
+    /// Vendor chats waiting under Unassigned in total, from every run so far.
+    #[serde(default)]
+    pub parked_total: usize,
     /// The chats with new turns, for the preview list (read a range at a time
     /// through `import_status`, never sent whole).
     #[serde(skip)]
@@ -586,6 +599,12 @@ pub fn format_report(report: &ChatImportReport) -> String {
             line.push_str(&format!("; {} could not be read", v.errors.len()));
         }
         lines.push(line);
+    }
+    if report.parked_total > 0 {
+        lines.push(format!(
+            "{} chat(s) in total wait under Unassigned: they reach History once assigned (ax history assign, or AX Admin > History > Import)",
+            report.parked_total
+        ));
     }
     if !report.complete {
         lines
@@ -703,7 +722,49 @@ async fn import_into(
         }
     }
     report.total();
+    report.parked_total = parked_total(&ledger_pool).await;
     Ok(report)
+}
+
+/// Vendor chats parked under Unassigned (the claude.ai export's own rows aside).
+pub async fn parked_total(pool: &SqlitePool) -> usize {
+    sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM ax_import_unassigned WHERE source LIKE 'import:%'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap_or(0)
+    .max(0) as usize
+}
+
+/// After a parked chat was assigned to the project at `root`: the ledger keeps
+/// that project, so the chat's later turns go there instead of being parked again.
+pub(crate) async fn remember_assignment(
+    ledger_pool: &SqlitePool,
+    body: &Value,
+    root: &Path,
+) -> Result<(), String> {
+    let Some(vendor) = body
+        .get("vendor")
+        .and_then(Value::as_str)
+        .and_then(Vendor::parse)
+    else {
+        return Ok(());
+    };
+    let Some(uuid) = body.get("uuid").and_then(Value::as_str) else {
+        return Ok(());
+    };
+    let external = uuid.strip_prefix(vendor.session_prefix()).unwrap_or(uuid);
+    sqlx::query(
+        "UPDATE ax_chat_import_ledger SET project_id = ?1 WHERE source = ?2 AND external_session_id = ?3",
+    )
+    .bind(crate::context_cache::project_scope(root))
+    .bind(vendor.name())
+    .bind(external)
+    .execute(ledger_pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 enum Placement {
@@ -794,7 +855,17 @@ async fn import_session(
         .unwrap_or(0);
     let fresh_turns = &turns[start..];
 
-    let placement = placement(vendor, cwd.as_deref(), &home.home, place_of);
+    let mut placement = placement(vendor, cwd.as_deref(), &home.home, place_of);
+    // A chat someone assigned earlier keeps that project.
+    if let (Placement::Unassigned, Some(assigned)) = (
+        &placement,
+        row.as_ref().and_then(|r| r.project_id.as_deref()),
+    ) {
+        let root = PathBuf::from(assigned);
+        if crate::project_store::history_db_path(&root).is_some() {
+            placement = Placement::Project(root, None);
+        }
+    }
     let project_id = match &placement {
         Placement::Project(root, _) => Some(crate::context_cache::project_scope(root)),
         Placement::Unassigned => None,

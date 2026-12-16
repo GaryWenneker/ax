@@ -45,6 +45,8 @@ ax history import --vendor all             # add it
 ax history import --vendor codex,gemini --since "last week" --json
 ```
 
+A chat under Unassigned can also be assigned from the terminal: `ax history unassigned` lists them, `ax history assign <id> --project <folder>` writes one into that project, and the chat's later turns follow it there.
+
 `--vendor` takes `all`, or one or more of `claude`, `codex`, `cursor-cli`, `cursor-ide`, `copilot-cli`, `vscode-copilot` and `gemini`, separated by commas. `--sources` only counts. `--project <path>` imports only the chats of that project, and `--quiet` prints nothing. `ax history --import-chats` is the same as `--vendor all`.
 
 ## From an agent
