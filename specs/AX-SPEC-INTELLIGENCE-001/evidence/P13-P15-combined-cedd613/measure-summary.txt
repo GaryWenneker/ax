@@ -1,0 +1,25 @@
+head cedd613833c9a6576a955904b1e8444714ed0b21 dirty=0
+disk guard ok: 50G free
+disk guard ok: 50G free
+== m_build_bench start 20:20:13
+== m_build_bench exit=0 secs=220 disk=50G
+disk guard ok: 50G free
+== m_build_ax start 20:23:53
+== m_build_ax exit=0 secs=331 disk=50G
+disk guard ok: 50G free
+== m_run_dev start 20:29:24
+== m_run_dev exit=0 secs=60 disk=50G
+disk guard ok: 50G free
+== m_run_heldout start 20:30:24
+== m_run_heldout exit=0 secs=350 disk=50G
+disk guard ok: 50G free
+== m_gates start 20:36:14
+== m_gates exit=0 secs=2112 disk=40G
+disk guard ok: 40G free
+== m_report start 21:11:26
+== m_report exit=0 secs=10 disk=40G
+disk guard ok: 40G free
+== m_report_dev start 21:11:36
+== m_report_dev exit=0 secs=10 disk=40G
+tree after: dirty=0
+DONE

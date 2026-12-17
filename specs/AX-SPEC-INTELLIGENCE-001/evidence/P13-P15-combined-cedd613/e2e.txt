@@ -1,0 +1,57 @@
+ax 2026.13.5 as client claude-code: 41 tools listed
+FAIL  ax_preflight                 2700c  preflight (first turn)
+        - missing 'MARKER-RULE-CENTS'
+        > ⚠️ Some files referenced below were edited since the last index sync — their ax entries may be stale: - src (edited 394ms ago, pending sync) - .agents/skills/in
+PASS  ax_status                    1541c  status
+PASS  ax_sync                       241c  sync
+PASS  ax_search                     842c  search symbol
+PASS  ax_node                      1616c  node source
+PASS  ax_explore                   2406c  explore question
+PASS  ax_context                   1109c  context for a task
+PASS  ax_callers                    873c  callers, also through a macro argument
+PASS  ax_callees                    685c  callees
+PASS  ax_impact                    1125c  impact
+PASS  ax_path                       611c  path between symbols
+PASS  ax_api                        628c  module api
+PASS  ax_cycles                     229c  cycles
+PASS  ax_insights                  2301c  insights
+PASS  ax_report                    3172c  report
+PASS  ax_affected                    38c  affected tests
+PASS  ax_rules                      654c  rules for a prompt
+PASS  ax_skill                      284c  skill body
+PASS  ax_guard                       46c  guard before write
+PASS  ax_policy_capture             514c  capture proposal
+PASS  ax_remember                   346c  remember
+PASS  ax_recall                     744c  recall by cue
+PASS  ax_recall                     741c  recall by text
+PASS  ax_history                    606c  history of a file
+PASS  ax_history                    609c  history by topic word
+PASS  ax_session                    358c  session note
+PASS  ax_preflight                 3438c  preflight (second turn) shows the note and skips delivered bodies
+PASS  ax_stash                      103c  stash
+PASS  ax_expand                    8059c  expand a stashed reply
+PASS  ax_cache_status               504c  cache status
+PASS  ax_durable                    255c  durable document put
+PASS  ax_durable                     41c  durable document get
+PASS  ax_tool_economics             550c  tool economics
+PASS  ax_optimization_advice        316c  optimization advice
+PASS  ax_cost                       585c  cost
+PASS  ax_neural_status             3293c  neural status
+PASS  ax_neural_search              123c  neural search
+PASS  ax_neural_rank                208c  neural rank
+PASS  ax_neural_predict              34c  neural predict
+PASS  ax_neural_explain             182c  neural explain
+PASS  ax_neural_model_list          150c  neural model list
+PASS  ax_neural_model_status         62c  neural model status
+PASS  ax_neural_benchmark          2785c  neural benchmark
+FAIL  ax_project_memory               0c  NO PLANNED CALL
+        - tool is listed but never called
+FAIL  ax_artifact                     0c  NO PLANNED CALL
+        - tool is listed but never called
+FAIL  ax_preflight                 2697c  lean client keeps structuredContent
+        - rule body missing from content.text
+PASS  prompt-hook                  1854c  hook: a structural question gets context
+PASS  prompt-hook                   620c  hook: harness reminder text is not explored
+PASS  prompt-hook                     0c  hook: a task notification prints nothing
+PASS  prompt-hook                   720c  hook: a plain word is not a symbol
+46 passed, 4 failed, 0 known gaps

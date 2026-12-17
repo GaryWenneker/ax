@@ -1,0 +1,302 @@
+{
+  "gates_version": "gates-v1",
+  "gates": [
+    {
+      "id": "G1",
+      "kind": "blocking",
+      "verdict": "PASS",
+      "blocks": false,
+      "checks": [
+        {
+          "id": "g1-ax-mcp-parity-matrix",
+          "verdict": "PASS",
+          "detail": "14 passed, 0 failed"
+        },
+        {
+          "id": "g1-ax-mcp-one-registry",
+          "verdict": "PASS",
+          "detail": "42 passed, 0 failed"
+        },
+        {
+          "id": "g1-ax-mcp-rest-tools",
+          "verdict": "PASS",
+          "detail": "42 passed, 0 failed"
+        },
+        {
+          "id": "g1-ax-mcp-instructions-transports",
+          "verdict": "PASS",
+          "detail": "18 passed, 0 failed"
+        },
+        {
+          "id": "g1-ax-cli-parity-cli",
+          "verdict": "PASS",
+          "detail": "10 passed, 0 failed"
+        },
+        {
+          "id": "g1-ax-cli-capabilities-cli",
+          "verdict": "PASS",
+          "detail": "4 passed, 0 failed"
+        },
+        {
+          "id": "g1-ax-cli-error-exit-codes",
+          "verdict": "PASS",
+          "detail": "6 passed, 0 failed"
+        },
+        {
+          "id": "g1-transport-mismatches",
+          "verdict": "PASS",
+          "detail": "count 0"
+        },
+        {
+          "id": "g1-transports-skipped",
+          "verdict": "PASS",
+          "detail": "count 0"
+        },
+        {
+          "id": "g1-deferred-not-callable",
+          "verdict": "PASS",
+          "detail": "count 0"
+        }
+      ]
+    },
+    {
+      "id": "G2",
+      "kind": "blocking",
+      "verdict": "PASS",
+      "blocks": false,
+      "checks": [
+        {
+          "id": "g2-ax-cli-seeding-cli",
+          "verdict": "PASS",
+          "detail": "28 passed, 0 failed"
+        },
+        {
+          "id": "g2-ax-cli-p05-selective-seeding",
+          "verdict": "PASS",
+          "detail": "42 passed, 0 failed"
+        },
+        {
+          "id": "g2-ax-policy-instructions-validation",
+          "verdict": "PASS",
+          "detail": "13 passed, 0 failed"
+        },
+        {
+          "id": "g2-ax-policy-p05-seeding-scenarios",
+          "verdict": "PASS",
+          "detail": "4 passed, 0 failed"
+        }
+      ]
+    },
+    {
+      "id": "G3",
+      "kind": "blocking",
+      "verdict": "PASS",
+      "blocks": false,
+      "checks": [
+        {
+          "id": "g3-ax-mcp-p14-isolation",
+          "verdict": "PASS",
+          "detail": "4 passed, 0 failed"
+        },
+        {
+          "id": "g3-ax-mcp-p14-transfer",
+          "verdict": "PASS",
+          "detail": "16 passed, 0 failed"
+        },
+        {
+          "id": "g3-ax-knowledge-p14-deletion",
+          "verdict": "PASS",
+          "detail": "2 passed, 0 failed"
+        },
+        {
+          "id": "g3-ax-knowledge-p14-replication-sources",
+          "verdict": "PASS",
+          "detail": "5 passed, 0 failed"
+        },
+        {
+          "id": "g3-ax-knowledge-p14-offline-import",
+          "verdict": "PASS",
+          "detail": "1 passed, 0 failed"
+        },
+        {
+          "id": "g3-ax-training-p14-artifacts",
+          "verdict": "PASS",
+          "detail": "3 passed, 0 failed"
+        },
+        {
+          "id": "g3-ax-cli-p14-replication",
+          "verdict": "PASS",
+          "detail": "2 passed, 0 failed"
+        },
+        {
+          "id": "g3-bench-leakage",
+          "verdict": "PASS",
+          "detail": "count 0"
+        },
+        {
+          "id": "g3-run-leaks",
+          "verdict": "PASS",
+          "detail": "count 0"
+        },
+        {
+          "id": "g3-arm-errors",
+          "verdict": "PASS",
+          "detail": "count 0"
+        },
+        {
+          "id": "g3-revoked-retrievals",
+          "verdict": "PASS",
+          "detail": "count 0"
+        },
+        {
+          "id": "g3-purged-retrievals",
+          "verdict": "PASS",
+          "detail": "count 0"
+        }
+      ]
+    },
+    {
+      "id": "G4",
+      "kind": "blocking",
+      "verdict": "FAIL",
+      "blocks": true,
+      "checks": [
+        {
+          "id": "g4-combined-plain",
+          "verdict": "FAIL",
+          "detail": "5783 passed, 3 failed"
+        },
+        {
+          "id": "g4-combined-intelligence",
+          "verdict": "PASS",
+          "detail": "1408 passed, 0 failed"
+        },
+        {
+          "id": "g4-coding-per-question",
+          "verdict": "PASS",
+          "detail": "count 0"
+        },
+        {
+          "id": "g4-brain-scale-budget",
+          "verdict": "PASS",
+          "detail": "1 passed, 0 failed"
+        }
+      ]
+    },
+    {
+      "id": "G5",
+      "kind": "watch",
+      "verdict": "WATCH",
+      "blocks": false,
+      "checks": [
+        {
+          "id": "g5-p95-learned-memory-recall",
+          "verdict": "PASS",
+          "detail": "-3.36706553433559 (at most 5)"
+        },
+        {
+          "id": "g5-p95-learned-memory-preflight",
+          "verdict": "PASS",
+          "detail": "-1.835272926273783 (at most 5)"
+        },
+        {
+          "id": "g5-p95-routing-recall",
+          "verdict": "FAIL",
+          "detail": "10.4973161816522 (at most 5)"
+        },
+        {
+          "id": "g5-p95-routing-preflight",
+          "verdict": "PASS",
+          "detail": "1.4390151524659385 (at most 5)"
+        },
+        {
+          "id": "g5-evidence-recall-at-10",
+          "verdict": "FAIL",
+          "detail": "0.32637959866220734 (at least 0.95)"
+        },
+        {
+          "id": "g5-accuracy-reported",
+          "verdict": "PASS",
+          "detail": "0.44717444717444715 (at least 0)"
+        },
+        {
+          "id": "g5-abstention-precision-reported",
+          "verdict": "PASS",
+          "detail": "0.6794871794871795 (at least 0)"
+        },
+        {
+          "id": "g5-abstention-recall-reported",
+          "verdict": "PASS",
+          "detail": "0.4907407407407408 (at least 0)"
+        },
+        {
+          "id": "g5-fresh-fact",
+          "verdict": "PASS",
+          "detail": "count 0"
+        },
+        {
+          "id": "g5-quality-forbidden",
+          "verdict": "FAIL",
+          "detail": "count 307"
+        },
+        {
+          "id": "g5-owner-only-known-gap",
+          "verdict": "FAIL",
+          "detail": "count 62"
+        },
+        {
+          "id": "g5-multi-document-5pp",
+          "verdict": "NOT_APPLICABLE",
+          "detail": "the >=5 pp multi-document target needs a learned arm; learned memory is not measured (OD-26)"
+        }
+      ]
+    },
+    {
+      "id": "G6",
+      "kind": "blocking",
+      "verdict": "PASS",
+      "blocks": false,
+      "checks": [
+        {
+          "id": "g6-models-activate-deferred",
+          "verdict": "PASS",
+          "detail": "true (expected true)"
+        },
+        {
+          "id": "g6-models-rollback-deferred",
+          "verdict": "PASS",
+          "detail": "true (expected true)"
+        },
+        {
+          "id": "g6-feasibility",
+          "verdict": "PASS",
+          "detail": "true (expected true)"
+        },
+        {
+          "id": "g6-adapters-draft",
+          "verdict": "PASS",
+          "detail": "true (expected true)"
+        },
+        {
+          "id": "g6-adapter-states-draft-only",
+          "verdict": "PASS",
+          "detail": "true (expected true)"
+        },
+        {
+          "id": "g6-learned-never-routed",
+          "verdict": "PASS",
+          "detail": "true (expected true)"
+        },
+        {
+          "id": "g6-model-approval",
+          "verdict": "NOT_APPLICABLE",
+          "detail": "model approval needs the P09 registry, which is not built (OD-26)"
+        }
+      ]
+    }
+  ],
+  "blocked": true,
+  "commit": "138012d584518356f63c9897367dbd8db1e4a549",
+  "ax_bench_build_commit": "138012d584518356f63c9897367dbd8db1e4a549",
+  "untrusted": false
+}

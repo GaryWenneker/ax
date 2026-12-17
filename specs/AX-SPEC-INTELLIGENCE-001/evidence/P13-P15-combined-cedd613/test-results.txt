@@ -1,0 +1,5 @@
+t_libs: 3344 passed, 0 failed, 11 ignored
+t_mcp: 1040 passed, 0 failed, 3 ignored
+t_mcp_plain: 1025 passed, 0 failed, 3 ignored
+t_cli: 544 passed, 0 failed, 0 ignored
+t_cli_full: 595 passed, 0 failed, 0 ignored

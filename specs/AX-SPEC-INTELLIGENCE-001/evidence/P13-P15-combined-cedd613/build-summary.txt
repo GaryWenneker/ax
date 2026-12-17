@@ -1,0 +1,49 @@
+head 6d8c2ede2 dirty=0
+disk guard ok: 45G free
+disk guard ok: 45G free
+== b_fmt start 14:36:01
+== b_fmt exit=1 secs=10 disk=45G
+disk guard ok: 46G free
+== b_clippy_plain start 14:36:12
+== b_clippy_plain exit=0 secs=50 disk=46G
+disk guard ok: 46G free
+== b_clippy_intel start 14:37:02
+== b_clippy_intel exit=0 secs=40 disk=46G
+disk guard ok: 46G free
+== b_clippy_full start 14:37:42
+== b_clippy_full exit=0 secs=20 disk=46G
+disk guard ok: 46G free
+== t_libs start 14:38:02
+== t_libs exit=0 secs=240 disk=44G
+disk guard ok: 46G free
+== t_mcp start 14:42:03
+== t_mcp exit=0 secs=240 disk=30G
+disk guard ok: 46G free
+== t_mcp_plain start 14:46:10
+== t_mcp_plain exit=0 secs=221 disk=31G
+disk guard ok: 46G free
+== t_cli start 14:49:58
+== t_cli exit=0 secs=230 disk=45G
+disk guard ok: 46G free
+== t_cli_full start 14:53:49
+== t_cli_full exit=0 secs=280 disk=45G
+disk guard ok: 46G free
+== b_slim start 14:58:29
+== b_slim exit=0 secs=50 disk=46G
+disk guard ok: 46G free
+== b_slim_plain start 14:59:19
+== b_slim_plain exit=0 secs=30 disk=46G
+disk guard ok: 46G free
+== b_default start 14:59:49
+== b_default exit=0 secs=50 disk=46G
+disk guard ok: 46G free
+== b_bin start 15:00:39
+== b_bin exit=0 secs=20 disk=45G
+disk guard ok: 45G free
+== b_e2e start 15:00:59
+== b_e2e exit=1 secs=10 disk=45G
+disk guard ok: 45G free
+== w_ui start 15:01:10
+== w_ui exit=0 secs=10 disk=46G
+tree after: dirty=0
+DONE

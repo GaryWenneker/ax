@@ -1,0 +1,28 @@
+{
+  "round": "COMBINED-P13-P15 (C1-C9)",
+  "phase": ["P13", "P14", "P15"],
+  "step": "combined boundary build with check loop and P15 measurement (OD-33, OD-34, OD-38)",
+  "base": "af93d307f (merge of origin/main, 46 commits, clean)",
+  "head": "cedd61383",
+  "ax_mode": "DEGRADED (ax MCP and CLI unavailable; no offline events written)",
+  "commits": {
+    "4f7445ea6": "C1: compile, clippy, fmt and admin UI type fixes",
+    "25d57e3a4": "AX Admin: virtual lists on the new pages; Intelligence and Learned memory accents",
+    "ee6c82334": "C1: admin page test follows main's Environments page",
+    "6802a6765": "C2: toolchain 1.97 lints, sqlx AssertSqlSafe in one test",
+    "e9162091d": "C3: test fixes from the first full test run (remote-only tools not served to CLI; seeding repair test order; parity ceiling 25000)",
+    "6d8c2ede2": "C4: last test fixes from pass 3",
+    "6fd24739f": "ax-bench: the ax CLI child runs inside the benchmark project (real bug: the dev run rewrote repository instruction files)",
+    "c84c125f7": "C5: release-gate findings (orchestration in the gate feature set, env-isolated upgrade test)",
+    "cd5907fb2": "C6: gates no longer share AX_GLOBAL_DB/AX_USAGE_DB; registry scope test without orchestration",
+    "138012d58": "C7: remote_admin without orchestration; smoke fixture refresh",
+    "66f08d954": "C8: gate test runs keep their own telemetry switch",
+    "cedd61383": "C9: gates set USERPROFILE only on Windows"
+  },
+  "build": "6,548 tests passed, 0 failed (head 6d8c2ede2); clippy clean in 3 feature sets; web UI 1,156 tests; e2e 46/50 (4 from main)",
+  "measurement": "run 5 at cedd61383: G1 G2 G3 G4 G6 PASS, G5 WATCH; blocked=false",
+  "evidence": "evidence/P13-P15-combined-cedd613/",
+  "results": "benchmarks/intelligence/results/cedd613833c9a6576a955904b1e8444714ed0b21.json",
+  "not_touched": "crates/ax-web, crates/ax-desktop-client, .github/workflows, SPEC.md; no deploy, release or workflow run",
+  "build_output_deleted": false
+}
