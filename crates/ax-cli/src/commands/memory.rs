@@ -697,7 +697,8 @@ pub async fn run_recall(
                     .await;
             }
             // The same weighting and use count as ax_recall (MCP).
-            if request.id.is_none() && request.cue.is_none() {
+            // A listing (no query: a session, a turn, a file) keeps its own order.
+            if request.id.is_none() && request.cue.is_none() && !query.trim().is_empty() {
                 ax_usage::history_use::weigh_memory_matches(&root, &mut m).await;
             }
             // With a model on (`ax model use`), memories found by meaning join the result.

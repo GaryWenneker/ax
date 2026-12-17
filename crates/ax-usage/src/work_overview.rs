@@ -1875,6 +1875,30 @@ pub async fn answer_topic(
             _ => {}
         }
     }
+    // A turn found by its topic still says what it changed: its files, its
+    // commits and its request id come from the turn memory.
+    let mut text = text;
+    if let Some(pool) = sources.memory {
+        let mut made: Vec<String> = Vec::new();
+        for entry in entries.iter_mut().filter(|e| e.kind == "turn") {
+            let Ok(Some(full)) = ax_memory::history_entry(pool, &entry.id).await else {
+                continue;
+            };
+            entry.files = full.files;
+            entry.commits = full.commits;
+            entry.request_id = full.request_id;
+            if entry.outcome.is_none() {
+                entry.outcome = full.outcome;
+            }
+            if !entry.commits.is_empty() {
+                made.push(format!("  {}: {}", entry.id, entry.commits.join(", ")));
+            }
+        }
+        if !made.is_empty() {
+            text.push_str("\n\nCommits made in these turns:\n");
+            text.push_str(&made.join("\n"));
+        }
+    }
     record_found_chats(sources.root, &chats).await;
     HistoryAnswer {
         text,

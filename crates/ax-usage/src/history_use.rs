@@ -287,6 +287,7 @@ pub fn weigh_with(
             .partial_cmp(&a.score)
             .unwrap_or(std::cmp::Ordering::Equal)
     });
+    ax_memory::later_turn_first(matches);
     weights
 }
 
@@ -552,6 +553,34 @@ mod tests {
         ];
         weigh_with(&mut strong, &stats, NOW);
         assert_eq!(strong[0].memory.id, "strong");
+    }
+
+    #[test]
+    fn a_later_turn_that_matches_about_equally_comes_before_the_earlier_one() {
+        let turn = |id: &str, score: f64, created: i64| {
+            let mut m = matched(id, score, created);
+            m.memory.kind = "turn".into();
+            m
+        };
+        let now = NOW / 1000;
+        // "What is the export timeout?" and its later correction.
+        let mut matches = vec![
+            turn("first", 1.233, now - 30),
+            turn("correction", 1.213, now),
+        ];
+        weigh_with(&mut matches, &HashMap::new(), NOW);
+        assert_eq!(matches[0].memory.id, "correction");
+        assert_eq!(matches[1].memory.id, "first");
+        // A clearly better match stays first, and so does a note.
+        let mut clear = vec![turn("first", 1.5, now - 30), turn("later", 1.2, now)];
+        weigh_with(&mut clear, &HashMap::new(), NOW);
+        assert_eq!(clear[0].memory.id, "first");
+        let mut notes = vec![
+            matched("first", 1.233, now - 30),
+            matched("later", 1.213, now),
+        ];
+        weigh_with(&mut notes, &HashMap::new(), NOW);
+        assert_eq!(notes[0].memory.id, "first");
     }
 
     #[tokio::test]

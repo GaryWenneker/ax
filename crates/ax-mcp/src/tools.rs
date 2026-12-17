@@ -4215,7 +4215,8 @@ async fn recall(ax: &mut Ax, params: Value) -> Result<Value, String> {
     }
     // A memory not consulted for a long time weighs less; one consulted often a
     // little more (ax_usage::history_use). An exact id or cue is not re-ranked.
-    if request.id.is_none() && request.cue.is_none() {
+    // A listing (no query: a session, a turn, a file) keeps its own order.
+    if request.id.is_none() && request.cue.is_none() && !request.query.trim().is_empty() {
         ax_usage::history_use::weigh_memory_matches(ax.project_root(), &mut matches).await;
     }
     crate::model_tool::fuse_recall(ax.db_pool(), &request, &filter, &mut matches, limit).await;
