@@ -9,12 +9,12 @@
     "test": "node --experimental-strip-types --test src/*.test.ts"
   },
   "devDependencies": {
-    "@types/cytoscape": "^3.21.9",
+    "@types/cytoscape": "^3.31.0",
     "esbuild": "^0.25.0",
     "obsidian": "^1.16.0",
     "typescript": "^5.8.3"
   },
   "dependencies": {
-    "cytoscape": "^3.32.0"
+    "cytoscape": "^3.35.1"
   }
 }
