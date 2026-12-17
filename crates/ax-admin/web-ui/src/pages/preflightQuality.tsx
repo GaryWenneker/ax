@@ -253,7 +253,7 @@ function Score({ metric, value }: { metric: Metric; value: number | null }) {
 }
 
 /** The size of an element in CSS pixels, following resizes. */
-function useSize<T extends HTMLElement>(): [RefObject<T>, { w: number; h: number }] {
+function useSize<T extends HTMLElement>(): [RefObject<T | null>, { w: number; h: number }] {
   const ref = useRef<T>(null);
   const [size, setSize] = useState({ w: 640, h: 200 });
   useEffect(() => {

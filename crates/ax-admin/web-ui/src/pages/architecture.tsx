@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState, type ReactElement } from 'react';
 import { ApiError, callTool, jsonObjectIn, type Tool } from '../api';
 import { useActiveConnection } from '../activeConnection';
 import GraphView from '../graph/GraphView';
@@ -426,7 +426,7 @@ function CommunityDetail({ node, c, map, insights, communityById, onSelect, onOp
   onSelect: (id: Selection) => void;
   onOpen: (name: string) => void;
   onAsk: (question: string) => void;
-  close: JSX.Element;
+  close: ReactElement;
 }) {
   const links = insights.surprising.filter((s) => s.sourceCommunity === c.id || s.targetCommunity === c.id);
   const gods = map.nodes.filter((n) => n.kind === 'god' && n.communityId === c.id);
