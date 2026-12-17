@@ -7,7 +7,7 @@
   "license": "UNLICENSED",
   "private": true,
   "repository": { "type": "git", "url": "https://github.com/garywenneker/ax" },
-  "engines": { "vscode": "^1.90.0" },
+  "engines": { "vscode": "^1.146.0" },
   "extensionKind": ["ui"],
   "categories": ["Other"],
   "main": "./out/extension.js",
@@ -41,7 +41,7 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
-    "@types/vscode": "1.90.0",
+    "@types/vscode": "1.146.0",
     "@vscode/vsce": "4.1.1",
     "typescript": "7.0.2"
   }
