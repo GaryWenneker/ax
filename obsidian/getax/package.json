@@ -10,9 +10,9 @@
   },
   "devDependencies": {
     "@types/cytoscape": "^3.31.0",
-    "esbuild": "^0.25.0",
+    "esbuild": "^0.28.2",
     "obsidian": "^1.16.0",
-    "typescript": "^5.8.3"
+    "typescript": "^7.0.2"
   },
   "dependencies": {
     "cytoscape": "^3.35.1"
