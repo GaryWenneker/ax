@@ -3,8 +3,9 @@ import Badge from '../components/Badge';
 import ConfirmDialog from '../components/ConfirmDialog';
 import Icon from '../ui/Icon';
 import { PageCard, PageCardBody, PageEmpty, PageHero, PageLoading, PageShell, PageStack } from '../ui/Layout';
+import { useVirtualItems } from '../ui/VirtualList';
 import {
-  at, cell, factsOf, filterRows, formArgs, pageCount, pageOf, problemOf, rowsOf, sortRows, stateTone, viewOf,
+  at, cell, factsOf, filterRows, formArgs, problemOf, rowsOf, sortRows, stateTone, viewOf,
   type Column, type FormAction, type Row, type Sort, type ViewId,
 } from '../intelligenceModel';
 import { Problem, useAccess } from './settingsAccess';
@@ -86,7 +87,6 @@ export function IntelligencePage({ view: id }: { view: ViewId }) {
   const [loaded, setLoaded] = useState(false);
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<Sort | null>(null);
-  const [page, setPage] = useState(0);
   const [ask, setAsk] = useState<Ask | null>(null);
   const [done, setDone] = useState<string | null>(null);
 
@@ -102,7 +102,6 @@ export function IntelligencePage({ view: id }: { view: ViewId }) {
     setLoaded(false);
     setQuery('');
     setSort(null);
-    setPage(0);
     setDone(null);
     void load();
   }, [load]);
@@ -119,14 +118,13 @@ export function IntelligencePage({ view: id }: { view: ViewId }) {
   const rows = useMemo(() => (view ? rowsOf(view, answer) : []), [view, answer]);
   const columns = view?.columns ?? [];
   const shown = useMemo(() => sortRows(filterRows(rows, columns, query), sort), [rows, columns, query, sort]);
-  const pages = pageCount(shown.length);
-  const visible = pageOf(shown, page);
+  // Every row in one scroll, drawn a window at a time (.agents/rules/ax-admin-infinite-scroll.mdc).
+  const list = useVirtualItems(shown, 41);
   const facts = view ? factsOf(view, answer) : [];
 
   if (!view) return <PageShell><PageEmpty title="This page does not exist." /></PageShell>;
 
   const toggleSort = (key: string) => {
-    setPage(0);
     setSort((current) => (current?.key === key ? (current.descending ? null : { key, descending: true }) : { key, descending: false }));
   };
   const ariaSort = (key: string): 'ascending' | 'descending' | 'none' => (sort?.key === key ? (sort.descending ? 'descending' : 'ascending') : 'none');
@@ -199,11 +197,12 @@ export function IntelligencePage({ view: id }: { view: ViewId }) {
                       value={query}
                       placeholder="Search this list"
                       aria-label={`Search ${view.label}`}
-                      onChange={(e) => { setQuery(e.target.value); setPage(0); }}
+                      onChange={(e) => setQuery(e.target.value)}
                     />
                     <span className="intel-count" aria-live="polite">{shown.length === rows.length ? `${rows.length} rows` : `${shown.length} of ${rows.length} rows`}</span>
                   </div>
                   <div className="intel-scroll" tabIndex={0} role="region" aria-label={`${view.label} list`}>
+                    <div {...list.box}>
                     <table className="stg-table" data-testid={`intel-table-${view.id}`}>
                       <thead>
                         <tr>
@@ -219,8 +218,8 @@ export function IntelligencePage({ view: id }: { view: ViewId }) {
                         </tr>
                       </thead>
                       <tbody>
-                        {visible.map((row, index) => (
-                          <tr key={`${String(at(row, view.rowKey ?? ''))}-${index}`}>
+                        {list.shown.map((row, index) => (
+                          <tr key={`${String(at(row, view.rowKey ?? ''))}-${list.first + index}`}>
                             {columns.map((column) => (
                               <td key={column.key} className={!column.kind || column.kind === 'text' || column.kind === 'json' ? 'intel-wide' : undefined}><Cell column={column} row={row} /></td>
                             ))}
@@ -249,15 +248,9 @@ export function IntelligencePage({ view: id }: { view: ViewId }) {
                         ))}
                       </tbody>
                     </table>
+                    </div>
                   </div>
                   {shown.length === 0 && <p className="stg-panel-about">Nothing matches “{query}”.</p>}
-                  {pages > 1 && (
-                    <div className="intel-pager">
-                      <button type="button" className="stg-btn" disabled={page <= 0} onClick={() => setPage((p) => Math.max(0, p - 1))}><Icon name="chevron-left" /> Previous</button>
-                      <span>Page {Math.min(page, pages - 1) + 1} of {pages}</span>
-                      <button type="button" className="stg-btn" disabled={page >= pages - 1} onClick={() => setPage((p) => Math.min(pages - 1, p + 1))}>Next <Icon name="chevron-right" /></button>
-                    </div>
-                  )}
                 </>
               )}
             </PageCardBody>

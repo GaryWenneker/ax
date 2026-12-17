@@ -94,6 +94,8 @@
 :root[data-accent='multi'][data-pillar='code'], :root[data-accent='multi'] [data-pillar='code'] { --accent: #6ee7f2; --accent-dim: #4fb3bd; --accent-ink: #04181a; }
 :root[data-accent='multi'][data-pillar='reference'], :root[data-accent='multi'] [data-pillar='reference'] { --accent: #ff9ecb; --accent-dim: #cc7aa0; --accent-ink: #1f0612; }
 :root[data-accent='multi'][data-pillar='activity'], :root[data-accent='multi'] [data-pillar='activity'] { --accent: #ffe066; --accent-dim: #c9ae45; --accent-ink: #1a1503; }
+:root[data-accent='multi'][data-pillar='intelligence'], :root[data-accent='multi'] [data-pillar='intelligence'] { --accent: #ff9a8a; --accent-dim: #cc7a6e; --accent-ink: #1f0805; }
+:root[data-accent='multi'][data-pillar='learned'], :root[data-accent='multi'] [data-pillar='learned'] { --accent: #7cf2b0; --accent-dim: #5abf88; --accent-ink: #04170d; }
 :root[data-accent='multi'][data-pillar='system'], :root[data-accent='multi'] [data-pillar='system'] { --accent: #8fb8ff; --accent-dim: #6b8fd1; --accent-ink: #06101f; }
 
 /*
@@ -136,6 +138,8 @@
 :root[data-theme='light'][data-accent='multi'][data-pillar='code'], :root[data-theme='light'][data-accent='multi'] [data-pillar='code'] { --accent: #006172; --accent-dim: #0a7384; --accent-ink: #ffffff; }
 :root[data-theme='light'][data-accent='multi'][data-pillar='reference'], :root[data-theme='light'][data-accent='multi'] [data-pillar='reference'] { --accent: #a81e63; --accent-dim: #b93474; --accent-ink: #ffffff; }
 :root[data-theme='light'][data-accent='multi'][data-pillar='activity'], :root[data-theme='light'][data-accent='multi'] [data-pillar='activity'] { --accent: #6e5200; --accent-dim: #80610a; --accent-ink: #ffffff; }
+:root[data-theme='light'][data-accent='multi'][data-pillar='intelligence'], :root[data-theme='light'][data-accent='multi'] [data-pillar='intelligence'] { --accent: #b02a1a; --accent-dim: #bf3a28; --accent-ink: #ffffff; }
+:root[data-theme='light'][data-accent='multi'][data-pillar='learned'], :root[data-theme='light'][data-accent='multi'] [data-pillar='learned'] { --accent: #00704a; --accent-dim: #0a7f55; --accent-ink: #ffffff; }
 :root[data-theme='light'][data-accent='multi'][data-pillar='system'], :root[data-theme='light'][data-accent='multi'] [data-pillar='system'] { --accent: #1d4fb0; --accent-dim: #2f62c2; --accent-ink: #ffffff; }
 
 *, *::before, *::after { box-sizing: border-box; }

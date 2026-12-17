@@ -45,6 +45,8 @@ export const PILLAR_ACCENTS: Readonly<Record<string, { label: string; dark: Acce
   code: { label: 'Cyan', dark: { accent: '#6ee7f2', dim: '#4fb3bd', ink: '#04181a' }, light: { accent: '#006172', dim: '#0a7384', ink: '#ffffff' } },
   reference: { label: 'Pink', dark: { accent: '#ff9ecb', dim: '#cc7aa0', ink: '#1f0612' }, light: { accent: '#a81e63', dim: '#b93474', ink: '#ffffff' } },
   activity: { label: 'Yellow', dark: { accent: '#ffe066', dim: '#c9ae45', ink: '#1a1503' }, light: { accent: '#6e5200', dim: '#80610a', ink: '#ffffff' } },
+  intelligence: { label: 'Coral', dark: { accent: '#ff9a8a', dim: '#cc7a6e', ink: '#1f0805' }, light: { accent: '#b02a1a', dim: '#bf3a28', ink: '#ffffff' } },
+  learned: { label: 'Mint', dark: { accent: '#7cf2b0', dim: '#5abf88', ink: '#04170d' }, light: { accent: '#00704a', dim: '#0a7f55', ink: '#ffffff' } },
   system: { label: 'Blue', dark: { accent: '#8fb8ff', dim: '#6b8fd1', ink: '#06101f' }, light: { accent: '#1d4fb0', dim: '#2f62c2', ink: '#ffffff' } },
 };
 

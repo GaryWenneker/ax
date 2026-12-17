@@ -5,6 +5,7 @@ import { ErrorState, QueryView } from '../components/QueryView';
 import { GOVERNANCE_ARGS, PINK_GATE, governanceFrom, type GovernancePhase, type GovernanceView } from '../governanceModel';
 import { useQuery } from '../store/hooks';
 import { PageCard, PageCardBody, PageEmpty, PageHero, PageShell, PageStack } from '../ui/Layout';
+import { VirtualItems } from '../ui/VirtualList';
 
 // The Governance page (P13 decisions 6 and 9): the read-only governance state
 // of a project that opted in, from `ax_admin` `governance`: phases, their
@@ -35,16 +36,16 @@ function PinkGateCard() {
 function Chips({ label, items, empty }: { label: string; items: readonly string[]; empty: string }) {
   if (items.length === 0) return <span className="hint">{empty}</span>;
   return (
-    <ul className="orch-facts" aria-label={label}>
-      {items.map((item, i) => <li key={`${i}-${item}`}><span className="chip mono">{item}</span></li>)}
-    </ul>
+    <VirtualItems items={items} what="ids">{(shown, first) => (<ul className="orch-facts" aria-label={label}>
+      {shown.map((item, i) => <li key={`${first + i}-${item}`}><span className="chip mono">{item}</span></li>)}
+    </ul>)}</VirtualItems>
   );
 }
 
 function PhasesTable({ phases }: { phases: readonly GovernancePhase[] }) {
   return (
     <div className="orch-scroll">
-      <table className="stg-table orch-table" aria-label="Phases">
+      <VirtualItems items={phases} what="phases">{(shown, first) => (<table className="stg-table orch-table" aria-label="Phases">
         <thead>
           <tr>
             <th scope="col">Phase</th>
@@ -55,8 +56,8 @@ function PhasesTable({ phases }: { phases: readonly GovernancePhase[] }) {
           </tr>
         </thead>
         <tbody>
-          {phases.map((phase, i) => (
-            <tr key={`${i}-${phase.id}`}>
+          {shown.map((phase, i) => (
+            <tr key={`${first + i}-${phase.id}`}>
               <th scope="row" className="mono">{phase.id}</th>
               <td>{phase.title ?? '-'}</td>
               <td>{phase.status ? phase.status.replace(/_/g, ' ') : '-'}</td>
@@ -65,7 +66,7 @@ function PhasesTable({ phases }: { phases: readonly GovernancePhase[] }) {
             </tr>
           ))}
         </tbody>
-      </table>
+      </table>)}</VirtualItems>
     </div>
   );
 }
@@ -77,6 +78,7 @@ function Governance({ view }: { view: GovernanceView }) {
         <div className="orch-degraded" role="alert">
           <strong>The governance file disagrees with ax</strong>
           <ul aria-label="Governance warnings">
+            {/* fixed-list: what the server flags in the state file plus the Pink Gate checks, a bounded set of warnings */}
             {view.warnings.map((warning, i) => <li key={`${i}-${warning}`}>{warning}</li>)}
           </ul>
         </div>

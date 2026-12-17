@@ -5,6 +5,7 @@ import ConfirmDialog from '../components/ConfirmDialog';
 import { hasAdminAccess, hashFor, type PageId } from '../pages';
 import Icon from '../ui/Icon';
 import { PageCard, PageCardBody, PageEmpty, PageHero, PageLoading, PageShell, PageStack } from '../ui/Layout';
+import { VirtualItems } from '../ui/VirtualList';
 import {
   COMPONENT_STATE_LABEL, DISCOVERY_TOOL, KNOWLEDGE_STATUSES, KNOWLEDGE_TYPES, LEARNED_TOOL, LEARNED_VIEWS, PLAN_ARGS, SETTINGS_TOOL,
   cancelArgs, cancelState, componentsOf, conflictsOf, datasetDetailOf, datasetShowArgs, datasetsOf, evaluationsOf, feasibilityLabel,
@@ -153,10 +154,10 @@ function RecordPanel({ id, onOpen, onClose }: { id: string; onOpen: (id: string)
               <p className="stg-panel-about">No lineage is readable for this caller.</p>
             ) : (
               <Scroll label={`Lineage of ${id}`}>
-                <table className="stg-table">
+                <VirtualItems items={detail.lineage} what="source records">{(shown) => (<table className="stg-table">
                   <thead><tr><th scope="col">Source record</th><th scope="col">Revision</th><th scope="col">Observed</th></tr></thead>
                   <tbody>
-                    {detail.lineage.map((row) => (
+                    {shown.map((row) => (
                       <tr key={`${row.source}-${row.revision ?? ''}`}>
                         <td><code>{row.source}</code></td>
                         <td><code>{row.revision ?? '—'}</code></td>
@@ -164,33 +165,33 @@ function RecordPanel({ id, onOpen, onClose }: { id: string; onOpen: (id: string)
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                </table>)}</VirtualItems>
               </Scroll>
             )}
             {detail.conflicts.length > 0 && (
               <>
                 <h3 className="lm-sub">Conflicts</h3>
-                <ul className="lm-list">
-                  {detail.conflicts.map((c) => (
+                <VirtualItems items={detail.conflicts} what="conflicts">{(shown) => (<ul className="lm-list">
+                  {shown.map((c) => (
                     <li key={c.id}>
                       <StateBadge state={c.state} /> <code>{c.id}</code> with{' '}
                       <RecordLink id={c.a === id ? c.b : c.a} onOpen={onOpen} />: {c.reason}
                     </li>
                   ))}
-                </ul>
+                </ul>)}</VirtualItems>
               </>
             )}
             {detail.nearDuplicates.length > 0 && (
               <>
                 <h3 className="lm-sub">Near duplicates</h3>
-                <ul className="lm-list">
-                  {detail.nearDuplicates.map((d) => (
+                <VirtualItems items={detail.nearDuplicates} what="near duplicates">{(shown) => (<ul className="lm-list">
+                  {shown.map((d) => (
                     <li key={d.other}>
                       <RecordLink id={d.other} onOpen={onOpen} />
                       {d.similarity !== null && <span className="lm-dim"> similarity {d.similarity.toFixed(2)}</span>}
                     </li>
                   ))}
-                </ul>
+                </ul>)}</VirtualItems>
               </>
             )}
           </>
@@ -215,6 +216,7 @@ function GateFact({ title, gate }: { title: string; gate: Gate }) {
 function ComponentsTable({ parts }: { parts: readonly Component[] }) {
   const built = parts.filter((p) => !p.deferred);
   const deferred = parts.filter((p) => p.deferred);
+  // fixed-list: the optional parts of ax (eight built ones plus the deferred rows discovery names), a fixed set
   const rows = (list: readonly Component[]) => list.map((part) => (
     <tr key={part.id} data-state={part.state}>
       <th scope="row">{part.label}</th>
@@ -282,6 +284,7 @@ function OverviewView({ tools, pages }: { tools: readonly Tool[]; pages: readonl
               </div>
               {overview.warnings.length > 0 && (
                 <ul className="lm-list lm-warnings" aria-label="Warnings">
+                  {/* fixed-list: the status, module and hardware warnings, a bounded set of checks without repeats */}
                   {overview.warnings.map((w) => <li key={w}><Icon name="warning" /> {w}</li>)}
                 </ul>
               )}
@@ -404,12 +407,12 @@ function KnowledgeView() {
           {page && page.records.length === 0 && <PageEmpty title="No records on this page." />}
           {page && page.records.length > 0 && (
             <Scroll label="Records list">
-              <table className="stg-table">
+              <VirtualItems items={page.records} what="records">{(shown) => (<table className="stg-table">
                 <thead>
                   <tr><th scope="col">Record</th><th scope="col">Kind</th><th scope="col">Type</th><th scope="col">Status</th><th scope="col">Sources</th><th scope="col">Statement</th></tr>
                 </thead>
                 <tbody>
-                  {page.records.map((r) => (
+                  {shown.map((r) => (
                     <tr key={r.id}>
                       <td><RecordLink id={r.id} onOpen={setOpen} /></td>
                       <td><Claim label={r.label} /></td>
@@ -420,7 +423,7 @@ function KnowledgeView() {
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </table>)}</VirtualItems>
             </Scroll>
           )}
           {page && page.hidden > 0 && <p className="stg-panel-about">{page.hidden} records on this stretch are hidden from this caller. They are counted, never shown.</p>}
@@ -488,12 +491,12 @@ function ConflictsView({ admin }: { admin: boolean }) {
           {rows && rows.length === 0 && <PageEmpty title={filter === 'open' ? 'No open conflicts.' : 'No conflicts.'} />}
           {rows && rows.length > 0 && (
             <Scroll label="Conflicts list">
-              <table className="stg-table">
+              <VirtualItems items={rows} what="conflicts">{(shown) => (<table className="stg-table">
                 <thead>
                   <tr><th scope="col">Conflict</th><th scope="col">Records</th><th scope="col">Why</th><th scope="col">State</th><th scope="col">Resolution</th></tr>
                 </thead>
                 <tbody>
-                  {rows.map((row) => {
+                  {shown.map((row) => {
                     const text = texts[row.id] ?? '';
                     const state = resolveState(row, admin, text);
                     return (
@@ -523,7 +526,7 @@ function ConflictsView({ admin }: { admin: boolean }) {
                     );
                   })}
                 </tbody>
-              </table>
+              </table>)}</VirtualItems>
             </Scroll>
           )}
         </PageCardBody>
@@ -581,8 +584,8 @@ function DatasetPanel({ version, onOpen, onClose }: { version: string; onOpen: (
             <h3 className="lm-sub">Items</h3>
             <p className="stg-panel-about">Questions and answers here are generated from the evidence records named under each. They are not verified evidence.</p>
             {detail.items.length === 0 && <PageEmpty title={detail.itemsNote ?? 'No items are shown.'} />}
-            <ul className="lm-items" aria-label={`Items of ${version}`}>
-              {detail.items.map((item) => (
+            <VirtualItems items={detail.items} what="items" estimate={140}>{(shown) => (<ul className="lm-items" aria-label={`Items of ${version}`}>
+              {shown.map((item) => (
                 <li key={item.id} className="lm-item">
                   <div className="lm-row">
                     <Claim label={item.label} />
@@ -597,7 +600,7 @@ function DatasetPanel({ version, onOpen, onClose }: { version: string; onOpen: (
                   </div>
                 </li>
               ))}
-            </ul>
+            </ul>)}</VirtualItems>
             {detail.withheld > 0 && <p className="stg-panel-about">{detail.withheld} items were withheld (outside this caller's access, or their evidence changed).</p>}
           </>
         )}
@@ -609,7 +612,7 @@ function DatasetPanel({ version, onOpen, onClose }: { version: string; onOpen: (
 function DatasetsView() {
   const { call, error, environment } = useAccess(LEARNED_TOOL);
   const [list, setList] = useState<{ datasets: DatasetRow[]; hidden: number } | null>(null);
-  const [shown, setShown] = useState<string | null>(null);
+  const [opened, setOpened] = useState<string | null>(null);
   const [record, setRecord] = useState<string | null>(null);
 
   useEffect(() => {
@@ -627,12 +630,12 @@ function DatasetsView() {
           {list && list.datasets.length === 0 && <PageEmpty title="No dataset is built." />}
           {list && list.datasets.length > 0 && (
             <Scroll label="Datasets list">
-              <table className="stg-table">
+              <VirtualItems items={list.datasets} what="datasets">{(shown) => (<table className="stg-table">
                 <thead><tr><th scope="col">Version</th><th scope="col">State</th><th scope="col">Items</th><th scope="col">Created</th><th scope="col">Revoked</th></tr></thead>
                 <tbody>
-                  {list.datasets.map((d) => (
+                  {shown.map((d) => (
                     <tr key={d.version}>
-                      <td><button type="button" className="lm-link" onClick={() => setShown(d.version)} aria-label={`Open dataset ${d.version}`}><code>{d.version}</code></button></td>
+                      <td><button type="button" className="lm-link" onClick={() => setOpened(d.version)} aria-label={`Open dataset ${d.version}`}><code>{d.version}</code></button></td>
                       <td><StateBadge state={d.state} /></td>
                       <td>{d.items ?? '—'}</td>
                       <td>{d.createdAt ?? '—'}</td>
@@ -640,13 +643,13 @@ function DatasetsView() {
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </table>)}</VirtualItems>
             </Scroll>
           )}
           {list && list.hidden > 0 && <p className="stg-panel-about">{list.hidden} datasets are outside this caller's access. They are counted, never listed.</p>}
         </PageCardBody>
       </PageCard>
-      {shown && <DatasetPanel version={shown} onOpen={setRecord} onClose={() => setShown(null)} />}
+      {opened && <DatasetPanel version={opened} onOpen={setRecord} onClose={() => setOpened(null)} />}
       {record && <RecordPanel id={record} onOpen={setRecord} onClose={() => setRecord(null)} />}
     </>
   );
@@ -685,14 +688,14 @@ function JobEvents({ job }: { job: string }) {
       {status && status.events.length === 0 && <p className="stg-panel-about">No events.</p>}
       {status && status.events.length > 0 && (
         <Scroll label={`Events of ${job}`}>
-          <table className="stg-table">
+          <VirtualItems items={status.events} what="events">{(shown) => (<table className="stg-table">
             <thead><tr><th scope="col">#</th><th scope="col">Event</th><th scope="col">Change</th><th scope="col">Attempt</th><th scope="col">When</th></tr></thead>
             <tbody>
-              {status.events.map((e) => (
+              {shown.map((e) => (
                 <tr key={e.seq}><td>{e.seq}</td><td>{e.kind}</td><td>{e.change ?? '—'}</td><td>{e.attempt ?? '—'}</td><td>{e.at ?? '—'}</td></tr>
               ))}
             </tbody>
-          </table>
+          </table>)}</VirtualItems>
         </Scroll>
       )}
       {status && status.omitted > 0 && <p className="stg-panel-about">{status.omitted} older events are left out.</p>}
@@ -790,6 +793,7 @@ function TrainingView({ admin }: { admin: boolean }) {
                       ...(plan.existingState ? [{ label: 'Earlier job with this id', value: words(plan.existingState) }] : []),
                     ]}
                   />
+                  {/* fixed-list: the warnings of one dry-run plan, a handful of checks */}
                   {plan.warnings.length > 0 && <ul className="lm-list lm-warnings">{plan.warnings.map((w) => <li key={w}><Icon name="warning" /> {w}</li>)}</ul>}
                 </div>
               )}
@@ -801,12 +805,12 @@ function TrainingView({ admin }: { admin: boolean }) {
             <PageCardBody>
               {status.jobs.length === 0 ? <PageEmpty title="No training job yet." /> : (
                 <Scroll label="Jobs list">
-                  <table className="stg-table">
+                  <VirtualItems items={status.jobs} what="jobs">{(shown) => (<table className="stg-table">
                     <thead>
                       <tr><th scope="col">Job</th><th scope="col">State</th><th scope="col">Progress</th><th scope="col">CPU</th><th scope="col">Wall</th><th scope="col">Checkpoint</th><th scope="col">Failure</th><th scope="col"><span className="sr-only">Actions</span></th></tr>
                     </thead>
                     <tbody>
-                      {status.jobs.map((job) => {
+                      {shown.map((job) => {
                         const cancelButton = cancelState(job, admin);
                         return (
                           <tr key={job.id}>
@@ -825,7 +829,7 @@ function TrainingView({ admin }: { admin: boolean }) {
                         );
                       })}
                     </tbody>
-                  </table>
+                  </table>)}</VirtualItems>
                 </Scroll>
               )}
               <p className="stg-panel-about">Failures show their reason only; the trainer's own output is never shown here.</p>
@@ -889,9 +893,9 @@ function EvaluationsView() {
           <PageCard title="Stored evaluations">
             <PageCardBody>
               {result.ids.length === 0 ? <PageEmpty title="No evaluation is stored." /> : (
-                <ul className="lm-list" aria-label="Stored evaluations">
-                  {result.ids.map((id) => <li key={id}><code>{id}</code></li>)}
-                </ul>
+                <VirtualItems items={result.ids} what="evaluations">{(shown) => (<ul className="lm-list" aria-label="Stored evaluations">
+                  {shown.map((id) => <li key={id}><code>{id}</code></li>)}
+                </ul>)}</VirtualItems>
               )}
             </PageCardBody>
           </PageCard>

@@ -73,6 +73,7 @@ function InstructionsPanel() {
           <table className="stg-table" aria-label="Instruction files per surface">
             <thead><tr><th scope="col">Surface</th><th scope="col">File</th><th scope="col">State</th><th scope="col">Issues</th></tr></thead>
             <tbody>
+              {/* fixed-list: the instruction files of the agents this project selected, from the fixed set of integrations ax ships */}
               {answer.surfaces.map((surface) => {
                 const fate = surfaceFate(surface);
                 return (
@@ -89,6 +90,7 @@ function InstructionsPanel() {
           <table className="stg-table" aria-label="Instruction check per transport">
             <thead><tr><th scope="col">Transport</th><th scope="col">State</th><th scope="col">Reached by</th></tr></thead>
             <tbody>
+              {/* fixed-list: the three transports MCP, CLI and REST (TRANSPORTS in seedingModel) */}
               {answer.transports.map((transport) => (
                 <tr key={transport.id}>
                   <th scope="row">{transport.label}</th>
