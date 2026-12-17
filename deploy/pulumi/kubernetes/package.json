@@ -9,11 +9,11 @@
     "check": "tsc --noEmit"
   },
   "dependencies": {
-    "@pulumi/kubernetes": "4.35.1",
-    "@pulumi/pulumi": "3.274.1"
+    "@pulumi/kubernetes": "4.35.2",
+    "@pulumi/pulumi": "3.280.0"
   },
   "devDependencies": {
-    "@types/node": "22.20.7",
+    "@types/node": "26.6.11",
     "typescript": "5.9.3"
   }
 }
