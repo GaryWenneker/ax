@@ -196,8 +196,8 @@ export XDG_CONFIG_HOME="$gates_home/.config"
 export XDG_DATA_HOME="$gates_home/.local/share"
 export XDG_CACHE_HOME="$gates_home/.cache"
 export XDG_STATE_HOME="$gates_home/.local/state"
-export AX_GLOBAL_DB="$gates_home/global.db"
-export AX_USAGE_DB="$gates_home/usage.db"
+# No AX_GLOBAL_DB or AX_USAGE_DB: they would override the machine stores of
+# every test that isolates its own home, which CI never does (combined build).
 # S08: the repository's test-isolation flags.
 export AX_TELEMETRY=0
 export AX_NO_UPDATE_CHECK=1

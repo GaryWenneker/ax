@@ -5397,6 +5397,10 @@ mod registry_tier_tests {
     fn registry_client_scopes_match_client_tool_permitted() {
         let nobody = client(&[]);
         for c in CAPABILITIES {
+            // Without its module there is no such tool to gate.
+            if c.id == "ax_orchestration" && !cfg!(feature = "orchestration") {
+                continue;
+            }
             match c.client_scope {
                 ClientScope::OwnGate => {
                     assert!(
