@@ -10,7 +10,7 @@
   },
   "dependencies": {
     "@pulumi/kubernetes": "4.35.2",
-    "@pulumi/pulumi": "3.274.1"
+    "@pulumi/pulumi": "3.280.0"
   },
   "devDependencies": {
     "@types/node": "26.6.11",
