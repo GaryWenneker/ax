@@ -21,7 +21,10 @@ checkout_repo() {
   mkdir -p "$dir"
   [ -d "$dir/.git" ] || git -C "$dir" init --quiet
   git -C "$dir" fetch --quiet --depth 1 "$AX_REPO_URL" "${AX_REPO_REF:-HEAD}"
-  git -C "$dir" -c advice.detachedHead=false checkout --quiet --force FETCH_HEAD
+  # ax init installs git hooks in the checkout (post-checkout runs ax sync and ax ship
+  # --evaluate). They are for people working in a clone; here a failing hook would make
+  # the checkout fail and stop the start, so the update runs without hooks.
+  git -C "$dir" -c core.hooksPath=/dev/null -c advice.detachedHead=false checkout --quiet --force FETCH_HEAD
   git -C "$dir" remote remove origin 2>/dev/null || true
   git -C "$dir" remote add origin \
     "$(printf '%s' "$AX_REPO_URL" | sed -E 's#^([A-Za-z][A-Za-z0-9+.-]*://)[^@/]*@#\1#')"
