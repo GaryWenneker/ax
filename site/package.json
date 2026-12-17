@@ -24,7 +24,7 @@
   },
   "devDependencies": {
     "@netlify/functions": "^6.2.0",
-    "puppeteer": "^26.0.0",
+    "puppeteer": "^26.1.0",
     "simple-icons": "16.40.0",
     "typescript": "^5.0.0"
   },
