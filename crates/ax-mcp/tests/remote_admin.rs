@@ -6289,6 +6289,8 @@ async fn agents_need_the_admin_grant_to_change_and_not_to_read() {
 /// `ax_policy_manage` needs the project admin grant (a credential without it
 /// is refused before the tool runs, see `e2_…`), and a grant change made with
 /// it is audited as that credential, not as "policy".
+// It reads the orchestration audit tables: only with that module built.
+#[cfg(feature = "orchestration")]
 #[tokio::test]
 async fn a_remote_grant_change_through_policy_manage_is_the_credentials() {
     let (dir, app) = fixture().await;

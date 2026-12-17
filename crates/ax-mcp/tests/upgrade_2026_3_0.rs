@@ -277,6 +277,10 @@ fn read(path: &Path) -> Value {
 async fn an_upgrade_from_2026_3_0_keeps_every_row_and_setting_and_leaves_the_module_off() {
     let home = tempfile::tempdir().unwrap();
     std::env::set_var("AX_HOME_DIR", home.path());
+    // Its own machine stores: a caller's overrides (the release-gate script
+    // points every test at one shared global database) must not leak in.
+    std::env::remove_var("AX_GLOBAL_DB");
+    std::env::remove_var("AX_USAGE_DB");
     let root_dir = tempfile::tempdir().unwrap();
     let root = root_dir.path();
     std::fs::create_dir_all(root.join(".ax")).unwrap();

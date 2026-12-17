@@ -285,8 +285,11 @@ features_for() {
   case "$1:$2" in
     ax-cli:plain) FEATURES=(--no-default-features --features ax-cli/replication) ;;
     ax-cli:intelligence) FEATURES=(--no-default-features --features "ax-cli/replication ax-cli/intelligence") ;;
-    ax-mcp:plain) FEATURES=(--no-default-features --features ax-mcp/replication) ;;
-    ax-mcp:intelligence) FEATURES=(--no-default-features --features "ax-mcp/replication ax-mcp/intelligence") ;;
+    # ax-mcp with orchestration, as its default build and CI's ax-mcp job:
+    # one_registry exists only with that module, and an empty target is not
+    # a measurement.
+    ax-mcp:plain) FEATURES=(--no-default-features --features "ax-mcp/replication ax-mcp/orchestration") ;;
+    ax-mcp:intelligence) FEATURES=(--no-default-features --features "ax-mcp/replication ax-mcp/orchestration ax-mcp/intelligence") ;;
     *:plain) FEATURES=() ;;
     *) echo "no feature set $2 for $1" >&2; return 1 ;;
   esac
