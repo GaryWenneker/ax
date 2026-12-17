@@ -352,7 +352,10 @@ step() {
     return 0
   fi
   local log="$logs/$key.$set.log" code=0
-  (cd "$root" && cargo test --locked "${cargo_args[@]}" -- ${harness_args[@]+"${harness_args[@]}"}) >"$log" 2>&1 || code=$?
+  # The test suites own their telemetry switch: AX_TELEMETRY=0 would force
+  # it off and break the tests that turn it on (CI never sets it). A closed
+  # local endpoint keeps any send on this machine.
+  (cd "$root" && env -u AX_TELEMETRY AX_TELEMETRY_ENDPOINT=http://127.0.0.1:9/ cargo test --locked "${cargo_args[@]}" -- ${harness_args[@]+"${harness_args[@]}"}) >"$log" 2>&1 || code=$?
   record "$key" "$krate" "$target" "$set" "$code" "$log" "$expected"
   prune_tests
 }
