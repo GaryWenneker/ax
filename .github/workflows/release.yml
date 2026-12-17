@@ -109,7 +109,7 @@ jobs:
           [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::no SHA-256 for ax-admin-ui.tar.gz"; exit 1; }
           echo "$sha  ax-admin-ui.tar.gz" | (cd dist && sha256sum -c -)
           echo "sha256=$sha" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ax-admin-ui
           path: dist/ax-admin-ui.tar.gz
@@ -155,7 +155,7 @@ jobs:
         run: bash scripts/test-install-slim.sh ./ax-slim
       - name: Package archive
         run: bash scripts/package-slim-release.sh linux-${{ matrix.arch }} ./ax-slim
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ax-slim-linux-${{ matrix.arch }}
           path: dist/ax-slim-linux-${{ matrix.arch }}.tar.gz
@@ -233,7 +233,7 @@ jobs:
         run: bash scripts/test-install-slim.sh ./ax-slim
       - name: Package archive
         run: bash scripts/package-slim-release.sh darwin-${{ matrix.arch }} ./ax-slim
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ax-slim-darwin-${{ matrix.arch }}
           path: dist/ax-slim-darwin-${{ matrix.arch }}.tar.gz
@@ -316,7 +316,7 @@ jobs:
           bash scripts/check-admin-ui.sh ./ax-slim.exe admin-ui/ax-admin-ui.tar.gz --pin-only
           bash scripts/check-windows-crt.sh ./ax-slim.exe
           bash scripts/package-slim-release.sh win32-${{ matrix.arch }} ./ax-slim.exe
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ax-slim-win32-${{ matrix.arch }}
           path: dist/ax-slim-win32-${{ matrix.arch }}.zip
@@ -429,7 +429,7 @@ jobs:
           if [ "${{ runner.os }}" = Linux ]; then bash scripts/check-glibc.sh "$bin" 2.35; fi
           if [ "${{ runner.os }}" = Windows ]; then bash scripts/check-windows-crt.sh "$bin"; fi
           bash scripts/package-admin-release.sh ${{ matrix.bundle }} "$bin"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ax-admin-${{ matrix.bundle }}
           path: dist/ax-admin-${{ matrix.bundle }}.*
@@ -785,7 +785,7 @@ jobs:
           npm run build
           npm test
       - name: Upload released documentation
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: released-docs-site
           path: site/dist
