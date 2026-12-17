@@ -472,7 +472,7 @@ jobs:
             dist/ax-*.tar.gz
             dist/ax-*.zip
             dist/SHA256SUMS
-      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Sign every archive and SHA256SUMS with Sigstore (keyless)
         # Free signatures for every platform, tied to this workflow's GitHub identity. Each
         # archive and SHA256SUMS gets <file>.sigstore.json. The installers check
@@ -665,7 +665,7 @@ jobs:
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.description=Headless ax as a hosted remote MCP server for one repository
             org.opencontainers.image.version=${{ steps.image.outputs.version }}
-      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Sign the images with Sigstore (keyless) and check the signatures
         # Signs each pushed image by digest, so every tag that points at it is covered. Users
         # check one with cosign verify (docs: reference/code-signing).
