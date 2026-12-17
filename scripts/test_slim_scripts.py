@@ -19,7 +19,13 @@ CLEAN_URL = "https://example.invalid/org/private"
 
 FAKE_AX = """#!/bin/sh
 case "$1" in
-  init) ;;
+  init)
+    # Like ax init, leave a post-checkout hook in the checkout; this one fails, as
+    # `ax ship --evaluate` does in a detached checkout without a main branch.
+    if [ -n "${FAKE_FAILING_HOOK:-}" ]; then
+      printf '#!/bin/sh\necho "hook ran" >&2\nexit 1\n' > .git/hooks/post-checkout
+      chmod +x .git/hooks/post-checkout
+    fi ;;
   mcp) git rev-parse HEAD > "$CAPTURE" ;;
 esac
 """
@@ -91,6 +97,14 @@ class CheckoutTestBase(unittest.TestCase):
                          "a restart must follow a changed AX_REPO_REF")
         self.assertEqual(self.run_script(script), newer, "no AX_REPO_REF means the default branch")
 
+    def check_failing_hook_does_not_stop_a_restart(self, script):
+        self.env["FAKE_FAILING_HOOK"] = "1"
+        self.run_script(script, "main")
+        self.assertTrue((self.workdir / ".git" / "hooks" / "post-checkout").exists())
+        newer = self.commit("two")
+        self.assertEqual(self.run_script(script, "main"), newer,
+                         "a git hook left by ax init must not stop a restart")
+
     def check_token_not_stored(self, script):
         self.run_script(script, "main")
         self.run_script(script, "release")
@@ -103,6 +117,9 @@ class CheckoutTestBase(unittest.TestCase):
 class ServeRepoTest(CheckoutTestBase):
     def test_restart_fetches_and_follows_ref(self):
         self.check_restart_follows_ref("ax-serve-repo.sh")
+
+    def test_failing_git_hook_does_not_stop_a_restart(self):
+        self.check_failing_hook_does_not_stop_a_restart("ax-serve-repo.sh")
 
     def test_token_is_not_stored_in_the_checkout(self):
         self.check_token_not_stored("ax-serve-repo.sh")
@@ -130,6 +147,9 @@ class ServeRepoTest(CheckoutTestBase):
 class IndexRepoTest(CheckoutTestBase):
     def test_restart_fetches_and_follows_ref(self):
         self.check_restart_follows_ref("ax-index-repo.sh")
+
+    def test_failing_git_hook_does_not_stop_a_restart(self):
+        self.check_failing_hook_does_not_stop_a_restart("ax-index-repo.sh")
 
     def test_token_is_not_stored_in_the_checkout(self):
         self.check_token_not_stored("ax-index-repo.sh")
