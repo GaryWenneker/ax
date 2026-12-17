@@ -625,3 +625,16 @@ Audits:
 - `execution/audits/P15-C02-reaudit.md`: PASS. 13 of 14 findings closed, C01a-F06 partly closed. Six new findings: one P4 (`ax-bench gates` accepts a judging binary that has no build commit; the script path is not affected) and five P5. No held-out cited id fails the whole-token rule.
 
 Nothing is compiled or run yet, and no metric is measured. The measurement runs at the end of the combined build (OD-33, OD-38).
+
+## P13–P15 combined boundary build and P15 measurement (VERIFIED)
+
+Evidence: `evidence/P13-P15-combined-cedd613/` (README, build and measurement summaries, test counts, e2e log, the five gate verdicts, held-out and dev reports). Held-out results: `benchmarks/intelligence/results/cedd613833c9a6576a955904b1e8444714ed0b21.json`.
+
+- Build (head 6d8c2ede2): 6,548 tests passed and 0 failed. Clippy is clean in the plain, intelligence and full feature sets. The slim, default and binary builds pass, and the admin web UI passes 1,156 tests. `tools/ax_agent_e2e.py` scored 46 of 50; the 4 failures come from main.
+- Release gates at cedd61383 (run 5), not blocked:
+  - G1 contract, G2 seeding, G3 security (real leaks only, OD-39), G4 non-regression (6,890 plain + 1,408 intelligence tests) and G6 (no model can be activated) PASS.
+  - G5 is watch only: evidence recall@10 0.326 against a proposed 0.95, preflight p95 overhead 5.3 % against a proposed 5 %, accuracy 0.447.
+- Runs 1–4 were blocked by gate-script and test-assumption issues, fixed in C5–C9 (`execution/rounds/COMBINED-P13-P15-build.json`).
+- The held-out split ran five times on unchanged retrieval code, and its quality figures were identical every time. Held-out v1 is spent.
+- Audit: `execution/audits/COMBINED-P13-P15-build-audit.md`, PASS. F1–F4 (P4) and F5 (P5) are carried.
+- All build output was deleted afterwards (OD-34).

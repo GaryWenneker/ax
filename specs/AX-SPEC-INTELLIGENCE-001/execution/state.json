@@ -780,16 +780,16 @@
     },
     "P13": {
       "title": "AX Admin, settings and management interface",
-      "status": "IMPLEMENTED_AUDITED_NOT_BUILT",
+      "status": "VERIFIED",
       "steps": {
-        "A": "implemented, audited (OD-35, OD-36)",
-        "B": "implemented, audited (model health deferred, OD-26)",
-        "C": "implemented, audited",
-        "D": "implemented, audited (scheduler deferred to P11, OD-26)",
+        "A": "VERIFIED (OD-35, OD-36)",
+        "B": "VERIFIED (model health deferred, OD-26)",
+        "C": "VERIFIED",
+        "D": "VERIFIED (scheduler deferred to P11, OD-26)",
         "E": "deferred (OD-26, P09); read-only not_measured view",
-        "F": "implemented, audited (learned routing P10 and benchmarks P15 deferred)",
-        "G": "implemented, audited; Pink Gate PAUSED",
-        "H": "implemented, audited; e2e written, NOT_RUN (OD-35)"
+        "F": "VERIFIED (learned routing P10 and benchmarks P15 deferred)",
+        "G": "VERIFIED; Pink Gate PAUSED",
+        "H": "VERIFIED (unit and web UI tests pass); browser e2e written, NOT_RUN (OD-35)"
       },
       "plan": "plans/P13-plan.md",
       "owner_decisions": [
@@ -798,7 +798,7 @@
         "OD-35",
         "OD-36"
       ],
-      "build": "not built; combined boundary build after P15 baseline (OD-33)",
+      "build": "combined boundary build and release gates PASS at cedd61383 (OD-33); evidence/P13-P15-combined-cedd613/",
       "rounds": [
         "P13-R01",
         "P13-R02",
@@ -811,12 +811,14 @@
         "P13-R09",
         "P13-C01",
         "P13-C02",
-        "P13-C03"
+        "P13-C03",
+        "COMBINED-P13-P15 (C1-C9)"
       ],
       "audits": [
         "execution/audits/P13-R10-audit.md",
         "execution/audits/P13-R10-spec-validation.md",
-        "execution/audits/P13-C02-reaudit.md"
+        "execution/audits/P13-C02-reaudit.md",
+        "execution/audits/COMBINED-P13-P15-build-audit.md"
       ],
       "carried": [
         "F04/M01: intelligence jobs need the orchestration feature",
@@ -824,21 +826,22 @@
         "F06/N07",
         "SV-F03: cancel flow has no passing test (no stand-in trainer)",
         "SV-F06..F08 (check at the build)",
-        "N03 (re-audit): orchestration.* machine-wide keys are still writable through a project admin grant; owned by the orchestration spec, not changed here"
+        "N03 (re-audit): orchestration.* machine-wide keys are still writable through a project admin grant; owned by the orchestration spec, not changed here",
+        "combined-build carried items: see P15 carried and evidence/P13-P15-combined-cedd613/"
       ]
     },
     "P14": {
       "title": "Security, replication and model revocation",
-      "status": "IMPLEMENTED_AUDITED_NOT_BUILT",
+      "status": "VERIFIED",
       "steps": {
-        "A": "implemented, audited (model and inference boundaries deferred, OD-26)",
-        "B": "implemented, audited (model-free paths; no consent switch, OD-37 q12)",
-        "C": "implemented, audited (encryption at rest declined OD-37 q10; secure model loading deferred OD-26)",
-        "D": "implemented, audited (manifest and model-artifact sync deferred, OD-26)",
-        "E": "implemented, audited (fail-closed lease, read-time lease; compatibility checks deferred to P09)",
-        "F": "implemented, audited (real offline import test; permission re-check at import not tested)",
-        "G": "implemented, audited (model revocation and retraining deferred, OD-26)",
-        "H": "implemented, audited; tests written, NOT_RUN until the combined build"
+        "A": "VERIFIED (model and inference boundaries deferred, OD-26)",
+        "B": "VERIFIED (model-free paths; no consent switch, OD-37 q12)",
+        "C": "VERIFIED (encryption at rest declined OD-37 q10; secure model loading deferred OD-26)",
+        "D": "VERIFIED (manifest and model-artifact sync deferred, OD-26)",
+        "E": "VERIFIED (fail-closed lease, read-time lease; compatibility checks deferred to P09)",
+        "F": "VERIFIED (real offline import test; permission re-check at import not tested)",
+        "G": "VERIFIED (model revocation and retraining deferred, OD-26)",
+        "H": "VERIFIED (tests pass in the combined build; G3 PASS)"
       },
       "plan": "plans/P14-plan.md",
       "owner_decisions": [
@@ -849,7 +852,7 @@
       "open_existing": [
         "F01 (P2): ordinary replication drops memory status, trust and author; guarded in ax-knowledge only; follow-up under the replication spec (OD-37 q1)"
       ],
-      "build": "not built; combined boundary build after P15 baseline (OD-33)",
+      "build": "combined boundary build and release gates PASS at cedd61383 (OD-33); evidence/P13-P15-combined-cedd613/",
       "rounds": [
         "P14-R01",
         "P14-R02",
@@ -860,12 +863,14 @@
         "P14-R07",
         "P14-R08",
         "P14-R09",
-        "P14-C01"
+        "P14-C01",
+        "COMBINED-P13-P15 (C1-C9)"
       ],
       "audits": [
         "execution/audits/P14-R10-audit.md",
         "execution/audits/P14-R10-spec-validation.md",
-        "execution/audits/P14-C01-reaudit.md"
+        "execution/audits/P14-C01-reaudit.md",
+        "execution/audits/COMBINED-P13-P15-build-audit.md"
       ],
       "carried": [
         "F05/SV-F01 (P2, pre-existing, accepted OD-37 q1): ordinary replication drops status, trust, instruction_like and author",
@@ -874,21 +879,22 @@
         "SV-F03 remainder: permission re-check at offline import not tested",
         "SV-F04: confirm revoked-node invalidation at the build",
         "C01-F01..F04 (P5): doc comment, unreadable binding fails all reads, full memories scan per read without binding, two over-wide statements",
-        "fmt drift: ax-mcp remote/server.rs (9th file, pre-existing)"
+        "fmt drift: ax-mcp remote/server.rs (9th file, pre-existing)",
+        "combined-build carried items: see P15 carried and evidence/P13-P15-combined-cedd613/"
       ]
     },
     "P15": {
       "title": "Benchmarking, optimisation and release gates",
-      "status": "IMPLEMENTED_AUDITED_NOT_BUILT",
+      "status": "VERIFIED",
       "steps": {
-        "A": "NOT_STARTED",
-        "B": "NOT_STARTED",
-        "C": "NOT_STARTED",
-        "D": "NOT_STARTED",
-        "E": "NOT_STARTED",
-        "F": "NOT_STARTED",
-        "G": "NOT_STARTED",
-        "H": "NOT_STARTED"
+        "A": "VERIFIED (synthetic fixture-v1, 60 dev + 407 held-out cases, blind relabel, frozen before any run; small categories accepted, OD-39)",
+        "B": "VERIFIED (lexical and semantic arms measured, environment and configuration recorded)",
+        "C": "VERIFIED (structural and hybrid arms without learned memory measured)",
+        "D": "deferred (OD-26): no learned memory arm; NOT_APPLICABLE in the report",
+        "E": "VERIFIED (hybrid and transport parity, disabled-feature overhead and fallback measured; overhead noise-bound in this container)",
+        "F": "VERIFIED (evidence, freshness, abstention, latency, resources and leakage measured; executive-model answer quality, tokens and cost NOT_MEASURED)",
+        "G": "VERIFIED (G1-G4, G6 blocking and PASS at cedd61383; numeric G5 report-only, OD-38; model approval NOT_APPLICABLE until P09)",
+        "H": "VERIFIED (REPORT and results/cedd61383; bottlenecks ranked with proposed corrective items; nothing tuned)"
       },
       "plan": "plans/P15-plan.md",
       "owner_decisions": [
@@ -940,7 +946,8 @@
         "C01a",
         "C01b",
         "C02",
-        "MERGE-main-f0748efa"
+        "MERGE-main-f0748efa",
+        "COMBINED-P13-P15 (C1-C9)"
       ],
       "audits": [
         "execution/audits/P15-R10-audit.md",
@@ -948,7 +955,8 @@
         "execution/audits/P15-R10-security.md",
         "execution/audits/P15-C01a-reaudit.md",
         "execution/audits/MERGE-f0748efa-and-P15-C01b-audit.md",
-        "execution/audits/P15-C02-reaudit.md"
+        "execution/audits/P15-C02-reaudit.md",
+        "execution/audits/COMBINED-P13-P15-build-audit.md"
       ],
       "carried": [
         "C02-F01 (P4): ax-bench gates accepts a judging binary without a build commit (script path unaffected)",
@@ -956,8 +964,22 @@
         "C01a-F06 partial: values containing / bypass the entropy and token redaction rules",
         "S03/S04b partial (documented)",
         "MRG-F04: payload ceiling 25000, check at the build",
-        "build-time risks: hand-edited Cargo.lock, hand-regenerated answerTools.json, pinned instruction texts, check-cli-docs.mjs, clap admin cfg, policy_grant Send"
-      ]
+        "build-time risks: hand-edited Cargo.lock, hand-regenerated answerTools.json, pinned instruction texts, check-cli-docs.mjs, clap admin cfg, policy_grant Send",
+        "BUILD-F1 (P4): recall parity tests compare sets, not order; golden lacks weigh_memory_matches",
+        "BUILD-F2 (P4): gate per-target ax-mcp sets always add orchestration (combined intelligence set still runs without it)",
+        "BUILD-F3 (P4): gate test runs rely on AX_TELEMETRY_ENDPOINT for offline-ness",
+        "BUILD-F4 (P4): `ax tool --path X` refreshes the cwd project's instruction files, not X's",
+        "BUILD-F5 (P5): ax_admin exception text; dead pageOf/pageCount; admin log 'older not shown' wording; virtual-table header shift",
+        "p08 shutdown test race (about 1 in 3); ax-usage version_check flake (main); e2e script stale against main; p08 USERPROFILE allow-list vs spawn.rs (P5)"
+      ],
+      "build": "combined boundary build and release gates PASS at cedd61383 (OD-33); evidence/P13-P15-combined-cedd613/",
+      "measurement": {
+        "commit": "cedd613833c9a6576a955904b1e8444714ed0b21",
+        "verdict": "not blocked",
+        "results": "benchmarks/intelligence/results/cedd613833c9a6576a955904b1e8444714ed0b21.json",
+        "held_out_runs": 5,
+        "held_out_note": "retrieval code unchanged across runs; held-out v1 spent, a later claim needs v2"
+      }
     },
     "P16": {
       "title": "Distribution, documentation and production release",
