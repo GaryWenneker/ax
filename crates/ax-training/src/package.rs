@@ -674,7 +674,9 @@ fn open_regular(path: &Path, format: &str) -> Result<(std::fs::File, u64)> {
 /// Up to `n` first bytes of `file`.
 fn read_prefix(file: &mut std::fs::File, n: u64) -> Result<Vec<u8>> {
     let mut prefix = Vec::new();
-    std::io::Read::by_ref(file).take(n).read_to_end(&mut prefix)?;
+    std::io::Read::by_ref(file)
+        .take(n)
+        .read_to_end(&mut prefix)?;
     Ok(prefix)
 }
 
@@ -695,7 +697,9 @@ fn check_safetensors(path: &Path) -> Result<()> {
         return Err(not_format(&prefix, FORMAT));
     }
     let mut header = Vec::new();
-    std::io::Read::by_ref(&mut file).take(length).read_to_end(&mut header)?;
+    std::io::Read::by_ref(&mut file)
+        .take(length)
+        .read_to_end(&mut header)?;
     match serde_json::from_slice::<serde_json::Value>(&header) {
         Ok(serde_json::Value::Object(_)) => Ok(()),
         _ => Err(not_format(&prefix, FORMAT)),

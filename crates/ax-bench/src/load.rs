@@ -1214,9 +1214,7 @@ fn parse_iso8601_ms(text: &str) -> Option<i64> {
         .strip_prefix('T')
         .or_else(|| rest.strip_prefix('t'))
         .or_else(|| rest.strip_prefix(' '))?;
-    let zone_start = rest
-        .find(|c: char| c == 'Z' || c == 'z' || c == '+' || c == '-')
-        .unwrap_or(rest.len());
+    let zone_start = rest.find(['Z', 'z', '+', '-']).unwrap_or(rest.len());
     let (clock, zone) = rest.split_at(zone_start);
     let mut parts = clock.split(':');
     let hour: i64 = parts.next()?.parse().ok()?;

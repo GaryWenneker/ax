@@ -395,8 +395,8 @@ pub async fn run_cases(
         .map(|(index, case)| (case.id.as_str(), index))
         .collect();
     let at = |id: &str| position.get(id).copied().unwrap_or(usize::MAX);
-    outcomes.sort_by(|a, b| (at(&a.case_id), a.arm).cmp(&(at(&b.case_id), b.arm)));
-    diagnostics.sort_by(|a, b| (at(&a.case_id), a.arm).cmp(&(at(&b.case_id), b.arm)));
+    outcomes.sort_by_key(|o| (at(&o.case_id), o.arm));
+    diagnostics.sort_by_key(|d| (at(&d.case_id), d.arm));
     access.sort_by_key(|decision| at(&decision.case_id));
     case_resources.sort_by_key(|resource| at(&resource.case_id));
 

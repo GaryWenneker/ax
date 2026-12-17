@@ -135,7 +135,7 @@ pub const AB_ORDER: &str = "counterbalanced ABBA: pair p of repetition r is off,
 
 /// The order of pair `pair` of `repetition` ([`AB_ORDER`]).
 pub fn pair_sides(pair: usize, repetition: u32) -> [AbSide; 2] {
-    if (pair + repetition as usize) % 2 == 0 {
+    if (pair + repetition as usize).is_multiple_of(2) {
         [AbSide::Off, AbSide::On]
     } else {
         [AbSide::On, AbSide::Off]
@@ -299,7 +299,7 @@ pub fn is_interleaved(samples: &[AbSample]) -> bool {
             .position(|s| s.repetition != repetition)
             .map_or(samples.len(), |offset| start + offset);
         let block = &samples[start..end];
-        if block.len() % 2 != 0 {
+        if !block.len().is_multiple_of(2) {
             return false;
         }
         if !block.chunks(2).all(|pair| pair[0].side != pair[1].side) {

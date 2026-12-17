@@ -49,7 +49,7 @@ pub fn cpu_seconds() -> Option<f64> {
 /// missing or not a regular file.
 pub fn binary_bytes(path: &Path) -> Option<u64> {
     let meta = std::fs::metadata(path).ok()?;
-    meta.is_file().then(|| meta.len())
+    meta.is_file().then_some(meta.len())
 }
 
 /// Bytes of the regular files under `root` (itself when it is a file).

@@ -229,7 +229,7 @@ async fn an_offline_event_keeps_its_identity_and_gives_one_learned_record() {
     assert_eq!(record.status, KnowledgeStatus::Active);
     let lineage = format!("memory:{}", decision.event_id);
     assert!(
-        record.source_ids.iter().any(|id| *id == lineage),
+        record.source_ids.contains(&lineage),
         "{lineage} in {:?}",
         record.source_ids
     );
@@ -237,7 +237,7 @@ async fn an_offline_event_keeps_its_identity_and_gives_one_learned_record() {
         .records()
         .await
         .into_iter()
-        .filter(|record| record.source_ids.iter().any(|id| *id == lineage))
+        .filter(|record| record.source_ids.contains(&lineage))
         .collect();
     assert_eq!(citing.len(), 1, "{citing:?}");
 

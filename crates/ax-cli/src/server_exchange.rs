@@ -1044,11 +1044,14 @@ mod tests {
     }
 
     async fn retained_rows(ax: &ax_core::Ax, table: &str, node: &str) -> i64 {
-        sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table} WHERE node_id=?"))
-            .bind(node)
-            .fetch_one(ax.db_pool())
-            .await
-            .unwrap()
+        // The table name is a test constant, never input.
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT COUNT(*) FROM {table} WHERE node_id=?"
+        )))
+        .bind(node)
+        .fetch_one(ax.db_pool())
+        .await
+        .unwrap()
     }
 
     /// A retained dataset manifest for `node`, as an earlier exchange of

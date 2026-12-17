@@ -7,10 +7,14 @@
 
 mod common;
 
+#[cfg(feature = "admin")]
 use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(feature = "admin")]
 use std::net::TcpStream;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+#[cfg(feature = "admin")]
+use std::process::Child;
+use std::process::{Command, Stdio};
 
 use common::ax_bin;
 
