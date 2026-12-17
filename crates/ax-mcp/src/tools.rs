@@ -5185,13 +5185,14 @@ mod provider_routing_tests {
         let mut shown = keys(&out);
         shown.sort();
         assert_eq!(shown, expected);
-        let ids = |value: &Value| -> Vec<Value> {
+        // The same memories; main's history-use weighting may reorder them.
+        let ids = |value: &Value| {
             value["matches"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .map(|m| m["id"].clone())
-                .collect()
+                .map(|m| m["id"].to_string())
+                .collect::<std::collections::BTreeSet<String>>()
         };
         assert_eq!(ids(&out), ids(&today));
 

@@ -4,6 +4,7 @@ description: Bring the chats of every agent on this machine (Claude Code, Codex,
 triggers: ["import chats", "import my chats", "chat history import", "backfill history", "old chats", "missing chats", "codex chats", "cursor chats", "copilot chats", "gemini chats", "vscode chats"]
 tags: ["history", "import"]
 priority: 40
+group: session-protocol
 seedVersion: 1
 ---
 # Import agent chats into ax History

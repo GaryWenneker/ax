@@ -141,8 +141,10 @@ fn split_exceptions(text: &str) -> (&str, &str) {
 #[test]
 fn mcp_discovery_lists_equal_the_registry_tiers() {
     let text = reference::mcp::discovery_text_for(&none);
-    let local =
-        |c: &Capability| !matches!(c.remote, RemoteTier::RemoteOnly(_)) && c.feature.is_none();
+    // `c.cli.tool` false is the local-MCP exception (`ax_admin`): remote MCP only.
+    let local = |c: &Capability| {
+        !matches!(c.remote, RemoteTier::RemoteOnly(_)) && c.cli.tool && c.feature.is_none()
+    };
     assert_eq!(
         list(&text, "- Core (listed by default): "),
         ids_where(|c| local(c) && c.discovery == Discovery::Core)

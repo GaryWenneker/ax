@@ -4,6 +4,7 @@ description: At the end of a turn, store what matters in the right ax layer (mem
 triggers: ["turn end", "end of turn", "capture", "remember this", "store this", "write it down", "save the plan", "lessons learned", "next time"]
 tags: ["workflow", "memory", "project-intelligence"]
 priority: 60
+group: session-protocol
 seedVersion: 2
 ---
 # Capture what matters
