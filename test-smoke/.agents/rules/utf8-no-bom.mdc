@@ -4,6 +4,7 @@ level: CRITICAL
 alwaysApply: true
 tags: ["utf8", "encoding"]
 priority: 100
+group: conventions
 ---
 # UTF-8 without BOM — never UTF-16
 

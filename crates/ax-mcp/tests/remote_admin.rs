@@ -82,6 +82,8 @@ const ADMIN_TOOLS: &[&str] = &[
     "ax_policy_pack",
     "ax_policy_share",
     "ax_login",
+    // Present in a build with the `orchestration` feature only.
+    #[cfg(feature = "orchestration")]
     "ax_orchestration",
     // P06: consolidate and resolve are admin; a call without a read action
     // is treated as admin, so `{}` is refused like the others.
@@ -2462,9 +2464,14 @@ async fn settings_are_read_and_changed_by_an_admin_on_its_own_project_only() {
         "{body}"
     );
     // Project rows (including the two chat.emoji rows and the five neural
-    // rows), the 10 rows of the optional orchestration module and the 19
-    // learned-memory and memory-provider rows (P13).
-    assert_eq!(got["schema"].as_array().map(Vec::len), Some(54), "{body}");
+    // rows), the 10 rows of the optional orchestration module (only in a
+    // build with it) and the 19 learned-memory and memory-provider rows (P13).
+    let rows = if cfg!(feature = "orchestration") {
+        54
+    } else {
+        44
+    };
+    assert_eq!(got["schema"].as_array().map(Vec::len), Some(rows), "{body}");
 
     let (status, body) = call(
         &app,
@@ -5676,6 +5683,7 @@ fn orchestration_on_for_the_machine() {
 
 /// `ax_orchestration` is an admin tool: it lists and changes agents for the
 /// project of the connection, and a weaker credential cannot reach it.
+#[cfg(feature = "orchestration")]
 #[tokio::test]
 async fn orchestration_is_listed_and_callable_with_the_admin_grant_only() {
     orchestration_on_for_the_machine();
@@ -5733,6 +5741,7 @@ async fn orchestration_is_listed_and_callable_with_the_admin_grant_only() {
 
 /// SPEC-05 X18: a change made over the remote API is audited as the
 /// credential that made it, not as a fixed "admin".
+#[cfg(feature = "orchestration")]
 #[tokio::test]
 async fn orchestration_changes_are_audited_as_the_credential() {
     orchestration_on_for_the_machine();
@@ -5758,6 +5767,7 @@ async fn orchestration_changes_are_audited_as_the_credential() {
 
 /// The editor actions: a schedule and a workflow are checked before they are
 /// stored, and a template installs disabled.
+#[cfg(feature = "orchestration")]
 #[tokio::test]
 async fn orchestration_previews_validates_and_installs_templates() {
     orchestration_on_for_the_machine();
@@ -5850,6 +5860,7 @@ async fn orchestration_previews_validates_and_installs_templates() {
 /// SPEC-02): `module` reports it without opening a database; switched off for
 /// the project, nothing starts, reading and stopping still answer, and no
 /// orchestration table is created; the switch is changed through `ax_settings`.
+#[cfg(feature = "orchestration")]
 #[tokio::test]
 async fn orchestration_follows_the_module_switch_and_creates_nothing_while_off() {
     orchestration_on_for_the_machine();
@@ -6405,16 +6416,19 @@ async fn ax_admin_reads_with_the_admin_key_leave_no_project_activity() {
         assert_ne!(body["result"]["isError"], json!(true), "{tool}: {body}");
     }
     // ax_orchestration is answered before the engine: it records no call either.
-    let (status, body) = call(
-        &app,
-        "alpha",
-        ADMIN_KEY,
-        &admin,
-        "ax_orchestration",
-        json!({"action": "module"}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
+    #[cfg(feature = "orchestration")]
+    {
+        let (status, body) = call(
+            &app,
+            "alpha",
+            ADMIN_KEY,
+            &admin,
+            "ax_orchestration",
+            json!({"action": "module"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
     // The same key from another client: recorded, which also shows the
     // stores are written in this test.
     let other = open_as(&app, "alpha", ADMIN_KEY, "admin-test").await;

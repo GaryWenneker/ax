@@ -4,6 +4,7 @@ description: Root-cause debugging process. Use before proposing fixes for any bu
 triggers: ["bug", "debug", "error", "fail", "broken", "crash", "fix", "unexpected", "not working", "regression"]
 tags: ["debugging", "methodology"]
 priority: 70
+group: debugging
 ---
 # Systematic Debugging
 

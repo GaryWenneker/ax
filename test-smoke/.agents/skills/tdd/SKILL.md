@@ -4,6 +4,7 @@ description: Test-driven development. Use when implementing features or fixing b
 triggers: ["implement", "feature", "test", "tdd", "red green", "test first", "test-driven"]
 tags: ["testing", "methodology"]
 priority: 60
+group: testing
 ---
 # Test-Driven Development
 
