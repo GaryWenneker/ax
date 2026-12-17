@@ -953,11 +953,7 @@ pub async fn operation_status(
         .map_err(|e| e.to_string())?
         .is_some()
     {
-        let mut reply = operation_reply(
-            operation,
-            "id_taken",
-            json!({ "memoryWithThisId": true }),
-        );
+        let mut reply = operation_reply(operation, "id_taken", json!({ "memoryWithThisId": true }));
         reply["text"] = json!(format!(
             "Operation {operation}: id_taken. No operation was recorded under this id, but a memory has it: \
              this is not the id of a write of yours. Do not retry under it; write again with a new operation id."

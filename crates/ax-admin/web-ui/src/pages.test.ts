@@ -278,7 +278,7 @@ test('learned overview visible to a reader while off', () => {
 
 test('admin log page needs ax_admin', () => {
   assert.ok(!visiblePages([...CONTEXT, ...MANAGEMENT_TOOLS], 'hardcore').some((p) => p.id === 'activity-admin-log'), 'ax_logs alone is the Call log only');
-  assert.deepEqual(visiblePages(['ax_admin'], 'pro').map((p) => p.id), ['activity-admin-log']);
+  assert.deepEqual(visiblePages(['ax_admin'], 'pro').map((p) => p.id), ['activity-admin-log', 'system-environments']);
   assert.deepEqual(visiblePages(['ax_admin'], 'novice').map((p) => p.id), []);
   const page = PAGES.find((p) => p.id === 'activity-admin-log');
   assert.equal(page?.group, 'activity');

@@ -105,7 +105,7 @@ export function AdminLogPage({ tools, pages }: { tools: readonly Tool[]; pages: 
             {(data) => adminLogPageFrom(data) === null ? (
               <ErrorState title="The admin log could not be read" message="The environment answered, but not with an admin log." onRetry={query.refetch} />
             ) : (
-              <DataTable label="Admin log" what="actions" rows={rows} columns={COLUMNS} initialSort="at" initialDescending pageSize={ADMIN_LOG_LIMIT}
+              <DataTable label="Admin log" what="actions" rows={rows} columns={COLUMNS} initialSort="at" initialDescending limit={ADMIN_LOG_LIMIT}
                 rowName={(row) => `${row.action} of ${row.subject}`} />
             )}
           </QueryView>

@@ -609,7 +609,7 @@ pub(crate) async fn clear_project_reply_caches_with(
 ) -> Result<ReplyCachesCleared, String> {
     let project = project_scope(root);
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
-    let reuse_rows = crate::reuse_cache::clear_project_reuse_rows(&mut *tx, &project).await?;
+    let reuse_rows = crate::reuse_cache::clear_project_reuse_rows(&mut tx, &project).await?;
     let context_rows = sqlx::query("DELETE FROM mcp_context_cache WHERE project = ?1")
         .bind(&project)
         .execute(&mut *tx)
