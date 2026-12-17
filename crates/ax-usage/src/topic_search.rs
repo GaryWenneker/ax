@@ -351,6 +351,10 @@ pub struct Topic {
     /// before that period is given up for all time.
     #[serde(skip)]
     pub relaxed: bool,
+    /// The question as asked, lower case with single spaces: what holds it
+    /// word for word is listed first.
+    #[serde(skip)]
+    pub question: String,
 }
 
 impl Topic {
@@ -449,6 +453,33 @@ pub fn clean_topic(question: &str) -> Topic {
         words,
         concepts,
         relaxed: false,
+        question: plain(question),
+    }
+}
+
+/// Lower case with single spaces: how a question and a text are compared word for word.
+fn plain(text: &str) -> String {
+    text.to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Score added to a finding that holds the question word for word.
+const VERBATIM_BONUS: f64 = 0.5;
+
+/// A finding that holds the whole question word for word (two words or more)
+/// comes before the ones that only share its concepts: numbers and short words
+/// are no concepts, so "request 25 of 50" and "request 01 of 50" are one topic.
+fn prefer_verbatim(topic: &Topic, found: &mut [Finding]) {
+    if topic.question.split(' ').count() < 2 {
+        return;
+    }
+    for f in found.iter_mut() {
+        if plain(&f.title).contains(&topic.question) || plain(&f.snippet).contains(&topic.question)
+        {
+            f.score += VERBATIM_BONUS;
+        }
     }
 }
 
@@ -878,6 +909,7 @@ pub async fn search_topic(
         }
         lap("rerank by meaning");
     }
+    prefer_verbatim(topic, &mut found);
     out.findings = rank(found);
     out
 }
@@ -907,6 +939,9 @@ fn rank(mut found: Vec<Finding>) -> Vec<Finding> {
                     .partial_cmp(&a.score)
                     .unwrap_or(std::cmp::Ordering::Equal),
             )
+            // The same ask is kept once: this project's own turn (it has the
+            // turn id) comes before the chat line that recorded it.
+            .then(a.project.is_some().cmp(&b.project.is_some()))
             .then(a.at_ms.cmp(&b.at_ms))
     });
     let mut seen = BTreeSet::new();
@@ -1253,6 +1288,19 @@ fn fts_match(topic: &Topic) -> Option<String> {
 }
 
 /// Agent turns (their request is an ask) and Vault memories.
+/// The request of a turn memory: its title, or the first paragraph of its body
+/// when the title is only the cut start of that paragraph (titles stop at 80
+/// characters, so a longer request was never found word for word).
+fn whole_request<'a>(title: &'a str, body: &'a str) -> &'a str {
+    let lead = body.split("\n\n").next().unwrap_or("").trim();
+    let start = title.trim().trim_end_matches(['…', '.']).trim_end();
+    if !start.is_empty() && lead.len() > start.len() && lead.starts_with(start) {
+        lead
+    } else {
+        title
+    }
+}
+
 async fn memory_findings(pool: &SqlitePool, topic: &Topic) -> Vec<Finding> {
     // The kinds through their index: file changes and graph diffs are most of
     // the table and say nothing about a topic.
@@ -1287,7 +1335,7 @@ async fn memory_findings(pool: &SqlitePool, topic: &Topic) -> Vec<Finding> {
             let request = if opened.kind.is_some() && !opened.text.is_empty() {
                 opened.text
             } else {
-                crate::work_overview::request_text(&title)
+                crate::work_overview::request_text(whole_request(&title, &body))
             };
             if is_context_entry(&request) {
                 continue;
@@ -1836,6 +1884,63 @@ mod tests {
             text,
             "Nothing relevant found about \"quantum teleport\". Searched chats and requests, commits, specs over all time."
         );
+    }
+
+    #[test]
+    fn an_ask_recorded_as_turn_and_as_chat_line_is_listed_as_the_turn() {
+        let f = |id: &str, project: Option<&str>, at| Finding {
+            kind: FindingKind::Ask,
+            id: id.into(),
+            title: "How many times should the ingest queue retry?".into(),
+            snippet: String::new(),
+            at_ms: at,
+            project: project.map(str::to_string),
+            path: None,
+            score: 1.1,
+            complete: false,
+            semantic: None,
+            why: String::new(),
+        };
+        // The chat line is the older of the two and came first before.
+        let ranked = rank(vec![
+            f("chat-04", Some("/work/project"), 1),
+            f("turn-adf824078b8aa074", None, 2),
+        ]);
+        assert_eq!(ranked.len(), 1);
+        assert_eq!(ranked[0].id, "turn-adf824078b8aa074");
+    }
+
+    #[test]
+    fn a_finding_holding_the_question_word_for_word_comes_first() {
+        let topic = clean_topic("VLONGab12 request 25 of 50");
+        let f = |n: &str, at| Finding {
+            kind: FindingKind::Ask,
+            id: format!("turn-{n}"),
+            title: format!("VLONGab12 request {n} of 50: please check the ledger"),
+            snippet: String::new(),
+            at_ms: at,
+            project: None,
+            path: None,
+            score: 1.0,
+            complete: true,
+            semantic: None,
+            why: String::new(),
+        };
+        let mut found = vec![f("01", 1), f("25", 25), f("50", 50)];
+        prefer_verbatim(&topic, &mut found);
+        assert_eq!(rank(found)[0].id, "turn-25");
+    }
+
+    #[test]
+    fn a_turn_with_a_cut_title_is_matched_on_its_whole_request() {
+        let body = "clamp(value) gives a wrong result at the boundary. Fix it and add a test that proves the fix.\n\nFiles: src/clamp.rs";
+        let title = "clamp(value) gives a wrong result at the boundary. Fix it an";
+        assert_eq!(
+            whole_request(title, body),
+            "clamp(value) gives a wrong result at the boundary. Fix it and add a test that proves the fix."
+        );
+        // A title that is not the start of the body stays.
+        assert_eq!(whole_request("Another title", body), "Another title");
     }
 
     #[test]

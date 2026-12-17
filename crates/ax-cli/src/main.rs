@@ -2997,6 +2997,10 @@ async fn async_main() {
                     std::process::exit(1);
                 }
             }
+            // On `ax recall` and `ax history`, `--session` names the chat whose
+            // memories are asked for, not the chat that asks: the call is never
+            // recorded as a turn of the session it reads.
+            let explicit = explicit.filter(|_| !session_flag_is_a_filter(cmd_name.as_deref()));
             if cmd_name
                 .as_deref()
                 .is_some_and(|n| matches!(n, "index" | "sync" | "status"))
@@ -4562,6 +4566,12 @@ fn binds_cli_session(name: &str) -> bool {
                 | "cycles"
                 | "test-impact"
         )
+}
+
+/// Whether `--session` on this command filters what is read (the memories of
+/// that chat) instead of naming the chat the command runs in.
+fn session_flag_is_a_filter(command: Option<&str>) -> bool {
+    matches!(command, Some("recall" | "history"))
 }
 
 /// The value of `--session` / `--session=<id>` on the command line, if any.

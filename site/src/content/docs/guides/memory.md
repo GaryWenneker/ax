@@ -228,7 +228,7 @@ ax counts every time a search, a recall or the pre-flight returns a memory (the 
 weight = (0.6 + 0.4 * 0.5 ^ (idle_days / 90)) * (1 + min(0.15, 0.05 * ln(1 + uses)))
 ```
 
-`idle_days` counts from the last time the memory was returned, or from when it was made if it never was. A memory consulted yesterday keeps its full score however old it is; one nobody consulted for 90 days keeps 80%, and never less than 60%. Frequent use adds at most 15%. A strong match still beats a weak one: the weight only reorders memories that match about equally well. Recall by exact `id` or `cue` is not reweighed.
+`idle_days` counts from the last time the memory was returned, or from when it was made if it never was. A memory consulted yesterday keeps its full score however old it is; one nobody consulted for 90 days keeps 80%, and never less than 60%. Frequent use adds at most 15%. A strong match still beats a weak one: the weight only reorders memories that match about equally well. Recall by exact `id` or `cue` is not reweighed. A listing without a query (a session, a turn, a file) is not weighted and keeps its own order. Of two turns that match a query about equally (scores within 2%), the later one comes first, so a correction stands before the statement it corrects.
 
 ### Clean up what nobody uses
 
@@ -265,7 +265,7 @@ Besides automatic injection, agents can explicitly search memories when they nee
 - **By name.** `ax_recall` with `cue`, or `ax recall --cue NAME`. Exact match, every tier, including a demoted turn. An unknown cue is empty.
 - **By id.** `ax_recall` with `id`, or `ax recall --id ID`. Returns that row and its cues.
 - **Free text.** `ax_recall` with `query` and `depth` (`hot`, `archive`, or `backup`), or `ax recall QUERY --depth hot|archive|backup`. Hot skips the archive. Archive is only the archive, then one hop. Backup scans `.ax/backups/memory/` snapshots (`.zst` / `.jsonl`) and is not injected. Default depth is hot. `limit` defaults to 5. A turn is found by its original request, and each match names the session and turn it was written in (`sessionId`, `turnId`, and a **Written in** list in the text).
-- **One turn.** `ax recall --session SESSION --turn TURN` (MCP: `fromSession`, `turn`) lists the memories of that turn without a query.
+- **One turn.** `ax recall --session SESSION --turn TURN` (MCP: `fromSession`, `turn`) lists the memories of that turn without a query. Here `--session` names the chat that is read: the call is not counted on that session and does not become the current CLI session.
 - **Count.** `ax_recall` with `countText` answers how many stored memories hold that exact text in their title or body. It is a count, not a ranked search, and `limit` does not apply.
 - **History.** `ax_history` and `ax history --depth archive` list old turns, graph changes, and selected logs.
 - **ax-admin.** The Memory page searches memories and history through `ax_recall` and `ax_history`.
@@ -733,7 +733,7 @@ Every agent turn is kept in the running ax, also when the folder has no `.ax` an
 - In a git worktree, the turn belongs to the worktree's main checkout, with the worktree as its folder.
 - In any other folder, the turn is kept in the central store under that folder.
 
-`ax history <words>` also searches what was asked and answered in the chats of every folder, through a full-text index, and lists the best hit of each chat. `ax_history` with `allProjects: true` and `conversations: true` does the same over MCP.
+`ax history <words>` also searches what was asked and answered in the chats of every folder, through a full-text index, and lists the best hit of each chat. `ax_history` with `allProjects: true` and `conversations: true` does the same over MCP. An ask that is both a turn of this project and a chat line is listed once, as the turn with its id, files and commits. What holds the question word for word comes first.
 
 **Older chats.** `ax history import --vendor all` (or `ax history --import-chats`) reads the chats of every agent on this machine, Claude Code transcripts under `~/.claude/projects/` included, and adds every request and answer to the store, with its folder and time. After that, new chats are added on their own (at most every 5 minutes). The first run reads everything. A chat that ax already recorded is not added twice. See [Import agent chats](/guides/import-chats/).
 

@@ -1400,6 +1400,7 @@ async fn recall_scoped_in(
         let sb = (b.score * 100.0).round() as i64;
         sb.cmp(&sa).then_with(|| a.memory.id.cmp(&b.memory.id))
     });
+    later_turn_first(&mut matches);
     // Public-set evidence benches set AX_MEMORY_BENCH_RAW so ax's FTS/BM25F
     // ranking can be compared to plain BM25 without the inject abstention floor.
     if !archive && std::env::var_os("AX_MEMORY_BENCH_RAW").is_none() {
@@ -1407,6 +1408,25 @@ async fn recall_scoped_in(
     }
     matches.truncate(limit);
     Ok(matches)
+}
+
+/// Two turns that match a query about equally (scores within this share of each
+/// other) are listed later one first.
+const NEAR_TIE: f64 = 0.02;
+
+/// Among ranked matches, a turn directly below an about equally matching earlier
+/// turn moves above it: a later statement on the same subject (a correction)
+/// stands before the one it follows. Other kinds and clear score gaps keep
+/// their order.
+pub fn later_turn_first(matches: &mut [MemoryMatch]) {
+    for i in 1..matches.len() {
+        let (upper, lower) = (&matches[i - 1], &matches[i]);
+        let both_turns = upper.memory.kind == "turn" && lower.memory.kind == "turn";
+        let near = upper.score > 0.0 && (upper.score - lower.score).abs() <= NEAR_TIE * upper.score;
+        if both_turns && near && lower.memory.created_at > upper.memory.created_at {
+            matches.swap(i - 1, i);
+        }
+    }
 }
 
 /// Keep only hits whose term coverage is close to the best hit. A looser floor
