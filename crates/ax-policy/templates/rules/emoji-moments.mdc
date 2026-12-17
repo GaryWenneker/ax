@@ -4,6 +4,7 @@ level: WARNING
 alwaysApply: true
 tags: ["chat", "emoji", "style"]
 priority: 40
+group: conventions
 ---
 # Emoji only at fixed moments
 

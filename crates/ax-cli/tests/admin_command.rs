@@ -37,18 +37,29 @@ fn ax(home: &Path) -> Command {
     cmd
 }
 
-/// Without the `admin` feature the command does not exist.
+/// Without the `admin` feature only the read-only project views remain
+/// (`ax admin log`, `ax admin governance`, P13): the interface and its
+/// options are not built in.
 #[cfg(not(feature = "admin"))]
 #[test]
-fn admin_is_unknown_without_the_admin_feature() {
+fn admin_without_the_feature_offers_only_the_read_only_views() {
     let home = tempfile::tempdir().unwrap();
     let out = ax(home.path()).args(["admin", "--help"]).output().unwrap();
-    assert!(!out.status.success());
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success());
+    let help = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stderr.contains("unrecognized subcommand 'admin'"),
-        "{stderr}"
+        help.contains("log") && help.contains("governance"),
+        "{help}"
     );
+    assert!(
+        !help.contains("--port") && !help.contains("--no-open"),
+        "{help}"
+    );
+    let out = ax(home.path())
+        .args(["admin", "--port", "7080"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
 }
 
 #[cfg(feature = "admin")]

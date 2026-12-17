@@ -49,7 +49,9 @@ const REMOTE_ONLY: &str =
 
 /// Whether the local MCP server can serve the tool, whatever the features.
 fn served(cap: &Capability) -> bool {
-    !matches!(cap.remote, RemoteTier::RemoteOnly(_))
+    // `ax_admin` is on remote MCP only (`ADMIN_LOCAL_MCP_EXCEPTION`): the
+    // local stdio server does not dispatch it, so it is not callable here.
+    !matches!(cap.remote, RemoteTier::RemoteOnly(_)) && cap.cli.tool
 }
 
 /// Why the tool is not reachable over local MCP with these features.

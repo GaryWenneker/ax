@@ -417,13 +417,13 @@ mod tests {
             // long high-entropy value.
             ("AX_DB_PASSPHRASE", "open"),
             ("AX_SESSION", "s"),
-            ("AX_LOGIN_COOKIE", "c"),
+            ("AX_LOGIN_COOKIE", "cookie-value"),
             ("AX_REMOTE_URL", "https://example.invalid/hook?sig=abc"),
             ("AX_OPAQUE", "Zq8-Lr_4Tw.Mn2xPv7Ks9"),
         ] {
             let rendered = render_override(name, value);
             assert_eq!(rendered, format!("{name}={REDACTED}"));
-            assert!(!rendered.contains(value));
+            assert!(!rendered.contains(value), "{name}={value} -> {rendered}");
         }
         // Paths are long but not tokens.
         assert!(!is_secret_shaped(

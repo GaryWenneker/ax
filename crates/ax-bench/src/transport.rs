@@ -1441,7 +1441,13 @@ mod tests {
             "tool error: rule beta-billing-review is not yours\nsecond line",
             &denied,
         );
-        assert!(!stored.contains("beta-billing-review"), "{stored}");
+        // The marker names the record id; the denied text itself is gone.
+        assert!(
+            !stored
+                .replace("<redacted:rule:beta-billing-review>", "")
+                .contains("beta-billing-review"),
+            "{stored}"
+        );
         assert!(stored.contains("<redacted:rule:beta-billing-review>"));
         assert!(!stored.contains("second line"));
         assert_eq!(hits, vec!["rule:beta-billing-review".to_string()]);

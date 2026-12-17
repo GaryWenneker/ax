@@ -88,8 +88,8 @@ async fn catalog_payload_is_recorded_and_bounded() {
     // (that spec) added `externalChatId` on ax_preflight and ax_session and the
     // ax_remember `status` action, the cross-transport id and reconciliation
     // parameters it requires, which had raised the branch from 24_000 to
-    // 24_500. Not yet measured on the merged catalog: measure at the build and
-    // lower it again if the merged payload allows.
+    // 24_500. Measured in the combined OD-33 build (2026-12-17): 24_720, so
+    // 25_000 stays (about 1% margin).
     const MAX_CHARS: usize = 25_000;
     assert!(
         default_chars <= MAX_CHARS,

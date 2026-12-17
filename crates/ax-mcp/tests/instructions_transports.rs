@@ -150,7 +150,7 @@ fn every_tool_an_mcp_text_names_as_callable_is_dispatched() {
                 registry::get(&id).unwrap_or_else(|| panic!("{name}: {id} is not in the registry"));
             if reference::invocation(&id, Transport::Mcp).is_none() {
                 assert!(
-                    matches!(cap.remote, RemoteTier::RemoteOnly(_)),
+                    matches!(cap.remote, RemoteTier::RemoteOnly(_)) || !cap.cli.tool,
                     "{name}: {id} has no MCP invocation but is not remote-only"
                 );
                 assert!(

@@ -5122,14 +5122,16 @@ mod provider_routing_tests {
                 keys
             };
             assert_eq!(keys(&out), keys(&today), "{params}");
-            let ids = |value: &Value| -> Vec<Value> {
+            let ids = |value: &Value| {
                 value["matches"]
                     .as_array()
                     .unwrap()
                     .iter()
-                    .map(|m| m["id"].clone())
-                    .collect()
+                    .map(|m| m["id"].to_string())
+                    .collect::<std::collections::BTreeSet<String>>()
             };
+            // Main's history-use weighting re-ranks by consultation, and each
+            // recall records one: the same memories, not the same order.
             assert_eq!(ids(&out), ids(&today), "{params}");
         }
     }
@@ -14254,6 +14256,10 @@ mod tests {
         let _env = crate::test_env::shared().await;
         ax_policy::instructions::sections::set_test_machine_config(Some(None));
         let dir = tempfile::tempdir().unwrap();
+        // An installed project: the instruction files exist before the
+        // database. A database without them reads as an install whose user
+        // removed them (`history::establish`), which a repair respects.
+        ax_policy::seed_ide_agent_workflow(dir.path()).unwrap();
         let mut ax = Ax::init(dir.path()).await.unwrap();
         let first = ToolHandler::call_tool(&mut ax, "ax_seeding", json!({"action": "repair"}))
             .await
@@ -14261,7 +14267,8 @@ mod tests {
         assert_eq!(first["forced"], false, "{first}");
         assert_eq!(first["action"], "repair");
         let agents = dir.path().join("AGENTS.md");
-        let seeded = std::fs::read_to_string(&agents).expect("AGENTS.md written");
+        let seeded = std::fs::read_to_string(&agents)
+            .unwrap_or_else(|e| panic!("AGENTS.md written: {e}; {first}"));
         let edited = seeded.replace("## ax\n", "## ax\n\nOur team adds a line here.\n");
         assert_ne!(seeded, edited, "the block has its heading");
         std::fs::write(&agents, &edited).unwrap();
