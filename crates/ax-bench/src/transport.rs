@@ -884,14 +884,12 @@ pub async fn cli_call(
     }
 }
 
-/// [`cli_call`], keeping stdout and stderr: what the leakage scan reads
-/// (S04).
-pub async fn cli_call_raw(
-    ax_bin: &Path,
-    root: &Path,
-    tool: &str,
-    args: &Value,
-) -> anyhow::Result<CliOutput> {
+/// The `ax tool` child of [`cli_call_raw`]. It runs inside the benchmark
+/// project `root`, never in the caller's working directory: `ax` refreshes
+/// the agent instruction files of the project it starts in, and the
+/// combined build found the dev run rewriting the checkout's own
+/// `AGENTS.md`, `.claude/CLAUDE.md` and the other instruction files.
+fn cli_command(ax_bin: &Path, root: &Path, tool: &str, args: &Value) -> tokio::process::Command {
     let mut command = tokio::process::Command::new(ax_bin);
     command
         .arg("tool")
@@ -901,6 +899,7 @@ pub async fn cli_call_raw(
         .arg("--path")
         .arg(root)
         .arg("--json")
+        .current_dir(root)
         .env("AX_MCP_FULL", "1")
         .env_remove("AX_MCP_TOOLS")
         .stdin(std::process::Stdio::null())
@@ -911,6 +910,18 @@ pub async fn cli_call_raw(
     for (name, value) in ISOLATION_FLAGS {
         command.env(name, value);
     }
+    command
+}
+
+/// [`cli_call`], keeping stdout and stderr: what the leakage scan reads
+/// (S04).
+pub async fn cli_call_raw(
+    ax_bin: &Path,
+    root: &Path,
+    tool: &str,
+    args: &Value,
+) -> anyhow::Result<CliOutput> {
+    let mut command = cli_command(ax_bin, root, tool, args);
     let output = tokio::time::timeout(CLI_TIMEOUT, command.output())
         .await
         .map_err(|_| anyhow!("{} tool {tool} timed out", ax_bin.display()))?
@@ -1416,6 +1427,13 @@ mod tests {
             mismatch.transports,
             vec![Transport::LocalMcp, Transport::Rest]
         );
+    }
+
+    #[test]
+    fn the_cli_child_runs_inside_the_benchmark_project() {
+        let root = Path::new("/tmp/ax-bench-project");
+        let command = cli_command(Path::new("ax"), root, "ax_status", &json!({}));
+        assert_eq!(command.as_std().get_current_dir(), Some(root));
     }
 
     #[test]
