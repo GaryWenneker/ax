@@ -190,7 +190,11 @@ while IFS= read -r name; do
 done < <(compgen -e | grep -E '^(AX_|XDG_)' || true)
 export HOME="$gates_home"
 export AX_HOME_DIR="$gates_home"
-export USERPROFILE="$gates_home"
+# USERPROFILE is the Windows home; set on Linux it reaches the trainer, whose
+# Linux allow-list test does not expect it (CI never sets it there).
+case "$(uname -s)" in
+  MINGW* | MSYS* | CYGWIN*) export USERPROFILE="$gates_home" ;;
+esac
 export AX_SKIP_WEB_BUILD=1
 export XDG_CONFIG_HOME="$gates_home/.config"
 export XDG_DATA_HOME="$gates_home/.local/share"
