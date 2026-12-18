@@ -295,6 +295,8 @@ Selecting a specification shows its plans. Documents with no stored parent wait 
 | `ax intel scan-sessions`, `ax intel proposals --origin session-state` | Durable facts from every agent's own session-state folders (Copilot CLI checkpoints and plans, Claude Code memory files, Cursor plans, VS Code Copilot memories, Gemini memories), read only, proposed as memories once and never confirmed by themselves; ax runs it every 6 hours. |
 | `ax policy stats` | Per rule and skill: how often preflight sent it (body or name), and how often turns used, opened or missed it, for every agent including Copilot CLI (MCP `ax_logs` `quality.items`; AX Admin Rules and Skills). |
 | `ax doctor --capabilities` | Reports transport (MCP), the `ax` executable agents run (on `PATH` or not) and the features exercised through the CLI, separately. Mode stays `full` with MCP down; agents then state `Mode: CLI`. |
+| `ax doctor` (`chat_import` check), `ax history import --vendor all` | When each agent's chats were last imported and when the automatic import last ran; the import report prints the same per agent. |
+| `ax tool <name> --schema` | A tool's description and arguments (types, required, allowed values) from its MCP input schema, without calling it. `ax tool <name> --args '<json>'` calls it. |
 
 A separate hierarchy mode stays off until `ax spec-flag on`, and `ax spec-flag off` restores the current list and capture. The commands are in the [CLI reference](https://getax.wenneker.io/reference/cli/#specifications-and-plans).
 

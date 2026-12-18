@@ -184,6 +184,7 @@ pub async fn run(
 
     checks.push(last_turn_check(&root).await);
     checks.push(chat_import_check().await);
+    checks.push(chat_coverage_check().await);
     checks.push(statusline_check());
 
     match ax_usage::load_cache_status(None).await.context_error {
@@ -333,12 +334,75 @@ pub async fn run(
     Ok(())
 }
 
-/// How far the chat import reached, per vendor: chats in History, parked under
-/// Unassigned, the last import (F-039). Many parked chats degrade the check.
+/// Days without any chat import after which doctor reports it.
+const IMPORT_SILENCE_DAYS: i64 = 2;
+
+/// When the agents' chats were last imported (per vendor) and when the
+/// automatic import last ran. Read from the import ledger; imports nothing.
 async fn chat_import_check() -> serde_json::Value {
-    let Ok(report) = ax_mcp::tools::history_coverage().await else {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64);
+    match ax_usage::chat_sources::import_runs().await {
+        Some(runs) => chat_import_status(&runs, now),
+        None => check(
+            "chat_import",
+            "skipped",
+            "no home folder or usage store to read the import ledger from".into(),
+            None,
+        ),
+    }
+}
+
+fn chat_import_status(runs: &ax_usage::chat_sources::ImportRuns, now: i64) -> serde_json::Value {
+    use ax_usage::chat_sources::ago;
+    let detected: Vec<_> = runs.vendors.iter().filter(|v| v.detected).collect();
+    if detected.is_empty() {
         return check(
             "chat_import",
+            "skipped",
+            "no agent chats on this machine to import".into(),
+            None,
+        );
+    }
+    let per_vendor = detected
+        .iter()
+        .map(|v| match v.last_import_ms {
+            Some(at) => format!("{} {}", v.label, ago(at, now)),
+            None => format!("{} never", v.label),
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let auto = match runs.auto_last_ms {
+        Some(at) => format!("last ran {}", ago(at, now)),
+        None => "has not run yet".into(),
+    };
+    let detail = format!(
+        "last import: {per_vendor}; automatic import (on history reads, at most every {} min) {auto}",
+        runs.auto_every_ms / 60_000
+    );
+    let stale = runs
+        .latest_ms()
+        .is_none_or(|at| now - at > IMPORT_SILENCE_DAYS * 86_400_000);
+    if stale {
+        check(
+            "chat_import",
+            "degraded",
+            detail,
+            Some("ax history import --vendor all".into()),
+        )
+    } else {
+        check("chat_import", "operational", detail, None)
+    }
+}
+
+/// How far the chat import reached, per vendor: chats in History, parked under
+/// Unassigned (F-039). Many parked chats degrade the check. When the import
+/// last ran is the separate `chat_import` check.
+async fn chat_coverage_check() -> serde_json::Value {
+    let Ok(report) = ax_mcp::tools::history_coverage().await else {
+        return check(
+            "chat_coverage",
             "skipped",
             "usage.db not readable".into(),
             None,
@@ -350,13 +414,13 @@ async fn chat_import_check() -> serde_json::Value {
         .replace('\n', "; ");
     if report["warning"].is_string() {
         check(
-            "chat_import",
+            "chat_coverage",
             "degraded",
             detail,
             Some("ax history unassigned; ax history assign <id> --project <folder>; or ax history default-project <folder>".into()),
         )
     } else {
-        check("chat_import", "operational", detail, None)
+        check("chat_coverage", "operational", detail, None)
     }
 }
 
@@ -716,7 +780,10 @@ async fn last_turn_check(root: &std::path::Path) -> serde_json::Value {
     let home = ax_utils::paths::home_dir().unwrap_or_default();
     let hooked = std::fs::read_to_string(home.join(".claude").join("settings.json"))
         .is_ok_and(|t| t.contains("turn-hook start"))
-        || home.join(".copilot").join("hooks").join("ax.json").exists()
+        // ax.json may hold only the read guard when the user records turns
+        // with a hook of their own.
+        || std::fs::read_to_string(home.join(".copilot").join("hooks").join("ax.json"))
+            .is_ok_and(|t| t.contains("turn-hook"))
         || std::fs::read_to_string(home.join(".cursor").join("hooks.json"))
             .is_ok_and(|t| t.contains("turn-hook"));
     if !hooked {
@@ -833,4 +900,58 @@ pub async fn self_repair(root: &std::path::Path) -> Vec<String> {
         }
     }
     done
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ax_usage::chat_sources::{ImportRuns, VendorImportRun};
+
+    fn runs(claude: Option<i64>, auto: Option<i64>) -> ImportRuns {
+        ImportRuns {
+            vendors: vec![
+                VendorImportRun {
+                    vendor: "claude".into(),
+                    label: "Claude Code".into(),
+                    detected: true,
+                    last_import_ms: claude,
+                },
+                VendorImportRun {
+                    vendor: "codex".into(),
+                    label: "Codex".into(),
+                    detected: false,
+                    last_import_ms: None,
+                },
+            ],
+            auto_last_ms: auto,
+            auto_every_ms: 5 * 60_000,
+        }
+    }
+
+    #[test]
+    fn chat_import_check_names_the_last_import_per_vendor() {
+        let now = 10 * 86_400_000;
+        let c = chat_import_status(&runs(Some(now - 12 * 60_000), Some(now - 60_000)), now);
+        assert_eq!(c["status"], "operational", "{c}");
+        let detail = c["detail"].as_str().unwrap();
+        assert!(detail.contains("Claude Code 12 min ago"), "{detail}");
+        assert!(
+            detail.contains("at most every 5 min) last ran 1 min ago"),
+            "{detail}"
+        );
+        assert!(!detail.contains("Codex"), "{detail}");
+    }
+
+    #[test]
+    fn chat_import_check_flags_a_stale_or_missing_import() {
+        let now = 10 * 86_400_000;
+        let never = chat_import_status(&runs(None, None), now);
+        assert_eq!(never["status"], "degraded", "{never}");
+        assert_eq!(never["repair"], "ax history import --vendor all");
+        let old = chat_import_status(&runs(Some(now - 3 * 86_400_000), None), now);
+        assert_eq!(old["status"], "degraded", "{old}");
+        let mut none = runs(None, None);
+        none.vendors.iter_mut().for_each(|v| v.detected = false);
+        assert_eq!(chat_import_status(&none, now)["status"], "skipped");
+    }
 }

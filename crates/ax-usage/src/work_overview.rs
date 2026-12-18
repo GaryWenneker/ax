@@ -177,6 +177,9 @@ pub async fn chat_folders(since_ms: i64, until_ms: i64) -> Vec<String> {
     out
 }
 
+/// The person's requests per chat between `since_ms` and `until_ms`. Turns
+/// marked `origin = agent` (subagent prompts a hook recorded, found by the
+/// chat import) are not requests and are left out.
 pub(crate) async fn chats_in_period_with(
     pool: &SqlitePool,
     project: Option<&str>,
@@ -190,6 +193,7 @@ pub(crate) async fn chats_in_period_with(
          FROM ax_session_turn t
          LEFT JOIN ax_session s ON s.project_id = t.project_id AND s.session_id = t.session_id
          WHERE (?1 IS NULL OR t.project_id = ?1) AND t.started_at_ms BETWEEN ?2 AND ?3
+           AND t.origin != 'agent'
          ORDER BY t.started_at_ms LIMIT ?4",
     )
     .bind(project)

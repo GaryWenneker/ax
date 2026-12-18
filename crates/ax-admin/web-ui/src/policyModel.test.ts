@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  NO_FILTER, countItems, draftFrom, draftProblem, filterFrom, filterItems, groupOptions, groupsFrom, itemArgument, resolveGroup, rulesFrom,
+  NO_FILTER, countItems, isPending, isRejected, draftFrom, draftProblem, filterFrom, filterItems, groupOptions, groupsFrom, itemArgument, resolveGroup, rulesFrom,
   sectionsOf, skillsFrom, sortItems, summaryOf, withGroups, readOnlyReason, agentArgument, agentDraftFrom, agentDraftProblem, agentsFrom, freeAgentName, groupFound, importEffect, countAgents, exportNote, filterAgents, toolsOf, scopeName, scopeReach, wideScopesFrom } from './policyModel.ts';
 
 const RULES = {
@@ -39,7 +39,29 @@ test('filters combine', () => {
   assert.deepEqual(ids(filterItems(rules, { ...NO_FILTER, level: 'CRITICAL' })), ['utf8-no-bom']);
   assert.deepEqual(ids(filterItems(rules, { ...NO_FILTER, scope: 'company' })), ['old']);
   assert.deepEqual(ids(filterItems(rules, { ...NO_FILTER, text: 'LANG english' })), ['english-only']);
-  assert.deepEqual(countItems(rules), { total: 3, enabled: 2, disabled: 1, critical: 1, always: 1 });
+  assert.deepEqual(countItems(rules), { total: 3, enabled: 2, disabled: 1, critical: 1, always: 1, pending: 0 });
+});
+
+test('items that wait for approval are counted, marked and filtered (F-007)', () => {
+  const rules = rulesFrom({
+    rules: [
+      { id: 'waits', level: 'WARNING', enabled: true, status: 'pending', body: 'x' },
+      { id: 'waits-too', level: 'INFO', enabled: true, status: 'Pending', body: 'x' },
+      { id: 'live', level: 'INFO', enabled: true, status: 'approved', body: 'x' },
+      { id: 'no', level: 'INFO', enabled: true, status: 'rejected', body: 'x' },
+      { id: 'plain', level: 'INFO', enabled: true, body: 'x' },
+    ],
+  });
+  const pending = { ...NO_FILTER, review: 'pending' as const };
+  assert.deepEqual(filterItems(rules, pending).map((r) => r.id).sort(), ['waits', 'waits-too']);
+  assert.equal(countItems(rules).pending, 2);
+  assert.equal(isPending(rules[0]!), true);
+  assert.equal(isPending(rules[2]!), false);
+  assert.equal(isRejected(rules[3]!), true);
+  // An item approved under the Pending filter stays listed while kept.
+  assert.deepEqual(filterItems(rules, pending, new Set(['live'])).map((r) => r.id).sort(), ['live', 'waits', 'waits-too']);
+  // A stored filter from before the review filter lists everything.
+  assert.equal(filterItems(rules, filterFrom({ text: '', level: 'all', state: 'all', scope: 'all', group: 'all' } as never)).length, 5);
 });
 
 test('a stored filter from before groups still works', () => {

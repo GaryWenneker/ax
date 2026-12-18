@@ -13,8 +13,9 @@
 //!   (`ax_rules` / `ax_skill` / `ax_recall` with its id or name), touched its
 //!   file (a graph call, `ax_guard` before an edit, or `ax_files` naming the
 //!   path of a source snippet or cache entry), cited its id in its arguments,
-//!   or named it in the `used` list of the next preflight
-//!   (`ax turn finish --used` style feedback).
+//!   or named it in a `used` list: the next preflight's `used` argument, or
+//!   `ax turn finish --used` (logged as an `ax_turn` call, so a hook-driven
+//!   agent that never calls preflight again is scored too).
 //! - **Noise** = (characters of unused items + characters of duplicates) /
 //!   characters injected. A duplicate is an item sent twice in one reply, or a
 //!   body of [`DUPLICATE_MIN_CHARS`] or more that the previous preflight of the
@@ -24,15 +25,17 @@
 //!   injected item: context the agent needed and preflight did not give.
 //!   The missing share is missing / (missing + used items).
 //! - **Size and latency**: tokens and characters the agent got, milliseconds.
-//! - **Policy share** = characters of always-apply rules and skills /
-//!   characters injected. Those go with every turn whatever the prompt, and a
+//! - **Policy share** = characters of always-apply rules and skills and of
+//!   rule pointers / characters injected. Those go with every turn whatever the prompt, and a
 //!   later call cannot show they were followed, so they are sized here but not
 //!   scored for relevance or noise (kind `policy`).
 //!
 //! Protocol lines (`<ax_chat>`, `<ax_ctx>`, `<ax_left_out>`, `<ax_budget>`, …)
 //! are counted in the size but not scored. Rule pointers (`ref`, a name with
-//! no body) count for noise but not for relevance: preflight sends them as
-//! "still applies, not about this prompt".
+//! no body in `<ax_policy_refs>`) are policy overhead, like always-apply
+//! bodies: preflight sends them with every turn as "still applies, not about
+//! this prompt", so they count in the policy share, never for noise or
+//! relevance. A later call that opens one still shows as its use.
 //!
 //! **What the agent did.** Most agents read, search and edit with their own
 //! tools and answer straight from the preflight; the call log does not see
@@ -909,15 +912,17 @@ pub fn score(
         item_chars
     };
     let duplicate_chars: i64 = scored.iter().filter(|v| v.duplicate).map(|v| v.chars).sum();
+    // Rule pointers are mandatory policy overhead, not noise.
     let noise_chars: i64 = scored
         .iter()
+        .filter(|v| v.kind != "ref")
         .filter(|v| !v.used || v.duplicate)
         .map(|v| v.chars)
         .sum();
     let missing_count = missing.len() as i64;
     let policy_chars: i64 = verdicts
         .iter()
-        .filter(|v| v.kind == "policy")
+        .filter(|v| v.kind == "policy" || v.kind == "ref")
         .map(|v| v.chars)
         .sum();
     let observed = !later.is_empty() || !reported.is_empty() || turn.is_some();
@@ -1223,6 +1228,7 @@ async fn turn_after(
     .await
     .map_err(|e| e.to_string())?;
     let mut later = Vec::new();
+    let mut reported = Vec::new();
     for row in rows {
         let call = LaterCall {
             id: row.try_get(0).map_err(|e| e.to_string())?,
@@ -1232,12 +1238,64 @@ async fn turn_after(
             empty: empty_reply(&row.try_get::<String, _>(4).map_err(|e| e.to_string())?),
         };
         if call.tool == "ax_preflight" {
-            let used = used_list(&call.request);
-            return Ok((later, used, Some(call.id)));
+            reported.extend(used_list(&call.request));
+            return Ok((later, reported, Some(call.id)));
+        }
+        if call.tool == TURN_FEEDBACK_TOOL {
+            // `ax turn finish --used`: feedback, not a call of the turn.
+            reported.extend(used_list(&call.request));
+            continue;
         }
         later.push(call);
     }
-    Ok((later, Vec::new(), None))
+    Ok((later, reported, None))
+}
+
+/// The call-log tool of `ax turn finish --used` feedback.
+pub const TURN_FEEDBACK_TOOL: &str = "ax_turn";
+
+/// Log `ax turn finish --used` as a call of `session`, so preflight quality
+/// counts the named blocks as used for the turn's preflight. Hook-driven
+/// agents (Copilot) never send a next `ax_preflight` with `used`, so this is
+/// their only way to report usage.
+pub async fn record_turn_feedback(
+    project: &std::path::Path,
+    session: &str,
+    turn_id: &str,
+    used: &[String],
+) -> Result<(), String> {
+    if used.is_empty() || session.trim().is_empty() {
+        return Ok(());
+    }
+    let request = serde_json::json!({
+        "action": "finish",
+        "turn": turn_id,
+        "used": used.join(","),
+    });
+    crate::savings::record_mcp_call(crate::savings::McpCallRecord {
+        tool: TURN_FEEDBACK_TOOL.into(),
+        project: Some(project.display().to_string()),
+        response_chars: 0,
+        response_tokens_est: 0,
+        counterfactual_files: None,
+        counterfactual_exact_files: None,
+        counterfactual_tokens_est: None,
+        tokens_saved_est: None,
+        duration_ms: None,
+        ok: true,
+        savings_eligible: false,
+        response_preview: None,
+        counterfactual_preview: None,
+        transport: "cli".into(),
+        internal: false,
+        request_preview: Some(request.to_string()),
+        session_id: Some(session.to_string()),
+        prompt: None,
+        follow_up: None,
+        noise_ratio: None,
+        inject_items: None,
+    })
+    .await
 }
 
 /// The items of the previous preflight of the session, when it is recent.

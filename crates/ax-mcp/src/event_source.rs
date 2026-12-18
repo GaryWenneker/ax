@@ -118,7 +118,7 @@ pub fn read_only_call(name: &str, args: &Value) -> bool {
             )
         ),
         "ax_neural_model" => !crate::model_tool::writes(args),
-        "ax_policy_manage" => action == Some("get"),
+        "ax_policy_manage" => matches!(action, Some("get" | "pending")),
         "ax_seeding" => {
             matches!(action, None | Some("list" | "plan" | "export"))
                 || (action == Some("import")
@@ -177,6 +177,7 @@ mod tests {
             ("ax_specs", json!({})),
             ("ax_budget", json!({"action": "check"})),
             ("ax_policy_manage", json!({"action": "get"})),
+            ("ax_policy_manage", json!({"action": "pending"})),
             ("ax_policy_index", json!({"action": "history"})),
             ("ax_durable", json!({"action": "read"})),
             ("ax_cost", json!({})),
@@ -200,6 +201,7 @@ mod tests {
             ("ax_specs", json!({"action": "approve"})),
             ("ax_budget", json!({"action": "set"})),
             ("ax_policy_manage", json!({"action": "save"})),
+            ("ax_policy_manage", json!({"action": "approve"})),
             ("ax_policy_index", json!({})),
             ("ax_policy_capture", json!({"action": "save"})),
             ("ax_durable", json!({})),

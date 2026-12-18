@@ -169,8 +169,20 @@ fn clip(text: &str, max_chars: usize) -> String {
     out
 }
 
-fn block_entry(row: &MemoryRow) -> String {
+/// The chat a turn body names on its `Chat: <id>, turn <n>` line (hook turns).
+pub fn chat_of_body(body: &str) -> Option<&str> {
+    body.lines().find_map(|line| {
+        let rest = line.trim().strip_prefix("Chat: ")?;
+        let id = rest.split([',', ' ']).next()?.trim();
+        (!id.is_empty()).then_some(id)
+    })
+}
+
+fn block_entry(row: &MemoryRow, chat: Option<&str>) -> String {
     let mut line = format!("- {} {}", format_when(row.created_at), one_line(&row.title));
+    if let Some(chat) = chat.or_else(|| chat_of_body(&row.body)) {
+        line.push_str(&format!(". Chat: {chat}"));
+    }
     if let Some(id) = request_id_from_body(&row.body) {
         line.push_str(&format!(". Request: {id}"));
     }
@@ -195,13 +207,25 @@ fn block_entry(row: &MemoryRow) -> String {
 
 /// `<ax_turn_history>` block for preflight; empty when there are no rows.
 pub fn format_turn_history_block(rows: &[MemoryRow], max_chars: usize) -> String {
+    format_turn_history_block_with_chats(rows, &std::collections::HashMap::new(), max_chars)
+}
+
+/// [`format_turn_history_block`] with each turn's chat (memory id → session
+/// id, from `memories.session_id`), so every entry names the chat it came
+/// from (`Chat: <id>`) and the agent can read it with `ax_history
+/// fromSession=<id>` without searching again.
+pub fn format_turn_history_block_with_chats(
+    rows: &[MemoryRow],
+    chats: &std::collections::HashMap<String, String>,
+    max_chars: usize,
+) -> String {
     const OPEN: &str =
-        "<ax_turn_history>Recent agent turns, newest first. Continue from this record instead of re-reading the code. Call ax_history for the full turn.\n";
+        "<ax_turn_history>Recent agent turns, newest first. Continue from this record instead of re-reading the code. Call ax_history (fromSession=<Chat>) for the full turn.\n";
     const CLOSE: &str = "</ax_turn_history>";
     let mut block = OPEN.to_string();
     let mut entries = 0;
     for row in rows {
-        let entry = block_entry(row);
+        let entry = block_entry(row, chats.get(&row.id).map(String::as_str));
         let len = block.chars().count() + entry.chars().count() + CLOSE.chars().count();
         if len > max_chars {
             break;

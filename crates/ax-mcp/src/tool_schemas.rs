@@ -301,13 +301,13 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_policy_manage",
-            "description": "Manage this project's own rules, skills and agents: get one (frontmatter + body), save (create or replace), set_enabled, or delete. Project scope only: other scopes, rootId and external sources are refused. The change is visible to the next ax_rules, ax_skill, ax_agents and ax_preflight. For kind agent: an enabled agent is also written to .claude/agents/<name>.md when that file is absent or was written by Ax, and import (id) takes over a file found there. import with source and path (from ax_agents found) brings in an agent file from the project's or the user's Claude Code folder or from another client's agent folder: a file outside .claude/agents is copied, one inside it moves to .claude/agents/<name>.md.",
+            "description": "Manage this project's own rules, skills and agents: get one (frontmatter + body), save (create or replace), set_enabled, or delete. pending lists every rule and skill that waits for approval: received files in the review queue (origin queue) and items whose own frontmatter says status: pending (origin inPlace); kind is optional there. approve and reject (kind rule or skill, id) decide one: a queue file becomes active or is dropped; an item pending in place gets status approved, or rejected (kept, skipped by the matcher). Project scope only: other scopes, rootId and external sources are refused. The change is visible to the next ax_rules, ax_skill, ax_agents and ax_preflight. For kind agent: an enabled agent is also written to .claude/agents/<name>.md when that file is absent or was written by Ax, and import (id) takes over a file found there. import with source and path (from ax_agents found) brings in an agent file from the project's or the user's Claude Code folder or from another client's agent folder: a file outside .claude/agents is copied, one inside it moves to .claude/agents/<name>.md.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["get", "save", "set_enabled", "delete", "import"] },
-                    "kind": { "type": "string", "enum": ["rule", "skill", "agent"] },
-                    "id": { "type": "string", "description": "Rule id, skill name or agent name (get, set_enabled, delete, import)" },
+                    "action": { "type": "string", "enum": ["get", "save", "set_enabled", "delete", "import", "pending", "approve", "reject"] },
+                    "kind": { "type": "string", "enum": ["rule", "skill", "agent"], "description": "Required except for pending; approve and reject take rule or skill" },
+                    "id": { "type": "string", "description": "Rule id, skill name or agent name (get, set_enabled, delete, import, approve, reject)" },
                     "enabled": { "type": "boolean", "description": "New state (set_enabled)" },
                     "source": { "type": "string", "description": "import, kind agent: the source of a found file (project, user or a client id), with path" },
                     "path": { "type": "string", "description": "import, kind agent: the path of a found file, as ax_agents found gives it" },
@@ -325,7 +325,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                         "required": ["frontmatter", "body"]
                     }
                 },
-                "required": ["action", "kind"]
+                "required": ["action"]
             }
         }),
         json!({

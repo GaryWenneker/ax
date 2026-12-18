@@ -297,9 +297,9 @@ pub const CATALOG: &[Entry] = &[
     ),
     fact(
         "ax_policy_manage",
-        "one rule, skill or agent in full",
+        "one rule, skill or agent in full, or what waits for approval",
         &["rules"],
-        &["get"],
+        &["get", "pending"],
         None,
     ),
     fact(

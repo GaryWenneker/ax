@@ -14,7 +14,7 @@ import { inTurn, relateItems, resolveLink } from '../linkModel';
 import { hashFor } from '../pages';
 import { agentLine, howLine, policyUseFrom, useSummary, type PolicyUse } from '../policyStatsModel';
 import {
-  DEFAULT_SORT, NO_FILTER, countItems, draftFrom, draftProblem, filterFrom, filterItems, groupLabel, groupOptions, groupsFrom, itemArgument, itemFrom,
+  DEFAULT_SORT, NO_FILTER, countItems, isPending, isRejected, draftFrom, draftProblem, filterFrom, filterItems, groupLabel, groupOptions, groupsFrom, itemArgument, itemFrom,
   rulesFrom, scopeName, scopeReach, scopesOf, sectionsOf, skillsFrom, wideScopesFrom, withGroups,
   type Draft, type GroupBy, type Level, type PolicyFilter, type PolicyItem, type PolicyKind, type PolicySort, type SortKey, readOnlyReason
 } from '../policyModel';
@@ -141,7 +141,7 @@ export function PolicyPage({ kind, tools }: { kind: PolicyKind; tools: readonly 
   const [collapsed, setCollapsed] = usePersistentState<string[]>(`${kind}:collapsed`, []);
   // Items switched here stay listed until the state filter changes, so a row never vanishes under the hand.
   const [kept, setKept] = useState<ReadonlySet<string>>(() => new Set());
-  useEffect(() => { setKept(new Set()); }, [kind, filter.state]);
+  useEffect(() => { setKept(new Set()); }, [kind, filter.state, filter.review]);
 
   const filtered = useMemo(() => filterItems(items, filter, kept), [items, filter, kept]);
   const sections = useMemo(() => sectionsOf(filtered, groupBy, sort, catalog), [filtered, groupBy, sort, catalog]);
@@ -208,6 +208,21 @@ export function PolicyPage({ kind, tools }: { kind: PolicyKind; tools: readonly 
     } catch (e) {
       rollback();
       toast('err', e instanceof Error ? e.message : 'The change was refused');
+    }
+  };
+
+  // Approve or reject an item that waits for approval: a received one in the
+  // review queue, or one whose own status says pending (F-007).
+  const review = async (item: PolicyItem, decision: 'approve' | 'reject') => {
+    setKept((old) => new Set(old).add(item.id));
+    try {
+      await manage({ action: decision, kind, id: item.id });
+      toast('ok', decision === 'approve'
+        ? `${item.id} is approved. Agents get it on their next turn.`
+        : `${item.id} is rejected. It is kept, and agents do not get it.`);
+      store.invalidate(['ax_rules', 'ax_skill']);
+    } catch (e) {
+      toast('err', e instanceof Error ? e.message : 'The decision was refused');
     }
   };
 
@@ -360,6 +375,8 @@ export function PolicyPage({ kind, tools }: { kind: PolicyKind; tools: readonly 
       </span>
       <span className="policy-row-badges">
         <LevelBadge level={item.level} />
+        {isPending(item) && <Badge icon="clock" label="pending" tone="warn" />}
+        {isRejected(item) && <Badge icon="circle-slash" label="rejected" tone="muted" />}
         {item.alwaysApply && <Badge icon="pin" label="always" />}
       </span>
       {canManage && (
@@ -390,6 +407,7 @@ export function PolicyPage({ kind, tools }: { kind: PolicyKind; tools: readonly 
         <Stat label="on" value={counts.enabled} />
         <Stat label="off" value={counts.disabled} />
         {kind === 'rule' && <Stat label="critical" value={counts.critical} tone="danger" />}
+        {counts.pending > 0 && <Stat label="pending approval" value={counts.pending} />}
         <Stat label="always applied" value={counts.always} />
         {list.refreshing && <span className="stat-refresh"><span className="spinner" /> refreshing</span>}
       </div>
@@ -414,6 +432,7 @@ export function PolicyPage({ kind, tools }: { kind: PolicyKind; tools: readonly 
             <div className="filter-row">
               {kind === 'rule' && <Segmented label="Level" value={filter.level} options={LEVELS} onChange={(level) => setFilter({ ...filter, level })} render={(v) => (v === 'all' ? 'All levels' : v.toLowerCase())} />}
               <Segmented label="State" value={filter.state} options={['all', 'enabled', 'disabled'] as const} onChange={(state) => setFilter({ ...filter, state })} render={(v) => (v === 'all' ? 'On & off' : v === 'enabled' ? 'On' : 'Off')} />
+              <Segmented label="Review" value={filter.review} options={['all', 'pending'] as const} onChange={(review) => setFilter({ ...filter, review })} render={(v) => (v === 'all' ? 'Any status' : `Pending (${counts.pending})`)} />
               {scopes.length > 1 && (
                 <select className="settings-input select-compact" aria-label="Scope" value={filter.scope} onChange={(e) => setFilter({ ...filter, scope: e.target.value })}>
                   <option value="all">All scopes</option>
@@ -569,6 +588,7 @@ export function PolicyPage({ kind, tools }: { kind: PolicyKind; tools: readonly 
               onLink={() => setLinking(selected)}
               onRemove={() => setRemoving(selected)}
               onToggle={(v) => void toggle(selected, v)}
+              onReview={(decision) => void review(selected, decision)}
               onClose={() => nav.setItem(null)}
             />
           ) : (
@@ -647,7 +667,7 @@ function Stat({ label, value, tone }: { label: string; value: number; tone?: 'da
   );
 }
 
-function Detail({ item, groupName, canEdit, canManage, locked, showRaw, links, linkBlocked, use, onEdit, onLink, onRemove, onToggle, onClose }: {
+function Detail({ item, groupName, canEdit, canManage, locked, showRaw, links, linkBlocked, use, onEdit, onLink, onRemove, onToggle, onReview, onClose }: {
   item: PolicyItem;
   groupName: string;
   canEdit: boolean;
@@ -664,6 +684,7 @@ function Detail({ item, groupName, canEdit, canManage, locked, showRaw, links, l
   onLink: () => void;
   onRemove: () => void;
   onToggle: (enabled: boolean) => void;
+  onReview: (decision: 'approve' | 'reject') => void;
   onClose: () => void;
 }) {
   const mine = use?.byId.get(item.id.toLowerCase());
@@ -680,6 +701,8 @@ function Detail({ item, groupName, canEdit, canManage, locked, showRaw, links, l
         <div className="detail-badges">
           <LevelBadge level={item.level} />
           <Badge icon={item.enabled ? 'pass' : 'circle-slash'} label={item.enabled ? 'on' : 'off'} tone={item.enabled ? 'ok' : undefined} />
+          {isPending(item) && <Badge icon="clock" label="pending approval" tone="warn" />}
+          {isRejected(item) && <Badge icon="circle-slash" label="rejected" tone="muted" />}
           {item.alwaysApply && <Badge icon="pin" label="always applied" />}
           <Badge icon="folder" label={item.scope} />
           {groupName && <Badge icon="list-tree" label={groupName} />}
@@ -699,7 +722,16 @@ function Detail({ item, groupName, canEdit, canManage, locked, showRaw, links, l
           {canManage && item.scope !== 'project' && (
             <p className="policy-readonly policy-wide" role="note"><Icon name="globe" /> {scopeName(item.scope)} scope: a change here applies to {scopeReach(item.scope)}.</p>
           )}
+          {isPending(item) && (
+            <p className="policy-readonly" role="note"><Icon name="clock" /> Waits for approval: agents do not get this {item.kind} until it is approved.</p>
+          )}
           <div className="detail-actions">
+            {canManage && isPending(item) && (
+              <>
+                <button type="button" className="btn btn-sm" onClick={() => onReview('approve')}><Icon name="pass" /> Approve</button>
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => onReview('reject')}><Icon name="circle-slash" /> Reject</button>
+              </>
+            )}
             {canManage && (
               <button type="button" className="btn btn-secondary btn-sm" onClick={() => onToggle(!item.enabled)}>
                 <Icon name={item.enabled ? 'circle-slash' : 'pass'} /> {item.enabled ? 'Switch off' : 'Switch on'}

@@ -191,11 +191,11 @@ When switching to **database** (`ax policy storage database`), ax scans the proj
 | Kind | Folders |
 |---|---|
 | Rules (`*.mdc` with YAML frontmatter) | the agents folder (`policy.agentsDir`, default `.agents/rules/`), `.ax/policy/rules/` (legacy), `.cursor/rules/` (also in nested packages) |
-| Skills (`SKILL.md` with frontmatter) | the agents folder (`.agents/skills/`), `.ax/policy/skills/` (legacy), `.cursor/skills/` and `.claude/skills/` (also in nested packages) |
+| Skills (`SKILL.md` with frontmatter) | the agents folder (`.agents/skills/`), `.ax/policy/skills/` (legacy), `.cursor/skills/`, `.claude/skills/` and `.github/skills/` (GitHub Copilot; also in nested packages) |
 
 Rule and skill files anywhere else (templates, fixtures, docs) are ignored. Pending items (`.ax/policy/pending/`), disabled items (`.ax/policy-inactive/`) and private items (`.ax/policy-private/`) are listed as skipped and never imported: approve or enable them first. Also skipped: `node_modules`, `target`, `dist`, IDE bootstrap (`.cursor/rules/ax.mdc`) and invalid frontmatter.
 
-When two files share a rule id or skill name, the one in the higher-precedence folder wins: the agents folder, then `.ax/policy/`, then `.cursor/`, then `.claude/`, then nested packages. The others are listed as duplicates.
+When two files share a rule id or skill name, the one in the higher-precedence folder wins: the agents folder, then `.ax/policy/`, then `.cursor/`, then `.claude/`, then `.github/`, then nested packages. The others are listed as duplicates.
 
 **Two-step flow:**
 
@@ -274,7 +274,7 @@ A preflight sends what concerns the prompt and the open files, and little else. 
 - **Earlier on this topic.** `<ax_earlier>` lists the approved specs (`docs/specs/<id>/SPEC.md`) this work touches: the ones a sent rule names, and the closest by title, scenarios and goal. Each line has the approval date, its Vault decision, a short summary and the path; that decision is then not listed again under the memories. See [Approved specs are decisions](#approved-specs-are-decisions).
 - **Audits** only for the skills and rules matched for this prompt, once per session (later a one-line note), never in a `--model-job` follow-up. Example paths in a skill (`acme`, `example`, `path/to`, `…:line`) are not reported as missing files.
 - **Spec section** only when the session is bound to the spec or the prompt is about it. **Budget notice** at most once per session, in one compact line, unless the prompt is about cost.
-- **Noise.** The reply carries `noise` (`ratio`, `noiseChars`, `totalChars`, `leftOut`): the share of the reply that had no relation to the prompt. The call log shows it per preflight.
+- **Noise.** The reply carries `noise` (`ratio`, `noiseChars`, `totalChars`, `leftOut`, `overheadChars`, `overheadBlocks`): the share of the reply that had no relation to the prompt. The `<ax_policy_refs>` pointers go with every reply whatever the prompt; they are policy overhead (`overheadChars`), not noise, so a prompt that matches nothing no longer shows a high noise figure. The call log shows it per preflight.
 - **Feedback.** Pass `used` (CLI `--used rule:wcag-contrast,skill:startup`, or `ax turn finish --used …` at the end of a turn) with the blocks of the last preflight you used. ax keeps per project, in `.ax/preflight-feedback.json`, how often a block was shown and used, halving every two weeks, and moves a block's score by up to ±30 %. Without a `used` report nothing is recorded.
 - **Turned off** per project with `"preflight": { "relevanceGate": false }` in `ax.json`, or `AX_PREFLIGHT_GATE=0`. An agent run (`ax_run`) and an empty prompt are never gated.
 
@@ -396,6 +396,7 @@ group: design
 | `alwaysApply` | Inject on every turn when `true` |
 | `globs` | Match when listed files are in scope |
 | `triggers` | Match when user intent contains these phrases |
+| `notWhen` | Phrases that keep the rule out: when the prompt contains one (whole word or phrase, any case), the rule is not matched by its triggers, globs or relevance. `alwaysApply` still applies |
 | `priority` | Higher wins when multiple rules match |
 | `enabled` | When `false`, matcher/preflight skip the rule (default `true`) |
 | `status` | `approved` (active, the default), `pending` (review queue), or `rejected`. Any other value, and any unknown `scope`, fails validation, so the file is skipped on index and any row it produced before is removed, instead of being treated as approved |
@@ -440,6 +441,17 @@ group: deploy-ops
 The `name` is also the folder name, so it must be kebab-case (lowercase letters, digits and `-`), like a rule `id`. A `SKILL.md` with another name is skipped on index, a save with one is refused, and `ax policy export` never writes a skill or rule whose name is not a plain folder or file name.
 
 When `alwaysApply` is `true`, `ax_preflight` injects the skill body on **every** turn (including empty prompts) under **Skills (always apply)** — the same contract as always-apply rules. Otherwise the skill matches on triggers/description and appears under **Suggested skills**. A trigger matches only as a whole word or phrase, the same as a rule trigger: `pr` matches "open a pr" but not "improve". At most two suggested skills are sent per turn: the ones that match the prompt best (each trigger hit counts more than description words), with `priority` and then the name breaking a tie. Load a specific workflow anytime with `ax_skill({ name: "deploy" })`.
+
+A negative trigger keeps a skill out of a prompt it would otherwise match. `notWhen:` (also `not_when:`) takes the same phrases as `triggers`; when the prompt contains one, the skill is not suggested, also not by its description:
+
+```yaml
+---
+name: deploy
+description: Use when the user says deploy or push to production.
+triggers: ["deploy", "production"]
+notWhen: ["deploy preview", "dry run"]
+---
+```
 
 Give every skill at least one `tags` value (same as rules).
 
@@ -665,7 +677,7 @@ Colleagues only need `ax` on PATH and their IDE open on the project. Continue is
 }
 ```
 
-When `requireReview` is true, pack imports land under `.ax/policy/pending/` and are not matched until approved:
+When `requireReview` is true, pack imports land under `.ax/policy/pending/` and are not matched until approved. A rule or skill stored elsewhere with `status: pending` in its frontmatter waits too; the review commands list it next to the queue (`pending in place: <path>`) and approve or reject it where it is stored:
 
 ```bash
 ax policy review list
@@ -676,7 +688,7 @@ ax policy review reject <id>
 
 A pending file with broken frontmatter does not block the queue: `review list` still lists the other items and names the bad file with its failing fields (for example `level: required`). `review show`, `approve` and pack import report the same detail. Fix the file or reject it.
 
-Pack sync, the review queue, remote share and enabling all go through the CLI: `ax policy pack …`, `ax policy review …`, `ax policy share …`, `ax policy enable|disable`. ax-admin has no policy review page and no policy sync page. Every rule and skill should carry at least one `tags` value so you can filter (e.g. `azdo`, `cicd`, `workflow`).
+Pack sync, the review queue, remote share and enabling all go through the CLI: `ax policy pack …`, `ax policy review …`, `ax policy share …`, `ax policy enable|disable`. `ax_policy_manage` lists and decides them too (`action: "pending"`, `"approve"`, `"reject"`). In ax-admin the Rules and Skills pages mark an item that waits with a **pending** badge, filter on it with **Review: Pending**, and show **Approve** and **Reject** in its details. ax-admin has no policy sync page. Every rule and skill should carry at least one `tags` value so you can filter (e.g. `azdo`, `cicd`, `workflow`).
 
 For org-wide sync outside the project repo, see [Remote Policy Share](/guides/policy-sharing/).
 

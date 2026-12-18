@@ -31,12 +31,17 @@ pub enum Dialect {
     Gemini,
     Windsurf,
     Codex,
+    /// The GitHub Copilot CLI: `toolName` and `toolArgs` (a JSON text) in,
+    /// a flat `permissionDecision` out (F-030). Copilot in VS Code uses the
+    /// Claude format.
+    CopilotCli,
 }
 
 impl Dialect {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "cursor" => Some(Self::Cursor),
+            "copilot-cli" | "copilotcli" | "copilot_cli" => Some(Self::CopilotCli),
             "claude" | "vscode" | "copilot" => Some(Self::Claude),
             "gemini" => Some(Self::Gemini),
             "windsurf" => Some(Self::Windsurf),
@@ -82,6 +87,7 @@ fn is_partial_read(tool_input: &Value) -> bool {
     [
         "offset",
         "limit",
+        "view_range",
         "startLine",
         "endLine",
         "start_line",
@@ -91,7 +97,37 @@ fn is_partial_read(tool_input: &Value) -> bool {
     .any(|k| tool_input.get(*k).is_some_and(|v| !v.is_null()))
 }
 
+/// The Copilot CLI's `preToolUse` input as the shape the rest of the guard
+/// reads: `toolName` becomes `tool_name`, `toolArgs` (a JSON text, or an
+/// object) becomes `tool_input`, and its tool names map onto the ones the
+/// guard knows (`view` reads, `grep` searches, `bash`/`powershell` run).
+/// Any other input is returned as it is.
+fn from_copilot_cli(input: &Value) -> std::borrow::Cow<'_, Value> {
+    let Some(tool) = input.get("toolName").and_then(Value::as_str) else {
+        return std::borrow::Cow::Borrowed(input);
+    };
+    let args = match input.get("toolArgs") {
+        Some(Value::String(text)) => serde_json::from_str(text).unwrap_or(Value::Null),
+        Some(other) => other.clone(),
+        None => Value::Null,
+    };
+    let tool = match tool {
+        "view" | "read" | "read_file" => "view",
+        "grep" | "rg" | "search" => "grep",
+        "bash" | "powershell" | "shell" => "shell",
+        other => other,
+    };
+    let mut out = input.clone();
+    if let Some(map) = out.as_object_mut() {
+        map.insert("tool_name".into(), json!(tool));
+        map.insert("tool_input".into(), args);
+    }
+    std::borrow::Cow::Owned(out)
+}
+
 pub fn classify(input: &Value) -> Probe {
+    let input = from_copilot_cli(input);
+    let input = input.as_ref();
     let empty = Value::Null;
     if let Some(action) = input.get("agent_action_name").and_then(Value::as_str) {
         let info = input.get("tool_info").unwrap_or(&empty);
@@ -406,7 +442,13 @@ fn split_unescaped_bar(pattern: &str) -> Vec<&str> {
 pub fn conversation_key(input: &Value) -> String {
     str_field(
         input,
-        &["conversation_id", "session_id", "trajectory_id", "turn_id"],
+        &[
+            "conversation_id",
+            "session_id",
+            "sessionId",
+            "trajectory_id",
+            "turn_id",
+        ],
     )
     .map(str::to_string)
     .unwrap_or_else(|| "anon".to_string())
@@ -448,6 +490,10 @@ pub fn render(dialect: Dialect, denial: Option<&Denial>) -> Rendered {
             }
         })),
         (Dialect::Gemini, Some(d)) => out(json!({ "decision": "deny", "reason": d.full })),
+        (Dialect::CopilotCli, Some(d)) => out(json!({
+            "permissionDecision": "deny",
+            "permissionDecisionReason": d.full,
+        })),
         (Dialect::Windsurf, Some(d)) => Rendered {
             stdout: None,
             stderr: Some(d.full.clone()),
@@ -1213,6 +1259,55 @@ mod tests {
             );
             assert_eq!(deny.exit_code, 0);
         }
+    }
+
+    /// F-030: the Copilot CLI sends `toolName` and `toolArgs` as a JSON text.
+    #[test]
+    fn copilot_cli_input_is_classified() {
+        assert_eq!(Dialect::parse("copilot-cli"), Some(Dialect::CopilotCli));
+        assert_eq!(Dialect::parse("copilot"), Some(Dialect::Claude));
+        let view =
+            json!({ "cwd": "/r", "toolName": "view", "toolArgs": "{\"path\":\"/r/src/lib.rs\"}" });
+        assert_eq!(
+            classify(&view),
+            Probe::Read {
+                path: "/r/src/lib.rs".into()
+            }
+        );
+        let ranged = json!({ "toolName": "view", "toolArgs": "{\"path\":\"/r/a.rs\",\"view_range\":[1,40]}" });
+        assert_eq!(classify(&ranged), Probe::Pass);
+        let grep = json!({ "toolName": "grep", "toolArgs": { "pattern": "PolicyStore", "path": "/r/crates" } });
+        assert_eq!(
+            classify(&grep),
+            Probe::Search {
+                pattern: "PolicyStore".into(),
+                path: Some("/r/crates".into())
+            }
+        );
+        let bash = json!({ "toolName": "bash", "toolArgs": "{\"command\":\"cat src/lib.rs\"}" });
+        assert_eq!(
+            classify(&bash),
+            Probe::Read {
+                path: "src/lib.rs".into()
+            }
+        );
+        let edit = json!({ "toolName": "edit", "toolArgs": "{\"path\":\"/r/a.rs\"}" });
+        assert_eq!(classify(&edit), Probe::Pass);
+        assert_eq!(
+            conversation_key(&json!({ "sessionId": "cpl-1", "toolName": "view" })),
+            "cpl-1"
+        );
+    }
+
+    #[test]
+    fn render_copilot_cli_is_flat() {
+        assert_eq!(render(Dialect::CopilotCli, None).stdout, None);
+        let deny = render(Dialect::CopilotCli, Some(&denial()));
+        let v: Value = serde_json::from_str(deny.stdout.as_deref().unwrap()).unwrap();
+        assert_eq!(v["permissionDecision"], "deny");
+        assert_eq!(v["permissionDecisionReason"], denial().full);
+        assert!(v.get("hookSpecificOutput").is_none());
+        assert_eq!(deny.exit_code, 0);
     }
 
     #[test]

@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -88,16 +87,20 @@ class ChocolateyPrepareTests(unittest.TestCase):
         self.assertEqual(PLACEHOLDER.findall(text), [])
         self.assertTrue(text.endswith("Release page: https://github.com/GaryWenneker/ax/releases/tag/v2026.3.0"))
 
-    def test_icon_is_a_file_on_main(self) -> None:
-        # The icon URL serves a file from main. Not jsDelivr: for this repository
-        # it answers @main with "Package size exceeded" now and then.
-        for package_id in PACKAGES:
-            nuspec = (TEMPLATES / package_id / f"{package_id}.nuspec").read_text(encoding="utf-8")
-            m = re.search(r"<iconUrl>https://raw\.githubusercontent\.com/GaryWenneker/ax/main/([^<]+)</iconUrl>", nuspec)
-            self.assertIsNotNone(m, package_id)
-            icon = REPO_ROOT / m.group(1)
-            self.assertTrue(icon.is_file(), f"{package_id}: {icon}")
-            self.assertEqual(icon.read_bytes()[:8], b"\x89PNG\r\n\x1a\n", package_id)
+    def test_package_icons_are_pinned_to_the_release_and_valid_pngs(self) -> None:
+        version = "2026.13.5"
+        with tempfile.TemporaryDirectory() as tmp:
+            for package in PACKAGES.values():
+                with self.subTest(package_id=package.id):
+                    dest = build_package(package, version, SUMS, Path(tmp), NOTES)
+                    nuspec = (dest / f"{package.id}.nuspec").read_text(encoding="utf-8")
+                    icon_path = f"packaging/chocolatey/{package.id}/icon.png"
+                    url = f"https://cdn.jsdelivr.net/gh/GaryWenneker/ax@v{version}/{icon_path}"
+                    self.assertIn(f"<iconUrl>{url}</iconUrl>", nuspec)
+                    icon = REPO_ROOT / icon_path
+                    self.assertTrue(icon.is_file(), str(icon))
+                    self.assertEqual(icon.read_bytes()[:8], bytes.fromhex("89504e470d0a1a0a"))
+
 
 if __name__ == "__main__":
     unittest.main()

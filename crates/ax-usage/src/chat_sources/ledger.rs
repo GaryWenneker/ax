@@ -87,6 +87,12 @@ pub(crate) async fn mark_run(pool: &SqlitePool, vendor: &str, at_ms: i64) {
 
 const AUTO: &str = "*auto";
 
+/// When the automatic import last ran; None when it never did (or a stopped
+/// backfill released its slot).
+pub(crate) async fn last_auto_run(pool: &SqlitePool) -> Option<i64> {
+    last_run(pool, AUTO).await.filter(|ms| *ms > 0)
+}
+
 /// Take the automatic run when none ran in the last `every_ms`, in one
 /// statement, so two ax processes never import at the same time.
 pub(crate) async fn claim_auto_run(pool: &SqlitePool, now_ms: i64, every_ms: i64) -> bool {
