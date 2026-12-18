@@ -86,7 +86,8 @@ const Code = forwardRef<HTMLPreElement, Props>(function Code(props, ref) {
   // A diff gets the shared diff view with old and new line numbers, wherever it is shown.
   const lang = language?.toLowerCase();
   if (lang === 'diff' || lang === 'patch' || (!language && looksLikeDiff(text))) {
-    return <DiffView text={text} {...(props.className ? { className: props.className } : {})} />;
+    const testId = (props as { 'data-testid'?: string })['data-testid'];
+    return <DiffView text={text} {...(props.className ? { className: props.className } : {})} {...(testId ? { 'data-testid': testId } : {})} />;
   }
   return <CodeBlock {...props} ref={ref} />;
 });
