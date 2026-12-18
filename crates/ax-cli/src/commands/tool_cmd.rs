@@ -19,9 +19,19 @@ pub struct ToolArgs {
     pub args: Option<String>,
     pub args_stdin: bool,
     pub list: bool,
+    pub schema: bool,
     pub session: Option<String>,
     pub path: Option<String>,
     pub json: bool,
+}
+
+/// `ax_explore`, `explore` and `explore-x` all name `ax_explore`/`ax_explore_x`.
+fn tool_name(name: &str) -> String {
+    if name.starts_with("ax_") {
+        name.to_string()
+    } else {
+        format!("ax_{}", name.replace('-', "_"))
+    }
 }
 
 pub async fn run(args: ToolArgs) -> Result<(), String> {
@@ -33,11 +43,11 @@ pub async fn run(args: ToolArgs) -> Result<(), String> {
         let mut engine = crate::commands::cli_engine::engine_for(&root, None);
         return list(&mut engine, args.json).await;
     };
-    let name = if name.starts_with("ax_") {
-        name
-    } else {
-        format!("ax_{}", name.replace('-', "_"))
-    };
+    let name = tool_name(&name);
+    if args.schema {
+        let mut engine = crate::commands::cli_engine::engine_for(&root, None);
+        return schema(&mut engine, &name, args.json).await;
+    }
     let mut arguments = read_arguments(&args)?;
     // A `session` in the arguments names the chat, as it does for an MCP client.
     let named = args.session.clone().or_else(|| {
@@ -145,6 +155,120 @@ async fn list(engine: &mut ax_mcp::McpEngine, json_out: bool) -> Result<(), Stri
     Ok(())
 }
 
+/// `ax tool <name> --schema`: the tool's description and arguments, from the
+/// same `inputSchema` an MCP client reads in `tools/list`.
+async fn schema(engine: &mut ax_mcp::McpEngine, name: &str, json_out: bool) -> Result<(), String> {
+    let tools = ax_mcp::server::handle_request(engine, "tools/list", json!({}))
+        .await
+        .result?;
+    let tool = tools
+        .get("tools")
+        .and_then(Value::as_array)
+        .and_then(|all| {
+            all.iter()
+                .find(|t| t.get("name").and_then(Value::as_str) == Some(name))
+        })
+        .ok_or_else(|| format!("no MCP tool named {name}; `ax tool --list` shows them"))?;
+    if json_out {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(tool).map_err(|e| e.to_string())?
+        );
+    } else {
+        print!("{}", render_schema(tool));
+    }
+    Ok(())
+}
+
+/// A JSON Schema type as one short word: `string`, `array of string`,
+/// `integer|string` for an `anyOf`.
+fn schema_type(prop: &Value) -> String {
+    if let Some(alts) = prop
+        .get("anyOf")
+        .or_else(|| prop.get("oneOf"))
+        .and_then(Value::as_array)
+    {
+        let names: Vec<String> = alts.iter().map(schema_type).collect();
+        return names.join("|");
+    }
+    let base = match prop.get("type") {
+        Some(Value::String(t)) => t.clone(),
+        Some(Value::Array(ts)) => ts
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join("|"),
+        _ => "any".into(),
+    };
+    if base == "array" {
+        if let Some(items) = prop.get("items") {
+            return format!("array of {}", schema_type(items));
+        }
+    }
+    base
+}
+
+/// Human-readable help for one MCP tool: description, then one line per
+/// argument with its type, `required`, allowed values, default and
+/// description.
+fn render_schema(tool: &Value) -> String {
+    let name = tool.get("name").and_then(Value::as_str).unwrap_or("?");
+    let description = tool
+        .get("description")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let mut out = format!("{name}\n");
+    if !description.is_empty() {
+        out.push_str(&format!("\n{description}\n"));
+    }
+    let input = tool.get("inputSchema").cloned().unwrap_or(Value::Null);
+    let required: Vec<&str> = input
+        .get("required")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let props = input.get("properties").and_then(Value::as_object);
+    match props {
+        Some(props) if !props.is_empty() => {
+            out.push_str("\nArguments:\n");
+            for (key, prop) in props {
+                let mut head = format!("  {key} ({}", schema_type(prop));
+                if required.contains(&key.as_str()) {
+                    head.push_str(", required");
+                }
+                head.push(')');
+                out.push_str(&head);
+                out.push('\n');
+                if let Some(values) = prop.get("enum").and_then(Value::as_array) {
+                    let values: Vec<String> = values
+                        .iter()
+                        .map(|v| v.as_str().map(str::to_owned).unwrap_or(v.to_string()))
+                        .collect();
+                    out.push_str(&format!("      one of: {}\n", values.join(", ")));
+                }
+                if let Some(default) = prop.get("default") {
+                    out.push_str(&format!("      default: {default}\n"));
+                }
+                if let Some(text) = prop.get("description").and_then(Value::as_str) {
+                    for line in text.trim().lines() {
+                        out.push_str(&format!("      {line}\n"));
+                    }
+                }
+            }
+        }
+        _ => out.push_str("\nArguments: none\n"),
+    }
+    let example = required
+        .first()
+        .map(|k| format!("{{\"{k}\": ...}}"))
+        .unwrap_or_else(|| "{}".into());
+    out.push_str(&format!("\nCall: ax tool {name} --args '{example}'\n"));
+    out
+}
+
 fn read_arguments(args: &ToolArgs) -> Result<Value, String> {
     let raw = if args.args_stdin {
         let mut buf = String::new();
@@ -196,6 +320,10 @@ pub struct ToolCli {
     /// List every MCP tool this project offers
     #[arg(long)]
     pub list: bool,
+    /// Print the tool's description and arguments (types, required, allowed
+    /// values) from its MCP input schema instead of calling it
+    #[arg(long, requires = "name", conflicts_with_all = ["args", "args_stdin", "list"])]
+    pub schema: bool,
     /// Chat session (default: AX_SESSION or the current CLI session)
     #[arg(long)]
     pub session: Option<String>,
@@ -213,6 +341,7 @@ impl From<ToolCli> for ToolArgs {
             args: c.args,
             args_stdin: c.args_stdin,
             list: c.list,
+            schema: c.schema,
             session: c.session,
             path: c.path,
             json: c.json,
@@ -231,12 +360,67 @@ mod tests {
     }
 
     #[test]
+    fn short_names_resolve_to_the_mcp_tool() {
+        assert_eq!(tool_name("durable"), "ax_durable");
+        assert_eq!(tool_name("project-memory"), "ax_project_memory");
+        assert_eq!(tool_name("ax_explore"), "ax_explore");
+    }
+
+    #[test]
+    fn schema_lists_every_argument_with_type_required_and_enum() {
+        let tool = json!({
+            "name": "ax_durable",
+            "description": "Store durable state.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": {"type": "string", "enum": ["put", "get"], "description": "What to do"},
+                    "files": {"anyOf": [{"type": "array", "items": {"type": "string"}}, {"type": "string"}]},
+                    "limit": {"type": "integer", "default": 10}
+                }
+            }
+        });
+        let text = render_schema(&tool);
+        assert!(
+            text.starts_with("ax_durable\n\nStore durable state.\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "  action (string, required)\n      one of: put, get\n      What to do\n"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("  files (array of string|string)\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("  limit (integer)\n      default: 10\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Call: ax tool ax_durable --args '{\"action\": ...}'"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn schema_without_arguments_says_so() {
+        let text = render_schema(&json!({"name": "ax_status", "inputSchema": {"type": "object"}}));
+        assert!(text.contains("Arguments: none"), "{text}");
+        assert!(text.contains("--args '{}'"), "{text}");
+    }
+
+    #[test]
     fn arguments_must_be_a_json_object() {
         let mut a = ToolArgs {
             name: Some("ax_status".into()),
             args: Some("[1]".into()),
             args_stdin: false,
             list: false,
+            schema: false,
             session: None,
             path: None,
             json: false,

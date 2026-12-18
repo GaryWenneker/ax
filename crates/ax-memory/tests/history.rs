@@ -877,3 +877,37 @@ async fn a_turn_without_a_commit_names_the_commits_that_followed_it() {
         "{text}"
     );
 }
+
+#[tokio::test]
+async fn every_turn_history_entry_names_its_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open_db(dir.path()).await;
+    save(
+        &db,
+        &record("turn-a", "Fix the dropdown", "Done.", &[SETTINGS]),
+        NOW,
+    )
+    .await;
+    let rows = related_turns(db.pool(), "", &[SETTINGS.to_string()], 3)
+        .await
+        .unwrap();
+    assert_eq!(ids(&rows), vec!["turn-a"]);
+    // The chat from memories.session_id.
+    sqlx::query("UPDATE memories SET session_id = 'cpl_c4f55767-1' WHERE id = 'turn-a'")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let row_ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
+    let chats = ax_memory::store::session_ids_of(db.pool(), &row_ids)
+        .await
+        .unwrap();
+    let block = ax_memory::format_turn_history_block_with_chats(&rows, &chats, 1_200);
+    assert!(block.contains(". Chat: cpl_c4f55767-1"), "{block}");
+    assert!(block.contains("fromSession=<Chat>"), "{block}");
+    // A hook turn names its chat in the body.
+    assert_eq!(
+        ax_memory::chat_of_body("Request\n\nChat: conv-1, turn 3 (transcript: ...)"),
+        Some("conv-1")
+    );
+    assert_eq!(ax_memory::chat_of_body("no chat here"), None);
+}

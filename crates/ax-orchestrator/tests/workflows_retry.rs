@@ -711,7 +711,14 @@ async fn a_retry_racing_a_cancel_and_advances_on_two_pools_starts_at_most_one_ru
             let id = id.clone();
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(u64::from(round % 10) * 3)).await;
-                workflow::cancel(&registry, &id, "gary").await.unwrap();
+                // A cancel that lands while the run is still (or again) failed is
+                // refused by design: an ended run keeps its outcome.
+                match workflow::cancel(&registry, &id, "gary").await {
+                    Ok(_) => {}
+                    Err(ax_orchestrator::Error::InvalidTransition { from, to })
+                        if from == "failed" && to == "cancelled" => {}
+                    Err(e) => panic!("round {round}: cancel failed: {e:?}"),
+                }
             })
         };
         let (a, b, c) = tokio::join!(retrier, other, canceller);

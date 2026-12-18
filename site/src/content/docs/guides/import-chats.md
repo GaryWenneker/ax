@@ -27,6 +27,8 @@ ax imports only what was said in the conversation. It never reads an agent's set
 
 Each chat goes to the ax project of the folder it ran in. A chat whose folder is in no ax project waits under **Unassigned** on the same panel. From there you can assign it to a project or remove it. Imported turns carry the agent's name (`codex`, `cursor`, `copilot`, `gemini`, `claude`), `source` `import:<vendor>` and `origin` `recovered`. Session ids get a prefix per agent: `cx_`, `cur_`, `curide_`, `cpl_`, `vsc_` and `gem_`. Claude Code keeps its own session id, so a chat the hooks already recorded matches the imported one. For the other agents, ax first looks for a session in the project that already carries the chat's own id (`external_chat_id`), for example the `copilot-<id>` session a Copilot hook registered. When it finds one, the imported turns join that session, and a request the hook already logged is not added again. Only when no such session exists does the import start a prefixed one, and it records the chat id on it.
 
+Copilot's prompt hook also fires for the prompts the agent sends to its own subagents. After importing a Copilot chat, ax marks the hook turns of that chat whose prompt the transcript does not have (inside the transcript's time span) as `origin` `agent`. They are never deleted, History leaves them out of the requests, and the import report says how many it marked.
+
 ## A default project for chats without one
 
 A chat that ran outside any ax project (a VS Code empty window, a Copilot chat of the VS Code Agents window in `~/.copilot/chats/<id>`, a terminal in your home folder) has no project of its own. By default it waits under Unassigned. You can name one project that takes such chats instead, so they reach History at once:
@@ -50,7 +52,7 @@ ax history coverage           # per agent: chats in History, parked, last import
 ax history coverage --json
 ```
 
-`ax doctor` runs the same check as `chat_import`. From 10 parked chats on, the check is degraded, and `ax_preflight` adds a short `<ax_history_parked>` note with what to do: assign them, or set a default project.
+`ax doctor` runs the same check as `chat_coverage` (the separate `chat_import` check says when each agent was last imported). From 10 parked chats on, the check is degraded, and `ax_preflight` adds a short `<ax_history_parked>` note with what to do: assign them, or set a default project.
 
 ## Only what is new
 

@@ -276,6 +276,19 @@ pub fn diff_all_repos(
             .unwrap_or("repo")
             .to_string();
         let base = resolve_repo_base_branch(root, default_base, per_repo);
+        // A repository without `main` (or any other base) or without a first
+        // commit has nothing to diff against: the gate skips it instead of
+        // failing (a failing post-checkout hook fails `git checkout`).
+        if !git_ref_exists(root, "HEAD") {
+            errors.push(format!(
+                "{prefix}: base ref '{base}' not found (no commits yet)"
+            ));
+            continue;
+        }
+        if !git_ref_exists(root, &base) {
+            errors.push(format!("{prefix}: base ref '{base}' not found"));
+            continue;
+        }
 
         match diff_vs_base(root, &base) {
             Ok(diff) => {
@@ -325,6 +338,37 @@ mod tests {
 
     fn temp_workspace() -> tempfile::TempDir {
         tempfile::tempdir().unwrap()
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    }
+
+    #[test]
+    fn diff_without_any_base_branch_reports_a_missing_base_ref() {
+        let dir = temp_workspace();
+        let repo = dir.path();
+        git(repo, &["init", "-q", "-b", "trunk"]);
+        git(repo, &["config", "user.email", "t@example.com"]);
+        git(repo, &["config", "user.name", "t"]);
+        git(repo, &["config", "commit.gpgsign", "false"]);
+        let err = diff_all_repos(&[repo.to_path_buf()], "main", &BTreeMap::new())
+            .expect_err("no commits yet");
+        assert!(err.contains("base ref"), "{err}");
+
+        fs::write(repo.join("a.txt"), "a").unwrap();
+        git(repo, &["add", "a.txt"]);
+        git(repo, &["commit", "-q", "-m", "init"]);
+        let err = diff_all_repos(&[repo.to_path_buf()], "main", &BTreeMap::new())
+            .expect_err("no main, master or develop");
+        // The ship pipeline skips the gate on exactly this text.
+        assert!(err.contains("base ref 'main' not found"), "{err}");
     }
 
     #[test]

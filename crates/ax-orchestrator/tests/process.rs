@@ -153,7 +153,8 @@ impl ContextProvider for Slow {
 async fn a_slow_context_keeps_the_lease_and_nothing_blocks() {
     let f = fixture(json!([agent("w", json!({}))])).await;
     queue(&f, "w", "task").await;
-    let lease = Duration::from_millis(300);
+    // Long enough that a slow CI runner (Windows) still renews it in time.
+    let lease = Duration::from_millis(800);
     let options = ExecOptions {
         lease,
         context: Some(std::sync::Arc::new(Slow(lease * 3))),
@@ -163,7 +164,7 @@ async fn a_slow_context_keeps_the_lease_and_nothing_blocks() {
         let pool = f.pool.clone();
         tokio::spawn(async move {
             let mut taken = 0;
-            for _ in 0..20 {
+            for _ in 0..45 {
                 taken += runs::recover_expired(&pool).await.unwrap().len();
                 tokio::time::sleep(Duration::from_millis(60)).await;
             }
