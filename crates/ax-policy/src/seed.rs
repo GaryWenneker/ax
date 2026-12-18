@@ -1247,6 +1247,21 @@ mod tests {
         assert_eq!(seeded, template);
     }
 
+    /// F-035: the personal target the author rule offers is a folder ax
+    /// indexes, not an IDE folder ax never reads.
+    #[test]
+    fn author_skill_rule_offers_an_ax_folder_for_personal_skills() {
+        let template = include_str!("../templates/rules/author-skill-rule.mdc");
+        let line = template
+            .lines()
+            .find(|l| l.contains("ask once: personal"))
+            .expect("the path question");
+        assert!(
+            line.contains("ask once: personal `~/.ax/private_policy/skills/<name>/SKILL.md`"),
+            "{line}"
+        );
+    }
+
     #[test]
     fn seeded_files_pass_verify() {
         let dir = tempdir().unwrap();

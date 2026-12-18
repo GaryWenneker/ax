@@ -85,7 +85,7 @@ Call `ax_preflight` exactly once per turn **before all other work** whenever the
 
 **Answer model:** when preflight returns `<ax_model_pending job=...>` (no rules yet), ax's local answer model needs longer. Tell the user in one line that ax is still searching and they can say skip, keep your turn, and call `ax_preflight {"modelJob":"<job>","choice":"wait"}` again while it says still running (up to 7 s per call), or `"choice":"skip"` when the user says skip. `modelWaitMs` (0-7000) sets the quick wait.
 
-MCP unreachable is a transport problem, not a degradation: report `ax MCP unreachable: [error]` once, state `Mode: CLI`, and continue with the CLI equivalents at full functionality. State `Mode: DEGRADED` only when a required ax capability fails through both MCP and CLI (the `ax` executable cannot be found, or the CLI command itself errors); `ax doctor --capabilities` shows which.
+MCP unreachable is a transport problem, not a degradation: report `ax MCP unreachable: [error]` once, state `Mode: CLI`, and continue with the CLI equivalents at full functionality. State `Mode: DEGRADED` only when a required ax capability fails through both MCP and CLI (the `ax` executable cannot be found, or the CLI command itself errors); `ax doctor --capabilities` shows which. No `ax_*` tools in this chat at all (none loaded or deferred, for example a workspaceless chat or a host that does not load the ax server) is the same case: state `Mode: CLI` and use the `ax` CLI, starting with `ax preflight --path <project> --prompt-stdin`.
 
 "#,
     offline_procedure!(),
@@ -133,7 +133,7 @@ Call `ax_preflight` exactly once per turn **before all other work** whenever the
 
 **Answer model:** when preflight returns `<ax_model_pending job=...>` (no rules yet), ax's local answer model needs longer. Tell the user in one line that ax is still searching and they can say skip, keep your turn, and call `ax_preflight {"modelJob":"<job>","choice":"wait"}` again while it says still running (up to 7 s per call), or `"choice":"skip"` when the user says skip. `modelWaitMs` (0-7000) sets the quick wait.
 
-Run preflight exactly once per turn. MCP unreachable is a transport problem, not a degradation: report `ax MCP unreachable: [error]` once, state `Mode: CLI`, and continue with the CLI equivalents at full functionality. State `Mode: DEGRADED` only when a required ax capability fails through both MCP and CLI (the `ax` executable cannot be found, or the CLI command itself errors); `ax doctor --capabilities` shows which.
+Run preflight exactly once per turn. MCP unreachable is a transport problem, not a degradation: report `ax MCP unreachable: [error]` once, state `Mode: CLI`, and continue with the CLI equivalents at full functionality. State `Mode: DEGRADED` only when a required ax capability fails through both MCP and CLI (the `ax` executable cannot be found, or the CLI command itself errors); `ax doctor --capabilities` shows which. No `ax_*` tools in this chat at all (none loaded or deferred, for example a workspaceless chat or a host that does not load the ax server) is the same case: state `Mode: CLI` and use the `ax` CLI, starting with `ax preflight --path <project> --prompt-stdin`.
 
 "#,
     offline_procedure!(),
@@ -1090,6 +1090,34 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// A chat where no ax tool is loaded at all (a workspaceless chat, a host
+    /// that drops the server) is `Mode: CLI` too, with the CLI preflight named
+    /// (F-033).
+    #[test]
+    fn no_ax_tools_in_the_chat_means_cli_mode() {
+        let surfaces = [
+            ("cursor", CURSOR_RULE_BODY),
+            ("claude", CLAUDE_RULE_BODY),
+            ("continue", CONTINUE_RULE_BODY),
+            ("cline rules", CLINE_RULE_BODY),
+            ("cline block", CLINE_INSTRUCTIONS_BLOCK),
+            ("agents", AGENTS_INSTRUCTIONS_BLOCK),
+            ("copilot", COPILOT_INSTRUCTIONS_BLOCK),
+            ("claude block", CLAUDE_INSTRUCTIONS_BLOCK),
+        ];
+        for (name, body) in surfaces {
+            let line = body
+                .lines()
+                .find(|l| l.contains("No `ax_*` tools in this chat"))
+                .unwrap_or_else(|| panic!("{name}: no line for a chat without ax tools"));
+            assert!(line.contains("Mode: CLI"), "{name}: {line}");
+            assert!(
+                line.contains("ax preflight --path <project> --prompt-stdin"),
+                "{name}: {line}"
+            );
         }
     }
 

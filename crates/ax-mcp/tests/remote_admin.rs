@@ -1591,8 +1591,18 @@ async fn f4_policy_manage_refuses_non_admins_other_scopes_roots_paths_and_bad_id
     assert_eq!(tool["annotations"]["readOnlyHint"], json!(false));
     assert_eq!(
         tool["inputSchema"]["properties"]["action"]["enum"],
-        // `import` is for kind agent only (docs/specs/agent-orchestration/SPEC-1B.md, C6).
-        json!(["get", "save", "set_enabled", "delete", "import"])
+        // `import` is for kind agent only (docs/specs/agent-orchestration/SPEC-1B.md, C6);
+        // `pending`, `approve` and `reject` decide rules and skills that wait for approval.
+        json!([
+            "get",
+            "save",
+            "set_enabled",
+            "delete",
+            "import",
+            "pending",
+            "approve",
+            "reject"
+        ])
     );
 }
 

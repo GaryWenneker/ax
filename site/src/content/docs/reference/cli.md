@@ -78,7 +78,7 @@ See [Configuration](/getting-started/configuration/) for the full schema.
 
 ### `ax` / `ax install`
 
-Interactive installer — writes MCP config for detected AI agents (Cursor, Claude Code, Codex, opencode, Gemini CLI, Antigravity, Kiro, Hermes, VS Code Copilot, Windsurf, Zed). Does **not** index a project. After `ax install`, run `ax init` in each directory where you want to use ax. Prompt-hook and stop-hook are Claude Code-specific. The turn hooks for [per-turn memories](/guides/memory/#per-turn-memories) are added for Cursor and Claude Code. The [read-guard hook](#ax-read-guard) is added for every agent that can block a tool call: Cursor, Claude Code, VS Code Copilot, Codex, Gemini CLI, and Windsurf. See [Integrations](/reference/integrations/) for per-agent details.
+Interactive installer — writes MCP config for detected AI agents (Cursor, Claude Code, Codex, opencode, Gemini CLI, Antigravity, Kiro, Hermes, VS Code Copilot, Windsurf, Zed). Does **not** index a project. After `ax install`, run `ax init` in each directory where you want to use ax. Prompt-hook and stop-hook are Claude Code-specific. `--target vscode` also adds the `ax` server to the GitHub Copilot CLI's `~/.copilot/mcp-config.json` (`$COPILOT_HOME/mcp-config.json` when set), so a Copilot CLI chat outside a VS Code workspace starts it too; other servers in that file are kept, and a changed file is first copied to `mcp-config.json.ax-backup-<seconds>`. The turn hooks for [per-turn memories](/guides/memory/#per-turn-memories) are added for Cursor and Claude Code. The [read-guard hook](#ax-read-guard) is added for every agent that can block a tool call: Cursor, Claude Code, VS Code Copilot, the Copilot CLI, Codex, Gemini CLI, and Windsurf. See [Integrations](/reference/integrations/) for per-agent details.
 
 | Argument / flag | Type | Description |
 |---|---|---|
@@ -1458,12 +1458,17 @@ Partial reads (`offset`/`limit`, `head`, `sed -n`, a piped `cat`) pass where the
 | `codex` | `~/.codex/hooks.json` | `PreToolUse` (`^Bash$`). Codex only runs new hooks after you trust them once with `/hooks` |
 | `gemini` | `~/.gemini/settings.json` | `BeforeTool` (`read_file\|search_file_content\|grep\|run_shell_command`) |
 | `windsurf` | `~/.codeium/windsurf/hooks.json` | `pre_read_code`, `pre_run_command` |
+| `copilot-cli` | `~/.copilot/hooks/ax.json` (`$COPILOT_HOME/hooks/ax.json` when set), written by `ax install --target vscode` | `preToolUse` (every tool; the guard reads `view`, `grep` and `bash`). Input `toolName` / `toolArgs`, answer `{"permissionDecision": "deny", "permissionDecisionReason": …}` |
+
+```bash
+echo '{"sessionId":"s1","cwd":"/repo","toolName":"view","toolArgs":"{\"path\":\"/repo/src/lib.rs\"}"}' | ax read-guard --ide copilot-cli
+```
 
 Zed, Continue, Kiro, opencode, Antigravity, and Hermes have no blocking tool hook; they get the graph-first instructions only. A hooks file that is not valid JSON is left unchanged and reported by `ax install`. `ax uninstall` removes only the read-guard and turn-hook entries.
 
 #### Turn hooks
 
-`ax install` also wires the turn hooks that record every agent turn: `ax turn-hook start` when a prompt is sent and `ax stop-hook` / `ax turn-hook end` when the agent stops. Claude Code and Copilot in VS Code read them from `~/.claude/settings.json`; the GitHub Copilot CLI reads `~/.copilot/hooks/ax.json` (`$COPILOT_HOME/hooks/ax.json` when set), which `ax install --ide vscode` writes with `userPromptSubmitted` and `agentStop`. Copilot's camelCase payload (`sessionId`, `cwd`, `prompt`) is read as it comes, and the session is registered with agent `copilot`. After `ax upgrade` the hooks that were installed are written again for the new binary, so they keep to the hook contract of that version.
+`ax install` also wires the turn hooks that record every agent turn: `ax turn-hook start` when a prompt is sent and `ax stop-hook` / `ax turn-hook end` when the agent stops. Claude Code and Copilot in VS Code read them from `~/.claude/settings.json`; the GitHub Copilot CLI reads `~/.copilot/hooks/ax.json` (`$COPILOT_HOME/hooks/ax.json` when set), which `ax install --ide vscode` writes with `preToolUse` (the read guard), `userPromptSubmitted` and `agentStop`. Copilot's camelCase payload (`sessionId`, `cwd`, `prompt`) is read as it comes, and the session is registered with agent `copilot`. After `ax upgrade` the hooks that were installed are written again for the new binary, so they keep to the hook contract of that version.
 
 A hook script of your own that runs `ax turn begin --session <chat id> --agent <name>` gets that chat's session started when it is new. Add `--no-preflight` when nothing reads the preflight answer (a hook, not the agent): the turn is recorded and `preflight` is `null`, without the cost of a full preflight per prompt. Without `--agent`, a `--session` the project does not hold is still refused, so a mistyped id is reported. A hook that cannot record a turn writes one line to the project's `.ax/hook-errors.log` (outside an ax project to `~/.ax/hook-errors.log`) and exits 0; `ax doctor` reports it under `turn_hooks`.
 
@@ -2454,21 +2459,22 @@ ax policy restore team.ax-policy.zip --decisions decisions.json
 
 ### `ax policy review`
 
-Review pending pack imports when `policy.requireReview` is true.
+Review what waits for approval: pack imports in the review queue (`.ax/policy/pending/`, when `policy.requireReview` is true) and rules and skills stored anywhere with `status: pending` in their frontmatter. A pending item is not matched until it is approved.
 
 ```bash
 ax policy review list
 ax policy review show mobile-first
 ax policy review approve mobile-first
+ax policy review approve skill:release-notes
 ax policy review reject mobile-first
 ```
 
 | Subcommand | Description |
 |---|---|
-| `list [path]` | List pending rules and skills (`--json`). A pending file that cannot be parsed is reported on stderr with its path and the failing fields; the other items are still listed |
+| `list [path]` | List pending rules and skills: the review queue and every item marked `status: pending` where it is stored, each with where it waits (`review queue` or `pending in place: <path>`; `origin` `queue` or `inPlace` in `--json`). A pending file that cannot be parsed is reported on stderr with its path and the failing fields; the other items are still listed |
 | `show <id> [path]` | Show a pending item and its diff against the active item, wherever it is stored (`.agents/`, another scope folder or the database) (`--json`). Use `skill:<name>` to pick the skill when a pending rule has the same id |
-| `approve <id> [path]` | Move a pending item into active policy |
-| `reject <id> [path]` | Drop a pending item |
+| `approve <id> [path]` | Move a queued item into active policy, or set an item pending in place to `status: approved` where it is stored. `rule:<id>` / `skill:<name>` picks the kind when a rule and a skill share the id |
+| `reject <id> [path]` | Drop a queued item, or set an item pending in place to `status: rejected` (the file is kept and never matched) |
 
 ### `ax policy share`
 

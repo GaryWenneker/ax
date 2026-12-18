@@ -1,7 +1,8 @@
 //! Agent files that are on this computer but not in policy.
 //!
 //! Ax looks in the Claude Code folder of the project (subfolders included),
-//! in the Claude Code folder of the user, and in the agent folders of other
+//! in the Claude Code folder of the user, in the user's personal GitHub
+//! Copilot agents (`~/.copilot/agents`), and in the agent folders of other
 //! clients in the project. Nothing is read through a symbolic link. A file is
 //! only named here; it comes into policy when a person imports it.
 
@@ -20,6 +21,8 @@ use crate::parse::split_frontmatter;
 pub const SOURCE_PROJECT: &str = "project";
 /// The source of the files in the user's Claude Code folder.
 pub const SOURCE_USER: &str = "user";
+/// The source of the user's personal GitHub Copilot agents (`~/.copilot/agents`).
+pub const SOURCE_COPILOT_USER: &str = "copilot-user";
 
 const MAX_DEPTH: usize = 4;
 const MAX_FILES_PER_FOLDER: usize = 500;
@@ -212,6 +215,18 @@ fn folders(project_root: &Path, home: Option<&Path>) -> Vec<Folder> {
             });
         }
     }
+    if let Some(home) = home {
+        // Personal Copilot agents (F-040): the user's own, not the project's.
+        let dir = home.join(".copilot").join("agents");
+        if !all.iter().any(|f| f.dir == dir) {
+            all.push(Folder {
+                source: SOURCE_COPILOT_USER,
+                label: "GitHub Copilot, your personal agents",
+                dir,
+                shown: "~/.copilot/agents".to_string(),
+            });
+        }
+    }
     for (source, label, rel) in CLIENT_FOLDERS {
         all.push(Folder {
             source,
@@ -399,6 +414,63 @@ pub fn read_found_agent(
     )
 }
 
+/// Where ax looks for a skill an agent names, and where a file of that name
+/// sits outside ax, for the error of an agent that names a missing skill
+/// (F-028). Starts with ". " so it can follow the error text.
+pub fn missing_skill_hint(project_root: &Path, name: &str) -> String {
+    missing_skill_hint_in(project_root, crate::paths::home_dir().as_deref(), name)
+}
+
+/// Skill folders of clients that ax does not index; `~` is the home folder.
+const HOST_SKILL_FOLDERS: &[&str] = &[
+    ".github/skills",
+    ".claude/skills",
+    ".cursor/skills",
+    "~/.copilot/skills",
+    "~/.agents/skills",
+    "~/.claude/skills",
+    "~/.cursor/skills",
+];
+
+pub(crate) fn missing_skill_hint_in(
+    project_root: &Path,
+    home: Option<&Path>,
+    name: &str,
+) -> String {
+    let agents = crate::config::agents_dir_name(project_root);
+    let mut text = format!(
+        ". Ax looked in its policy index: {agents}/skills, .ax/policy/skills, ~/.ax/global_policy/skills, ~/.ax/private_policy/skills and the company skills in ~/.ax/global.db"
+    );
+    if !crate::parse::is_kebab_case(name) {
+        return text;
+    }
+    let found: Vec<String> = HOST_SKILL_FOLDERS
+        .iter()
+        .filter_map(|folder| {
+            let dir = match folder.strip_prefix("~/") {
+                Some(rel) => home?.join(rel),
+                None => project_root.join(folder),
+            };
+            dir.join(name)
+                .join("SKILL.md")
+                .is_file()
+                .then(|| format!("{folder}/{name}/SKILL.md"))
+        })
+        .collect();
+    if found.is_empty() {
+        text.push_str(&format!(
+            ". It is not in {} either",
+            HOST_SKILL_FOLDERS.join(", ")
+        ));
+    } else {
+        text.push_str(&format!(
+            ". Found outside ax at {}: copy it to {agents}/skills/{name}/SKILL.md (or adopt it from the shared catalogue in AX Admin > Policy) and import the agent again",
+            found.join(", ")
+        ));
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -497,6 +569,69 @@ mod tests {
         let broken = by_path(".claude/agents/broken.md");
         assert_eq!(broken.state, "unreadable");
         assert_eq!(broken.reason.as_deref(), Some("the file is not UTF-8 text"));
+    }
+
+    /// F-040: personal Copilot agents in `~/.copilot/agents` are listed with
+    /// a personal label, and the listing can read one for import.
+    #[test]
+    fn personal_copilot_agents_are_found() {
+        let project = TempDir::new().unwrap();
+        let home = TempDir::new().unwrap();
+        write(
+            home.path(),
+            ".copilot/agents/vlk-rfr.agent.md",
+            "---\nname: vlk-rfr\ndescription: Ready for review\n---\nThis agent is private.",
+        );
+        let found = discover(project.path(), Some(home.path()), &[]);
+        let mine = found
+            .iter()
+            .find(|f| f.path == "~/.copilot/agents/vlk-rfr.agent.md")
+            .expect("the personal Copilot agent is listed");
+        assert_eq!(mine.source, SOURCE_COPILOT_USER);
+        assert!(
+            mine.source_label.contains("personal"),
+            "{}",
+            mine.source_label
+        );
+        assert_eq!((mine.name.as_str(), mine.state), ("vlk-rfr", "new"));
+        let read = read_found_in(
+            project.path(),
+            Some(home.path()),
+            SOURCE_COPILOT_USER,
+            "~/.copilot/agents/vlk-rfr.agent.md",
+            None,
+        )
+        .unwrap();
+        assert_eq!(read.frontmatter.name, "vlk-rfr");
+    }
+
+    /// F-028: the error for a missing skill names where ax looked and where a
+    /// file of that name sits outside ax.
+    #[test]
+    fn a_missing_skill_names_where_it_was_looked_for() {
+        let project = TempDir::new().unwrap();
+        let home = TempDir::new().unwrap();
+        let root = project.path();
+        write(
+            root,
+            ".github/skills/agent-contract/SKILL.md",
+            "---\nname: agent-contract\ndescription: d\n---\nx",
+        );
+        write(
+            home.path(),
+            ".copilot/skills/agent-contract/SKILL.md",
+            "---\nname: agent-contract\ndescription: d\n---\nx",
+        );
+        let hint = missing_skill_hint_in(root, Some(home.path()), "agent-contract");
+        assert!(hint.contains(".agents/skills"), "{hint}");
+        assert!(hint.contains("~/.ax/private_policy/skills"), "{hint}");
+        assert!(
+            hint.contains("Found outside ax at .github/skills/agent-contract/SKILL.md, ~/.copilot/skills/agent-contract/SKILL.md"),
+            "{hint}"
+        );
+        let none = missing_skill_hint_in(root, Some(home.path()), "nowhere");
+        assert!(none.contains("It is not in .github/skills"), "{none}");
+        assert!(none.contains("~/.copilot/skills"), "{none}");
     }
 
     #[test]

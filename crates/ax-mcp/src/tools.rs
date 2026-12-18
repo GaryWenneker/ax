@@ -6127,10 +6127,12 @@ async fn seeding_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
 }
 
 async fn policy_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
-    let action = params
-        .get("action")
-        .and_then(Value::as_str)
-        .ok_or("action is required: get, save, set_enabled or delete")?;
+    let action = params.get("action").and_then(Value::as_str).ok_or(
+        "action is required: get, save, set_enabled, delete, import, pending, approve or reject",
+    )?;
+    if action == "pending" {
+        return policy_pending(ax, &params).await;
+    }
     let kind = match params.get("kind").and_then(Value::as_str) {
         Some("rule") => Some(PolicyKind::Rule),
         Some("skill") => Some(PolicyKind::Skill),
@@ -6310,10 +6312,125 @@ async fn policy_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 "id": id,
             }))
         }
+        "approve" | "reject" => {
+            let id = id_param()?;
+            let root = store.project_root().to_path_buf();
+            let in_queue = ax_policy::list_pending(&root)
+                .map_err(|e| e.to_string())?
+                .iter()
+                .any(|i| i.id == id && i.kind == label);
+            let mut scope = "project".to_string();
+            if !in_queue {
+                // Pending in place: the item is changed where it lives, so the
+                // same scope rule as every other change here holds.
+                let existing = managed_item(&store, kind, &id)
+                    .await?
+                    .ok_or_else(|| format!("pending item not found: {id}"))?;
+                writable_project_item(kind, &id, &existing, wide)?;
+                scope = existing.scope;
+            }
+            let result = if action == "approve" {
+                ax_policy::approve_pending_kind(ax.db_pool(), &root, &id, Some(label)).await
+            } else {
+                ax_policy::reject_pending_kind(ax.db_pool(), &root, &id, Some(label)).await
+            }
+            .map_err(|e| e.to_string())?;
+            let done = if action == "approve" {
+                "approved"
+            } else {
+                "rejected"
+            };
+            audit_wide_change(ax, kind, &id, &scope, done).await;
+            Ok(json!({
+                "text": format!("{label} {id} {done}"),
+                "ok": result.ok,
+                "kind": label,
+                "id": id,
+                "action": action,
+                "origin": if in_queue { ax_policy::review::ORIGIN_QUEUE } else { ax_policy::review::ORIGIN_IN_PLACE },
+            }))
+        }
         other => Err(format!(
-            "unknown action {other}: use get, save, set_enabled or delete"
+            "unknown action {other}: use get, save, set_enabled, delete, pending, approve or reject"
         )),
     }
+}
+
+/// `ax_policy_manage action=pending`: every rule and skill that waits for a
+/// decision, from the review queue and marked `status: pending` in place
+/// (F-007). `kind` (rule or skill) narrows the list.
+async fn policy_pending(ax: &mut Ax, params: &Value) -> Result<Value, String> {
+    let want = match params.get("kind").and_then(Value::as_str) {
+        None => None,
+        Some(k @ ("rule" | "skill")) => Some(k.to_string()),
+        Some(_) => return Err("kind must be rule or skill for pending".into()),
+    };
+    let store = PolicyStore::new(ax.db_pool().clone(), ax.project_root().to_path_buf());
+    let queue = ax_policy::list_review(&store)
+        .await
+        .map_err(|e| e.to_string())?;
+    let root = ax.project_root().to_path_buf();
+    let home = ax_utils::paths::home_dir();
+    // Paths are shown inside the project or the home folder only, so a remote
+    // caller learns nothing else about the machine.
+    let shown = |path: &str| -> String {
+        let p = Path::new(path);
+        if let Ok(rel) = p.strip_prefix(&root) {
+            return rel.to_string_lossy().replace('\\', "/");
+        }
+        if let Some(rel) = home.as_deref().and_then(|h| p.strip_prefix(h).ok()) {
+            return format!("~/{}", rel.to_string_lossy().replace('\\', "/"));
+        }
+        p.file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default()
+    };
+    let items: Vec<_> = queue
+        .items
+        .into_iter()
+        .filter(|i| want.as_deref().is_none_or(|k| i.kind == k))
+        .map(|mut i| {
+            i.path = shown(&i.path);
+            i
+        })
+        .collect();
+    let invalid: Vec<_> = queue
+        .invalid
+        .into_iter()
+        .filter(|i| want.as_deref().is_none_or(|k| i.kind == k))
+        .map(|mut i| {
+            i.path = shown(&i.path);
+            i
+        })
+        .collect();
+    let mut text = if items.is_empty() {
+        "No pending policy items.".to_string()
+    } else {
+        items
+            .iter()
+            .map(|i| {
+                let origin = if i.origin == ax_policy::review::ORIGIN_IN_PLACE {
+                    "pending in place"
+                } else {
+                    "review queue"
+                };
+                format!("[{}] {} ({origin})", i.kind, i.id)
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    for bad in &invalid {
+        text.push_str(&format!(
+            "\n[{}] {} cannot be read: {}",
+            bad.kind, bad.id, bad.error
+        ));
+    }
+    Ok(json!({
+        "text": text,
+        "ok": true,
+        "items": items,
+        "invalid": invalid,
+    }))
 }
 
 /// Rows per page of `ax_memory_manage list` and `ax_sessions list`.
@@ -10548,6 +10665,97 @@ mod tests {
             &item("project", Some("team")),
             false
         )
+        .is_err());
+    }
+
+    /// F-007: `ax_policy_manage` lists items marked `status: pending` in
+    /// place next to the review queue, and approves and rejects them where
+    /// they live.
+    #[tokio::test]
+    async fn policy_manage_lists_and_decides_items_pending_in_place() {
+        let _env = crate::test_env::shared().await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+        for (name, status) in [
+            ("waits", "pending"),
+            ("drafted", "pending"),
+            ("live", "approved"),
+        ] {
+            let saved = ToolHandler::call_tool(
+                &mut ax,
+                "ax_policy_manage",
+                json!({
+                    "action": "save",
+                    "kind": "skill",
+                    "item": {"frontmatter": {"name": name, "description": "d", "status": status}, "body": "Body."}
+                }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(saved["ok"], true, "{saved}");
+        }
+        let pending =
+            ToolHandler::call_tool(&mut ax, "ax_policy_manage", json!({"action": "pending"}))
+                .await
+                .unwrap();
+        let names: Vec<(&str, &str)> = pending["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| (i["id"].as_str().unwrap(), i["origin"].as_str().unwrap()))
+            .collect();
+        assert_eq!(names, vec![("drafted", "inPlace"), ("waits", "inPlace")]);
+        let path = pending["items"][0]["path"].as_str().unwrap();
+        assert!(!path.starts_with('/'), "a path inside the project: {path}");
+        // Only skills are asked for: no rule is pending.
+        let rules = ToolHandler::call_tool(
+            &mut ax,
+            "ax_policy_manage",
+            json!({"action": "pending", "kind": "rule"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(rules["items"], json!([]));
+
+        let approved = ToolHandler::call_tool(
+            &mut ax,
+            "ax_policy_manage",
+            json!({"action": "approve", "kind": "skill", "id": "waits"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (approved["ok"].clone(), approved["origin"].clone()),
+            (json!(true), json!("inPlace"))
+        );
+        let rejected = ToolHandler::call_tool(
+            &mut ax,
+            "ax_policy_manage",
+            json!({"action": "reject", "kind": "skill", "id": "drafted"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(rejected["ok"], true);
+        let got = ToolHandler::call_tool(
+            &mut ax,
+            "ax_policy_manage",
+            json!({"action": "get", "kind": "skill", "id": "drafted"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(got["item"]["frontmatter"]["status"], "rejected");
+        let left =
+            ToolHandler::call_tool(&mut ax, "ax_policy_manage", json!({"action": "pending"}))
+                .await
+                .unwrap();
+        assert_eq!(left["items"], json!([]));
+        // A decided item is not pending any more.
+        assert!(ToolHandler::call_tool(
+            &mut ax,
+            "ax_policy_manage",
+            json!({"action": "approve", "kind": "skill", "id": "live"}),
+        )
+        .await
         .is_err());
     }
 

@@ -1954,7 +1954,12 @@ fn admin_call_mutates(name: &str, args: &Value) -> bool {
     {
         return false;
     }
-    if name == "ax_policy_manage" && args.get("action").and_then(Value::as_str) == Some("get") {
+    if name == "ax_policy_manage"
+        && matches!(
+            args.get("action").and_then(Value::as_str),
+            Some("get" | "pending")
+        )
+    {
         return false;
     }
     if name == "ax_specs" && !specs_writes(args) {
@@ -2046,7 +2051,12 @@ fn client_tool_permitted(
         "ax_policy_capture" if args.get("action").and_then(Value::as_str) == Some("save") => {
             "share:write"
         }
-        "ax_policy_manage" if args.get("action").and_then(Value::as_str) != Some("get") => {
+        "ax_policy_manage"
+            if !matches!(
+                args.get("action").and_then(Value::as_str),
+                Some("get" | "pending")
+            ) =>
+        {
             "share:write"
         }
         "ax_specs" if specs_writes(args) => "share:write",

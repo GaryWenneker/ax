@@ -1579,7 +1579,11 @@ pub async fn run_pack_install(
 
 pub async fn run_review_list(path: Option<String>, json: bool) -> Result<(), String> {
     let root = resolve_project_root(path);
-    let queue = ax_policy::list_pending_report(&root).map_err(|e| e.to_string())?;
+    let ax = ax_core::Ax::open(&root).await.map_err(|e| e.to_string())?;
+    let store = ax_policy::PolicyStore::new(ax.db_pool().clone(), root.clone());
+    let queue = ax_policy::list_review(&store)
+        .await
+        .map_err(|e| e.to_string())?;
     let items = &queue.items;
     if json {
         println!(
@@ -1590,8 +1594,13 @@ pub async fn run_review_list(path: Option<String>, json: bool) -> Result<(), Str
         println!("No pending policy items.");
     } else {
         for item in items {
+            let origin = if item.origin == ax_policy::review::ORIGIN_IN_PLACE {
+                format!("pending in place: {}", item.path)
+            } else {
+                "review queue".to_string()
+            };
             println!(
-                "[{}] {} — {} ({})",
+                "[{}] {} — {} ({}, {origin})",
                 item.kind, item.id, item.level_or_description, item.status
             );
         }
@@ -1610,9 +1619,43 @@ pub async fn run_review_show(path: Option<String>, id: String, json: bool) -> Re
     let ax = ax_core::Ax::open(&root).await.map_err(|e| e.to_string())?;
     let store = ax_policy::PolicyStore::new(ax.db_pool().clone(), root.clone());
     let (kind, bare_id) = ax_policy::PolicyItemKind::split_prefixed(&id);
-    let diff = ax_policy::pending_diff(&store, bare_id, kind.map(|k| k.as_str()))
-        .await
-        .map_err(|e| e.to_string())?;
+    let kind = kind.map(|k| k.as_str());
+    let diff = match ax_policy::pending_diff(&store, bare_id, kind).await {
+        Ok(diff) => diff,
+        Err(queue_error) => {
+            // Not in the queue folder: an item marked pending where it lives.
+            let in_place = ax_policy::list_in_place_pending(&store)
+                .await
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .find(|i| i.id == bare_id && kind.is_none_or(|k| i.kind == k));
+            let Some(item) = in_place else {
+                return Err(queue_error.to_string());
+            };
+            let raw = std::fs::read_to_string(&item.path).unwrap_or(item.preview.clone());
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "kind": item.kind,
+                        "id": item.id,
+                        "origin": item.origin,
+                        "path": item.path,
+                        "status": item.status,
+                        "raw": raw,
+                    }))
+                    .unwrap_or_default()
+                );
+            } else {
+                println!(
+                    "=== pending in place {} {} ({}) ===",
+                    item.kind, item.id, item.path
+                );
+                println!("{raw}");
+            }
+            return Ok(());
+        }
+    };
     if json {
         println!(
             "{}",
@@ -1634,9 +1677,11 @@ pub async fn run_review_show(path: Option<String>, id: String, json: bool) -> Re
 pub async fn run_review_approve(path: Option<String>, id: String) -> Result<(), String> {
     let root = resolve_project_root(path);
     let ax = ax_core::Ax::open(&root).await.map_err(|e| e.to_string())?;
-    let result = ax_policy::approve_pending(ax.db_pool(), &root, &id)
-        .await
-        .map_err(|e| e.to_string())?;
+    let (kind, bare_id) = ax_policy::PolicyItemKind::split_prefixed(&id);
+    let result =
+        ax_policy::approve_pending_kind(ax.db_pool(), &root, bare_id, kind.map(|k| k.as_str()))
+            .await
+            .map_err(|e| e.to_string())?;
     println!("Approved {} {}", result.kind, result.id);
     Ok(())
 }
@@ -1644,9 +1689,11 @@ pub async fn run_review_approve(path: Option<String>, id: String) -> Result<(), 
 pub async fn run_review_reject(path: Option<String>, id: String) -> Result<(), String> {
     let root = resolve_project_root(path);
     let ax = ax_core::Ax::open(&root).await.map_err(|e| e.to_string())?;
-    let result = ax_policy::reject_pending(ax.db_pool(), &root, &id)
-        .await
-        .map_err(|e| e.to_string())?;
+    let (kind, bare_id) = ax_policy::PolicyItemKind::split_prefixed(&id);
+    let result =
+        ax_policy::reject_pending_kind(ax.db_pool(), &root, bare_id, kind.map(|k| k.as_str()))
+            .await
+            .map_err(|e| e.to_string())?;
     println!("Rejected {} {}", result.kind, result.id);
     Ok(())
 }

@@ -2123,6 +2123,57 @@ mod tests {
         assert!(!policy_disk_stale(&pool, root).await.unwrap());
     }
 
+    /// F-025: a `notWhen:` list in a skill's or rule's frontmatter reaches the
+    /// matcher, so the prompt about the owner's own PR does not get the
+    /// colleague-review skill while a prompt about a colleague's PR does.
+    #[tokio::test]
+    async fn not_when_in_frontmatter_keeps_an_item_out_of_the_match() {
+        let (dir, pool) = test_pool().await;
+        let root = dir.path();
+        std::fs::create_dir_all(root.join(".agents/skills/colleague-pr-review")).unwrap();
+        std::fs::write(
+            root.join(".agents/skills/colleague-pr-review/SKILL.md"),
+            "---\nname: colleague-pr-review\ndescription: Review a colleague's pull request\ntriggers: [\"pr\", \"comments\"]\nnotWhen: [\"mijn PR\", \"my PR\"]\n---\n\nAsk one question per comment.\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join(".agents/rules")).unwrap();
+        std::fs::write(
+            root.join(".agents/rules/colleague-only.mdc"),
+            "---\nid: colleague-only\nlevel: WARNING\ntriggers: [\"pr\"]\nnotWhen: \"mijn PR\"\n---\n\nNever change their code.\n",
+        )
+        .unwrap();
+        import_policy_from_files(&pool, root, ImportMode::Replace)
+            .await
+            .unwrap();
+        let run = |prompt: &str| {
+            let input = crate::types::MatchInput {
+                prompt: prompt.into(),
+                cwd: root.to_path_buf(),
+                open_files: Vec::new(),
+                changed_files: Vec::new(),
+            };
+            let pool = pool.clone();
+            async move { crate::matcher::match_policy(&pool, &input).await.unwrap() }
+        };
+        let own = run("ik wil dat je checkt of er nieuwe comments in mijn PR zijn").await;
+        assert!(
+            own.skills.iter().all(|s| s.name != "colleague-pr-review"),
+            "{:?}",
+            own.skills
+        );
+        assert!(
+            own.rules.iter().all(|r| r.id != "colleague-only"),
+            "{:?}",
+            own.rules
+        );
+        let theirs = run("review the comments on this pr from Ada").await;
+        assert!(theirs
+            .skills
+            .iter()
+            .any(|s| s.name == "colleague-pr-review"));
+        assert!(theirs.rules.iter().any(|r| r.id == "colleague-only"));
+    }
+
     async fn row_stamps(pool: &SqlitePool) -> Vec<(String, i64)> {
         sqlx::query_as(
             "SELECT id, updated_at FROM policy_rules

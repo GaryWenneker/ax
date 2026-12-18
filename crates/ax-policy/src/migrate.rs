@@ -82,8 +82,8 @@ pub struct MigrateApplyResult {
 ///
 /// Only files inside a policy folder count: the agents folder
 /// (`policy.agentsDir`, `.agents` by default), the legacy `.ax/policy`, and
-/// the IDE folders `.cursor/rules`, `.cursor/skills` and `.claude/skills` (at
-/// any depth, for monorepo members). Templates, fixtures and docs elsewhere
+/// the IDE folders `.cursor/rules`, `.cursor/skills`, `.claude/skills` and
+/// `.github/skills` (at any depth, for monorepo members). Templates, fixtures and docs elsewhere
 /// are ignored. Pending, inactive and private policy is reported as skipped
 /// and never imported. When two files share an id, the one from the
 /// higher-precedence folder wins (agents folder, then `.ax/policy`, then the
@@ -532,7 +532,11 @@ fn skill_folder_rank(rel: &str, agents: &str) -> Option<u8> {
     if let Some(nested) = under_folder(rel, ".cursor/skills/", true) {
         return Some(if nested { 4 } else { 2 });
     }
-    under_folder(rel, ".claude/skills/", true).map(|nested| if nested { 5 } else { 3 })
+    if let Some(nested) = under_folder(rel, ".claude/skills/", true) {
+        return Some(if nested { 5 } else { 3 });
+    }
+    // GitHub Copilot keeps repository skills in `.github/skills` (F-028).
+    under_folder(rel, ".github/skills/", true).map(|nested| if nested { 7 } else { 6 })
 }
 
 fn classify_source(rel_path: &str, agents: &str) -> String {
@@ -548,6 +552,8 @@ fn classify_source(rel_path: &str, agents: &str) -> String {
         "cursor-skills".into()
     } else if rel_path.contains(".claude/skills/") {
         "claude-skills".into()
+    } else if rel_path.contains(".github/skills/") {
+        "copilot-skills".into()
     } else if rel_path.ends_with(".mdc") {
         "discovered-rule".into()
     } else if rel_path.ends_with("SKILL.md") {
@@ -659,6 +665,42 @@ triggers: [test]
         let plan = scan_policy_candidates(dir.path());
         assert_eq!(plan.skills_found, 2);
         assert!(plan.candidates.iter().all(|c| !c.questions.is_empty()));
+    }
+
+    /// F-028: Copilot keeps repository skills in `.github/skills`; an agent
+    /// that names one must find it after migration.
+    #[test]
+    fn scan_finds_copilot_skills_in_github_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        write_skill(
+            dir.path(),
+            ".github/skills/agent-contract/SKILL.md",
+            "agent-contract",
+        );
+        write_skill(
+            dir.path(),
+            "packages/web/.github/skills/visual/SKILL.md",
+            "visual",
+        );
+        // The ax copy wins over the Copilot copy of the same name.
+        write_skill(dir.path(), ".agents/skills/shared/SKILL.md", "shared");
+        write_skill(dir.path(), ".github/skills/shared/SKILL.md", "shared");
+
+        let plan = scan_policy_candidates(dir.path());
+        let contract = plan
+            .candidates
+            .iter()
+            .find(|c| c.key == "skill:agent-contract")
+            .expect("the .github skill is a candidate");
+        assert_eq!(contract.source, "copilot-skills");
+        assert!(plan.candidates.iter().any(|c| c.key == "skill:visual"));
+        let shared: Vec<_> = plan
+            .candidates
+            .iter()
+            .filter(|c| c.key == "skill:shared")
+            .collect();
+        assert_eq!(shared.len(), 1);
+        assert_eq!(shared[0].source, "ax-policy");
     }
 
     #[test]

@@ -1668,7 +1668,7 @@
       ]
     },
     {
-      "answers": "one rule, skill or agent in full",
+      "answers": "one rule, skill or agent in full, or what waits for approval",
       "cli": null,
       "description": "Manage this project's own rules, skills and agents: get one (frontmatter + body), save (create or replace), set_enabled, or delete",
       "inputSchema": {
@@ -1679,7 +1679,10 @@
               "save",
               "set_enabled",
               "delete",
-              "import"
+              "import",
+              "pending",
+              "approve",
+              "reject"
             ],
             "type": "string"
           },
@@ -1696,7 +1699,7 @@
             "type": "boolean"
           },
           "id": {
-            "description": "Rule id, skill name or agent name (get, set_enabled, delete, import)",
+            "description": "Rule id, skill name or agent name (get, set_enabled, delete, import, approve, reject)",
             "type": "string"
           },
           "item": {
@@ -1716,6 +1719,7 @@
             "type": "object"
           },
           "kind": {
+            "description": "Required except for pending; approve and reject take rule or skill",
             "enum": [
               "rule",
               "skill",
@@ -1741,8 +1745,7 @@
           }
         },
         "required": [
-          "action",
-          "kind"
+          "action"
         ],
         "type": "object"
       },
@@ -1752,7 +1755,8 @@
       "kind": "fact",
       "name": "ax_policy_manage",
       "readActions": [
-        "get"
+        "get",
+        "pending"
       ]
     },
     {
