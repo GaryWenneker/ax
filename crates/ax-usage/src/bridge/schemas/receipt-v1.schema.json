@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ax.bridge/receipt-v1.schema.json",
+  "title": "ax.bridge receipt v1",
+  "description": "mailbox/receipts/<message_id>.<agent>.json: the receiving agent has read the message. One file per message per reader; never edited.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["protocol", "schema_version", "message_id", "agent", "read_at"],
+  "properties": {
+    "protocol": { "const": "ax.bridge.receipt" },
+    "schema_version": { "const": 1 },
+    "message_id": { "type": "string" },
+    "agent": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
+    "read_at": { "type": "string", "format": "date-time" },
+    "note": { "type": "string" }
+  }
+}

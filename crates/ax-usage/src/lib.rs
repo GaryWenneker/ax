@@ -4,6 +4,7 @@ mod activity;
 mod advice;
 pub mod agent_activity;
 mod background;
+pub mod bridge;
 mod budget;
 pub mod budget_limits;
 mod cache_status;

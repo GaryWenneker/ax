@@ -1,0 +1,101 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ax.bridge/message-v1.schema.json",
+  "title": "ax.bridge message v1",
+  "description": "One message between agents in mailbox/messages/<message_id>.json. Append-only: never edited after publication.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["protocol", "schema_version", "message_id", "thread_id", "sequence", "created_at", "from", "to", "type", "payload"],
+  "properties": {
+    "protocol": { "const": "ax.bridge" },
+    "schema_version": { "const": 1 },
+    "message_id": { "type": "string", "pattern": "^[a-z]+-[0-9]{8}T[0-9]{6}Z-[a-z0-9]{4,}$", "description": "<sender>-<UTC yyyyMMddTHHmmssZ>-<random>. Also the file name." },
+    "thread_id": { "type": "string", "pattern": "^[A-Za-z0-9._-]+$", "description": "Groups a conversation. A task thread uses the task id, for example T-001." },
+    "in_reply_to": { "type": "string", "description": "message_id this message answers." },
+    "sequence": { "type": "integer", "minimum": 0, "description": "Per sender, increases by 1 per message. Detects gaps." },
+    "created_at": { "type": "string", "format": "date-time" },
+    "from": { "$ref": "#/$defs/party" },
+    "to": { "$ref": "#/$defs/party" },
+    "type": {
+      "enum": ["hello", "task.request", "task.accept", "task.decline", "task.progress", "task.result", "task.fail", "task.cancel", "finding.report", "question.ask", "question.answer", "context.share", "handoff", "approval.grant", "approval.deny", "task.move"]
+    },
+    "priority": { "enum": ["P1", "P2", "P3"], "default": "P2" },
+    "requires_approval": { "type": "boolean", "default": false, "description": "true: the receiving agent needs the user's explicit approval before acting: in its own chat, or an approval.grant message from the user that references this message." },
+    "expires_at": { "type": "string", "format": "date-time" },
+    "project": {
+      "type": "object", "additionalProperties": false,
+      "properties": { "root": { "type": "string" }, "ax_project_id": { "type": "string" } }
+    },
+    "references": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "findings": { "type": "array", "items": { "type": "string", "pattern": "^F-[0-9]{3}$" } },
+        "tasks": { "type": "array", "items": { "type": "string", "pattern": "^T-[0-9]{3}$" } },
+        "files": { "type": "array", "items": { "type": "string" } },
+        "ax_sessions": { "type": "array", "items": { "type": "string" } },
+        "session_links": {
+          "type": "array",
+          "description": "Chats this message is about, with the IDE link that opens them. Without a link (unknown vendor or scheme) the app shows the badge unlinked.",
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["id"],
+            "properties": {
+              "id": { "type": "string", "description": "Full chat or session id as the IDE knows it" },
+              "link": { "type": "string", "pattern": "^(vscode|vscode-insiders|cursor|windsurf|code-oss)://[^\\s]+$", "description": "IDE open link, for example vscode://agents/agent-host-session/ahp-session/<id>" },
+              "vendor": { "type": "string", "description": "copilot-agents, vscode-copilot, copilot-cli, claude, cursor, codex, gemini" },
+              "label": { "type": "string" }
+            }
+          }
+        },
+        "ax_memories": { "type": "array", "items": { "type": "string" } },
+        "spec_id": { "type": "string" },
+        "plan_id": { "type": "string" },
+        "work_item": { "type": "string" },
+        "pull_request": { "type": "string" },
+        "commits": { "type": "array", "items": { "type": "string" } },
+        "urls": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "attachments": {
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["path", "sha256"],
+        "properties": {
+          "path": { "type": "string", "description": "Relative to the bridge root, normally mailbox/attachments/<message_id>/<file>." },
+          "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+          "media_type": { "type": "string" },
+          "description": { "type": "string" }
+        }
+      }
+    },
+    "payload": { "type": "object" }
+  },
+  "$defs": {
+    "party": {
+      "type": "object", "additionalProperties": false, "required": ["agent"],
+      "properties": {
+        "agent": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$", "description": "Registered in mailbox/agents.json, or 'any' (to only)." },
+        "host": { "type": "string" },
+        "ax_session": { "type": "string" }
+      }
+    },
+    "payloads": {
+      "description": "Required payload fields per type; validate.cjs enforces them.",
+      "hello": ["capabilities", "limits"],
+      "task.request": ["task_id", "title", "goal", "acceptance_criteria", "autonomy"],
+      "task.accept": ["task_id"],
+      "task.decline": ["task_id", "reason"],
+      "task.progress": ["task_id", "summary"],
+      "task.result": ["task_id", "status", "summary", "evidence"],
+      "task.fail": ["task_id", "reason"],
+      "task.cancel": ["task_id", "reason"],
+      "finding.report": ["finding_id", "title", "severity", "summary"],
+      "question.ask": ["question"],
+      "question.answer": ["answer"],
+      "context.share": ["summary"],
+      "handoff": ["summary", "next_steps"],
+      "approval.grant": ["message_id"],
+      "approval.deny": ["message_id", "reason"],
+      "task.move": ["task_id", "state"]
+    }
+  }
+}

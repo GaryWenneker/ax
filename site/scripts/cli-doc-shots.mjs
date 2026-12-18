@@ -6,7 +6,8 @@
  * A step is { args } (an ax command), { file, write? } (a file shown as `cat`), { setup } or
  * { args, dir } (an ax command in another folder under the temp work folder).
  */
-import { cpSync } from 'node:fs';
+import { cpSync, mkdirSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 
 const help = (words, show = 40) => ({
@@ -111,6 +112,45 @@ export function docShots({ path, work, project, repo }) {
     run('cli-track-list.png', 'ax track list', ['track', 'list'], { show: 24 }),
     run('cli-track-list-waiting.png', 'ax track list --own --waiting-office-hours 4', ['track', 'list', '--own', '--waiting-office-hours', '4']),
     run('cli-track-schema.png', 'ax tool ax_track --schema', ['tool', 'ax_track', '--schema'], { show: 40 }),
+    // Agent bridge (guides/bridge.md): a v1 folder imported, a task answered, state read, exported.
+    help(['bridge']),
+    {
+      name: 'cli-bridge-import.png', title: 'ax bridge import: a v1 bridge folder',
+      steps: [
+        { setup: () => writeV1Bridge(path, path.join(work, 'v1-bridge')) },
+        { args: ['bridge', 'import', '../v1-bridge'] },
+      ],
+    },
+    run('cli-bridge-inbox.png', 'ax bridge inbox', ['bridge', 'inbox', '--agent', 'claude']),
+    sh('cli-bridge-preflight.png', 'The inbox block in every preflight', 'AX_AGENT=claude ax preflight --prompt "charge late fees in cents" | sed -n \'/<ax_inbox/,/<\\/ax_inbox>/p\'',
+      ['sh', '-c', "AX_AGENT=claude ax preflight --prompt 'charge late fees in cents' | sed -n '/<ax_inbox/,/<\\/ax_inbox>/p'"]),
+    run('cli-bridge-read.png', 'ax bridge read: the next unread message, P1 first', ['bridge', 'read', '--agent', 'claude'], { show: 30 }),
+    {
+      name: 'cli-bridge-send.png', title: 'ax bridge send: accept, then a result with evidence',
+      steps: [
+        { args: ['bridge', 'send', '--agent', 'claude', '--to', 'copilot', '--type', 'task.accept', '--payload', '{"task_id":"T-001","plan":"Keep late fees in Cents; round once"}'] },
+        { args: ['bridge', 'send', '--agent', 'claude', '--to', 'copilot', '--type', 'task.result', '--attach', 'src/ledger.rs', '--payload', '{"task_id":"T-001","status":"done","summary":"Late fees are charged in cents","evidence":[{"kind":"test","ref":"cargo test late_fee","result":"3 passed"}]}'] },
+      ],
+    },
+    run('cli-bridge-thread.png', 'ax bridge thread T-001', ['bridge', 'thread', 'T-001']),
+    run('cli-bridge-tasks.png', 'ax bridge tasks', ['bridge', 'tasks']),
+    {
+      name: 'cli-bridge-findings.png', title: 'ax bridge findings: state from finding.status',
+      steps: [
+        { args: ['bridge', 'send', '--agent', 'claude', '--to', 'copilot', '--type', 'finding.status', '--payload', '{"finding_id":"F-001","state":"fixed","pull_request":"#42"}'] },
+        { args: ['bridge', 'findings'] },
+      ],
+    },
+    run('cli-bridge-refused.png', 'Approvals are refused to agents', ['bridge', 'send', '--agent', 'user', '--to', 'claude', '--type', 'approval.grant', '--payload', '{"message_id":"copilot-20261214T092000Z-t001"}'], { check: false }),
+    {
+      name: 'cli-bridge-export.png', title: 'ax bridge export: the v1 folder format',
+      steps: [
+        { args: ['bridge', 'export', '../bridge.zip'] },
+        { args: ['bridge', 'export', '../t001', '--thread', 'T-001'] },
+        { sh: ['ls', '-R', path.join(work, 't001', 'mailbox')], shown: 'ls -R ../t001/mailbox' },
+      ],
+    },
+    run('cli-bridge-schema.png', 'ax tool ax_bridge --schema', ['tool', 'ax_bridge', '--schema'], { show: 40 }),
     // Sessions (admin/memory-sessions.md): what a clean-up would change, without changing it.
     run('cli-sessions-repair-dry-run.png', 'ax sessions repair --dry-run', ['sessions', 'repair', '--dry-run', '--close-stale', '--drop-dangling'], { show: 24 }),
     // Agents (guides/remote-admin.md): agents found in Copilot's folders, imported into ax on a dry run.
@@ -122,4 +162,40 @@ export function docShots({ path, work, project, repo }) {
       ],
     },
   ];
+}
+
+/** A small v1 bridge folder: three agents, a finding, a task that needs approval and its approval. */
+function writeV1Bridge(path, root) {
+  const put = (rel, value) => {
+    const file = path.join(root, rel);
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, typeof value === 'string' ? value : `${JSON.stringify(value, null, 2)}\n`);
+  };
+  put('mailbox/agents.json', {
+    protocol: 'ax.bridge.agents', schema_version: 1, agents: [
+      { id: 'copilot', name: 'GitHub Copilot', ax_agent: 'copilot-cli' },
+      { id: 'claude', name: 'Claude Code', ax_agent: 'claude-code' },
+      { id: 'user', name: 'The owner' },
+    ],
+  });
+  const log = 'late fee 12.345 -> 12.34 (expected 12.35)\n';
+  put('mailbox/attachments/copilot-20261214T091500Z-f001/rounding.log', log);
+  const msg = (id, seq, at, from, to, type, payload, extra = {}) => put(`mailbox/messages/${id}.json`, {
+    protocol: 'ax.bridge', schema_version: 1, message_id: id, thread_id: extra.thread || payload.task_id || payload.finding_id || 'hello',
+    sequence: seq, created_at: at, from: { agent: from }, to: { agent: to }, type, priority: extra.priority || 'P2',
+    ...(extra.more || {}), payload,
+  });
+  msg('copilot-20261214T090000Z-h3l0', 0, '2026-12-14T09:00:00Z', 'copilot', 'any', 'hello',
+    { capabilities: ['ax CLI', 'Azure DevOps'], limits: ['no ax MCP'] });
+  msg('copilot-20261214T091500Z-f001', 1, '2026-12-14T09:15:00Z', 'copilot', 'claude', 'finding.report',
+    { finding_id: 'F-001', title: 'Late fee rounds to the wrong cent', severity: 'high', summary: 'Rounding happens per line instead of once.' },
+    { more: { attachments: [{ path: 'mailbox/attachments/copilot-20261214T091500Z-f001/rounding.log', sha256: createHash('sha256').update(log).digest('hex'), media_type: 'text/plain' }] } });
+  msg('copilot-20261214T092000Z-t001', 2, '2026-12-14T09:20:00Z', 'copilot', 'claude', 'task.request',
+    { task_id: 'T-001', title: 'Charge late fees in cents', goal: 'No rounding error on late fees', acceptance_criteria: ['cargo test late_fee passes'], autonomy: 'act_with_approval' },
+    { priority: 'P1', more: { references: { findings: ['F-001'] } } });
+  msg('user-20261214T093000Z-ok01', 0, '2026-12-14T09:30:00Z', 'user', 'claude', 'approval.grant',
+    { message_id: 'copilot-20261214T092000Z-t001', task_id: 'T-001', note: 'Go ahead' }, { thread: 'T-001' });
+  put('mailbox/receipts/copilot-20261214T090000Z-h3l0.claude.json', {
+    protocol: 'ax.bridge.receipt', schema_version: 1, message_id: 'copilot-20261214T090000Z-h3l0', agent: 'claude', read_at: '2026-12-14T09:05:00Z',
+  });
 }

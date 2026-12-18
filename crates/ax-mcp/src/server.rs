@@ -599,6 +599,11 @@ pub(crate) fn prepare_call_args(
     let args = with_chat(args, &conversation);
     let args = if matches!(name, "ax_preflight" | "ax_skill") {
         attach_policy_session(engine, args)
+    } else if name == "ax_bridge" {
+        // The bridge agent is the connection's client, never an argument.
+        let mut args = args;
+        args[crate::bridge_tool::CLIENT_ARG] = json!(engine.policy_sessions().client_name());
+        args
     } else {
         args
     };

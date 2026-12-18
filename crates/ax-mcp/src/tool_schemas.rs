@@ -246,6 +246,31 @@ pub(crate) fn extra_tools() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "ax_bridge",
+            "description": "Messages and tasks between agents (ax.bridge v2, in usage.db). You are the agent your MCP client name maps to. inbox lists your unread messages, P1 first; read returns one (default the next unread) and writes your receipt; ack writes receipts only; send validates and appends a message; thread, tasks and findings show state; export writes the v1 folder format (.zip or folder), import reads one. approval.grant, approval.deny and task.move are refused: only AX Admin writes approvals.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["send", "inbox", "read", "ack", "thread", "tasks", "findings", "export", "import"], "description": "Default inbox" },
+                    "to": { "type": "string", "description": "send: agent id, or any" },
+                    "type": { "type": "string", "description": "send: task.request, task.accept, task.progress, task.result, finding.report, finding.status, question.ask, context.share, ..." },
+                    "thread": { "type": "string", "description": "send, thread, export: thread id (a task's is its T-NNN)" },
+                    "payload": { "type": "object", "description": "send: the type's fields; task.request gets the next T-NNN when task_id is left out" },
+                    "priority": { "type": "string", "enum": ["P1", "P2", "P3"] },
+                    "inReplyTo": { "type": "string", "description": "send: message id answered" },
+                    "requiresApproval": { "type": "boolean" },
+                    "references": { "type": "object", "description": "send: v1 references (findings, tasks, files, commits, urls, ...)" },
+                    "attachments": { "type": "array", "items": { "type": "object", "properties": { "file": { "type": "string" }, "description": { "type": "string" } }, "required": ["file"] }, "description": "send: local files, at most 20 MB each" },
+                    "message": { "type": "string", "description": "read: message id or #seq" },
+                    "messages": { "type": "array", "items": { "type": "string" }, "description": "ack: message ids or #seq" },
+                    "all": { "type": "boolean", "description": "ack: every unread message" },
+                    "since": { "type": "number", "description": "export: only messages after this seq" },
+                    "target": { "type": "string", "description": "export: .zip or new folder" },
+                    "source": { "type": "string", "description": "import: v1 bridge root, mailbox folder or .zip" }
+                }
+            }
+        }),
+        json!({
             "name": "ax_settings",
             "description": "Read or change the project settings an admin manages: MCP output, context budget, timezone, review comment language, and the ship target branch, test runner, index scope and PR provider, the Command Center dashboard port, policy sync, review and default storage, the name of the rules folder (saving another name moves that folder on the server), and (read-only) the git repositories it found. get returns every value with its schema. set changes only the keys in values and writes nothing when one value is invalid.",
             "inputSchema": {

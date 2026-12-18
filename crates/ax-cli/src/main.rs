@@ -904,6 +904,19 @@ enum Commands {
         #[arg(long, help = "JSON output")]
         json: bool,
     },
+    /// Messages and tasks between agents (ax.bridge v2, as ax_bridge): send, inbox, read, ack, thread, tasks, findings, export, import
+    Bridge {
+        #[command(subcommand)]
+        command: commands::bridge::BridgeCommand,
+        #[arg(long, global = true, help = "JSON output")]
+        json: bool,
+        #[arg(
+            long,
+            global = true,
+            help = "The agent you are on the bridge (default: AX_AGENT)"
+        )]
+        agent: Option<String>,
+    },
     /// Offline event spool: status, list, inspect, validate, sync, retry, doctor, conflicts, resolve, prune
     Offline {
         #[command(subcommand)]
@@ -4278,6 +4291,11 @@ async fn async_main() {
                 json,
             } => commands::agent::run_optimize(path, json).await,
         },
+        Some(Commands::Bridge {
+            command,
+            json,
+            agent,
+        }) => commands::bridge::run(command, json, agent).await,
         Some(Commands::Offline { action }) => commands::offline::run(action).await,
         Some(Commands::Budget { action }) => match action {
             Some(BudgetAction::Plan { json }) => commands::budget_cmd::run_plan(json, None).await,
@@ -4861,6 +4879,7 @@ fn cli_command_name(cmd: &Option<Commands>) -> Option<String> {
         Some(Commands::Savings { .. }) => Some("savings".into()),
         Some(Commands::Pricing { .. }) => Some("pricing".into()),
         Some(Commands::Costs { .. }) => Some("costs".into()),
+        Some(Commands::Bridge { .. }) => Some("bridge".into()),
         Some(Commands::Offline { .. }) => Some("offline".into()),
         Some(Commands::Budget { .. }) => Some("budget".into()),
         Some(Commands::Agent { .. }) => Some("agent".into()),

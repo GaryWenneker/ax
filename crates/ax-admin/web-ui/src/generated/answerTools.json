@@ -200,6 +200,122 @@
       ]
     },
     {
+      "answers": "messages, tasks and findings between agents on the bridge",
+      "cli": "ax bridge",
+      "description": "Messages and tasks between agents (ax.bridge v2, in usage.db)",
+      "inputSchema": {
+        "properties": {
+          "action": {
+            "description": "Default inbox",
+            "enum": [
+              "send",
+              "inbox",
+              "read",
+              "ack",
+              "thread",
+              "tasks",
+              "findings",
+              "export",
+              "import"
+            ],
+            "type": "string"
+          },
+          "all": {
+            "description": "ack: every unread message",
+            "type": "boolean"
+          },
+          "attachments": {
+            "description": "send: local files, at most 20 MB each",
+            "items": {
+              "properties": {
+                "description": {
+                  "type": "string"
+                },
+                "file": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "file"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "inReplyTo": {
+            "description": "send: message id answered",
+            "type": "string"
+          },
+          "message": {
+            "description": "read: message id or #seq",
+            "type": "string"
+          },
+          "messages": {
+            "description": "ack: message ids or #seq",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "payload": {
+            "description": "send: the type's fields; task.request gets the next T-NNN when task_id is left out",
+            "type": "object"
+          },
+          "priority": {
+            "enum": [
+              "P1",
+              "P2",
+              "P3"
+            ],
+            "type": "string"
+          },
+          "references": {
+            "description": "send: v1 references (findings, tasks, files, commits, urls, ...)",
+            "type": "object"
+          },
+          "requiresApproval": {
+            "type": "boolean"
+          },
+          "since": {
+            "description": "export: only messages after this seq",
+            "type": "number"
+          },
+          "source": {
+            "description": "import: v1 bridge root, mailbox folder or .zip",
+            "type": "string"
+          },
+          "target": {
+            "description": "export: .zip or new folder",
+            "type": "string"
+          },
+          "thread": {
+            "description": "send, thread, export: thread id (a task's is its T-NNN)",
+            "type": "string"
+          },
+          "to": {
+            "description": "send: agent id, or any",
+            "type": "string"
+          },
+          "type": {
+            "description": "send: task.request, task.accept, task.progress, task.result, finding.report, finding.status, question.ask, context.share, ...",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "intents": [
+        "activity"
+      ],
+      "kind": "fact",
+      "name": "ax_bridge",
+      "readActions": [
+        "inbox",
+        "thread",
+        "tasks",
+        "findings"
+      ]
+    },
+    {
       "answers": "the budget decision and month-to-date spend",
       "cli": "ax budget",
       "description": "Local budget decision (allow, warn, or deny) with the stored settings and month-to-date spend",
