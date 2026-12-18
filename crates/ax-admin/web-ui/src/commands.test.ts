@@ -62,11 +62,11 @@ test('home folders are shortened for display on macOS and Linux only', () => {
 test('initCommands shows the keep, extra-ids, custom, import and team-policy variants', () => {
   const mac = MAC;
   assert.match(initCommands(mac, '/p', { profile: 'existing', workspace: false, ides: null, servePort: null }), /ax init \. --non-interactive --profile existing$/);
-  assert.match(initCommands(mac, '/p', { profile: 'recommended', workspace: false, ides: null, servePort: null, select: ['capture', ' old-coder '], sharedPolicy: '/team/policy' }), /--profile recommended --select capture,old-coder --shared-policy \/team\/policy$/);
+  assert.match(initCommands(mac, '/p', { profile: 'recommended', workspace: false, ides: null, servePort: null, select: ['capture', ' old-coder '], sharedPolicy: '/team/policy' }), /--with policy --profile recommended --select capture,old-coder --shared-policy \/team\/policy$/);
   const custom = initCommands(mac, '/p', { profile: 'custom', workspace: false, ides: null, servePort: null, select: ['capture'] });
-  assert.match(custom, /--non-interactive --select capture$/);
+  assert.match(custom, /--non-interactive --with policy --select capture$/);
   assert.doesNotMatch(custom, /--profile/);
-  assert.match(initCommands(mac, '/p', { profile: 'import', workspace: false, ides: null, servePort: null, importFile: '/sel.json', select: ['x'] }), /--non-interactive --import \/sel\.json$/);
+  assert.match(initCommands(mac, '/p', { profile: 'import', workspace: false, ides: null, servePort: null, importFile: '/sel.json', select: ['x'] }), /--non-interactive --with policy --import \/sel\.json$/);
 });
 
 test('initCommands starts in the folder, answers the IDE question and never forces', () => {
@@ -80,9 +80,11 @@ test('initCommands starts in the folder, answers the IDE question and never forc
   ].join('\n'));
   assert.ok(!text.includes('--force'));
   const kept = initCommands(mac, '/p', { profile: 'full', workspace: true, ides: null, servePort: 7444 }, true);
-  assert.equal(kept, 'cd "/p"\nax init . --non-interactive --profile full --workspace');
+  assert.equal(kept, 'cd "/p"\nax init . --non-interactive --with policy --profile full --workspace');
   const off = initCommands(mac, '/p', { profile: 'clean', workspace: false, ides: null, servePort: null, statusline: false });
-  assert.equal(off, 'cd "/p"\nax init . --non-interactive --profile clean --no-statusline');
+  assert.equal(off, 'cd "/p"\nax init . --non-interactive --profile clean');
+  const cli = initCommands(mac, '/p', { profile: 'clean', workspace: false, ides: null, servePort: null, mode: 'cli', extras: ['stacks', 'savings'], statusline: true });
+  assert.equal(cli, 'cd "/p"\nax init . --non-interactive --mode cli --with stacks,savings,statusline --profile clean');
   assert.match(initCommands(mac, '/p', { profile: 'clean', workspace: false, hooks: false, ides: null, servePort: null }), /--profile clean --no-hooks$/);
   const win = hostFrom({ os: 'windows', shell: 'powershell', home: 'C:\\Users\\a', axProgram: 'ax.exe', adminProgram: 'ax-admin.exe', separator: '\\' });
   const w = initCommands(win, 'C:\\work\\app', { profile: 'clean', workspace: false, ides: [], servePort: null });

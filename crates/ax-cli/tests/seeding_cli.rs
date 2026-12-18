@@ -247,3 +247,51 @@ fn a_dependency_is_refused_without_with_deps_on_the_machine() {
         "{machine}"
     );
 }
+
+fn saved_mode(p: &Project) -> Option<String> {
+    let text = std::fs::read_to_string(p.root.join("ax.json")).ok()?;
+    let v: Value = serde_json::from_str(&text).ok()?;
+    v["agents"]["mode"].as_str().map(str::to_string)
+}
+
+fn machine_rule(p: &Project, id: &str) -> bool {
+    p.home
+        .join(".ax/global_policy/rules")
+        .join(format!("{id}.mdc"))
+        .is_file()
+}
+
+#[test]
+fn init_installs_only_what_mcp_needs_and_no_machine_rule() {
+    let p = init(&[]);
+    assert_eq!(saved_mode(&p).as_deref(), Some("mcp"));
+    assert_eq!(files_under(&p.root.join(".agents")), 0);
+    assert!(
+        !machine_rule(&p, "policy-lives-in-ax"),
+        "a machine rule was written without being chosen"
+    );
+    assert_eq!(files_under(&p.home.join(".ax/global_policy/skills")), 0);
+}
+
+#[test]
+fn init_mode_cli_is_saved_and_kept_by_a_second_init() {
+    let p = init(&["--mode", "cli"]);
+    assert_eq!(saved_mode(&p).as_deref(), Some("cli"));
+    ok(&p, &["init", "--non-interactive"]);
+    assert_eq!(
+        saved_mode(&p).as_deref(),
+        Some("cli"),
+        "a re-init keeps the mode"
+    );
+    ok(&p, &["init", "--non-interactive", "--mode", "mcp"]);
+    assert_eq!(saved_mode(&p).as_deref(), Some("mcp"));
+}
+
+#[test]
+fn init_with_policy_installs_rules_and_skills_only_when_asked() {
+    let p = init(&["--with", "policy"]);
+    let on = enabled(&p);
+    assert!(on.contains(&"skill:startup".to_string()), "{on:?}");
+    assert!(files_under(&p.root.join(".agents")) > 0);
+    assert!(machine_rule(&p, "policy-lives-in-ax"));
+}

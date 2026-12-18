@@ -1002,11 +1002,15 @@ pub async fn run_test(path: Option<String>, json: bool, self_check: bool) -> Res
 
     if root.join(".cursor").is_dir() {
         let ide = ax_policy::sync_ide_bootstrap(&root, false).map_err(|e| e.to_string())?;
-        let cursor_ok = ide
-            .checks
-            .iter()
-            .any(|c| c.label.contains("ax.mdc") && c.ok);
-        check("bootstrap_cursor", cursor_ok, ".cursor/rules/ax.mdc OK");
+        match ide.checks.iter().find(|c| c.label.contains("ax.mdc")) {
+            Some(cursor) => check("bootstrap_cursor", cursor.ok, ".cursor/rules/ax.mdc OK"),
+            // Cursor is not one of the IDEs ax init connected: no bootstrap file is expected.
+            None => check(
+                "bootstrap_cursor",
+                true,
+                "skipped — Cursor is not connected to this project",
+            ),
+        }
     } else {
         check("bootstrap_cursor", true, "skipped — no .cursor folder");
     }

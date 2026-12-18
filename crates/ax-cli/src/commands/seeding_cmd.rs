@@ -19,9 +19,107 @@ use crate::ui::{dim, info_line, ok_line, warn_line};
 // ---------------------------------------------------------------------------
 // Arguments
 
+/// What `ax init` can add beside what MCP or CLI needs. Nothing by default.
+#[derive(clap::ValueEnum, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Extra {
+    /// Optional rules and skills (the seeding profile picker)
+    #[value(alias = "rules", alias = "skills")]
+    Policy,
+    /// Stack rules and skills for the languages and frameworks found
+    Stacks,
+    /// The Cursor savings hook and the import of the Claude and Cursor savings logs
+    Savings,
+    /// Claude Code's status line runs `ax statusline` (plan limits)
+    Statusline,
+}
+
+impl Extra {
+    pub const ALL: [Extra; 4] = [
+        Extra::Policy,
+        Extra::Stacks,
+        Extra::Savings,
+        Extra::Statusline,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Extra::Policy => "Rules and skills (choose a profile next)",
+            Extra::Stacks => "Stack rules and skills for the languages found",
+            Extra::Savings => "Cursor savings hook and savings log import (outside this folder)",
+            Extra::Statusline => "Claude Code status line (ax statusline, plan limits)",
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Extra::Policy => "policy",
+            Extra::Stacks => "stacks",
+            Extra::Savings => "savings",
+            Extra::Statusline => "statusline",
+        }
+    }
+}
+
+/// The extras `ax init` adds. `None`: an existing project, asked nothing, keeps
+/// what it has.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Extras {
+    pub chosen: Option<Vec<Extra>>,
+}
+
+impl Extras {
+    pub fn has(&self, extra: Extra) -> bool {
+        self.chosen.as_ref().is_some_and(|c| c.contains(&extra))
+    }
+
+    pub fn decided(&self) -> bool {
+        self.chosen.is_some()
+    }
+}
+
+/// How agents reach ax in this project: the hard choice `ax init` asks first.
+#[derive(clap::ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentMode {
+    /// The ax MCP server (the default)
+    Mcp,
+    /// The `ax` command only: instruction files and hooks, no MCP server
+    #[value(alias = "cli-only", alias = "cli_only")]
+    Cli,
+}
+
+impl AgentMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AgentMode::Mcp => "mcp",
+            AgentMode::Cli => "cli",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "mcp" => Some(AgentMode::Mcp),
+            "cli" | "cli-only" | "cli_only" => Some(AgentMode::Cli),
+            _ => None,
+        }
+    }
+}
+
 /// Skills and rules options of `ax init`.
 #[derive(Args, Debug, Clone, Default)]
 pub struct InitSeeding {
+    /// How agents use ax: mcp (the MCP server, default) or cli (the ax command only, no MCP server)
+    #[arg(long, value_enum, value_name = "MODE")]
+    pub mode: Option<AgentMode>,
+    /// Extras beside what MCP or CLI needs (comma-separated): policy (rules and skills),
+    /// stacks, savings (the Cursor savings hook and log import), statusline (Claude Code
+    /// status line). Off by default; asked on a terminal
+    #[arg(
+        long = "with",
+        value_enum,
+        value_name = "EXTRAS",
+        value_delimiter = ','
+    )]
+    pub with: Vec<Extra>,
     /// Start with no optional skills or rules (the default for a new project)
     #[arg(long, conflicts_with_all = ["profile", "select", "import"])]
     pub clean: bool,
@@ -49,6 +147,120 @@ impl InitSeeding {
     fn given(&self) -> bool {
         self.clean || self.profile.is_some() || !self.select.is_empty() || self.import.is_some()
     }
+
+    /// The options themselves ask for rules or skills (`--clean` does not).
+    fn asks_for_policy(&self) -> bool {
+        self.with.contains(&Extra::Policy)
+            || self.profile.as_deref().is_some_and(|p| {
+                !p.eq_ignore_ascii_case(Profile::Clean.as_str())
+                    && !p.eq_ignore_ascii_case(Profile::Existing.as_str())
+            })
+            || !self.select.is_empty()
+            || self.import.is_some()
+    }
+}
+
+/// What `ax init` adds beside what MCP or CLI needs. Options decide first; an
+/// existing project without options is asked nothing and keeps what it has; a
+/// new project on a terminal is asked one question that defaults to no, and
+/// gets nothing without a terminal.
+pub fn extras_for_init(
+    options: &InitSeeding,
+    interactive: bool,
+    already_initialized: bool,
+) -> Result<Extras, String> {
+    let mut chosen: Vec<Extra> = options.with.clone();
+    if options.asks_for_policy() && !chosen.contains(&Extra::Policy) {
+        chosen.push(Extra::Policy);
+    }
+    if !chosen.is_empty() || options.clean {
+        return Ok(Extras {
+            chosen: Some(chosen),
+        });
+    }
+    if already_initialized && options.profile.is_none() {
+        return Ok(Extras { chosen: None });
+    }
+    if interactive && !options.non_interactive && is_terminal() {
+        println!(
+            "{}",
+            info_line("ax now has what MCP or CLI needs. Add extras: rules, skills, stacks, savings hook or status line?")
+        );
+        let yes = dialoguer::Confirm::new()
+            .with_prompt("Add extras")
+            .default(false)
+            .interact_opt()
+            .map_err(|e| e.to_string())?
+            .unwrap_or(false);
+        if !yes {
+            return Ok(Extras {
+                chosen: Some(Vec::new()),
+            });
+        }
+        let items: Vec<MenuItem> = Extra::ALL
+            .iter()
+            .map(|e| MenuItem {
+                group: "Extras".into(),
+                id: e.id().into(),
+                note: e.label().into(),
+            })
+            .collect();
+        let mut checked = vec![false; items.len()];
+        prompt_menu(&mut checked, &items)?;
+        return Ok(Extras {
+            chosen: Some(
+                Extra::ALL
+                    .iter()
+                    .zip(checked)
+                    .filter(|(_, on)| *on)
+                    .map(|(e, _)| *e)
+                    .collect(),
+            ),
+        });
+    }
+    Ok(Extras {
+        chosen: Some(Vec::new()),
+    })
+}
+
+/// The hard choice: MCP server or CLI only. An option wins, then the saved
+/// mode of an existing project; a new project on a terminal is asked, and
+/// without a terminal it gets MCP.
+pub fn agent_mode_for_init(
+    root: &Path,
+    options: &InitSeeding,
+    interactive: bool,
+) -> Result<AgentMode, String> {
+    if let Some(mode) = options.mode {
+        return Ok(mode);
+    }
+    if let Some(saved) = ax_policy::read_project_agent_mode(root).and_then(|m| AgentMode::parse(&m))
+    {
+        return Ok(saved);
+    }
+    if interactive && !options.non_interactive && is_terminal() {
+        println!("{}", info_line("How will your agents use ax?"));
+        println!(
+            "  {}",
+            dim("Only what that needs is installed. Rules and skills are a separate question.")
+        );
+        let items = [
+            "MCP       the ax MCP server (recommended)",
+            "CLI only  the ax command, instruction files and hooks; no MCP server",
+        ];
+        let choice = dialoguer::Select::new()
+            .items(items)
+            .default(0)
+            .interact_opt()
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "ax init cancelled".to_string())?;
+        return Ok(if choice == 1 {
+            AgentMode::Cli
+        } else {
+            AgentMode::Mcp
+        });
+    }
+    Ok(AgentMode::Mcp)
 }
 
 #[derive(Args, Debug, Clone, Default)]
@@ -166,14 +378,23 @@ pub fn configure_for_init(
     options: &InitSeeding,
     interactive: bool,
     already_initialized: bool,
+    extras: &Extras,
 ) -> Result<ApplyReport, String> {
+    let opted_in = extras.chosen.as_ref().map(|c| c.contains(&Extra::Policy));
     let target = Target::project(root);
     let request = if options.given() {
         Some(init_request(options, target.scope())?)
+    } else if opted_in.is_none() {
+        None
+    } else if opted_in == Some(true) && interactive && !options.non_interactive && is_terminal() {
+        pick(&target, already_initialized)?
+    } else if opted_in == Some(true) {
+        Some(Request {
+            profile: Some(Profile::Recommended.as_str().into()),
+            ..Default::default()
+        })
     } else if already_initialized {
         None
-    } else if interactive && !options.non_interactive && is_terminal() {
-        pick(&target, false)?
     } else {
         Some(Request {
             profile: Some(Profile::Clean.as_str().into()),

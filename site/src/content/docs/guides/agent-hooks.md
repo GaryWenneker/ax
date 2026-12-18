@@ -129,7 +129,7 @@ The same install adds the `ax` server to `~/.copilot/mcp-config.json`, so a Copi
 | Hooks | `~/.claude/settings.json` (VS Code), `~/.copilot/hooks/ax.json` (CLI) | see above |
 | Instructions | `~/.copilot/instructions/ax.instructions.md` | start with `ax_preflight`; make rules, skills and agents in ax; keep memories in ax. A file without ax's marker line is yours and stays |
 | Skills location | `~/.agents/skills/<name>/`, `.github/skills/<name>/` | written by ax from the ax copy for skills with `exportTo: [copilot]`; see [Policy lives in ax](/guides/policy-engine/#policy-lives-in-ax) |
-| Machine rules | `~/.ax/global_policy/rules/` | `policy-lives-in-ax` always, `ax-only-memory` when Copilot is used here |
+| Machine rules | `~/.ax/global_policy/rules/` | `policy-lives-in-ax`, and `ax-only-memory` when Copilot is used here, after `ax init --with policy` (no rule otherwise) |
 | MCP server for chats without a workspace (opt-in) | the VS Code user `mcp.json` | `ax install --target vscode-user`; such a chat gets the [projectless preflight](/reference/cli/#ax-preflight) |
 
 ```bash
