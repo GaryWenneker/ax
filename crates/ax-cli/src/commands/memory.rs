@@ -680,6 +680,36 @@ pub fn recall_period_end(since: Option<&str>) -> Option<i64> {
     ax_memory::named_period(text, now_ms()).map(|(_, end)| end)
 }
 
+/// `ax recall --kind <k> --all`: every memory of one kind, unranked and
+/// uncapped (`ax_recall` `all`).
+pub async fn run_recall_all(kind: &str, json: bool) -> Result<(), String> {
+    let root = resolve_project_root(None);
+    let ax = ax_core::Ax::open(&root).await.map_err(|e| e.to_string())?;
+    let found = ax_memory::all_of_kind(ax.db_pool(), kind)
+        .await
+        .map_err(|e| e.to_string())?;
+    if json {
+        let mut matches = ax_memory::matches_with_origin(ax.db_pool(), &found)
+            .await
+            .map_err(|e| e.to_string())?;
+        ax_usage::fill_origins(&root, &mut matches).await;
+        println!(
+            "{}",
+            serde_json::json!({ "matches": matches, "count": found.len(), "cues": [] })
+        );
+        return Ok(());
+    }
+    if found.is_empty() {
+        println!("No memories of kind \"{kind}\".");
+        return Ok(());
+    }
+    println!("{} memories of kind \"{kind}\":\n", found.len());
+    for m in &found {
+        println!("  {}  {}", m.memory.id, m.memory.title);
+    }
+    Ok(())
+}
+
 pub async fn run_recall(
     query: Option<String>,
     cue: Option<String>,

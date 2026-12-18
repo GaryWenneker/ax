@@ -319,6 +319,12 @@ enum Commands {
         kind: Option<String>,
         #[arg(
             long,
+            requires = "kind",
+            help = "With --kind: every memory of that kind, unranked and uncapped. Same as ax_recall all."
+        )]
+        all: bool,
+        #[arg(
+            long,
             help = "Only memories from this date (YYYY-MM-DD), period (\"last week\", \"gisteren\") or Unix ms. Same as ax_recall since."
         )]
         since: Option<String>,
@@ -3187,11 +3193,16 @@ async fn async_main() {
             file,
             symbol,
             kind,
+            all,
             since,
             until,
             as_of,
             json,
-        }) => {
+        }) => 'recall: {
+            if all {
+                let kind = kind.clone().unwrap_or_default();
+                break 'recall commands::memory::run_recall_all(&kind, json).await;
+            }
             let bounds = commands::memory::recall_bound(since.as_deref(), true).and_then(|from| {
                 let to = match (as_of, until.as_deref()) {
                     (Some(ms), _) => Some(ms),

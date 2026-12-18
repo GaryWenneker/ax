@@ -808,17 +808,18 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_recall",
-            "description": "Fetch a memory by exact cue before explore (cue). Free text is the fallback (query). depth=archive searches old turns and engrams and is not injected by preflight. id returns the full body and its cues.",
+            "description": "Fetch a memory by exact cue first (cue); free text (query) is the fallback. depth=archive: old turns and engrams, not injected. id: full body and cues.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "query": { "type": "string" },
                     "cue": { "type": "string", "description": "Exact trigger, title, or tag. CLI: --cue" },
                     "id": { "type": "string", "description": "Stable memory ID for a complete body and its cues. CLI: --id" },
-                    "depth": { "type": "string", "enum": ["hot", "archive", "backup"], "description": "hot skips the archive. archive is only the archive. backup searches snapshots. CLI: --depth" },
+                    "depth": { "type": "string", "enum": ["hot", "archive", "backup"], "description": "hot skips the archive; archive is only it; backup: snapshots" },
                     "limit": { "type": "number" },
                     "files": { "type": "array", "items": { "type": "string" }, "description": "Open files that boost a memory naming them" },
-                    "countText": { "type": "string", "description": "Not a search: counts memories holding this exact text" },
+                    "countText": { "type": "string", "description": "Counts memories holding this exact text" },
+                    "all": { "type": "boolean", "description": "With kind: all of it, uncapped" },
                     "since": { "type": "string", "description": "Date or period" },
                     "until": { "type": "string" },
                     "fromSession": { "type": "string" }

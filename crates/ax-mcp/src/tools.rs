@@ -4224,6 +4224,46 @@ async fn recall(ax: &mut Ax, params: Value) -> Result<Value, String> {
         limit,
     };
     let filter = memory_filter_from_params(&params);
+    // `all` with a kind lists every memory of that kind, unranked and without
+    // the recall cap (T-012: a full dedupe pass needs all of them).
+    let all = params.get("all").and_then(Value::as_bool).unwrap_or(false);
+    if all {
+        let kind = filter
+            .kind
+            .clone()
+            .ok_or("all needs kind: every memory of one kind")?;
+        let found = ax_memory::all_of_kind(ax.db_pool(), &kind)
+            .await
+            .map_err(|e| e.to_string())?;
+        let text = if found.is_empty() {
+            format!("No memories of kind '{kind}'.")
+        } else {
+            format!(
+                "{} memories of kind '{kind}':\n{}",
+                found.len(),
+                found
+                    .iter()
+                    .map(|m| format!("- {} [{}]", m.memory.title, m.memory.id))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            )
+        };
+        let mut matches = ax_memory::matches_with_origin(ax.db_pool(), &found)
+            .await
+            .map_err(|e| e.to_string())?;
+        for (value, hit) in matches.iter_mut().zip(found.iter()) {
+            if let Some(object) = value.as_object_mut() {
+                object.insert("title".into(), json!(hit.memory.title));
+                object.insert("createdAt".into(), json!(hit.memory.created_at));
+            }
+        }
+        return Ok(json!({
+            "matches": matches,
+            "count": found.len(),
+            "cues": [],
+            "inject": text,
+        }));
+    }
     // Without a query, a session or a turn to list the memories of is enough.
     if request.id.as_deref().unwrap_or("").is_empty()
         && request.cue.as_deref().unwrap_or("").is_empty()

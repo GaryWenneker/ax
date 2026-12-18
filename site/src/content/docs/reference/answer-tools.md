@@ -48,7 +48,7 @@ Every MCP tool is also on the command line as `ax tool <name> --args '<json>'`; 
 |---|---|---|---|---|
 | `ax_memory_manage` | the memories in the vault, one by one | list, get | `ax memory`, `ax tool ax_memory_manage` | `action`*, `body`, `enabled`, `fromSession`, `id`, `idleDays`, `kind`, `limit`, `offset`, `scope`, `tags`, `text`, `title` |
 | `ax_neural_search` | memories and code found by meaning | — | `ax tool ax_neural_search` | `query` |
-| `ax_recall` | decisions, fixes, lessons and memories | — | `ax recall`, `ax tool ax_recall` | `countText`, `cue`, `depth`, `files`, `fromSession`, `id`, `limit`, `query`, `since`, `until` |
+| `ax_recall` | decisions, fixes, lessons and memories | — | `ax recall`, `ax tool ax_recall` | `all`, `countText`, `cue`, `depth`, `files`, `fromSession`, `id`, `limit`, `query`, `since`, `until` |
 
 ## notes
 
