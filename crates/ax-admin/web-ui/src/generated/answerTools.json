@@ -1813,11 +1813,15 @@
     {
       "answers": "decisions, fixes, lessons and memories",
       "cli": "ax recall",
-      "description": "Fetch a memory by exact cue before explore (cue)",
+      "description": "Fetch a memory by exact cue first (cue); free text (query) is the fallback",
       "inputSchema": {
         "properties": {
+          "all": {
+            "description": "With kind: all of it, uncapped",
+            "type": "boolean"
+          },
           "countText": {
-            "description": "Not a search: counts memories holding this exact text",
+            "description": "Counts memories holding this exact text",
             "type": "string"
           },
           "cue": {
@@ -1825,7 +1829,7 @@
             "type": "string"
           },
           "depth": {
-            "description": "hot skips the archive. archive is only the archive. backup searches snapshots. CLI: --depth",
+            "description": "hot skips the archive; archive is only it; backup: snapshots",
             "enum": [
               "hot",
               "archive",

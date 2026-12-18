@@ -661,6 +661,8 @@ Exact cue, id, or free-text search. `--cue` and `--id` see every tier, including
 | `--turn` | string | — | Only memories of this turn. With `--session` it needs no query |
 | `--file` | string | — | Only memories that name this file. Without a query it lists the turns that changed it, newest first (`--kind` lists another kind) |
 | `--symbol` | string | — | Only memories that name this symbol word for word |
+| `--kind` | string | — | Only memories of this kind, for example `decision` |
+| `--all` | flag | — | With `--kind`: every memory of that kind, newest first, unranked and without `--limit`'s cap. For a full dedupe pass or an export. Same as `ax_recall` `all` |
 | `--since` / `--until` | date, period or epoch ms | — | Only memories written in this period: every one of them that holds the query's words, up to `--limit`. A date (`YYYY-MM-DD`) or a period in English or Dutch (`yesterday`, `vorige week`, `last 3 days`); see [periods](#periods) |
 | `--json` | flag | — | JSON output (`matches` with `sessionId` and `turnId` where known, `cues`) |
 
@@ -677,6 +679,7 @@ ax recall "old graph change" --depth archive
 ax recall "lock" --since "vorige week"
 ax recall "purged phrase" --depth backup
 ax recall --file src/ledger.rs --json
+ax recall --kind decision --all --json
 ax recall f9ab242fa34f66d9a0ccc1bc0b5eb203112671ba
 ```
 
