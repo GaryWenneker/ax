@@ -56,6 +56,7 @@ pub const CORE_TOOLS: &[&str] = &[
     "ax_history",
     "ax_project_memory",
     "ax_artifact",
+    "ax_track",
     "ax_expand",
     "ax_stash",
     "ax_cache_status",

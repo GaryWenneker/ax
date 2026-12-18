@@ -1205,6 +1205,7 @@ mod tests {
                 body: "1. Tag".into(),
                 session: Some("s-1".into()),
                 slug: String::new(),
+                attachments: Vec::new(),
             },
         )
         .unwrap();

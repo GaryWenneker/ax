@@ -58,6 +58,85 @@ fn page(params: &Value) -> (usize, usize) {
     (limit, offset)
 }
 
+/// Bytes an `attachment` fetch returns inline (base64) at most.
+const INLINE_ATTACHMENT_BYTES: u64 = 5 * 1024 * 1024;
+
+/// The `attachments` argument: `[{path, name?}]` (a file on this machine) or
+/// `[{name, dataBase64}]` (bytes, the only form remote callers may send).
+fn attachments_of(params: &Value, root: &Path) -> Result<Vec<artifacts::NewAttachment>, String> {
+    use base64::Engine as _;
+    let Some(list) = params.get("attachments") else {
+        return Ok(Vec::new());
+    };
+    let list = list
+        .as_array()
+        .ok_or("attachments is a list of {path} or {name, dataBase64}")?;
+    let mut out = Vec::new();
+    for item in list {
+        let (name, path, data) = match item {
+            Value::String(path) => (None, Some(path.as_str()), None),
+            Value::Object(_) => (
+                item.get("name").and_then(Value::as_str),
+                item.get("path").and_then(Value::as_str),
+                item.get("dataBase64").and_then(Value::as_str),
+            ),
+            _ => return Err("attachments is a list of {path} or {name, dataBase64}".into()),
+        };
+        let source = match (path, data) {
+            (Some(path), None) => {
+                let path = Path::new(path);
+                artifacts::AttachmentSource::Path(if path.is_absolute() {
+                    path.to_path_buf()
+                } else {
+                    root.join(path)
+                })
+            }
+            (None, Some(data)) => artifacts::AttachmentSource::Bytes(
+                base64::engine::general_purpose::STANDARD
+                    .decode(data.trim())
+                    .map_err(|e| {
+                        format!(
+                            "attachment {}: dataBase64 is not base64: {e}",
+                            name.unwrap_or("?")
+                        )
+                    })?,
+            ),
+            _ => return Err("each attachment gives path or dataBase64 (with name)".into()),
+        };
+        out.push(artifacts::NewAttachment {
+            name: name.map(str::to_string),
+            source,
+        });
+    }
+    Ok(out)
+}
+
+/// Whether an `ax_artifact` call names a file on the server (`attachments[].path`).
+pub fn attachments_name_paths(params: &Value) -> bool {
+    params
+        .get("attachments")
+        .and_then(Value::as_array)
+        .is_some_and(|list| {
+            list.iter()
+                .any(|a| a.is_string() || a.get("path").is_some())
+        })
+}
+
+fn attachment_lines(list: &[artifacts::Attachment]) -> String {
+    list.iter()
+        .map(|a| {
+            format!(
+                "- {} ({}, {} bytes, sha256 {})",
+                a.name,
+                a.mime,
+                a.size,
+                &a.sha256[..12.min(a.sha256.len())]
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn meta_json(m: &artifacts::ArtifactMeta) -> Value {
     serde_json::to_value(m).unwrap_or(Value::Null)
 }
@@ -108,8 +187,13 @@ pub fn artifact_call(root: &Path, params: &Value) -> Result<Value, String> {
                 ));
             }
             for m in &rows {
+                let files = m
+                    .versions
+                    .iter()
+                    .find(|v| v.version == m.latest)
+                    .map_or(0, |v| v.attachments.len());
                 listing.push_str(&format!(
-                    "- {} \"{}\" ({}, v{}, updated {}){}\n",
+                    "- {} \"{}\" ({}, v{}, updated {}){}{}\n",
                     m.slug,
                     m.title,
                     m.kind,
@@ -119,6 +203,11 @@ pub fn artifact_call(root: &Path, params: &Value) -> Result<Value, String> {
                         String::new()
                     } else {
                         format!(", topic {}", m.topic)
+                    },
+                    if files == 0 {
+                        String::new()
+                    } else {
+                        format!(", {files} attachment(s)")
                     }
                 ));
             }
@@ -154,12 +243,45 @@ pub fn artifact_call(root: &Path, params: &Value) -> Result<Value, String> {
         "get" => {
             need_slug()?;
             let got = artifacts::get(root, &slug, number(params, "version")?)?;
+            let mut text = format!("# {} (v{} of {}, {})\n\n{}", got.meta.title, got.version, got.meta.latest, got.meta.kind, got.body);
+            if !got.attachments.is_empty() {
+                text.push_str(&format!(
+                    "\n\nAttachments (action=attachment, name):\n{}",
+                    attachment_lines(&got.attachments)
+                ));
+            }
             Ok(json!({
-                "text": format!("# {} (v{} of {}, {})\n\n{}", got.meta.title, got.version, got.meta.latest, got.meta.kind, got.body),
+                "text": text,
                 "artifact": meta_json(&got.meta),
                 "version": got.version,
                 "body": got.body,
+                "attachments": got.attachments,
             }))
+        }
+        "attachment" => {
+            need_slug()?;
+            let name = text(params, "name");
+            if name.trim().is_empty() {
+                return Err("give name: the attachment, as get lists it".into());
+            }
+            let (found, path) = artifacts::attachment(root, &slug, &name, number(params, "version")?)?;
+            let mut value = json!({
+                "text": format!("{} of {}: {} bytes, {}, sha256 {}, at {}", found.name, slug, found.size, found.mime, found.sha256, path.display()),
+                "attachment": found,
+                "path": path.display().to_string(),
+            });
+            if params.get("base64").and_then(Value::as_bool) == Some(true) {
+                use base64::Engine as _;
+                if found.size > INLINE_ATTACHMENT_BYTES {
+                    return Err(format!(
+                        "{} is {} bytes; base64 returns at most {INLINE_ATTACHMENT_BYTES}",
+                        found.name, found.size
+                    ));
+                }
+                let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+                value["dataBase64"] = json!(base64::engine::general_purpose::STANDARD.encode(bytes));
+            }
+            Ok(value)
         }
         "create" => {
             let meta = artifacts::create(
@@ -171,6 +293,7 @@ pub fn artifact_call(root: &Path, params: &Value) -> Result<Value, String> {
                     body: text(params, "body"),
                     session: session_of(params),
                     slug: slug.clone(),
+                    attachments: attachments_of(params, root)?,
                 },
             )?;
             Ok(json!({
@@ -191,6 +314,12 @@ pub fn artifact_call(root: &Path, params: &Value) -> Result<Value, String> {
                     title: opt_text(params, "title"),
                     topic: opt_text(params, "topic"),
                     kind: opt_text(params, "kind"),
+                    attachments: attachments_of(params, root)?,
+                    remove_attachments: params
+                        .get("removeAttachments")
+                        .and_then(Value::as_array)
+                        .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                        .unwrap_or_default(),
                 },
             )?;
             let said = if meta.latest == before {
@@ -227,14 +356,21 @@ pub fn artifact_call(root: &Path, params: &Value) -> Result<Value, String> {
         }
         "delete" => {
             need_slug()?;
-            let gone = artifacts::delete(root, &slug)?;
-            Ok(json!({
-                "text": if gone { format!("Deleted artifact {slug} with every version.") } else { format!("No artifact \"{slug}\".") },
-                "deleted": gone,
-            }))
+            let gone = artifacts::delete_report(root, &slug)?;
+            let text = if !gone.deleted {
+                format!("No artifact \"{slug}\".")
+            } else if gone.kept.is_empty() {
+                format!("Deleted artifact {slug} with every version and attachment.")
+            } else {
+                format!(
+                    "Deleted artifact {slug} with every version and attachment; kept what ax did not write: {}.",
+                    gone.kept.join(", ")
+                )
+            };
+            Ok(json!({ "text": text, "deleted": gone.deleted, "kept": gone.kept }))
         }
         other => Err(format!(
-            "unknown action {other}: list, search, get, create, update, diff, restore or delete"
+            "unknown action {other}: list, search, get, attachment, create, update, diff, restore or delete"
         )),
     }
 }
@@ -842,6 +978,78 @@ mod tests {
         assert_eq!(restored["artifact"]["latest"], 3);
         assert!(artifact_call(root, &json!({"action":"get"})).is_err());
         assert!(artifact_call(root, &json!({"action":"nope"})).is_err());
+    }
+
+    #[test]
+    fn artifact_attachments_by_path_and_base64_are_listed_and_fetched() {
+        use base64::Engine as _;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("shot.png"), b"PNG").unwrap();
+        let created = artifact_call(
+            root,
+            &json!({"action":"create","title":"Visual proof","body":"# Proof","attachments":[
+                {"path":"shot.png"},
+                {"name":"sheet.html","dataBase64": base64::engine::general_purpose::STANDARD.encode("<p>x</p>")}
+            ]}),
+        )
+        .unwrap();
+        let v1 = &created["artifact"]["versions"][0]["attachments"];
+        assert_eq!(v1.as_array().unwrap().len(), 2);
+        let listed = artifact_call(root, &json!({"action":"list"})).unwrap();
+        assert!(
+            listed["text"].as_str().unwrap().contains("2 attachment(s)"),
+            "{listed}"
+        );
+        let got = artifact_call(root, &json!({"action":"get","slug":"visual-proof"})).unwrap();
+        assert!(
+            got["text"]
+                .as_str()
+                .unwrap()
+                .contains("shot.png (image/png, 3 bytes"),
+            "{got}"
+        );
+        let fetched = artifact_call(
+            root,
+            &json!({"action":"attachment","slug":"visual-proof","name":"sheet.html","base64":true}),
+        )
+        .unwrap();
+        assert_eq!(fetched["attachment"]["mime"], "text/html");
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(fetched["dataBase64"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(bytes, b"<p>x</p>");
+        // Only the attachments change: the text stays.
+        let updated = artifact_call(
+            root,
+            &json!({"action":"update","slug":"visual-proof","removeAttachments":["sheet.html"]}),
+        )
+        .unwrap();
+        assert_eq!(updated["artifact"]["latest"], 2);
+        let got = artifact_call(root, &json!({"action":"get","slug":"visual-proof"})).unwrap();
+        assert_eq!(got["body"], "# Proof");
+        assert_eq!(got["attachments"].as_array().unwrap().len(), 1);
+        // Delete leaves a folder made by hand.
+        let assets = root.join(".ax/artifacts/visual-proof/assets");
+        std::fs::create_dir_all(&assets).unwrap();
+        std::fs::write(assets.join("a.png"), b"x").unwrap();
+        let gone = artifact_call(root, &json!({"action":"delete","slug":"visual-proof"})).unwrap();
+        assert_eq!(gone["kept"], json!(["assets"]));
+        assert!(assets.join("a.png").is_file());
+    }
+
+    #[test]
+    fn a_path_attachment_is_recognised_for_the_remote_refusal() {
+        assert!(attachments_name_paths(
+            &json!({"attachments":[{"path":"/etc/hosts"}]})
+        ));
+        assert!(attachments_name_paths(
+            &json!({"attachments":["/etc/hosts"]})
+        ));
+        assert!(!attachments_name_paths(
+            &json!({"attachments":[{"name":"a","dataBase64":"eA=="}]})
+        ));
+        assert!(!attachments_name_paths(&json!({"action":"list"})));
     }
 
     #[tokio::test]

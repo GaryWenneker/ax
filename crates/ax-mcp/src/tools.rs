@@ -285,6 +285,27 @@ impl ToolHandler {
                 .await?;
                 Ok(json!({ "text": text }))
             }
+            "ax_track" => {
+                let session = params
+                    .get(CHAT_ARG)
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| ax_usage::session_from_args(&params));
+                let writer = ax_usage::tracker::Writer {
+                    session,
+                    turn: params
+                        .get("turn")
+                        .and_then(Value::as_str)
+                        .filter(|t| !t.trim().is_empty())
+                        .map(str::to_string),
+                    agent: params
+                        .get("agent")
+                        .and_then(Value::as_str)
+                        .filter(|t| !t.trim().is_empty())
+                        .map(str::to_string),
+                };
+                ax_usage::tracker::track_call(ax.project_root(), &params, writer).await
+            }
             "ax_durable" => {
                 let conversation = chat_of(&params);
                 let text =
@@ -2442,6 +2463,19 @@ async fn preflight_as(
         )
         .await;
         stages.lap("earlier_work");
+
+        // One line for tracked PRs and work items the prompt names, with their age.
+        if let Some(line) = ax_usage::tracker::pointer(
+            ax.project_root(),
+            params.get("prompt").and_then(Value::as_str).unwrap_or(""),
+        )
+        .await
+        {
+            if !inject.is_empty() {
+                inject.push('\n');
+            }
+            inject.push_str(&format!("<ax_tracker>{line}</ax_tracker>"));
+        }
 
         let chat = chat_of(&params);
         let spec_text =

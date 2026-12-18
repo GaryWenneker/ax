@@ -246,6 +246,13 @@ pub const CATALOG: &[Entry] = &[
         Some("ax intel"),
     ),
     fact(
+        "ax_track",
+        "cached pull request and work item state and its history: status, draft, reviewers and votes, threads, state, own actions",
+        &["activity"],
+        &["get", "history", "list"],
+        Some("ax track"),
+    ),
+    fact(
         "ax_artifact",
         "versioned documents of the project: plans, reports, overviews and their versions",
         &["notes", "specs"],

@@ -127,6 +127,22 @@ CREATE TABLE IF NOT EXISTS ax_durable_task (
   updated_at INTEGER NOT NULL
 );
 
+-- Work tracker entities (pull requests, work items): each owns one durable
+-- conversation that holds its snapshot document and its events.
+CREATE TABLE IF NOT EXISTS ax_durable_entity (
+  project TEXT NOT NULL,
+  key TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  conversation TEXT NOT NULL,
+  fetched_ms INTEGER NOT NULL DEFAULT 0,
+  source_updated TEXT,
+  updated_ms INTEGER NOT NULL,
+  events INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (project, key)
+);
+CREATE INDEX IF NOT EXISTS idx_ax_durable_entity_kind ON ax_durable_entity(project, kind, fetched_ms);
+CREATE INDEX IF NOT EXISTS idx_ax_durable_entity_conv ON ax_durable_entity(conversation);
+
 CREATE TABLE IF NOT EXISTS ax_durable_hook (
   conversation_id TEXT NOT NULL,
   event TEXT NOT NULL,
