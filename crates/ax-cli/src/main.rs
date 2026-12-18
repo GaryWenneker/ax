@@ -4406,11 +4406,11 @@ async fn async_main() {
     }
 
     if git_hook {
-        // A hook never fails the Git command that ran it.
-        if let Err(e) = result {
-            if !e.is_empty() {
-                eprintln!("ax (git hook): {e}");
-            }
+        // A hook never fails the Git command that ran it. The error text can carry
+        // session or project details, so the hook prints only that it failed; running
+        // the same command without the hook shows the reason.
+        if result.is_err() {
+            eprintln!("ax (git hook): the command failed; run it in a terminal to see why");
         }
         return;
     }

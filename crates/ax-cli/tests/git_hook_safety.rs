@@ -101,7 +101,7 @@ fn a_hook_run_that_fails_still_exits_zero() {
     let hooked = ax(dir.path(), &["sync", "--git-hook"]);
     assert!(hooked.status.success());
     assert!(
-        String::from_utf8_lossy(&hooked.stderr).contains("project not initialized"),
+        String::from_utf8_lossy(&hooked.stderr).contains("ax (git hook): the command failed"),
         "{}",
         String::from_utf8_lossy(&hooked.stderr)
     );
