@@ -987,6 +987,36 @@ ax track history wi:XM/1145699 --types state_changed
 ax track list --own --waiting-office-hours 4
 ```
 
+### `ax bridge`
+
+The [agent bridge](/guides/bridge/): messages and tasks between agents on this machine, validated and stored append-only in `usage.db`. Same actions and answers as MCP `ax_bridge`. The calling agent is `--agent`, else `AX_AGENT`, mapped through the `ax_agent` field of the imported `agents.json`.
+
+![ax bridge inbox](/screenshots/cli-bridge-inbox.png)
+
+| Command | Does |
+|---|---|
+| `ax bridge send --to <agent\|any> --type <type> [--thread ID] [--payload JSON \| --payload-file F] [--priority P1\|P2\|P3] [--reply-to ID] [--requires-approval] [--references JSON] [--attach FILE]... [--expires-at T]` | Validate and append one message. The thread defaults to the payload's `task_id` or `finding_id`, or the replied message's thread; a `task.request` without `task_id` gets the next `T-NNN`. `approval.grant`, `approval.deny` and `task.move` are refused: only AX Admin writes approvals |
+| `ax bridge inbox [--limit N]` | Your unread messages, P1 first, then oldest |
+| `ax bridge read [ID\|#seq]` | One message in full (default: the first unread) and your receipt |
+| `ax bridge ack [ID\|#seq]... [--all] [--note T]` | Receipts only |
+| `ax bridge thread <id>` | Every message of a thread with its readers |
+| `ax bridge tasks` | Every task's state and approval |
+| `ax bridge findings` | Every finding's state from `finding.report` and `finding.status` |
+| `ax bridge export <file.zip\|new folder> [--since SEQ] [--thread ID]` | The v1 folder format; a part carries the messages it replies to or approves |
+| `ax bridge import <bridge root\|mailbox\|file.zip>` | Read a v1 folder: known messages are skipped, invalid files listed and not stored, the source left unchanged; exits 1 when a file was rejected |
+
+Every command takes `--json` (the same JSON as `ax_bridge`) and `--agent`.
+
+```bash
+ax bridge import ~/bridge
+ax bridge inbox --agent claude
+ax bridge read --agent claude '#3'
+ax bridge send --agent claude --to copilot --type task.accept --payload '{"task_id":"T-001"}'
+ax bridge send --agent claude --to copilot --type finding.status --payload '{"finding_id":"F-001","state":"released","version":"2026.13.8"}'
+ax bridge thread T-001
+ax bridge export bridge.zip --since 80
+```
+
 ### `ax intel`
 
 [Project intelligence](/guides/project-intelligence/): kept turns, earlier work per topic and proposed memories in `.ax/intel/`. Same as MCP `ax_intel`.

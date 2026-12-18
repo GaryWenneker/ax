@@ -548,7 +548,8 @@ fn schema_fingerprint() -> i32 {
     .into_iter()
     .chain(MIGRATION_ADD_COLUMNS.iter().copied())
     .chain(CHAT_SEARCH_SCHEMA.iter().copied())
-    .chain(crate::project_key::MIGRATION_PROJECT_KEYS.iter().copied());
+    .chain(crate::project_key::MIGRATION_PROJECT_KEYS.iter().copied())
+    .chain(crate::bridge::store::SCHEMA.iter().copied());
     for part in parts {
         for byte in part.bytes().chain(std::iter::once(0)) {
             hash ^= u32::from(byte);
@@ -743,6 +744,14 @@ pub(crate) async fn open_pool_at(path: &std::path::Path) -> Result<SqlitePool, A
             .execute(&pool)
             .await
             .map_err(|e| AxError::Database(DatabaseError::new(format!("chat index: {e}"))))?;
+    }
+
+    // ax.bridge v2: messages and receipts between agents, append-only.
+    for stmt in crate::bridge::store::SCHEMA {
+        sqlx::query(*stmt)
+            .execute(&pool)
+            .await
+            .map_err(|e| AxError::Database(DatabaseError::new(format!("bridge schema: {e}"))))?;
     }
 
     // One project key per project: rows written with a plain Windows path

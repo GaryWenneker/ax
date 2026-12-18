@@ -8,6 +8,7 @@ pub mod answer;
 pub mod api;
 pub(crate) mod ax_process;
 pub mod bootstrap;
+pub mod bridge;
 pub mod budget_cmd;
 pub mod cache_cmd;
 pub mod callees;

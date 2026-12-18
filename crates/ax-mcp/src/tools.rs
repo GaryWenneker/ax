@@ -159,6 +159,7 @@ impl ToolHandler {
             "ax_status" => status(ax).await,
             "ax_budget" => budget_tool(ax, params).await,
             "ax_offline" => crate::offline_tool::offline_tool(ax, params).await,
+            "ax_bridge" => crate::bridge_tool::bridge_tool(ax, params).await,
             "ax_logs" => logs_tool(ax, params).await,
             #[cfg(feature = "orchestration")]
             "ax_settings" => {
@@ -2547,6 +2548,18 @@ async fn preflight_as(
             }
             inject.push_str(&format!("<ax_tracker>{line}</ax_tracker>"));
         }
+        // Unread bridge messages for the calling agent: a short block, or nothing.
+        let client = params
+            .get(crate::server::SESSION_ARG)
+            .and_then(|s| s.get("client"))
+            .and_then(Value::as_str);
+        if let Some(block) = crate::bridge_tool::preflight_inbox(client).await {
+            if !inject.is_empty() {
+                inject.push('\n');
+            }
+            inject.push_str(&block);
+        }
+        stages.lap("bridge_inbox");
         // Durable facts in the agents' session-state folders become proposals,
         // in the background, at most once per AX_STATE_SCAN_HOURS (default 6).
         if !cfg!(test) {
