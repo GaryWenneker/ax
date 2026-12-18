@@ -173,63 +173,85 @@ pub struct Database {
     opened_inode: Option<String>,
 }
 
+/// A pool on `path` with the busy timeout and WAL settings on every
+/// connection.
+async fn connect_pool(
+    path: &Path,
+    options: &sqlx::sqlite::SqliteConnectOptions,
+    max_connections: u32,
+) -> Result<SqlitePool, AxError> {
+    let timeout = busy_timeout();
+    let timeout_ms = timeout.as_millis() as i64;
+
+    let pool = with_busy_retry(|| {
+        let opts = options.clone();
+        async move {
+            SqlitePoolOptions::new()
+                .max_connections(max_connections)
+                .acquire_timeout(timeout)
+                .after_connect(move |conn, _meta| {
+                    Box::pin(async move {
+                        // Belt-and-suspenders: connect options set busy_timeout, but
+                        // re-apply on every pooled connection (Windows / sqlx quirks).
+                        // Safe: integer milliseconds computed above.
+                        sqlx::query(sqlx::AssertSqlSafe(format!(
+                            "PRAGMA busy_timeout = {timeout_ms}"
+                        )))
+                        .execute(&mut *conn)
+                        .await?;
+                        sqlx::query("PRAGMA wal_autocheckpoint = 1000")
+                            .execute(&mut *conn)
+                            .await?;
+                        // Shrink the -wal file back to this size after a
+                        // checkpoint; a full index otherwise leaves a WAL
+                        // larger than the database itself.
+                        // Safe: integer constant.
+                        sqlx::query(sqlx::AssertSqlSafe(format!(
+                            "PRAGMA journal_size_limit = {WAL_SIZE_LIMIT_BYTES}"
+                        )))
+                        .execute(&mut *conn)
+                        .await?;
+                        Ok(())
+                    })
+                })
+                .connect_with(opts)
+                .await
+        }
+    })
+    .await
+    .map_err(|e| {
+        let message = e.to_string();
+        let _ = crate::integrity::note_sql_incident(path, &message);
+        AxError::Database(DatabaseError::new(message))
+    })?;
+
+    Ok(pool)
+}
+
 impl Database {
     pub async fn open(path: &Path) -> Result<Self, AxError> {
         crate::vec_ext::install_sqlite_vec();
 
         let options = connect_options(path, true);
-        let timeout = busy_timeout();
-        let timeout_ms = timeout.as_millis() as i64;
+        // The schema is checked and built on a connection of its own, closed
+        // before the shared pool opens: no pooled connection then predates the
+        // tables (one that did could keep reading a snapshot without them and
+        // fail with "no such table").
+        let init = Self {
+            pool: connect_pool(path, &options, 1).await?,
+            path: path.to_path_buf(),
+            opened_inode: None,
+        };
+        let ready = init.initialize().await;
+        init.pool.close().await;
+        ready?;
 
-        let pool = with_busy_retry(|| {
-            let opts = options.clone();
-            async move {
-                SqlitePoolOptions::new()
-                    .max_connections(3)
-                    .acquire_timeout(timeout)
-                    .after_connect(move |conn, _meta| {
-                        Box::pin(async move {
-                            // Belt-and-suspenders: connect options set busy_timeout, but
-                            // re-apply on every pooled connection (Windows / sqlx quirks).
-                            // Safe: integer milliseconds computed above.
-                            sqlx::query(sqlx::AssertSqlSafe(format!(
-                                "PRAGMA busy_timeout = {timeout_ms}"
-                            )))
-                            .execute(&mut *conn)
-                            .await?;
-                            sqlx::query("PRAGMA wal_autocheckpoint = 1000")
-                                .execute(&mut *conn)
-                                .await?;
-                            // Shrink the -wal file back to this size after a
-                            // checkpoint; a full index otherwise leaves a WAL
-                            // larger than the database itself.
-                            // Safe: integer constant.
-                            sqlx::query(sqlx::AssertSqlSafe(format!(
-                                "PRAGMA journal_size_limit = {WAL_SIZE_LIMIT_BYTES}"
-                            )))
-                            .execute(&mut *conn)
-                            .await?;
-                            Ok(())
-                        })
-                    })
-                    .connect_with(opts)
-                    .await
-            }
-        })
-        .await
-        .map_err(|e| {
-            let message = e.to_string();
-            let _ = crate::integrity::note_sql_incident(path, &message);
-            AxError::Database(DatabaseError::new(message))
-        })?;
-
-        let db = Self {
+        let pool = connect_pool(path, &options, 3).await?;
+        Ok(Self {
             pool,
             path: path.to_path_buf(),
             opened_inode: stat_inode(path),
-        };
-        db.initialize().await?;
-        Ok(db)
+        })
     }
 
     async fn initialize(&self) -> Result<(), AxError> {
