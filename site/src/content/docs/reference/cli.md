@@ -774,7 +774,7 @@ ax history [QUERY] [--since X] [--until Y] [--all] [--agent NAME] [--folder TEXT
 | `--since` | date or period | — | Only entries on or after this date or the start of this period |
 | `--until` | date or period | — | Only entries on or before this date or the end of this period (the whole day counts) |
 | `--agent` | string | — | Only the chats of this agent, such as `copilot`, `claude-code` or `cursor` |
-| `--folder` | text | — | Only chats and commits of folders whose path holds this text, such as `ax-validator` |
+| `--folder` | text | — | Only chats and commits of folders whose path holds this text, such as `ax-validator`. It narrows this project; add `--all` to reach another project or folder |
 | `--all` | flag | off | Chats and commits of every project and folder on this machine. Without it the answer holds this project only: a chat of another project is not found from here |
 | `--commit` | hash or text | — | That commit, and the turns that made it. A short or full hash, or words of the commit message |
 | `--from-session` | string | — | Only this session: its turns, chats and commits. Same as `ax_history` `fromSession` |
@@ -885,7 +885,7 @@ ax history "vorige week"
 ax history "release flow" --since "last month"
 ax history --since 2026-12-01 --until 2026-12-07
 ax history --agent copilot --since yesterday
-ax history --folder ax-validator "last 3 days"
+ax history --all --folder ax-validator "last 3 days"
 ax history --commit d3a22b86
 ax history --from-session axs_1a2b3c4d5e6f7a8b
 ax history review_language.rs
@@ -893,7 +893,7 @@ ax history --id turn-1a2b3c4d5e6f7a8b
 ax history --conversations "late fees cents" --kind assistant
 ```
 
-![ax history today lists per day the chats with their requests and answers, and the commits](/screenshots/cli-history-period.png)
+![ax history today --all lists per day the chats of every folder with their requests and answers, and the commits](/screenshots/cli-history-period.png)
 
 A conversation hit names the date and time, the session, the entry kind and id, and about 240 characters around the match (`session`, `entry`, `kind`, `atMs`, `wordForWord`, `snippet` in JSON). `ax durable read --session <id>` gives the whole exchange. The search reads the conversations the agent hooks and `ax_durable` wrote for this project; a query takes at most 12 different words.
 

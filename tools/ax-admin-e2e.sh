@@ -18,6 +18,15 @@
 # and the ax-admin configuration all point into it, and keys stay in memory.
 set -euo pipefail
 
+# macOS has no `timeout`; fall back to gtimeout (coreutils) or a small perl alarm.
+if ! command -v timeout >/dev/null 2>&1; then
+  if command -v gtimeout >/dev/null 2>&1; then
+    timeout() { gtimeout "$@"; }
+  else
+    timeout() { local secs="$1"; shift; perl -e 'alarm shift; exec @ARGV or die "exec: $!"' "$secs" "$@"; }
+  fi
+fi
+
 AX_BIN="$(cd "$(dirname "${1:?path to the ax binary}")" && pwd)/$(basename "$1")"
 ADMIN_BIN="$(cd "$(dirname "${2:?path to the ax-admin binary}")" && pwd)/$(basename "$2")"
 MODE="${3:-test}"
