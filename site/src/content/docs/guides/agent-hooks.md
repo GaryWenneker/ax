@@ -19,7 +19,7 @@ Solid arrows are calls, dashed arrows are what comes back. Steps 4 and 12 exist 
 |---|---|---|---|---|---|
 | Config file | `~/.claude/settings.json` | `~/.claude/settings.json` | `~/.copilot/hooks/ax.json` | `~/.cursor/hooks.json` | `~/.codex/hooks.json` |
 | Prompt submit | `prompt-hook`, `turn-hook start` | same as Claude Code | `turn-hook start` | `turn-hook start`, `./hooks/ax-session-model.sh` | – |
-| Before a tool | `read-guard --ide claude` | same as Claude Code | – | `read-guard --ide cursor` | `read-guard --ide codex` |
+| Before a tool | `read-guard --ide claude` | same as Claude Code | `read-guard --ide copilot-cli` | `read-guard --ide cursor` | `read-guard --ide codex` |
 | Answer written | – | – | – | `turn-hook response` | – |
 | Stop | `stop-hook` (also `SubagentStop`) | same as Claude Code | `turn-hook end` | `turn-hook end` | – |
 | Session start, compaction | `context-hook` | same as Claude Code | – | `./hooks/ax-session-model.sh` (session start) | – |
@@ -90,6 +90,10 @@ A second install changes nothing. An ax entry that points at an older `ax` path 
 {
   "version": 1,
   "hooks": {
+    "preToolUse": [
+      { "type": "command", "bash": "/Users/you/.local/bin/ax read-guard --ide copilot-cli",
+        "powershell": "& 'C:\\Users\\you\\.local\\bin\\ax.exe' read-guard --ide copilot-cli", "timeoutSec": 10 }
+    ],
     "userPromptSubmitted": [
       { "type": "command", "bash": "/Users/you/.local/bin/ax turn-hook start",
         "powershell": "& 'C:\\Users\\you\\.local\\bin\\ax.exe' turn-hook start", "timeoutSec": 30 }
@@ -102,7 +106,17 @@ A second install changes nothing. An ax entry that points at an older `ax` path 
 }
 ```
 
-The file is written only when its content differs. When another file in that folder already runs ax turns (a hand-written `ax turn begin` script, for example), ax does not add its own, so no turn is recorded twice. The Copilot CLI payload names no event and uses `sessionId`; ax reads both shapes.
+The file is written only when its content differs. When another file in that folder already runs ax turns (a hand-written `ax turn begin` script, for example), ax does not add its own turn hooks, so no turn is recorded twice; the read guard is added either way. The Copilot CLI sends `toolName` and `toolArgs` (a JSON text) to `preToolUse` and reads a flat `permissionDecision` back, its own dialect, so the guard runs with `--ide copilot-cli`.
+
+The same install adds the `ax` server to `~/.copilot/mcp-config.json`, so a Copilot CLI chat without a VS Code workspace has the ax tools. Other servers in the file are kept, and a file ax changes is first copied to `mcp-config.json.ax-backup-<seconds>`:
+
+```json title="~/.copilot/mcp-config.json"
+{
+  "mcpServers": {
+    "ax": { "type": "local", "command": "/Users/you/.local/bin/ax", "args": ["serve", "--mcp"], "tools": ["*"] }
+  }
+}
+``` The Copilot CLI payload names no event and uses `sessionId`; ax reads both shapes.
 
 ## Cursor
 

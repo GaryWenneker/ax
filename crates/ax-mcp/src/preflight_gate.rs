@@ -69,6 +69,8 @@ pub struct Gate {
     /// The prompt asks for a change (or names files): rules about how to change
     /// code go with it. A question gets their names only.
     pub change: bool,
+    /// The prompt in lower case, for the `notWhen:` phrases of rules and skills.
+    prompt_lc: String,
 }
 
 /// Words a question opens with, Dutch and English. A prompt that is a question
@@ -158,6 +160,7 @@ impl Gate {
             enabled,
             feedback,
             change: asks_for_change(prompt) || !files.is_empty(),
+            prompt_lc: prompt.to_lowercase(),
             ..Self::default()
         }
     }
@@ -292,6 +295,7 @@ impl Gate {
                 pointers: Vec::new(),
             };
         }
+        let prompt_lc = self.prompt_lc.clone();
         let mut sel = PolicySelection {
             required: empty_result(),
             optional: empty_result(),
@@ -352,6 +356,7 @@ impl Gate {
             if !row.enabled
                 || !ax_policy::matcher::is_approved_status(&row.status)
                 || result.rules.iter().any(|r| r.id == row.id)
+                || ax_policy::matcher::excluded_by_not_when(&row.properties, &prompt_lc).is_some()
             {
                 continue;
             }
@@ -480,6 +485,7 @@ impl Gate {
             if !row.enabled
                 || !ax_policy::matcher::is_approved_status(&row.status)
                 || result.skills.iter().any(|s| s.name == row.name)
+                || ax_policy::matcher::excluded_by_not_when(&row.properties, &prompt_lc).is_some()
             {
                 continue;
             }

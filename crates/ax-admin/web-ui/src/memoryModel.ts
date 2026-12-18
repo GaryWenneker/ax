@@ -5,6 +5,7 @@ import { cleanTitle, readableLine, unwrapMessage, type EnvelopeKind } from './en
 
 type Fields = Record<string, unknown>;
 import { UI_LOCALE } from './locale.ts';
+import { openLinkFrom, type OpenLink } from './openLinkModel.ts';
 const fields = (v: unknown): Fields => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Fields) : {});
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
@@ -121,6 +122,8 @@ export interface SessionRegistry {
   specIds: string[];
   planIds: string[];
   warnings: string[];
+  /** The link that opens the chat in its IDE, when the vendor has one (F-038). */
+  openLink: OpenLink | null;
 }
 
 function registryFrom(f: Record<string, unknown>): SessionRegistry {
@@ -135,6 +138,7 @@ function registryFrom(f: Record<string, unknown>): SessionRegistry {
     specIds: strings(f.specIds),
     planIds: strings(f.planIds),
     warnings: strings(f.warnings),
+    openLink: openLinkFrom(f),
   };
 }
 

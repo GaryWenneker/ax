@@ -13,6 +13,7 @@ pub mod codex;
 pub mod copilot_cli;
 pub mod cursor_cli;
 pub mod cursor_ide;
+pub mod default_project;
 pub mod gemini;
 mod jobs;
 mod ledger;
@@ -499,6 +500,9 @@ pub struct ImportOptions {
     pub project: Option<PathBuf>,
     /// Stop starting new sessions after this moment (the ledger resumes later).
     pub deadline: Option<Instant>,
+    /// Where a chat that names no project goes instead of Unassigned: the
+    /// person's default project ([`default_project`]); `None` parks it.
+    pub default_project: Option<PathBuf>,
     pub progress: Option<Arc<ImportProgress>>,
 }
 
@@ -522,6 +526,9 @@ pub struct VendorReport {
     pub unchanged_sessions: usize,
     /// Sessions that name no ax project, waiting in the unassigned list.
     pub unassigned_sessions: usize,
+    /// Sessions that name no ax project, written into the default project.
+    #[serde(default)]
+    pub default_project_sessions: usize,
     /// Sessions of another project than the one asked for.
     pub other_project_sessions: usize,
     pub errors: Vec<String>,
@@ -589,6 +596,12 @@ pub fn format_report(report: &ChatImportReport) -> String {
             "{}: {} chat(s) found; {verb} {} new turn(s) ({} new chat(s)); {} already indexed",
             v.label, v.sessions_found, v.new_turns, v.new_sessions, v.already_indexed
         );
+        if v.default_project_sessions > 0 {
+            line.push_str(&format!(
+                "; {} chat(s) without a project went to the default project",
+                v.default_project_sessions
+            ));
+        }
         if v.unassigned_sessions > 0 {
             line.push_str(&format!(
                 "; {} chat(s) name no project (AX Admin > History > Import assigns them)",
@@ -602,7 +615,7 @@ pub fn format_report(report: &ChatImportReport) -> String {
     }
     if report.parked_total > 0 {
         lines.push(format!(
-            "{} chat(s) in total wait under Unassigned: they reach History once assigned (ax history assign, or AX Admin > History > Import)",
+            "{} chat(s) in total wait under Unassigned: they reach History once assigned (ax history assign, or AX Admin > History > Import), or set a default project for new ones (ax history default-project <folder>)",
             report.parked_total
         ));
     }
@@ -724,6 +737,106 @@ async fn import_into(
     report.total();
     report.parked_total = parked_total(&ledger_pool).await;
     Ok(report)
+}
+
+/// How far the chat import reached for one vendor (F-039): its chats written to
+/// a project, those parked under Unassigned, and its last import.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VendorCoverage {
+    pub vendor: String,
+    pub label: String,
+    /// Chats the ledger knows that went into a project.
+    pub imported: usize,
+    /// Chats that wait under Unassigned.
+    pub parked: usize,
+    pub last_import_ms: Option<i64>,
+}
+
+/// [`VendorCoverage`] of every vendor this build reads, from the home store.
+pub async fn coverage(pool: &SqlitePool) -> Vec<VendorCoverage> {
+    let mut out = Vec::new();
+    for vendor in Vendor::supported_all() {
+        let imported = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM ax_chat_import_ledger WHERE source = ?1 AND project_id IS NOT NULL",
+        )
+        .bind(vendor.name())
+        .fetch_one(pool)
+        .await
+        .unwrap_or(0)
+        .max(0) as usize;
+        let parked = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM ax_import_unassigned WHERE source = ?1",
+        )
+        .bind(vendor.source())
+        .fetch_one(pool)
+        .await
+        .unwrap_or(0)
+        .max(0) as usize;
+        out.push(VendorCoverage {
+            vendor: vendor.name().into(),
+            label: vendor.label().into(),
+            imported,
+            parked,
+            last_import_ms: ledger::last_run(pool, vendor.name()).await,
+        });
+    }
+    out
+}
+
+/// The coverage in words: one line per vendor that has chats or ran.
+pub fn format_coverage(rows: &[VendorCoverage], default: Option<&Path>) -> String {
+    let mut lines: Vec<String> = rows
+        .iter()
+        .filter(|r| r.imported + r.parked > 0 || r.last_import_ms.is_some())
+        .map(|r| {
+            let last = r.last_import_ms.map_or_else(
+                || "never imported".to_string(),
+                |ms| {
+                    chrono::DateTime::from_timestamp_millis(ms)
+                        .map(|t| format!("last import {}", t.format("%Y-%m-%d %H:%M UTC")))
+                        .unwrap_or_default()
+                },
+            );
+            format!(
+                "{}: {} chat(s) in History, {} parked under Unassigned, {last}",
+                r.label, r.imported, r.parked
+            )
+        })
+        .collect();
+    if lines.is_empty() {
+        lines.push("No agent chats imported yet.".into());
+    }
+    lines.push(match default {
+        Some(root) => format!(
+            "Chats without a project go to the default project {}.",
+            root.display()
+        ),
+        None => {
+            "Chats without a project are parked under Unassigned (no default project set).".into()
+        }
+    });
+    lines.join("\n")
+}
+
+/// From this many parked chats on, doctor and preflight say so.
+pub const PARKED_WARN_AT: usize = 10;
+
+/// A warning when many chats wait under Unassigned, with what to do; `None` below [`PARKED_WARN_AT`].
+pub fn parked_warning(parked: usize) -> Option<String> {
+    (parked >= PARKED_WARN_AT).then(|| {
+        format!(
+            "{parked} agent chat(s) name no ax project and wait under Unassigned, so History does not show them. Assign them (ax history unassigned, ax history assign <id> --project <folder>, or AX Admin > History > Import), or set a default project for chats without one (ax history default-project <folder>)."
+        )
+    })
+}
+
+/// [`parked_total`] of this machine's home store; 0 when it cannot be read.
+pub async fn parked_total_here() -> usize {
+    match crate::store::open_pool().await {
+        Ok(pool) => parked_total(&pool).await,
+        Err(_) => 0,
+    }
 }
 
 /// Vendor chats parked under Unassigned (the claude.ai export's own rows aside).
@@ -866,6 +979,14 @@ async fn import_session(
             placement = Placement::Project(root, None);
         }
     }
+    // Else the person's default project takes it, with the folder it ran in kept.
+    let mut to_default = false;
+    if let (Placement::Unassigned, Some(default)) = (&placement, options.default_project.as_ref()) {
+        if crate::project_store::history_db_path(default).is_some() {
+            placement = Placement::Project(default.clone(), cwd.clone());
+            to_default = true;
+        }
+    }
     let project_id = match &placement {
         Placement::Project(root, _) => Some(crate::context_cache::project_scope(root)),
         Placement::Unassigned => None,
@@ -935,6 +1056,9 @@ async fn import_session(
     };
     out.already_indexed += known;
     out.new_turns += new;
+    if to_default && new > 0 {
+        out.default_project_sessions += 1;
+    }
     let preview = (new > 0).then(|| SessionPreview {
         vendor: vendor.name().to_string(),
         session_id: default_session.clone(),
@@ -1319,6 +1443,7 @@ pub async fn import_new_chats(
     let options = ImportOptions {
         vendors: Vendor::supported_all(),
         deadline,
+        default_project: default_project::configured(),
         ..ImportOptions::default()
     };
     let report = import_chats(&home, &options, place_of).await.ok()?;

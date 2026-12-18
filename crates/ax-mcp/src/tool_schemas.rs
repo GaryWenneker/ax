@@ -293,13 +293,13 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_policy_manage",
-            "description": "Manage this project's own rules, skills and agents: get one (frontmatter + body), save (create or replace), set_enabled, or delete. Project scope only: other scopes, rootId and external sources are refused. The change is visible to the next ax_rules, ax_skill, ax_agents and ax_preflight. For kind agent: an enabled agent is also written to .claude/agents/<name>.md when that file is absent or was written by Ax, and import (id) takes over a file found there. import with source and path (from ax_agents found) brings in an agent file from the project's or the user's Claude Code folder or from another client's agent folder: a file outside .claude/agents is copied, one inside it moves to .claude/agents/<name>.md.",
+            "description": "Manage this project's own rules, skills and agents: get one (frontmatter + body), save (create or replace), set_enabled, or delete. pending lists every rule and skill that waits for approval: received files in the review queue (origin queue) and items whose own frontmatter says status: pending (origin inPlace); kind is optional there. approve and reject (kind rule or skill, id) decide one: a queue file becomes active or is dropped; an item pending in place gets status approved, or rejected (kept, skipped by the matcher). Project scope only: other scopes, rootId and external sources are refused. The change is visible to the next ax_rules, ax_skill, ax_agents and ax_preflight. For kind agent: an enabled agent is also written to .claude/agents/<name>.md when that file is absent or was written by Ax, and import (id) takes over a file found there. import with source and path (from ax_agents found) brings in an agent file from the project's or the user's Claude Code folder or from another client's agent folder: a file outside .claude/agents is copied, one inside it moves to .claude/agents/<name>.md.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["get", "save", "set_enabled", "delete", "import"] },
-                    "kind": { "type": "string", "enum": ["rule", "skill", "agent"] },
-                    "id": { "type": "string", "description": "Rule id, skill name or agent name (get, set_enabled, delete, import)" },
+                    "action": { "type": "string", "enum": ["get", "save", "set_enabled", "delete", "import", "pending", "approve", "reject"] },
+                    "kind": { "type": "string", "enum": ["rule", "skill", "agent"], "description": "Required except for pending; approve and reject take rule or skill" },
+                    "id": { "type": "string", "description": "Rule id, skill name or agent name (get, set_enabled, delete, import, approve, reject)" },
                     "enabled": { "type": "boolean", "description": "New state (set_enabled)" },
                     "source": { "type": "string", "description": "import, kind agent: the source of a found file (project, user or a client id), with path" },
                     "path": { "type": "string", "description": "import, kind agent: the path of a found file, as ax_agents found gives it" },
@@ -317,7 +317,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                         "required": ["frontmatter", "body"]
                     }
                 },
-                "required": ["action", "kind"]
+                "required": ["action"]
             }
         }),
         json!({
@@ -751,22 +751,22 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_history",
-            "description": "When did I change X, or what was done in a period? Dated turns, chats and commits, newest first. depth=archive adds old graph changes and logs. id: one turn in full. conversations=true: every session's requests and answers. action=sources/import(vendor)/import_status: agent chats on this machine; import(path) and assign/drop: claude.ai export.",
+            "description": "When did I change X, or what was done in a period? Dated turns, chats and commits, newest first. depth=archive adds old graph changes and logs. id: one turn in full. conversations=true: every session's requests and answers. action=sources/import(vendor)/import_status/coverage/default_project(path|clear): agent chats here; import(path)/assign/drop: claude.ai export.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "query": { "type": "string", "description": "File path, symbol name, or topic" },
                     "previous": { "type": "string", "description": "The previous question; a follow-up without its own topic refines it" },
                     "since": { "type": "string", "description": "YYYY-MM-DD or period (last week, gisteren)" },
-                    "period": { "type": "string", "description": "Same as since: today, yesterday, last week, gisteren" },
+                    "period": { "type": "string", "description": "Same as since" },
                     "until": { "type": "string" },
                     "conversations": { "type": "boolean" },
                     "first": { "type": "boolean", "description": "Only where history starts: first turn or commit" },
                     "kind": { "type": "string", "description": "user, assistant" },
                     "limit": { "type": "number" },
                     "id": { "type": "string", "description": "Turn id, or a commit hash: the commit with its message, files and diff" },
-                    "diffChars": { "type": "number", "description": "With a commit id: diff characters to return (default 60000)" },
-                    "ids": { "type": "array", "items": { "type": "string" }, "description": "Commit hashes: each one's changed files and line counts, in one batch; folder picks the repository" },
+                    "diffChars": { "type": "number", "description": "Commit id: diff characters (default 60000)" },
+                    "ids": { "type": "array", "items": { "type": "string" }, "description": "Commit hashes: changed files and line counts per commit; folder picks the repo" },
                     "depth": { "type": "string", "enum": ["hot", "archive", "backup"] },
                     "format": { "type": "string", "enum": ["text", "json"] },
                     "agent": { "type": "string" },
@@ -774,7 +774,8 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                     "folder": { "type": "string", "description": "Path text" },
                     "commit": { "type": "string", "description": "Hash or subject text" },
                     "allProjects": { "type": "boolean" },
-                    "action": { "type": "string", "enum": ["sources", "import", "import_status", "unassigned", "assign", "drop"] },
+                    "action": { "type": "string", "enum": ["sources", "import", "import_status", "unassigned", "assign", "drop", "default_project", "coverage"] },
+                    "clear": { "type": "boolean" },
                     "vendor": { "type": "string", "description": "all, claude, codex, cursor-cli, copilot-cli, cursor-ide, vscode-copilot, gemini (comma list)" },
                     "jobId": { "type": "string" },
                     "offset": { "type": "number", "description": "import_status: preview rows from here (with limit)" },

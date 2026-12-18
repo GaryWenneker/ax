@@ -635,7 +635,9 @@
               "import_status",
               "unassigned",
               "assign",
-              "drop"
+              "drop",
+              "default_project",
+              "coverage"
             ],
             "type": "string"
           },
@@ -643,6 +645,9 @@
             "type": "string"
           },
           "allProjects": {
+            "type": "boolean"
+          },
+          "clear": {
             "type": "boolean"
           },
           "commit": {
@@ -664,7 +669,7 @@
             "type": "string"
           },
           "diffChars": {
-            "description": "With a commit id: diff characters to return (default 60000)",
+            "description": "Commit id: diff characters (default 60000)",
             "type": "number"
           },
           "dryRun": {
@@ -693,7 +698,7 @@
             "type": "string"
           },
           "ids": {
-            "description": "Commit hashes: each one's changed files and line counts, in one batch; folder picks the repository",
+            "description": "Commit hashes: changed files and line counts per commit; folder picks the repo",
             "items": {
               "type": "string"
             },
@@ -718,7 +723,7 @@
             "type": "string"
           },
           "period": {
-            "description": "Same as since: today, yesterday, last week, gisteren",
+            "description": "Same as since",
             "type": "string"
           },
           "previous": {
@@ -1663,7 +1668,7 @@
       ]
     },
     {
-      "answers": "one rule, skill or agent in full",
+      "answers": "one rule, skill or agent in full, or what waits for approval",
       "cli": null,
       "description": "Manage this project's own rules, skills and agents: get one (frontmatter + body), save (create or replace), set_enabled, or delete",
       "inputSchema": {
@@ -1674,7 +1679,10 @@
               "save",
               "set_enabled",
               "delete",
-              "import"
+              "import",
+              "pending",
+              "approve",
+              "reject"
             ],
             "type": "string"
           },
@@ -1691,7 +1699,7 @@
             "type": "boolean"
           },
           "id": {
-            "description": "Rule id, skill name or agent name (get, set_enabled, delete, import)",
+            "description": "Rule id, skill name or agent name (get, set_enabled, delete, import, approve, reject)",
             "type": "string"
           },
           "item": {
@@ -1711,6 +1719,7 @@
             "type": "object"
           },
           "kind": {
+            "description": "Required except for pending; approve and reject take rule or skill",
             "enum": [
               "rule",
               "skill",
@@ -1736,8 +1745,7 @@
           }
         },
         "required": [
-          "action",
-          "kind"
+          "action"
         ],
         "type": "object"
       },
@@ -1747,7 +1755,8 @@
       "kind": "fact",
       "name": "ax_policy_manage",
       "readActions": [
-        "get"
+        "get",
+        "pending"
       ]
     },
     {

@@ -1077,6 +1077,39 @@ impl PolicyStore {
         }
     }
 
+    /// Set the review status (`approved`, `pending` or `rejected`) of a rule
+    /// or skill where it lives: frontmatter and database, under the policy
+    /// write lock (F-007). `kind` picks the rule or the skill when both share
+    /// the name. `Ok(None)` when there is no such item; otherwise the kind and
+    /// the status it had before.
+    pub async fn set_status(
+        &self,
+        kind: Option<PolicyItemKind>,
+        id_or_name: &str,
+        status: crate::types::PolicyItemStatus,
+    ) -> Result<Option<(PolicyItemKind, String)>, AxError> {
+        let _writer = crate::write_lock::policy_write_lock(&self.project_root).await;
+        match self.find_item(id_or_name, kind).await? {
+            Some(FoundItem::Rule(doc)) => {
+                let mut doc = *doc;
+                let before = std::mem::replace(&mut doc.frontmatter.status, status.as_str().into());
+                self.save_rule_locked(doc.frontmatter, doc.body)
+                    .await
+                    .map_err(|e| AxError::Other(e.error))?;
+                Ok(Some((PolicyItemKind::Rule, before)))
+            }
+            Some(FoundItem::Skill(doc)) => {
+                let mut doc = *doc;
+                let before = std::mem::replace(&mut doc.frontmatter.status, status.as_str().into());
+                self.save_skill_locked(doc.frontmatter, doc.body)
+                    .await
+                    .map_err(|e| AxError::Other(e.error))?;
+                Ok(Some((PolicyItemKind::Skill, before)))
+            }
+            None => Ok(None),
+        }
+    }
+
     async fn save_enabled_skill(
         &self,
         mut doc: PolicySkillDoc,

@@ -109,6 +109,8 @@ Next: [Quickstart](https://getax.wenneker.io/getting-started/quickstart/) · [In
 
 ![ax history for a period in a terminal](site/public/screenshots/cli-history-period.png)
 
+Chats that ran outside any ax project can go to one default project instead of waiting under Unassigned (`ax history default-project <folder>`, MCP `ax_history action=default_project`); `ax history coverage` (MCP `action=coverage`, and `ax doctor`) shows per agent how many chats reached History and how many wait.
+
 `ax status` shows the index and whether it is up to date.
 
 ![ax status in a terminal](site/public/screenshots/cli-status.png)

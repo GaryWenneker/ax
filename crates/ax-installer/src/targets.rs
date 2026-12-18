@@ -1166,6 +1166,22 @@ fn install_vscode_mcp(project_root: &Path) -> Result<TargetReport, String> {
     if let Some(action) = install_copilot_cli_hooks(&copilot_hooks_file()?)? {
         report.push_file(copilot_hooks_file()?, action);
     }
+    // The Copilot CLI and the VS Code Agents window read their MCP servers
+    // from `~/.copilot/mcp-config.json`, not from `.vscode/mcp.json` (F-008).
+    let copilot_mcp = copilot_mcp_config_file()?;
+    match install_copilot_cli_mcp(&copilot_mcp) {
+        Ok(installed) => {
+            if let Some(backup) = &installed.backup {
+                report.note(format!(
+                    "The previous {} is kept as {}.",
+                    copilot_mcp.display(),
+                    backup.display()
+                ));
+            }
+            report.push_file(copilot_mcp, installed.action);
+        }
+        Err(e) => report.note(format!("Copilot CLI MCP server not registered: {e}")),
+    }
     Ok(report)
 }
 
@@ -1212,41 +1228,111 @@ fn other_copilot_turn_hooks(ours: &Path) -> bool {
     })
 }
 
-/// `~/.copilot/hooks/ax.json` (`$COPILOT_HOME/hooks/ax.json` when set): the
-/// Copilot CLI's turn hooks. The file is ax's own.
-fn copilot_hooks_file() -> Result<PathBuf, String> {
-    let base = match std::env::var_os("COPILOT_HOME").filter(|v| !v.is_empty()) {
-        Some(home) => PathBuf::from(home),
-        None => home_dir()?.join(".copilot"),
-    };
-    Ok(base.join("hooks").join("ax.json"))
+/// The Copilot CLI's own folder: `$COPILOT_HOME` when set, else `~/.copilot`.
+fn copilot_home() -> Result<PathBuf, String> {
+    Ok(
+        match std::env::var_os("COPILOT_HOME").filter(|v| !v.is_empty()) {
+            Some(home) => PathBuf::from(home),
+            None => home_dir()?.join(".copilot"),
+        },
+    )
 }
 
-/// The Copilot CLI hook file that records every turn: `turn-hook start` on
-/// `userPromptSubmitted`, `turn-hook end` on `agentStop`. Written only when it
-/// differs, so a second install changes nothing.
-fn install_copilot_cli_hooks(path: &Path) -> Result<Option<FileAction>, String> {
-    if other_copilot_turn_hooks(path) {
-        // A hook of the user's own already records turns; a second one
-        // would record each turn twice.
-        return Ok(None);
+/// `~/.copilot/hooks/ax.json` (`$COPILOT_HOME/hooks/ax.json` when set): the
+/// Copilot CLI's turn hooks and read guard. The file is ax's own.
+fn copilot_hooks_file() -> Result<PathBuf, String> {
+    Ok(copilot_home()?.join("hooks").join("ax.json"))
+}
+
+/// `~/.copilot/mcp-config.json` (`$COPILOT_HOME/mcp-config.json` when set):
+/// the MCP servers of the Copilot CLI and of the VS Code Agents window. The
+/// file is the user's; ax only adds or updates its own `ax` entry.
+fn copilot_mcp_config_file() -> Result<PathBuf, String> {
+    Ok(copilot_home()?.join("mcp-config.json"))
+}
+
+/// The `ax` entry of the Copilot CLI MCP config. No `--path`: a chat without
+/// a workspace (the Agents window) starts the server too, and ax finds the
+/// project from the process folder.
+fn copilot_cli_mcp_entry() -> Value {
+    serde_json::json!({
+        "type": "local",
+        "command": ax_bin(),
+        "args": ["serve", "--mcp"],
+        "tools": ["*"],
+    })
+}
+
+/// What [`install_copilot_cli_mcp`] did, and where it kept the file it changed.
+struct CopilotMcpInstall {
+    action: FileAction,
+    backup: Option<PathBuf>,
+}
+
+/// Add or update the `ax` server in the Copilot CLI MCP config. The other
+/// servers and keys stay as they are; a file that is not valid JSON is left
+/// untouched. Before an existing file is changed, it is copied next to itself
+/// as `mcp-config.json.ax-backup-<seconds>`.
+fn install_copilot_cli_mcp(path: &Path) -> Result<CopilotMcpInstall, String> {
+    let mut config = read_json(path)?;
+    let before = config.clone();
+    object_entry(&mut config, "mcpServers", path)?.insert("ax".into(), copilot_cli_mcp_entry());
+    let mut backup = None;
+    if path.exists() && !json_equal(&before, &config) {
+        refuse_jsonc_rewrite(path)?;
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "mcp-config.json".into());
+        let copy = path.with_file_name(format!("{name}.ax-backup-{secs}"));
+        fs::copy(path, &copy).map_err(|e| format!("cannot back up {}: {e}", path.display()))?;
+        backup = Some(copy);
     }
+    let action = write_json_action(path, &config)?;
+    Ok(CopilotMcpInstall { action, backup })
+}
+
+/// The Copilot CLI hook file: `turn-hook start` on `userPromptSubmitted` and
+/// `turn-hook end` on `agentStop` record every turn, and `read-guard --ide
+/// copilot-cli` on `preToolUse` points whole-file reads and symbol searches
+/// to the graph (F-030). When a hook of the user's own already records turns,
+/// only the read guard is written. Written only when it differs, so a second
+/// install changes nothing.
+fn install_copilot_cli_hooks(path: &Path) -> Result<Option<FileAction>, String> {
     let raw_bin = ax_bin();
     let bin = crate::hooks::shell_bin(&raw_bin);
-    let entry = |sub: &str| {
+    let entry = |sub: &str, timeout: u64| {
         serde_json::json!({
             "type": "command",
             "bash": format!("{bin} {sub}"),
             "powershell": format!("& '{}' {sub}", raw_bin.replace('\'', "''")),
-            "timeoutSec": 30
+            "timeoutSec": timeout
         })
     };
+    let mut hooks = serde_json::Map::new();
+    // A hook of the user's own already records turns; a second one would
+    // record each turn twice.
+    if !other_copilot_turn_hooks(path) {
+        hooks.insert(
+            "userPromptSubmitted".into(),
+            serde_json::json!([entry("turn-hook start", 30)]),
+        );
+        hooks.insert(
+            "agentStop".into(),
+            serde_json::json!([entry("turn-hook end", 30)]),
+        );
+    }
+    hooks.insert(
+        "preToolUse".into(),
+        serde_json::json!([entry("read-guard --ide copilot-cli", 10)]),
+    );
     let wanted = serde_json::json!({
         "version": 1,
-        "hooks": {
-            "userPromptSubmitted": [entry("turn-hook start")],
-            "agentStop": [entry("turn-hook end")]
-        }
+        "hooks": hooks
     });
     let text = format!(
         "{}\n",
@@ -1355,7 +1441,15 @@ fn uninstall_vscode_mcp() -> Result<TargetReport, String> {
     if let Ok(path) = copilot_hooks_file() {
         let _ = fs::remove_file(path);
     }
-    uninstall_vscode_lineage_mcp("vscode")
+    let mut report = uninstall_vscode_lineage_mcp("vscode")?;
+    if let Ok(path) = copilot_mcp_config_file() {
+        match remove_mcp_servers(&path) {
+            Ok(Some(action)) => report.push_file(path, action),
+            Ok(None) => {}
+            Err(e) => report.note(format!("Copilot CLI MCP server not removed: {e}")),
+        }
+    }
+    Ok(report)
 }
 
 /// Windsurf (Cascade) — global-only config at `~/.codeium/windsurf/mcp_config.json`,
@@ -2069,6 +2163,85 @@ mod unparsable_config_tests {
         assert_eq!(v["projects"]["a"], 1);
         assert!(v["mcpServers"]["ax"].is_object());
         let _ = fs::remove_dir_all(dir);
+    }
+
+    /// F-008: the Copilot CLI MCP config gets the ax server without
+    /// `--path`; other servers and keys stay, and the old file is backed up.
+    #[test]
+    fn copilot_cli_mcp_config_is_merged_with_a_backup() {
+        let home = scratch("copilot-home");
+        let path = home.join(".copilot").join("mcp-config.json");
+
+        // A new file: created, nothing to back up.
+        let first = install_copilot_cli_mcp(&path).unwrap();
+        assert_eq!(first.action, FileAction::Created);
+        assert!(first.backup.is_none());
+        let v: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(v["mcpServers"]["ax"]["type"], "local");
+        assert_eq!(
+            v["mcpServers"]["ax"]["args"],
+            serde_json::json!(["serve", "--mcp"])
+        );
+        // Again: unchanged, no backup.
+        let again = install_copilot_cli_mcp(&path).unwrap();
+        assert_eq!(again.action, FileAction::Unchanged);
+        assert!(again.backup.is_none());
+
+        // The user's servers: kept, and their file backed up before the change.
+        let original = "{\"mcpServers\":{\"figma\":{\"type\":\"http\",\"url\":\"https://x\"},\"ax\":{\"command\":\"old-ax\"}},\"other\":1}";
+        fs::write(&path, original).unwrap();
+        let changed = install_copilot_cli_mcp(&path).unwrap();
+        assert_eq!(changed.action, FileAction::Updated);
+        let backup = changed.backup.expect("a backup of the changed file");
+        assert_eq!(fs::read_to_string(&backup).unwrap(), original);
+        let v: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(v["mcpServers"]["figma"]["url"], "https://x");
+        assert_eq!(v["other"], 1);
+        assert_ne!(v["mcpServers"]["ax"]["command"], "old-ax");
+        assert_eq!(v["mcpServers"]["ax"]["tools"], serde_json::json!(["*"]));
+
+        // A file that is not JSON is left as it is.
+        let broken = "{ not json";
+        fs::write(&path, broken).unwrap();
+        assert!(install_copilot_cli_mcp(&path).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), broken);
+        let _ = fs::remove_dir_all(home);
+    }
+
+    /// F-030: the Copilot CLI hook file has the read guard on `preToolUse`,
+    /// also when a hook of the user's own already records turns.
+    #[test]
+    fn copilot_cli_hooks_have_the_read_guard() {
+        let home = scratch("copilot-hooks");
+        let path = home.join("hooks").join("ax.json");
+        assert_eq!(
+            install_copilot_cli_hooks(&path).unwrap(),
+            Some(FileAction::Created)
+        );
+        let v: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let guard = v["hooks"]["preToolUse"][0]["bash"].as_str().unwrap();
+        assert!(guard.ends_with("read-guard --ide copilot-cli"), "{guard}");
+        assert!(v["hooks"]["preToolUse"][0]["powershell"]
+            .as_str()
+            .unwrap()
+            .ends_with("read-guard --ide copilot-cli"));
+        assert!(v["hooks"]["userPromptSubmitted"].is_array());
+        assert_eq!(install_copilot_cli_hooks(&path).unwrap(), None);
+
+        // The user's own turn hook: only the guard is ours.
+        fs::write(
+            home.join("hooks").join("mine.json"),
+            "{\"version\":1,\"hooks\":{\"userPromptSubmitted\":[{\"bash\":\"ax turn begin\"}]}}",
+        )
+        .unwrap();
+        assert_eq!(
+            install_copilot_cli_hooks(&path).unwrap(),
+            Some(FileAction::Updated)
+        );
+        let v: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(v["hooks"]["userPromptSubmitted"].is_null());
+        assert!(v["hooks"]["preToolUse"].is_array());
+        let _ = fs::remove_dir_all(home);
     }
 
     #[test]

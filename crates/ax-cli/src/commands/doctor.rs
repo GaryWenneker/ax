@@ -183,6 +183,7 @@ pub async fn run(
     }
 
     checks.push(last_turn_check(&root).await);
+    checks.push(chat_import_check().await);
     checks.push(statusline_check());
 
     match ax_usage::load_cache_status(None).await.context_error {
@@ -330,6 +331,33 @@ pub async fn run(
         }
     }
     Ok(())
+}
+
+/// How far the chat import reached, per vendor: chats in History, parked under
+/// Unassigned, the last import (F-039). Many parked chats degrade the check.
+async fn chat_import_check() -> serde_json::Value {
+    let Ok(report) = ax_mcp::tools::history_coverage().await else {
+        return check(
+            "chat_import",
+            "skipped",
+            "usage.db not readable".into(),
+            None,
+        );
+    };
+    let detail = report["text"]
+        .as_str()
+        .unwrap_or_default()
+        .replace('\n', "; ");
+    if report["warning"].is_string() {
+        check(
+            "chat_import",
+            "degraded",
+            detail,
+            Some("ax history unassigned; ax history assign <id> --project <folder>; or ax history default-project <folder>".into()),
+        )
+    } else {
+        check("chat_import", "operational", detail, None)
+    }
 }
 
 /// Claude Code's status line: `ax statusline` records Claude's plan limits.
@@ -688,7 +716,10 @@ async fn last_turn_check(root: &std::path::Path) -> serde_json::Value {
     let home = ax_utils::paths::home_dir().unwrap_or_default();
     let hooked = std::fs::read_to_string(home.join(".claude").join("settings.json"))
         .is_ok_and(|t| t.contains("turn-hook start"))
-        || home.join(".copilot").join("hooks").join("ax.json").exists()
+        // ax.json may hold only the read guard when the user records turns
+        // with a hook of their own.
+        || std::fs::read_to_string(home.join(".copilot").join("hooks").join("ax.json"))
+            .is_ok_and(|t| t.contains("turn-hook"))
         || std::fs::read_to_string(home.join(".cursor").join("hooks.json"))
             .is_ok_and(|t| t.contains("turn-hook"));
     if !hooked {

@@ -489,6 +489,10 @@ pub(crate) async fn doctor_with(
     // Turns, with the snapshot as the source of truth.
     let now = now_ms();
     for (session, snaps) in &scan.turns {
+        // The turn snapshots of a deleted session stay on disk; they do not bring it back.
+        if deleted.contains(session) {
+            continue;
+        }
         let rows = session_turns_with(usage, &project, session).await?;
         let by_id: BTreeMap<&str, &crate::session_registry::TurnRecord> =
             rows.iter().map(|r| (r.turn_id.as_str(), r)).collect();
@@ -1274,6 +1278,7 @@ mod tests {
             .map(|f| f.session_id.as_str())
             .collect();
         assert_eq!(unregistered, vec!["axs_kept"]);
+        assert!(doctor.findings.iter().all(|f| f.session_id != "axs_gone"));
     }
 
     #[tokio::test]

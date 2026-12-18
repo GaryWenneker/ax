@@ -516,6 +516,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_turn_marker_left_days_ago_names_no_chat() {
+        let (_env, dir) = setup().await;
+        let root = dir.path();
+        std::fs::create_dir_all(root.join(".ax/turns")).unwrap();
+        let marker = root.join(".ax/turns/current.json");
+        std::fs::write(
+            &marker,
+            serde_json::json!({ "session_id": "old-chat", "turn_id": "9" }).to_string(),
+        )
+        .unwrap();
+        let days_ago = std::time::SystemTime::now()
+            - crate::mcp_verbose_log::OPEN_TURN_MAX_AGE
+            - std::time::Duration::from_secs(60);
+        std::fs::File::options()
+            .write(true)
+            .open(&marker)
+            .unwrap()
+            .set_modified(days_ago)
+            .unwrap();
+        let binding = resolve_with(root, None, true).await.unwrap();
+        assert_ne!(binding.session_id, "old-chat");
+        assert_ne!(binding.origin, "hook-turn");
+    }
+
+    #[tokio::test]
     async fn a_subagent_preflight_in_the_hook_turn_gets_its_own_chat() {
         let (_env, dir) = setup().await;
         let root = dir.path();

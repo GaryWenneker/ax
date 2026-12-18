@@ -1954,7 +1954,12 @@ fn admin_call_mutates(name: &str, args: &Value) -> bool {
     {
         return false;
     }
-    if name == "ax_policy_manage" && args.get("action").and_then(Value::as_str) == Some("get") {
+    if name == "ax_policy_manage"
+        && matches!(
+            args.get("action").and_then(Value::as_str),
+            Some("get" | "pending")
+        )
+    {
         return false;
     }
     if name == "ax_specs" && !specs_writes(args) {
@@ -1970,6 +1975,18 @@ fn admin_call_mutates(name: &str, args: &Value) -> bool {
         return offline_writes(args);
     }
     ADMIN_MUTATING_TOOLS.contains(&name)
+}
+
+/// Whether an `ax_history` call sets or clears the machine's default project.
+fn history_default_project_writes(name: &str, args: &Value) -> bool {
+    name == "ax_history"
+        && args.get("action").and_then(Value::as_str) == Some("default_project")
+        && (args.get("clear").and_then(Value::as_bool) == Some(true)
+            || ["path", "project"].iter().any(|k| {
+                args.get(*k)
+                    .and_then(Value::as_str)
+                    .is_some_and(|v| !v.trim().is_empty())
+            }))
 }
 
 /// Whether an `ax_seeding` call changes files: apply, and an import that is
@@ -2034,7 +2051,12 @@ fn client_tool_permitted(
         "ax_policy_capture" if args.get("action").and_then(Value::as_str) == Some("save") => {
             "share:write"
         }
-        "ax_policy_manage" if args.get("action").and_then(Value::as_str) != Some("get") => {
+        "ax_policy_manage"
+            if !matches!(
+                args.get("action").and_then(Value::as_str),
+                Some("get" | "pending")
+            ) =>
+        {
             "share:write"
         }
         "ax_specs" if specs_writes(args) => "share:write",
@@ -2278,6 +2300,14 @@ async fn post_request(
             .unwrap_or_else(|| json!({}));
         if !client_tool_permitted(client.as_ref(), &name, &args) {
             return error(StatusCode::FORBIDDEN, "Insufficient client scope");
+        }
+        // The default project is a setting of the machine (`~/.ax/config.json`):
+        // a remote caller may read it, only the machine's own CLI or MCP changes it.
+        if history_default_project_writes(&name, &args) {
+            return error(
+                StatusCode::FORBIDDEN,
+                "The default project is set on the machine itself: ax history default-project",
+            );
         }
         if name == "ax_access" {
             let Some(actor) = access_actor(&principal, client.as_ref(), admin) else {
@@ -4249,6 +4279,23 @@ mod client_scope_tests {
             &json!({"action":"save"})
         ));
         assert!(client_tool_permitted(None, "ax_recall", &Value::Null));
+    }
+
+    #[test]
+    fn a_remote_caller_reads_the_default_project_but_never_sets_it() {
+        assert!(!history_default_project_writes(
+            "ax_history",
+            &json!({"action": "default_project"})
+        ));
+        for args in [
+            json!({"action": "default_project", "path": "/srv/notes"}),
+            json!({"action": "default_project", "clear": true}),
+        ] {
+            assert!(
+                history_default_project_writes("ax_history", &args),
+                "{args}"
+            );
+        }
     }
 
     #[test]
