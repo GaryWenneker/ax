@@ -13,6 +13,8 @@ With an empty box: a timeline per day, its header sticky with the day's counts. 
 
 ![The History timeline](/screenshots/ax-admin-page-memory-history.png)
 
+History follows new chats and turns as they arrive: the newest week is read again at once, and the older weeks you scrolled to are read again a moment later, so the whole timeline stays current without a reload.
+
 ## Ask a question
 
 A question in your own words gets a written answer above the chats, commits and memories it found. The period follows the question: "yesterday" picks Yesterday.

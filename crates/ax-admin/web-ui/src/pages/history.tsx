@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useActiveConnection } from '../activeConnection';
 import { callTool } from '../api';
+import { ideOpenLink } from '../openLinkModel';
 import Badge from '../components/Badge';
 import ChangedFileTree from '../components/ChangedFileTree';
 import SessionLink from '../components/SessionLink';
@@ -239,6 +240,8 @@ function Empty({ icon, title, children }: { icon: string; title: string; childre
 /** Every chat and commit of the period, newest day first; older weeks load while scrolling. */
 /** The estimated height of a week before it is drawn; a drawn week is measured. */
 const WEEK_PX = 240;
+/** How long live changes have to settle before the older weeks on screen are read again. */
+const OLDER_WEEKS_REFRESH_MS = 1_500;
 
 /**
  * The days of a period as one virtual list of week windows, newest first: the scrollbar spans the
@@ -278,6 +281,18 @@ function PeriodDays({ period, start, end, filters, links }: { period: Period; st
     },
   });
   const win = useVirtualWindow({ count: source.total ?? 0, estimate: WEEK_PX, overscan: 1, measure: true, onRange: source.request, resetKey: key });
+  // F-032: the newest week is the head query, which the live feed reads again on every new chat or
+  // turn. The older weeks loaded while scrolling are read again too, once the changes settle.
+  const refreshOlder = source.refresh;
+  const headAt = useRef(query.at);
+  useEffect(() => {
+    if (!refreshOlder || headAt.current === query.at) return undefined;
+    const first = headAt.current === 0;
+    headAt.current = query.at;
+    if (first) return undefined;
+    const timer = window.setTimeout(() => refreshOlder(1), OLDER_WEEKS_REFRESH_MS);
+    return () => window.clearTimeout(timer);
+  }, [query.at, refreshOlder]);
   const list = useCallback((el: HTMLOListElement | null) => { win.topRef(el); win.scrollerRef(scrollParentOf(el)); }, [win.topRef, win.scrollerRef]); // eslint-disable-line react-hooks/exhaustive-deps
   if (from === null || query.loading) return <TimelineSkeleton />;
   if (query.error || (query.result && !answer)) return <Empty icon="warning" title="The history could not be read">{query.error ? query.error.split('\n')[0] : 'The answer was not in the expected form.'} <button type="button" className="btn btn-subtle btn-sm" onClick={() => void query.refetch()}>Try again</button></Empty>;
@@ -510,7 +525,7 @@ function ChatDetail({ chat, day, links, title }: { chat: HistoryChat; day: Histo
         </div>
       )}
       <footer className="hx-chat-foot">
-        <SessionLink id={chat.session} hint={title} onOpen={open} className="hx-chat-session" />
+        <SessionLink id={chat.session} hint={title} link={ideOpenLink(chat.agent, chat.sourceDir)} onOpen={open} className="hx-chat-session" />
         <span className="hx-chat-actions">
           {open && <button type="button" className="btn btn-secondary btn-sm" onClick={open}><Icon name="comment-discussion" /> Open session</button>}
           {links.canVault && memories.length > 0 && <button type="button" className="btn btn-subtle btn-sm" onClick={() => links.toVault(chat.session)}><Icon name="database" /> Its memories</button>}

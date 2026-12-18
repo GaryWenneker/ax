@@ -29,6 +29,7 @@ mod log_brand;
 mod mcp_audit;
 mod mcp_verbose_log;
 pub mod offline;
+pub mod open_link;
 mod output_format;
 mod period;
 pub mod plan_limits;

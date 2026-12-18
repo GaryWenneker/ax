@@ -158,6 +158,8 @@ In the snapshot an exact model id wins (with or without the `provider/` prefix).
 
 ### Cursor state.vscdb (automatic on import)
 
+For GitHub Copilot CLI sessions (`~/.copilot/session-state/<id>/events.jsonl`) `ax savings import --all` counts the tool calls too, from each `tool.execution_start` event: `view` and `read` (and a shell `cat`, `Get-Content`, `head` or `tail`) as reads; `grep`, `glob` and a shell search (`rg`, `grep`, `git grep`, `Select-String`, `findstr`) as searches; an ax MCP tool (`ax_*`, `ax-ax_*`) or an `ax explore`, `ax node`, `ax search`, `ax query`, `ax callers`, `ax callees`, `ax impact`, `ax context` or `ax path` command line as graph calls. A session that is still open is kept for its counts; its tokens follow when it shuts down. The first import with this counting reads every Copilot session once more, also an unchanged one, so sessions imported before get their counts; a marker in `~/.ax/usage.db` (`savings_import_marker`) keeps it to once.
+
 When you run `ax savings import --cursor` or `--all`, ax also reads:
 
 `%APPDATA%/Cursor/User/globalStorage/state.vscdb` (macOS/Linux paths documented in [Token Use](https://tokenuse.app/docs/development/tools/cursor/))
