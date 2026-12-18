@@ -519,6 +519,7 @@ pub async fn run_history(
             session: range.from_session.clone(),
             folder: range.folder.clone(),
             commit: range.commit.clone(),
+            all_folders: range.all,
         };
         let answer =
             ax_usage::work_overview::answer_history(ax.db_pool(), ax.project_root(), &ask).await?;
@@ -532,9 +533,9 @@ pub async fn run_history(
     if let Some(ax_usage::work_overview::HistoryPlan::Overview { since_ms, until_ms }) = plan {
         if !range.conversations {
             let limit = limit.unwrap_or(500).clamp(1, 2000) as usize;
-            // "What did I do" is about the person: every project and folder.
+            let scope = (!range.all).then_some(root.as_path());
             let text =
-                ax_usage::work_overview::overview_text(None, since_ms, until_ms, limit, json)
+                ax_usage::work_overview::overview_text(scope, since_ms, until_ms, limit, json)
                     .await?;
             println!("{text}");
             return Ok(());

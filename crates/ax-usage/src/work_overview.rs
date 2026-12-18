@@ -1478,6 +1478,10 @@ async fn session_agents(chats: &[ChatHit]) -> std::collections::HashMap<(String,
     out
 }
 
+/// Ends an answer that holds this project only.
+const OTHER_FOLDERS_HINT: &str =
+    "\nThis project only. Other projects and folders: ax history --all (ax_history allProjects).\n";
+
 /// A history question as CLI and MCP take it.
 #[derive(Debug, Clone, Default)]
 pub struct HistoryAsk {
@@ -1495,9 +1499,18 @@ pub struct HistoryAsk {
     pub folder: Option<String>,
     /// Only commits whose hash starts with, or whose subject holds, this text.
     pub commit: Option<String>,
+    /// Chats and commits of every project and folder on this machine. Without
+    /// it the answer holds this project only: what was said in another folder
+    /// stays there. A `folder` filter names other folders and implies it.
+    pub all_folders: bool,
 }
 
 impl HistoryAsk {
+    /// Whether chats and commits of other folders may be in the answer.
+    fn every_folder(&self) -> bool {
+        self.all_folders || self.folder.is_some()
+    }
+
     fn has_filters(&self) -> bool {
         self.agent.is_some()
             || self.session.is_some()
@@ -1622,9 +1635,10 @@ pub async fn answer_history(
     match plan {
         HistoryPlan::Overview { since_ms, until_ms } => {
             let limit = ask.limit.unwrap_or(500).clamp(1, 2000);
-            // "What did I do" is about the person: every project and folder.
+            // This project's chats and commits; every project and folder on request.
+            let scope = (!ask.every_folder()).then_some(root);
             let value: serde_json::Value =
-                serde_json::from_str(&overview_text(None, since_ms, until_ms, limit, true).await?)
+                serde_json::from_str(&overview_text(scope, since_ms, until_ms, limit, true).await?)
                     .map_err(|e| e.to_string())?;
             let mut value = value;
             let mut chats: Vec<OverviewChat> =
@@ -1653,7 +1667,11 @@ pub async fn answer_history(
                 value["commits"] = serde_json::to_value(&commits).unwrap_or_default();
             }
             value["remote"] = serde_json::json!(ax_memory::commit_show::repo_remote(root));
-            let mut text = format_overview(&chats, &commits, since_ms, until_ms, true);
+            let mut text =
+                format_overview(&chats, &commits, since_ms, until_ms, ask.every_folder());
+            if !ask.every_folder() {
+                text.push_str(OTHER_FOLDERS_HINT);
+            }
             // Work tracker events of the period: pull requests and work items.
             let tracked = tracker_events(root, since_ms, until_ms).await;
             if !tracked.is_empty() {
@@ -1718,6 +1736,7 @@ pub async fn answer_history(
                 let sources = crate::topic_search::Sources {
                     memory: Some(memory_pool),
                     chats: usage.as_ref(),
+                    every_folder: ask.every_folder(),
                     root,
                 };
                 return Ok(answer_topic(&sources, &topic, since_ms, until_ms).await);
@@ -1733,8 +1752,10 @@ pub async fn answer_history(
             let entries = ax_memory::history(memory_pool, root, &history_query)
                 .await
                 .map_err(|e| e.to_string())?;
-            // Chats are searched in every folder: the work often ran elsewhere.
-            let mut chats = chat_hits(None, &query, since_ms, until_ms, limit.min(10))
+            // This project's chats; those of every folder on request.
+            let own = crate::context_cache::project_scope(root);
+            let scope = (!ask.every_folder()).then_some(own.as_str());
+            let mut chats = chat_hits(scope, &query, since_ms, until_ms, limit.min(10))
                 .await
                 .unwrap_or_default();
             let mut entries = entries;
@@ -1763,7 +1784,7 @@ pub async fn answer_history(
             }
             record_found_chats(root, &chats).await;
             let listing = ax_memory::format_history(&entries, 600);
-            let chat_text = format_chat_hits(&chats, true);
+            let chat_text = format_chat_hits(&chats, ask.every_folder());
             let text = if entries.is_empty() && !chat_text.is_empty() {
                 chat_text
             } else if chat_text.is_empty() {

@@ -188,6 +188,7 @@ async fn history_questions_find_what_they_ask_about() {
         let sources = ax_usage::topic_search::Sources {
             memory: Some(&memory),
             chats: Some(&usage),
+            every_folder: true,
             root: &root,
         };
         let started = Instant::now();

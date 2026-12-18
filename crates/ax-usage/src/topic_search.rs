@@ -812,6 +812,9 @@ pub struct Sources<'a> {
     pub memory: Option<&'a SqlitePool>,
     /// The chats database (requests and answers in every folder).
     pub chats: Option<&'a SqlitePool>,
+    /// Search the chats of every folder. Without it only the chats of `root`
+    /// are searched: what was said in another project is not found from here.
+    pub every_folder: bool,
     /// The project folder: its git history, specs, project memory and docs.
     pub root: &'a Path,
 }
@@ -852,7 +855,9 @@ pub async fn search_topic(
     };
     if let Some(pool) = sources.chats {
         out.searched.push("chats and requests".into());
-        found.extend(chat_findings(pool, topic, since_ms, until_ms).await);
+        let own = crate::context_cache::project_scope(sources.root);
+        let scope = (!sources.every_folder).then_some(own.as_str());
+        found.extend(chat_findings(pool, topic, scope, since_ms, until_ms).await);
         lap("chats");
     }
     if let Some(pool) = sources.memory {
@@ -1180,6 +1185,7 @@ const CHAT_SCAN: i64 = 4_000;
 async fn chat_findings(
     pool: &SqlitePool,
     topic: &Topic,
+    project: Option<&str>,
     since_ms: Option<i64>,
     until_ms: Option<i64>,
 ) -> Vec<Finding> {
@@ -1193,12 +1199,14 @@ async fn chat_findings(
          WHERE e.kind IN ('user', 'assistant')
            AND (?1 IS NULL OR e.created_at >= ?1) AND (?2 IS NULL OR e.created_at <= ?2)
            AND e.id IN (SELECT rowid FROM ax_durable_entry_fts WHERE ax_durable_entry_fts MATCH ?3)
+           AND (?5 IS NULL OR s.project = ?5)
          ORDER BY e.id DESC LIMIT ?4",
     )
     .bind(since_ms.map(|ms| ms.div_euclid(1000)))
     .bind(until_ms.map(|ms| ms.div_euclid(1000)))
     .bind(matcher)
     .bind(CHAT_SCAN)
+    .bind(project)
     .fetch_all(pool)
     .await
     .unwrap_or_default();
@@ -2210,6 +2218,67 @@ mod tests {
         assert_eq!(ids, ["on"], "{ids:?}");
     }
 
+    /// Gary, 2026-12-18: "Lekken moet je fixen". A chat of another project is
+    /// not found from this one, unless every folder is asked for.
+    #[tokio::test]
+    async fn a_chat_of_another_project_is_found_only_when_every_folder_is_asked() {
+        let (dir, pool) = seeded().await;
+        let root = dir.path().join("project");
+        crate::durable::append_entry_at(
+            &pool,
+            "c-elsewhere",
+            "user",
+            "The retry budget for the ingest queue is seven attempts with jittered backoff",
+            ms("2026-12-12T09:00:00+01:00"),
+        )
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO ax_durable_scope (project, session, conversation) VALUES (?, 's-elsewhere', 'c-elsewhere')")
+            .bind(dir.path().join("other-project").display().to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+        // Make this project's own chats findable under the scope ax derives for it.
+        sqlx::query("UPDATE ax_durable_scope SET project = ? WHERE session != 's-elsewhere'")
+            .bind(crate::context_cache::project_scope(&root))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let topic = clean_topic("retry budget ingest queue seven attempts");
+        let search = |every_folder| {
+            let sources = Sources {
+                memory: None,
+                chats: Some(&pool),
+                every_folder,
+                root: &root,
+            };
+            let topic = topic.clone();
+            async move { top_all(&search_topic(&sources, &topic, None, None).await) }
+        };
+        let own = search(false).await;
+        assert!(!own.contains("seven attempts"), "leaked:\n{own}");
+        let all = search(true).await;
+        assert!(
+            all.contains("seven attempts"),
+            "not found with every folder:\n{all}"
+        );
+        // The project's own chats are still found without the wider search.
+        let sources = Sources {
+            memory: None,
+            chats: Some(&pool),
+            every_folder: false,
+            root: &root,
+        };
+        let border = search_topic(
+            &sources,
+            &clean_topic("animatie borders tekstboxen"),
+            None,
+            None,
+        )
+        .await;
+        assert!(top_all(&border).contains("animatie rondom de borders"));
+    }
+
     #[tokio::test]
     async fn border_animation_finds_the_ask_the_spec_and_its_commit() {
         let (dir, pool) = seeded().await;
@@ -2217,6 +2286,7 @@ mod tests {
         let sources = Sources {
             memory: None,
             chats: Some(&pool),
+            every_folder: true,
             root: &root,
         };
         let q = "kan je mij informatie geven over de animatie van de border met betrekking tot de styling van de hele ax admin applicatie?";
@@ -2248,6 +2318,7 @@ mod tests {
         let sources = Sources {
             memory: None,
             chats: Some(&pool),
+            every_folder: true,
             root: &root,
         };
         let q = "geef mij informatie over het animeren van de icons in de sidebar";
@@ -2279,6 +2350,7 @@ mod tests {
         let sources = Sources {
             memory: None,
             chats: Some(&pool),
+            every_folder: true,
             root: &root,
         };
         let found = search_topic(
@@ -2309,6 +2381,7 @@ mod tests {
         let sources = Sources {
             memory: None,
             chats: Some(&pool),
+            every_folder: true,
             root: &root,
         };
         let topic = clean_topic("geef mij informatie over het animeren van de icons in de sidebar");

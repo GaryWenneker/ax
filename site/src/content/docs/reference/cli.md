@@ -742,7 +742,7 @@ ax answer --json "which decision did we make about pull requests?"
 What did I do when: dated agent turns (prompt, outcome, files, commits), chats and git commits, by period, topic, file, symbol, agent, folder, commit or session, newest first. See [Memory](/guides/memory/#what-did-i-do-when).
 
 ```text
-ax history [QUERY] [--since X] [--until Y] [--agent NAME] [--folder TEXT] [--commit HASH_OR_TEXT]
+ax history [QUERY] [--since X] [--until Y] [--all] [--agent NAME] [--folder TEXT] [--commit HASH_OR_TEXT]
            [--from-session ID] [--conversations] [--session ID] [--kind user|assistant|tool] [--all]
            [--depth hot|archive] [--limit N] [--json]
 ```
@@ -754,6 +754,7 @@ ax history [QUERY] [--since X] [--until Y] [--agent NAME] [--folder TEXT] [--com
 | `--until` | date or period | — | Only entries on or before this date or the end of this period (the whole day counts) |
 | `--agent` | string | — | Only the chats of this agent, such as `copilot`, `claude-code` or `cursor` |
 | `--folder` | text | — | Only chats and commits of folders whose path holds this text, such as `ax-validator` |
+| `--all` | flag | off | Chats and commits of every project and folder on this machine. Without it the answer holds this project only: a chat of another project is not found from here |
 | `--commit` | hash or text | — | That commit, and the turns that made it. A short or full hash, or words of the commit message |
 | `--from-session` | string | — | Only this session: its turns, chats and commits. Same as `ax_history` `fromSession` |
 | `--conversations` | flag | — | Search the requests and answers of every session instead of turns and commits. Every word of the query must be in the entry, in any letter case; an entry holding the query word for word comes first, then newest first |

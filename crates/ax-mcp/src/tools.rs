@@ -3220,9 +3220,9 @@ fn asks_merged_pull_requests(rest: &str) -> bool {
     pr && text.contains("merge")
 }
 
-/// The pull requests merged in the period, from the commits of every folder worked in.
-async fn merged_pull_requests(since: i64, until: i64) -> Option<String> {
-    let json = ax_usage::work_overview::overview_text(None, since, until, 300, true)
+/// The pull requests merged in the period, from the commits of this project.
+async fn merged_pull_requests(root: &Path, since: i64, until: i64) -> Option<String> {
+    let json = ax_usage::work_overview::overview_text(Some(root), since, until, 300, true)
         .await
         .ok()?;
     let value: Value = serde_json::from_str(&json).ok()?;
@@ -3260,7 +3260,7 @@ async fn merged_pull_requests(since: i64, until: i64) -> Option<String> {
 pub async fn period_answer(ax: &Ax, spoken: &str, now: i64) -> Option<String> {
     if let Some(((since, until), rest)) = ax_memory::period_in_question(spoken, now) {
         if asks_merged_pull_requests(&rest) {
-            if let Some(list) = merged_pull_requests(since, until).await {
+            if let Some(list) = merged_pull_requests(ax.project_root(), since, until).await {
                 return Some(list);
             }
         }
@@ -3291,8 +3291,14 @@ pub async fn period_answer(ax: &Ax, spoken: &str, now: i64) -> Option<String> {
             }
         }
         if ax_memory::is_period_only(&rest) {
-            if let Ok(text) =
-                ax_usage::work_overview::overview_text(None, since, until, 300, false).await
+            if let Ok(text) = ax_usage::work_overview::overview_text(
+                Some(ax.project_root()),
+                since,
+                until,
+                300,
+                false,
+            )
+            .await
             {
                 let mut text: String = text.chars().take(OVERVIEW_CHARS).collect();
                 if text.chars().count() == OVERVIEW_CHARS {
@@ -5108,6 +5114,7 @@ async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             session: text_param("fromSession"),
             folder: text_param("folder"),
             commit: text_param("commit"),
+            all_folders: params.get("allProjects").and_then(Value::as_bool) == Some(true),
         };
         let answer =
             ax_usage::work_overview::answer_history(ax.db_pool(), ax.project_root(), &ask).await?;
