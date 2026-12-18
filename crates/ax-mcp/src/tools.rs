@@ -6401,6 +6401,20 @@ fn known_session(session: Option<&String>) -> Option<&str> {
         .filter(|s| !s.trim().is_empty() && *s != "Unlinked")
 }
 
+/// A line a turn memory body holds about itself, not what was asked.
+fn is_turn_bookkeeping_line(line: &str) -> bool {
+    [
+        ax_memory::CONVERSATION_PREFIX,
+        "Request: ",
+        "Files: ",
+        "Commits:",
+        "Changes:",
+        "Outcome: ",
+    ]
+    .iter()
+    .any(|prefix| line.starts_with(prefix))
+}
+
 fn memory_list_row(row: &ax_memory::MemoryRow, session: Option<&String>) -> Value {
     let mut item = json!({
         "id": row.id,
@@ -6429,7 +6443,10 @@ fn memory_list_row(row: &ax_memory::MemoryRow, session: Option<&String>) -> Valu
                 item["summary"] = json!(memory_summary(&opened.text));
             }
         }
+        // A turn without request text starts with its own bookkeeping lines
+        // (`Conversation: …`); those are not a title, the stored one stays.
         let title = ax_usage::envelope::clean_title(&row.body, 120)
+            .filter(|t| !is_turn_bookkeeping_line(t))
             .or_else(|| ax_usage::envelope::clean_title(&row.title, 120))
             .or_else(|| opened.kind.map(|k| format!("{} message", k.label())));
         if let Some(title) = title.filter(|t| *t != row.title) {
