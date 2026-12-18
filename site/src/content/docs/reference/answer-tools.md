@@ -40,7 +40,7 @@ Every MCP tool is also on the command line as `ax tool <name> --args '<json>'`; 
 | MCP tool | Answers questions about | Actions | CLI | Arguments |
 |---|---|---|---|---|
 | `ax_delivery` | what a finished turn delivered | manifest, artifact | `ax delivery`, `ax tool ax_delivery` | `action`, `baseCommit`, `destination`, `encoding`, `finalCommit`, `fromSession`, `index`, `role`, `sessionId`*, `sha256`, `turnId`* |
-| `ax_sessions` | the agents' sessions: status, agent, folder, turns | list, get, context | `ax sessions`, `ax tool ax_sessions` | `action`, `agent`, `createdBefore`, `dryRun`, `id`, `limit`, `offset`, `plan`, `since`, `source`, `spec`, `status`, `text`, `turnId`, `until` |
+| `ax_sessions` | the agents' sessions: status, agent, folder, turns | list, get, context | `ax sessions`, `ax tool ax_sessions` | `action`, `agent`, `closeStale`, `createdBefore`, `dropDangling`, `dryRun`, `id`, `limit`, `offset`, `plan`, `since`, `source`, `spec`, `status`, `text`, `turnId`, `until` |
 
 ## memory
 

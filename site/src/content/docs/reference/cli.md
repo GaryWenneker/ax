@@ -277,11 +277,18 @@ Also refreshes git hooks when the memory-capture line is missing (idempotent upg
 
 In a directory without `.ax/` (a fresh git worktree, for example), `ax sync --quiet` exits 0, prints nothing and creates nothing, so the git hooks stay silent there. Without `--quiet` it reports `project not initialized - run ax init` and exits 1.
 
+When the index was built by another extraction version, `ax sync` re-indexes every file and first prints why (`full re-index: the index was built with extraction version 7 and this ax writes version 8, …`).
+
+When stderr is not a terminal (CI, an agent's shell, output piped to a file), `ax sync` and `ax index` print plain progress lines instead of a progress bar: one per phase, one per finalize stage (`ax: finalize: contracts [12.0s]`), and the file count of a long phase every 10 seconds. A wait for another process's `.ax/ax.lock` is logged with the holder's pid, and again every 10 seconds; a finalize stage that takes longer than 5 seconds is logged when it ends.
+
+A sync that touches JSON or YAML files runs the contract pass (OpenAPI, Protobuf, GraphQL) only when a touched file is a contract, or was one in the index; editing `package.json` or a data file does not rescan the project.
+
 ```bash
 ax sync
 ax sync --quiet
 ax sync --watch
 ax sync --all
+ax sync 2>&1 | tee sync.log
 ```
 
 ### `ax watch [path]`
@@ -1095,7 +1102,7 @@ ax session resume --session "$SESSION" --turn trn_1a2b3c4d5e6f7a8b
 
 ![ax session resume at a recorded turn, and a turn the session does not hold](/screenshots/cli-session-resume.png)
 
-### `ax sessions list|get|doctor|repair|delete`
+### `ax sessions list|get|doctor|repair|delete|undelete`
 
 Every session of this project, by last activity, with its status, source, title or objective, agent, model and counts (`list`), or one session with its working context, its turns in order, the memories it left behind, its recent activity and what ax put into its context per part and tool (`get`). Same engine as MCP `ax_sessions`, which a remote MCP server offers to admin credentials only; the CLI works on the local project.
 
@@ -1104,6 +1111,13 @@ Every session is kept in a registry in the project's `.ax/history.db` (in `~/.ax
 `list` filters: `--status`, `--agent`, `--source` (`cli`, `mcp`, `hook`, `replica`, or `recovered` when repair could not tell), `--spec`, `--plan`, `--since` (last activity on or after) and `--until` (started on or before). Times are `YYYY-MM-DD` or Unix milliseconds.
 
 `doctor` compares the registry with the older records (working-context notes, the activity log, the MCP call index, durable transcripts, turn snapshots under `.ax/cli-turns/` and turn memories) and lists what is missing or does not agree. It writes nothing. `repair --dry-run` lists the changes `repair` would make. `repair` first copies this project's registry rows to `backups/sessions-<hash>-<run>.db` beside the usage store (`~/.ax/backups/` by default), then registers the missing sessions and turns with their original times (`origin: recovered`), records the run, and runs the check again. A second `repair` adds nothing. Conflicts it cannot settle (a snapshot in the wrong folder, a turn memory that no longer exists) are reported and left alone.
+
+Two clean-ups run only when you ask for them, and both work with `--dry-run`:
+
+| Flag | Doctor finding | What repair does |
+|---|---|---|
+| `--close-stale` | `interrupted-turn` | Marks a CLI turn that has been open for more than 6 hours `failed`, in its snapshot and in the registry, as `ax turn fail` would. |
+| `--drop-dangling` | `turn-memory-missing` | Clears a finished turn's reference to a memory that is no longer in the vault, in its snapshot and in the registry. The turn stays. |
 
 A session that `repair` rebuilt has `origin` `recovered`. `get` and `list` then add `notRecorded`, which names what the older records never held: `agent`, `externalChatId` or `turns`. An absent value with its name in `notRecorded` was never stored; ax does not guess it.
 
@@ -1114,12 +1128,17 @@ ax sessions get axs_870896cd466d482f --json
 ax sessions doctor
 ax sessions repair --dry-run --json
 ax sessions repair
+ax sessions repair --close-stale --drop-dangling --dry-run
+ax sessions repair --close-stale --drop-dangling
 ```
 
-`ax sessions delete <id>` removes a session and its turns from this project's registry, for a test or stray session. The call log rows and memories it wrote stay. A session the project does not hold is refused with exit code 1.
+`ax sessions delete <id>` removes a session and its turns from this project's registry, for a test or stray session. The call log rows and memories it wrote stay. It also leaves a tombstone, so the session stays deleted: `list`, `get`, `doctor`, `repair`, the history imports and the chat's next ax call skip it, although the activity log and turn memories still name it. Deleting an id the registry does not hold only leaves the tombstone, which hides what older records hold of it. Deleting an id that is already deleted is refused with exit code 1.
+
+`ax sessions undelete <id>` removes the tombstone. The session can then be registered again; `ax sessions repair` recovers what the older records still hold of it. An id that was not deleted is refused with exit code 1.
 
 ```bash
-ax sessions delete copilot-hooktest
+ax sessions delete probe-session-1
+ax sessions undelete probe-session-1
 ```
 
 ### `ax specs list|get|plan|save|import|approve`
@@ -2284,8 +2303,12 @@ ax policy enable agent:spec-validator
 
 Disable a rule or skill without deleting it (frontmatter `enabled: false` + DB column). As with `enable`, use `rule:<id>` or `skill:<name>` when both kinds share the name, and `agent:<name>` for an agent. A disabled agent keeps its file in `.agents/agents/`; the copy Ax wrote in `.claude/agents/` is removed.
 
+A company rule (`~/.ax/global_policy/`) or a private user rule (`~/.ax/private_policy/`) is shared by every project on the machine. Disabling one turns it off in this project only: ax writes a disabled copy to the project's `.ax/policy-inactive/` (ignored by git) and leaves the shared file alone. `ax policy enable` removes that copy, so the shared rule applies here again. The same holds for skills.
+
 ```bash
 ax policy disable mobile-first
+ax policy disable company-review-checklist ~/work/web-app
+ax policy enable company-review-checklist ~/work/web-app
 ax policy disable agent:spec-validator
 ```
 

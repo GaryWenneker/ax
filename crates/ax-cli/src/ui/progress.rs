@@ -13,6 +13,15 @@ pub fn index_progress_bar(quiet: bool) -> Option<Arc<Mutex<ProgressState>>> {
     if quiet {
         return None;
     }
+    // A bar draws nothing when stderr is not a terminal (CI, an agent's shell,
+    // a pipe), so a long run would print nothing at all: plain lines instead.
+    if !std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+        return Some(Arc::new(Mutex::new(ProgressState {
+            pb: ProgressBar::hidden(),
+            last_phase: None,
+            plain: Some(PlainProgress::new(std::time::Instant::now())),
+        })));
+    }
 
     let pb = ProgressBar::new(0);
     pb.set_draw_target(ProgressDrawTarget::stderr());
@@ -37,12 +46,80 @@ pub fn index_progress_bar(quiet: bool) -> Option<Arc<Mutex<ProgressState>>> {
     Some(Arc::new(Mutex::new(ProgressState {
         pb,
         last_phase: None,
+        plain: None,
     })))
 }
 
 pub struct ProgressState {
     pb: ProgressBar,
     last_phase: Option<IndexPhase>,
+    /// Set when stderr is not a terminal: progress as plain lines.
+    plain: Option<PlainProgress>,
+}
+
+/// How often a plain-line run repeats the count of a long phase.
+const PLAIN_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Progress as plain lines for a stderr that is not a terminal: one line per
+/// phase, one per finalize stage, and the count of a long phase every
+/// [`PLAIN_EVERY`], each with the time since the start.
+struct PlainProgress {
+    started: std::time::Instant,
+    last_line: std::time::Instant,
+    phase: Option<IndexPhase>,
+    stage: Option<String>,
+}
+
+impl PlainProgress {
+    fn new(now: std::time::Instant) -> Self {
+        Self {
+            started: now,
+            last_line: now,
+            phase: None,
+            stage: None,
+        }
+    }
+
+    /// The lines `p` adds at `now`.
+    fn lines(&mut self, p: &IndexProgress, now: std::time::Instant) -> Vec<String> {
+        let at = format_duration_ms(now.duration_since(self.started).as_millis() as u64);
+        let mut out = Vec::new();
+        if self.phase != Some(p.phase) {
+            self.phase = Some(p.phase);
+            self.stage = None;
+            out.push(format!("ax: {} [{at}]", plain_heading(p.phase)));
+        }
+        if p.phase == IndexPhase::Optimizing {
+            // Finalize reports each stage by name: the stage a stalled run is in.
+            if let Some(stage) = p.file_path.as_deref() {
+                if self.stage.as_deref() != Some(stage) {
+                    self.stage = Some(stage.to_string());
+                    out.push(format!("ax: finalize: {stage} [{at}]"));
+                }
+            }
+        } else if out.is_empty() && now.duration_since(self.last_line) >= PLAIN_EVERY {
+            let count = if p.total > 0 {
+                format!("{}/{}", p.current, p.total)
+            } else {
+                p.current.to_string()
+            };
+            out.push(format!("ax: {} {count} [{at}]", phase_verb(p.phase)));
+        }
+        if !out.is_empty() {
+            self.last_line = now;
+        }
+        out
+    }
+}
+
+fn plain_heading(phase: IndexPhase) -> &'static str {
+    match phase {
+        IndexPhase::Scanning => "scanning project for changes",
+        IndexPhase::Parsing => "parsing source files",
+        IndexPhase::Extracting => "writing index to database",
+        IndexPhase::Resolving => "resolving cross-references",
+        IndexPhase::Optimizing => "finalizing the index",
+    }
 }
 
 pub fn index_progress_callback(
@@ -50,6 +127,12 @@ pub fn index_progress_callback(
 ) -> Box<dyn FnMut(IndexProgress) + Send> {
     Box::new(move |p: IndexProgress| {
         if let Ok(mut guard) = state.lock() {
+            if let Some(plain) = guard.plain.as_mut() {
+                for line in plain.lines(&p, std::time::Instant::now()) {
+                    eprintln!("{line}");
+                }
+                return;
+            }
             if guard.last_phase != Some(p.phase) {
                 guard.last_phase = Some(p.phase);
                 // The steady tick redraws the bar line; suspend it so the
@@ -79,7 +162,9 @@ pub fn finish_progress_bar(state: Option<Arc<Mutex<ProgressState>>>) {
     if let Some(state) = state {
         if let Ok(guard) = state.lock() {
             guard.pb.finish_and_clear();
-            eprintln!();
+            if guard.plain.is_none() {
+                eprintln!();
+            }
         }
     }
 }
@@ -159,6 +244,50 @@ mod tests {
             current,
             total: 10,
             file_path: file_path.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn without_a_terminal_progress_is_plain_lines() {
+        let start = std::time::Instant::now();
+        let at = |secs: u64| start + std::time::Duration::from_secs(secs);
+        let mut plain = PlainProgress::new(start);
+        let parse = |current| IndexProgress {
+            phase: IndexPhase::Parsing,
+            current,
+            total: 100,
+            file_path: Some("src/a.rs".into()),
+        };
+        assert_eq!(
+            plain.lines(&parse(0), at(0)),
+            vec!["ax: parsing source files [0ms]".to_string()]
+        );
+        // Quiet until the count is due.
+        assert!(plain.lines(&parse(5), at(3)).is_empty());
+        assert_eq!(
+            plain.lines(&parse(40), at(11)),
+            vec!["ax: parsing 40/100 [11.0s]".to_string()]
+        );
+        let stage = |label: &str| IndexProgress {
+            phase: IndexPhase::Optimizing,
+            current: 0,
+            total: 0,
+            file_path: Some(label.into()),
+        };
+        assert_eq!(
+            plain.lines(&stage("markdown docs"), at(12)),
+            vec![
+                "ax: finalizing the index [12.0s]".to_string(),
+                "ax: finalize: markdown docs [12.0s]".to_string()
+            ]
+        );
+        assert!(plain.lines(&stage("markdown docs"), at(13)).is_empty());
+        assert_eq!(
+            plain.lines(&stage("contracts"), at(14)),
+            vec!["ax: finalize: contracts [14.0s]".to_string()]
+        );
+        for line in plain.lines(&stage("graph episodes"), at(15)) {
+            assert!(!line.contains('\u{1b}'), "no color codes: {line:?}");
         }
     }
 

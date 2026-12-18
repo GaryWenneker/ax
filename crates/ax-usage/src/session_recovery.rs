@@ -67,6 +67,15 @@ pub enum RecoveryAction {
         memory_id: Option<String>,
         ended_at_ms: i64,
     },
+    /// A CLI turn left open for more than 6 hours is marked failed, in its
+    /// snapshot and in the registry. Only with `--close-stale`.
+    #[serde(rename_all = "camelCase")]
+    FailStaleTurn { session_id: String, turn_id: String },
+    /// A finished turn names a memory that is gone from the vault: the
+    /// reference is cleared in its snapshot and in the registry; the turn
+    /// stays. Only with `--drop-dangling`.
+    #[serde(rename_all = "camelCase")]
+    DropDanglingMemory { session_id: String, turn_id: String },
     /// An imported session (`cpl_<id>`, `cx_<id>`, …) of a chat a hook already
     /// registered: its turns and transcript move into that session, repeats are dropped.
     #[serde(rename_all = "camelCase")]
@@ -602,6 +611,11 @@ pub(crate) async fn doctor_with(
         ));
     }
 
+    // A session deleted on purpose stays deleted: its activity, snapshots and
+    // turn memories are not evidence of a session to bring back.
+    let deleted = crate::session_registry::deleted_sessions_with(usage, &project).await?;
+    report.findings.retain(|f| !deleted.contains(&f.session_id));
+
     report.actions = report
         .findings
         .iter()
@@ -869,6 +883,18 @@ async fn backup_registry(
     Ok(path)
 }
 
+/// What `ax sessions repair` may do beyond registering what is missing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RepairOptions {
+    /// Only report what would change.
+    pub dry_run: bool,
+    /// Fail CLI turns left open for more than 6 hours (`interrupted-turn`).
+    pub close_stale: bool,
+    /// Clear a finished turn's reference to a memory that is gone from the
+    /// vault (`turn-memory-missing`).
+    pub drop_dangling: bool,
+}
+
 /// Apply what doctor plans. With `dry_run`, only report. Returns the report of the
 /// run, with `remaining` set to what a fresh doctor still reports afterwards.
 pub async fn session_repair(
@@ -876,19 +902,87 @@ pub async fn session_repair(
     project_db: Option<&SqlitePool>,
     dry_run: bool,
 ) -> Result<RecoveryReport, String> {
+    session_repair_with_options(
+        root,
+        project_db,
+        RepairOptions {
+            dry_run,
+            ..RepairOptions::default()
+        },
+    )
+    .await
+}
+
+/// [`session_repair`] with the opt-in clean-ups of [`RepairOptions`].
+pub async fn session_repair_with_options(
+    root: &Path,
+    project_db: Option<&SqlitePool>,
+    options: RepairOptions,
+) -> Result<RecoveryReport, String> {
     let usage = crate::project_store::open_project_pool(root)
         .await
         .map_err(|e| e.to_string())?;
-    repair_with(&usage, root, project_db, dry_run).await
+    repair_with_options(&usage, root, project_db, options).await
 }
 
+#[cfg(test)]
 pub(crate) async fn repair_with(
     usage: &SqlitePool,
     root: &Path,
     project_db: Option<&SqlitePool>,
     dry_run: bool,
 ) -> Result<RecoveryReport, String> {
+    repair_with_options(
+        usage,
+        root,
+        project_db,
+        RepairOptions {
+            dry_run,
+            ..RepairOptions::default()
+        },
+    )
+    .await
+}
+
+/// Gives the findings the opt-in actions `options` asks for.
+fn plan_cleanups(report: &mut RecoveryReport, options: RepairOptions) {
+    for f in &mut report.findings {
+        let Some(turn) = f.turn_id.clone() else {
+            continue;
+        };
+        if f.action.is_some() {
+            continue;
+        }
+        f.action = match f.kind.as_str() {
+            "interrupted-turn" if options.close_stale => Some(RecoveryAction::FailStaleTurn {
+                session_id: f.session_id.clone(),
+                turn_id: turn,
+            }),
+            "turn-memory-missing" if options.drop_dangling => {
+                Some(RecoveryAction::DropDanglingMemory {
+                    session_id: f.session_id.clone(),
+                    turn_id: turn,
+                })
+            }
+            _ => None,
+        };
+    }
+    report.actions = report
+        .findings
+        .iter()
+        .filter(|f| f.action.is_some())
+        .count();
+}
+
+pub(crate) async fn repair_with_options(
+    usage: &SqlitePool,
+    root: &Path,
+    project_db: Option<&SqlitePool>,
+    options: RepairOptions,
+) -> Result<RecoveryReport, String> {
+    let dry_run = options.dry_run;
     let mut report = doctor_with(usage, root, project_db).await?;
+    plan_cleanups(&mut report, options);
     report.dry_run = dry_run;
     let actions = report.planned();
     if dry_run || actions.is_empty() {
@@ -1004,6 +1098,56 @@ pub(crate) async fn repair_with(
             )
             .await?;
             applied += 1;
+        }
+    }
+    // Opt-in clean-ups, after the turns above exist in the registry.
+    for action in &actions {
+        match action {
+            RecoveryAction::FailStaleTurn {
+                session_id,
+                turn_id,
+            } => {
+                crate::turn_lifecycle::turn_fail(
+                    root,
+                    session_id,
+                    turn_id,
+                    "closed by ax sessions repair --close-stale: open for more than 6 hours",
+                )
+                .await?;
+                // turn_fail updates the registry too; this covers a registry it could not open.
+                record_turn_end_with(
+                    usage,
+                    &project,
+                    session_id,
+                    turn_id,
+                    "failed",
+                    None,
+                    now_ms(),
+                )
+                .await?;
+                applied += 1;
+            }
+            RecoveryAction::DropDanglingMemory {
+                session_id,
+                turn_id,
+            } => {
+                let old = crate::turn_lifecycle::clear_snapshot_memory(root, session_id, turn_id)?;
+                if let Some(old) = old {
+                    sqlx::query(
+                        "UPDATE ax_session_turn SET memory_id = NULL
+                         WHERE project_id = ?1 AND session_id = ?2 AND turn_id = ?3 AND memory_id = ?4",
+                    )
+                    .bind(&project)
+                    .bind(session_id)
+                    .bind(turn_id)
+                    .bind(&old)
+                    .execute(usage)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                }
+                applied += 1;
+            }
+            _ => {}
         }
     }
     // Merges last: the turns repair added above may belong to a merged session.
@@ -1181,6 +1325,193 @@ mod tests {
         assert_eq!(again.len(), 3, "no duplicates");
         // Only the conflict is left.
         assert!(second.findings.iter().all(|f| f.action.is_none()));
+    }
+
+    async fn vault_with(ids: &[&str]) -> SqlitePool {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE memories (id TEXT PRIMARY KEY, kind TEXT, session_id TEXT, created_at INTEGER)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        for id in ids {
+            sqlx::query("INSERT INTO memories VALUES (?1, 'turn', '', 1)")
+                .bind(*id)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        pool
+    }
+
+    #[tokio::test]
+    async fn close_stale_and_drop_dangling_clean_up_only_when_asked() {
+        let _env = UsageDbEnv::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let project = project_scope(root);
+        let long_ago = now_ms() - INTERRUPTED_AFTER_MS - 60_000;
+        write_snapshot(root, "axs_s", "trn_open", "open", long_ago, None);
+        write_snapshot(
+            root,
+            "axs_s",
+            "trn_done",
+            "finished",
+            long_ago,
+            Some("gone"),
+        );
+        write_snapshot(
+            root,
+            "axs_s",
+            "trn_kept",
+            "finished",
+            long_ago,
+            Some("kept"),
+        );
+        // The store `ax turn fail` writes to, as in production.
+        let usage = crate::project_store::open_project_pool(root).await.unwrap();
+        let vault = vault_with(&["kept"]).await;
+
+        // Plain repair registers the session and turns, and leaves both findings.
+        let plain = repair_with(&usage, root, Some(&vault), false)
+            .await
+            .unwrap();
+        let kinds = |r: &RecoveryReport| {
+            let mut k: Vec<String> = r.findings.iter().map(|f| f.kind.clone()).collect();
+            k.sort();
+            k
+        };
+        assert!(kinds(&plain).contains(&"interrupted-turn".to_string()));
+        assert!(kinds(&plain).contains(&"turn-memory-missing".to_string()));
+        let after_plain = doctor_with(&usage, root, Some(&vault)).await.unwrap();
+        assert_eq!(after_plain.findings.len(), 2, "{after_plain:?}");
+
+        // A dry run plans both clean-ups and writes nothing.
+        let options = RepairOptions {
+            dry_run: true,
+            close_stale: true,
+            drop_dangling: true,
+        };
+        let dry = repair_with_options(&usage, root, Some(&vault), options)
+            .await
+            .unwrap();
+        assert_eq!(dry.actions, 2);
+        assert_eq!(dry.applied, 0);
+        assert!(dry.planned().iter().any(
+            |a| matches!(a, RecoveryAction::FailStaleTurn { turn_id, .. } if turn_id == "trn_open")
+        ));
+        assert!(dry.planned().iter().any(|a| matches!(a, RecoveryAction::DropDanglingMemory { turn_id, .. } if turn_id == "trn_done")));
+        let turns = session_turns_with(&usage, &project, "axs_s").await.unwrap();
+        assert!(turns
+            .iter()
+            .any(|t| t.turn_id == "trn_open" && t.state == "open"));
+
+        let applied = repair_with_options(
+            &usage,
+            root,
+            Some(&vault),
+            RepairOptions {
+                dry_run: false,
+                ..options
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(applied.applied, 2, "{applied:?}");
+        let left = doctor_with(&usage, root, Some(&vault)).await.unwrap();
+        assert_eq!(applied.remaining, Some(0), "{left:?}");
+        let turns = session_turns_with(&usage, &project, "axs_s").await.unwrap();
+        let by = |id: &str| turns.iter().find(|t| t.turn_id == id).unwrap();
+        assert_eq!(by("trn_open").state, "failed");
+        assert_eq!(by("trn_done").state, "finished");
+        assert_eq!(by("trn_done").memory_id, None, "dangling reference cleared");
+        assert_eq!(by("trn_kept").memory_id.as_deref(), Some("kept"));
+        let snap: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(root.join(".ax/cli-turns/axs_s/trn_done.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(snap["memory_id"].is_null());
+        // Nothing left; a second run changes nothing.
+        let again = repair_with_options(
+            &usage,
+            root,
+            Some(&vault),
+            RepairOptions {
+                dry_run: false,
+                ..options
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(again.applied, 0);
+    }
+
+    #[tokio::test]
+    async fn a_deleted_session_stays_deleted() {
+        let _env = UsageDbEnv::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let project = project_scope(root);
+        write_snapshot(root, "axs_probe", "trn_1", "finished", 1_000, None);
+        let usage = crate::project_store::open_project_pool(root).await.unwrap();
+        repair_with(&usage, root, None, false).await.unwrap();
+        assert!(get_session_with(&usage, &project, "axs_probe")
+            .await
+            .unwrap()
+            .is_some());
+
+        assert!(crate::session_registry::delete_session(root, "axs_probe")
+            .await
+            .unwrap());
+        // Doctor and repair no longer bring it back from its snapshot.
+        let doctor = doctor_with(&usage, root, None).await.unwrap();
+        assert!(
+            doctor.findings.iter().all(|f| f.session_id != "axs_probe"),
+            "{doctor:?}"
+        );
+        repair_with(&usage, root, None, false).await.unwrap();
+        assert!(get_session_with(&usage, &project, "axs_probe")
+            .await
+            .unwrap()
+            .is_none());
+        // The next call of the chat does not register it again.
+        let err = register_session_with(
+            &usage,
+            &project,
+            RegisterSession {
+                session_id: "axs_probe".into(),
+                source: "mcp".into(),
+                ..RegisterSession::default()
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("was deleted"), "{err}");
+        assert!(
+            crate::session_registry::is_session_deleted(root, "axs_probe")
+                .await
+                .unwrap()
+        );
+
+        // Undelete: repair recovers it again.
+        assert!(crate::session_registry::undelete_session(root, "axs_probe")
+            .await
+            .unwrap());
+        assert!(
+            !crate::session_registry::undelete_session(root, "axs_probe")
+                .await
+                .unwrap()
+        );
+        repair_with(&usage, root, None, false).await.unwrap();
+        assert!(get_session_with(&usage, &project, "axs_probe")
+            .await
+            .unwrap()
+            .is_some());
     }
 
     #[tokio::test]

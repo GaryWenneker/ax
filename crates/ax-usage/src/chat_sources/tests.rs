@@ -761,3 +761,42 @@ async fn a_request_logged_twice_is_one_turn_in_a_dry_run_and_a_real_one() {
         "{answers:?}"
     );
 }
+
+/// F-018: a session deleted on purpose is not imported again from its chat.
+#[tokio::test]
+async fn a_deleted_session_is_not_imported_again() {
+    let w = world().await;
+    w.import(false).await;
+    let project = crate::context_cache::project_scope(&w.root);
+    let sessions: Vec<String> =
+        sqlx::query_scalar("SELECT session_id FROM ax_session WHERE project_id = ?1")
+            .bind(&project)
+            .fetch_all(&w.pool)
+            .await
+            .unwrap();
+    assert!(!sessions.is_empty());
+    for id in &sessions {
+        // What `ax sessions delete` leaves: no rows, a tombstone.
+        for sql in [
+            "DELETE FROM ax_session_turn WHERE project_id = ?1 AND session_id = ?2",
+            "DELETE FROM ax_session WHERE project_id = ?1 AND session_id = ?2",
+            "INSERT INTO ax_session_tombstone (project_id, session_id, deleted_at_ms) VALUES (?1, ?2, 1)",
+        ] {
+            sqlx::query(sql)
+                .bind(&project)
+                .bind(id)
+                .execute(&w.pool)
+                .await
+                .unwrap();
+        }
+    }
+    // Read every chat again, as after a changed file.
+    sqlx::query("DELETE FROM ax_chat_import_ledger")
+        .execute(&w.pool)
+        .await
+        .unwrap();
+    let again = w.import(false).await;
+    assert_eq!(again.new_turns, 0, "{again:?}");
+    assert_eq!(w.count("SELECT COUNT(*) FROM ax_session").await, 0);
+    assert_eq!(w.count("SELECT COUNT(*) FROM ax_session_turn").await, 0);
+}

@@ -287,11 +287,14 @@ async fn resolve_with(root: &Path, explicit: Option<&str>, mint: bool) -> Option
         ..Default::default()
     };
     if let Err(error) = crate::session_registry::register_session(root, register).await {
+        let hint = if error.contains("was deleted") {
+            ""
+        } else {
+            "; run ax sessions repair"
+        };
         crate::log_cli(
             Some(root),
-            format!(
-                "session registry: {session_id} not registered ({error}); run ax sessions repair"
-            ),
+            format!("session registry: {session_id} not registered ({error}){hint}"),
         );
     }
     {

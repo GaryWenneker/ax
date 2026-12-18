@@ -36,6 +36,7 @@ pub mod preflight_quality;
 mod pricing;
 mod pricing_fetch;
 mod pricing_sync;
+pub mod project_key;
 pub mod project_store;
 /// The shared redactor; it lives in ax-utils so the orchestrator uses it too.
 mod redact {
@@ -50,7 +51,10 @@ pub mod rule_violations;
 mod savings;
 mod session_recovery;
 mod session_registry;
-pub use session_registry::{clean_summary, delete_session, first_asks, last_turn_started};
+pub use session_registry::{
+    clean_summary, delete_session, deleted_sessions, first_asks, is_session_deleted,
+    last_turn_started, remove_session_rows, undelete_session,
+};
 mod session_turns;
 mod spec_documents;
 mod spec_hierarchy;
@@ -165,6 +169,7 @@ pub use pricing_sync::{
     spawn_ensure_daily_pricing_sync, sync_pricing, CodingAgentRow, PricingCatalogRow,
     PricingHistoryPoint, PricingStatus, PricingSyncReport, SourceSyncStatus,
 };
+pub use project_key::project_key;
 pub use project_store::{
     active_store_path, all_history_pools, backups_dir, history_db_path, known_project_roots,
     open_history_pool, open_project_pool, project_ax_dir, project_store_enabled,
@@ -192,7 +197,8 @@ pub use savings::{
     MCP_CALL_LOG_MAX_LIMIT, PREVIEW_MAX_BYTES,
 };
 pub use session_recovery::{
-    session_doctor, session_repair, RecoveryAction, RecoveryFinding, RecoveryReport, REPAIR_VERSION,
+    session_doctor, session_repair, session_repair_with_options, RecoveryAction, RecoveryFinding,
+    RecoveryReport, RepairOptions, REPAIR_VERSION,
 };
 pub use session_registry::{
     checked_session_id, checkpoint, derive_status, end_session, fill_origins, get_session,

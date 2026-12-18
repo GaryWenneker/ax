@@ -75,12 +75,30 @@ impl FileLock {
     /// [`Self::acquire_wait`] that yields to the runtime between attempts
     /// instead of blocking a worker thread for up to `timeout`.
     pub async fn acquire_wait_async(&mut self, timeout: Duration) -> Result<(), AxError> {
-        let deadline = Instant::now() + timeout;
+        let started = Instant::now();
+        let deadline = started + timeout;
         let mut attempt = 0u32;
+        let mut next_notice = started + LOCK_WAIT_NOTICE;
         loop {
             match self.try_acquire_once() {
-                Ok(()) => return Ok(()),
+                Ok(()) => {
+                    if attempt > 0 {
+                        tracing::info!(
+                            "got {} after waiting {}ms",
+                            self.path.display(),
+                            started.elapsed().as_millis()
+                        );
+                    }
+                    return Ok(());
+                }
                 Err(AxError::LockUnavailable(_)) if Instant::now() < deadline => {
+                    if attempt == 0 {
+                        tracing::info!("{}", self.wait_notice(started));
+                    } else if Instant::now() >= next_notice {
+                        // A long wait is what a run with no output is doing: say so.
+                        tracing::warn!("{}", self.wait_notice(started));
+                        next_notice = Instant::now() + LOCK_WAIT_NOTICE;
+                    }
                     tokio::time::sleep(retry_delay(attempt)).await;
                     attempt = attempt.saturating_add(1);
                 }
@@ -208,6 +226,23 @@ impl Drop for FileLock {
 }
 
 /// 50 ms, 100 ms, ... up to 1 s between attempts.
+/// How often a long lock wait is reported.
+const LOCK_WAIT_NOTICE: Duration = Duration::from_secs(10);
+
+impl FileLock {
+    /// "waiting for <lock> (held by pid N) for Xs, giving up after …".
+    fn wait_notice(&self, started: Instant) -> String {
+        let holder = read_lock_pid(&self.path)
+            .map(|pid| format!(" (held by pid {pid})"))
+            .unwrap_or_default();
+        format!(
+            "waiting for {}{holder} for {}s; another ax is indexing this project",
+            self.path.display(),
+            started.elapsed().as_secs()
+        )
+    }
+}
+
 fn retry_delay(attempt: u32) -> Duration {
     Duration::from_millis(50u64.saturating_mul((attempt + 1).min(20) as u64))
 }

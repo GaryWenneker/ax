@@ -226,6 +226,15 @@ CREATE INDEX IF NOT EXISTS idx_ax_session_updated
 -- each call's agent and title by session_id alone.
 CREATE INDEX IF NOT EXISTS idx_ax_session_session
   ON ax_session(session_id);
+-- Sessions deleted on purpose (`ax sessions delete`). Registering, importing,
+-- listing and doctor skip these ids, so activity, turn memories or the next call
+-- of the chat cannot bring the session back. `ax sessions undelete` removes the row.
+CREATE TABLE IF NOT EXISTS ax_session_tombstone (
+  project_id TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  deleted_at_ms INTEGER NOT NULL,
+  PRIMARY KEY (project_id, session_id)
+);
 
 CREATE TABLE IF NOT EXISTS rule_violation (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -515,7 +524,8 @@ fn schema_fingerprint() -> i32 {
     ]
     .into_iter()
     .chain(MIGRATION_ADD_COLUMNS.iter().copied())
-    .chain(CHAT_SEARCH_SCHEMA.iter().copied());
+    .chain(CHAT_SEARCH_SCHEMA.iter().copied())
+    .chain(crate::project_key::MIGRATION_PROJECT_KEYS.iter().copied());
     for part in parts {
         for byte in part.bytes().chain(std::iter::once(0)) {
             hash ^= u32::from(byte);
@@ -710,6 +720,15 @@ pub(crate) async fn open_pool_at(path: &std::path::Path) -> Result<SqlitePool, A
             .execute(&pool)
             .await
             .map_err(|e| AxError::Database(DatabaseError::new(format!("chat index: {e}"))))?;
+    }
+
+    // One project key per project: rows written with a Windows verbatim path
+    // (`\\?\C:\x`) join the plain form. Idempotent.
+    for stmt in crate::project_key::MIGRATION_PROJECT_KEYS {
+        sqlx::query(*stmt)
+            .execute(&pool)
+            .await
+            .map_err(|e| AxError::Database(DatabaseError::new(format!("project keys: {e}"))))?;
     }
 
     // Safe: `fingerprint` is an `i32` hash.
@@ -1001,6 +1020,52 @@ mod tests {
         };
         assert_eq!(run(path.clone()), 1);
         assert_eq!(run(path), 2);
+    }
+
+    #[tokio::test]
+    async fn verbatim_project_keys_are_migrated_once_and_idempotently() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("usage.db");
+        let pool = open_pool_at(&path).await.unwrap();
+        for project in [
+            r"\\?\C:\dev\site",
+            r"C:\dev\site",
+            r"\\?\UNC\srv\share\x",
+            "/u/x",
+        ] {
+            sqlx::query("INSERT INTO mcp_call_log(tool,project,response_chars,response_tokens_est,ok,created_at) VALUES ('t',?,1,1,1,1)")
+                .bind(project)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        // An older database: the next open runs the migration.
+        sqlx::query("PRAGMA user_version = 1")
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+        let read = |pool: SqlitePool| async move {
+            sqlx::query_scalar::<_, String>("SELECT project FROM mcp_call_log ORDER BY id")
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+        };
+        let want = vec![
+            r"C:\dev\site".to_string(),
+            r"C:\dev\site".to_string(),
+            r"\\srv\share\x".to_string(),
+            "/u/x".to_string(),
+        ];
+        let pool = open_pool_at(&path).await.unwrap();
+        assert_eq!(read(pool.clone()).await, want);
+        sqlx::query("PRAGMA user_version = 1")
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+        let pool = open_pool_at(&path).await.unwrap();
+        assert_eq!(read(pool).await, want, "a second run changes nothing");
     }
 
     #[tokio::test]

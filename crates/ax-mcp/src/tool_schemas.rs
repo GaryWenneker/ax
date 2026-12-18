@@ -455,12 +455,12 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_sessions",
-            "description": "The agents' sessions in this project, from the session registry: list (newest first: status, source, title, objective, turn count, memories, agent; completed sessions and sessions without an objective included), get one session with its turns, memories, notes and integrity warnings, context (the tokens ax put into one session's context, by part and tool, up to a moment), end or resume a session (notes, turns and memories are kept), doctor (find sessions and turns that are on disk or in older stores but not registered; read only) and repair (register them, with a backup; dryRun to preview; running it twice changes nothing). Only sessions of this project are shown.",
+            "description": "The agents' sessions in this project, from the session registry: list (newest first: status, source, title, objective, turn count, memories, agent; completed sessions and sessions without an objective included), get one session with its turns, memories, notes and integrity warnings, context (the tokens ax put into one session's context, by part and tool, up to a moment), end or resume a session (notes, turns and memories are kept), doctor (find sessions and turns that are on disk or in older stores but not registered; read only), repair (register them, with a backup; dryRun to preview; closeStale fails CLI turns open for more than 6 hours; dropDangling clears a finished turn's reference to a memory that is gone; running it twice changes nothing), delete (remove a session and its turns and leave a tombstone, so activity, doctor and the chat's next call do not bring it back; call log and memories stay) and undelete (remove the tombstone). Only sessions of this project are shown.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["list", "get", "context", "end", "resume", "doctor", "repair"], "description": "Default list" },
-                    "id": { "type": "string", "description": "get, context, end, resume: the session id" },
+                    "action": { "type": "string", "enum": ["list", "get", "context", "end", "resume", "doctor", "repair", "delete", "undelete"], "description": "Default list" },
+                    "id": { "type": "string", "description": "get, context, end, resume, delete, undelete: the session id" },
                     "turnId": { "type": "string", "description": "resume: the recorded turn to resume at; another turn is refused" },
                     "until": { "type": "number", "description": "context: count only calls up to this time (Unix milliseconds), for example a call's time from ax_logs" },
                     "limit": { "type": "number", "description": "list: rows per page (default 50, maximum 100)" },
@@ -473,7 +473,9 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                     "plan": { "type": "string", "description": "list: only sessions linked to this plan id" },
                     "since": { "type": "number", "description": "list: only sessions active at or after this time (Unix milliseconds)" },
                     "createdBefore": { "type": "number", "description": "list: only sessions created at or before this time (Unix milliseconds)" },
-                    "dryRun": { "type": "boolean", "description": "repair: report what would change without writing" }
+                    "dryRun": { "type": "boolean", "description": "repair: report what would change without writing" },
+                    "closeStale": { "type": "boolean", "description": "repair: also fail CLI turns left open for more than 6 hours" },
+                    "dropDangling": { "type": "boolean", "description": "repair: also clear finished turns' references to memories that are gone from the vault" }
                 }
             }
         }),

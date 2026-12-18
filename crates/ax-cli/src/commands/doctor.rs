@@ -776,7 +776,8 @@ pub async fn self_repair(root: &std::path::Path) -> Vec<String> {
             .filter(|s| is_hook_test_session(&s.session_id) && s.stored_status == "completed")
             .map(|s| s.session_id)
         {
-            if matches!(ax_usage::delete_session(root, &id).await, Ok(true)) {
+            // No tombstone: hook tests reuse their session id.
+            if matches!(ax_usage::remove_session_rows(root, &id).await, Ok(true)) {
                 done.push(format!("deleted the hook test session {id}"));
             }
         }

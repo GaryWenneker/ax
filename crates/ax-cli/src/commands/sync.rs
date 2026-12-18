@@ -84,6 +84,21 @@ async fn sync_one(root: &std::path::Path, quiet: bool, watch: bool) -> Result<()
         ..IndexOptions::default()
     };
 
+    if !quiet {
+        // A sync that turns into a full re-index takes as long as `ax index`: say why.
+        let stored = ax
+            .queries()
+            .get_metadata("extraction_version")
+            .await
+            .unwrap_or(None);
+        if stored.as_deref() != Some(ax_extraction::EXTRACTION_VERSION) {
+            eprintln!(
+                "{}",
+                info_line(ax_core::full_reindex_reason(stored.as_deref()))
+            );
+        }
+    }
+
     let progress = index_progress_bar(quiet);
     let on_progress = progress
         .as_ref()

@@ -573,6 +573,8 @@ pub async fn call_log_summary(
     scope: CallScope,
     buckets: usize,
 ) -> Result<CallSummary, String> {
+    let project = crate::project_key::project_key(project);
+    let project = project.as_str();
     let pool = open_pool().await.map_err(|e| e.to_string())?;
     type Row = (
         i64,

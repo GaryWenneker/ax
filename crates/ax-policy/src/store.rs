@@ -893,8 +893,173 @@ impl PolicyStore {
         // Read and write back under one lock, so a save in between is kept.
         let _writer = crate::write_lock::policy_write_lock(&self.project_root).await;
         match self.find_item(id_or_name, kind).await? {
-            Some(FoundItem::Rule(doc)) => {
-                let mut doc = *doc;
+            Some(FoundItem::Rule(doc))
+                if self.is_shared_file_item(
+                    &doc.frontmatter.scope,
+                    doc.frontmatter.storage.as_deref(),
+                    doc.frontmatter.source.is_some(),
+                ) =>
+            {
+                let id = doc.frontmatter.id.clone();
+                if self.set_shared_rule_enabled(*doc, enabled).await? {
+                    crate::seeding::note_user_choice(
+                        &self.project_root,
+                        crate::seeding::ComponentKind::Rule,
+                        &id,
+                        enabled,
+                    );
+                    return Ok(true);
+                }
+                // Enabling a rule whose shared file itself is off: the old path below.
+                let doc = self
+                    .get_rule_doc(&id)
+                    .await?
+                    .ok_or_else(|| AxError::Other(format!("rule not found: {id}")))?;
+                self.save_enabled_rule(doc, enabled).await
+            }
+            Some(FoundItem::Skill(doc))
+                if self.is_shared_file_item(
+                    &doc.frontmatter.scope,
+                    doc.frontmatter.storage.as_deref(),
+                    doc.frontmatter.source.is_some(),
+                ) =>
+            {
+                let name = doc.frontmatter.name.clone();
+                if self.set_shared_skill_enabled(*doc, enabled).await? {
+                    crate::seeding::note_user_choice(
+                        &self.project_root,
+                        crate::seeding::ComponentKind::Skill,
+                        &name,
+                        enabled,
+                    );
+                    return Ok(true);
+                }
+                let doc = self
+                    .get_skill_doc(&name)
+                    .await?
+                    .ok_or_else(|| AxError::Other(format!("skill not found: {name}")))?;
+                self.save_enabled_skill(doc, enabled).await
+            }
+            Some(FoundItem::Rule(doc)) => self.save_enabled_rule(*doc, enabled).await,
+            Some(FoundItem::Skill(doc)) => self.save_enabled_skill(*doc, enabled).await,
+            None => Ok(false),
+        }
+    }
+
+    /// A company or private-user item kept in files: its file is shared by every
+    /// project on this machine, so enabling or disabling it in one project goes
+    /// through this project's inactive layer instead of that file.
+    fn is_shared_file_item(&self, scope: &str, storage: Option<&str>, external: bool) -> bool {
+        matches!(
+            PolicyScope::parse(scope),
+            Some(PolicyScope::Company | PolicyScope::PrivateUser)
+        ) && !external
+            && self.item_effective_storage(storage) == PolicyStorage::Files
+    }
+
+    /// The file of rule or skill `id` in this project's inactive layer.
+    fn override_path(&self, kind: PolicyItemKind, id: &str) -> PathBuf {
+        let dir = crate::agents_share::inactive_dir(&self.project_root);
+        match kind {
+            PolicyItemKind::Skill => skill_file(&dir.join("skills"), id),
+            _ => rule_file(&dir.join("rules"), id),
+        }
+    }
+
+    /// The doc of `id` in the highest layer other than this project's inactive layer.
+    fn shared_layer_doc(&self, kind: PolicyItemKind, id: &str) -> Option<(PathBuf, String)> {
+        let inactive = crate::agents_share::inactive_dir(&self.project_root);
+        crate::hierarchy::policy_layers(&self.project_root)
+            .into_iter()
+            .rev()
+            .filter(|layer| layer.dir != inactive)
+            .find_map(|layer| {
+                let path = match kind {
+                    PolicyItemKind::Skill => skill_file(&layer.dir.join("skills"), id),
+                    _ => rule_file(&layer.dir.join("rules"), id),
+                };
+                let raw = std::fs::read_to_string(&path).ok()?;
+                Some((path, raw))
+            })
+    }
+
+    /// Disable a shared rule in this project only: a disabled copy goes into
+    /// the project's inactive layer, the shared file is left alone. Enabling
+    /// removes that copy, so the shared rule applies here again. Returns false
+    /// when enabling finds no copy here (the shared file itself is off).
+    async fn set_shared_rule_enabled(
+        &self,
+        mut doc: PolicyRuleDoc,
+        enabled: bool,
+    ) -> Result<bool, AxError> {
+        let id = doc.frontmatter.id.clone();
+        let copy = self.override_path(PolicyItemKind::Rule, &id);
+        let other = |e: ValidationError| AxError::Other(e.error);
+        if enabled {
+            if !copy.is_file() {
+                return Ok(false);
+            }
+            std::fs::remove_file(&copy).map_err(|e| AxError::Other(e.to_string()))?;
+            if let Some((path, raw)) = self.shared_layer_doc(PolicyItemKind::Rule, &id) {
+                let shared = parse_rule_file(&path, &raw).map_err(other)?;
+                upsert_rule_doc(&self.pool, &shared).await?;
+                self.record_save_revision("rule", &id, &shared.raw)
+                    .await
+                    .map_err(other)?;
+            }
+            return Ok(true);
+        }
+        doc.frontmatter.enabled = false;
+        let raw = serialize_rule(&doc.frontmatter, &doc.body);
+        write_override(&self.project_root, &copy, &raw)?;
+        let saved = parse_rule_file(&copy, &raw).map_err(other)?;
+        upsert_rule_doc(&self.pool, &saved).await?;
+        self.record_save_revision("rule", &id, &saved.raw)
+            .await
+            .map_err(other)?;
+        Ok(true)
+    }
+
+    /// [`Self::set_shared_rule_enabled`] for a skill: only its `SKILL.md` is copied.
+    async fn set_shared_skill_enabled(
+        &self,
+        mut doc: PolicySkillDoc,
+        enabled: bool,
+    ) -> Result<bool, AxError> {
+        let name = doc.frontmatter.name.clone();
+        let copy = self.override_path(PolicyItemKind::Skill, &name);
+        let other = |e: ValidationError| AxError::Other(e.error);
+        if enabled {
+            if !copy.is_file() {
+                return Ok(false);
+            }
+            if let Some(dir) = copy.parent() {
+                std::fs::remove_dir_all(dir).map_err(|e| AxError::Other(e.to_string()))?;
+            }
+            if let Some((path, raw)) = self.shared_layer_doc(PolicyItemKind::Skill, &name) {
+                let shared = parse_skill_file(&path, &raw).map_err(other)?;
+                upsert_skill_doc(&self.pool, &shared).await?;
+                self.record_save_revision("skill", &name, &shared.raw)
+                    .await
+                    .map_err(other)?;
+            }
+            return Ok(true);
+        }
+        doc.frontmatter.enabled = false;
+        let raw = serialize_skill(&doc.frontmatter, &doc.body);
+        write_override(&self.project_root, &copy, &raw)?;
+        let saved = parse_skill_file(&copy, &raw).map_err(other)?;
+        upsert_skill_doc(&self.pool, &saved).await?;
+        self.record_save_revision("skill", &name, &saved.raw)
+            .await
+            .map_err(other)?;
+        Ok(true)
+    }
+
+    async fn save_enabled_rule(&self, doc: PolicyRuleDoc, enabled: bool) -> Result<bool, AxError> {
+        {
+            {
+                let mut doc = doc;
                 doc.frontmatter.enabled = enabled;
                 let id = doc.frontmatter.id.clone();
                 self.save_rule_locked(doc.frontmatter, doc.body)
@@ -909,24 +1074,37 @@ impl PolicyStore {
                 );
                 Ok(true)
             }
-            Some(FoundItem::Skill(doc)) => {
-                let mut doc = *doc;
-                doc.frontmatter.enabled = enabled;
-                let name = doc.frontmatter.name.clone();
-                self.save_skill_locked(doc.frontmatter, doc.body)
-                    .await
-                    .map_err(|e| AxError::Other(e.error))?;
-                crate::seeding::note_user_choice(
-                    &self.project_root,
-                    crate::seeding::ComponentKind::Skill,
-                    &name,
-                    enabled,
-                );
-                Ok(true)
-            }
-            None => Ok(false),
         }
     }
+
+    async fn save_enabled_skill(
+        &self,
+        mut doc: PolicySkillDoc,
+        enabled: bool,
+    ) -> Result<bool, AxError> {
+        doc.frontmatter.enabled = enabled;
+        let name = doc.frontmatter.name.clone();
+        self.save_skill_locked(doc.frontmatter, doc.body)
+            .await
+            .map_err(|e| AxError::Other(e.error))?;
+        crate::seeding::note_user_choice(
+            &self.project_root,
+            crate::seeding::ComponentKind::Skill,
+            &name,
+            enabled,
+        );
+        Ok(true)
+    }
+}
+
+/// Writes a project-local copy into the inactive layer, which git ignores.
+fn write_override(project_root: &Path, path: &Path, raw: &str) -> Result<(), AxError> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| AxError::Other(e.to_string()))?;
+    }
+    crate::agents_share::ensure_ax_share_gitignore(project_root)
+        .map_err(|e| AxError::Other(e.to_string()))?;
+    write_utf8(path, raw).map_err(AxError::Other)
 }
 
 enum FoundItem {
@@ -1121,6 +1299,100 @@ mod tests {
         .frontmatter;
         fm.name = name.into();
         fm
+    }
+
+    /// F-018: disabling a company or private-user rule in one project leaves
+    /// the shared file alone; a disabled copy in this project's inactive layer
+    /// turns it off here only, and enabling removes that copy.
+    #[tokio::test]
+    async fn disabling_a_shared_rule_affects_only_this_project() {
+        for (layer, scope) in [
+            ("global_policy", "company"),
+            ("private_policy", "private_user"),
+        ] {
+            let id = format!("shared-{}-{}", scope.replace('_', "-"), std::process::id());
+            let shared_dir = crate::paths::home_dir().unwrap().join(".ax").join(layer);
+            let shared = rule_file(&shared_dir.join("rules"), &id);
+            std::fs::create_dir_all(shared.parent().unwrap()).unwrap();
+            let original = format!(
+                "---\nid: {id}\nlevel: INFO\nalwaysApply: true\nscope: {scope}\n---\n\nShared body.\n"
+            );
+            std::fs::write(&shared, &original).unwrap();
+
+            let project = tempfile::tempdir().unwrap();
+            let other = tempfile::tempdir().unwrap();
+            let store = test_store(project.path()).await;
+            let other_store = test_store(other.path()).await;
+            store.import_from_files().await.unwrap();
+            other_store.import_from_files().await.unwrap();
+            assert!(
+                store
+                    .get_rule_doc(&id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .frontmatter
+                    .enabled
+            );
+
+            assert!(store
+                .set_enabled(Some(PolicyItemKind::Rule), &id, false)
+                .await
+                .unwrap());
+            assert_eq!(
+                std::fs::read_to_string(&shared).unwrap(),
+                original,
+                "{scope}: the shared file is left alone"
+            );
+            let copy = rule_file(
+                &crate::agents_share::inactive_dir(project.path()).join("rules"),
+                &id,
+            );
+            assert!(copy.is_file(), "{scope}: disabled copy in this project");
+            assert!(
+                !store
+                    .get_rule_doc(&id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .frontmatter
+                    .enabled
+            );
+            // A re-index keeps it off here and on in the other project.
+            store.import_from_files().await.unwrap();
+            other_store.import_from_files().await.unwrap();
+            let here = store.get_rule_doc(&id).await.unwrap().unwrap();
+            assert!(!here.frontmatter.enabled, "{scope}: off after a re-index");
+            assert_eq!(here.frontmatter.scope, scope);
+            assert!(
+                other_store
+                    .get_rule_doc(&id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .frontmatter
+                    .enabled,
+                "{scope}: still on in another project"
+            );
+
+            assert!(store
+                .set_enabled(Some(PolicyItemKind::Rule), &id, true)
+                .await
+                .unwrap());
+            assert!(!copy.exists(), "{scope}: enabling removes the copy");
+            assert_eq!(std::fs::read_to_string(&shared).unwrap(), original);
+            store.import_from_files().await.unwrap();
+            assert!(
+                store
+                    .get_rule_doc(&id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .frontmatter
+                    .enabled
+            );
+            let _ = std::fs::remove_file(&shared);
+        }
     }
 
     #[tokio::test]

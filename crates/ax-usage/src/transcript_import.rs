@@ -130,7 +130,7 @@ pub async fn project_savings_month(project: &Path) -> Result<Value, String> {
     let range = resolve_period(UsagePeriod::MonthToDate, None, None)?;
     let pool = open_pool().await.map_err(|e| e.to_string())?;
     let _ = refresh_price_cache_from_db().await;
-    let project = project.display().to_string();
+    let project = crate::project_key::project_key(&project.display().to_string());
     let (calls, graph_calls, with_savings, cli_calls, saved, without_ax, sent): (
         i64,
         i64,

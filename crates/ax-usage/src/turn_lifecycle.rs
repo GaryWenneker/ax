@@ -1065,6 +1065,21 @@ async fn sync_registry(root: &Path, snap: &TurnSnapshot) {
     }
 }
 
+/// Clears a finished turn's memory id in its snapshot (the memory is gone from
+/// the vault). Returns the id it held, `None` when the turn had none.
+pub(crate) fn clear_snapshot_memory(
+    root: &Path,
+    session_id: &str,
+    turn_id: &str,
+) -> Result<Option<String>, String> {
+    let mut old = None;
+    modify_snapshot(root, session_id, turn_id, |snap| {
+        old = snap.memory_id.take();
+        Ok(())
+    })?;
+    Ok(old)
+}
+
 /// Mark a turn failed without writing a successful memory.
 pub async fn turn_fail(
     root: &Path,

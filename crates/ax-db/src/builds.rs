@@ -108,15 +108,15 @@ pub async fn register_build(
 /// process has exited is removed, so a build that ran once and quit cannot
 /// keep older builds from writing.
 pub async fn writers_allowed(pool: &SqlitePool, mine: &BuildStamp) -> Result<bool, AxError> {
-    writers_allowed_with(pool, mine, pid_alive).await
+    writers_allowed_with(pool, mine, row_process_alive).await
 }
 
 /// Removes the rows of processes that have exited, so a check only names
 /// servers that still run. Returns how many were removed.
 pub async fn prune_exited(pool: &SqlitePool) -> Result<usize, AxError> {
     let mut removed = 0;
-    for (role, pid, _) in all_rows(pool).await? {
-        if pid_alive(pid) {
+    for (role, pid, _, seen_at) in all_rows(pool).await? {
+        if row_process_alive(pid, seen_at) {
             continue;
         }
         sqlx::query("DELETE FROM ax_builds WHERE role = ? AND pid = ?")
@@ -130,26 +130,52 @@ pub async fn prune_exited(pool: &SqlitePool) -> Result<usize, AxError> {
     Ok(removed)
 }
 
-fn pid_alive(pid: i64) -> bool {
-    u32::try_from(pid).is_ok_and(ax_utils::is_pid_alive)
+/// How much later than the row's `seen_at` a process may seem to have
+/// started and still be the process the row names. Linux start times are
+/// whole seconds of boot time, and clocks can step a little.
+const START_TIME_SLACK_MS: i64 = 5_000;
+
+/// True when the process a row names still runs: the pid exists and the
+/// process holding it started before the row was last written. A pid that
+/// the system gave to a new process after the row was written is a reused
+/// pid, so the row is stale (see `pid_is_the_registered_process`).
+fn row_process_alive(pid: i64, seen_at: i64) -> bool {
+    let Ok(pid) = u32::try_from(pid) else {
+        return false;
+    };
+    ax_utils::is_pid_alive(pid)
+        && pid_is_the_registered_process(ax_utils::process_start_time_ms(pid), seen_at)
+}
+
+/// False when the process now holding the pid started after the row was
+/// written (`seen_at`, ms since the epoch), so it cannot be the process that
+/// wrote the row. An unknown start time or an unknown `seen_at` keeps the
+/// row, as before this check existed.
+pub fn pid_is_the_registered_process(start_ms: Option<u64>, seen_at: i64) -> bool {
+    match start_ms {
+        Some(start) if seen_at > 0 => {
+            i64::try_from(start).unwrap_or(i64::MAX) <= seen_at.saturating_add(START_TIME_SLACK_MS)
+        }
+        _ => true,
+    }
 }
 
 async fn writers_allowed_with(
     pool: &SqlitePool,
     mine: &BuildStamp,
-    alive: impl Fn(i64) -> bool,
+    alive: impl Fn(i64, i64) -> bool,
 ) -> Result<bool, AxError> {
     if mine.mtime_ms == 0 {
         return Ok(true);
     }
     let own = i64::from(std::process::id());
-    for (role, pid, stamp) in all_rows(pool).await? {
+    for (role, pid, stamp, seen_at) in all_rows(pool).await? {
         if !stamp_is_older(mine, &stamp) {
             continue;
         }
         // Only rows that would block are checked, so the 200 ms watch poll
         // does not probe every pid each time.
-        if pid == own || alive(pid) {
+        if pid == own || alive(pid, seen_at) {
             return Ok(false);
         }
         sqlx::query("DELETE FROM ax_builds WHERE role = ? AND pid = ?")
@@ -184,15 +210,18 @@ pub async fn mcp_stamps(pool: &SqlitePool) -> Result<Vec<(i64, BuildStamp)>, AxE
         .collect())
 }
 
-async fn all_rows(pool: &SqlitePool) -> Result<Vec<(String, i64, BuildStamp)>, AxError> {
-    let rows: Vec<(String, i64, String, i64, i64)> =
-        sqlx::query_as("SELECT role, pid, version, mtime_ms, len FROM ax_builds")
-            .fetch_all(pool)
-            .await
-            .map_err(db_err)?;
+type BuildRow = (String, i64, BuildStamp, i64);
+
+async fn all_rows(pool: &SqlitePool) -> Result<Vec<BuildRow>, AxError> {
+    let rows: Vec<(String, i64, String, i64, i64, i64)> = sqlx::query_as(
+        "SELECT role, pid, version, mtime_ms, len, COALESCE(seen_at, 0) FROM ax_builds",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
     Ok(rows
         .into_iter()
-        .map(|(role, pid, version, mtime_ms, len)| {
+        .map(|(role, pid, version, mtime_ms, len, seen_at)| {
             (
                 role,
                 pid,
@@ -201,6 +230,7 @@ async fn all_rows(pool: &SqlitePool) -> Result<Vec<(String, i64, BuildStamp)>, A
                     mtime_ms: mtime_ms.max(0) as u64,
                     len: len.max(0) as u64,
                 },
+                seen_at,
             )
         })
         .collect())
