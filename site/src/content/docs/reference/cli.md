@@ -129,6 +129,15 @@ Initialize a project: create `.ax/` (database, lock, `ship.toml`), index the pro
 
 The git hooks (`post-commit`, `post-merge`, `post-checkout`) go where Git reads them: `.git/hooks` in a normal checkout, the shared hooks folder of the main repository in a linked `git worktree` or submodule. Lines you already have in a hook stay; ax adds its own lines below them, with the path to the ax binary in single quotes so any character in that path is safe for the shell. A hook that cannot be read as UTF-8 text is never rewritten: init reports it and leaves the file as it is. When `core.hooksPath` points at another folder (husky, lefthook and similar tools), ax writes no hooks and prints a warning; a leading `~` in that value is expanded the way Git does, and a value that names the default hooks folder (for example `.git/hooks`) is treated as unset, so ax installs its hooks there as usual; add `ax sync --quiet` to that tool's hooks yourself, or rely on the [file watcher](/guides/indexing/#stay-fresh-automatically).
 
+A hook never fails or holds up the Git command that ran it. Every ax line ends in `--git-hook || true`: with `--git-hook` the command returns at once while a rebase, cherry-pick, revert, merge or bisect is in progress (Git runs the hooks for every step; the index is synced once the operation is done), and it exits 0 whatever happens, also when ax is missing or the gate fails. Git makes a failing `post-checkout` fail `git checkout`, so this matters most there. `post-checkout` runs only `ax sync`; the quality gate (`ax ship --evaluate --quiet`) runs after commit and merge. Hooks an older ax wrote are rewritten to this form by `ax init`, by the next `ax sync` and when the MCP server starts; your own lines stay.
+
+```bash
+ax init                     # writes or refreshes the hooks
+cat .git/hooks/post-checkout
+# #!/bin/sh
+# '/usr/local/bin/ax' sync --quiet --git-hook || true
+```
+
 On **first init**, runs a full index. If `.ax/ax.db` already exists, runs an incremental `ax sync` instead — use `ax index` when you need a full rebuild.
 
 `ax init` also writes `.ax/.gitignore`, so only `.ax/.gitignore` and the team policy in `.ax/policy/` can be committed. The database, logs, backups and `ship.toml` stay local. Lines you add yourself are kept and take precedence: add `!ship.toml` to share the quality-gate config. Your project's own `.gitignore` is not touched.
@@ -783,10 +792,18 @@ ax history import --vendor <all|claude|codex|cursor-cli|cursor-ide|copilot-cli|v
 | `--sources` | Only the counts per agent (same as `--dry-run`) |
 | `--since` | Only turns from this date (`YYYY-MM-DD`) or period on |
 | `--project` | Only the chats of this ax project |
-| `--json` | The report as JSON: per agent `vendor`, `label`, `detected`, `path`, `sessionsFound`, `newSessions`, `updatedSessions`, `newTurns`, `alreadyIndexed`, `unchangedSessions`, `unassignedSessions`, `defaultProjectSessions`, `lastImportMs` |
+| `--json` | The report as JSON: per agent `vendor`, `label`, `detected`, `path`, `sessionsFound`, `newSessions`, `updatedSessions`, `newTurns`, `alreadyIndexed`, `unchangedSessions`, `unassignedSessions`, `defaultProjectSessions`, `lastImportMs`, `agentTurnsMarked`; for the run `autoLastMs` and `autoEveryMs` |
 | `--quiet` | Print nothing (for hooks) |
 
-`ax history --import-chats` is the same as `ax history import --vendor all`. The text report ends with how many chats in total wait under Unassigned.
+`ax history --import-chats` is the same as `ax history import --vendor all`. Each agent's line of the text report ends with when its chats were last imported before this run (UTC time and how long ago, or `never imported before`). The report then says how many chats in total wait under Unassigned, and when the automatic import last ran: it runs when history is read (`ax history`, `ax_history`, AX Admin), at most every five minutes. `ax doctor` shows the same times in its `chat_import` check.
+
+Copilot's prompt hook also fires for the prompts the agent sends its own subagents, so those were recorded as requests. After it imports a Copilot chat, ax marks the hook turns of that chat whose prompt the transcript does not have, inside the transcript's time span, as `origin = agent`: never deleted, and left out of History's requests. The report names how many it marked. The turn records keep `origin`, so a client can show or filter them.
+
+```bash
+ax history import --vendor copilot-cli
+# Copilot CLI: 3 chat(s) found; imported 2 new turn(s) (0 new chat(s)); 14 already indexed; 1 hook turn(s) the transcript does not have marked as agent prompts; last import before this run 2026-12-18 09:10 UTC (12 min ago)
+# Automatic import: runs when history is read (ax history, ax_history, AX Admin), at most every 5 min; last ran 2026-12-18 09:12 UTC (10 min ago)
+```
 
 #### `ax history unassigned` and `ax history assign`
 
@@ -812,7 +829,7 @@ Chats that name no ax project go to this project instead of waiting under Unassi
 ax history coverage [--json]
 ```
 
-Per agent: the chats in History, the chats parked under Unassigned and the last import, then where chats without a project go. `--json` gives `vendors` (`vendor`, `label`, `imported`, `parked`, `lastImportMs`), `parkedTotal`, `defaultProject` and `warning` (set from 10 parked chats on). Same as `ax_history` `action: "coverage"` and the `chat_import` check of `ax doctor`.
+Per agent: the chats in History, the chats parked under Unassigned and the last import, then where chats without a project go. `--json` gives `vendors` (`vendor`, `label`, `imported`, `parked`, `lastImportMs`), `parkedTotal`, `defaultProject` and `warning` (set from 10 parked chats on). Same as `ax_history` `action: "coverage"` and the `chat_coverage` check of `ax doctor`.
 
 #### Periods
 
@@ -1108,6 +1125,17 @@ ax preflight --model-job pf_1a2b3c4d5e6f --wait   # up to 7 s per call; prints t
 ax preflight --model-job pf_1a2b3c4d5e6f --skip   # the standard preflight now
 ```
 
+### `ax tool`
+
+Call any MCP tool from the command line through the MCP server's own pipeline (`ax tool <name> --args '<json>'`); `--list` names every tool. `--schema` prints one tool's description and arguments from the same input schema an MCP client reads: each argument's type, whether it is required, its allowed values, default and description, and a call line to start from. It calls nothing. With `--json` it prints the tool's raw definition (`name`, `description`, `inputSchema`). The name may be given without `ax_` (`durable`, `project-memory`). An MCP client reads the same schemas from `tools/list`.
+
+```bash
+ax tool --list
+ax tool ax_durable --schema
+ax tool durable --schema --json
+ax tool ax_explore --args '{"query":"turn lifecycle"}'
+```
+
 ### `ax session`
 
 Working-context notes for a conversation (`add`, `get`, `update`, `compact`, `clear`, `fork`, `handoff`) and the session's lifecycle (`start`, `end`, `resume`).
@@ -1221,6 +1249,12 @@ printf '%s' "Root cause: SameSite mismatch" \
 ax turn status --session "$SESSION" --turn "$TURN"
 ```
 
+`ax turn finish --used rule:<id>,skill:<name>` reports which preflight blocks the turn used. It feeds the relevance gate and is logged as an `ax_turn` call of the session, so [preflight quality](/guides/remote-admin/#preflight-quality) counts those blocks as used for the turn's preflight. A hook-driven agent (Copilot) that never calls preflight again reports usage this way.
+
+```bash
+ax turn finish --session "$SESSION" --turn "$TURN" --used rule:english-only,skill:old-coder
+```
+
 ### `ax cache`
 
 Stash and expand large tool results (`ax_stash` / `ax_expand` / `ax_cache_status`).
@@ -1250,9 +1284,15 @@ When GitHub Copilot is used on this computer (`~/.copilot` or `$COPILOT_HOME` ex
 ax doctor --json | jq '.checks[] | select(.id | startswith("copilot") or startswith("host_policy"))'
 ```
 
-The `chat_import` check shows, per agent, the chats in History, the chats parked under Unassigned and the last chat import (the same as `ax history coverage`). From 10 parked chats on it is degraded and names `ax history assign` and `ax history default-project`.
+The `chat_coverage` check shows, per agent, the chats in History, the chats parked under Unassigned and the last chat import (the same as `ax history coverage`). From 10 parked chats on it is degraded and names `ax history assign` and `ax history default-project`.
 
 The `turn_hooks` check tells whether agent turns are still recorded. When turn hooks are installed (Claude Code, Copilot or Cursor) and this project has no recorded turn for three days, it reports `degraded`, points to the hook error log (the project's `.ax/hook-errors.log` first, then `~/.ax/hook-errors.log`, the log of hooks outside an ax project and of older ax versions) and quotes its latest line. A hook never fails the agent's turn: when it cannot record a turn it writes one line there and exits 0.
+
+The `chat_import` check shows when the chats of each agent on this machine were last imported and when the automatic import last ran (it runs when history is read, at most every five minutes). It reads the import ledger and imports nothing. It reports `degraded` when no detected agent was imported for two days, with `ax history import --vendor all` as the repair, and `skipped` when no agent chats are on this machine.
+
+```bash
+ax doctor --json | jq '.checks[] | select(.id == "chat_import")'
+```
 
 ![ax doctor with the turn_hooks and mcp_builds checks](/screenshots/cli-doctor.png)
 
@@ -1397,9 +1437,11 @@ Git-aware quality gate and draft PRs. The MCP tool `ax_ship` runs the same evalu
 | `--revert-on-fail` | flag | — | With `--auto-commit`, `git reset --mixed` the checkpoint if the quality gate fails (file contents stay on disk, uncommitted) |
 | `--quiet` | flag | — | With `--evaluate`: print nothing when the gate passes and one line on stderr (`ax: quality gate failed: <steps>`) when it fails. Exits 0 whether the gate passes or fails. The git hooks ax installs use this. In a directory without `.ax/` it does nothing and exits 0 |
 
+A repository without a base branch to diff against (no `main`, `master` or `develop`, no `origin/HEAD` and no `[ship] target_branches` entry), or without a first commit, has nothing to compare: the diff step reports `base ref not found — skipping` and the gate passes instead of failing.
+
 ```bash
 ax ship --evaluate
-ax ship --evaluate --quiet       # what the git hooks run
+ax ship --evaluate --quiet       # what the post-commit and post-merge hooks run
 ax ship --ci                     # CI / GitHub Actions
 ax ship --evaluate --auto-commit --revert-on-fail
 ax ship --draft --title "feat: memory vault"

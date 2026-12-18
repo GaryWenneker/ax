@@ -2180,7 +2180,11 @@ mod hook_repair {
             raw.into_owned()
         };
         let shown = format!("'{}'", normalized.replace('\'', r"'\''"));
-        assert_eq!(content, format!("#!/bin/sh\n{shown} sync --quiet\n"));
+        // Repaired to the form that can never fail the git command.
+        assert_eq!(
+            content,
+            format!("#!/bin/sh\n{shown} sync --quiet --git-hook || true\n")
+        );
     }
 
     #[test]
