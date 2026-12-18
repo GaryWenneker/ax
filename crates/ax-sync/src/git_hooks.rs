@@ -16,6 +16,13 @@ const MEMORY_IMPORT_REST: &str = "memory import --quiet";
 const POLICY_PACK_EXPORT_REST: &str = "policy pack export --quiet";
 const POLICY_PACK_IMPORT_REST: &str = "policy pack import --quiet";
 const SHEBANG: &str = "#!/bin/sh";
+/// Flag every hook line passes to ax: the command returns at once while a
+/// rebase, cherry-pick, revert, merge or bisect is in progress, and never
+/// exits non-zero (Git makes a failing post-checkout fail the checkout).
+pub const GIT_HOOK_FLAG: &str = "--git-hook";
+/// Appended to every ax hook line. `|| true` keeps the hook at exit 0 even
+/// when ax is missing or crashes.
+const HOOK_SUFFIX: &str = " --git-hook || true";
 const EXE_NAME: &str = if cfg!(windows) { "ax.exe" } else { "ax" };
 const MISSING_BIN: &str = "ax binary not found; run ax install or repair hooks from a working ax";
 const MANAGED_RESTS: [&str; 9] = [
@@ -35,6 +42,7 @@ const MANAGED_RESTS: [&str; 9] = [
 const SYNC_LINE: &str = "ax sync --quiet";
 #[allow(dead_code)]
 const SHIP_LINE: &str = "ax ship --evaluate --quiet";
+#[allow(dead_code)]
 const LEGACY_SHIP_LINE: &str = "ax ship --evaluate";
 #[allow(dead_code)]
 const CAPTURE_COMMIT_LINE: &str = "ax capture-git --limit 1 --quiet";
@@ -97,7 +105,7 @@ fn shell_bin(path: &Path) -> String {
 }
 
 fn format_ax_line(bin: &str, rest: &str) -> String {
-    format!("{bin} {rest}")
+    format!("{bin} {rest}{HOOK_SUFFIX}")
 }
 
 fn hook_lines(name: &str, memory_sync: bool, policy_sync: bool, bin: &str) -> Vec<String> {
@@ -105,7 +113,10 @@ fn hook_lines(name: &str, memory_sync: bool, policy_sync: bool, bin: &str) -> Ve
     let mut lines: Vec<String> = match name {
         "post-commit" => vec![line(SYNC_REST), line(SHIP_REST), line(CAPTURE_COMMIT_REST)],
         "post-merge" => vec![line(SYNC_REST), line(SHIP_REST), line(CAPTURE_MERGE_REST)],
-        "post-checkout" => vec![line(SYNC_REST), line(SHIP_REST)],
+        // No quality gate on checkout: Git waits for this hook on every
+        // branch switch and every rebase step, and its exit status becomes
+        // the checkout's.
+        "post-checkout" => vec![line(SYNC_REST)],
         _ => vec![line(SYNC_REST), line(SHIP_REST)],
     };
     if memory_sync {
@@ -144,7 +155,10 @@ fn with_shebang(content: &str) -> String {
     }
 }
 
+/// `line` runs ax with `rest`, in the current form (`... --git-hook || true`)
+/// or the form ax wrote before it (`<bin> <rest>`).
 fn line_is_ax_invoke(line: &str, rest: &str) -> bool {
+    let line = line.strip_suffix(HOOK_SUFFIX).unwrap_or(line);
     if line == format!("ax {rest}") {
         return true;
     }
@@ -209,20 +223,17 @@ fn rewrite_ax_binary_paths(content: &str, bin: &str) -> String {
 }
 
 fn upgrade_legacy_lines(content: &str, bin: &str) -> String {
-    let legacy_resolved = format_ax_line(bin, LEGACY_SHIP_REST);
     let replacement = format_ax_line(bin, SHIP_REST);
-    let bare_legacy = LEGACY_SHIP_LINE;
     if !content
         .lines()
-        .any(|l| l.trim() == bare_legacy || l.trim() == legacy_resolved)
+        .any(|l| line_is_ax_invoke(l.trim(), LEGACY_SHIP_REST))
     {
         return content.to_string();
     }
     let mut out: String = content
         .lines()
         .map(|l| {
-            let t = l.trim();
-            if t == bare_legacy || t == legacy_resolved {
+            if line_is_ax_invoke(l.trim(), LEGACY_SHIP_REST) {
                 replacement.clone()
             } else {
                 l.to_string()
@@ -234,6 +245,65 @@ fn upgrade_legacy_lines(content: &str, bin: &str) -> String {
         out.push('\n');
     }
     out
+}
+
+/// post-checkout no longer runs the quality gate: drop the ship lines ax
+/// wrote there before. Other hooks keep them.
+fn drop_checkout_gate(name: &str, content: &str) -> String {
+    if name != "post-checkout" {
+        return content.to_string();
+    }
+    let is_gate = |l: &str| {
+        let t = l.trim();
+        line_is_ax_invoke(t, SHIP_REST) || line_is_ax_invoke(t, LEGACY_SHIP_REST)
+    };
+    if !content.lines().any(is_gate) {
+        return content.to_string();
+    }
+    let mut out = content
+        .lines()
+        .filter(|l| !is_gate(l))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if content.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
+/// The Git operation in progress in the checkout at `root` (`rebase`,
+/// `cherry-pick`, `revert`, `merge` or `bisect`), from the state files Git
+/// keeps in the worktree's git dir and from `GIT_REFLOG_ACTION`, which Git
+/// sets for the hooks it runs during a rebase. `None` when there is none or
+/// `root` is not a checkout.
+pub fn git_operation_in_progress(root: &Path) -> Option<&'static str> {
+    let reflog = std::env::var("GIT_REFLOG_ACTION").ok();
+    operation_in_progress(root, reflog.as_deref())
+}
+
+fn operation_in_progress(root: &Path, reflog_action: Option<&str>) -> Option<&'static str> {
+    if let Some(action) = reflog_action.map(str::trim) {
+        for op in ["rebase", "cherry-pick", "revert", "bisect"] {
+            if action.starts_with(op) {
+                return Some(op);
+            }
+        }
+    }
+    let git_dir = absolute_from(root, &git_stdout(root, &["rev-parse", "--git-dir"])?);
+    let states: [(&str, &'static str); 8] = [
+        ("rebase-merge", "rebase"),
+        ("rebase-apply", "rebase"),
+        ("CHERRY_PICK_HEAD", "cherry-pick"),
+        ("REVERT_HEAD", "revert"),
+        ("sequencer", "cherry-pick"),
+        ("MERGE_HEAD", "merge"),
+        ("BISECT_LOG", "bisect"),
+        ("BISECT_START", "bisect"),
+    ];
+    states
+        .iter()
+        .find(|(file, _)| git_dir.join(file).exists())
+        .map(|(_, op)| *op)
 }
 
 fn file_error(e: std::io::Error, path: &Path) -> AxError {
@@ -396,7 +466,8 @@ pub fn install_git_sync_hooks(project_root: &Path) -> Result<HookInstall, AxErro
         let upgraded = existing
             .as_deref()
             .map(|e| upgrade_legacy_lines(e, &bin))
-            .map(|e| rewrite_ax_binary_paths(&e, &bin));
+            .map(|e| rewrite_ax_binary_paths(&e, &bin))
+            .map(|e| drop_checkout_gate(name, &e));
         let content = match upgraded.as_deref() {
             Some(e) if required_refs.iter().all(|line| e.contains(line)) => with_shebang(e),
             Some(e) => with_shebang(&merge_hook_content(e, &required_refs)),
@@ -423,8 +494,12 @@ pub fn repair_git_hooks(project_root: &Path) -> Result<(), AxError> {
         if !existing.lines().any(is_ax_line) {
             return Ok(());
         }
+        let name = hook_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
         let body = rewrite_ax_binary_paths(&upgrade_legacy_lines(&existing, &bin), &bin);
-        let content = with_shebang(&body);
+        let content = with_shebang(&drop_checkout_gate(name, &body));
         write_hook(hook_path, Some(&existing), &content)
     })
 }
@@ -754,7 +829,7 @@ mod tests {
         let dir = repo_with_hooks();
         install_git_sync_hooks(dir.path()).unwrap();
         let quiet = line(SHIP_REST);
-        for name in ["post-commit", "post-merge", "post-checkout"] {
+        for name in ["post-commit", "post-merge"] {
             let content = read(&hook(&dir, name));
             assert!(content.lines().any(|l| l == quiet), "{name}: {content:?}");
             assert!(
@@ -785,12 +860,12 @@ mod tests {
         let dir = repo_with_hooks();
         write_hook(
             &dir,
-            "post-checkout",
+            "post-merge",
             &format!("{SYNC_LINE}\n{LEGACY_SHIP_LINE}\n"),
             0o644,
         );
         repair_git_hooks(dir.path()).unwrap();
-        let path = hook(&dir, "post-checkout");
+        let path = hook(&dir, "post-merge");
         assert_eq!(
             read(&path),
             format!("#!/bin/sh\n{}\n{}\n", line(SYNC_REST), line(SHIP_REST))
@@ -831,6 +906,107 @@ mod tests {
                 line(SHIP_REST)
             )
         );
+    }
+
+    #[test]
+    fn post_checkout_never_runs_the_gate() {
+        let dir = repo_with_hooks();
+        install_git_sync_hooks(dir.path()).unwrap();
+        let content = read(&hook(&dir, "post-checkout"));
+        assert_eq!(content, format!("#!/bin/sh\n{}\n", line(SYNC_REST)));
+    }
+
+    #[test]
+    fn old_post_checkout_gate_is_dropped_on_install_and_repair() {
+        let old = format!("#!/bin/sh\necho mine\n{SYNC_LINE}\n{SHIP_LINE}\n{LEGACY_SHIP_LINE}\n");
+        let expected = format!("#!/bin/sh\necho mine\n{}\n", line(SYNC_REST));
+        let dir = repo_with_hooks();
+        write_hook(&dir, "post-checkout", &old, 0o755);
+        install_git_sync_hooks(dir.path()).unwrap();
+        assert_eq!(read(&hook(&dir, "post-checkout")), expected);
+
+        let dir = repo_with_hooks();
+        write_hook(&dir, "post-checkout", &old, 0o755);
+        repair_git_hooks(dir.path()).unwrap();
+        assert_eq!(read(&hook(&dir, "post-checkout")), expected);
+    }
+
+    #[test]
+    fn every_hook_line_passes_the_hook_flag_and_cannot_fail() {
+        let dir = repo_with_hooks();
+        fs::write(
+            dir.path().join("ax.json"),
+            r#"{"memorySync": true, "policySync": true}"#,
+        )
+        .unwrap();
+        install_git_sync_hooks(dir.path()).unwrap();
+        for name in ["post-commit", "post-merge", "post-checkout"] {
+            let content = read(&hook(&dir, name));
+            for l in content.lines().skip(1) {
+                assert!(
+                    l.ends_with(" --git-hook || true"),
+                    "{name}: {l:?} can fail the git command"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn old_lines_are_rewritten_to_the_safe_form() {
+        let dir = repo_with_hooks();
+        write_hook(
+            &dir,
+            "post-commit",
+            &format!("#!/bin/sh\n{SYNC_LINE}\n{SHIP_LINE}\n{CAPTURE_COMMIT_LINE}\n"),
+            0o755,
+        );
+        install_git_sync_hooks(dir.path()).unwrap();
+        assert_eq!(
+            read(&hook(&dir, "post-commit")),
+            format!("#!/bin/sh\n{}", post_commit_body())
+        );
+        // Removing still finds both forms.
+        remove_git_sync_hooks(dir.path()).unwrap();
+        assert_eq!(read(&hook(&dir, "post-commit")), "#!/bin/sh\n");
+    }
+
+    #[test]
+    fn operation_in_progress_reads_git_state_and_reflog_action() {
+        let dir = git_repo();
+        let root = dir.path();
+        assert_eq!(operation_in_progress(root, None), None);
+        assert_eq!(operation_in_progress(root, Some("checkout")), None);
+        assert_eq!(
+            operation_in_progress(root, Some("rebase (start)")),
+            Some("rebase")
+        );
+        assert_eq!(
+            operation_in_progress(root, Some("cherry-pick")),
+            Some("cherry-pick")
+        );
+        for (file, op) in [
+            ("rebase-merge", "rebase"),
+            ("rebase-apply", "rebase"),
+            ("CHERRY_PICK_HEAD", "cherry-pick"),
+            ("REVERT_HEAD", "revert"),
+            ("MERGE_HEAD", "merge"),
+            ("BISECT_LOG", "bisect"),
+        ] {
+            let path = root.join(".git").join(file);
+            if file.starts_with("rebase") {
+                fs::create_dir_all(&path).unwrap();
+            } else {
+                fs::write(&path, "x").unwrap();
+            }
+            assert_eq!(operation_in_progress(root, None), Some(op), "{file}");
+            if path.is_dir() {
+                fs::remove_dir_all(&path).unwrap();
+            } else {
+                fs::remove_file(&path).unwrap();
+            }
+        }
+        let plain = tempfile::tempdir().unwrap();
+        assert_eq!(operation_in_progress(plain.path(), None), None);
     }
 
     #[test]

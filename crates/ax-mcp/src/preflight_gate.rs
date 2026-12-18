@@ -62,6 +62,9 @@ pub struct Gate {
     pub left_out: Vec<LeftOut>,
     /// Block name, characters, related to the prompt.
     pieces: Vec<(String, usize, bool)>,
+    /// Blocks every reply carries whatever the prompt (the always-apply rule
+    /// pointers): policy overhead, sized but never noise.
+    overhead: Vec<(String, usize)>,
     /// Names of the blocks sent with content (for feedback).
     pub shown: BTreeSet<String>,
     /// Why each rule or skill was kept: `rule:<id>` → `words+topics`.
@@ -182,6 +185,15 @@ impl Gate {
         }
         if related {
             self.shown.insert(name.to_string());
+        }
+    }
+
+    /// Count a block that goes with every reply whatever the prompt (the
+    /// `<ax_policy_refs>` pointers of always-apply rules). It is policy
+    /// overhead: in the size, never in the noise.
+    pub fn count_overhead(&mut self, name: &str, chars: usize) {
+        if chars > 0 {
+            self.overhead.push((name.to_string(), chars));
         }
     }
 
@@ -545,7 +557,8 @@ impl Gate {
     }
 
     /// The noise of a reply of `total_chars`: characters of sent blocks
-    /// unrelated to the prompt, and their share.
+    /// unrelated to the prompt, and their share. Policy overhead (the rule
+    /// pointers) is reported apart and is not noise.
     pub fn noise(&self, total_chars: usize) -> Value {
         let noise: usize = self
             .pieces
@@ -555,10 +568,13 @@ impl Gate {
             .sum();
         let total = total_chars.max(1);
         let ratio = (noise as f64 / total as f64).min(1.0);
+        let overhead: usize = self.overhead.iter().map(|(_, chars)| chars).sum();
         json!({
             "ratio": (ratio * 1000.0).round() / 1000.0,
             "noiseChars": noise,
             "totalChars": total_chars,
+            "overheadChars": overhead,
+            "overheadBlocks": self.overhead.iter().map(|o| o.0.clone()).collect::<Vec<_>>(),
             "noiseBlocks": self.pieces.iter().filter(|p| !p.2).map(|p| p.0.clone()).collect::<Vec<_>>(),
             "leftOut": self.left_out.iter().map(|l| l.name.clone()).collect::<Vec<_>>(),
         })
@@ -957,6 +973,24 @@ mod tests {
             body: row.body.clone(),
             properties: Default::default(),
         }
+    }
+
+    #[test]
+    fn rule_pointers_are_overhead_not_noise() {
+        let mut gate = Gate::default();
+        gate.count("policy", 0, true);
+        gate.count_overhead("policy_refs", 1_100);
+        gate.count("memories", 300, false);
+        let n = gate.noise(2_000);
+        assert_eq!(n["noiseChars"], 300);
+        assert_eq!(n["overheadChars"], 1_100);
+        assert_eq!(n["ratio"], 0.15);
+        assert_eq!(n["noiseBlocks"], json!(["memories"]));
+        assert_eq!(n["overheadBlocks"], json!(["policy_refs"]));
+        // A reply that is only pointers and protocol lines has no noise.
+        let mut only = Gate::default();
+        only.count_overhead("policy_refs", 1_100);
+        assert_eq!(only.noise(2_168)["ratio"], 0.0);
     }
 
     #[test]

@@ -328,12 +328,12 @@ ax splits each preflight reply into items: rules and skills with their bodies, r
 - opens it (`ax_rules` or `ax_skill` with its id or name, `ax_recall` with a memory id);
 - touches its file (a graph call, `ax_files`, or `ax_guard` before an edit, naming the path of a snippet or of a cached answer);
 - cites its id in its arguments;
-- or the next preflight lists it in `used` (`ax turn finish --used rule:…,skill:…` does the same).
+- or the next preflight lists it in `used`; `ax turn finish --used rule:…,skill:…` does the same and is logged as an `ax_turn` call, so a hook-driven agent that never calls preflight again is scored too.
 
 | Score | Definition | Good |
 |---|---|---|
 | Relevance | used items / scored items | high |
-| Noise | (characters of unused items + characters of duplicates) / characters injected. A duplicate is an item sent twice in one reply, or a body of 200 characters or more that the previous preflight of the session (within four hours) already sent | low |
+| Noise | (characters of unused items + characters of duplicates) / characters injected. A duplicate is an item sent twice in one reply, or a body of 200 characters or more that the previous preflight of the session (within four hours) already sent. Rule pointers (`<ax_policy_refs>`) and always-apply bodies are policy overhead: they count in the policy share, not in noise | low |
 | Missing | fetches of the turn that matched no injected item (`ax_recall`, `ax_explore`, `ax_node`, `ax_search`, `ax_context`, `ax_callers`, `ax_callees`, `ax_impact`, `ax_path`, `ax_history`, `ax_rules`, `ax_skill`, `ax_project_memory`, `ax_files`), each target once / (those + used items) | low |
 | Size and latency | tokens and characters the agent got, milliseconds | |
 

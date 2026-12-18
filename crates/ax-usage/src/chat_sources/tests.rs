@@ -761,3 +761,169 @@ async fn a_request_logged_twice_is_one_turn_in_a_dry_run_and_a_real_one() {
         "{answers:?}"
     );
 }
+
+#[tokio::test]
+async fn the_report_names_the_last_import_per_vendor_and_the_automatic_run() {
+    let w = world().await;
+    let first = w.import(false).await;
+    let now = now_ms();
+    let text = format_report_at(&first, now);
+    assert!(
+        text.contains("Claude Code: 1 chat(s) found") && text.contains("never imported before"),
+        "{text}"
+    );
+    assert!(text.contains("Automatic import:"), "{text}");
+    assert!(text.contains("has not run yet"), "{text}");
+
+    let again = w.import(false).await;
+    let claude = again.vendors.iter().find(|v| v.vendor == "claude").unwrap();
+    assert!(claude.last_import_ms.is_some(), "{again:?}");
+    let text = format_report_at(&again, now + 12 * 60_000);
+    assert!(text.contains("last import before this run "), "{text}");
+    assert!(text.contains("(12 min ago)"), "{text}");
+
+    // Doctor reads the same ledger without importing.
+    ledger::claim_auto_run(&w.pool, now, 1).await;
+    let runs = import_runs_in(&w.pool, &w.home).await;
+    assert_eq!(runs.auto_last_ms, Some(now));
+    let claude = runs.vendors.iter().find(|v| v.vendor == "claude").unwrap();
+    assert!(
+        claude.detected && claude.last_import_ms.is_some(),
+        "{runs:?}"
+    );
+    assert!(runs.latest_ms().is_some());
+}
+
+#[test]
+fn ago_reads_like_a_person_would_say_it() {
+    assert_eq!(ago(0, 30_000), "just now");
+    assert_eq!(ago(0, 5 * 60_000), "5 min ago");
+    assert_eq!(ago(0, 3 * 3_600_000), "3 h ago");
+    assert_eq!(ago(0, 3 * 86_400_000), "3 days ago");
+}
+
+#[tokio::test]
+async fn hook_turns_the_transcript_does_not_have_are_marked_as_agent_prompts() {
+    let w = world().await;
+    let project = crate::context_cache::project_scope(&w.root);
+    register_session_with(
+        &w.pool,
+        &project,
+        RegisterSession {
+            session_id: "copilot-cp-1".into(),
+            source: "hook".into(),
+            agent: Some("copilot".into()),
+            external_chat_id: Some("cp-1".into()),
+            ..RegisterSession::default()
+        },
+    )
+    .await
+    .unwrap();
+    let hook_turn = |id: &str, prompt: &str, at: &str| TurnStart {
+        session_id: "copilot-cp-1".into(),
+        turn_id: id.into(),
+        prompt: prompt.into(),
+        agent: Some("copilot".into()),
+        agent_turn_id: None,
+        source: "hook".into(),
+        started_at_ms: rfc3339_ms(at).unwrap(),
+        origin: None,
+        source_dir: None,
+    };
+    // The person's request, and a subagent prompt 24 s later the transcript lacks.
+    for turn in [
+        hook_turn(
+            "user-turn",
+            "Rename the helper to formatDate",
+            "2026-12-02T09:00:01Z",
+        ),
+        hook_turn(
+            "subagent-turn",
+            "check PR 120501 readiness and publish",
+            "2026-12-02T09:00:25Z",
+        ),
+    ] {
+        record_turn_start_with(&w.pool, &project, turn)
+            .await
+            .unwrap();
+    }
+    let report = w.import(false).await;
+    let copilot = report
+        .vendors
+        .iter()
+        .find(|v| v.vendor == "copilot-cli")
+        .unwrap();
+    assert_eq!(copilot.agent_turns_marked, 1, "{copilot:?}");
+    assert!(format_report(&report).contains("1 hook turn(s) the transcript does not have"));
+    let origin = |id: &'static str| {
+        let pool = w.pool.clone();
+        async move {
+            sqlx::query_scalar::<_, String>(
+                "SELECT origin FROM ax_session_turn WHERE session_id = 'copilot-cp-1' AND turn_id = ?",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    assert_eq!(
+        origin("subagent-turn").await,
+        "agent",
+        "marked, not deleted"
+    );
+    assert_ne!(origin("user-turn").await, "agent");
+    // History lists the person's requests only.
+    let chats =
+        crate::work_overview::chats_in_period_with(&w.pool, Some(&project), 0, i64::MAX, 100)
+            .await
+            .unwrap();
+    let requests: Vec<&str> = chats
+        .iter()
+        .flat_map(|c| c.turns.iter().map(|t| t.request.as_str()))
+        .collect();
+    assert!(
+        !requests.iter().any(|r| r.contains("120501")),
+        "{requests:?}"
+    );
+    // A second run marks nothing again.
+    let again = w.import(false).await;
+    let copilot = again
+        .vendors
+        .iter()
+        .find(|v| v.vendor == "copilot-cli")
+        .unwrap();
+    assert_eq!(copilot.agent_turns_marked, 0);
+}
+
+#[test]
+fn a_hook_turn_matches_the_transcript_by_line_or_prefix_in_time() {
+    let t = vec![(
+        "Rename the helper to formatDate in every file".to_string(),
+        1_000,
+    )];
+    assert!(hook_turn_in_transcript(
+        "Rename the helper to formatDate in every file",
+        2_000,
+        &t
+    ));
+    assert!(hook_turn_in_transcript(
+        "Rename the helper to formatDate",
+        2_000,
+        &t
+    ));
+    assert!(!hook_turn_in_transcript(
+        "check PR readiness and publish",
+        2_000,
+        &t
+    ));
+    assert!(!hook_turn_in_transcript(
+        "Rename the helper to formatDate in every file",
+        1_000 + SAME_TURN_MS,
+        &t
+    ));
+    assert!(
+        hook_turn_in_transcript("", 2_000, &t),
+        "an empty summary is never judged"
+    );
+}
