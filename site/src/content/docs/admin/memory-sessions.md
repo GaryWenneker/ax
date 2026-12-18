@@ -25,9 +25,11 @@ The call log jumps to the session a call belongs to, with its calls and memories
 
 ## Clean up
 
-Ended and empty sessions can be cleaned up.
+Ended and empty sessions can be cleaned up. In a terminal, `ax sessions repair --dry-run` shows what a clean-up would change without changing it.
 
 ![Clean up sessions](/screenshots/ax-admin-detail-sessions-clean.png)
+
+![ax sessions repair --dry-run](/screenshots/cli-sessions-repair-dry-run.png)
 
 ## On a phone
 

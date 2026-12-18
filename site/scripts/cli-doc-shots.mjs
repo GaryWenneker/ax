@@ -17,6 +17,12 @@ const run = (name, title, args, extra = {}) => ({ name, title, steps: [{ args, .
 
 export function docShots({ path, work, project, repo }) {
   const sh = (name, title, shown, argv, extra = {}) => ({ name, title, steps: [{ sh: argv, shown, ...extra }] });
+  // `echo '<json>' | ax track put <key>`, shown as typed.
+  const trackStep = (key, snapshot) => {
+    const json = JSON.stringify(snapshot);
+    return { sh: ['sh', '-c', `printf '%s' '${json}' | ax track put ${key}`], shown: `echo '${json}' | ax track put ${key}` };
+  };
+  const track = (name, title, key, snapshot) => ({ name, title, steps: [trackStep(key, snapshot)] });
   const installer = path.join(repo, 'install-slim.sh');
   const rel = 'https://github.com/GaryWenneker/ax/releases/latest/download';
   return [
@@ -82,5 +88,38 @@ export function docShots({ path, work, project, repo }) {
       steps: [{ file: 'ax.json', write: `${JSON.stringify({ exclude: ['generated/**', 'fixtures/**'], extensions: { '.ledger': 'rust' }, reviews: { commentLanguage: 'nl' } }, null, 2)}\n` }],
     },
     { name: 'cli-config-ship.png', title: 'The quality gate, .ax/ship.toml', steps: [{ file: '.ax/ship.toml' }] },
+    // Work tracker (guides/work-tracker.md): one pull request and one work item, put, changed and read.
+    help(['track']),
+    track('cli-track-put.png', 'ax track put: the first snapshot', 'pr:web/120876',
+      { status: 'active', isDraft: true, title: 'Footer fix', author: 'Ann', isOwn: true, reviewers: [{ name: 'Bo', vote: 0, required: true }], threads: { active: 2, resolved: 5, human: 1 } }),
+    track('cli-track-put-change.png', 'ax track put: what changed becomes events', 'pr:web/120876',
+      { status: 'active', isDraft: false, reviewers: [{ name: 'Bo', vote: 10, required: true }, { name: 'Cy', vote: 0 }], threads: { active: 1, resolved: 6, human: 1 } }),
+    track('cli-track-put-same.png', 'ax track put: nothing changed, nothing stored', 'pr:web/120876',
+      { status: 'active', isDraft: false }),
+    run('cli-track-event.png', 'ax track event: an action of your own', ['track', 'event', 'pr:web/120876', 'review_request_sent', '--channel', 'teams', '--post-id', '1718']),
+    run('cli-track-get.png', 'ax track get', ['track', 'get', 'pr:web/120876', '--max-age-min', '15'], { show: 34 }),
+    run('cli-track-history.png', 'ax track history', ['track', 'history', 'pr:web/120876'], { show: 30 }),
+    run('cli-track-history-types.png', 'ax track history --types', ['track', 'history', 'pr:web/120876', '--types', 'review_request_sent']),
+    {
+      name: 'cli-track-work-item.png', title: 'A work item moves from Committed to Done',
+      steps: [
+        trackStep('wi:XM/1145699', { state: 'Committed', title: 'Late fee in cents', workItemType: 'Product Backlog Item', assignee: 'Ann' }),
+        trackStep('wi:XM/1145699', { state: 'Done' }),
+        { args: ['track', 'history', 'wi:XM/1145699', '--types', 'state_changed'] },
+      ],
+    },
+    run('cli-track-list.png', 'ax track list', ['track', 'list'], { show: 24 }),
+    run('cli-track-list-waiting.png', 'ax track list --own --waiting-office-hours 4', ['track', 'list', '--own', '--waiting-office-hours', '4']),
+    run('cli-track-schema.png', 'ax tool ax_track --schema', ['tool', 'ax_track', '--schema'], { show: 40 }),
+    // Sessions (admin/memory-sessions.md): what a clean-up would change, without changing it.
+    run('cli-sessions-repair-dry-run.png', 'ax sessions repair --dry-run', ['sessions', 'repair', '--dry-run', '--close-stale', '--drop-dangling'], { show: 24 }),
+    // Agents (guides/remote-admin.md): agents found in Copilot's folders, imported into ax on a dry run.
+    {
+      name: 'cli-policy-import-host.png', title: 'ax policy import --from-host copilot --dry-run',
+      steps: [
+        { file: '.github/agents/release-notes.agent.md', write: '---\nname: release-notes\ndescription: Writes the release notes from the merged pull requests\n---\nList every merged pull request since the last tag and group them by area.\n', quiet: true },
+        { args: ['policy', 'import', '--from-host', 'copilot', '--dry-run'], show: 24 },
+      ],
+    },
   ];
 }

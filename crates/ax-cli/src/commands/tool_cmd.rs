@@ -161,14 +161,20 @@ async fn schema(engine: &mut ax_mcp::McpEngine, name: &str, json_out: bool) -> R
     let tools = ax_mcp::server::handle_request(engine, "tools/list", json!({}))
         .await
         .result?;
-    let tool = tools
+    let listed = tools
         .get("tools")
         .and_then(Value::as_array)
         .and_then(|all| {
             all.iter()
                 .find(|t| t.get("name").and_then(Value::as_str) == Some(name))
         })
+        .cloned();
+    // A tool `AX_MCP_TOOLS` keeps out of `tools/list` (ax_track, ax_offline, ...) is
+    // still callable by name, so its schema comes from the full registry.
+    let tool = listed
+        .or_else(|| unlisted_tool(name))
         .ok_or_else(|| format!("no MCP tool named {name}; `ax tool --list` shows them"))?;
+    let tool = &tool;
     if json_out {
         println!(
             "{}",
@@ -178,6 +184,13 @@ async fn schema(engine: &mut ax_mcp::McpEngine, name: &str, json_out: bool) -> R
         print!("{}", render_schema(tool));
     }
     Ok(())
+}
+
+/// The definition of a tool that is not in the filtered `tools/list`.
+fn unlisted_tool(name: &str) -> Option<Value> {
+    ax_mcp::tool_catalog::registry()
+        .into_iter()
+        .find(|t| t.get("name").and_then(Value::as_str) == Some(name))
 }
 
 /// A JSON Schema type as one short word: `string`, `array of string`,
@@ -404,6 +417,13 @@ mod tests {
             text.contains("Call: ax tool ax_durable --args '{\"action\": ...}'"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_tool_left_out_of_the_default_list_still_has_its_schema() {
+        let tool = unlisted_tool("ax_track").expect("ax_track is in the registry");
+        assert!(render_schema(&tool).contains("ax_track"));
+        assert!(unlisted_tool("ax_no_such_tool").is_none());
     }
 
     #[test]
