@@ -2449,6 +2449,18 @@ enum PolicyCommands {
     },
     /// Show one skill body
     Skill { name: String, path: Option<String> },
+    /// Per rule and skill: how often preflight sent it (body or name), and how often turns used, opened or missed it
+    Stats {
+        #[arg(long, default_value_t = 30, help = "The last this many days")]
+        days: i64,
+        #[arg(long, help = "One agent only (claude, copilot-cli, cursor, ...)")]
+        agent: Option<String>,
+        #[arg(long, help = "rule or skill")]
+        kind: Option<String>,
+        #[arg(long)]
+        json: bool,
+        path: Option<String>,
+    },
     /// Audit one rule and store the report. The rule stays enabled.
     Quality {
         id: String,
@@ -3845,6 +3857,13 @@ async fn async_main() {
                 json,
                 path,
             } => commands::skill_catalog::audit_rule(id, verdict, json, path).await,
+            PolicyCommands::Stats {
+                days,
+                agent,
+                kind,
+                json,
+                path,
+            } => commands::policy::run_stats(path, days, agent, kind, json).await,
             PolicyCommands::Guard {
                 file,
                 path,
@@ -5401,6 +5420,25 @@ pub enum IntelCommands {
     Proposals {
         #[arg(long, help = "pending (default), accepted, merged, dismissed or all")]
         status: Option<String>,
+        #[arg(
+            long,
+            help = "Only proposals of this origin: model, agent or session-state"
+        )]
+        origin: Option<String>,
+    },
+    /// Durable facts from every agent's session-state folders (checkpoints, plans, notes) as proposals
+    ScanSessions {
+        #[arg(
+            long,
+            help = "One vendor (claude, codex, cursor-cli, copilot-cli, cursor-ide, vscode-copilot, gemini); default all"
+        )]
+        vendor: Option<String>,
+        #[arg(long, help = "Report what would be proposed; store nothing")]
+        dry_run: bool,
+        #[arg(long, help = "Read unchanged files again")]
+        force: bool,
+        #[arg(long, help = "Import new chat turns first (as ax history import)")]
+        import_turns: bool,
     },
     /// Save a proposal as a memory (or merge it into the one it repeats)
     Accept { id: String },

@@ -705,7 +705,7 @@ fn use_in_activity(item: &InjectItem, turn: &TurnActivity) -> Option<&'static st
 }
 
 /// One injected item with whether the turn used it.
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ItemVerdict {
     pub kind: String,
@@ -721,12 +721,12 @@ pub struct ItemVerdict {
     pub by_call: Option<i64>,
     /// Sent twice in this reply, or a body the previous preflight already sent.
     pub duplicate: bool,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
 }
 
 /// A fetch of the turn that matched no injected item.
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct MissingFetch {
     pub call_id: i64,
@@ -1157,9 +1157,14 @@ fn preflight_select(manifest: bool) -> String {
     )
 }
 
+/// The preflight calls quality covers. A hook's `ax turn begin --agent …`
+/// runs a preflight whose reply its host never shows the model (F-014): those
+/// rows are left out, as `--no-preflight` would have avoided them.
 const PREFLIGHT_WHERE: &str =
     "c.project = ?1 AND c.tool = 'ax_preflight' AND c.internal = 0 AND c.ok = 1
-     AND c.created_at >= ?2 AND (?3 IS NULL OR c.id < ?3)";
+     AND c.created_at >= ?2 AND (?3 IS NULL OR c.id < ?3)
+     AND NOT (COALESCE(c.request_preview, '') LIKE 'turn begin%'
+              AND c.request_preview LIKE '%--agent%')";
 
 fn preflight_row(row: &sqlx::sqlite::SqliteRow) -> Result<PreflightRow, sqlx::Error> {
     Ok(PreflightRow {
@@ -1385,14 +1390,7 @@ pub async fn quality_window_in(
             fresh.push(preflight_row(row).map_err(|e| e.to_string())?);
         }
     }
-    let (anchors, matched) = transcript_turns(&fresh).await;
-    let settled_before = now_ms() - SETTLED_AFTER_MS;
-    for row in fresh {
-        let anchor = matched.get(&row.id).map(|&i| &anchors[i]);
-        let scored = score_row(pool, manifest, project, row, anchor).await?.0;
-        if scored.at < settled_before {
-            store_score(pool, project, &scored).await;
-        }
+    for (scored, _) in score_fresh(pool, project, manifest, fresh).await? {
         stored.insert(scored.id, scored);
     }
     Ok(ids
@@ -1444,22 +1442,49 @@ async fn stored_scores(pool: &SqlitePool, ids: &[i64]) -> HashMap<i64, QualityRo
     out
 }
 
-/// Keeps the score of a settled call. A failed write only means scoring it again.
-async fn store_score(pool: &SqlitePool, project: &str, row: &QualityRow) {
+/// Keeps the score of a settled call, with its rule and skill verdicts. A
+/// failed write only means scoring it again.
+async fn store_score(pool: &SqlitePool, project: &str, row: &QualityRow, items: &PolicyUse) {
     let Ok(json) = serde_json::to_string(row) else {
         return;
     };
+    let items = serde_json::to_string(items).ok();
     let _ = sqlx::query(
-        "INSERT OR REPLACE INTO preflight_quality_score (call_id, project, at, version, row_json) \
-         VALUES (?, ?, ?, ?, ?)",
+        "INSERT OR REPLACE INTO preflight_quality_score (call_id, project, at, version, row_json, items_json) \
+         VALUES (?, ?, ?, ?, ?, ?)",
     )
     .bind(row.id)
     .bind(project)
     .bind(row.at)
     .bind(SCORE_VERSION)
     .bind(json)
+    .bind(items)
     .execute(pool)
     .await;
+}
+
+/// Scores rows not in the score table yet, keeps the settled ones there, and
+/// returns each with the rule and skill verdicts of its call.
+async fn score_fresh(
+    pool: &SqlitePool,
+    project: &str,
+    manifest: bool,
+    fresh: Vec<PreflightRow>,
+) -> Result<Vec<(QualityRow, PolicyUse)>, String> {
+    let (anchors, matched) = transcript_turns(&fresh).await;
+    let settled_before = now_ms() - SETTLED_AFTER_MS;
+    let mut out = Vec::with_capacity(fresh.len());
+    for row in fresh {
+        let anchor = matched.get(&row.id).map(|&i| &anchors[i]);
+        let (scored, verdicts, missing, _) =
+            score_row(pool, manifest, project, row, anchor).await?;
+        let items = PolicyUse::of(&verdicts, &missing);
+        if scored.at < settled_before {
+            store_score(pool, project, &scored, &items).await;
+        }
+        out.push((scored, items));
+    }
+    Ok(out)
 }
 
 /// The transcript preflights around `rows`, and which row each one made.
@@ -1603,6 +1628,307 @@ pub async fn quality_rows_since(
 pub async fn quality_call(project: &str, id: i64) -> Result<Option<QualityDetail>, String> {
     let pool = crate::store::open_pool().await.map_err(|e| e.to_string())?;
     quality_call_in(&pool, project, id).await
+}
+
+// ---- per rule and skill ----------------------------------------------------
+
+/// The rule and skill part of one call's verdicts: what was kept per call in
+/// `preflight_quality_score.items_json`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct PolicyUse {
+    #[serde(default)]
+    pub items: Vec<ItemVerdict>,
+    /// `ax_rules` / `ax_skill` fetches of a rule or skill the call did not send.
+    #[serde(default)]
+    pub missed: Vec<MissingFetch>,
+}
+
+/// Item kinds that are rules and skills: a body (`rule`, `skill`), a name
+/// without its body (`ref`) and always-apply policy (`policy`).
+pub const POLICY_KINDS: &[&str] = &["rule", "skill", "ref", "policy"];
+
+impl PolicyUse {
+    pub fn of(verdicts: &[ItemVerdict], missing: &[MissingFetch]) -> PolicyUse {
+        PolicyUse {
+            items: verdicts
+                .iter()
+                .filter(|v| POLICY_KINDS.contains(&v.kind.as_str()))
+                .cloned()
+                .collect(),
+            missed: missing
+                .iter()
+                .filter(|m| matches!(m.tool.as_str(), "ax_rules" | "ax_skill"))
+                .cloned()
+                .collect(),
+        }
+    }
+}
+
+/// How one rule or skill fared over a period.
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemStat {
+    pub id: String,
+    /// rule or skill (`ref` when it was only ever named, never sent with its body).
+    pub kind: String,
+    /// Calls that sent its body (a `rule` or `skill` block, or always-apply policy).
+    pub delivered_body: i64,
+    /// Calls that named it without its body.
+    pub delivered_pointer: i64,
+    /// Calls with evidence of the turn (transcript or later ax calls) that sent it.
+    pub scored: i64,
+    /// Of those, the turns that used it (followed, opened, cited, its file touched, reported used).
+    pub used: i64,
+    /// Of those, the turns that opened its body with `ax_rules` / `ax_skill`.
+    pub opened: i64,
+    /// Turns that fetched it while the preflight had not sent it.
+    pub missed: i64,
+    /// Characters it took, over every call.
+    pub chars: i64,
+    /// `used / scored`; `None` when no turn with evidence had it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub use_rate: Option<f64>,
+    /// Unix milliseconds of the newest call that sent or missed it.
+    pub last_seen: i64,
+    /// Calls that sent it, per agent.
+    pub agents: std::collections::BTreeMap<String, i64>,
+    /// How the turns used it, and how often.
+    pub how: std::collections::BTreeMap<String, i64>,
+}
+
+/// Per rule and skill figures of the preflight calls of a period.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemStats {
+    pub since: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
+    pub calls: i64,
+    /// Calls with evidence of what the turn did.
+    pub observed_calls: i64,
+    /// Calls per agent.
+    pub agents: std::collections::BTreeMap<String, i64>,
+    /// The period had more calls than were read (the newest `cap`).
+    pub capped: bool,
+    pub items: Vec<ItemStat>,
+}
+
+fn stat_key(id: &str) -> String {
+    let id = id.trim().to_lowercase();
+    id.strip_prefix("rule:")
+        .or_else(|| id.strip_prefix("skill:"))
+        .map(str::to_string)
+        .unwrap_or(id)
+}
+
+/// Adds one call to the per-item figures.
+pub fn add_to_stats(
+    stats: &mut std::collections::BTreeMap<String, ItemStat>,
+    row: &QualityRow,
+    items: &PolicyUse,
+    agent_filter: Option<&str>,
+) -> bool {
+    if agent_filter.is_some_and(|a| a != row.agent) {
+        return false;
+    }
+    let observed = row.quality.observed;
+    let mut seen: HashSet<String> = HashSet::new();
+    for v in &items.items {
+        let key = stat_key(&v.id);
+        if !seen.insert(key.clone()) {
+            continue;
+        }
+        let entry = stats.entry(key.clone()).or_insert_with(|| ItemStat {
+            id: key.clone(),
+            kind: v.kind.clone(),
+            ..ItemStat::default()
+        });
+        if entry.kind == "ref" && v.kind != "ref" {
+            entry.kind = if v.kind == "policy" {
+                "rule".into()
+            } else {
+                v.kind.clone()
+            };
+        } else if entry.kind == "policy" {
+            entry.kind = "rule".into();
+        }
+        if v.kind == "ref" {
+            entry.delivered_pointer += 1;
+        } else {
+            entry.delivered_body += 1;
+        }
+        entry.chars += v.chars;
+        entry.last_seen = entry.last_seen.max(row.at);
+        *entry.agents.entry(row.agent.clone()).or_default() += 1;
+        if observed && v.scored {
+            entry.scored += 1;
+            if v.used {
+                entry.used += 1;
+                let how = v.how.clone().unwrap_or_else(|| "used".into());
+                if how == "opened" {
+                    entry.opened += 1;
+                }
+                *entry.how.entry(how).or_default() += 1;
+            }
+        }
+    }
+    for m in &items.missed {
+        let key = stat_key(&m.target);
+        if key.is_empty() || seen.contains(&key) || !seen.insert(key.clone()) {
+            continue;
+        }
+        let entry = stats.entry(key.clone()).or_insert_with(|| ItemStat {
+            id: key.clone(),
+            kind: if m.tool == "ax_skill" {
+                "skill"
+            } else {
+                "rule"
+            }
+            .into(),
+            ..ItemStat::default()
+        });
+        entry.missed += 1;
+        entry.last_seen = entry.last_seen.max(row.at);
+    }
+    true
+}
+
+/// Finishes the figures: use rates, newest first by deliveries.
+pub fn finish_stats(stats: std::collections::BTreeMap<String, ItemStat>) -> Vec<ItemStat> {
+    let mut out: Vec<ItemStat> = stats
+        .into_values()
+        .map(|mut s| {
+            s.use_rate = (s.scored > 0).then(|| round3(s.used as f64 / s.scored as f64));
+            s
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        (b.delivered_body + b.delivered_pointer + b.missed)
+            .cmp(&(a.delivered_body + a.delivered_pointer + a.missed))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    out
+}
+
+/// The rule and skill verdicts kept for `ids`, with their rows.
+async fn stored_items(pool: &SqlitePool, ids: &[i64]) -> HashMap<i64, (QualityRow, PolicyUse)> {
+    let mut out = HashMap::new();
+    for chunk in ids.chunks(400) {
+        let marks = vec!["?"; chunk.len()].join(",");
+        let sql = format!(
+            "SELECT call_id, row_json, items_json FROM preflight_quality_score \
+             WHERE version = ? AND items_json IS NOT NULL AND call_id IN ({marks})"
+        );
+        let mut query = sqlx::query_as::<_, (i64, String, String)>(sqlx::AssertSqlSafe(sql))
+            .bind(SCORE_VERSION);
+        for id in chunk {
+            query = query.bind(id);
+        }
+        let Ok(found) = query.fetch_all(pool).await else {
+            return HashMap::new();
+        };
+        for (id, row, items) in found {
+            if let (Ok(row), Ok(items)) = (
+                serde_json::from_str::<QualityRow>(&row),
+                serde_json::from_str::<PolicyUse>(&items),
+            ) {
+                out.insert(id, (row, items));
+            }
+        }
+    }
+    out
+}
+
+/// How each rule and skill fared in the preflight calls of `project` between
+/// `since` and `until` (the newest `cap` calls): sent with its body or by
+/// name, used, opened, missed, characters. One `agent` only when given.
+/// Settled calls come from the score table; the rest are scored now.
+pub async fn item_stats_in(
+    pool: &SqlitePool,
+    project: &str,
+    since: i64,
+    until: Option<i64>,
+    agent: Option<&str>,
+    cap: i64,
+) -> Result<ItemStats, String> {
+    let cap = cap.clamp(1, 20_000);
+    let ids: Vec<(i64, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT c.id, c.created_at FROM mcp_call_log c WHERE {PREFLIGHT_WHERE}
+           AND (?4 IS NULL OR c.created_at < ?4)
+         ORDER BY c.id DESC LIMIT ?5"
+    )))
+    .bind(project)
+    .bind(since)
+    .bind(Option::<i64>::None)
+    .bind(until)
+    .bind(cap + 1)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let capped = ids.len() as i64 > cap;
+    let ids: Vec<i64> = ids
+        .into_iter()
+        .take(cap as usize)
+        .map(|(id, _)| id)
+        .collect();
+    let mut have = stored_items(pool, &ids).await;
+    let fresh_ids: Vec<i64> = ids
+        .iter()
+        .copied()
+        .filter(|id| !have.contains_key(id))
+        .collect();
+    let manifest = has_manifest_column(pool).await;
+    let mut fresh: Vec<PreflightRow> = Vec::with_capacity(fresh_ids.len());
+    for chunk in fresh_ids.chunks(400) {
+        let marks = vec!["?"; chunk.len()].join(",");
+        let sql = format!(
+            "{} WHERE c.id IN ({marks}) ORDER BY c.id DESC",
+            preflight_select(manifest)
+        );
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+        for id in chunk {
+            query = query.bind(id);
+        }
+        for row in &query.fetch_all(pool).await.map_err(|e| e.to_string())? {
+            fresh.push(preflight_row(row).map_err(|e| e.to_string())?);
+        }
+    }
+    for (row, items) in score_fresh(pool, project, manifest, fresh).await? {
+        have.insert(row.id, (row, items));
+    }
+    let mut stats = ItemStats {
+        since,
+        until,
+        capped,
+        ..ItemStats::default()
+    };
+    let mut per_item = std::collections::BTreeMap::new();
+    for id in &ids {
+        let Some((row, items)) = have.get(id) else {
+            continue;
+        };
+        if add_to_stats(&mut per_item, row, items, agent) {
+            stats.calls += 1;
+            if row.quality.observed {
+                stats.observed_calls += 1;
+            }
+            *stats.agents.entry(row.agent.clone()).or_default() += 1;
+        }
+    }
+    stats.items = finish_stats(per_item);
+    Ok(stats)
+}
+
+/// [`item_stats_in`] on the usage database.
+pub async fn item_stats(
+    project: &str,
+    since: i64,
+    until: Option<i64>,
+    agent: Option<&str>,
+    cap: i64,
+) -> Result<ItemStats, String> {
+    let pool = crate::store::open_pool().await.map_err(|e| e.to_string())?;
+    item_stats_in(&pool, project, since, until, agent, cap).await
 }
 
 #[cfg(test)]

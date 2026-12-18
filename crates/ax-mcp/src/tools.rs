@@ -961,7 +961,7 @@ async fn quality_probe(ax: &mut Ax, prompt: &str, files: Option<&Value>) -> Resu
 /// `ax_usage::preflight_quality`). One call by `callId` with every item; the
 /// trend (`trend`: day or week, `byAgent`) with averages; or a window of the
 /// list (`offset`, `limit`, `before`) with the total it scrolls over.
-async fn logs_quality(project: &str, quality: &Value) -> Result<Value, String> {
+pub async fn logs_quality(project: &str, quality: &Value) -> Result<Value, String> {
     use ax_usage::preflight_quality as pq;
     let num = |key: &str| quality.get(key).and_then(Value::as_i64);
     if let Some(id) = num("callId") {
@@ -1004,6 +1004,51 @@ async fn logs_quality(project: &str, quality: &Value) -> Result<Value, String> {
             "agents": report.agents,
             "entries": report.entries,
         }));
+    }
+    if quality.get("items").and_then(Value::as_bool) == Some(true) {
+        let stats = pq::item_stats(
+            project,
+            since,
+            num("until"),
+            quality
+                .get("agent")
+                .and_then(Value::as_str)
+                .filter(|a| !a.is_empty()),
+            num("limit").unwrap_or(5_000),
+        )
+        .await?;
+        let kind = quality.get("kind").and_then(Value::as_str).unwrap_or("");
+        let items: Vec<&pq::ItemStat> = stats
+            .items
+            .iter()
+            .filter(|i| kind.is_empty() || i.kind == kind || (kind == "rule" && i.kind == "ref"))
+            .collect();
+        let mut text = format!(
+            "{} preflight calls ({} with evidence of the turn), {} rules and skills:",
+            stats.calls,
+            stats.observed_calls,
+            items.len()
+        );
+        for i in items.iter().take(40) {
+            text.push_str(&format!(
+                "\n- {} ({}): body {}, name {}, used {}/{} turns{}, opened {}, missed {}, {} chars",
+                i.id,
+                i.kind,
+                i.delivered_body,
+                i.delivered_pointer,
+                i.used,
+                i.scored,
+                i.use_rate
+                    .map_or(String::new(), |r| format!(" ({}%)", (r * 100.0).round())),
+                i.opened,
+                i.missed,
+                i.chars
+            ));
+        }
+        let mut value = serde_json::to_value(&stats).map_err(|e| e.to_string())?;
+        value["items"] = serde_json::to_value(&items).map_err(|e| e.to_string())?;
+        value["text"] = json!(text);
+        return Ok(value);
     }
     if let Some(trend) = quality.get("trend").and_then(Value::as_str) {
         let week = match trend {
@@ -2475,6 +2520,11 @@ async fn preflight_as(
                 inject.push('\n');
             }
             inject.push_str(&format!("<ax_tracker>{line}</ax_tracker>"));
+        }
+        // Durable facts in the agents' session-state folders become proposals,
+        // in the background, at most once per AX_STATE_SCAN_HOURS (default 6).
+        if !cfg!(test) {
+            crate::state_scan::spawn_if_due(ax.project_root(), Some(ax.db_pool().clone()));
         }
 
         let chat = chat_of(&params);
@@ -4936,6 +4986,9 @@ async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
     // Chats the hooks missed (another client, a folder without hooks) are found too; at
     // most once in CHAT_IMPORT_EVERY_MS, so a page that reads many weeks in a row does not
     // scan the chat folders for each of them.
+    if !cfg!(test) {
+        crate::state_scan::spawn_if_due(ax.project_root(), Some(ax.db_pool().clone()));
+    }
     if chat_import_due(now) {
         // Every vendor's new chats, in the background: a first run reads them all.
         tokio::spawn(ax_usage::chat_sources::import_new_chats(
@@ -6583,10 +6636,14 @@ async fn memory_rows_with_sessions(
     let sessions = ax_memory::session_ids(pool, &ids)
         .await
         .map_err(|e| e.to_string())?;
-    Ok(rows
-        .iter()
-        .map(|row| memory_list_row(row, sessions.get(&row.id)))
-        .collect())
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let mut item = memory_list_row(row, sessions.get(&row.id));
+        // The trigger names (cues) of each memory: a page is at most 100 rows.
+        item["cues"] = json!(ax_memory::cues_for(pool, &row.id).await.unwrap_or_default());
+        out.push(item);
+    }
+    Ok(out)
 }
 
 fn optional_filter_text(params: &Value, key: &str) -> Result<Option<String>, String> {
@@ -6701,10 +6758,23 @@ async fn memory_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
                     offset + rows.len()
                 )
             };
-            for row in &rows {
+            for (row, item) in rows.iter().zip(&memories) {
                 let state = if row.enabled { "" } else { ", off" };
+                let tags = if row.tags.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · tags: {}", row.tags.join(", "))
+                };
+                let cues = item["cues"]
+                    .as_array()
+                    .filter(|c| !c.is_empty())
+                    .map(|c| {
+                        let names: Vec<&str> = c.iter().filter_map(Value::as_str).collect();
+                        format!(" · cues: {}", names.join(", "))
+                    })
+                    .unwrap_or_default();
                 text.push_str(&format!(
-                    "- [{}] {} ({}{state})\n",
+                    "- [{}] {} ({}{state}){tags}{cues}\n",
                     row.kind, row.title, row.id
                 ));
             }
@@ -9500,6 +9570,25 @@ mod tests {
         .unwrap();
         assert_eq!(kept["total"], 1);
         assert_eq!(kept["memories"].as_array().unwrap().len(), 1);
+        assert_eq!(kept["memories"][0]["cues"], json!([]));
+        // A memory's trigger names (cues) and tags are on its row and in the text.
+        let id = kept["memories"][0]["id"].as_str().unwrap().to_string();
+        let row = ax_memory::get(ax.db_pool(), &id).await.unwrap().unwrap();
+        ax_memory::brain::register_cues(ax.db_pool(), &row, &["retry-loop".to_string()])
+            .await
+            .unwrap();
+        let with_cue = ToolHandler::call_tool(
+            &mut ax,
+            "ax_memory_manage",
+            json!({"action": "list", "scope": "kept", "kind": "fix"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(with_cue["memories"][0]["cues"], json!(["retry-loop"]));
+        assert!(with_cue["text"]
+            .as_str()
+            .unwrap()
+            .contains("cues: retry-loop"));
         assert_eq!(
             kept["kinds"],
             json!([{"kind": "decision", "count": 2}, {"kind": "fix", "count": 1}])

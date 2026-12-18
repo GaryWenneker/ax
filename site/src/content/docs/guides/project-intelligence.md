@@ -99,11 +99,23 @@ ax artifact list
 ax artifact search rounding
 ```
 
-The MCP tool `ax_artifact` has the same actions: `list`, `search`, `get`, `create`, `update`, `diff`, `restore` and `delete`.
+The MCP tool `ax_artifact` has the same actions: `list`, `search`, `get`, `attachment`, `create`, `update`, `diff`, `restore` and `delete`.
+
+### Attachments
+
+A version can carry files next to its text: screenshots, an HTML page, a data file. ax copies each file into the artifact (`blobs/<sha256>`, stored once however many versions name it), so the original may go. A version lists its attachments with name, size, type and hash; attaching, replacing (the same name) or removing one is a new version that keeps the text, and `restore` brings back the attachments of the old version too.
+
+```bash
+ax artifact create --title "Footer visual proof" --kind report --body "# Footer" --attach shots/home.png
+ax artifact update footer-visual-proof --attach shots/home.png --note "after the fix"
+ax artifact attachment footer-visual-proof home.png --version 1 --out /tmp/home-v1.png
+```
+
+An attachment is at most 25 MiB; a version holds at most 200 MiB in at most 200 attachments. Over MCP, `attachments` is `[{path}]` or `[{name, dataBase64}]` (a remote server accepts only the bytes, never a path on the server), and `attachment` with `base64: true` returns one inline up to 5 MB. `delete` removes what ax wrote (`meta.json`, the versions and `blobs/`) and keeps anything else in the folder, such as an `assets/` folder made by hand; the answer names what it kept.
 
 ![AX Admin: an artifact open in a blade with its version picker](/screenshots/ax-admin-detail-artifact.png)
 
-In AX Admin, **Persistent Memory → Artifacts** lists them (search and filter by kind). A row opens the artifact in a blade: pick a version, see the coloured changes between two versions, restore an old one, edit it into a new version, copy a link to this view or export the version as a `.md` file. There is no public hosting: a link opens AX Admin.
+In AX Admin, **Persistent Memory → Artifacts** lists them (search and filter by kind). A row opens the artifact in a blade: pick a version (its attachments are listed with type and size), see the coloured changes between two versions, restore an old one, edit it into a new version, copy a link to this view or export the version as a `.md` file. There is no public hosting: a link opens AX Admin.
 
 ![AX Admin: the coloured changes between two versions](/screenshots/ax-admin-detail-artifact-diff.png)
 
@@ -113,6 +125,34 @@ In AX Admin, **Persistent Memory → Artifacts** lists them (search and filter b
 
 ![AX Admin: one topic with its note, memories, artifacts and turns](/screenshots/ax-admin-detail-intel-topic.png)
 
+## Facts from the agents' session folders
+
+Besides their turns, agents keep what they learned in files of their own. ax reads those (never changes them) and proposes the durable facts in them as memories:
+
+| Agent | Read from |
+|---|---|
+| GitHub Copilot CLI | `~/.copilot/session-state/<session>/checkpoints/*.md` (its technical details), `plan.md` and `files/*.md`; the session's folder comes from its `events.jsonl` |
+| Claude Code | `~/.claude/projects/<folder>/memory/*.md` (one fact per file; the index `MEMORY.md` is skipped) and `~/.claude/plans/*.md` |
+| Cursor | `~/.cursor/plans/*.md` |
+| VS Code Copilot Chat | the memory tool's notes per workspace (`workspaceStorage/<id>/GitHub.copilot-chat/memory-tool/memories/*.md`) |
+| Gemini CLI | the `Gemini Added Memories` of `~/.gemini/GEMINI.md` |
+| Codex | keeps no such files |
+
+From checkpoints and plans only list lines of durable sections (technical details, decisions, conventions, lessons, notes) count, and only lines that read like a lasting fact (`always`, `never`, `must`, `because`, a fix or a root cause). Left out: pull request and ticket status, to-dos and next steps, anything time-bound (`today`, `currently`), lines that read like a secret, and code or path lists.
+
+A session belongs to the ax project its folder is in; sessions of another project are left for that project, and plans and machine-wide memories that name no folder are counted as without a project. Each fact gets a stable id from the agent, session, file and text, so a later scan recognises it. A fact is not proposed again when it was proposed before (also when it was dismissed), when the vault already holds it, or when a rule or skill in `.agents/` already says it. Unchanged files are not read again.
+
+Proposals are never confirmed by themselves: they wait in **Project intelligence** (and `ax intel proposals --origin session-state`), each with the file it came from. ax runs the scan in the background at most every 6 hours, on preflight and on a history read (`AX_STATE_SCAN_HOURS` sets the hours, `0` or `AX_STATE_SCAN_OFF` turns it off).
+
+```bash
+ax intel scan-sessions --dry-run          # what would be proposed, per agent
+ax intel scan-sessions                    # propose them
+ax intel scan-sessions --import-turns     # import new chat turns first
+ax intel proposals --origin session-state
+```
+
+The report lists per agent the sessions and files found, how many belong to this project, to other projects or to none, the candidates, the new proposals, the duplicates skipped (and how many a rule or skill already covers), and the lines left out.
+
 ## CLI and MCP
 
 ```bash
@@ -121,13 +161,14 @@ ax intel topic ledger          # note, memories, artifacts, turns of one topic
 ax intel turns                 # kept turns, newest first
 ax intel earlier "why was the ledger total off?"
 ax intel proposals             # pending proposals
+ax intel scan-sessions         # durable facts from the agents' own session folders, as proposals
 ax intel accept <id>           # save one as a memory (or merge it)
 ax intel dismiss <id>
 ax intel dedupe --apply
 ax intel promote               # add durable lines to the topic notes now (ax does this after every turn)
 ```
 
-The MCP tool `ax_intel` (not in the default tool list: AX Admin, `AX_MCP_TOOLS=all` or the CLI) has the actions `overview`, `topic`, `turns`, `earlier_work`, `proposals`, `propose`, `accept`, `dismiss`, `edit`, `dedupe` and `promote`. On a remote server the write actions of `ax_intel` and `ax_artifact` need memory write access.
+The MCP tool `ax_intel` (not in the default tool list: AX Admin, `AX_MCP_TOOLS=all` or the CLI) has the actions `overview`, `topic`, `turns`, `earlier_work`, `proposals`, `scan_sessions`, `propose`, `accept`, `dismiss`, `edit`, `dedupe` and `promote`. On a remote server the write actions of `ax_intel` and `ax_artifact` need memory write access.
 
 ## Example
 

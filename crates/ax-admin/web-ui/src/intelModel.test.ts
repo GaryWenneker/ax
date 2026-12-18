@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { defaultDiffPair, exportName, parseArtifactPage, parseArtifactText, parseOverview, parseProposals, parseTopicView, parseTurns, shortTime, turnSummary } from './intelModel.ts';
+import { defaultDiffPair, exportName, fileSize, parseArtifactPage, parseArtifactText, parseOverview, parseProposals, parseTopicView, parseTurns, shortTime, turnSummary } from './intelModel.ts';
 
 const meta = {
   slug: 'release-plan', title: 'Release plan', kind: 'plan', topic: 'release-flow', session: 's-1',
@@ -18,6 +18,12 @@ test('artifact list and get answers read', () => {
   assert.equal(got?.version, 1);
   assert.equal(got?.body, '1. Tag');
   assert.equal(parseArtifactText({ artifact: {} }), null);
+  assert.deepEqual(got?.attachments, []);
+  const shot = parseArtifactText({ artifact: meta, version: 2, body: 'x', attachments: [{ name: 'home.png', size: 2048, mime: 'image/png', sha256: 'ab' }, { size: 1 }] });
+  assert.deepEqual(shot?.attachments, [{ name: 'home.png', size: 2048, mime: 'image/png', sha256: 'ab' }]);
+  assert.equal(fileSize(900), '900 B');
+  assert.equal(fileSize(2048), '2 KB');
+  assert.equal(fileSize(1_572_864), '1.5 MB');
 });
 
 test('diff pair and export name', () => {

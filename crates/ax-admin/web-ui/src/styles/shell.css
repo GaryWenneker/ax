@@ -1152,6 +1152,9 @@ fieldset.drawer-editor { border: 0; margin: 0; min-width: 0; }
 /* Rules and skills from another scope: read-only here, said once, quietly. */
 .policy-readonly { display: flex; gap: 8px; align-items: flex-start; margin: 12px 0 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--text-dim); font-size: var(--fs-xs); }
 .policy-readonly .codicon { margin-top: 1px; color: var(--text-dim); }
+.policy-use { margin: 0; padding: 10px 16px; border-bottom: 1px solid var(--border); }
+.policy-use-title { margin: 0 0 4px; font-size: var(--fs-xs); font-family: var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-dim); font-weight: 600; }
+.policy-use-line { margin: 0 0 6px; font-size: var(--fs-sm); color: var(--text); }
 .policy-switch { display: inline-flex; }
 .switch input:disabled + .switch-track { opacity: 0.4; cursor: not-allowed; }
 

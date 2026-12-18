@@ -105,12 +105,33 @@ export function parseArtifactPage(raw: unknown): ArtifactPage | null {
   return { artifacts, total: num(raw.total), nextOffset: typeof raw.nextOffset === 'number' ? raw.nextOffset : null };
 }
 
-/** A `get` answer: the artifact, the version shown and its text. */
-export function parseArtifactText(raw: unknown): { artifact: Artifact; version: number; body: string } | null {
+/** A file kept with an artifact version (screenshot, HTML, data). */
+export interface ArtifactAttachment {
+  name: string;
+  size: number;
+  mime: string;
+  sha256: string;
+}
+
+function parseAttachment(raw: unknown): ArtifactAttachment | null {
+  if (!isRecord(raw) || typeof raw.name !== 'string' || !raw.name) return null;
+  return { name: raw.name, size: num(raw.size), mime: str(raw.mime), sha256: str(raw.sha256) };
+}
+
+/** "12 KB", "1.4 MB": a file size for people. */
+export function fileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** A `get` answer: the artifact, the version shown, its text and attachments. */
+export function parseArtifactText(raw: unknown): { artifact: Artifact; version: number; body: string; attachments: ArtifactAttachment[] } | null {
   if (!isRecord(raw)) return null;
   const artifact = parseArtifact(raw.artifact);
   if (!artifact) return null;
-  return { artifact, version: num(raw.version) || artifact.latest, body: str(raw.body) };
+  const attachments = list(raw.attachments).map(parseAttachment).filter((a): a is ArtifactAttachment => a !== null);
+  return { artifact, version: num(raw.version) || artifact.latest, body: str(raw.body), attachments };
 }
 
 export function parseTurn(raw: Record<string, unknown>): TurnDigest {

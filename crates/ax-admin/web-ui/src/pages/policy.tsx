@@ -12,6 +12,7 @@ import LinkDialog from '../components/LinkDialog';
 import Markdown, { type MarkdownLinks } from '../components/Markdown';
 import { inTurn, relateItems, resolveLink } from '../linkModel';
 import { hashFor } from '../pages';
+import { agentLine, howLine, policyUseFrom, useSummary, type PolicyUse } from '../policyStatsModel';
 import {
   DEFAULT_SORT, NO_FILTER, countItems, draftFrom, draftProblem, filterFrom, filterItems, groupLabel, groupOptions, groupsFrom, itemArgument, itemFrom,
   rulesFrom, scopeName, scopeReach, scopesOf, sectionsOf, skillsFrom, wideScopesFrom, withGroups,
@@ -32,6 +33,7 @@ import TreeListToggle from '../components/TreeListToggle';
 import SharedPolicy from '../components/SharedPolicy';
 
 const LIST_ARGS = {};
+const USE_ARGS = { quality: { items: true } };
 const DESCRIBE = { action: 'describe' };
 /** A link is written into the text of a project item; an item of another scope is not linked from here. */
 const LINK_PROJECT_ONLY = 'A link can be made from a project rule or skill only.';
@@ -91,6 +93,10 @@ export function PolicyPage({ kind, tools }: { kind: PolicyKind; tools: readonly 
   const context = useContextMenu();
 
   const list = useQuery(t.listTool, LIST_ARGS, { maxAgeMs: 20_000 });
+  // How often preflight sent each item and turns used it (30 days); needs ax_logs.
+  const hasLogs = tools.some((tool) => tool.name === 'ax_logs');
+  const usage = useQuery('ax_logs', hasLogs ? USE_ARGS : null, { maxAgeMs: 60_000 });
+  const use = useMemo(() => (usage.result?.isError ? null : policyUseFrom(usage.result?.structuredContent)), [usage.result]);
   // Groups come from the catalog the server sends with the list, resolved as the Command Center does.
   const catalog = useMemo(() => groupsFrom(list.result?.structuredContent), [list.result]);
   const items = useMemo(
@@ -558,6 +564,7 @@ export function PolicyPage({ kind, tools }: { kind: PolicyKind; tools: readonly 
               showRaw={showRaw}
               links={links}
               linkBlocked={linkBlocked}
+              use={use}
               onEdit={() => setEditing({ item: selected })}
               onLink={() => setLinking(selected)}
               onRemove={() => setRemoving(selected)}
@@ -640,7 +647,7 @@ function Stat({ label, value, tone }: { label: string; value: number; tone?: 'da
   );
 }
 
-function Detail({ item, groupName, canEdit, canManage, locked, showRaw, links, linkBlocked, onEdit, onLink, onRemove, onToggle, onClose }: {
+function Detail({ item, groupName, canEdit, canManage, locked, showRaw, links, linkBlocked, use, onEdit, onLink, onRemove, onToggle, onClose }: {
   item: PolicyItem;
   groupName: string;
   canEdit: boolean;
@@ -651,12 +658,15 @@ function Detail({ item, groupName, canEdit, canManage, locked, showRaw, links, l
   links: MarkdownLinks;
   /** Why a link cannot be made right now (a list is loading or failed), or null. */
   linkBlocked: string | null;
+  /** Preflight use of every rule and skill over 30 days, or null when it could not be read. */
+  use: PolicyUse | null;
   onEdit: () => void;
   onLink: () => void;
   onRemove: () => void;
   onToggle: (enabled: boolean) => void;
   onClose: () => void;
 }) {
+  const mine = use?.byId.get(item.id.toLowerCase());
   // Skills load their text separately; rules come with it.
   const skill = useQuery('ax_skill', item.kind === 'skill' ? { name: item.id } : null, { maxAgeMs: 60_000 });
   const body = item.kind === 'rule' ? item.body ?? '' : skill.result && !skill.result.isError ? skill.result.text : '';
@@ -702,6 +712,18 @@ function Detail({ item, groupName, canEdit, canManage, locked, showRaw, links, l
           </>
         )}
       </div>
+      {use && (
+        <section className="policy-use" aria-label="Use in preflight, last 30 days">
+          <h3 className="policy-use-title">Use in preflight · 30 days</h3>
+          <p className="policy-use-line">{useSummary(mine, use.calls)}</p>
+          {mine && (agentLine(mine) || howLine(mine)) && (
+            <dl className="detail-meta">
+              {agentLine(mine) && <><dt>Agents</dt><dd>{agentLine(mine)}</dd></>}
+              {howLine(mine) && <><dt>How</dt><dd>{howLine(mine)}</dd></>}
+            </dl>
+          )}
+        </section>
+      )}
       <div className="detail-body">
         {item.kind === 'skill' && skill.loading ? <Skeleton lines={8} /> : body ? <Markdown text={body} links={links} /> : <p className="hint">No text.</p>}
       </div>

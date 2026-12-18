@@ -344,7 +344,8 @@ The page shows the averages of the period (7, 30 or 90 days), a trend of one sco
 What it can and cannot see:
 
 - Since this version ax stores the list of items with every preflight call (`inject_items` in the call log of the usage database: kind, id and characters per item, a few hundred bytes). Calls logged before that are scored from the first 4 KB of the reply the log kept, and are marked **partial**.
-- Reads and edits an agent makes with its own tools (Read, Edit, Grep) are not in the call log. An item counts as used through them only when the agent also called `ax_guard`, a graph tool, or reported it in `used`. Relevance is therefore a lower bound.
+- Reads and edits an agent makes with its own tools (Read, Edit, Grep) are not in the call log. ax reads them from the agent's own transcript where it can: Claude Code (`~/.claude/projects`) and GitHub Copilot CLI (`~/.copilot/session-state/<session>/events.jsonl`: its tool calls with their arguments, the files it viewed and edited, and its text). For other agents an item counts as used through them only when the agent also called `ax_guard`, a graph tool, or reported it in `used`. Relevance is therefore a lower bound.
+- A hook's `ax turn begin --agent …` runs a preflight whose reply its host never shows the model. Those calls are left out of every figure; a hook that only records the turn can use `ax turn begin --no-preflight`.
 
 The same figures come from `ax_logs` with `quality`:
 
@@ -354,6 +355,13 @@ The same figures come from `ax_logs` with `quality`:
 ax tool ax_logs --args '{"quality": {"trend": "week", "byAgent": true}}'
 ax tool ax_logs --args '{"quality": {"offset": 0, "limit": 50}}'
 ax tool ax_logs --args '{"quality": {"callId": 48211}}'
+```
+
+**Per rule and skill.** `ax_logs` with `{"quality": {"items": true}}` (CLI `ax policy stats`) adds up the period per rule and skill: how many calls sent its body or only its name, in how many turns with evidence it was used and opened, how often an agent fetched it when the preflight had not sent it, its characters, its agents and how it was used. One call replaces one per preflight. The **Rules** and **Skills** pages show these figures for the item you open, under **Use in preflight · 30 days**.
+
+```bash
+ax policy stats --days 14
+ax tool ax_logs --args '{"quality": {"items": true, "agent": "copilot-cli", "kind": "rule"}}'
 ```
 
 **Try a prompt** on the page runs `ax_preflight` for a prompt you type, as a new chat would, and shows exactly what ax sends the agent with its tokens and time. It opens no turn and is not counted. `ax_logs` with `{"quality": {"probe": "<prompt>"}}` returns the same.

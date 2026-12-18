@@ -297,7 +297,7 @@ fn snapshot_fields(kind: EntityKind, raw: &Value) -> Result<Map<String, Value>, 
                 for r in reviewers.iter_mut() {
                     r.name = clean_text("reviewer name", &r.name)?;
                 }
-                reviewers.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+                reviewers.sort_by_key(|r| r.name.to_lowercase());
                 reviewers.dedup_by(|a, b| a.name.eq_ignore_ascii_case(&b.name));
             }
             if let Some(items) = s.work_items.as_mut() {

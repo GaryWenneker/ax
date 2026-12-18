@@ -54,8 +54,8 @@ Every MCP tool is also on the command line as `ax tool <name> --args '<json>'`; 
 
 | MCP tool | Answers questions about | Actions | CLI | Arguments |
 |---|---|---|---|---|
-| `ax_artifact` | versioned documents of the project: plans, reports, overviews and their versions | list, search, get, diff | `ax artifact`, `ax tool ax_artifact` | `action`, `body`, `from`, `kind`, `limit`, `note`, `offset`, `query`, `slug`, `title`, `to`, `topic`, `version` |
-| `ax_intel` | project intelligence: earlier work on a topic, kept turns, topic notes and proposed memories | overview, topic, turns, earlier_work, proposals | `ax intel`, `ax tool ax_intel` | `action`, `apply`, `body`, `id`, `kind`, `limit`, `offset`, `prompt`, `query`, `status`, `title`, `topic`, `trigger`, `turn` |
+| `ax_artifact` | versioned documents of the project: plans, reports, overviews and their versions | list, search, get, diff | `ax artifact`, `ax tool ax_artifact` | `action`, `attachments`, `base64`, `body`, `from`, `kind`, `limit`, `name`, `note`, `offset`, `query`, `removeAttachments`, `slug`, `title`, `to`, `topic`, `version` |
+| `ax_intel` | project intelligence: earlier work on a topic, kept turns, topic notes and proposed memories | overview, topic, turns, earlier_work, proposals | `ax intel`, `ax tool ax_intel` | `action`, `apply`, `body`, `dryRun`, `force`, `id`, `importTurns`, `kind`, `limit`, `offset`, `origin`, `prompt`, `query`, `status`, `title`, `topic`, `trigger`, `turn`, `vendor` |
 | `ax_project_memory` | the project memory notes and what a preflight shows of them | list, get, preflight | `ax notes`, `ax tool ax_project_memory` | `action`, `body`, `description`, `prompt`, `topic` |
 
 ## code
@@ -120,7 +120,7 @@ Every MCP tool is also on the command line as `ax tool <name> --args '<json>'`; 
 
 | MCP tool | Answers questions about | Actions | CLI | Arguments |
 |---|---|---|---|---|
-| `ax_artifact` | versioned documents of the project: plans, reports, overviews and their versions | list, search, get, diff | `ax artifact`, `ax tool ax_artifact` | `action`, `body`, `from`, `kind`, `limit`, `note`, `offset`, `query`, `slug`, `title`, `to`, `topic`, `version` |
+| `ax_artifact` | versioned documents of the project: plans, reports, overviews and their versions | list, search, get, diff | `ax artifact`, `ax tool ax_artifact` | `action`, `attachments`, `base64`, `body`, `from`, `kind`, `limit`, `name`, `note`, `offset`, `query`, `removeAttachments`, `slug`, `title`, `to`, `topic`, `version` |
 | `ax_delivery` | what a finished turn delivered | manifest, artifact | `ax delivery`, `ax tool ax_delivery` | `action`, `baseCommit`, `destination`, `encoding`, `finalCommit`, `fromSession`, `index`, `role`, `sessionId`*, `sha256`, `turnId`* |
 | `ax_spec_compare` | how two plan revisions differ | — | `ax spec-compare`, `ax tool ax_spec_compare` | `left`*, `planId`*, `right`* |
 | `ax_spec_provenance` | the session, turn and revision a plan was written against | — | `ax spec-provenance`, `ax tool ax_spec_provenance` | `planId`*, `version`* |

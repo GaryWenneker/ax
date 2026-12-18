@@ -416,6 +416,7 @@ const MIGRATION_DROP_TOKEN_USAGE: &str = "DROP TABLE IF EXISTS token_usage";
 /// Additive columns for older databases. A "duplicate column name" failure is
 /// expected and ignored; any other failure is an error.
 const MIGRATION_ADD_COLUMNS: &[&str] = &[
+    "ALTER TABLE preflight_quality_score ADD COLUMN items_json TEXT",
     "ALTER TABLE mcp_context_cache ADD COLUMN project TEXT",
     "ALTER TABLE mcp_call_log ADD COLUMN counterfactual_exact_files INTEGER",
     "ALTER TABLE agent_session_log ADD COLUMN session_output_tokens INTEGER",

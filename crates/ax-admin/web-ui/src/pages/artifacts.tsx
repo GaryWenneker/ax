@@ -3,7 +3,7 @@ import { useActiveConnection } from '../activeConnection';
 import { callTool } from '../api';
 import Code from '../components/Code';
 import Tabs from '../components/Tabs';
-import { ARTIFACT_KINDS, defaultDiffPair, exportName, parseArtifactPage, parseArtifactText, shortTime, type Artifact } from '../intelModel';
+import { ARTIFACT_KINDS, defaultDiffPair, exportName, fileSize, parseArtifactPage, parseArtifactText, shortTime, type Artifact } from '../intelModel';
 import type { PageId } from '../pages';
 import { useNavigation, useQuery, useToast } from '../store/hooks';
 import { useSessionLinks } from '../useSessionLinks';
@@ -249,6 +249,16 @@ function ArtifactBlade({ slug, pages, onClose, onChanged }: { slug: string; page
             <dl className="intel-facts">
               <dt>Written</dt><dd>{shortTime(info?.at ?? '')}</dd>
               <dt>Size</dt><dd>{info?.chars ?? got.body.length} characters</dd>
+              {got.attachments.length > 0 && (
+                <><dt>Attachments</dt><dd>
+                  <ul className="intel-attachments" aria-label="Attachments of this version">
+                    {/* fixed-list: the attachments of one version, at most 200 */}
+                    {got.attachments.map((a) => (
+                      <li key={a.name} title={`sha256 ${a.sha256}`}><Icon name="file" /> <span className="mono">{a.name}</span> <span className="hint">{a.mime} · {fileSize(a.size)}</span></li>
+                    ))}
+                  </ul>
+                </dd></>
+              )}
               {(info?.session || artifact?.session) && (
                 <><dt>Session</dt><dd>
                   <button type="button" className="chip chip--button" disabled={!links.canSession} title={`Open the session ${info?.session || artifact?.session}`} onClick={() => links.toSession(info?.session || artifact?.session || '')}>
