@@ -782,7 +782,7 @@ ax history import --vendor <all|claude|codex|cursor-cli|cursor-ide|copilot-cli|v
 | `--sources` | Only the counts per agent (same as `--dry-run`) |
 | `--since` | Only turns from this date (`YYYY-MM-DD`) or period on |
 | `--project` | Only the chats of this ax project |
-| `--json` | The report as JSON: per agent `vendor`, `label`, `detected`, `path`, `sessionsFound`, `newSessions`, `updatedSessions`, `newTurns`, `alreadyIndexed`, `unchangedSessions`, `unassignedSessions`, `lastImportMs` |
+| `--json` | The report as JSON: per agent `vendor`, `label`, `detected`, `path`, `sessionsFound`, `newSessions`, `updatedSessions`, `newTurns`, `alreadyIndexed`, `unchangedSessions`, `unassignedSessions`, `defaultProjectSessions`, `lastImportMs` |
 | `--quiet` | Print nothing (for hooks) |
 
 `ax history --import-chats` is the same as `ax history import --vendor all`. The text report ends with how many chats in total wait under Unassigned.
@@ -795,6 +795,23 @@ ax history assign <id> [--project PATH] [--dry-run] [--json] # write one into a 
 ```
 
 An assigned chat keeps its project: when it goes on, its new turns go to that project instead of waiting under Unassigned again. `--dry-run` only counts the turns. `ax_history` `action: "assign"` takes `dryRun` too.
+
+#### `ax history default-project`
+
+```bash
+ax history default-project [PATH] [--json]   # show, or set, where chats without a project go
+ax history default-project --clear           # park them under Unassigned again
+```
+
+Chats that name no ax project go to this project instead of waiting under Unassigned. It is stored as `history.defaultProject` in `~/.ax/config.json`, is off until set, and must be an ax project. Chats parked earlier stay assignable. Same as `ax_history` `action: "default_project"` (`path`, `clear`). See [Import agent chats](/guides/import-chats/#a-default-project-for-chats-without-one).
+
+#### `ax history coverage`
+
+```bash
+ax history coverage [--json]
+```
+
+Per agent: the chats in History, the chats parked under Unassigned and the last import, then where chats without a project go. `--json` gives `vendors` (`vendor`, `label`, `imported`, `parked`, `lastImportMs`), `parkedTotal`, `defaultProject` and `warning` (set from 10 parked chats on). Same as `ax_history` `action: "coverage"` and the `chat_import` check of `ax doctor`.
 
 #### Periods
 
@@ -1212,6 +1229,8 @@ ax doctor --mode all --json
 `--mode` takes `cli` (the default) or `all`; any other value is rejected.
 
 `ax doctor` also runs a quick integrity check of `.ax/ax.db` and names `ax db repair` when that check finds a problem. When an older MCP build is registered, it names that process and its version and says to restart that MCP server in the agent you run (Cursor, VS Code with Copilot, Claude Code or Codex). It does not stop the server. A registered MCP process that has exited is removed first, so only servers that still run are named.
+
+The `chat_import` check shows, per agent, the chats in History, the chats parked under Unassigned and the last chat import (the same as `ax history coverage`). From 10 parked chats on it is degraded and names `ax history assign` and `ax history default-project`.
 
 The `turn_hooks` check tells whether agent turns are still recorded. When turn hooks are installed (Claude Code, Copilot or Cursor) and this project has no recorded turn for three days, it reports `degraded`, points to the hook error log (the project's `.ax/hook-errors.log` first, then `~/.ax/hook-errors.log`, the log of hooks outside an ax project and of older ax versions) and quotes its latest line. A hook never fails the agent's turn: when it cannot record a turn it writes one line there and exits 0.
 

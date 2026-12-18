@@ -2635,6 +2635,91 @@ fn classify_cursor_tool(name: &str, input: &Value, acc: &mut SessionAccum) {
     }
 }
 
+/// One Copilot CLI tool call (`tool.execution_start`, `data.toolName` and
+/// `data.arguments`), counted as a read, a search or a graph call (F-031):
+/// `view`/`read` read a file; `grep`, `glob` and a shell search (`rg`, `grep`,
+/// `Select-String`, `findstr`) search; an ax MCP tool (`ax_*`, `ax-ax_*`) or an
+/// `ax explore|node|search|…` command line is a graph call.
+fn classify_copilot_tool(data: &Value, acc: &mut SessionAccum) {
+    let Some(name) = data.get("toolName").and_then(Value::as_str) else {
+        return;
+    };
+    let name = name.trim().to_ascii_lowercase();
+    // MCP tools come as `<server>-<tool>` (`ax-ax_explore`) or the bare tool name.
+    let tool = name.rsplit(['-', '/']).next().unwrap_or(&name);
+    if tool.starts_with("ax_") || name.starts_with("ax-") || name.starts_with("mcp__ax__") {
+        acc.ax_calls += 1;
+        return;
+    }
+    match name.as_str() {
+        "view" | "read" | "read_file" | "readfile" => acc.read_calls += 1,
+        "grep" | "glob" | "search" | "file_search" | "grep_search" => acc.grep_calls += 1,
+        "bash" | "shell" | "powershell" | "pwsh" | "run_in_terminal" | "terminal" => {
+            let args = data.get("arguments").unwrap_or(&Value::Null);
+            let command = ["command", "cmd", "script", "input"]
+                .iter()
+                .find_map(|k| args.get(*k).and_then(Value::as_str))
+                .or_else(|| args.as_str())
+                .unwrap_or("");
+            match shell_command_kind(command) {
+                Some(ShellKind::Graph) => acc.ax_calls += 1,
+                Some(ShellKind::Search) => acc.grep_calls += 1,
+                Some(ShellKind::Read) => acc.read_calls += 1,
+                None => {}
+            }
+        }
+        _ => {}
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShellKind {
+    Graph,
+    Search,
+    Read,
+}
+
+/// What a shell command line does, as the savings count it: an ax graph call,
+/// a text search or a file read. The first command of a pipe decides; an ax
+/// graph command anywhere in the line counts as one.
+fn shell_command_kind(command: &str) -> Option<ShellKind> {
+    const AX_GRAPH: &[&str] = &[
+        "explore", "node", "search", "query", "callers", "callees", "impact", "context", "path",
+    ];
+    let words: Vec<String> = command
+        .split(|c: char| c.is_whitespace() || c == ';' || c == '|' || c == '&' || c == '(')
+        .filter(|w| !w.is_empty())
+        .map(|w| w.trim_matches(['"', '\'']).to_ascii_lowercase())
+        .collect();
+    let is_ax = |w: &str| {
+        let base = w.rsplit(['/', '\\']).next().unwrap_or(w);
+        base == "ax" || base == "ax.exe"
+    };
+    if words
+        .windows(2)
+        .any(|p| is_ax(&p[0]) && AX_GRAPH.contains(&p[1].as_str()))
+    {
+        return Some(ShellKind::Graph);
+    }
+    let first = words.first()?;
+    let first = first.rsplit(['/', '\\']).next().unwrap_or(first);
+    match first {
+        "rg" | "grep" | "egrep" | "fgrep" | "ag" | "findstr" | "select-string" | "sls"
+        | "git-grep" => Some(ShellKind::Search),
+        "git" if words.get(1).is_some_and(|w| w == "grep") => Some(ShellKind::Search),
+        "find" | "fd" | "get-childitem" | "gci" | "dir" | "ls"
+            if words.iter().any(|w| w.contains('*')) =>
+        {
+            Some(ShellKind::Search)
+        }
+        "cat" | "type" | "get-content" | "gc" | "head" | "tail" | "less" | "more" | "sed" => {
+            Some(ShellKind::Read)
+        }
+        _ if words.iter().any(|w| w == "select-string" || w == "sls") => Some(ShellKind::Search),
+        _ => None,
+    }
+}
+
 fn add_usage_from_message(
     msg: &Value,
     acc: &mut SessionAccum,
@@ -3220,16 +3305,54 @@ fn copilot_session_id(path: &Path) -> String {
         .to_string()
 }
 
+/// The marker of the one-time re-read of Copilot sessions imported before their
+/// tool calls were counted (F-031). Set once every session was read again.
+const COPILOT_TOOL_COUNTS_MARKER: &str = "copilot-tool-calls-v1";
+
+/// Whether the one-time step `name` already ran on this machine's usage store.
+async fn import_marker_done(name: &str) -> bool {
+    let Ok(pool) = open_pool().await else {
+        return false;
+    };
+    sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM savings_import_marker WHERE name = ?")
+        .bind(name)
+        .fetch_one(&pool)
+        .await
+        .is_ok_and(|n| n > 0)
+}
+
+async fn mark_import_marker(name: &str) {
+    if let Ok(pool) = open_pool().await {
+        let _ = sqlx::query(
+            "INSERT OR IGNORE INTO savings_import_marker (name, done_at_ms) VALUES (?1, ?2)",
+        )
+        .bind(name)
+        .bind(chrono::Utc::now().timestamp_millis())
+        .execute(&pool)
+        .await;
+    }
+}
+
 async fn import_copilot_dir(dir: Option<&Path>, roots: &[String]) -> (TranscriptSource, usize) {
     let files = transcript_files(dir, copilot_transcript_matches);
     let mut imported = 0usize;
     let mut skipped = 0usize;
+    // Sessions imported before tool calls were counted are read once more, unchanged or not.
+    let reread = !import_marker_done(COPILOT_TOOL_COUNTS_MARKER).await;
+    let mut failed = false;
     for path in &files {
-        match import_copilot_file(path, roots).await {
+        match import_copilot_file_with(path, roots, reread).await {
             Ok(true) => imported += 1,
             Ok(false) => skipped += 1,
-            Err(e) => eprintln!("ax savings import: {}: {e}", path.display()),
+            Err(e) => {
+                failed = true;
+                eprintln!("ax savings import: {}: {e}", path.display());
+            }
         }
+    }
+    // A failed session keeps the re-read open, so the next import tries it again.
+    if reread && !failed && dir.is_some() {
+        mark_import_marker(COPILOT_TOOL_COUNTS_MARKER).await;
     }
     let source = TranscriptSource {
         agent: "copilot".to_string(),
@@ -3245,11 +3368,21 @@ async fn import_copilot_dir(dir: Option<&Path>, roots: &[String]) -> (Transcript
 /// `session.shutdown` event (`data.modelMetrics.<model>.usage`), where
 /// `inputTokens` includes the cached tokens and reasoning is billed as output.
 /// A session that is still open has no such event yet and is read again later.
+#[cfg(test)]
 async fn import_copilot_file(path: &Path, roots: &[String]) -> Result<bool, String> {
+    import_copilot_file_with(path, roots, false).await
+}
+
+/// [`import_copilot_file`]; `reread` reads the session even when it is unchanged.
+async fn import_copilot_file_with(
+    path: &Path,
+    roots: &[String],
+    reread: bool,
+) -> Result<bool, String> {
     let session_id = copilot_session_id(path);
     let mtime = file_mtime_ms(path);
     let stored = stored_source_mtime("copilot", &session_id).await?;
-    if !transcript_needs_import(stored, mtime) {
+    if !reread && !transcript_needs_import(stored, mtime) {
         return Ok(false);
     }
     let file = path.to_path_buf();
@@ -3258,10 +3391,13 @@ async fn import_copilot_file(path: &Path, roots: &[String]) -> Result<bool, Stri
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?;
     let (acc, cwd) = parse_copilot_events(&text, &session_id);
+    // A session with neither usage nor tool calls has nothing to keep yet. One that is still
+    // open but read or searched is kept for its counts; its usage follows at shutdown.
     if acc.session_input_tokens == 0
         && acc.session_output_tokens == 0
         && acc.cache_read_tokens == 0
         && acc.cache_write_tokens == 0
+        && acc.read_calls + acc.grep_calls + acc.ax_calls == 0
     {
         return Ok(false);
     }
@@ -3321,6 +3457,7 @@ fn parse_copilot_events(text: &str, session_id: &str) -> (SessionAccum, Option<S
                     .and_then(Value::as_str)
                     .map(str::to_string);
             }
+            Some("tool.execution_start") => classify_copilot_tool(data, &mut acc),
             Some("session.shutdown") => {
                 let Some(models) = data.get("modelMetrics").and_then(Value::as_object) else {
                     continue;
@@ -3421,6 +3558,93 @@ mod tests {
             "/w/app"
         );
         assert_eq!(copilot_project("/x", &["/w".into()]), "/x");
+    }
+
+    #[test]
+    fn copilot_tool_calls_are_counted_as_reads_searches_and_graph_calls() {
+        let line = |name: &str, args: &str| {
+            format!(
+                r#"{{"type":"tool.execution_start","timestamp":"2026-12-10T10:02:00Z","data":{{"toolCallId":"c","toolName":"{name}","arguments":{args}}}}}"#
+            )
+        };
+        let text = [
+            line("view", r#"{"path":"/w/app/src/main.rs"}"#),
+            line("view", r#"{"path":"/w/app/src/lib.rs"}"#),
+            line("grep", r#"{"pattern":"fn main"}"#),
+            line("glob", r#"{"pattern":"**/*.rs"}"#),
+            line(
+                "powershell",
+                r#"{"command":"Get-ChildItem -Recurse | Select-String -Pattern 'foo'"}"#,
+            ),
+            line("bash", r#"{"command":"rg -n foo src"}"#),
+            line(
+                "bash",
+                r#"{"command":"cd /w/app && ax explore \"how does import work\""}"#,
+            ),
+            line(
+                "powershell",
+                r#"{"command":"ax.exe node parse_copilot_events"}"#,
+            ),
+            line("ax-ax_explore", r#"{"query":"x"}"#),
+            line("ax_node", r#"{"name":"y"}"#),
+            line("bash", r#"{"command":"cat README.md"}"#),
+            line("bash", r#"{"command":"cargo test -p ax-usage"}"#),
+            line("edit", r#"{"path":"a"}"#),
+        ]
+        .join("\n");
+        let (acc, _) = parse_copilot_events(&text, "s3");
+        assert_eq!(acc.read_calls, 3, "two views and a cat");
+        assert_eq!(acc.grep_calls, 4, "grep, glob, Select-String and rg");
+        assert_eq!(acc.ax_calls, 4, "two MCP calls and two ax commands");
+        assert_eq!(shell_command_kind("git grep foo"), Some(ShellKind::Search));
+        assert_eq!(shell_command_kind("echo ax is great"), None);
+        assert_eq!(shell_command_kind(""), None);
+    }
+
+    #[tokio::test]
+    async fn copilot_sessions_imported_before_tool_counts_are_read_once_more() {
+        let _env = UsageDbEnv::new().await;
+        let pool = open_pool().await.expect("pool");
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("session-state");
+        let file = dir.join("s4/events.jsonl");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &file,
+            [
+                r#"{"type":"session.start","timestamp":"2026-12-10T10:00:00Z","data":{"sessionId":"s4","context":{"cwd":"/w/app"}}}"#,
+                r#"{"type":"tool.execution_start","timestamp":"2026-12-10T10:01:00Z","data":{"toolName":"view","arguments":{"path":"a"}}}"#,
+                r#"{"type":"tool.execution_start","timestamp":"2026-12-10T10:01:30Z","data":{"toolName":"grep","arguments":{"pattern":"b"}}}"#,
+                r#"{"type":"session.shutdown","timestamp":"2026-12-10T10:05:00Z","data":{"modelMetrics":{"gpt-5":{"usage":{"inputTokens":100,"outputTokens":20}}}}}"#,
+            ]
+            .join("\n"),
+        )
+        .unwrap();
+        // An older import stored the session with its mtime and no tool counts.
+        assert!(import_copilot_file(&file, &[]).await.unwrap());
+        sqlx::query(
+            "UPDATE agent_session_log SET read_calls = 0, grep_calls = 0 WHERE agent = 'copilot'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(
+            !import_copilot_file(&file, &[]).await.unwrap(),
+            "unchanged: not read again"
+        );
+        // The first import of this version reads every session once more.
+        let (source, _) = import_copilot_dir(Some(&dir), &[]).await;
+        assert_eq!(source.imported, 1);
+        let counts: (i64, i64) = sqlx::query_as(
+            "SELECT read_calls, grep_calls FROM agent_session_log WHERE agent = 'copilot' AND session_id = 's4'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(counts, (1, 1));
+        // The marker is set: the next import skips the unchanged session again.
+        let (again, skipped) = import_copilot_dir(Some(&dir), &[]).await;
+        assert_eq!((again.imported, skipped), (0, 1));
     }
 
     #[test]

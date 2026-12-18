@@ -356,6 +356,44 @@ pub async fn run_history_unassigned(json: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// `ax history default-project [<folder>] [--clear]`: where chats that name no
+/// ax project go (F-039). The same answer as MCP `ax_history action=default_project`.
+pub fn run_history_default_project(
+    folder: Option<std::path::PathBuf>,
+    clear: bool,
+    json: bool,
+) -> Result<(), String> {
+    let mut params = serde_json::json!({ "clear": clear });
+    if let Some(folder) = folder {
+        params["path"] = serde_json::json!(folder.display().to_string());
+    }
+    let out = ax_mcp::tools::history_default_project(&params)?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
+        );
+    } else {
+        println!("{}", out["text"].as_str().unwrap_or_default());
+    }
+    Ok(())
+}
+
+/// `ax history coverage`: per vendor, the chats in History, those parked under
+/// Unassigned and the last import. The same answer as MCP `ax_history action=coverage`.
+pub async fn run_history_coverage(json: bool) -> Result<(), String> {
+    let out = ax_mcp::tools::history_coverage().await?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
+        );
+    } else {
+        println!("{}", out["text"].as_str().unwrap_or_default());
+    }
+    Ok(())
+}
+
 /// `ax history assign <id>`: write a parked chat into a project (this one by
 /// default). With `dry_run`, only count.
 pub async fn run_history_assign(

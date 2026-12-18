@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { heightOf, indexAt, isJump, offsetOf, pagesFor, RangeCache, scaleOf, scrollFor, windowOf } from './virtualModel.ts';
+import { heightOf, indexAt, isJump, keptLayout, offsetOf, pagesFor, RangeCache, refreshPlan, scaleOf, scrollFor, windowOf } from './virtualModel.ts';
 
 test('offsets and heights follow the estimate and the measured rows', () => {
   const plain = { count: 10_000, estimate: 40 };
@@ -88,4 +88,41 @@ test('a jump is a range that does not touch the one before', () => {
   assert.equal(isJump(null, { start: 0, end: 20 }), false);
   assert.equal(isJump({ start: 0, end: 20 }, { start: 10, end: 30 }), false);
   assert.equal(isJump({ start: 0, end: 20 }, { start: 9_000, end: 9_020 }), true);
+});
+
+test('F-023: an open call taller than the overscan stays rendered while the view is inside it', () => {
+  // 500 calls of 32 px; call 10 is open and its details are 3,000 px tall.
+  const rows = { count: 500, estimate: 32 };
+  const open = 10;
+  const tall = 3_000;
+  // The view (600 px) is 2,000 px down into the open call.
+  const scrollTop = open * 32 + 2_000;
+  const without = windowOf(rows, scrollTop, 600, 6);
+  assert.ok(without.start > open, 'with fixed-height rows the open call leaves the window and unmounts');
+  const kept = keptLayout(rows, open, tall);
+  const w = windowOf(kept, scrollTop, 600, 6);
+  assert.ok(w.start <= open && open < w.end, 'the open call is still rendered');
+  assert.equal(offsetOf(kept, open + 1), open * 32 + tall, 'the rows below the open call start after it');
+  // Past its end the next calls are in view again.
+  const below = windowOf(kept, open * 32 + tall + 100, 600, 6);
+  assert.ok(below.start <= open + 1 + 6 && below.end > open + 1);
+  // No kept row, or one that is the usual height, changes nothing.
+  assert.equal(keptLayout(rows, null, tall), rows);
+  assert.equal(keptLayout(rows, open, 32), rows);
+  assert.equal(keptLayout(rows, 900, tall), rows, 'a row past the end is ignored');
+});
+
+test('F-032: a live refresh re-reads the held pages near the view and drops the rest', () => {
+  // Pages of one week: weeks 0..9 held, the view shows weeks 3..4; week 0 comes from the seed.
+  const plan = refreshPlan([0, 1, 2, 3, 4, 5, 6, 9], { start: 3, end: 5 }, 1, 1);
+  assert.deepEqual(plan.reread, [2, 3, 4, 5], 'the weeks in view and one on each side are read again in place');
+  assert.deepEqual(plan.drop, [1, 6, 9], 'older weeks out of view are read again when they come back');
+  assert.ok(!plan.reread.includes(0) && !plan.drop.includes(0), 'the seeded week is refreshed by its own query');
+  assert.deepEqual(refreshPlan([0, 1], null, 1, 0), { reread: [], drop: [0, 1] });
+  const cache = new RangeCache<number>(1, 'k');
+  cache.put(0, [1]); cache.put(4, [2]); cache.put(2, [3]);
+  assert.deepEqual(cache.heldPages(), [0, 2, 4]);
+  cache.drop(2);
+  assert.deepEqual(cache.heldPages(), [0, 4]);
+  assert.equal(cache.missing(2, 3).length, 1, 'a dropped page is read again');
 });

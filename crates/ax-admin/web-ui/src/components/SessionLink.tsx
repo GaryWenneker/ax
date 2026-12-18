@@ -5,10 +5,13 @@ import { sessionDetailFrom, sessionListFrom } from '../memoryModel';
 import { SESSIONS_LIST_ARGS, listedSessionNames, needsSessionLookup, resolveSessionName, sessionNameFromDetail } from '../sessionLinkModel';
 import { useQuery } from '../store/hooks';
 import Icon from '../ui/Icon';
+import type { OpenLink } from '../openLinkModel';
 
 // Names looked up per session id, shared by every link on every page. A lookup reads the
 // session once (`ax_sessions get`), at most a few at a time, and is kept for the page's life.
 const looked = new Map<string, string | null>();
+/** The IDE link a looked-up session carries (F-038), by the same key. */
+const lookedLinks = new Map<string, OpenLink | null>();
 const lookedIds = new Map<string, Set<string>>();
 const queue: { connection: string; id: string }[] = [];
 const listeners = new Set<() => void>();
@@ -38,6 +41,7 @@ function pump() {
         if (result.isError) return null;
         const detail = sessionDetailFrom(result.structuredContent);
         if (!detail) return null;
+        lookedLinks.set(keyOf(job.connection, job.id), detail.session.openLink);
         return sessionNameFromDetail({
           objective: detail.session.objective,
           title: detail.session.title,
@@ -73,14 +77,16 @@ const snapshot = () => version;
  * the page already holds), else a name looked up by id (batched and cached), else
  * "Session". `named` is false while no name is known.
  */
-export function useSessionName(id: string, hint?: string | null): { name: string; named: boolean } {
+export function useSessionName(id: string, hint?: string | null): { name: string; named: boolean; link: OpenLink | null } {
   const connection = useActiveConnection();
   useSyncExternalStore(subscribe, snapshot);
   const list = useQuery('ax_sessions', SESSIONS_LIST_ARGS, { maxAgeMs: 60_000 });
-  const listed = useMemo(() => (list.result && !list.result.isError ? listedSessionNames(sessionListFrom(list.result.structuredContent).sessions) : new Map<string, string>()), [list.result]);
+  const sessions = useMemo(() => (list.result && !list.result.isError ? sessionListFrom(list.result.structuredContent).sessions : []), [list.result]);
+  const listed = useMemo(() => listedSessionNames(sessions), [sessions]);
   const ask = !list.loading && needsSessionLookup(id, { listed, hint }, idsOf(connection.id));
   useEffect(() => { if (ask) lookUp(connection.id, id); }, [ask, connection.id, id]);
-  return resolveSessionName(id, { listed, hint, fetched: looked.get(keyOf(connection.id, id)) ?? null });
+  const link = sessions.find((s) => s.id === id)?.openLink ?? lookedLinks.get(keyOf(connection.id, id)) ?? null;
+  return { ...resolveSessionName(id, { listed, hint, fetched: looked.get(keyOf(connection.id, id)) ?? null }), link };
 }
 
 /**
@@ -88,10 +94,12 @@ export function useSessionName(id: string, hint?: string | null): { name: string
  * tooltip): the one way AX Admin shows a session id. With `onOpen` it is a link
  * that opens the session; without, plain text.
  */
-export default function SessionLink({ id, hint, onOpen, action = 'Open session', max = 64, className }: {
+export default function SessionLink({ id, hint, link, onOpen, action = 'Open session', max = 64, className }: {
   id: string;
   /** A name the page already holds, such as a History chat's title. */
   hint?: string | null;
+  /** The IDE link the page already knows for this chat (History); else the session list's. */
+  link?: OpenLink | null;
   onOpen?: (() => void) | null;
   /** What a click does, for the accessible name: "Open session" unless the page says otherwise. */
   action?: string;
@@ -99,7 +107,8 @@ export default function SessionLink({ id, hint, onOpen, action = 'Open session',
   max?: number;
   className?: string;
 }) {
-  const { name, named } = useSessionName(id, hint);
+  const { name, named, link: known } = useSessionName(id, hint);
+  const open = link ?? known;
   const shown = name.length > max ? `${name.slice(0, max - 1).trimEnd()}…` : name;
   // A `session_01…` id of another client reads by what follows its prefix.
   const bare = id.replace(/^session_/, '');
@@ -113,10 +122,19 @@ export default function SessionLink({ id, hint, onOpen, action = 'Open session',
     </>
   );
   const cls = `session-link${named ? '' : ' session-link--unnamed'}${className ? ` ${className}` : ''}`;
-  if (!onOpen) return <span className={cls} title={title} data-session={id}>{body}</span>;
-  return (
+  const badge = !onOpen ? <span className={cls} title={title} data-session={id}>{body}</span> : (
     <button type="button" className={`${cls} session-link--button`} title={title} data-session={id} aria-label={`${action} ${named ? name : id}`} onClick={(ev) => { ev.stopPropagation(); onOpen(); }}>
       {body}
     </button>
+  );
+  if (!open) return badge;
+  // Where the vendor has a link scheme, the chat opens in its IDE from beside the badge (F-038).
+  return (
+    <span className="session-link-group">
+      {badge}
+      <a className="session-link-ide" href={open.url} title={`Open this chat in ${open.ide}`} aria-label={`Open ${named ? name : `session ${id}`} in ${open.ide}`} data-testid="session-open-ide" onClick={(ev) => ev.stopPropagation()}>
+        <Icon name="link-external" />
+      </a>
+    </span>
   );
 }

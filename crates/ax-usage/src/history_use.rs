@@ -287,8 +287,35 @@ pub fn weigh_with(
             .partial_cmp(&a.score)
             .unwrap_or(std::cmp::Ordering::Equal)
     });
+    fuller_match_first(matches);
     ax_memory::later_turn_first(matches);
     weights
+}
+
+/// Use never outweighs the words: a match directly below one that holds fewer
+/// of the query's words moves above it when the two scores are within what the
+/// use weight can add. "benchmark the pulley helper" listed a note that held
+/// only "helper", consulted often, above the turn that held every word.
+fn fuller_match_first(matches: &mut [ax_memory::MemoryMatch]) {
+    let terms = |m: &ax_memory::MemoryMatch| m.why.as_ref().map(|w| w.matched_terms.len());
+    // Each match rises past every neighbour it out-holds, not only the first:
+    // two much-used notes above the turn left it second after one step.
+    for i in 1..matches.len() {
+        let mut at = i;
+        while at > 0 {
+            let (upper, lower) = (&matches[at - 1], &matches[at]);
+            let (Some(held_upper), Some(held_lower)) = (terms(upper), terms(lower)) else {
+                break;
+            };
+            let near =
+                upper.score > 0.0 && upper.score - lower.score <= MAX_USE_BONUS * upper.score;
+            if held_lower <= held_upper || !near {
+                break;
+            }
+            matches.swap(at - 1, at);
+            at -= 1;
+        }
+    }
 }
 
 /// An item the caller holds, with when it was made.
@@ -581,6 +608,56 @@ mod tests {
         ];
         weigh_with(&mut notes, &HashMap::new(), NOW);
         assert_eq!(notes[0].memory.id, "first");
+    }
+
+    #[test]
+    fn a_match_holding_more_of_the_query_comes_before_a_much_used_one() {
+        let held = |id: &str, score: f64, terms: &[&str]| {
+            let mut m = matched(id, score, NOW / 1000);
+            m.why = Some(ax_memory::WhyRecalled {
+                matched_terms: terms.iter().map(|t| t.to_string()).collect(),
+                ..Default::default()
+            });
+            m
+        };
+        let mut stats = HashMap::new();
+        stats.insert(
+            "note".to_string(),
+            UseStat {
+                uses: 500,
+                first_used_ms: NOW - DAY,
+                last_used_ms: NOW,
+            },
+        );
+        let mut matches = vec![
+            held("note", 1.10, &["helper"]),
+            held("turn", 1.21, &["benchmark", "pulley", "helper"]),
+        ];
+        weigh_with(&mut matches, &stats, NOW);
+        assert_eq!(matches[0].memory.id, "turn");
+        // Two such notes above it: it passes both.
+        stats.insert(
+            "note2".to_string(),
+            UseStat {
+                uses: 500,
+                first_used_ms: NOW - DAY,
+                last_used_ms: NOW,
+            },
+        );
+        let mut two = vec![
+            held("note", 1.12, &["helper"]),
+            held("note2", 1.10, &["helper"]),
+            held("turn", 1.21, &["benchmark", "pulley", "helper"]),
+        ];
+        weigh_with(&mut two, &stats, NOW);
+        assert_eq!(two[0].memory.id, "turn");
+        // A clearly stronger match keeps its place, with fewer words too.
+        let mut strong = vec![
+            held("note", 3.0, &["helper"]),
+            held("turn", 1.21, &["benchmark", "pulley", "helper"]),
+        ];
+        weigh_with(&mut strong, &stats, NOW);
+        assert_eq!(strong[0].memory.id, "note");
     }
 
     #[tokio::test]
