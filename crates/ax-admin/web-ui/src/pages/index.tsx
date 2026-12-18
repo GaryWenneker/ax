@@ -13,6 +13,7 @@ import { ArtifactsPage } from './artifacts';
 import { IntelPage } from './intel';
 import { FilesPage } from './files';
 import { OfflinePage } from './offline';
+import { BridgePage } from './bridge';
 import { OperationsPage } from './operations';
 import { StatsPage } from './stats';
 import { LogsPage } from './logs';
@@ -51,6 +52,7 @@ export function PageView({ page, tools, pages }: { page: PageId; tools: readonly
     case 'system-settings': return <SettingsPage tools={tools} />;
     case 'code-files': return <FilesPage />;
     case 'activity-usage': return <UsagePage tools={tools} />;
+    case 'activity-bridge': return <BridgePage pages={pages} />;
     case 'activity-logs': return <LogsPage pages={pages} />;
     case 'activity-preflight': return <PreflightQualityPage pages={pages} />;
     case 'system-environments': return <EnvironmentsPage />;

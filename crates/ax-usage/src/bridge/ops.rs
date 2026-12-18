@@ -14,8 +14,14 @@ use super::validate::{self, USER_ONLY_TYPES};
 
 /// Every action, in the order the docs list them.
 pub const ACTIONS: &[&str] = &[
-    "send", "inbox", "read", "ack", "thread", "tasks", "findings", "export", "import",
+    "send", "inbox", "read", "ack", "thread", "tasks", "findings", "export", "import", "push",
+    "pull",
 ];
+
+/// Actions that talk to the user's ax remote server. [`run`] does not run
+/// them: the caller resolves the server and its credential first
+/// ([`super::remote`]).
+pub const REMOTE_ACTIONS: &[&str] = &["push", "pull"];
 
 /// Actions that change nothing in the store.
 pub const READ_ACTIONS: &[&str] = &["inbox", "thread", "tasks", "findings"];
@@ -27,6 +33,10 @@ pub struct Identity {
     pub names: Vec<String>,
     /// The host the sender writes from (v1 `from.host`), e.g. `claude-code`.
     pub host: Option<String>,
+    /// The caller's ax session (`--session` / `AX_SESSION`, or the MCP chat).
+    /// A sent message carries it as `from.ax_session`, the thread records it,
+    /// and task messages follow it with a durable task (see [`super::tasks`]).
+    pub session: Option<String>,
 }
 
 fn env_agent() -> Option<String> {
@@ -46,7 +56,17 @@ impl Identity {
                 .chain(env_agent())
                 .collect(),
             host: None,
+            session: None,
         }
+    }
+
+    /// The same caller, writing from ax session `session` (ignored when blank).
+    pub fn in_session(mut self, session: Option<&str>) -> Self {
+        self.session = session
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 200)
+            .map(str::to_string);
+        self
     }
 
     /// An MCP call: the client's `clientInfo.name`, else `AX_AGENT`.
@@ -59,6 +79,7 @@ impl Identity {
                 .chain(env_agent())
                 .collect(),
             host: client.map(str::to_string),
+            session: None,
         }
     }
 
@@ -201,7 +222,7 @@ pub async fn run(
             folder::import(pool, Path::new(source)).await
         }
         "push" | "pull" => Err(format!(
-            "{action} is not available yet: use export and import to move messages between machines"
+            "{action} talks to the ax remote server; it runs through ax bridge {action} or ax_bridge"
         )),
         other => Err(format!(
             "unknown action {other}; one of {}",
@@ -304,6 +325,9 @@ async fn send(
     if let Some(host) = &who.host {
         envelope["from"]["host"] = json!(host);
     }
+    if let Some(session) = &who.session {
+        envelope["from"]["ax_session"] = json!(session);
+    }
     if let Some(id) = reply_to {
         envelope["in_reply_to"] = json!(id);
     }
@@ -341,23 +365,56 @@ async fn send(
             .and_then(Value::as_str)
             .or_else(|| item.as_str())
             .ok_or("an attachment needs file (a local path)")?;
-        attachments.push(super::store_attachment(
+        match super::store_attachment(
             &message_id,
             Path::new(file),
             None,
             item.get("description").and_then(Value::as_str),
             item.get("mediaType").and_then(Value::as_str),
-        )?);
+        ) {
+            Ok(entry) => attachments.push(entry),
+            Err(e) => {
+                super::drop_orphan_attachments(pool, &message_id).await;
+                return Err(e);
+            }
+        }
     }
     if !attachments.is_empty() {
         envelope["attachments"] = json!(attachments);
     }
-    let stored = store::insert_message(pool, envelope, Origin::Local, Writer::Agent).await?;
+    let stored = match store::insert_message(pool, envelope, Origin::Local, Writer::Agent).await {
+        Ok(stored) => stored,
+        Err(e) => {
+            super::drop_orphan_attachments(pool, &message_id).await;
+            return Err(e);
+        }
+    };
     let task = stored
         .payload("task_id")
         .map(|t| format!(" ({t})"))
         .unwrap_or_default();
+    let root = project_root.map(|p| p.display().to_string());
+    let mut durable = Value::Null;
+    if let Some(session) = &who.session {
+        store::record_session(
+            pool,
+            stored.thread(),
+            &agent,
+            session,
+            root.as_deref(),
+            stored.seq,
+        )
+        .await?;
+        durable = super::tasks::follow(pool, &stored, &agent, session, project_root).await;
+    }
+    let durable_line = durable
+        .get("text")
+        .and_then(Value::as_str)
+        .map(|t| format!("\n{t}"))
+        .unwrap_or_default();
     Ok(json!({
+        "session": who.session,
+        "durableTask": durable,
         "messageId": stored.id(),
         "seq": stored.seq,
         "threadId": stored.thread(),
@@ -373,7 +430,7 @@ async fn send(
             stored.seq,
             stored.id(),
             stored.thread()
-        ),
+        ) + &durable_line,
     }))
 }
 
@@ -668,12 +725,19 @@ pub async fn task_states(pool: &SqlitePool) -> Result<Vec<Value>, String> {
                     "denied"
                 };
                 // Only an approval AX Admin wrote on this machine counts; one
-                // read from a folder is history.
-                task["approval"] = json!(if m.origin == "local" {
-                    verdict.to_string()
-                } else {
-                    format!("{verdict} ({})", m.origin)
-                });
+                // read from a folder or pulled from a remote is history.
+                let counts = store::counts_as_user(m);
+                if counts || task["approvalCounts"] != json!(true) {
+                    task["approval"] = json!(if counts {
+                        verdict.to_string()
+                    } else {
+                        format!("{verdict} ({})", m.origin)
+                    });
+                    task["approvalCounts"] = json!(counts);
+                    task["approvalBy"] = json!(m.payload("decided_by"));
+                    task["approvalAt"] = json!(m.text("created_at"));
+                    task["approvalOrigin"] = json!(m.origin);
+                }
                 None
             }
             _ => None,

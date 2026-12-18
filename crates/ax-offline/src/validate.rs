@@ -410,6 +410,22 @@ fn check_payload(
             opt_text(payload, &["summary"])
         }
         ErrorRecorded => need_text(payload, "message"),
+        // The ax.bridge v1 envelope and receipt; the bridge store checks
+        // every field when ax imports them.
+        BridgeMessage => {
+            if payload.get("protocol").and_then(Value::as_str) != Some("ax.bridge") {
+                return payload_err(
+                    "bridge.message needs an ax.bridge envelope (protocol \"ax.bridge\")",
+                );
+            }
+            need_text(payload, "message_id")?;
+            need_text(payload, "type")
+        }
+        BridgeReceipt => {
+            need_text(payload, "message_id")?;
+            need_text(payload, "agent")?;
+            opt_text(payload, &["read_at", "note"])
+        }
     }
 }
 
@@ -680,6 +696,14 @@ mod tests {
                 json!({"command": "cargo test", "status": "passed"}),
             ),
             ("error.recorded", json!({"message": "m"})),
+            (
+                "bridge.message",
+                json!({"protocol": "ax.bridge", "message_id": "claude-20261219T101500Z-ab12", "type": "context.share"}),
+            ),
+            (
+                "bridge.receipt",
+                json!({"message_id": "claude-20261219T101500Z-ab12", "agent": "copilot"}),
+            ),
         ];
         assert_eq!(cases.len(), EventType::ALL.len());
         for (t, payload) in cases {
@@ -712,6 +736,17 @@ mod tests {
         );
         assert_eq!(
             code(&base("decision.recorded", json!("text"))),
+            RejectionCode::InvalidPayload
+        );
+        assert_eq!(
+            code(&base(
+                "bridge.message",
+                json!({"message_id": "x", "type": "hello"})
+            )),
+            RejectionCode::InvalidPayload
+        );
+        assert_eq!(
+            code(&base("bridge.receipt", json!({"message_id": "x"}))),
             RejectionCode::InvalidPayload
         );
     }

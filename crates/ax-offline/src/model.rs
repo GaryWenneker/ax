@@ -177,10 +177,12 @@ pub enum EventType {
     ContextCheckpoint,
     TestResult,
     ErrorRecorded,
+    BridgeMessage,
+    BridgeReceipt,
 }
 
 impl EventType {
-    pub const ALL: [EventType; 24] = [
+    pub const ALL: [EventType; 26] = [
         Self::MemoryCreated,
         Self::MemoryUpdated,
         Self::MemoryDeleted,
@@ -205,6 +207,8 @@ impl EventType {
         Self::ContextCheckpoint,
         Self::TestResult,
         Self::ErrorRecorded,
+        Self::BridgeMessage,
+        Self::BridgeReceipt,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -233,6 +237,8 @@ impl EventType {
             Self::ContextCheckpoint => "context.checkpoint",
             Self::TestResult => "test.result",
             Self::ErrorRecorded => "error.recorded",
+            Self::BridgeMessage => "bridge.message",
+            Self::BridgeReceipt => "bridge.receipt",
         }
     }
 

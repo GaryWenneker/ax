@@ -904,7 +904,7 @@ enum Commands {
         #[arg(long, help = "JSON output")]
         json: bool,
     },
-    /// Messages and tasks between agents (ax.bridge v2, as ax_bridge): send, inbox, read, ack, thread, tasks, findings, export, import
+    /// Messages and tasks between agents (ax.bridge v2, as ax_bridge): send, inbox, read, ack, thread, tasks, findings, export, import, push, pull
     Bridge {
         #[command(subcommand)]
         command: commands::bridge::BridgeCommand,
@@ -916,6 +916,12 @@ enum Commands {
             help = "The agent you are on the bridge (default: AX_AGENT)"
         )]
         agent: Option<String>,
+        #[arg(
+            long,
+            global = true,
+            help = "The ax session you write from (default: AX_SESSION); task steps then follow a durable task"
+        )]
+        session: Option<String>,
     },
     /// Offline event spool: status, list, inspect, validate, sync, retry, doctor, conflicts, resolve, prune
     Offline {
@@ -4295,7 +4301,8 @@ async fn async_main() {
             command,
             json,
             agent,
-        }) => commands::bridge::run(command, json, agent).await,
+            session,
+        }) => commands::bridge::run(command, json, agent, session).await,
         Some(Commands::Offline { action }) => commands::offline::run(action).await,
         Some(Commands::Budget { action }) => match action {
             Some(BudgetAction::Plan { json }) => commands::budget_cmd::run_plan(json, None).await,

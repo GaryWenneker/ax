@@ -247,26 +247,28 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_bridge",
-            "description": "Messages and tasks between agents (ax.bridge v2, in usage.db). You are the agent your MCP client name maps to. inbox lists your unread messages, P1 first; read returns one (default the next unread) and writes your receipt; ack writes receipts only; send validates and appends a message; thread, tasks and findings show state; export writes the v1 folder format (.zip or folder), import reads one. approval.grant, approval.deny and task.move are refused: only AX Admin writes approvals.",
+            "description": "Messages and tasks between agents (ax.bridge v2, usage.db). You are the agent your MCP client name maps to. inbox: your unread, P1 first; read: one (default next unread) plus your receipt; ack: receipts only; send: validate and append; thread, tasks, findings: state; export/import: v1 folder or .zip; push/pull: sync with the ax remote server. approval.grant, approval.deny and task.move are refused: only AX Admin writes them.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["send", "inbox", "read", "ack", "thread", "tasks", "findings", "export", "import"], "description": "Default inbox" },
+                    "action": { "type": "string", "enum": ["send", "inbox", "read", "ack", "thread", "tasks", "findings", "export", "import", "push", "pull"], "description": "Default inbox" },
                     "to": { "type": "string", "description": "send: agent id, or any" },
-                    "type": { "type": "string", "description": "send: task.request, task.accept, task.progress, task.result, finding.report, finding.status, question.ask, context.share, ..." },
+                    "type": { "type": "string", "description": "send: task.request, task.accept, task.progress, task.result, finding.report, finding.status, question.ask, ..." },
                     "thread": { "type": "string", "description": "send, thread, export: thread id (a task's is its T-NNN)" },
-                    "payload": { "type": "object", "description": "send: the type's fields; task.request gets the next T-NNN when task_id is left out" },
+                    "payload": { "type": "object", "description": "send: the type's fields; task.request gets the next T-NNN" },
                     "priority": { "type": "string", "enum": ["P1", "P2", "P3"] },
                     "inReplyTo": { "type": "string", "description": "send: message id answered" },
                     "requiresApproval": { "type": "boolean" },
-                    "references": { "type": "object", "description": "send: v1 references (findings, tasks, files, commits, urls, ...)" },
-                    "attachments": { "type": "array", "items": { "type": "object", "properties": { "file": { "type": "string" }, "description": { "type": "string" } }, "required": ["file"] }, "description": "send: local files, at most 20 MB each" },
+                    "references": { "type": "object", "description": "send: v1 references" },
+                    "attachments": { "type": "array", "items": { "type": "object", "properties": { "file": { "type": "string" }, "description": { "type": "string" } }, "required": ["file"] }, "description": "send: local files, 20 MB each" },
                     "message": { "type": "string", "description": "read: message id or #seq" },
-                    "messages": { "type": "array", "items": { "type": "string" }, "description": "ack: message ids or #seq" },
-                    "all": { "type": "boolean", "description": "ack: every unread message" },
-                    "since": { "type": "number", "description": "export: only messages after this seq" },
+                    "messages": { "type": "array", "items": { "type": "string" }, "description": "ack: ids or #seq" },
+                    "all": { "type": "boolean", "description": "ack: every unread" },
+                    "since": { "type": "number", "description": "export: after this seq" },
                     "target": { "type": "string", "description": "export: .zip or new folder" },
-                    "source": { "type": "string", "description": "import: v1 bridge root, mailbox folder or .zip" }
+                    "source": { "type": "string", "description": "import: v1 root, mailbox or .zip" },
+                    "remote": { "type": "string", "description": "push/pull: remote MCP URL (default AX_BRIDGE_REMOTE or the ax mcp remote login sign-in)" },
+                    "keyEnv": { "type": "string", "description": "push/pull: env var with an API key" }
                 }
             }
         }),
