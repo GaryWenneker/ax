@@ -275,9 +275,11 @@ pub fn backup(home: &Path, path: &Path, stamp: &str) -> Result<PathBuf, String> 
         .strip_prefix(home)
         .map(Path::to_path_buf)
         .unwrap_or_else(|_| {
+            // A path outside home becomes one file name. Windows paths can be
+            // verbatim (`\\?\C:\...`), and `?` is not allowed in a name there.
             PathBuf::from(
                 path.to_string_lossy()
-                    .replace([':', '\\'], "_")
+                    .replace([':', '\\', '?', '*', '"', '<', '>', '|'], "_")
                     .trim_start_matches('/'),
             )
         });
@@ -1134,6 +1136,25 @@ mod tests {
 
     fn read(base: &Path, rel: &str) -> String {
         std::fs::read_to_string(base.join(rel)).unwrap()
+    }
+
+    /// A file outside home is backed up under a name Windows accepts, also
+    /// when its path is verbatim (`\\?\C:\...`). Unix only: Windows cannot
+    /// create the `?` in the source path this test uses.
+    #[cfg(unix)]
+    #[test]
+    fn a_backup_outside_home_has_a_name_windows_accepts() {
+        let home = TempDir::new().unwrap();
+        let other = TempDir::new().unwrap();
+        write(other.path(), "a?b/agent.md", "x");
+        let dest = backup(home.path(), &other.path().join("a?b/agent.md"), "s1").unwrap();
+        let rel = dest
+            .strip_prefix(home.path())
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        assert!(!rel.contains(['?', ':', '*', '"', '<', '>', '|']), "{rel}");
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "x");
     }
 
     #[test]
