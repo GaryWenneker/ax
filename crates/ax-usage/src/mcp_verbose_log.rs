@@ -148,9 +148,26 @@ fn open_turn(root: &Path) -> Option<(String, String)> {
 
 /// The chat of the turn that is open in this project, for a CLI call that
 /// carries no chat id of its own.
+///
+/// The hook writes the marker at every prompt and nothing removes it, so one
+/// left by a chat that ended days ago would hand every later CLI call in the
+/// folder to that chat. A marker not written for `OPEN_TURN_MAX_AGE` names no
+/// open turn.
 pub(crate) fn open_turn_session(root: &Path) -> Option<String> {
+    let marker = root.join(".ax").join("turns").join("current.json");
+    let age = fs::metadata(&marker).ok()?.modified().ok()?.elapsed();
+    // A time in the future (clock change) counts as just written.
+    if age.is_ok_and(|age| age > OPEN_TURN_MAX_AGE) {
+        return None;
+    }
     open_turn(root).map(|(session, _)| session)
 }
+
+/// How long after the prompt hook wrote it the turn marker still names the
+/// chat a CLI call joins. Longer than any turn runs, shorter than a day-old
+/// leftover.
+pub(crate) const OPEN_TURN_MAX_AGE: std::time::Duration =
+    std::time::Duration::from_secs(24 * 60 * 60);
 
 fn log_token(value: &str) -> Option<String> {
     let id = value.trim();

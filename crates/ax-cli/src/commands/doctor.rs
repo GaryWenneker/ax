@@ -184,6 +184,7 @@ pub async fn run(
 
     checks.push(last_turn_check(&root).await);
     checks.push(chat_import_check().await);
+    checks.push(chat_coverage_check().await);
     checks.push(statusline_check());
 
     match ax_usage::load_cache_status(None).await.context_error {
@@ -392,6 +393,34 @@ fn chat_import_status(runs: &ax_usage::chat_sources::ImportRuns, now: i64) -> se
         )
     } else {
         check("chat_import", "operational", detail, None)
+    }
+}
+
+/// How far the chat import reached, per vendor: chats in History, parked under
+/// Unassigned (F-039). Many parked chats degrade the check. When the import
+/// last ran is the separate `chat_import` check.
+async fn chat_coverage_check() -> serde_json::Value {
+    let Ok(report) = ax_mcp::tools::history_coverage().await else {
+        return check(
+            "chat_coverage",
+            "skipped",
+            "usage.db not readable".into(),
+            None,
+        );
+    };
+    let detail = report["text"]
+        .as_str()
+        .unwrap_or_default()
+        .replace('\n', "; ");
+    if report["warning"].is_string() {
+        check(
+            "chat_coverage",
+            "degraded",
+            detail,
+            Some("ax history unassigned; ax history assign <id> --project <folder>; or ax history default-project <folder>".into()),
+        )
+    } else {
+        check("chat_coverage", "operational", detail, None)
     }
 }
 

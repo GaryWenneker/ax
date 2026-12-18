@@ -21,6 +21,8 @@ A call opens with what was sent and what ax answered, secrets masked. JSON is pr
 
 ![A JSON answer](/screenshots/ax-admin-detail-call-json.png)
 
+An open call stays on screen while you scroll through it, however long its prompt or answer is; it scrolls with the list and leaves only when you scroll past it. The columns keep their width, and a long line of what was sent or answered wraps inside its own panel, which scrolls on its own.
+
 ## A preflight call
 
 A preflight call shows its parts and "Context at this call".

@@ -523,6 +523,60 @@ async fn an_assigned_chat_keeps_its_project_when_it_grows() {
     );
 }
 
+#[tokio::test]
+async fn a_chat_in_no_project_goes_to_the_default_project_when_one_is_set() {
+    let w = world().await;
+    let lost = w
+        .home
+        .home
+        .join(".cursor/projects/nowhere-at-all/agent-transcripts/cur-2/cur-2.jsonl");
+    write(&lost, &fixture("cursor_cli.jsonl"));
+    let place = w.place();
+    let report = import_chats_into(
+        &w.pool,
+        &w.home,
+        &ImportOptions {
+            vendors: vec![Vendor::CursorCli],
+            default_project: Some(w.root.clone()),
+            ..ImportOptions::default()
+        },
+        &place,
+    )
+    .await
+    .unwrap();
+    let cursor = &report.vendors[0];
+    assert_eq!(cursor.unassigned_sessions, 0, "{cursor:?}");
+    assert_eq!(cursor.default_project_sessions, 1, "{cursor:?}");
+    assert!(format_report(&report).contains("went to the default project"));
+    assert_eq!(
+        w.count("SELECT COUNT(*) FROM ax_import_unassigned").await,
+        0,
+        "nothing parked"
+    );
+    // The chat is in History, in the default project.
+    assert_eq!(
+        w.count("SELECT COUNT(*) FROM ax_session_turn WHERE session_id = 'cur_cur-2'")
+            .await,
+        2
+    );
+    // Coverage per vendor: in History, parked, last import.
+    let rows = coverage(&w.pool).await;
+    let row = rows.iter().find(|r| r.vendor == "cursor-cli").unwrap();
+    assert!(
+        row.imported >= 1 && row.parked == 0 && row.last_import_ms.is_some(),
+        "{row:?}"
+    );
+    let text = format_coverage(&rows, Some(&w.root));
+    assert!(
+        text.contains("Cursor CLI:") && text.contains("default project"),
+        "{text}"
+    );
+    assert_eq!(parked_warning(PARKED_WARN_AT - 1), None);
+    assert!(parked_warning(PARKED_WARN_AT)
+        .unwrap()
+        .contains("ax history default-project"));
+}
+
 #[test]
 fn a_prompt_that_is_only_a_slash_command_is_kept() {
     assert_eq!(spoken_prompt("/review"), "/review");

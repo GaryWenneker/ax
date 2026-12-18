@@ -325,6 +325,12 @@ pub(crate) async fn register_session_with(
     let source = non_empty(Some(input.source)).unwrap_or_else(|| "cli".into());
     let origin = non_empty(input.origin).unwrap_or_else(|| "registered".into());
     let title = non_empty(input.title).map(|t| clip_line(&t, TITLE_MAX_CHARS));
+    // A session registered again after `ax sessions delete` is a session again.
+    let _ = sqlx::query("DELETE FROM ax_session_deleted WHERE project_id = ?1 AND session_id = ?2")
+        .bind(project)
+        .bind(&id)
+        .execute(pool)
+        .await;
     sqlx::query(
         "INSERT INTO ax_session (project_id, session_id, status, source, agent, external_chat_id,
                                  title, parent_session_id, origin, created_at_ms, updated_at_ms)
@@ -1009,7 +1015,8 @@ pub async fn last_turn_started(root: &Path) -> Option<i64> {
 }
 
 /// Removes a session and its turns from this project's registry. The call
-/// log and memories it wrote stay. Returns whether the session existed.
+/// log and memories it wrote stay, and the session is marked as deleted so
+/// those leftovers no longer list it. Returns whether the session existed.
 pub async fn delete_session(root: &Path, session_id: &str) -> Result<bool, String> {
     let id = checked_session_id(session_id)?;
     let pool = crate::project_store::open_project_pool(root)
@@ -1030,8 +1037,36 @@ pub async fn delete_session(root: &Path, session_id: &str) -> Result<bool, Strin
         .await
         .map_err(|e| e.to_string())?
         .rows_affected();
+    sqlx::query(
+        "INSERT INTO ax_session_deleted (project_id, session_id, deleted_at_ms) VALUES (?1, ?2, ?3)
+         ON CONFLICT(project_id, session_id) DO UPDATE SET deleted_at_ms = excluded.deleted_at_ms",
+    )
+    .bind(&project)
+    .bind(id)
+    .bind(now_ms())
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
     tx.commit().await.map_err(|e| e.to_string())?;
     Ok(removed > 0)
+}
+
+/// The sessions removed with `ax sessions delete` and not registered since.
+/// What the call log, the activity log or memories still hold of them does not
+/// make them sessions again.
+pub async fn deleted_sessions(root: &Path) -> std::collections::HashSet<String> {
+    let Ok(pool) = crate::project_store::open_project_pool(root).await else {
+        return Default::default();
+    };
+    sqlx::query_scalar::<_, String>(
+        "SELECT session_id FROM ax_session_deleted WHERE project_id = ?1",
+    )
+    .bind(project_scope(root))
+    .fetch_all(&pool)
+    .await
+    .unwrap_or_default()
+    .into_iter()
+    .collect()
 }
 
 #[cfg(test)]

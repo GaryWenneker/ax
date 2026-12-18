@@ -241,6 +241,13 @@ CREATE TABLE IF NOT EXISTS rule_violation (
 );
 CREATE INDEX IF NOT EXISTS idx_rule_violation_project ON rule_violation(project, rule, created_at);
 
+CREATE TABLE IF NOT EXISTS ax_session_deleted (
+  project_id TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  deleted_at_ms INTEGER NOT NULL,
+  PRIMARY KEY (project_id, session_id)
+);
+
 CREATE TABLE IF NOT EXISTS ax_session_turn (
   project_id TEXT NOT NULL,
   session_id TEXT NOT NULL,
@@ -341,6 +348,12 @@ CREATE TABLE IF NOT EXISTS ax_chat_import_ledger (
   file_size INTEGER,
   imported_at_ms INTEGER NOT NULL,
   PRIMARY KEY (source, external_session_id)
+);
+-- One-time steps of the savings import that already ran (savings.rs), such as
+-- reading Copilot sessions again once their tool calls are counted.
+CREATE TABLE IF NOT EXISTS savings_import_marker (
+  name TEXT PRIMARY KEY,
+  done_at_ms INTEGER NOT NULL
 );
 -- When each vendor's chats were last imported. The row `*auto` throttles automatic runs.
 CREATE TABLE IF NOT EXISTS ax_chat_import_run (

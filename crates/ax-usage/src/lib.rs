@@ -29,6 +29,7 @@ mod log_brand;
 mod mcp_audit;
 mod mcp_verbose_log;
 pub mod offline;
+pub mod open_link;
 mod output_format;
 mod period;
 pub mod plan_limits;
@@ -50,7 +51,9 @@ pub mod rule_violations;
 mod savings;
 mod session_recovery;
 mod session_registry;
-pub use session_registry::{clean_summary, delete_session, first_asks, last_turn_started};
+pub use session_registry::{
+    clean_summary, delete_session, deleted_sessions, first_asks, last_turn_started,
+};
 mod session_turns;
 mod spec_documents;
 mod spec_hierarchy;

@@ -635,7 +635,9 @@
               "import_status",
               "unassigned",
               "assign",
-              "drop"
+              "drop",
+              "default_project",
+              "coverage"
             ],
             "type": "string"
           },
@@ -643,6 +645,9 @@
             "type": "string"
           },
           "allProjects": {
+            "type": "boolean"
+          },
+          "clear": {
             "type": "boolean"
           },
           "commit": {
@@ -664,7 +669,7 @@
             "type": "string"
           },
           "diffChars": {
-            "description": "With a commit id: diff characters to return (default 60000)",
+            "description": "Commit id: diff characters (default 60000)",
             "type": "number"
           },
           "dryRun": {
@@ -693,7 +698,7 @@
             "type": "string"
           },
           "ids": {
-            "description": "Commit hashes: each one's changed files and line counts, in one batch; folder picks the repository",
+            "description": "Commit hashes: changed files and line counts per commit; folder picks the repo",
             "items": {
               "type": "string"
             },
@@ -718,7 +723,7 @@
             "type": "string"
           },
           "period": {
-            "description": "Same as since: today, yesterday, last week, gisteren",
+            "description": "Same as since",
             "type": "string"
           },
           "previous": {

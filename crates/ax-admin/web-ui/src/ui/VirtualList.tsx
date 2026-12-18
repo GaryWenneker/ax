@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { indexAt, isJump, offsetOf, RangeCache, scrollFor, windowOf, type Layout } from '../virtualModel';
+import { indexAt, isJump, keptLayout, offsetOf, RangeCache, refreshPlan, scrollFor, windowOf, type Layout } from '../virtualModel';
 
 /**
  * Virtual lists (.agents/rules/ax-admin-infinite-scroll.mdc). Gary, 2026-12-12:
@@ -42,6 +42,12 @@ export interface RangeSource<T> {
   retry: () => void;
   /** Drop every page and read what is in view again (after a change to the rows). */
   reload: () => void;
+  /**
+   * Read the held pages from page `from` on again after a live change, without
+   * dropping what is on screen: the pages near the view are read in place, the
+   * others are forgotten and read when they come back into view.
+   */
+  refresh?: (from?: number) => void;
   /** Changes whenever a page arrives: a dependency for memos over the rows. */
   version: number;
   /** Reads made and rows they brought, since the list (its key) started. */
@@ -246,6 +252,18 @@ export function useRangeSource<T>({ key, resetKey, pageSize, load, seed = null, 
     wanted.current = null;
     request(range?.start ?? 0, range?.end ?? pageSize);
   }, [key, pageSize, request]);
+  const refresh = useCallback((from = 0) => {
+    const c = cache.current;
+    const plan = refreshPlan(c.heldPages(), wanted.current, c.pageSize, from);
+    for (const page of plan.drop) c.drop(page);
+    for (const page of plan.reread) {
+      if (c.isLoading(page) || queue.current.includes(page)) continue;
+      c.markLoading(page);
+      queue.current.push(page);
+    }
+    if (plan.drop.length > 0) setVersion((v) => v + 1);
+    pump();
+  }, [pump]);
 
   return useMemo(() => ({
     key,
@@ -258,12 +276,13 @@ export function useRangeSource<T>({ key, resetKey, pageSize, load, seed = null, 
     error,
     retry,
     reload,
+    refresh,
     version,
     stats: stats.current,
     atTop: () => (wanted.current?.start ?? 0) === 0,
     failedAt: (index: number) => failed.current.get(Math.floor(index / cache.current.pageSize)) ?? null,
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [key, resetKey, total, seedTotal, request, loadingCount, error, retry, reload, version]);
+  }), [key, resetKey, total, seedTotal, request, loadingCount, error, retry, reload, refresh, version]);
 }
 
 /**
@@ -326,12 +345,18 @@ export const MEASURE_REST_MS = 250;
  * - `measure: false`: every row is `estimate` high.
  * Nothing here moves the scroll position while the list is scrolled.
  */
-export function useVirtualWindow({ count, estimate, overscan = 6, measure = false, onRange, resetKey = '' }: {
+export function useVirtualWindow({ count, estimate, overscan = 6, measure = false, onRange, resetKey = '', keep = null }: {
   count: number;
   estimate: number;
   overscan?: number;
   measure?: boolean | 'rows';
   onRange?: (start: number, end: number) => void;
+  /**
+   * A row that may be much taller than the others (the open call of the Call log), with
+   * `measure: 'rows'`: it is measured and keeps its own height in the layout, so it stays
+   * rendered for as long as any of it is in view, however far it reaches past the overscan.
+   */
+  keep?: number | null;
   /** Another value scrolls back to the top and forgets the measured heights (another filter or sort). */
   resetKey?: string;
 }): VirtualWindow {
@@ -345,6 +370,11 @@ export function useVirtualWindow({ count, estimate, overscan = 6, measure = fals
   const [measured, setMeasured] = useState(0);
   const [locked, setLocked] = useState<{ key: string; px: number } | null>(null);
   const rowPx = measure === 'rows' && locked !== null && locked.key === resetKey ? locked.px : estimate;
+  /** The measured height of the kept row, for the row it was measured on. */
+  const [kept, setKept] = useState<{ at: number; key: string; px: number } | null>(null);
+  const keptPx = measure === 'rows' && keep !== null && kept !== null && kept.at === keep && kept.key === resetKey ? kept.px : null;
+  /** Bumped when the kept row changes size on its own (its details finished loading). */
+  const [, setResized] = useState(0);
   const top = useRef<HTMLElement | null>(null);
   const topRef = useCallback((el: HTMLElement | null) => { top.current = el; }, []);
   const base = useRef(0);
@@ -425,9 +455,9 @@ export function useVirtualWindow({ count, estimate, overscan = 6, measure = fals
     };
   }, [element]);
 
-  const layout: Layout = useMemo(() => ({ count, estimate: rowPx, sizes: measure === true ? new Map(sizes.current) : undefined }),
+  const layout: Layout = useMemo(() => keptLayout({ count, estimate: rowPx, sizes: measure === true ? new Map(sizes.current) : undefined }, measure === true ? null : keep, keptPx),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [count, rowPx, measure, measured]);
+    [count, rowPx, measure, measured, keep, keptPx]);
   const win = windowOf(layout, scroll.top, scroll.height, overscan);
   // Rows alike: the rows drawn may differ from `rowPx` (an open call, a wrapped title); the spacer
   // below takes up the difference, so the list stays `count × rowPx` high whatever is drawn.
@@ -459,7 +489,15 @@ export function useVirtualWindow({ count, estimate, overscan = 6, measure = fals
     let px = 0;
     for (const [at, h] of heights) if (at >= win.start && at < win.end) px += h;
     if (drawn === null || drawn.start !== win.start || drawn.end !== win.end || Math.abs(drawn.px - px) > 0.01) setDrawn({ start: win.start, end: win.end, px });
-    if (measure === 'rows') return;
+    if (measure === 'rows') {
+      // The kept row (an open call) takes its own height in the layout while it is drawn;
+      // out of view it keeps the height it had.
+      const h = keep !== null ? heights.get(keep) : undefined;
+      if (keep !== null && h !== undefined && (kept === null || kept.at !== keep || kept.key !== resetKey || Math.abs(kept.px - h) > 0.5)) {
+        setKept({ at: keep, key: resetKey, px: h });
+      }
+      return;
+    }
     // A row that differs (an open call, a week of History) is measured now and taken in when the
     // scroll rests; it keeps that height when it leaves the view.
     let changed = false;
@@ -496,6 +534,20 @@ export function useVirtualWindow({ count, estimate, overscan = 6, measure = fals
     stickEnd.current = false;
     el.scrollTop = el.scrollHeight;
   }, [measured]);
+
+  // The kept row can grow after it was drawn (its details load on their own): measure it again then.
+  useEffect(() => {
+    const el = element;
+    if (!el || keep === null || measure !== 'rows' || typeof ResizeObserver === 'undefined') return undefined;
+    const body = el.querySelector('tbody') ?? el.firstElementChild;
+    if (!body) return undefined;
+    let frame = 0;
+    const watch = new ResizeObserver(() => {
+      if (!frame) frame = window.requestAnimationFrame(() => { frame = 0; setResized((n) => n + 1); });
+    });
+    watch.observe(body);
+    return () => { watch.disconnect(); if (frame) window.cancelAnimationFrame(frame); };
+  }, [element, keep, measure]);
 
   const hear = useRef(onRange);
   hear.current = onRange;

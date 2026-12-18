@@ -29,6 +29,31 @@ Each chat goes to the ax project of the folder it ran in. A chat whose folder is
 
 Copilot's prompt hook also fires for the prompts the agent sends to its own subagents. After importing a Copilot chat, ax marks the hook turns of that chat whose prompt the transcript does not have (inside the transcript's time span) as `origin` `agent`. They are never deleted, History leaves them out of the requests, and the import report says how many it marked.
 
+## A default project for chats without one
+
+A chat that ran outside any ax project (a VS Code empty window, a Copilot chat of the VS Code Agents window in `~/.copilot/chats/<id>`, a terminal in your home folder) has no project of its own. By default it waits under Unassigned. You can name one project that takes such chats instead, so they reach History at once:
+
+```bash
+ax history default-project ~/notes     # chats without a project go to ~/notes
+ax history default-project             # show where they go now
+ax history default-project --clear     # park them under Unassigned again
+```
+
+The setting is `history.defaultProject` in `~/.ax/config.json`. It is off until you set it, and the folder must be an ax project (`ax init` there first). A chat written there keeps the folder it ran in as its source folder, so History still shows where it ran. Chats parked before you set it stay under Unassigned until you assign them, and a chat you assigned keeps its project.
+
+## Titles of chats without a workspace
+
+A Copilot CLI session gets its title from the `summary` in its `session-state/<id>/workspace.yaml`. A chat of the VS Code Agents window (its folder is `~/.copilot/chats/<chat id>`) gets the title VS Code keeps for it in `<app data>/Code/agentSessionData/<chat id>/session.db`. A chat with neither is named after its first request.
+
+## How far the import reached
+
+```bash
+ax history coverage           # per agent: chats in History, parked, last import
+ax history coverage --json
+```
+
+`ax doctor` runs the same check as `chat_coverage` (the separate `chat_import` check says when each agent was last imported). From 10 parked chats on, the check is degraded, and `ax_preflight` adds a short `<ax_history_parked>` note with what to do: assign them, or set a default project.
+
 ## Only what is new
 
 A ledger in `~/.ax/usage.db` (`ax_chat_import_ledger`) keeps, per chat, the last turn imported, the turn count, a hash of the turns and the file's size and time. A chat whose file did not change is skipped without reading it. A chat that grew is read after its last imported turn. If the turns before that point changed, ax checks the chat turn by turn and still adds only the turns History lacks. The first run reads everything, with no 30-day limit.
@@ -58,6 +83,8 @@ A chat under Unassigned can also be assigned from the terminal: `ax history unas
 - `action: "sources"` counts per agent: `detected`, `path`, `sessionsFound`, `newSessions`, `newTurns` and `alreadyIndexed`.
 - `action: "import"` takes `vendor`, `dryRun`, `since` and `project`. It answers within 5 seconds with the report. A longer run answers with a `jobId`.
 - `action: "import_status"` with that `jobId` gives the progress, then the report. With `offset` and `limit` it also gives a range of the chats the run imported, or would import.
+- `action: "default_project"` shows the default project; `path` sets it and `clear: true` unsets it. The answer has `defaultProject`, `configured`, `config` and `changed`.
+- `action: "coverage"` gives per agent `vendor`, `label`, `imported`, `parked` and `lastImportMs`, with `parkedTotal`, `defaultProject` and `warning`.
 
 The `import-chats` skill tells an agent to run the dry run first, show the counts, and then import. It is part of the recommended profile (`ax init --profile recommended`).
 

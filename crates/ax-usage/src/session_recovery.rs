@@ -438,9 +438,17 @@ pub(crate) async fn doctor_with(
     legacy_evidence(usage, root, &project, &mut evidence).await?;
     let turn_memories = memory_evidence(project_db, &mut evidence).await?;
 
-    // Sessions.
+    // Sessions. One removed with `ax sessions delete` is not found again.
+    let deleted: BTreeSet<String> =
+        sqlx::query_scalar("SELECT session_id FROM ax_session_deleted WHERE project_id = ?1")
+            .bind(&project)
+            .fetch_all(usage)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
     for (id, ev) in &evidence {
-        if registered.contains(id) {
+        if registered.contains(id) || deleted.contains(id) {
             continue;
         }
         let title = scan
@@ -472,6 +480,10 @@ pub(crate) async fn doctor_with(
     // Turns, with the snapshot as the source of truth.
     let now = now_ms();
     for (session, snaps) in &scan.turns {
+        // The turn snapshots of a deleted session stay on disk; they do not bring it back.
+        if deleted.contains(session) {
+            continue;
+        }
         let rows = session_turns_with(usage, &project, session).await?;
         let by_id: BTreeMap<&str, &crate::session_registry::TurnRecord> =
             rows.iter().map(|r| (r.turn_id.as_str(), r)).collect();
@@ -1098,6 +1110,32 @@ mod tests {
             "finish_receipt": null
         });
         std::fs::write(dir.join(format!("{turn}.json")), snap.to_string()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_deleted_session_is_not_found_again_from_what_it_left_behind() {
+        let _env = UsageDbEnv::new().await;
+        let usage = open_pool().await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write_snapshot(root, "axs_gone", "trn_1", "finished", 1_000, None);
+        write_snapshot(root, "axs_kept", "trn_1", "finished", 2_000, None);
+        sqlx::query(
+            "INSERT INTO ax_session_deleted (project_id, session_id, deleted_at_ms) VALUES (?1, 'axs_gone', 5000)",
+        )
+        .bind(crate::project_scope(root))
+        .execute(&usage)
+        .await
+        .unwrap();
+        let doctor = doctor_with(&usage, root, None).await.unwrap();
+        let unregistered: Vec<&str> = doctor
+            .findings
+            .iter()
+            .filter(|f| f.kind == "unregistered-session")
+            .map(|f| f.session_id.as_str())
+            .collect();
+        assert_eq!(unregistered, vec!["axs_kept"]);
+        assert!(doctor.findings.iter().all(|f| f.session_id != "axs_gone"));
     }
 
     #[tokio::test]

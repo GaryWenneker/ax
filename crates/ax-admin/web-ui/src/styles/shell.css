@@ -1209,6 +1209,21 @@ pre.log-exchange-code { white-space: pre; tab-size: 2; padding: 10px 14px; borde
 .log-detail > * { min-width: 0; }
 /* Raw data: the whole record, scrolling both ways inside its frame instead of being cut off. */
 .log-detail .detail-raw { padding: 0; }
+/* F-023: the columns are fixed, so nothing an open call holds can widen the table; a long line of
+   what was sent or answered wraps inside its panel, which scrolls on its own. */
+.log-table { table-layout: fixed; min-width: 880px; }
+.log-table th.log-c-state { width: calc(var(--card-pad-x) + 28px); }
+.log-table th.log-c-time { width: 168px; }
+.log-table th.log-c-session { width: 210px; }
+.log-table th.log-c-transport { width: 86px; }
+.log-table th.log-c-dur { width: 17%; min-width: 0; }
+.log-table th.log-c-num { width: 76px; }
+.log-table th.log-c-files { width: 104px; }
+.log-table th.log-c-open { width: calc(var(--card-pad-x) + 46px); }
+.log-table td.log-c-tool, .log-table td.log-c-time, .log-table td.log-c-session { overflow: hidden; text-overflow: ellipsis; }
+.log-table td.log-c-tool .log-prompt { max-width: 100%; }
+.log-detail-row > td { overflow: hidden; }
+.log-detail pre.log-exchange-code { white-space: pre-wrap; overflow-wrap: anywhere; }
 .detail-raw .admin-json-tree { max-height: min(28rem, 55vh); overflow: auto; overscroll-behavior: contain; border-radius: var(--radius-sm, 6px); }
 .detail-raw .admin-json-row { white-space: pre; overflow-wrap: normal; }
 .detail-raw .admin-json-tree > .admin-json-node { width: max-content; min-width: 100%; }
@@ -1259,6 +1274,13 @@ pre.log-exchange-code { white-space: pre; tab-size: 2; padding: 10px 14px; borde
 .session-link--button:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; border-radius: 3px; }
 .chip.session-link { align-items: center; }
 .log-session.session-link .session-link-name { text-decoration: none; }
+/* A chat that opens in its IDE: the badge with an open link beside it (F-038). */
+.session-link-group { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
+.session-link-group > .session-link { min-width: 0; }
+.session-link-ide { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 3px; color: var(--accent-text); text-decoration: none; }
+.session-link-ide .codicon { font-size: 12px; }
+.session-link-ide:hover { background: var(--bg-hover); color: var(--text-hi); }
+.session-link-ide:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 1px; }
 
 /* An ax_preflight answer in the call log, as a structured view (components/PreflightView.tsx). */
 .pf { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
