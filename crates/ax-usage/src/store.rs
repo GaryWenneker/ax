@@ -728,8 +728,8 @@ pub(crate) async fn open_pool_at(path: &std::path::Path) -> Result<SqlitePool, A
             .map_err(|e| AxError::Database(DatabaseError::new(format!("chat index: {e}"))))?;
     }
 
-    // One project key per project: rows written with a Windows verbatim path
-    // (`\\?\C:\x`) join the plain form. Idempotent.
+    // One project key per project: rows written with a plain Windows path
+    // (`C:\x`) join the verbatim form `project_scope` uses. Idempotent.
     for stmt in crate::project_key::MIGRATION_PROJECT_KEYS {
         sqlx::query(*stmt)
             .execute(&pool)
@@ -1037,6 +1037,7 @@ mod tests {
             r"\\?\C:\dev\site",
             r"C:\dev\site",
             r"\\?\UNC\srv\share\x",
+            r"\\srv\share\x",
             "/u/x",
         ] {
             sqlx::query("INSERT INTO mcp_call_log(tool,project,response_chars,response_tokens_est,ok,created_at) VALUES ('t',?,1,1,1,1)")
@@ -1058,9 +1059,10 @@ mod tests {
                 .unwrap()
         };
         let want = vec![
-            r"C:\dev\site".to_string(),
-            r"C:\dev\site".to_string(),
-            r"\\srv\share\x".to_string(),
+            r"\\?\C:\dev\site".to_string(),
+            r"\\?\C:\dev\site".to_string(),
+            r"\\?\UNC\srv\share\x".to_string(),
+            r"\\?\UNC\srv\share\x".to_string(),
             "/u/x".to_string(),
         ];
         let pool = open_pool_at(&path).await.unwrap();

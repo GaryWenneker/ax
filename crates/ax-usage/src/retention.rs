@@ -156,10 +156,11 @@ pub(crate) async fn prune_call_log(
     settings: RetentionSettings,
     now_ms: i64,
 ) -> Result<u64, String> {
+    let key = crate::project_key::project_key(project);
     let mut touched = 0;
     if let Some(days) = settings.call_log_days {
         touched += sqlx::query("DELETE FROM mcp_call_log WHERE project = ? AND created_at < ?")
-            .bind(project)
+            .bind(&key)
             .bind(now_ms - i64::from(days) * DAY_SECS * 1000)
             .execute(pool)
             .await
@@ -174,7 +175,7 @@ pub(crate) async fn prune_call_log(
                AND (response_preview IS NOT NULL OR counterfactual_preview IS NOT NULL
                     OR request_preview IS NOT NULL)",
         )
-        .bind(project)
+        .bind(&key)
         .bind(now_ms - i64::from(days) * DAY_SECS * 1000)
         .execute(pool)
         .await

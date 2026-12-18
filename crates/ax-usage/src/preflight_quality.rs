@@ -1206,6 +1206,7 @@ async fn turn_after(
     id: i64,
     at: i64,
 ) -> Result<(Vec<LaterCall>, Vec<String>, Option<i64>), String> {
+    let key = crate::project_key::project_key(project);
     let rows = sqlx::query(
         "SELECT id, tool, substr(COALESCE(request_preview, ''), 1, ?5), response_tokens_est,
                 substr(COALESCE(response_preview, ''), 1, 300)
@@ -1214,7 +1215,7 @@ async fn turn_after(
          ORDER BY id LIMIT ?6",
     )
     .bind(session)
-    .bind(project)
+    .bind(&key)
     .bind(id)
     .bind(at + TURN_MAX_MS)
     .bind(REQUEST_CHARS)
@@ -1302,6 +1303,7 @@ async fn earlier_items(
     id: i64,
     at: i64,
 ) -> Vec<InjectItem> {
+    let key = crate::project_key::project_key(project);
     let sql = format!(
         "SELECT {}, response_preview FROM mcp_call_log
          WHERE session_id = ?1 AND +project = ?2 AND +tool = 'ax_preflight' AND id < ?3
@@ -1311,7 +1313,7 @@ async fn earlier_items(
     );
     let row = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(session)
-        .bind(project)
+        .bind(&key)
         .bind(id)
         .bind(at - DUPLICATE_WINDOW_MS)
         .fetch_optional(pool)

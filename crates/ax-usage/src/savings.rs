@@ -538,8 +538,8 @@ fn insert_is_retryable(err: &str) -> bool {
 async fn record_mcp_call_once(record: &McpCallRecord) -> Result<(), String> {
     let pool = open_pool().await.map_err(|e| e.to_string())?;
     let now = chrono::Utc::now().timestamp_millis();
-    // One key per project: a verbatim Windows root (`\\?\C:\x`) and the
-    // plain root (`C:\x`) are the same project.
+    // One key per project: a plain Windows root (`C:\x`) is stored in the
+    // verbatim form (`\\?\C:\x`) that `project_scope` gives.
     let project = record
         .project
         .as_deref()
@@ -4553,7 +4553,7 @@ mod tests {
         .fetch_all(&pool)
         .await
         .unwrap();
-        assert_eq!(projects, vec![r"C:\dev\site".to_string()]);
+        assert_eq!(projects, vec![r"\\?\C:\dev\site".to_string()]);
         for reader in [r"C:\dev\site", r"\\?\C:\dev\site"] {
             assert_eq!(
                 mcp_call_count(reader, None, None, None, None)

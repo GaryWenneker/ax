@@ -126,6 +126,7 @@ pub async fn tool_call_stats_in(
     project: &str,
     from_ms: i64,
 ) -> Result<Vec<ToolCallStats>, String> {
+    let key = crate::project_key::project_key(project);
     let rows: Vec<(String, i64, i64, i64, i64, i64, i64)> = sqlx::query_as(
         "SELECT tool,
                 COUNT(*),
@@ -140,7 +141,7 @@ pub async fn tool_call_stats_in(
          ORDER BY tool",
     )
     .bind(LARGE_ANSWER_TOKENS)
-    .bind(project)
+    .bind(&key)
     .bind(from_ms)
     .fetch_all(pool)
     .await
