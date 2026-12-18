@@ -175,7 +175,7 @@ const SHOTS = [
       },
       { args: ['turn-hook', 'start'], quiet: true, input: JSON.stringify({ session_id: 'chat-invoice-mail', cwd: path.join(work, 'notes'), hook_event_name: 'UserPromptSubmit', prompt: 'Draft the mail that tells customers about the new late fee' }) },
       { args: ['turn-hook', 'end'], quiet: true, input: JSON.stringify({ session_id: 'chat-invoice-mail', cwd: path.join(work, 'notes'), hook_event_name: 'Stop', last_assistant_message: 'Drafted the mail in notes/late-fee-mail.md.' }) },
-      { args: ['history', 'today'], show: 24 },
+      { args: ['history', 'today', '--all'], show: 24 },
     ],
   },
   {

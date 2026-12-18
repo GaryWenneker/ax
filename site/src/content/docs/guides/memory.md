@@ -523,7 +523,7 @@ A period can be English or Dutch. Put it in `--since` or `--until`, or inside th
 | Filter | Gives |
 |---|---|
 | `--agent copilot` | Only the chats of that agent |
-| `--folder ax-validator` | Only the chats and commits of folders whose path holds that text |
+| `--folder ax-validator` | Only the chats and commits of folders whose path holds that text. Inside this project; with `--all` on every project and folder |
 | `--commit d3a22b86` | That commit, and the turns that made it |
 | `--from-session <id>` | Only that session |
 | `--all` | Every project and folder on this machine |
@@ -531,7 +531,7 @@ A period can be English or Dutch. Put it in `--since` or `--until`, or inside th
 ```bash
 ax history eergisteren
 ax history --agent copilot --since yesterday
-ax history --folder ax-validator "last 3 days"
+ax history --all --folder ax-validator "last 3 days"
 ax history --commit d3a22b86
 ax history --since 2026-12-01 --until 2026-12-07
 ```
@@ -539,7 +539,7 @@ ax history --since 2026-12-01 --until 2026-12-07
 - The overview covers the chats of every project and folder this machine ran an agent in, so work done in a parent folder or another repository is in it too. Each chat names its folder.
 - `--json` (MCP: the default JSON reply) gives the days, chats, turns and commits as data.
 
-![ax history today lists per day the chats with their requests and answers, and the commits](/screenshots/cli-history-period.png)
+![ax history today --all lists per day the chats of every folder with their requests and answers, and the commits](/screenshots/cli-history-period.png)
 
 **What was delivered.** A period question that asks what was delivered ("staat er iets over oplevering van functionaliteiten vandaag?", "what shipped this week?") starts with the period's merges and commits on every branch, grouped by feature: each merge's commits under the feature it names, other commits under the feature their subject names (`History chat: …`). JSON: `delivered`.
 
@@ -741,7 +741,7 @@ Every agent turn is kept in the running ax, also when the folder has no `.ax` an
 - In a git worktree, the turn belongs to the worktree's main checkout, with the worktree as its folder.
 - In any other folder, the turn is kept in the central store under that folder.
 
-`ax history <words>` also searches what was asked and answered in the chats of this project, through a full-text index, and lists the best hit of each chat. What was said in another project or folder stays there: it is not found from this one. `ax history <words> --all` (over MCP: `ax_history` with `allProjects: true`) searches the chats of every folder on this machine and names the folder of each hit. A `--folder` filter names other folders and does the same. A period overview (`ax history today`) follows the same rule: this project's chats and commits, every project and folder with `--all`. An ask that is both a turn of this project and a chat line is listed once, as the turn with its id, files and commits. What holds the question word for word comes first.
+`ax history <words>` also searches what was asked and answered in the chats of this project, through a full-text index, and lists the best hit of each chat. What was said in another project or folder stays there: it is not found from this one. `ax history <words> --all` (over MCP: `ax_history` with `allProjects: true`) searches the chats of every folder on this machine and names the folder of each hit. A `--folder` filter narrows the answer and does not widen it: alone it stays inside this project, and with `--all` it picks folders on the whole machine. A period overview (`ax history today`) follows the same rule: this project's chats and commits, every project and folder with `--all`. An ask that is both a turn of this project and a chat line is listed once, as the turn with its id, files and commits. What holds the question word for word comes first.
 
 **Older chats.** `ax history import --vendor all` (or `ax history --import-chats`) reads the chats of every agent on this machine, Claude Code transcripts under `~/.claude/projects/` included, and adds every request and answer to the store, with its folder and time. After that, new chats are added on their own (at most every 5 minutes). The first run reads everything. A chat that ax already recorded is not added twice. See [Import agent chats](/guides/import-chats/).
 
