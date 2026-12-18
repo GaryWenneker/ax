@@ -861,6 +861,8 @@ Ax looks for agent files that policy does not hold yet every time the page reads
 | `~/.copilot/agents` of the user the server runs as, listed as *GitHub Copilot, your personal agents* | Becomes a **personal** agent, as above; its Copilot file is then generated from ax |
 | `.cursor/agents`, `.github/agents`, `.codex/agents`, `.gemini/agents`, `.opencode/agents`, `.kiro/agents`, `.qwen/agents` in the project | Copied into the project's policy; the file stays |
 
+![ax policy import --from-host copilot --dry-run: a Copilot agent found in .github/agents](/screenshots/cli-policy-import-host.png)
+
 When there is something to import, a note above the list says how many files Ax found, and **Import agents** in the page header shows the number. The dialog lists every file by folder, with the name the agent gets and what the import does to the file. **Import** brings in one file, **Import all** every file that can be imported, and **Look again** reads the folders once more. Nothing is imported without one of those actions.
 
 ![The Import agents dialog: files found in the project, the user folder and another client's folder](/screenshots/ax-admin-agents-import.png)
