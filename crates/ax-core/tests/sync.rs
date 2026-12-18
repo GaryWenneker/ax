@@ -646,3 +646,83 @@ async fn ax_uses_the_overridden_global_db_and_never_the_users() {
     );
     ax.destroy().await.unwrap();
 }
+
+/// F-019: a scoped sync runs the project-wide contract pass only when a touched
+/// file is a contract now or was one, not for every JSON or YAML file.
+#[tokio::test]
+async fn a_scoped_sync_runs_the_contract_pass_only_for_contract_files() {
+    isolate_global_db();
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        "api/openapi.yaml",
+        "openapi: 3.0.0\npaths:\n  /users:\n    get:\n      operationId: listUsers\n",
+    );
+    write(dir.path(), "package.json", "{\"name\": \"demo\"}\n");
+    write(dir.path(), "data/item.yml", "---\nID: one\n");
+    let mut ax = init_project(dir.path()).await;
+
+    async fn stages(ax: &mut Ax) -> Vec<String> {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let capture = std::sync::Arc::clone(&seen);
+        let progress = Box::new(move |event: ax_types::IndexProgress| {
+            if event.phase == ax_types::IndexPhase::Optimizing {
+                if let Some(label) = event.file_path {
+                    capture.lock().expect("progress").push(label);
+                }
+            }
+        }) as Box<dyn FnMut(ax_types::IndexProgress) + Send>;
+        ax.sync(quiet_opts(), Some(progress)).await.unwrap();
+        let labels = seen.lock().expect("progress").clone();
+        labels
+    }
+    async fn contract_ids(ax: &Ax) -> Vec<String> {
+        sqlx::query_scalar("SELECT id FROM nodes WHERE substr(id, 1, 9) = 'contract:' ORDER BY id")
+            .fetch_all(ax.db_pool())
+            .await
+            .unwrap()
+    }
+    assert_eq!(
+        contract_ids(&ax).await,
+        vec!["contract:openapi:api/openapi.yaml:GET:/users".to_string()]
+    );
+
+    // Data files that are not contracts: no project-wide scan.
+    write(
+        dir.path(),
+        "package.json",
+        "{\"name\": \"demo\", \"version\": \"2\"}\n",
+    );
+    write(dir.path(), "data/item.yml", "---\nID: two\nName: changed\n");
+    let labels = stages(&mut ax).await;
+    assert!(!labels.is_empty(), "the sync saw the change");
+    assert!(
+        !labels.iter().any(|l| l == "contracts"),
+        "no contract pass for package.json or a data file: {labels:?}"
+    );
+
+    // A contract changed: the pass runs and picks up the new operation.
+    write(
+        dir.path(),
+        "api/openapi.yaml",
+        "openapi: 3.0.0\npaths:\n  /users:\n    get:\n      operationId: listUsers\n  /teams:\n    get:\n      operationId: listTeams\n",
+    );
+    let labels = stages(&mut ax).await;
+    assert!(labels.iter().any(|l| l == "contracts"), "{labels:?}");
+    assert_eq!(contract_ids(&ax).await.len(), 2);
+
+    // A contract edited into something else: its operations go away.
+    write(
+        dir.path(),
+        "api/openapi.yaml",
+        "kind: ConfigMap\nname: no-longer-an-api\n",
+    );
+    stages(&mut ax).await;
+    assert!(
+        contract_ids(&ax).await.is_empty(),
+        "{:?}",
+        contract_ids(&ax).await
+    );
+
+    ax.destroy().await.unwrap();
+}

@@ -435,6 +435,10 @@ async fn write_conversation(
 ) -> Result<(usize, usize), String> {
     let project = crate::context_cache::project_scope(root);
     let session = session_id(&conversation.uuid);
+    // A session deleted on purpose is not imported again.
+    if crate::session_registry::is_deleted_with(pool, &project, &session).await? {
+        return Ok((conversation.turns.len(), 0));
+    }
     let mut fresh = 0;
     for turn in &conversation.turns {
         let id = turn_id(&turn.id);

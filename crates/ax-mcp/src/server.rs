@@ -3611,7 +3611,9 @@ mod event_source_integration {
         sqlx::query_as(
             "SELECT tool, COALESCE(session_id, '') FROM mcp_call_log WHERE project = ? ORDER BY id",
         )
-        .bind(root.display().to_string())
+        .bind(ax_usage::project_key::project_key(
+            &root.display().to_string(),
+        ))
         .fetch_all(&pool().await)
         .await
         .unwrap_or_default()

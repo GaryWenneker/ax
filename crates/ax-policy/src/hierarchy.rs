@@ -4,8 +4,9 @@
 //! 1. `~/.ax/global_policy/` (company)
 //! 2. Workspace root `.ax/policy/` then `.agents/` (when `ax.json` has `members`)
 //! 3. Project / member `.ax/policy/` (legacy) then `.agents/`
-//! 4. Project `.ax/policy-inactive/` (disabled items, local only)
-//! 5. `~/.ax/private_policy/` (private user)
+//! 4. `~/.ax/private_policy/` (private user)
+//! 5. Project `.ax/policy-inactive/` (items disabled in this project, local only;
+//!    a company or private-user rule disabled here gets a copy in this layer)
 //! 6. `<project>/.ax/policy-private/` (private project)
 
 use std::path::{Path, PathBuf};
@@ -85,13 +86,6 @@ pub fn policy_layers(project_root: &Path) -> Vec<PolicyLayer> {
     }
     push_root_layers(&mut layers, &roots, PolicyScope::Project);
 
-    let inactive = crate::agents_share::inactive_dir(project_root);
-    if inactive.is_dir() {
-        let mut layer = PolicyLayer::builtin(inactive, PolicyScope::Project);
-        layer.preserve_item_scope = true;
-        layers.push(layer);
-    }
-
     if let Some(home) = &home {
         let private_user = home.join(".ax").join("private_policy");
         if private_user.is_dir() {
@@ -99,6 +93,15 @@ pub fn policy_layers(project_root: &Path) -> Vec<PolicyLayer> {
         }
     }
     push_root_layers(&mut layers, &roots, PolicyScope::PrivateUser);
+
+    // After every layer shared with other projects (company, workspace, project,
+    // private user), so a rule disabled in this project stays off here and only here.
+    let inactive = crate::agents_share::inactive_dir(project_root);
+    if inactive.is_dir() {
+        let mut layer = PolicyLayer::builtin(inactive, PolicyScope::Project);
+        layer.preserve_item_scope = true;
+        layers.push(layer);
+    }
 
     let private_project = project_root.join(".ax").join("policy-private");
     if private_project.is_dir() {

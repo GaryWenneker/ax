@@ -538,10 +538,14 @@ fn insert_is_retryable(err: &str) -> bool {
 async fn record_mcp_call_once(record: &McpCallRecord) -> Result<(), String> {
     let pool = open_pool().await.map_err(|e| e.to_string())?;
     let now = chrono::Utc::now().timestamp_millis();
+    // One key per project: a plain Windows root (`C:\x`) is stored in the
+    // verbatim form (`\\?\C:\x`) that `project_scope` gives.
+    let project = record
+        .project
+        .as_deref()
+        .map(crate::project_key::project_key);
     let origin = match record.follow_up.as_ref() {
-        Some(follow_up) => {
-            find_origin_call(&pool, record.project.as_deref(), follow_up, None).await
-        }
+        Some(follow_up) => find_origin_call(&pool, project.as_deref(), follow_up, None).await,
         None => None,
     };
     sqlx::query(
@@ -554,7 +558,7 @@ async fn record_mcp_call_once(record: &McpCallRecord) -> Result<(), String> {
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&record.tool)
-    .bind(&record.project)
+    .bind(&project)
     .bind(record.response_chars)
     // What was sent, also for an internal call (ax-admin's own, flagged
     // `internal`): totals leave internal rows out by that flag.
@@ -596,7 +600,7 @@ async fn record_mcp_call_once(record: &McpCallRecord) -> Result<(), String> {
     .map_err(|e| e.to_string())?;
     // The savings estimate of this call used the file-token cache.
     crate::tokenizer::flush_token_cache_counters(&pool).await;
-    if let Some(project) = record.project.as_deref() {
+    if let Some(project) = project.as_deref() {
         crate::retention::maybe_prune_call_log(&pool, project).await;
     }
     Ok(())
@@ -729,6 +733,7 @@ pub async fn mcp_call_noise(
     tool: Option<&str>,
     session: Option<&str>,
 ) -> Result<McpCallNoise, String> {
+    let project = crate::project_key::project_key(project);
     let pool = open_pool().await.map_err(|e| e.to_string())?;
     let (average, calls): (Option<f64>, i64) = sqlx::query_as(
         "SELECT AVG(noise_ratio), COUNT(noise_ratio) FROM mcp_call_log
@@ -801,6 +806,7 @@ pub async fn mcp_call_count(
     session: Option<&str>,
     outcome: Option<&str>,
 ) -> Result<i64, String> {
+    let project = crate::project_key::project_key(project);
     let pool = open_pool().await.map_err(|e| e.to_string())?;
     let (count,): (i64,) = sqlx::query_as(
         "SELECT COUNT(*) FROM mcp_call_log
@@ -856,6 +862,7 @@ async fn query_mcp_calls_where(
     outcome: Option<&str>,
 ) -> Result<Vec<McpCallLogEntry>, String> {
     use sqlx::Row as _;
+    let project = crate::project_key::project_key(project);
     let pool = open_pool().await.map_err(|e| e.to_string())?;
     let rows = sqlx::query(
         "SELECT id, created_at, tool, transport, ok, duration_ms, response_chars, response_tokens_est,
@@ -870,7 +877,7 @@ async fn query_mcp_calls_where(
                         ELSE COALESCE(counterfactual_tokens_est, 0) - COALESCE(response_tokens_est, 0) END) > 0))
          ORDER BY id DESC LIMIT ?4 OFFSET ?7",
     )
-    .bind(project)
+    .bind(&project)
     .bind(before)
     .bind(tool)
     .bind(mcp_call_log_limit(limit))
@@ -921,7 +928,7 @@ async fn query_mcp_calls_where(
         })
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
-    link_call_log_entries(&pool, project, &mut entries, &full_previews).await;
+    link_call_log_entries(&pool, &project, &mut entries, &full_previews).await;
     Ok(entries)
 }
 
@@ -4528,6 +4535,40 @@ mod tests {
             follow_up: None,
             noise_ratio: None,
             inject_items: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_verbatim_and_a_plain_root_log_under_one_project() {
+        let _env = UsageDbEnv::new().await;
+        for project in [r"\\?\C:\dev\site", r"C:\dev\site"] {
+            let mut record = sample_record();
+            record.project = Some(project.into());
+            record_mcp_call(record).await.unwrap();
+        }
+        let pool = open_pool().await.unwrap();
+        let projects: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT project FROM mcp_call_log WHERE project IS NOT NULL",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(projects, vec![r"\\?\C:\dev\site".to_string()]);
+        for reader in [r"C:\dev\site", r"\\?\C:\dev\site"] {
+            assert_eq!(
+                mcp_call_count(reader, None, None, None, None)
+                    .await
+                    .unwrap(),
+                2,
+                "{reader}"
+            );
+            assert_eq!(
+                recent_mcp_calls(reader, None, None, None, None)
+                    .await
+                    .unwrap()
+                    .len(),
+                2
+            );
         }
     }
 

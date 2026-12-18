@@ -594,7 +594,9 @@ Lists the sessions of this project, opens one, ends or resumes one, and checks o
 | `get` | `id` | `{ session: { id, objective, facts, files, symbols, decisions, openQuestions, updatedAt, agent?, model?, turnCount? }, memories: [memory rows], calls: [{ tool, at, ok, durationMs? }], turns: [{ id, number, startedAt, endedAt?, summary?, status, calls, tools: [{ tool, count }], memories: [{ id, kind, title }], contextTokens? }], context: { totalTokens, calls, shortenedCalls, parts: [{ id, label, tokens, calls, tools: [{ tool, tokens, calls }] }] } }` |
 | `end` / `resume` | `id` | Marks the session `completed` or `active` again. Idempotent; notes, turns and memories stay |
 | `doctor` | none | `{ findings: [{ kind, severity, sessionId, turnId?, detail, action? }], actions, … }`: what the registry misses compared with older records. Writes nothing |
-| `repair` | `dryRun` (optional) | Backs up this project's registry rows, registers missing sessions and turns with their original times, and checks again (`remaining`). `dryRun: true` only lists the changes |
+| `repair` | `dryRun`, `closeStale`, `dropDangling` (all optional) | Backs up this project's registry rows, registers missing sessions and turns with their original times, and checks again (`remaining`). `dryRun: true` only lists the changes. `closeStale: true` also marks CLI turns open for more than 6 hours `failed` (`interrupted-turn`, action `failStaleTurn`); `dropDangling: true` also clears a finished turn's reference to a memory that is gone from the vault (`turn-memory-missing`, action `dropDanglingMemory`) |
+| `delete` | `id` | Removes the session and its turns from the registry and leaves a tombstone: `list`, `get`, `doctor`, `repair`, the history imports and the chat's next call skip the id from then on. Call log and memories stay. `{ deleted: true, registered }` (`registered: false` when only the tombstone was written) |
+| `undelete` | `id` | Removes the tombstone, so the session can be registered and repaired again. `{ undeleted }` |
 | `context` | `id`, `until` (optional, Unix milliseconds) | `{ context, until }`: the same `context` as `get`, counted only over the calls up to and including the second of `until`, for example a call's `at` from `ax_logs`; without `until`, over the whole session. ax-admin's Call log shows it for an open call |
 
 A `list` row and `get`'s `session` carry `openLink` and `openIde` when the chat can be opened in the IDE it ran in: a GitHub Copilot chat of the VS Code Agents window (it ran in `~/.copilot/chats/<chat id>`) opens with `vscode://agents/agent-host-session/ahp-session/<chat id>`. Other agents (Claude Code, Cursor, Codex, Gemini, the VS Code Copilot Chat panel) have no documented link that opens one chat, so their sessions have no `openLink`. AX Admin shows it as an open icon beside the session badge.
@@ -609,6 +611,9 @@ A `list` row and `get`'s `session` carry `openLink` and `openIde` when the chat 
 ax_sessions({ "action": "list", "limit": 20 })
 ax_sessions({ "action": "list", "status": "completed", "source": "cli" })
 ax_sessions({ "action": "repair", "dryRun": true })
+ax_sessions({ "action": "repair", "closeStale": true, "dropDangling": true, "dryRun": true })
+ax_sessions({ "action": "delete", "id": "probe-session-1" })
+ax_sessions({ "action": "undelete", "id": "probe-session-1" })
 ax_sessions({ "action": "get", "id": "axs_0123456789abcdef" })
 ax_sessions({ "action": "context", "id": "axs_0123456789abcdef", "until": 1764491487000 })
 ```

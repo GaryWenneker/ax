@@ -175,6 +175,104 @@ pub fn is_pid_alive(pid: u32) -> bool {
     }
 }
 
+/// When `pid` started, in milliseconds since the Unix epoch. `None` when the
+/// process does not exist or the platform does not say. Linux reports whole
+/// seconds of boot time, so the value can be up to one second early.
+///
+/// A registry that stores a pid with the time it saw the process uses this to
+/// tell a reused pid from the process it recorded: a process that started
+/// after the row was written is not the one the row names.
+pub fn process_start_time_ms(pid: u32) -> Option<u64> {
+    if pid == 0 {
+        return None;
+    }
+    process_start_time_ms_os(pid)
+}
+
+#[cfg(target_os = "macos")]
+fn process_start_time_ms_os(pid: u32) -> Option<u64> {
+    let pid = libc::c_int::try_from(pid).ok()?;
+    // SAFETY: proc_bsdinfo is plain old data; zeroed is a valid value.
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    // SAFETY: the buffer is a proc_bsdinfo of exactly `size` bytes.
+    let written = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            (&mut info as *mut libc::proc_bsdinfo).cast(),
+            size,
+        )
+    };
+    if written != size {
+        return None;
+    }
+    Some(info.pbi_start_tvsec * 1000 + info.pbi_start_tvusec / 1000)
+}
+
+#[cfg(target_os = "linux")]
+fn process_start_time_ms_os(pid: u32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let boot = std::fs::read_to_string("/proc/stat").ok()?;
+    // SAFETY: sysconf has no preconditions.
+    let ticks_per_sec = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    linux_start_time_ms(&stat, &boot, u64::try_from(ticks_per_sec).ok()?)
+}
+
+/// Start time from `/proc/<pid>/stat` (field 22, clock ticks after boot) and
+/// the `btime` line of `/proc/stat` (boot time, seconds since the epoch).
+#[cfg(any(target_os = "linux", test))]
+fn linux_start_time_ms(stat: &str, proc_stat: &str, ticks_per_sec: u64) -> Option<u64> {
+    if ticks_per_sec == 0 {
+        return None;
+    }
+    // The command name (field 2) may hold spaces and parentheses; the fields
+    // after the last ')' start at field 3.
+    let after_comm = &stat[stat.rfind(')')? + 1..];
+    let start_ticks: u64 = after_comm.split_whitespace().nth(19)?.parse().ok()?;
+    let boot_secs: u64 = proc_stat
+        .lines()
+        .find_map(|line| line.strip_prefix("btime "))?
+        .trim()
+        .parse()
+        .ok()?;
+    Some(boot_secs * 1000 + start_ticks * 1000 / ticks_per_sec)
+}
+
+#[cfg(windows)]
+fn process_start_time_ms_os(pid: u32) -> Option<u64> {
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
+    use windows_sys::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    // SAFETY: OpenProcess returns null on failure; the handle is closed below.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return None;
+    }
+    let zero = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
+    // SAFETY: the handle is valid and every out pointer is a FILETIME.
+    let ok = unsafe { GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user) };
+    // SAFETY: the handle came from OpenProcess and is closed once.
+    unsafe { CloseHandle(handle) };
+    if ok == 0 {
+        return None;
+    }
+    let ticks = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
+    // FILETIME counts 100 ns since 1601-01-01; the Unix epoch is 11644473600 s later.
+    (ticks / 10_000).checked_sub(11_644_473_600_000)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+fn process_start_time_ms_os(_pid: u32) -> Option<u64> {
+    None
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileHolder {
     pub pid: u32,
@@ -392,6 +490,36 @@ mod tests {
     #[test]
     fn dead_pid_is_not_alive() {
         assert!(!is_pid_alive(999_999_999));
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    #[test]
+    fn own_start_time_is_in_the_past_and_recent() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let start = super::process_start_time_ms(std::process::id()).expect("own start time");
+        assert!(start <= now + 1000, "start {start} is after now {now}");
+        assert!(
+            now - start < 24 * 3600 * 1000,
+            "test process started a day ago"
+        );
+        assert_eq!(super::process_start_time_ms(999_999_999), None);
+        assert_eq!(super::process_start_time_ms(0), None);
+    }
+
+    #[test]
+    fn linux_stat_start_time_skips_a_command_with_spaces_and_parens() {
+        // Field 22 (starttime) is 500 ticks; the name holds ") (".
+        let stat = "123 (a) (b c) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 500 99 100";
+        let proc_stat = "cpu  1 2 3\nbtime 1700000000\nprocesses 5\n";
+        assert_eq!(
+            super::linux_start_time_ms(stat, proc_stat, 100),
+            Some(1_700_000_000_000 + 5_000)
+        );
+        assert_eq!(super::linux_start_time_ms(stat, "cpu 1\n", 100), None);
+        assert_eq!(super::linux_start_time_ms(stat, proc_stat, 0), None);
     }
 
     #[test]

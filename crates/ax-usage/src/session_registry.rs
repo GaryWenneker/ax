@@ -320,17 +320,14 @@ pub(crate) async fn register_session_with(
     input: RegisterSession,
 ) -> Result<SessionRecord, String> {
     let id = checked_session_id(&input.session_id)?.to_string();
+    if is_deleted_with(pool, project, &id).await? {
+        return Err(deleted_message(&id));
+    }
     let at = input.at_ms.unwrap_or_else(now_ms);
     let touched = now_ms().max(at);
     let source = non_empty(Some(input.source)).unwrap_or_else(|| "cli".into());
     let origin = non_empty(input.origin).unwrap_or_else(|| "registered".into());
     let title = non_empty(input.title).map(|t| clip_line(&t, TITLE_MAX_CHARS));
-    // A session registered again after `ax sessions delete` is a session again.
-    let _ = sqlx::query("DELETE FROM ax_session_deleted WHERE project_id = ?1 AND session_id = ?2")
-        .bind(project)
-        .bind(&id)
-        .execute(pool)
-        .await;
     sqlx::query(
         "INSERT INTO ax_session (project_id, session_id, status, source, agent, external_chat_id,
                                  title, parent_session_id, origin, created_at_ms, updated_at_ms)
@@ -1015,9 +1012,22 @@ pub async fn last_turn_started(root: &Path) -> Option<i64> {
 }
 
 /// Removes a session and its turns from this project's registry. The call
-/// log and memories it wrote stay, and the session is marked as deleted so
-/// those leftovers no longer list it. Returns whether the session existed.
+/// log and memories it wrote stay, and the session is marked as deleted
+/// (`ax_session_deleted`) so those leftovers no longer list it: registering,
+/// importing, listing and `ax sessions doctor` skip the id until `ax sessions
+/// undelete`. Returns whether a registered session was removed; an id that only
+/// lives in older stores is still marked, so it drops out of the list too.
 pub async fn delete_session(root: &Path, session_id: &str) -> Result<bool, String> {
+    remove_session(root, session_id, true).await
+}
+
+/// Remove a session's registry row and turns without a tombstone, so the same
+/// id may be registered again (a test session whose id is reused).
+pub async fn remove_session_rows(root: &Path, session_id: &str) -> Result<bool, String> {
+    remove_session(root, session_id, false).await
+}
+
+async fn remove_session(root: &Path, session_id: &str, tombstone: bool) -> Result<bool, String> {
     let id = checked_session_id(session_id)?;
     let pool = crate::project_store::open_project_pool(root)
         .await
@@ -1037,18 +1047,48 @@ pub async fn delete_session(root: &Path, session_id: &str) -> Result<bool, Strin
         .await
         .map_err(|e| e.to_string())?
         .rows_affected();
-    sqlx::query(
-        "INSERT INTO ax_session_deleted (project_id, session_id, deleted_at_ms) VALUES (?1, ?2, ?3)
-         ON CONFLICT(project_id, session_id) DO UPDATE SET deleted_at_ms = excluded.deleted_at_ms",
-    )
-    .bind(&project)
-    .bind(id)
-    .bind(now_ms())
-    .execute(&mut *tx)
-    .await
-    .map_err(|e| e.to_string())?;
+    if tombstone {
+        sqlx::query(
+            "INSERT INTO ax_session_deleted (project_id, session_id, deleted_at_ms) VALUES (?1, ?2, ?3)
+             ON CONFLICT(project_id, session_id) DO UPDATE SET deleted_at_ms = excluded.deleted_at_ms",
+        )
+        .bind(&project)
+        .bind(id)
+        .bind(now_ms())
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
     tx.commit().await.map_err(|e| e.to_string())?;
     Ok(removed > 0)
+}
+
+/// Remove the tombstone of a deleted session, so it can be registered,
+/// imported and repaired again. Turns removed by the delete do not come back by
+/// themselves; `ax sessions repair` recovers what older stores still hold.
+/// Returns whether the session was deleted.
+pub async fn undelete_session(root: &Path, session_id: &str) -> Result<bool, String> {
+    let id = checked_session_id(session_id)?;
+    let pool = crate::project_store::open_project_pool(root)
+        .await
+        .map_err(|e| e.to_string())?;
+    let removed =
+        sqlx::query("DELETE FROM ax_session_deleted WHERE project_id = ?1 AND session_id = ?2")
+            .bind(project_scope(root))
+            .bind(id)
+            .execute(&pool)
+            .await
+            .map_err(|e| e.to_string())?
+            .rows_affected();
+    Ok(removed > 0)
+}
+
+/// Whether `session_id` was deleted on purpose in this project.
+pub async fn is_session_deleted(root: &Path, session_id: &str) -> Result<bool, String> {
+    let pool = crate::project_store::open_project_pool(root)
+        .await
+        .map_err(|e| e.to_string())?;
+    is_deleted_with(&pool, &project_scope(root), session_id).await
 }
 
 /// The sessions removed with `ax sessions delete` and not registered since.
@@ -1067,6 +1107,26 @@ pub async fn deleted_sessions(root: &Path) -> std::collections::HashSet<String> 
     .unwrap_or_default()
     .into_iter()
     .collect()
+}
+
+pub(crate) async fn is_deleted_with(
+    pool: &SqlitePool,
+    project: &str,
+    session_id: &str,
+) -> Result<bool, String> {
+    let found: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM ax_session_deleted WHERE project_id = ?1 AND session_id = ?2",
+    )
+    .bind(project)
+    .bind(session_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(found.is_some())
+}
+
+pub(crate) fn deleted_message(id: &str) -> String {
+    format!("session {id} was deleted; ax sessions undelete {id} restores it")
 }
 
 #[cfg(test)]

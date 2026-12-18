@@ -1882,12 +1882,30 @@ enum SessionsCommands {
     Repair {
         #[arg(long = "dry-run", help = "Show what would change without writing")]
         dry_run: bool,
+        #[arg(
+            long = "close-stale",
+            help = "Also fail CLI turns left open for more than 6 hours (interrupted-turn)"
+        )]
+        close_stale: bool,
+        #[arg(
+            long = "drop-dangling",
+            help = "Also clear finished turns' references to memories that are gone (turn-memory-missing)"
+        )]
+        drop_dangling: bool,
         #[arg(long)]
         json: bool,
     },
     /// Remove a session and its turns from this project (test or stray sessions).
-    /// The call log and memories it wrote stay.
+    /// The call log and memories it wrote stay. A tombstone keeps it deleted:
+    /// activity, doctor, imports and the chat's next call do not bring it back.
     Delete {
+        id: String,
+        #[arg(long)]
+        path: Option<String>,
+    },
+    /// Remove the tombstone of a deleted session, so it can be registered and
+    /// repaired again
+    Undelete {
         id: String,
         #[arg(long)]
         path: Option<String>,
@@ -3470,17 +3488,50 @@ async fn async_main() {
             SessionsCommands::Doctor { json } => {
                 commands::memory_manage::run_sessions_recovery("doctor", false, json).await
             }
-            SessionsCommands::Repair { dry_run, json } => {
-                commands::memory_manage::run_sessions_recovery("repair", dry_run, json).await
+            SessionsCommands::Repair {
+                dry_run,
+                close_stale,
+                drop_dangling,
+                json,
+            } => {
+                commands::memory_manage::run_sessions_repair(
+                    dry_run,
+                    close_stale,
+                    drop_dangling,
+                    json,
+                )
+                .await
             }
             SessionsCommands::Delete { id, path } => {
                 let root = commands::resolve_project_root(path);
-                match ax_usage::delete_session(&root, &id).await {
+                match ax_usage::is_session_deleted(&root, &id).await {
+                    Ok(true) => Err(format!(
+                        "session {id} is already deleted (undo: ax sessions undelete {id})"
+                    )),
+                    Err(error) => Err(error),
+                    Ok(false) => match ax_usage::delete_session(&root, &id).await {
                     Ok(true) => {
-                        println!("session {id} deleted");
+                        println!("session {id} deleted (undo: ax sessions undelete {id})");
                         Ok(())
                     }
-                    Ok(false) => Err(format!("session not found in this project: {id}")),
+                    Ok(false) => {
+                        println!(
+                            "session {id} is not registered in this project; it is marked deleted so older records do not bring it back (undo: ax sessions undelete {id})"
+                        );
+                        Ok(())
+                    }
+                    Err(error) => Err(error),
+                    },
+                }
+            }
+            SessionsCommands::Undelete { id, path } => {
+                let root = commands::resolve_project_root(path);
+                match ax_usage::undelete_session(&root, &id).await {
+                    Ok(true) => {
+                        println!("session {id} is no longer deleted; ax sessions repair recovers what older records hold of it");
+                        Ok(())
+                    }
+                    Ok(false) => Err(format!("session {id} was not deleted in this project")),
                     Err(error) => Err(error),
                 }
             }

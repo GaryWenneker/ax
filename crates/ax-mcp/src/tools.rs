@@ -3648,7 +3648,12 @@ async fn register_chat_session(root: &Path, params: &Value) {
         ..ax_usage::RegisterSession::default()
     };
     if let Err(error) = ax_usage::register_session(root, input).await {
-        tracing::warn!("session registry: {id} not registered ({error})");
+        // A deleted session stays deleted; its next call is not a failure.
+        if error.contains("was deleted") {
+            tracing::debug!("session registry: {error}");
+        } else {
+            tracing::warn!("session registry: {id} not registered ({error})");
+        }
     }
 }
 
@@ -7989,7 +7994,7 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             let registered = ax_usage::get_session(&root, &id).await?;
             if registered.is_none() && ax_usage::deleted_sessions(&root).await.contains(&id) {
                 return Err(format!(
-                    "session not found in this project: {id}. It was removed with ax sessions delete."
+                    "session not found in this project: {id}. It was removed with ax sessions delete; ax sessions undelete {id} restores it."
                 ));
             }
             let registry_turns = if registered.is_some() {
@@ -8204,12 +8209,48 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
         }
         "doctor" => recovery_json(&ax_usage::session_doctor(&root, Some(pool)).await?),
         "repair" => {
-            let dry_run = params
-                .get("dryRun")
-                .or_else(|| params.get("dry_run"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            recovery_json(&ax_usage::session_repair(&root, Some(pool), dry_run).await?)
+            let flag = |camel: &str, snake: &str| {
+                params
+                    .get(camel)
+                    .or_else(|| params.get(snake))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+            };
+            let options = ax_usage::RepairOptions {
+                dry_run: flag("dryRun", "dry_run"),
+                close_stale: flag("closeStale", "close_stale"),
+                drop_dangling: flag("dropDangling", "drop_dangling"),
+            };
+            recovery_json(&ax_usage::session_repair_with_options(&root, Some(pool), options).await?)
+        }
+        "delete" | "undelete" => {
+            let id = params
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or("id is required")?;
+            let id = session_id_checked(id)?.to_string();
+            if action == "delete" {
+                if ax_usage::is_session_deleted(&root, &id).await? {
+                    return Err(format!(
+                        "session {id} is already deleted (undo: action undelete)"
+                    ));
+                }
+                let removed = ax_usage::delete_session(&root, &id).await?;
+                let text = if removed {
+                    format!("Session {id} deleted. Its call log and memories stay; ax sessions undelete {id} lets it be registered again.")
+                } else {
+                    format!("Session {id} is not registered in this project; it is marked deleted so older stores do not bring it back.")
+                };
+                Ok(json!({ "text": text, "id": id, "deleted": true, "registered": removed }))
+            } else {
+                let was = ax_usage::undelete_session(&root, &id).await?;
+                let text = if was {
+                    format!("Session {id} is no longer deleted. ax sessions repair recovers what older stores hold of it.")
+                } else {
+                    format!("Session {id} was not deleted.")
+                };
+                Ok(json!({ "text": text, "id": id, "undeleted": was }))
+            }
         }
         "context" => {
             let id = params
@@ -8243,7 +8284,7 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             Ok(session_context_until_json(&calls, until))
         }
         other => Err(format!(
-            "unknown action {other}: use list, get, context, end, resume, doctor or repair"
+            "unknown action {other}: use list, get, context, end, resume, doctor, repair, delete or undelete"
         )),
     }
 }

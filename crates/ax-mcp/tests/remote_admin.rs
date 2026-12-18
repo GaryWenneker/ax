@@ -6118,7 +6118,7 @@ async fn activity(root: &std::path::Path, tool: &str) -> (i64, i64, usize) {
         "SELECT COUNT(*) FROM mcp_call_log WHERE tool = ?1 AND (project = ?2 OR project = ?3)",
     )
     .bind(tool)
-    .bind(root.display().to_string())
+    .bind(ax_usage::project_key(&root.display().to_string()))
     .bind(&scope)
     .fetch_one(&pool)
     .await
