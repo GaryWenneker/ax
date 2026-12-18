@@ -88,6 +88,20 @@ export function windowOf(layout: Layout, scrollTop: number, viewport: number, ov
   return { start, end, before, after, scrollHeight };
 }
 
+/**
+ * The layout of a list of rows alike with one row kept at its measured height
+ * (`px`): the open call of the Call log. Without it a row taller than the
+ * overscan, such as a call whose details hold a long prompt, would leave the
+ * window while the view is still inside it, and unmount under the reader.
+ */
+export function keptLayout(layout: Layout, keep: number | null | undefined, px: number | null | undefined): Layout {
+  if (keep === null || keep === undefined || px === null || px === undefined) return layout;
+  if (keep < 0 || keep >= layout.count || Math.abs(px - layout.estimate) <= 0.5) return layout;
+  const sizes = new Map(layout.sizes ?? []);
+  sizes.set(keep, px);
+  return { ...layout, sizes };
+}
+
 /** The scroll position that shows row `index` at the top of the view (`align` 'start'), or just in view ('nearest'). */
 export function scrollFor(layout: Layout, index: number, scrollTop: number, viewport: number, align: 'start' | 'nearest' = 'nearest', max = MAX_SCROLL_PX): number {
   const full = heightOf(layout);
@@ -194,6 +208,36 @@ export class RangeCache<T> {
   get size(): number {
     return this.pages.size;
   }
+
+  /** The pages held, in order. */
+  heldPages(): number[] {
+    return [...this.pages.keys()].sort((a, b) => a - b);
+  }
+
+  /** Forget one page: it is read again when it comes into view. */
+  drop(page: number): void {
+    this.pages.delete(page);
+    this.loading.delete(page);
+  }
+}
+
+/**
+ * What a live refresh does with the pages of a list it holds: the pages at or
+ * after `from` (the ones its seed does not cover) near the rows in view are read
+ * again in place, so their rows stay on screen until the new ones arrive; the
+ * pages further away are dropped and read again when they come back into view.
+ * History uses it for the older weeks it loaded while scrolling (F-032).
+ */
+export function refreshPlan(held: readonly number[], range: { start: number; end: number } | null, pageSize: number, from = 0): { reread: number[]; drop: number[] } {
+  const reread: number[] = [];
+  const drop: number[] = [];
+  const first = range ? Math.floor(range.start / pageSize) - 1 : -1;
+  const last = range ? Math.floor(Math.max(range.start, range.end - 1) / pageSize) + 1 : -1;
+  for (const page of held) {
+    if (page < from) continue;
+    if (range && page >= first && page <= last) reread.push(page); else drop.push(page);
+  }
+  return { reread, drop };
 }
 
 /**

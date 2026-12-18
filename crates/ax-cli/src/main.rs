@@ -335,11 +335,19 @@ enum Commands {
     /// `ax history import <export.zip|conversations.json>` imports a claude.ai data export.
     /// `ax history unassigned` lists the chats that name no project;
     /// `ax history assign <id> [--project <root>] [--dry-run]` writes one into a project.
+    /// `ax history default-project [<folder>|--clear]` sets where chats without a project go;
+    /// `ax history coverage` shows per vendor the chats in History, parked, and the last import.
     History {
         query: Option<String>,
-        /// With `import`: the claude.ai export (zip or conversations.json). With `assign`: the chat id
+        /// With `import`: the claude.ai export (zip or conversations.json). With `assign`: the chat id.
+        /// With `default-project`: the project folder
         #[arg(value_name = "EXPORT")]
         export: Option<std::path::PathBuf>,
+        #[arg(
+            long,
+            help = "With default-project: unset it, so chats without a project are parked again"
+        )]
+        clear: bool,
         #[arg(
             long,
             help = "With import: put every conversation of the export into this project"
@@ -3217,8 +3225,13 @@ async fn async_main() {
             id,
             depth,
             json,
+            clear,
         }) => {
-            if query.as_deref() == Some("unassigned") {
+            if query.as_deref() == Some("default-project") {
+                commands::memory::run_history_default_project(export, clear, json)
+            } else if query.as_deref() == Some("coverage") {
+                commands::memory::run_history_coverage(json).await
+            } else if query.as_deref() == Some("unassigned") {
                 commands::memory::run_history_unassigned(json).await
             } else if query.as_deref() == Some("assign") {
                 match export {

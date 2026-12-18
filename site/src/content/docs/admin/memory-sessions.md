@@ -13,6 +13,10 @@ Each session with its objective, agent, model, decisions, open questions and fil
 
 ![The Sessions page](/screenshots/ax-admin-page-memory-sessions.png)
 
+## Open a chat in its IDE
+
+Where the agent has a link that opens one chat, the session badge has an open icon beside it. Today that is a GitHub Copilot chat of the VS Code Agents window: the icon opens it in VS Code. Sessions of other agents show the badge without a link. History shows the same icon on a chat.
+
 ## From a call to its session
 
 The call log jumps to the session a call belongs to, with its calls and memories.

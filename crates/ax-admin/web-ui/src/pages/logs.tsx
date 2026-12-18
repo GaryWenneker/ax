@@ -89,7 +89,11 @@ export function LogsPage({ pages }: { pages: readonly PageId[] }) {
   });
   atTop.current = source.atTop;
   const count = source.total ?? 0;
-  const win = useVirtualWindow({ count, estimate: ROW_PX, measure: 'rows', onRange: source.request, resetKey: list });
+  // The open call stays in the window while any of it is in view, however tall its details are (F-023).
+  const openIndex = useMemo(() => (open === null ? null : source.loaded().find((r) => r.row.id === open)?.index ?? null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [open, source.version, source.key]);
+  const win = useVirtualWindow({ count, estimate: ROW_PX, measure: 'rows', onRange: source.request, resetKey: list, keep: openIndex });
   /** The newest calls: what the numbers above the list and the first open call are read from. */
   const head = useMemo(() => (session ? callsOfSession(page?.entries ?? [], session) : page?.entries ?? []), [page, session]);
   /** The environment records no session per call, so a session cannot be followed here. */
@@ -261,15 +265,15 @@ export function LogsPage({ pages }: { pages: readonly PageId[] }) {
                 <thead>
                   <tr>
                     <th scope="col" className="log-c-state"><span className="sr-only">Result</span></th>
-                    <th scope="col">Time</th>
-                    <th scope="col">Tool</th>
-                    {showSession && <th scope="col">Session</th>}
-                    <th scope="col">Transport</th>
+                    <th scope="col" className="log-c-time">Time</th>
+                    <th scope="col" className="log-c-tool">Tool</th>
+                    {showSession && <th scope="col" className="log-c-session">Session</th>}
+                    <th scope="col" className="log-c-transport">Transport</th>
                     <th scope="col" className="log-c-dur">Duration</th>
-                    <th scope="col" className="num">Tokens</th>
-                    <th scope="col" className="num">Chars</th>
-                    <th scope="col" className="num">Saved</th>
-                    <th scope="col" className="num">Files avoided</th>
+                    <th scope="col" className="num log-c-num">Tokens</th>
+                    <th scope="col" className="num log-c-num">Chars</th>
+                    <th scope="col" className="num log-c-num">Saved</th>
+                    <th scope="col" className="num log-c-files">Files avoided</th>
                     <th scope="col" className="log-c-open"><span className="sr-only">Details</span></th>
                   </tr>
                 </thead>

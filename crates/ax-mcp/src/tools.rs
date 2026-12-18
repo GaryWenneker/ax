@@ -3214,6 +3214,16 @@ async fn chat_history_blocks(
     if let Some(period) = period_answer(ax, &spoken, now).await {
         return (Some(period), blocks);
     }
+    // Many chats that name no project wait under Unassigned: History misses them (F-039).
+    if let Some(warning) =
+        ax_usage::chat_sources::parked_warning(ax_usage::chat_sources::parked_total_here().await)
+    {
+        blocks.push(ax_usage::ContextBlock {
+            id: "history:parked".into(),
+            class: ax_usage::ContextClass::Optional,
+            text: format!("<ax_history_parked>{warning}</ax_history_parked>"),
+        });
+    }
     let current = chat_of(params);
     let hits = ax_usage::work_overview::chat_hits(None, &spoken, None, None, 6)
         .await
@@ -4562,10 +4572,83 @@ async fn history_import_tool(ax: &Ax, action: &str, params: &Value) -> Result<Va
             };
             Ok(json!({ "text": text, "turns": turns }))
         }
+        "default_project" => history_default_project(params),
+        "coverage" => history_coverage().await,
         other => Err(format!(
-            "unknown ax_history action {other:?}: use sources, import, import_status, unassigned, assign or drop"
+            "unknown ax_history action {other:?}: use sources, import, import_status, unassigned, assign, drop, default_project or coverage"
         )),
     }
+}
+
+/// `ax_history action=default_project`: the project chats that name none go to
+/// (F-039). `path` sets it, `clear: true` clears it, neither shows it. Same
+/// fields as `ax history default-project --json`.
+pub fn history_default_project(params: &Value) -> Result<Value, String> {
+    use ax_usage::chat_sources::default_project as dp;
+    let path = params
+        .get("path")
+        .or_else(|| params.get("project"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|p| !p.is_empty());
+    let clear = params.get("clear").and_then(Value::as_bool) == Some(true);
+    let changed = if clear {
+        dp::set(None)?;
+        true
+    } else if let Some(path) = path {
+        dp::set(Some(std::path::Path::new(path)))?;
+        true
+    } else {
+        false
+    };
+    let config = ax_usage::global_config_path();
+    let set = config.as_deref().and_then(dp::raw_from);
+    let usable = dp::configured();
+    let text = match (&usable, &set) {
+        (Some(root), _) => format!(
+            "{}Chats that name no ax project go to {}.",
+            if changed { "Saved. " } else { "" },
+            root.display()
+        ),
+        (None, Some(raw)) => format!(
+            "The default project {raw} is no ax project (any more): chats that name no project are parked under Unassigned. Set another with path, or clear it."
+        ),
+        (None, None) => format!(
+            "{}No default project: chats that name no ax project are parked under Unassigned until assigned.",
+            if changed { "Cleared. " } else { "" }
+        ),
+    };
+    Ok(json!({
+        "defaultProject": usable.map(|p| p.display().to_string()),
+        "configured": set,
+        "config": config.map(|p| p.display().to_string()),
+        "changed": changed,
+        "text": text,
+    }))
+}
+
+/// `ax_history action=coverage`: per vendor, the chats in History, those parked
+/// under Unassigned and the last import (F-039). Same fields as
+/// `ax history coverage --json` and the `chat_import` check of `ax doctor`.
+pub async fn history_coverage() -> Result<Value, String> {
+    use ax_usage::chat_sources as cs;
+    let pool = ax_usage::open_pool().await.map_err(|e| e.to_string())?;
+    let rows = cs::coverage(&pool).await;
+    let parked = cs::parked_total(&pool).await;
+    let default = cs::default_project::configured();
+    let mut text = cs::format_coverage(&rows, default.as_deref());
+    let warning = cs::parked_warning(parked);
+    if let Some(w) = &warning {
+        text.push('\n');
+        text.push_str(w);
+    }
+    Ok(json!({
+        "vendors": rows,
+        "parkedTotal": parked,
+        "defaultProject": default.map(|p| p.display().to_string()),
+        "warning": warning,
+        "text": text,
+    }))
 }
 
 /// `ax_history` actions for the chats of the agents on this machine:
@@ -4670,6 +4753,8 @@ pub fn chat_import_options(
         dry_run,
         since_ms,
         project,
+        // A chat that names no project goes to the person's default project, when one is set.
+        default_project: ax_usage::chat_sources::default_project::configured(),
         ..Default::default()
     })
 }
@@ -7345,6 +7430,19 @@ async fn first_turn_memory_asks(
     out
 }
 
+/// `openLink` of a session row: the URL that opens its chat in the IDE, when the vendor
+/// has a known link scheme (F-038). Without one the row has no `openLink`.
+fn put_open_link(item: &mut Value, source_dir: Option<&str>) {
+    let agent = item
+        .get("agent")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    if let Some(link) = ax_usage::open_link::ide_open_link(agent.as_deref(), source_dir) {
+        item["openLink"] = json!(link.url);
+        item["openIde"] = json!(link.ide);
+    }
+}
+
 /// Registry fields shared by a list row and `get`.
 fn put_registry_fields(
     item: &mut Value,
@@ -7609,6 +7707,8 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             // Titles for sessions whose stored title is only an envelope (`<relay …>`):
             // the first turn with words of its own, else the earliest turn memory's ask.
             let first_asks = first_real_asks(&root, pool, &page_ids).await;
+            // The folder each chat ran in: a chat with a known IDE link scheme opens from its badge.
+            let chat_dirs = ax_usage::open_link::session_source_dirs(&root, &page_ids).await;
             for entry in page {
                 let ctx = entry.stored.map(|row| &row.context).unwrap_or(&empty);
                 let memories = memory_counts.get(&entry.id).copied().unwrap_or(0);
@@ -7674,6 +7774,7 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                     registered.is_some(),
                     links.get(&entry.id),
                 );
+                put_open_link(&mut item, chat_dirs.get(&entry.id).map(String::as_str));
                 // A provisional title: the first real ask of a recorded turn or turn memory,
                 // else the first prompt the MCP hook recorded. Never a tag.
                 if item.get("title").is_none() {
@@ -7868,6 +7969,9 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             let record = registered.as_ref().unwrap_or(&fallback);
             let links = session_spec_links(pool).await;
             put_registry_fields(&mut session, record, registered.is_some(), links.get(&id));
+            let chat_dirs =
+                ax_usage::open_link::session_source_dirs(&root, std::slice::from_ref(&id)).await;
+            put_open_link(&mut session, chat_dirs.get(&id).map(String::as_str));
             if session.get("title").is_none() {
                 let ids = [id.clone()];
                 let title = first_real_asks(&root, pool, &ids)
@@ -11494,5 +11598,43 @@ mod tests {
         )
         .await
         .is_err());
+    }
+}
+
+#[cfg(test)]
+mod history_default_project_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_default_project_and_the_coverage_are_read_and_set_through_ax_history() {
+        let _env = crate::test_env::exclusive().await;
+        let home = crate::test_env::process_home();
+        let project = home.join("notes");
+        std::fs::create_dir_all(project.join(".ax")).unwrap();
+        // Off until set: chats without a project are parked.
+        let shown = history_default_project(&json!({})).unwrap();
+        assert!(shown["defaultProject"].is_null(), "{shown}");
+        // A folder that is no ax project is refused.
+        let plain = home.join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        assert!(history_default_project(&json!({ "path": plain.display().to_string() })).is_err());
+        let set =
+            history_default_project(&json!({ "path": project.display().to_string() })).unwrap();
+        let expected = project.canonicalize().unwrap().display().to_string();
+        assert_eq!(set["defaultProject"], json!(expected), "{set}");
+        assert_eq!(set["changed"], json!(true));
+        let coverage = history_coverage().await.unwrap();
+        assert!(
+            coverage["vendors"]
+                .as_array()
+                .is_some_and(|v| !v.is_empty()),
+            "{coverage}"
+        );
+        assert_eq!(coverage["defaultProject"], json!(expected));
+        assert!(coverage["warning"].is_null());
+        let cleared = history_default_project(&json!({ "clear": true })).unwrap();
+        assert!(cleared["defaultProject"].is_null(), "{cleared}");
+        let options = chat_import_options(Some("all"), true, None, None, 0).unwrap();
+        assert_eq!(options.default_project, None);
     }
 }
