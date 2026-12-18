@@ -18,7 +18,7 @@ What colleagues share reaches you by three routes:
 | Client | Agents | Skills | Rules |
 |---|---|---|---|
 | Claude Code | `.claude/agents/*.md` | `.claude/skills/<name>/SKILL.md` | |
-| GitHub Copilot | `.github/agents/*.agent.md` | | `.github/copilot-instructions.md`, `.github/instructions/*.instructions.md` |
+| GitHub Copilot | `.github/agents/*.agent.md` | `.github/skills/<name>/SKILL.md` | `.github/copilot-instructions.md`, `.github/instructions/*.instructions.md` |
 | Cursor | `.cursor/agents/*.md` | `.cursor/skills/<name>/SKILL.md` | `.cursor/rules/*.mdc` |
 | Codex | `.codex/agents/*.toml` | | `AGENTS.md` |
 | ax | `.agents/agents/*.md` | `.agents/skills/<name>/SKILL.md` | `.agents/rules/*.md` / `*.mdc` |

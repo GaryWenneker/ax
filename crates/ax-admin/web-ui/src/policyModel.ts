@@ -85,12 +85,24 @@ export interface PolicyFilter {
   text: string;
   level: Level | 'all';
   state: 'all' | 'enabled' | 'disabled';
+  /** `pending`: only items whose status waits for approval. */
+  review: 'all' | 'pending';
   scope: string;
   /** Catalog group id, or 'all'. */
   group: string;
 }
 
-export const NO_FILTER: PolicyFilter = { text: '', level: 'all', state: 'all', scope: 'all', group: 'all' };
+export const NO_FILTER: PolicyFilter = { text: '', level: 'all', state: 'all', review: 'all', scope: 'all', group: 'all' };
+
+/** The item waits for approval (`status: pending`); the matcher skips it until then. */
+export function isPending(item: Pick<PolicyItem, 'status'>): boolean {
+  return item.status.trim().toLowerCase() === 'pending';
+}
+
+/** The item was rejected in review (`status: rejected`); kept, and skipped by the matcher. */
+export function isRejected(item: Pick<PolicyItem, 'status'>): boolean {
+  return item.status.trim().toLowerCase() === 'rejected';
+}
 
 /** A stored filter from an older version may miss fields; fill them in. */
 export function filterFrom(stored: Partial<PolicyFilter> | null | undefined): PolicyFilter {
@@ -110,6 +122,7 @@ export function filterItems(items: readonly PolicyItem[], filter: PolicyFilter, 
   return items
     .filter((item) => f.level === 'all' || item.level === f.level)
     .filter((item) => f.state === 'all' || keep.has(item.id) || (f.state === 'enabled') === item.enabled)
+    .filter((item) => f.review === 'all' || keep.has(item.id) || isPending(item))
     .filter((item) => f.scope === 'all' || item.scope === f.scope)
     .filter((item) => f.group === 'all' || item.group === f.group)
     .filter((item) => {
@@ -240,6 +253,8 @@ export interface PolicyCounts {
   disabled: number;
   critical: number;
   always: number;
+  /** Items that wait for approval. */
+  pending: number;
 }
 
 export function countItems(items: readonly PolicyItem[]): PolicyCounts {
@@ -249,6 +264,7 @@ export function countItems(items: readonly PolicyItem[]): PolicyCounts {
     disabled: items.filter((i) => !i.enabled).length,
     critical: items.filter((i) => i.level === 'CRITICAL').length,
     always: items.filter((i) => i.alwaysApply).length,
+    pending: items.filter(isPending).length,
   };
 }
 

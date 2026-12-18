@@ -226,6 +226,7 @@ fn sources(project_root: &Path) -> Vec<(String, Source)> {
         (".claude/agents".into(), Source::Agents("claude")),
         (".claude/skills".into(), Source::Skills("claude")),
         (".github/agents".into(), Source::Agents("copilot")),
+        (".github/skills".into(), Source::Skills("copilot")),
         (".github/instructions".into(), Source::CopilotInstructions),
         (
             ".github/copilot-instructions.md".into(),
@@ -1495,6 +1496,25 @@ mod tests {
         assert!(without_ax_block("<!-- AX_START -->x<!-- AX_END -->\n")
             .trim()
             .is_empty());
+    }
+
+    /// F-028: Copilot repository skills in `.github/skills` are in the catalogue.
+    #[test]
+    fn copilot_skills_in_github_folder_are_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            ".github/skills/agent-contract/SKILL.md",
+            "---\nname: agent-contract\ndescription: The contract every agent follows\n---\nFollow it.\n",
+        );
+        let items = scan(dir.path());
+        let skill = items
+            .iter()
+            .find(|i| i.path == ".github/skills/agent-contract/SKILL.md")
+            .expect("the .github skill is listed");
+        assert_eq!(skill.kind, "skill");
+        assert_eq!(skill.id, "agent-contract");
+        assert_eq!(skill.format, "copilot");
     }
 
     #[test]

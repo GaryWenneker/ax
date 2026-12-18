@@ -688,7 +688,10 @@ async fn last_turn_check(root: &std::path::Path) -> serde_json::Value {
     let home = ax_utils::paths::home_dir().unwrap_or_default();
     let hooked = std::fs::read_to_string(home.join(".claude").join("settings.json"))
         .is_ok_and(|t| t.contains("turn-hook start"))
-        || home.join(".copilot").join("hooks").join("ax.json").exists()
+        // ax.json may hold only the read guard when the user records turns
+        // with a hook of their own.
+        || std::fs::read_to_string(home.join(".copilot").join("hooks").join("ax.json"))
+            .is_ok_and(|t| t.contains("turn-hook"))
         || std::fs::read_to_string(home.join(".cursor").join("hooks.json"))
             .is_ok_and(|t| t.contains("turn-hook"));
     if !hooked {

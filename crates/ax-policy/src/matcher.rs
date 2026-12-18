@@ -112,7 +112,10 @@ pub async fn match_policy_with_extra_skills(
 
     let mut matched_rules: Vec<(i32, MatchedRule)> = Vec::new();
     for rule in rules.iter() {
-        if !rule.enabled || !is_approved_status(&rule.status) {
+        if !rule.enabled
+            || !is_approved_status(&rule.status)
+            || excluded_by_not_when(&rule.properties, &prompt_lc).is_some()
+        {
             continue;
         }
         if let Some(m) = score_rule(rule, &prompt_lc, &files) {
@@ -129,7 +132,10 @@ pub async fn match_policy_with_extra_skills(
 
     let mut matched_skills: Vec<(i32, MatchedSkill)> = Vec::new();
     for skill in skills.iter() {
-        if !skill.enabled || !is_approved_status(&skill.status) {
+        if !skill.enabled
+            || !is_approved_status(&skill.status)
+            || excluded_by_not_when(&skill.properties, &prompt_lc).is_some()
+        {
             continue;
         }
         if let Some(m) = score_skill(skill, &prompt_lc) {
@@ -146,6 +152,40 @@ pub async fn match_policy_with_extra_skills(
         skills: skills_out,
         inject,
     })
+}
+
+/// Frontmatter keys that hold negative triggers: phrases that keep a rule or
+/// skill out of the match when the prompt contains one (F-025).
+const NOT_WHEN_KEYS: &[&str] = &["notWhen", "not_when", "not-when"];
+
+/// The `notWhen:` phrases of a rule or skill (a list, or one phrase).
+pub fn not_when_phrases(properties: &crate::types::PolicyProperties) -> Vec<String> {
+    let mut out = Vec::new();
+    for key in NOT_WHEN_KEYS {
+        match properties.get(*key) {
+            Some(serde_json::Value::String(s)) => out.push(s.clone()),
+            Some(serde_json::Value::Array(items)) => out.extend(
+                items
+                    .iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(str::to_string),
+            ),
+            _ => {}
+        }
+    }
+    out.retain(|p| !p.trim().is_empty());
+    out
+}
+
+/// The first `notWhen:` phrase the prompt contains as a whole word or phrase
+/// (case-insensitive); `None` when the item may match. `prompt_lc` is lower case.
+pub fn excluded_by_not_when(
+    properties: &crate::types::PolicyProperties,
+    prompt_lc: &str,
+) -> Option<String> {
+    not_when_phrases(properties)
+        .into_iter()
+        .find(|phrase| contains_phrase(prompt_lc, phrase.trim().to_lowercase().as_str()))
 }
 
 pub fn is_approved_status(status: &str) -> bool {
@@ -500,6 +540,38 @@ mod tests {
             "Send feature announcement emails to Hoornaarpreventie members via Brevo".into();
         assert!(score_skill(&skill, "implement the ax feature").is_none());
         assert!(score_skill(&skill, "send announcement emails").is_some());
+    }
+
+    /// F-025: `notWhen:` phrases keep a skill or rule out of the match.
+    #[test]
+    fn not_when_phrases_exclude_an_item() {
+        let mut colleague = skill_row("colleague-pr-review", false, &["pr", "comments"], 50);
+        colleague.properties.insert(
+            "notWhen".into(),
+            serde_json::json!(["mijn PR", "my PR", "own PR"]),
+        );
+        let own = "ik wil dat je checkt of er nieuwe comments in mijn pr zijn";
+        assert_eq!(
+            excluded_by_not_when(&colleague.properties, own).as_deref(),
+            Some("mijn PR")
+        );
+        let theirs = "review the comments on the pr of a colleague";
+        assert_eq!(excluded_by_not_when(&colleague.properties, theirs), None);
+        // A phrase inside another word does not count.
+        assert_eq!(
+            excluded_by_not_when(&colleague.properties, "summary prompt"),
+            None
+        );
+        // One phrase as text, and the other key spellings.
+        let mut rule = rule_row("r", false, &[], &["deploy"]);
+        rule.properties
+            .insert("not_when".into(), serde_json::json!("dry run"));
+        assert!(excluded_by_not_when(&rule.properties, "deploy as a dry run").is_some());
+        assert_eq!(
+            not_when_phrases(&rule.properties),
+            vec!["dry run".to_string()]
+        );
+        assert!(not_when_phrases(&Default::default()).is_empty());
     }
 
     #[test]

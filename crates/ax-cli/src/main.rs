@@ -1108,7 +1108,7 @@ enum Commands {
     /// Pre-tool read/search guard for agent IDEs (hidden; reads hook JSON on stdin)
     #[command(hide = true, name = "read-guard")]
     ReadGuard {
-        /// Hook dialect: cursor, claude (also VS Code), gemini, windsurf, codex
+        /// Hook dialect: cursor, claude (also VS Code), gemini, windsurf, codex, copilot-cli
         #[arg(long)]
         ide: String,
     },
@@ -2504,7 +2504,7 @@ enum PolicyCommands {
         #[command(subcommand)]
         action: PolicyPackCommands,
     },
-    /// Review pending pack-imported rules/skills
+    /// Review pending rules/skills: received ones in the queue and ones marked `status: pending` in place
     Review {
         #[command(subcommand)]
         action: PolicyReviewCommands,
@@ -2738,7 +2738,7 @@ enum MicrosoftAuthCommands {
 
 #[derive(Subcommand)]
 enum PolicyReviewCommands {
-    /// List pending rules/skills
+    /// List pending rules/skills: the review queue and items with `status: pending` in their own frontmatter
     List {
         path: Option<String>,
         #[arg(long)]
@@ -2751,9 +2751,9 @@ enum PolicyReviewCommands {
         #[arg(long)]
         json: bool,
     },
-    /// Approve a pending item into active policy
+    /// Approve a pending item into active policy (`rule:<id>` / `skill:<name>` when both exist)
     Approve { id: String, path: Option<String> },
-    /// Reject and drop a pending item
+    /// Reject a pending item: a queue file is dropped, an item pending in place is kept as `rejected`
     Reject { id: String, path: Option<String> },
 }
 

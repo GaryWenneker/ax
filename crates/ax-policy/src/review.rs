@@ -27,7 +27,16 @@ pub struct PendingItem {
     pub status: String,
     pub preview: String,
     pub level_or_description: String,
+    /// `queue`: a received file in `.ax/policy/pending` that waits for a
+    /// decision. `inPlace`: a rule or skill in policy whose own frontmatter
+    /// says `status: pending` (F-007).
+    pub origin: String,
 }
+
+/// [`PendingItem::origin`] of a file in the review queue folder.
+pub const ORIGIN_QUEUE: &str = "queue";
+/// [`PendingItem::origin`] of a policy item with `status: pending` in place.
+pub const ORIGIN_IN_PLACE: &str = "inPlace";
 
 #[derive(Debug, Default, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -98,6 +107,7 @@ pub fn list_pending_report(project_root: &Path) -> Result<PendingQueue, AxError>
                     status: doc.frontmatter.status.clone(),
                     preview: raw.chars().take(400).collect(),
                     level_or_description: doc.frontmatter.level,
+                    origin: ORIGIN_QUEUE.into(),
                 }),
                 Err(error) => queue.invalid.push(InvalidPending {
                     kind: "rule".into(),
@@ -135,6 +145,7 @@ pub fn list_pending_report(project_root: &Path) -> Result<PendingQueue, AxError>
                     status: doc.frontmatter.status.clone(),
                     preview: raw.chars().take(400).collect(),
                     level_or_description: doc.frontmatter.description,
+                    origin: ORIGIN_QUEUE.into(),
                 }),
                 Err(error) => queue.invalid.push(InvalidPending {
                     kind: "skill".into(),
@@ -153,6 +164,100 @@ pub fn list_pending_report(project_root: &Path) -> Result<PendingQueue, AxError>
         .invalid
         .sort_by(|a, b| a.kind.cmp(&b.kind).then(a.id.cmp(&b.id)));
     Ok(queue)
+}
+
+/// Rules and skills that are in policy with `status: pending` in their own
+/// frontmatter (any scope): written by an agent or a person and waiting for
+/// approval where they are, outside the queue folder (F-007).
+pub async fn list_in_place_pending(store: &PolicyStore) -> Result<Vec<PendingItem>, AxError> {
+    let pending = |status: &str| PolicyItemStatus::parse(status) == Some(PolicyItemStatus::Pending);
+    let mut items = Vec::new();
+    for rule in store.list_rules().await? {
+        if pending(&rule.status) {
+            items.push(PendingItem {
+                kind: "rule".into(),
+                id: rule.id,
+                path: rule.source_path,
+                status: rule.status,
+                preview: rule.body.chars().take(400).collect(),
+                level_or_description: rule.level,
+                origin: ORIGIN_IN_PLACE.into(),
+            });
+        }
+    }
+    for skill in store.list_skills().await? {
+        if pending(&skill.status) {
+            items.push(PendingItem {
+                kind: "skill".into(),
+                id: skill.name,
+                path: skill.source_path,
+                status: skill.status,
+                preview: skill.body.chars().take(400).collect(),
+                level_or_description: skill.description,
+                origin: ORIGIN_IN_PLACE.into(),
+            });
+        }
+    }
+    items.sort_by(|a, b| a.kind.cmp(&b.kind).then(a.id.cmp(&b.id)));
+    Ok(items)
+}
+
+/// Everything that waits for a decision: the queue folder (with the files
+/// that cannot be read) and the policy items marked `status: pending` in
+/// place. What `ax policy review list` and `ax_policy_manage action=pending`
+/// show.
+pub async fn list_review(store: &PolicyStore) -> Result<PendingQueue, AxError> {
+    let mut queue = list_pending_report(store.project_root())?;
+    queue.items.extend(list_in_place_pending(store).await?);
+    queue.items.sort_by(|a, b| {
+        a.kind
+            .cmp(&b.kind)
+            .then(a.id.cmp(&b.id))
+            .then(a.origin.cmp(&b.origin))
+    });
+    Ok(queue)
+}
+
+/// Approve or reject a policy item marked `status: pending` in place: its
+/// status becomes `approved` or `rejected` where it lives (a rejected item is
+/// kept, and the matcher skips it). `Ok(None)` when no rule or skill of that
+/// id is pending in place.
+async fn decide_in_place(
+    pool: &SqlitePool,
+    project_root: &Path,
+    id: &str,
+    kind: Option<&str>,
+    to: PolicyItemStatus,
+) -> Result<Option<&'static str>, AxError> {
+    use crate::types::PolicyItemKind;
+    let store = PolicyStore::new(pool.clone(), project_root.to_path_buf());
+    let pending = |status: &str| PolicyItemStatus::parse(status) == Some(PolicyItemStatus::Pending);
+    let rule = kind != Some("skill")
+        && store
+            .get_rule_doc(id)
+            .await?
+            .is_some_and(|d| pending(&d.frontmatter.status));
+    let skill = kind != Some("rule")
+        && store
+            .get_skill_doc(id)
+            .await?
+            .is_some_and(|d| pending(&d.frontmatter.status));
+    let picked = match (rule, skill) {
+        (true, true) => {
+            return Err(AxError::Other(format!(
+                "both a rule and a skill named {id} are pending: pass the kind (rule:{id} or skill:{id})"
+            )))
+        }
+        (true, false) => PolicyItemKind::Rule,
+        (false, true) => PolicyItemKind::Skill,
+        (false, false) => return Ok(None),
+    };
+    store.set_status(Some(picked), id, to).await?;
+    Ok(Some(if picked == PolicyItemKind::Rule {
+        "rule"
+    } else {
+        "skill"
+    }))
 }
 
 pub fn show_pending(project_root: &Path, id: &str) -> Result<PendingItem, AxError> {
@@ -258,6 +363,18 @@ pub async fn approve_pending_kind(
         });
     }
 
+    // Not in the queue folder: a rule or skill marked pending where it lives.
+    if let Some(found) =
+        decide_in_place(pool, project_root, id, kind, PolicyItemStatus::Approved).await?
+    {
+        return Ok(ReviewActionResult {
+            ok: true,
+            kind: found.into(),
+            id: id.into(),
+            action: "approve".into(),
+        });
+    }
+
     Err(AxError::Other(format!("pending item not found: {id}")))
 }
 
@@ -282,7 +399,6 @@ pub async fn reject_pending_kind(
     if kind != Some("skill") && rule_path.is_file() {
         crate::provenance::remove_pending_origin(&rule_path).await?;
         std::fs::remove_file(&rule_path).map_err(|e| AxError::Other(e.to_string()))?;
-        let _ = pool; // keep signature consistent; no DB row for pending files
         return Ok(ReviewActionResult {
             ok: true,
             kind: "rule".into(),
@@ -300,6 +416,18 @@ pub async fn reject_pending_kind(
         return Ok(ReviewActionResult {
             ok: true,
             kind: "skill".into(),
+            id: id.into(),
+            action: "reject".into(),
+        });
+    }
+
+    // A rule or skill marked pending in place is kept, as `rejected`.
+    if let Some(found) =
+        decide_in_place(pool, project_root, id, kind, PolicyItemStatus::Rejected).await?
+    {
+        return Ok(ReviewActionResult {
+            ok: true,
+            kind: found.into(),
             id: id.into(),
             action: "reject".into(),
         });
@@ -554,6 +682,114 @@ mod tests {
         )
         .unwrap();
         root
+    }
+
+    /// F-007: a rule or skill whose own frontmatter says `status: pending`
+    /// is listed for review next to the queue, and approve and reject decide
+    /// it where it lives.
+    #[tokio::test]
+    async fn items_pending_in_place_are_listed_approved_and_rejected() {
+        let root = queue_with_one_bad_file_each();
+        let store = test_store(root.path()).await;
+        let rules = root.path().join(".agents/rules");
+        std::fs::create_dir_all(&rules).unwrap();
+        std::fs::write(
+            rules.join("waits.mdc"),
+            "---\nid: waits\nlevel: WARNING\ntriggers: [\"deploy the site\"]\nstatus: pending\n---\nWait for review.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            rules.join("live.mdc"),
+            "---\nid: live\nlevel: INFO\ntriggers: [\"deploy the site\"]\n---\nLive.\n",
+        )
+        .unwrap();
+        let skill = root.path().join(".agents/skills/drafted");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(
+            skill.join(SKILL_FILENAME),
+            "---\nname: drafted\ndescription: A drafted skill\nstatus: pending\n---\nDraft.\n",
+        )
+        .unwrap();
+        index_policy(store.pool(), root.path(), true).await.unwrap();
+
+        // The old queue-only listing missed them.
+        assert!(list_pending(root.path())
+            .unwrap()
+            .iter()
+            .all(|i| i.id != "waits" && i.id != "drafted"));
+        let review = list_review(&store).await.unwrap();
+        let listed: Vec<(&str, &str, &str)> = review
+            .items
+            .iter()
+            .map(|i| (i.kind.as_str(), i.id.as_str(), i.origin.as_str()))
+            .collect();
+        assert_eq!(
+            listed,
+            vec![
+                ("rule", "good", ORIGIN_QUEUE),
+                ("rule", "waits", ORIGIN_IN_PLACE),
+                ("skill", "drafted", ORIGIN_IN_PLACE),
+                ("skill", "good-skill", ORIGIN_QUEUE),
+            ]
+        );
+
+        let match_waits = |store: &PolicyStore| {
+            let pool = store.pool().clone();
+            let cwd = root.path().to_path_buf();
+            async move {
+                crate::matcher::match_policy(
+                    &pool,
+                    &crate::types::MatchInput {
+                        prompt: "deploy the site".into(),
+                        cwd,
+                        open_files: Vec::new(),
+                        changed_files: Vec::new(),
+                    },
+                )
+                .await
+                .unwrap()
+                .rules
+                .iter()
+                .any(|r| r.id == "waits")
+            }
+        };
+        assert!(!match_waits(&store).await, "a pending rule is not matched");
+
+        let approved = approve_pending_kind(store.pool(), root.path(), "waits", None)
+            .await
+            .unwrap();
+        assert_eq!(
+            (approved.kind.as_str(), approved.action.as_str()),
+            ("rule", "approve")
+        );
+        let text = std::fs::read_to_string(rules.join("waits.mdc")).unwrap();
+        assert!(text.contains("status: approved"), "{text}");
+        assert!(match_waits(&store).await, "an approved rule is matched");
+
+        let rejected = reject_pending_kind(store.pool(), root.path(), "drafted", Some("skill"))
+            .await
+            .unwrap();
+        assert_eq!(rejected.kind, "skill");
+        let text = std::fs::read_to_string(skill.join(SKILL_FILENAME)).unwrap();
+        assert!(
+            text.contains("status: rejected"),
+            "kept, as rejected: {text}"
+        );
+
+        let left: Vec<String> = list_review(&store)
+            .await
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|i| i.id)
+            .collect();
+        assert_eq!(left, vec!["good".to_string(), "good-skill".to_string()]);
+        // An approved item is not pending any more: approving it again is refused.
+        assert!(
+            approve_pending_kind(store.pool(), root.path(), "live", None)
+                .await
+                .is_err()
+        );
     }
 
     #[test]

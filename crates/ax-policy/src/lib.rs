@@ -40,7 +40,10 @@ pub mod types;
 mod write_lock;
 pub mod zip_package;
 
-pub use agent_discovery::{agent_name_from, found_agents, read_found_agent, FoundAgent, FoundRead};
+pub use agent_discovery::{
+    agent_name_from, found_agents, missing_skill_hint, read_found_agent, FoundAgent, FoundRead,
+    SOURCE_COPILOT_USER,
+};
 pub use agent_export::{reached_through_link, AgentExport, UnmanagedAgent, IDE_AGENTS_DIR};
 pub use agents::{
     adopt_export, agent_export_state, agent_version, agents_folder, delete_agent,
@@ -114,10 +117,10 @@ pub use paths::{
     skills_dir, STUB_BODY_MARKER,
 };
 pub use review::{
-    approve_pending, approve_pending_kind, ensure_pending_dirs, list_pending, list_pending_report,
-    pending_details, pending_diff, reject_pending, reject_pending_kind, show_pending,
-    show_pending_kind, verify_pending_snapshot, InvalidPending, PendingDiff, PendingItem,
-    PendingQueue, ReviewActionResult,
+    approve_pending, approve_pending_kind, ensure_pending_dirs, list_in_place_pending,
+    list_pending, list_pending_report, list_review, pending_details, pending_diff, reject_pending,
+    reject_pending_kind, show_pending, show_pending_kind, verify_pending_snapshot, InvalidPending,
+    PendingDiff, PendingItem, PendingQueue, ReviewActionResult,
 };
 pub use revisions::{
     agent_revisions, get_revision, list_revisions, record_agent_revision, record_if_changed,

@@ -419,7 +419,19 @@ pub async fn check_policy_agent(
     let registry = registry_over(pool, root).await?;
     check_policy_item(&registry, frontmatter, body)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| policy_check_error(root, &e))
+}
+
+/// The text of a refused policy agent. A skill the agent names that ax does
+/// not hold also says where ax looked and where a file of that name sits
+/// outside ax, such as `.github/skills` (F-028).
+fn policy_check_error(root: &Path, error: &ax_orchestrator::Error) -> String {
+    match error {
+        ax_orchestrator::Error::MissingReference { kind, id } if kind == "skill" => {
+            format!("{error}{}", ax_policy::missing_skill_hint(root, id))
+        }
+        _ => error.to_string(),
+    }
 }
 
 /// The check of [`check_policy_agent`] on an open registry, with the error
@@ -775,4 +787,49 @@ async fn futures_join_all<F: std::future::Future<Output = ()> + Send + 'static>(
         set.spawn(future);
     }
     while set.join_next().await.is_some() {}
+}
+
+#[cfg(test)]
+mod missing_skill_tests {
+    use super::*;
+
+    /// F-028: an agent that names a skill ax does not hold is refused with
+    /// where ax looked and where a file of that name sits outside ax.
+    #[test]
+    fn a_missing_skill_names_where_it_was_looked_for() {
+        let project = tempfile::tempdir().unwrap();
+        let skill = project
+            .path()
+            .join(".github/skills/zz-f028-contract/SKILL.md");
+        std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
+        std::fs::write(
+            &skill,
+            "---\nname: zz-f028-contract\ndescription: d\n---\nx",
+        )
+        .unwrap();
+        let error = ax_orchestrator::Error::MissingReference {
+            kind: "skill".into(),
+            id: "zz-f028-contract".into(),
+        };
+        let text = policy_check_error(project.path(), &error);
+        assert!(
+            text.starts_with(
+                "skill zz-f028-contract does not exist. Ax looked in its policy index"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("Found outside ax at .github/skills/zz-f028-contract/SKILL.md"),
+            "{text}"
+        );
+        // Other references keep their plain text.
+        let rule = ax_orchestrator::Error::MissingReference {
+            kind: "rule".into(),
+            id: "x".into(),
+        };
+        assert_eq!(
+            policy_check_error(project.path(), &rule),
+            "rule x does not exist"
+        );
+    }
 }
