@@ -1,0 +1,13 @@
+name: Chocolatey icon smoke test
+on:
+  push:
+    branches: [ci/chocolatey-icons-smoke-682]
+permissions:
+  contents: read
+jobs:
+  smoke:
+    uses: ./.github/workflows/chocolatey.yml
+    with:
+      tag: v2026.13.5
+      ref: 5093f450eee9c9ac876f9a1db82d946ddd1b7912
+      push: false
