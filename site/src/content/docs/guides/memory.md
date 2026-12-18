@@ -604,7 +604,7 @@ To find memories by meaning instead of by their words, see [Semantic search](/gu
 **Persistent Memory → History** (`/memory/history`) shows the same in the browser, with one search box at the top:
 
 - Ask in your own words, in English or Dutch: "what did I do yesterday?", "why was the ledger total wrong?", a topic, a file, a symbol or a commit.
-- The box searches all history at once: agent turns, commits, chats from every folder, and the memories (decisions, fixes, lessons). Memories are found by their words and, with [semantic search](/guides/semantic-search/) on, by meaning; such a hit says **found by meaning**.
+- The box searches all history of the open project at once: agent turns, commits, its chats, and the memories (decisions, fixes, lessons). Memories are found by their words and, with [semantic search](/guides/semantic-search/) on, by meaning; such a hit says **found by meaning**.
 - A period in the question ("gisteren", "vorige week", "last 3 days") is understood and shows those days.
 - The period buttons narrow the search: **All time** (the default), **Today**, **Yesterday**, **This week**, **Last week**, **Last 30 days**, **This month**, **Last month** and **Dates** for a range of your own.
 - With an empty box, the page shows every chat and commit on a timeline, newest first; older weeks load while you scroll.
@@ -733,7 +733,7 @@ A question, answered from all history and the memories:
 
 Over MCP, `ax_history` with `format: "json"` returns the answer's JSON as its text, so a long answer kept in the context cache reads back as data through `ax_expand`.
 
-### Chats from every folder
+### Chats: this project, or every folder
 
 Every agent turn is kept in the running ax, also when the folder has no `.ax` and is no git repository. The turn keeps the folder it came from (`source_dir`):
 
@@ -741,7 +741,7 @@ Every agent turn is kept in the running ax, also when the folder has no `.ax` an
 - In a git worktree, the turn belongs to the worktree's main checkout, with the worktree as its folder.
 - In any other folder, the turn is kept in the central store under that folder.
 
-`ax history <words>` also searches what was asked and answered in the chats of every folder, through a full-text index, and lists the best hit of each chat. `ax_history` with `allProjects: true` and `conversations: true` does the same over MCP. An ask that is both a turn of this project and a chat line is listed once, as the turn with its id, files and commits. What holds the question word for word comes first.
+`ax history <words>` also searches what was asked and answered in the chats of this project, through a full-text index, and lists the best hit of each chat. What was said in another project or folder stays there: it is not found from this one. `ax history <words> --all` (over MCP: `ax_history` with `allProjects: true`) searches the chats of every folder on this machine and names the folder of each hit. A `--folder` filter names other folders and does the same. A period overview (`ax history today`) follows the same rule: this project's chats and commits, every project and folder with `--all`. An ask that is both a turn of this project and a chat line is listed once, as the turn with its id, files and commits. What holds the question word for word comes first.
 
 **Older chats.** `ax history import --vendor all` (or `ax history --import-chats`) reads the chats of every agent on this machine, Claude Code transcripts under `~/.claude/projects/` included, and adds every request and answer to the store, with its folder and time. After that, new chats are added on their own (at most every 5 minutes). The first run reads everything. A chat that ax already recorded is not added twice. See [Import agent chats](/guides/import-chats/).
 
