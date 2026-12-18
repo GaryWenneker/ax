@@ -1,6 +1,6 @@
 [package]
 name = "ax-policy"
-version = "2026.13.5"
+version = "2026.13.6"
 license = "MIT"
 edition = "2021"
 
