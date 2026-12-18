@@ -1245,6 +1245,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_deleted_session_is_not_found_again_from_what_it_left_behind() {
+        let _env = UsageDbEnv::new().await;
+        let usage = open_pool().await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write_snapshot(root, "axs_gone", "trn_1", "finished", 1_000, None);
+        write_snapshot(root, "axs_kept", "trn_1", "finished", 2_000, None);
+        sqlx::query(
+            "INSERT INTO ax_session_tombstone (project_id, session_id, deleted_at_ms) VALUES (?1, 'axs_gone', 5000)",
+        )
+        .bind(crate::project_scope(root))
+        .execute(&usage)
+        .await
+        .unwrap();
+        let doctor = doctor_with(&usage, root, None).await.unwrap();
+        let unregistered: Vec<&str> = doctor
+            .findings
+            .iter()
+            .filter(|f| f.kind == "unregistered-session")
+            .map(|f| f.session_id.as_str())
+            .collect();
+        assert_eq!(unregistered, vec!["axs_kept"]);
+    }
+
+    #[tokio::test]
     async fn repair_recovers_historical_sessions_once_and_keeps_their_times() {
         let _env = UsageDbEnv::new().await;
         let usage = open_pool().await.unwrap();
