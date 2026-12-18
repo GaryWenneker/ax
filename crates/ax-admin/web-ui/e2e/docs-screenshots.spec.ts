@@ -339,7 +339,7 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
     ready: async (page) => {
       const blade = page.getByRole('dialog', { name: 'Ledger rounding plan' });
       await blade.getByRole('tab', { name: 'Changes' }).click();
-      await expect(blade.getByTestId('artifact-diff')).toContainText('+3. Add a property test', { timeout: 15_000 });
+      await expect(blade.getByTestId('artifact-diff').locator('.diff-row--add').filter({ hasText: '3. Add a property test' })).toBeVisible({ timeout: 15_000 });
     },
   },
   {
@@ -842,6 +842,25 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
     // Settings → Local models, scrolled to the answer models: what each model can do, and the note that it never replaces the agent.
     name: 'ax-admin-detail-local-models', route: '/#/system/settings',
     ready: async (page) => {
+      // Without answer models in the e2e sandbox (AX_MODELS_DIR), the catalogue shows the first answer
+      // model active and the second installed, as on a machine that has downloaded both.
+      if (!process.env.AX_MODELS_DIR) {
+        await page.route('**/api/remote/tools/ax_neural_model', async (route) => {
+          const args = (route.request().postDataJSON() as { arguments?: { action?: string } }).arguments ?? {};
+          const res = await route.fetch();
+          if (args.action !== 'status' && args.action !== 'list' && args.action !== undefined) return route.fulfill({ response: res });
+          const body = await res.json() as { structuredContent?: { models?: Record<string, unknown>[] } };
+          let n = 0;
+          for (const m of body.structuredContent?.models ?? []) {
+            if (m.kind !== 'generative') continue;
+            if (n < 2) { m.installed = true; m.active = n === 0; }
+            n += 1;
+          }
+          await route.fulfill({ response: res, json: { ...body, text: JSON.stringify(body.structuredContent) } });
+        });
+        await page.reload();
+        await settled(page);
+      }
       await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Local models', exact: true }).click();
       await expect(page.getByTestId('model-agent-note')).toBeVisible();
       const answers = page.getByTestId('answer-models');
@@ -877,15 +896,35 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
   },
   {
     // History with an answer model on: the model's reaction on the question and its Markdown answer.
-    // Needs an answer model installed in the e2e sandbox (AX_MODELS_DIR); it waits for the whole answer.
+    // With an answer model in the e2e sandbox (AX_MODELS_DIR) it waits for the model's whole answer;
+    // without one the answer model is mocked, so the picture and the pictures after it are still taken.
     name: 'ax-admin-detail-history-model-answer', route: '/#/memory/history',
     ready: async (page) => {
+      if (!process.env.AX_MODELS_DIR) {
+        await mockAnswerModel(page, () => ({
+          reaction: '',
+          // Grounded like a real answer: every bullet cites a numbered source and names no fact the sources lack.
+          text: 'The ledger total was wrong because amounts were summed as floats, so a cent could get lost.\n\n- The ledger summed floats; since the fix it sums integer cents [7].\n- Each invoice line is rounded to whole cents before the ledger stores it [4].\n- The total is now kept in integer cents, never floats [1].',
+        }));
+      }
       const frame = page.locator('.page-frame:not([hidden])');
       await frame.getByRole('radio', { name: 'All time' }).click();
       await frame.getByRole('searchbox', { name: 'Search all history' }).fill('why was the ledger total wrong?');
       await frame.getByRole('button', { name: 'Search', exact: true }).click();
-      await expect(frame.getByTestId('model-answer')).toBeVisible({ timeout: 60_000 });
-      await expect(frame.getByTestId('model-answer').and(frame.locator('[data-done=true]'))).toBeVisible({ timeout: 120_000 });
+      // A first question shows the model's cited bullets inside ax's grounded answer, with its sources.
+      if (process.env.AX_MODELS_DIR) test.setTimeout(180_000);
+      const grounded = frame.getByTestId('grounded-answer').first();
+      await expect(grounded).toBeVisible({ timeout: 60_000 });
+      await expect(grounded.and(frame.locator('[data-done=true]'))).toBeVisible({ timeout: 120_000 });
+      await expect(frame.getByTestId('model-rejected')).toHaveCount(0);
+      if (!process.env.AX_MODELS_DIR) await expect(grounded).toContainText('a cent could get lost');
+      // The picture starts at the question, so the model's words show above its sources.
+      await frame.getByTestId('chat-msg-user').first().evaluate((el) => {
+        const log = el.closest('[role=log]') as HTMLElement | null;
+        if (log) log.scrollTop = el.getBoundingClientRect().top - log.getBoundingClientRect().top + log.scrollTop - 8;
+        window.scrollTo(0, 0);
+        document.querySelectorAll<HTMLElement>('.page-frame:not([hidden]), main').forEach((m) => { m.scrollTop = 0; });
+      });
       // ax puts no reaction of its own on the question once the answer is there.
       await expect(frame.getByTestId('chat-msg-user').first().getByTestId('chat-reaction')).toHaveCount(0);
       await page.waitForTimeout(600);
@@ -1456,7 +1495,11 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
       const frame = page.locator('.page-frame:not([hidden])');
       await frame.getByRole('searchbox', { name: 'Symbol search' }).fill('wat is er eergisteren gedaan?');
       await frame.getByRole('button', { name: 'Run', exact: true }).click();
-      await expect(frame.getByTestId('search-in-history').or(frame.locator('.code-history-hint'))).toBeVisible({ timeout: 30_000 });
+      // The question is answered from History in a card of its own, with a link to open it there.
+      const card = frame.locator('.code-history-answer');
+      await expect(card).toBeVisible({ timeout: 30_000 });
+      await expect(card.getByRole('button', { name: 'Open in History' }).or(card.getByRole('link', { name: 'Open in History' }))).toBeVisible({ timeout: 30_000 });
+      await page.waitForTimeout(400);
     },
   },
   {
@@ -1498,10 +1541,18 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
       const frame = page.locator('.page-frame:not([hidden])');
       // An explore call: its answer is Markdown, shown formatted with headings, lists and code.
       const log = frame.getByTestId('call-log');
+      // Only the explore calls, so the open call is one of them and not the newest sync.
+      await frame.getByPlaceholder('Only this tool, for example ax_explore').fill('ax_explore');
+      await frame.getByRole('button', { name: 'Show', exact: true }).click();
       const row = log.getByRole('row').filter({ hasText: 'ax_explore' }).first();
-      await (await row.count() ? row : log).getByRole('button', { name: /^Show details of call/ }).first().click();
+      await expect(row).toBeVisible({ timeout: 30_000 });
       const sent = frame.getByRole('heading', { name: 'Sent to ax' });
-      await expect(sent).toBeVisible({ timeout: 30_000 });
+      // The log refreshes while new calls come in; open the call again until its exchange shows.
+      await expect(async () => {
+        const open = (await row.count() ? row : log).getByRole('button', { name: /^Show details of call/ }).first();
+        if (await open.count()) await open.click();
+        await expect(sent).toBeVisible({ timeout: 4_000 });
+      }).toPass({ timeout: 30_000 });
       await sent.evaluate((el) => { el.scrollIntoView({ block: 'start' }); el.closest('.log-scroll')?.scrollBy(0, -52); });
     },
   },
