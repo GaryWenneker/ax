@@ -228,7 +228,7 @@ ax counts every time a search, a recall or the pre-flight returns a memory (the 
 weight = (0.6 + 0.4 * 0.5 ^ (idle_days / 90)) * (1 + min(0.15, 0.05 * ln(1 + uses)))
 ```
 
-`idle_days` counts from the last time the memory was returned, or from when it was made if it never was. A memory consulted yesterday keeps its full score however old it is; one nobody consulted for 90 days keeps 80%, and never less than 60%. Frequent use adds at most 15%. A strong match still beats a weak one: the weight only reorders memories that match about equally well. Recall by exact `id` or `cue` is not reweighed. A listing without a query (a session, a turn, a file) is not weighted and keeps its own order. Of two turns that match a query about equally (scores within 2%), the later one comes first, so a correction stands before the statement it corrects.
+`idle_days` counts from the last time the memory was returned, or from when it was made if it never was. A memory consulted yesterday keeps its full score however old it is; one nobody consulted for 90 days keeps 80%, and never less than 60%. Frequent use adds at most 15%. A strong match still beats a weak one: the weight only reorders memories that match about equally well. Use also never outweighs the words: a memory that holds more of the query's words moves above its neighbour when only the use weight put it lower. Recall by exact `id` or `cue` is not reweighed. A listing without a query (a session, a turn, a file) is not weighted and keeps its own order. Of two turns that match a query about equally (scores within 2%), the later one comes first, so a correction stands before the statement it corrects.
 
 ### Clean up what nobody uses
 

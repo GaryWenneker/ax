@@ -260,7 +260,7 @@ const MOVED: &[Moved] = &[
         key: &["project_id", "session_id", "turn_id"],
     },
     Moved {
-        table: "ax_session_tombstone",
+        table: "ax_session_deleted",
         filter: "project_id IN (SELECT value FROM json_each(?1))",
         key: &["project_id", "session_id"],
     },

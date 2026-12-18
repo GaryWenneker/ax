@@ -1132,9 +1132,9 @@ ax sessions repair --close-stale --drop-dangling --dry-run
 ax sessions repair --close-stale --drop-dangling
 ```
 
-`ax sessions delete <id>` removes a session and its turns from this project's registry, for a test or stray session. The call log rows and memories it wrote stay. It also leaves a tombstone, so the session stays deleted: `list`, `get`, `doctor`, `repair`, the history imports and the chat's next ax call skip it, although the activity log and turn memories still name it. Deleting an id the registry does not hold only leaves the tombstone, which hides what older records hold of it. Deleting an id that is already deleted is refused with exit code 1.
+`ax sessions delete <id>` removes a session and its turns from this project's registry, for a test or stray session. The call log rows and memories it wrote stay. It also marks the session deleted, so it stays deleted: `list`, `get`, `doctor`, `repair`, the history imports and the chat's next ax call skip it, although the activity log and turn memories still name it. Deleting an id the registry does not hold only leaves the mark, which hides what older records hold of it. Deleting an id that is already deleted is refused with exit code 1.
 
-`ax sessions undelete <id>` removes the tombstone. The session can then be registered again; `ax sessions repair` recovers what the older records still hold of it. An id that was not deleted is refused with exit code 1.
+`ax sessions undelete <id>` removes the mark. The session can then be registered again; `ax sessions repair` recovers what the older records still hold of it. An id that was not deleted is refused with exit code 1.
 
 ```bash
 ax sessions delete probe-session-1

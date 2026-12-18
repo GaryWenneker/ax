@@ -226,16 +226,6 @@ CREATE INDEX IF NOT EXISTS idx_ax_session_updated
 -- each call's agent and title by session_id alone.
 CREATE INDEX IF NOT EXISTS idx_ax_session_session
   ON ax_session(session_id);
--- Sessions deleted on purpose (`ax sessions delete`). Registering, importing,
--- listing and doctor skip these ids, so activity, turn memories or the next call
--- of the chat cannot bring the session back. `ax sessions undelete` removes the row.
-CREATE TABLE IF NOT EXISTS ax_session_tombstone (
-  project_id TEXT NOT NULL,
-  session_id TEXT NOT NULL,
-  deleted_at_ms INTEGER NOT NULL,
-  PRIMARY KEY (project_id, session_id)
-);
-
 CREATE TABLE IF NOT EXISTS rule_violation (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   project TEXT NOT NULL,
@@ -249,6 +239,16 @@ CREATE TABLE IF NOT EXISTS rule_violation (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_rule_violation_project ON rule_violation(project, rule, created_at);
+
+-- Sessions deleted on purpose (`ax sessions delete`). Registering, importing,
+-- listing and doctor skip these ids, so activity, turn memories or the next call
+-- of the chat cannot bring the session back. `ax sessions undelete` removes the row.
+CREATE TABLE IF NOT EXISTS ax_session_deleted (
+  project_id TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  deleted_at_ms INTEGER NOT NULL,
+  PRIMARY KEY (project_id, session_id)
+);
 
 CREATE TABLE IF NOT EXISTS ax_session_turn (
   project_id TEXT NOT NULL,

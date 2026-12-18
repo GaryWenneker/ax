@@ -6406,6 +6406,20 @@ fn known_session(session: Option<&String>) -> Option<&str> {
         .filter(|s| !s.trim().is_empty() && *s != "Unlinked")
 }
 
+/// A line a turn memory body holds about itself, not what was asked.
+fn is_turn_bookkeeping_line(line: &str) -> bool {
+    [
+        ax_memory::CONVERSATION_PREFIX,
+        "Request: ",
+        "Files: ",
+        "Commits:",
+        "Changes:",
+        "Outcome: ",
+    ]
+    .iter()
+    .any(|prefix| line.starts_with(prefix))
+}
+
 fn memory_list_row(row: &ax_memory::MemoryRow, session: Option<&String>) -> Value {
     let mut item = json!({
         "id": row.id,
@@ -6434,7 +6448,10 @@ fn memory_list_row(row: &ax_memory::MemoryRow, session: Option<&String>) -> Valu
                 item["summary"] = json!(memory_summary(&opened.text));
             }
         }
+        // A turn without request text starts with its own bookkeeping lines
+        // (`Conversation: …`); those are not a title, the stored one stays.
         let title = ax_usage::envelope::clean_title(&row.body, 120)
+            .filter(|t| !is_turn_bookkeeping_line(t))
             .or_else(|| ax_usage::envelope::clean_title(&row.title, 120))
             .or_else(|| opened.kind.map(|k| format!("{} message", k.label())));
         if let Some(title) = title.filter(|t| *t != row.title) {
@@ -7536,14 +7553,14 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 .collect();
             let links = session_spec_links(pool).await;
             let project_id = ax_usage::project_scope(&root);
-            // Sessions deleted on purpose stay out, whatever older stores still hold.
-            let deleted = ax_usage::deleted_sessions(&root).await?;
+            // A deleted session is not listed for what the older stores still hold of it.
+            let deleted = ax_usage::deleted_sessions(&root).await;
             let merged: Vec<MergedSession> = with_registry_sessions(
                 with_cli_sessions(merge_sessions(&stored, &active), &cli),
                 &registry,
             )
             .into_iter()
-            .filter(|m| !deleted.contains(&m.id))
+            .filter(|m| records.contains_key(m.id.as_str()) || !deleted.contains(&m.id))
             .filter(|m| {
                 m.stored.is_some()
                     || records.contains_key(m.id.as_str())
@@ -7707,11 +7724,6 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 .and_then(Value::as_str)
                 .ok_or("id is required")?;
             let id = session_id_checked(id)?.to_string();
-            if ax_usage::is_session_deleted(&root, &id).await? {
-                return Err(format!(
-                    "session {id} was deleted; ax sessions undelete {id} restores it"
-                ));
-            }
             let row = ax_usage::project_working_context(&root, &id).await?;
             // A session without notes still belongs here when it was active in this project.
             let last_active = ax_usage::project_session_activity(&root, SESSIONS_SCAN_MAX)
@@ -7740,6 +7752,11 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             );
             // The registry knows every session from its creation on, turns or not.
             let registered = ax_usage::get_session(&root, &id).await?;
+            if registered.is_none() && ax_usage::deleted_sessions(&root).await.contains(&id) {
+                return Err(format!(
+                    "session not found in this project: {id}. It was removed with ax sessions delete; ax sessions undelete {id} restores it."
+                ));
+            }
             let registry_turns = if registered.is_some() {
                 ax_usage::session_turn_records(&root, &id).await?
             } else {

@@ -780,7 +780,7 @@ async fn a_deleted_session_is_not_imported_again() {
         for sql in [
             "DELETE FROM ax_session_turn WHERE project_id = ?1 AND session_id = ?2",
             "DELETE FROM ax_session WHERE project_id = ?1 AND session_id = ?2",
-            "INSERT INTO ax_session_tombstone (project_id, session_id, deleted_at_ms) VALUES (?1, ?2, 1)",
+            "INSERT INTO ax_session_deleted (project_id, session_id, deleted_at_ms) VALUES (?1, ?2, 1)",
         ] {
             sqlx::query(sql)
                 .bind(&project)

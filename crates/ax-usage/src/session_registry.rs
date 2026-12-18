@@ -1012,12 +1012,11 @@ pub async fn last_turn_started(root: &Path) -> Option<i64> {
 }
 
 /// Removes a session and its turns from this project's registry. The call
-/// log and memories it wrote stay. Returns whether the session existed.
-/// Delete a session's registry row and turns, and leave a tombstone so the
-/// session stays deleted: registering, importing, listing and `ax sessions
-/// doctor` skip the id from then on. Returns whether a registered session was
-/// removed. Deleting an id that only lives in older stores (activity, notes)
-/// still leaves the tombstone, so it drops out of the list too.
+/// log and memories it wrote stay, and the session is marked as deleted
+/// (`ax_session_deleted`) so those leftovers no longer list it: registering,
+/// importing, listing and `ax sessions doctor` skip the id until `ax sessions
+/// undelete`. Returns whether a registered session was removed; an id that only
+/// lives in older stores is still marked, so it drops out of the list too.
 pub async fn delete_session(root: &Path, session_id: &str) -> Result<bool, String> {
     remove_session(root, session_id, true).await
 }
@@ -1035,19 +1034,6 @@ async fn remove_session(root: &Path, session_id: &str, tombstone: bool) -> Resul
         .map_err(|e| e.to_string())?;
     let project = project_scope(root);
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
-    if tombstone {
-        sqlx::query(
-            "INSERT INTO ax_session_tombstone (project_id, session_id, deleted_at_ms)
-         VALUES (?1, ?2, ?3)
-         ON CONFLICT(project_id, session_id) DO UPDATE SET deleted_at_ms = excluded.deleted_at_ms",
-        )
-        .bind(&project)
-        .bind(id)
-        .bind(now_ms())
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?;
-    }
     sqlx::query("DELETE FROM ax_session_turn WHERE project_id = ? AND session_id = ?")
         .bind(&project)
         .bind(id)
@@ -1061,6 +1047,18 @@ async fn remove_session(root: &Path, session_id: &str, tombstone: bool) -> Resul
         .await
         .map_err(|e| e.to_string())?
         .rows_affected();
+    if tombstone {
+        sqlx::query(
+            "INSERT INTO ax_session_deleted (project_id, session_id, deleted_at_ms) VALUES (?1, ?2, ?3)
+             ON CONFLICT(project_id, session_id) DO UPDATE SET deleted_at_ms = excluded.deleted_at_ms",
+        )
+        .bind(&project)
+        .bind(id)
+        .bind(now_ms())
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
     tx.commit().await.map_err(|e| e.to_string())?;
     Ok(removed > 0)
 }
@@ -1075,7 +1073,7 @@ pub async fn undelete_session(root: &Path, session_id: &str) -> Result<bool, Str
         .await
         .map_err(|e| e.to_string())?;
     let removed =
-        sqlx::query("DELETE FROM ax_session_tombstone WHERE project_id = ?1 AND session_id = ?2")
+        sqlx::query("DELETE FROM ax_session_deleted WHERE project_id = ?1 AND session_id = ?2")
             .bind(project_scope(root))
             .bind(id)
             .execute(&pool)
@@ -1093,25 +1091,22 @@ pub async fn is_session_deleted(root: &Path, session_id: &str) -> Result<bool, S
     is_deleted_with(&pool, &project_scope(root), session_id).await
 }
 
-/// The ids of this project's deleted sessions.
-pub async fn deleted_sessions(root: &Path) -> Result<std::collections::BTreeSet<String>, String> {
-    let pool = crate::project_store::open_project_pool(root)
-        .await
-        .map_err(|e| e.to_string())?;
-    deleted_sessions_with(&pool, &project_scope(root)).await
-}
-
-pub(crate) async fn deleted_sessions_with(
-    pool: &SqlitePool,
-    project: &str,
-) -> Result<std::collections::BTreeSet<String>, String> {
-    let ids: Vec<String> =
-        sqlx::query_scalar("SELECT session_id FROM ax_session_tombstone WHERE project_id = ?1")
-            .bind(project)
-            .fetch_all(pool)
-            .await
-            .map_err(|e| e.to_string())?;
-    Ok(ids.into_iter().collect())
+/// The sessions removed with `ax sessions delete` and not registered since.
+/// What the call log, the activity log or memories still hold of them does not
+/// make them sessions again.
+pub async fn deleted_sessions(root: &Path) -> std::collections::HashSet<String> {
+    let Ok(pool) = crate::project_store::open_project_pool(root).await else {
+        return Default::default();
+    };
+    sqlx::query_scalar::<_, String>(
+        "SELECT session_id FROM ax_session_deleted WHERE project_id = ?1",
+    )
+    .bind(project_scope(root))
+    .fetch_all(&pool)
+    .await
+    .unwrap_or_default()
+    .into_iter()
+    .collect()
 }
 
 pub(crate) async fn is_deleted_with(
@@ -1120,7 +1115,7 @@ pub(crate) async fn is_deleted_with(
     session_id: &str,
 ) -> Result<bool, String> {
     let found: Option<i64> = sqlx::query_scalar(
-        "SELECT 1 FROM ax_session_tombstone WHERE project_id = ?1 AND session_id = ?2",
+        "SELECT 1 FROM ax_session_deleted WHERE project_id = ?1 AND session_id = ?2",
     )
     .bind(project)
     .bind(session_id)
