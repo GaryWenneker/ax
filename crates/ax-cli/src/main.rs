@@ -2366,8 +2366,25 @@ enum PolicyCommands {
         #[arg(long)]
         force: bool,
     },
-    /// Import .mdc / SKILL.md from disk into database (merge; keeps DB-only rows)
-    Import { path: Option<String> },
+    /// Import .mdc / SKILL.md from disk into database (merge; keeps DB-only rows).
+    /// With --from-host: move a host's own skills and agents into ax.
+    Import {
+        path: Option<String>,
+        /// Move the skills and agents of this host (copilot or claude) into
+        /// ax, keep their names, and write the host files again as copies
+        /// ax generates. The originals are backed up.
+        #[arg(long = "from-host", value_name = "HOST")]
+        from_host: Option<String>,
+        /// With --from-host: the personal folders (~/.copilot, ~/.agents/skills,
+        /// ~/.claude) into your private ax policy, not the project's folders.
+        #[arg(long, requires = "from_host")]
+        user: bool,
+        /// With --from-host: report what would move without writing.
+        #[arg(long, requires = "from_host")]
+        dry_run: bool,
+        #[arg(long, requires = "from_host")]
+        json: bool,
+    },
     /// Remove project copies of rules/skills that global.db already holds (files stay on disk)
     Dedup {
         path: Option<String>,
@@ -3768,7 +3785,14 @@ async fn async_main() {
                 SharedPolicyCommands::Remove { id } => commands::shared_policy::remove(&id),
                 SharedPolicyCommands::Sync { id } => commands::shared_policy::sync(id.as_deref()),
             },
-            PolicyCommands::Import { path } => commands::policy::run_import(path).await,
+            PolicyCommands::Import {
+                path,
+                from_host: Some(host),
+                user,
+                dry_run,
+                json,
+            } => commands::policy::run_import_from_host(path, &host, user, dry_run, json),
+            PolicyCommands::Import { path, .. } => commands::policy::run_import(path).await,
             PolicyCommands::Pull {
                 url,
                 path,
@@ -5261,6 +5285,19 @@ pub enum IntelCommands {
     Dedupe {
         #[arg(long)]
         apply: bool,
+    },
+    /// Turn a host's own memory files into pending proposals (read only on the source)
+    #[command(name = "import-host")]
+    ImportHost {
+        /// The host whose memory to read: vscode-copilot (the VS Code Copilot memory tool)
+        #[arg(long, default_value = "vscode-copilot")]
+        from: String,
+        /// Read this folder instead of the VS Code memory-tool folders
+        #[arg(long)]
+        dir: Option<String>,
+        /// Report what would be proposed without writing
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Add durable lines to the topic notes, each with its source (ax runs this itself after a turn)
     Promote {

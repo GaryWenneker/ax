@@ -1888,6 +1888,21 @@ const REMOTE_RULE_FRONTMATTER_KEYS: &[&str] = &[
     "description",
 ];
 
+/// A remote `ax_policy_capture` save: the rule (or the skill or agent it
+/// carries, T-011) stays in the project, with the same frontmatter keys.
+fn remote_capture_allowed(args: &Value) -> bool {
+    let present: Vec<&str> = ["rule", "skill", "agent", "item"]
+        .into_iter()
+        .filter(|key| args.get(*key).is_some_and(|v| !v.is_null()))
+        .collect();
+    if present.is_empty() {
+        return remote_rule_frontmatter_allowed(&args["rule"]["frontmatter"]);
+    }
+    present
+        .iter()
+        .all(|key| remote_rule_frontmatter_allowed(&args[*key]["frontmatter"]))
+}
+
 fn remote_rule_frontmatter_allowed(frontmatter: &Value) -> bool {
     let Some(fields) = frontmatter.as_object() else {
         return false;
@@ -1918,11 +1933,14 @@ fn remote_rule_frontmatter_allowed(frontmatter: &Value) -> bool {
 /// refused as before.
 fn remote_policy_manage_allowed(args: &Value, wide: bool) -> bool {
     let fm = &args["item"]["frontmatter"];
-    !((!wide
-        && fm
+    // A personal agent (T-015) is named by a top-level `scope` too.
+    let other_scope = |value: &Value| {
+        value
             .get("scope")
             .and_then(Value::as_str)
-            .is_some_and(|scope| scope != "project"))
+            .is_some_and(|scope| scope != "project")
+    };
+    !((!wide && (other_scope(fm) || other_scope(args)))
         || fm.get("rootId").is_some_and(|id| !id.is_null())
         || fm.get("root_id").is_some_and(|id| !id.is_null()))
 }
@@ -2740,11 +2758,23 @@ async fn post_request(
         }
         if name == "ax_policy_capture"
             && args.get("action").and_then(Value::as_str) == Some("save")
-            && !remote_rule_frontmatter_allowed(&args["rule"]["frontmatter"])
+            && !remote_capture_allowed(&args)
         {
             return error(
                 StatusCode::FORBIDDEN,
                 "Remote policy writes must remain project-local",
+            );
+        }
+        // F-021: the import reads this machine's VS Code folders, a host
+        // setting like the others an admin changes; a folder of its choosing
+        // is never read for a remote caller.
+        if name == "ax_intel"
+            && args.get("action").and_then(Value::as_str) == Some("import_host")
+            && (!admin || args.get("dir").is_some_and(|d| !d.is_null()))
+        {
+            return error(
+                StatusCode::FORBIDDEN,
+                "Importing a host's memory needs the admin grant and reads the default folders only",
             );
         }
         if name == "ax_policy_manage" {

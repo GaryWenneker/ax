@@ -22,6 +22,7 @@ pub mod folder_sync;
 pub mod format;
 pub mod fusion;
 pub mod history;
+pub mod host_memory;
 pub mod instruction_like;
 pub mod intel;
 pub mod lexicon;

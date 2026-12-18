@@ -404,7 +404,34 @@ export interface AgentItem {
   exportState: ExportState;
   exportPath: string;
   exportReason: string;
+  /** `private_user` when a personal agent of the same name shadows this one for the user; else empty. */
+  shadowedBy: string;
 }
+
+/** One host copy of a personal agent (`~/.copilot/agents/<name>.agent.md`) and its state. */
+export interface HostCopy {
+  host: string;
+  path: string;
+  /** `unchanged` (current), `stale`, `missing`, `written`, `removed` or `conflict` (a hand-written file is in the way). */
+  state: string;
+  reason: string;
+}
+
+/** A personal agent (`~/.ax/private_policy/agents`, scope `private_user`) as `ax_agents` lists it. */
+export interface PrivateAgentItem {
+  name: string;
+  description: string;
+  model: string;
+  enabled: boolean;
+  /** `~/.ax/private_policy/agents/<name>.md`. */
+  path: string;
+  /** A project agent has the same name: this one wins for the user. */
+  shadows: boolean;
+  hostCopies: HostCopy[];
+}
+
+/** The id a personal agent has in the page's address, beside project names and `global:<id>`. */
+export const PRIVATE_PREFIX = 'private:';
 
 /** A file in the IDE folder that no agent in policy is named after. */
 export interface UnmanagedAgent { name: string; path: string }
@@ -430,7 +457,37 @@ export interface FoundAgent {
   reason: string;
 }
 
-export interface AgentList { agents: AgentItem[]; unmanaged: UnmanagedAgent[]; found: FoundAgent[]; problems: AgentProblem[] }
+export interface AgentList { agents: AgentItem[]; privateAgents: PrivateAgentItem[]; unmanaged: UnmanagedAgent[]; found: FoundAgent[]; problems: AgentProblem[] }
+
+/** Personal agents from `ax_agents` (`private`). Malformed rows are left out. */
+export function privateAgentsFrom(value: unknown): PrivateAgentItem[] {
+  return (Array.isArray(value) ? value : []).map((v): PrivateAgentItem | null => {
+    const f = fields(v);
+    const name = str(f.name);
+    if (!name) return null;
+    const hostCopies = (Array.isArray(f.exports) ? f.exports : []).map((e): HostCopy => {
+      const x = fields(e);
+      return { host: str(x.host), path: str(x.path), state: str(x.state), reason: str(x.reason) };
+    }).filter((x) => x.path !== '');
+    return {
+      name, description: str(f.description), model: str(f.model), enabled: f.enabled !== false,
+      path: str(f.path), shadows: f.shadows === true, hostCopies,
+    };
+  }).filter((a): a is PrivateAgentItem => a !== null).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** How a host copy of a personal agent stands, in words. */
+export function hostCopyNote(copy: HostCopy): { tone: 'ok' | 'warn' | undefined; text: string } {
+  const host = copy.host === 'copilot' ? 'GitHub Copilot' : copy.host === 'claude' ? 'Claude Code' : copy.host;
+  switch (copy.state) {
+    case 'unchanged':
+    case 'written': return { tone: 'ok', text: `${host} reads the copy ax generated at ${copy.path}.` };
+    case 'stale': return { tone: 'warn', text: `${copy.path} is an older generated copy; ax writes it again at the next policy index.` };
+    case 'missing': return { tone: 'warn', text: `${copy.path} is not written yet; ax writes it at the next policy index.` };
+    case 'conflict': return { tone: 'warn', text: copy.reason || `${copy.path} is a hand-written file; ax leaves it.` };
+    default: return { tone: undefined, text: `${copy.path}: ${copy.state}` };
+  }
+}
 
 const foundStateOf = (v: unknown): FoundState => (v === 'conflict' || v === 'unreadable' ? v : 'new');
 
@@ -458,6 +515,10 @@ export function freeAgentName(name: string, taken: readonly string[]): string {
 /** What an import does to the file, in words. */
 export function importEffect(file: FoundAgent): string {
   const place = `.claude/agents/${file.name}.md`;
+  // A personal agent stays personal (T-015).
+  if (file.source === 'copilot-user' || file.source === 'user') {
+    return `Kept as your personal agent in ~/.ax/private_policy/agents/${file.name}.md, not in this project. ${file.path} is backed up and becomes the copy ax generates.`;
+  }
   if (file.source !== 'project') return `Copied into policy. ${file.path} stays as it is.`;
   return file.path === place ? 'Ax manages this file from now on.' : `Moves to ${place}, where Ax writes its agents.`;
 }
@@ -488,6 +549,7 @@ export function agentFrom(value: unknown): AgentItem | null {
     exportState: exportStateOf(exported.state),
     exportPath: str(exported.path),
     exportReason: str(exported.reason),
+    shadowedBy: str(f.shadowedBy),
   };
 }
 
@@ -510,7 +572,7 @@ export function agentsFrom(structured: unknown): AgentList {
       };
     })
     .filter((u) => u.path !== '' && u.source !== '');
-  return { agents, unmanaged, found, problems };
+  return { agents, privateAgents: privateAgentsFrom(f.private), unmanaged, found, problems };
 }
 
 /** What a change did to the agent's file in the IDE folder, in words, from the server's `export`. */

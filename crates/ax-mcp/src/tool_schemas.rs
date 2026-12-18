@@ -85,13 +85,16 @@ pub(crate) fn rules_tool() -> Value {
 pub(crate) fn capture_tool() -> Value {
     json!({
         "name": "ax_policy_capture",
-        "description": "Propose or save a policy rule from directive language in the user prompt (je moet, always, never, @rule). Propose returns interview questions (level, triggers, globs, alwaysApply, priority). Ask user each question; save only after yes — persisted to ax.db in database mode.",
+        "description": "Propose or save a policy rule from directive language in the user prompt (je moet, always, never, @rule). Propose returns interview questions (level, triggers, globs, alwaysApply, priority). Ask user each question; save only after yes — persisted to ax.db in database mode. save also takes kind skill or agent (skill/agent: frontmatter+body; frontmatter.scope project, private_user or company): new rules, skills and agents are made here, never in an IDE folder.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "prompt": { "type": "string", "description": "The user prompt (propose)" },
                 "files": { "type": "array", "items": { "type": "string" } },
-                "action": { "type": "string", "enum": ["propose", "save"], "description": "propose (default) needs prompt; save needs rule" },
+                "action": { "type": "string", "enum": ["propose", "save"], "description": "propose (default) needs prompt; save needs rule, skill or agent" },
+                "kind": { "type": "string", "enum": ["rule", "skill", "agent"] },
+                "skill": { "type": "object" },
+                "agent": { "type": "object" },
                 "rule": {
                     "type": "object",
                     "properties": {
@@ -305,6 +308,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                     "path": { "type": "string", "description": "import, kind agent: the path of a found file, as ax_agents found gives it" },
                     "name": { "type": "string", "description": "import with path: the agent's name in policy, when the name from the file is taken or unwanted" },
                     "replace": { "type": "boolean", "description": "import with path: replace the stored agent of this name (a new version of it)" },
+                    "scope": { "type": "string", "enum": ["project", "private_user"], "description": "kind agent: private_user is your personal agent (~/.ax/private_policy/agents); import from source copilot-user or user is personal by default" },
                     "create": { "type": "boolean", "description": "save, kind agent: a new agent; refused with exists when the id is taken. Not with basedOn." },
                     "basedOn": { "type": "integer", "description": "save, kind agent: the version you read (get returns it as version). A save is refused with conflict when another version is stored." },
                     "item": {
@@ -344,10 +348,13 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_agents",
-            "description": "Agent definitions of this project (policy, next to rules and skills). Without name: every agent (name, description, model, tools, enabled, and whether .claude/agents/<name>.md is written, absent or in conflict) the files in .claude/agents that Ax does not manage, and found: agent files in the Claude Code folders of the project and the user and in other clients' agent folders that policy does not hold (source, path, the name it would get, state new, conflict or unreadable). With name: that agent with its body. Read-only; change agents with ax_policy_manage kind=agent.",
+            "description": "Agent definitions of this project (policy, next to rules and skills). Without name: every agent (name, description, model, tools, enabled, and whether .claude/agents/<name>.md is written, absent or in conflict) the files in .claude/agents that Ax does not manage, and found: agent files in the Claude Code folders of the project and the user and in other clients' agent folders that policy does not hold (source, path, the name it would get, state new, conflict or unreadable). With name: that agent with its body. private: your personal agents (scope private_user), with their generated host copies and shadows (a project agent has the name). Read-only; change agents with ax_policy_manage kind=agent.",
             "inputSchema": {
                 "type": "object",
-                "properties": { "name": { "type": "string", "description": "Agent to load; omit to list all agents" } }
+                "properties": {
+                    "name": { "type": "string", "description": "Agent to load; omit to list all agents" },
+                    "scope": { "type": "string", "enum": ["project", "private_user"], "description": "With name: private_user loads your personal agent" }
+                }
             }
         }),
         json!({
@@ -388,12 +395,15 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_intel",
-            "description": "Project intelligence of this project (.ax/intel, outside git, per person): ax keeps every finished turn with a summary it writes itself (and a better one from the local answer model when one is on) and proposes memories. overview: every topic with its note, artifacts and pending proposals. topic (topic): note, memories, artifacts, recent turns. turns (query, limit, offset): kept turns, newest first. earlier_work (prompt): the preflight block for a prompt. proposals (status): proposed memories. propose (kind, title, body, trigger, topic): add one; a duplicate (same trigger, title or nearly the same words) is not added. accept (id): save it as a memory with its trigger, or merge it into the vault memory it repeats. dismiss (id), edit (id, title, body, trigger, topic). dedupe (apply): merge duplicate vault memories, keeping the newest and linking the others. promote (turn): add durable lines (a directive the user stated, approved specs and rules, vault decisions with a trigger) to the topic notes, each with its source; ax runs this itself after every turn. CLI: ax intel",
+            "description": "Project intelligence of this project (.ax/intel, outside git, per person): ax keeps every finished turn with a summary it writes itself (and a better one from the local answer model when one is on) and proposes memories. overview: every topic with its note, artifacts and pending proposals. topic (topic): note, memories, artifacts, recent turns. turns (query, limit, offset): kept turns, newest first. earlier_work (prompt): the preflight block for a prompt. proposals (status): proposed memories. propose (kind, title, body, trigger, topic): add one; a duplicate (same trigger, title or nearly the same words) is not added. accept (id): save it as a memory with its trigger, or merge it into the vault memory it repeats. dismiss (id), edit (id, title, body, trigger, topic). dedupe (apply): merge duplicate vault memories, keeping the newest and linking the others. promote (turn): add durable lines (a directive the user stated, approved specs and rules, vault decisions with a trigger) to the topic notes, each with its source; ax runs this itself after every turn. import_host (from vscode-copilot, dir, dryRun): the VS Code Copilot memory tool's files become pending proposals; the files are only read. CLI: ax intel",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["overview", "topic", "turns", "earlier_work", "proposals", "propose", "accept", "dismiss", "edit", "dedupe", "promote"] },
+                    "action": { "type": "string", "enum": ["overview", "topic", "turns", "earlier_work", "proposals", "propose", "accept", "dismiss", "edit", "dedupe", "promote", "import_host"] },
                     "turn": { "type": "string", "description": "promote: the kept turn whose directive to add" },
+                    "from": { "type": "string", "enum": ["vscode-copilot"] },
+                    "dir": { "type": "string", "description": "import_host: read this folder instead" },
+                    "dryRun": { "type": "boolean" },
                     "topic": { "type": "string" },
                     "prompt": { "type": "string", "description": "earlier_work: the prompt" },
                     "id": { "type": "string", "description": "accept/dismiss/edit: the proposal id" },

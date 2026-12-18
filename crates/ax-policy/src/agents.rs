@@ -787,11 +787,24 @@ pub async fn list_agents(pool: &SqlitePool, project_root: &Path) -> Result<Agent
     let index = index_agents_locked(pool, project_root, false).await?;
     let agents = select_all(pool).await?;
     let names: Vec<String> = agents.iter().map(|a| a.frontmatter.name.clone()).collect();
+    // Personal agents (T-015) are read from their files in the home folder.
+    let (private, private_problems) = match crate::paths::home_dir() {
+        Some(home) => crate::private_agents::list_private_agents(&home),
+        None => (Vec::new(), Vec::new()),
+    };
+    let known: Vec<PolicyAgent> = agents
+        .iter()
+        .cloned()
+        .chain(private.iter().map(|p| p.agent.clone()))
+        .collect();
+    let mut problems = index.skipped;
+    problems.extend(private_problems);
     Ok(AgentList {
         unmanaged: unmanaged_agents(project_root, &names),
-        found: crate::agent_discovery::found_agents(project_root, &agents),
+        found: crate::agent_discovery::found_agents(project_root, &known),
         agents,
-        problems: index.skipped,
+        private,
+        problems,
     })
 }
 
@@ -803,6 +816,10 @@ pub struct AgentList {
     /// Agent files on this computer that policy does not hold: the Claude
     /// Code folders of the project and the user, and other clients' folders.
     pub found: Vec<crate::agent_discovery::FoundAgent>,
+    /// The user's personal agents (`~/.ax/private_policy/agents`, scope
+    /// `private_user`). One may have the name of a project agent: it then
+    /// shadows that agent for this user.
+    pub private: Vec<crate::private_agents::PrivateAgent>,
     /// Policy files Ax could not use, with the path inside the project.
     pub problems: Vec<PolicySkip>,
 }

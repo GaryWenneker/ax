@@ -171,6 +171,16 @@ const GLOBAL_RULE_TEMPLATES: &[Template] = &[
         rel: "rules/frontend-production-build.mdc",
         body: include_str!("../templates/rules/frontend-production-build.mdc"),
     },
+    // T-011: new rules, skills and agents are made in ax, not in IDE folders.
+    Template {
+        rel: "rules/policy-lives-in-ax.mdc",
+        body: include_str!("../templates/rules/policy-lives-in-ax.mdc"),
+    },
+    // T-008 / F-021: optional; switched on by `ax install` when GitHub Copilot is used.
+    Template {
+        rel: "rules/ax-only-memory.mdc",
+        body: include_str!("../templates/rules/ax-only-memory.mdc"),
+    },
 ];
 
 /// Machine-wide skills seeded to `~/.ax/global_policy/skills/` and `~/.cursor/skills/`.
@@ -801,6 +811,15 @@ pub fn seed_global_policy_with_force(force: bool) -> std::io::Result<SeedResult>
     let Some(target) = crate::seeding::Target::machine() else {
         return Ok(SeedResult::default());
     };
+    // Every install and init seeds `policy-lives-in-ax` (T-011), unless the
+    // user switched it off in the machine selection. `ax-only-memory` comes
+    // along when GitHub Copilot is used here (T-008).
+    let mut seeded_on_install = vec![POLICY_LIVES_IN_AX_KEY];
+    if crate::paths::home_dir().is_some_and(|home| crate::host_export::copilot_detected(&home)) {
+        seeded_on_install.push(AX_ONLY_MEMORY_KEY);
+    }
+    crate::seeding::enable_if_undecided(&target, &seeded_on_install)
+        .map_err(std::io::Error::other)?;
     let report = if force {
         crate::seeding::reconcile_upgrading(&target)
     } else {
@@ -809,6 +828,11 @@ pub fn seed_global_policy_with_force(force: bool) -> std::io::Result<SeedResult>
     .map_err(std::io::Error::other)?;
     Ok(seed_result_of(crate::seeding::SeedScope::Machine, &report))
 }
+
+/// The machine rule every install seeds: policy lives in ax (T-011).
+pub const POLICY_LIVES_IN_AX_KEY: &str = "rule:policy-lives-in-ax";
+/// The optional machine rule that makes ax the only memory (F-021).
+pub const AX_ONLY_MEMORY_KEY: &str = "rule:ax-only-memory";
 
 /// Seed `~/.ax/global_policy/skills/` with machine-wide skills (company scope via MCP).
 pub fn seed_global_policy_skills() -> std::io::Result<SeedResult> {

@@ -88,6 +88,76 @@ pub async fn run_index(path: Option<String>, force: bool) -> Result<(), String> 
             skip.reason
         );
     }
+    // T-011: the IDE copies are generated again from the ax copies.
+    let mut exports = ax_policy::sync_project(&root);
+    if let Some(home) = ax_utils::paths::home_dir() {
+        exports.extend(ax_policy::sync_private(&home));
+    }
+    print_host_files(&exports);
+    Ok(())
+}
+
+/// The generated IDE copies that changed, and the hand-written files in the way.
+fn print_host_files(files: &[ax_policy::HostFile]) {
+    for file in files.iter().filter(|f| f.state != "unchanged") {
+        match &file.reason {
+            Some(reason) => eprintln!("IDE copy {} ({}): {reason}", file.path, file.state),
+            None => println!("IDE copy {} ({}, {})", file.path, file.host, file.state),
+        }
+    }
+}
+
+/// `ax policy import --from-host <host> [--user] [--dry-run] [--json]`
+/// (T-011): moves the host's own skills and agents into ax under their names,
+/// writes the host files again as generated copies and names each conflict.
+pub fn run_import_from_host(
+    path: Option<String>,
+    host: &str,
+    user: bool,
+    dry_run: bool,
+    json: bool,
+) -> Result<(), String> {
+    let home = ax_utils::paths::home_dir().ok_or("no home folder")?;
+    let root = if user {
+        None
+    } else {
+        Some(resolve_project_root(path))
+    };
+    let report = ax_policy::import_from_host(&home, root.as_deref(), host, user, dry_run)?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).unwrap_or_default()
+        );
+        return Ok(());
+    }
+    let verb = if dry_run { "would import" } else { "imported" };
+    for item in &report.imported {
+        println!(
+            "{verb} {} {} from {} into {}",
+            item.kind.as_str(),
+            item.name,
+            item.from,
+            item.to
+        );
+    }
+    for conflict in &report.conflicts {
+        eprintln!(
+            "conflict: {} {} ({}): {}",
+            conflict.kind.as_str(),
+            conflict.name,
+            conflict.from,
+            conflict.reason
+        );
+    }
+    print_host_files(&report.exports);
+    if report.imported.is_empty() && report.conflicts.is_empty() {
+        println!("Nothing to import from {host}.");
+    } else if !dry_run && !report.imported.is_empty() {
+        println!(
+            "The originals are backed up under ~/.ax/backups/host-import/. Change these items in ax (AX Admin or `ax policy`) from now on."
+        );
+    }
     Ok(())
 }
 
@@ -310,8 +380,26 @@ pub async fn run_agents(path: Option<String>, json: bool) -> Result<(), String> 
         agents,
         unmanaged,
         found,
+        private,
         problems,
     } = ax_policy::list_agents(ax.db_pool(), &root).await?;
+    let shadows = |name: &str| agents.iter().any(|a| a.frontmatter.name == name);
+    let private_rows: Vec<serde_json::Value> = private
+        .iter()
+        .map(|agent| {
+            let fm = &agent.agent.frontmatter;
+            serde_json::json!({
+                "name": fm.name,
+                "description": fm.description,
+                "model": fm.model,
+                "enabled": fm.enabled,
+                "scope": ax_policy::PRIVATE_SCOPE,
+                "path": agent.path,
+                "exports": agent.exports,
+                "shadows": shadows(&fm.name),
+            })
+        })
+        .collect();
     if json {
         let rows: Vec<serde_json::Value> = agents
             .iter()
@@ -333,7 +421,7 @@ pub async fn run_agents(path: Option<String>, json: bool) -> Result<(), String> 
         println!(
             "{}",
             serde_json::to_string_pretty(
-                &serde_json::json!({ "agents": rows, "unmanaged": unmanaged, "found": found, "problems": problems })
+                &serde_json::json!({ "agents": rows, "private": private_rows, "unmanaged": unmanaged, "found": found, "problems": problems })
             )
             .unwrap_or_default()
         );
@@ -350,6 +438,20 @@ pub async fn run_agents(path: Option<String>, json: bool) -> Result<(), String> 
         };
         println!(
             "{}{state}{ide} — {}",
+            fm.name,
+            fm.description.lines().next().unwrap_or("")
+        );
+    }
+    for agent in &private {
+        let fm = &agent.agent.frontmatter;
+        let state = if fm.enabled { "" } else { " [disabled]" };
+        let note = if shadows(&fm.name) {
+            " [shadows the project agent]"
+        } else {
+            ""
+        };
+        println!(
+            "{} [personal]{state}{note} — {}",
             fm.name,
             fm.description.lines().next().unwrap_or("")
         );

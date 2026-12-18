@@ -56,6 +56,12 @@ pub fn topics_of(path: &Path, project_root: &Path, ax_home: Option<&Path>) -> Ve
         };
     }
     if let Some(home) = ax_home {
+        // Personal and company policy (T-015): rules, skills and agents.
+        if path.starts_with(home.join("private_policy"))
+            || path.starts_with(home.join("global_policy"))
+        {
+            return vec!["policy"];
+        }
         if path.parent() == Some(home) {
             return match base {
                 "usage.db" | "vendor-plans.json" => vec!["usage"],
@@ -146,6 +152,15 @@ fn start(root: &Path, ax_home: Option<PathBuf>) -> Result<Feed, String> {
     watch(&project_root.join(".agents"), RecursiveMode::Recursive);
     if let Some(home) = &ax_home {
         watch(home, RecursiveMode::NonRecursive);
+        // The personal and company policy folders, agents included (T-015).
+        // A folder made later shows up as a change in the home folder above;
+        // the personal one is made here so its agents are watched from the start.
+        let private = home.join("private_policy");
+        if home.is_dir() {
+            let _ = std::fs::create_dir_all(private.join("agents"));
+        }
+        watch(&private, RecursiveMode::Recursive);
+        watch(&home.join("global_policy"), RecursiveMode::Recursive);
     }
     let out = sender.clone();
     tokio::spawn(async move {
@@ -188,6 +203,9 @@ mod tests {
         assert_eq!(t("/p/.ax/ax.db-wal"), vec!["graph", "memory"]);
         assert_eq!(t("/p/.ax/memory/gary/budget.md"), vec!["memory"]);
         assert_eq!(t("/p/.agents/rules/slim.md"), vec!["policy"]);
+        assert_eq!(t("/h/.ax/private_policy/agents/vlk-rfr.md"), vec!["policy"]);
+        assert_eq!(t("/h/.ax/private_policy"), vec!["policy"]);
+        assert_eq!(t("/h/.ax/global_policy/rules/a.mdc"), vec!["policy"]);
         assert_eq!(t("/p/src/main.rs"), Vec::<&str>::new());
         assert_eq!(t("/h/.ax/models/x.onnx"), Vec::<&str>::new());
     }

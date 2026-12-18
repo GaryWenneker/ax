@@ -1740,11 +1740,36 @@ async fn policy_index_tool(ax: &mut Ax, params: Value) -> Result<Value, String> 
             skip.reason
         ));
     }
+    // T-011: the IDE copies are generated again from the ax copies. A remote
+    // call (project only) leaves the server user's home folder alone.
+    let project_only = params.get(PROJECT_ONLY) == Some(&Value::Bool(true));
+    let mut exports = ax_policy::sync_project(&root);
+    let mut private_agents = 0;
+    if !project_only {
+        if let Some(home) = ax_utils::paths::home_dir() {
+            exports.extend(ax_policy::sync_private(&home));
+            private_agents = ax_policy::list_private_agents(&home).0.len();
+        }
+    }
+    if private_agents > 0 {
+        text.push_str(&format!("\nPersonal agents: {private_agents}"));
+    }
+    for file in exports.iter().filter(|f| f.state != "unchanged") {
+        text.push_str(&format!(
+            "\nIDE copy {} ({}, {})",
+            file.path, file.host, file.state
+        ));
+        if let Some(reason) = &file.reason {
+            text.push_str(&format!(": {reason}"));
+        }
+    }
     Ok(json!({
         "text": text,
         "rulesIndexed": result.rules_indexed,
         "skillsIndexed": result.skills_indexed,
         "agentsIndexed": agents.agents_indexed,
+        "privateAgents": private_agents,
+        "exports": exports,
         "skipped": result.skipped.iter().chain(&agents.skipped).collect::<Vec<_>>(),
         "force": force,
     }))
@@ -5182,6 +5207,18 @@ async fn policy_capture(ax: &mut Ax, params: Value) -> Result<Value, String> {
     let files = string_array(params.get("files"));
 
     if action == "save" {
+        // T-011: a skill or an agent is captured too, in the scope it names.
+        let kind = match params.get("kind").and_then(Value::as_str) {
+            Some(kind) => kind,
+            None if params.get("skill").is_some() => "skill",
+            None if params.get("agent").is_some() => "agent",
+            None => "rule",
+        };
+        match kind {
+            "rule" => {}
+            "skill" | "agent" => return capture_save_item(ax, kind, &params).await,
+            other => return Err(format!("kind must be rule, skill or agent, not {other}")),
+        }
         let rule = params.get("rule").ok_or("rule required for save action")?;
         let frontmatter = rule
             .get("frontmatter")
@@ -5244,6 +5281,99 @@ async fn policy_capture(ax: &mut Ax, params: Value) -> Result<Value, String> {
         "questions": proposal.questions,
         "instruction": "Ask the user each question in questions[] before save. Apply answers to rule.frontmatter/body. Save only after explicit yes — ax_policy_capture action=save writes to ax.db in database mode.",
     }))
+}
+
+/// `ax_policy_capture` `action=save` for a skill or an agent: `skill` (or
+/// `agent`, or `item`) holds `frontmatter` and `body`; `frontmatter.scope`
+/// picks project (default), private_user or company. A personal agent is
+/// written to `~/.ax/private_policy/agents` and exported to the hosts its
+/// `exportTo` names.
+async fn capture_save_item(ax: &mut Ax, kind: &str, params: &Value) -> Result<Value, String> {
+    let item = params
+        .get(kind)
+        .or_else(|| params.get("item"))
+        .ok_or_else(|| format!("{kind} required for save action: {{frontmatter, body}}"))?;
+    let frontmatter = item
+        .get("frontmatter")
+        .filter(|fm| fm.is_object())
+        .cloned()
+        .ok_or_else(|| format!("{kind}.frontmatter required"))?;
+    let body = item
+        .get("body")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("{kind}.body required"))?
+        .to_string();
+    let scope = frontmatter
+        .get("scope")
+        .and_then(Value::as_str)
+        .unwrap_or("project")
+        .to_string();
+    let parsed = ax_policy::PolicyScope::parse(&scope)
+        .ok_or_else(|| format!("unknown scope {scope}: use project, private_user or company"))?;
+    let instruction = "Saved in ax. Re-index (ax_policy_index) and confirm it is listed; never keep a second hand-written copy in an IDE folder.";
+    if kind == "skill" {
+        let store = PolicyStore::new(ax.db_pool().clone(), ax.project_root().to_path_buf());
+        checked_caller_paths(&store, PolicyKind::Skill, &frontmatter).await?;
+        let fm: ax_policy::SkillFrontmatter =
+            serde_json::from_value(frontmatter).map_err(|e| format!("invalid frontmatter: {e}"))?;
+        let doc = store.save_skill(fm, body).await.map_err(|e| e.error)?;
+        let exports = match parsed {
+            ax_policy::PolicyScope::PrivateUser => ax_utils::paths::home_dir()
+                .map(|home| ax_policy::sync_private(&home))
+                .unwrap_or_default(),
+            ax_policy::PolicyScope::Project => ax_policy::sync_project(ax.project_root()),
+            _ => Vec::new(),
+        };
+        return Ok(json!({
+            "ok": true,
+            "action": "save",
+            "kind": "skill",
+            "id": doc.frontmatter.name,
+            "scope": doc.frontmatter.scope,
+            "exports": exports,
+            "instruction": instruction,
+        }));
+    }
+    let mut fm = frontmatter;
+    if let Some(map) = fm.as_object_mut() {
+        map.remove("scope");
+    }
+    let agent = ax_policy::AgentFrontmatter::from_json(&fm)?;
+    match parsed {
+        ax_policy::PolicyScope::PrivateUser => {
+            let home = ax_utils::paths::home_dir().ok_or("no home folder")?;
+            let saved = ax_policy::save_private_agent(&home, agent, &body)?;
+            Ok(json!({
+                "ok": true,
+                "action": "save",
+                "kind": "agent",
+                "id": saved.agent.agent.frontmatter.name,
+                "scope": ax_policy::PRIVATE_SCOPE,
+                "path": saved.agent.path,
+                "exports": saved.exports,
+                "instruction": instruction,
+            }))
+        }
+        ax_policy::PolicyScope::Project => {
+            let root = ax.project_root().to_path_buf();
+            let pool = ax.db_pool().clone();
+            agent_checks::check_policy_agent(&pool, &root, &agent, &body).await?;
+            let saved = ax_policy::save_agent(&pool, &root, agent, &body).await?;
+            Ok(json!({
+                "ok": true,
+                "action": "save",
+                "kind": "agent",
+                "id": saved.agent.frontmatter.name,
+                "scope": "project",
+                "export": saved.export,
+                "instruction": instruction,
+            }))
+        }
+        other => Err(format!(
+            "an agent is saved in scope project or private_user, not {}",
+            other.as_str()
+        )),
+    }
 }
 
 async fn skill(ax: &mut Ax, params: Value) -> Result<Value, String> {
@@ -5561,6 +5691,30 @@ fn agent_summary(root: &std::path::Path, agent: &ax_policy::PolicyAgent) -> Valu
 /// agent with its body. Read-only.
 async fn agents(ax: &mut Ax, params: Value) -> Result<Value, String> {
     let root = ax.project_root().to_path_buf();
+    let private_scope = match params.get("scope") {
+        None | Some(Value::Null) => false,
+        Some(Value::String(s)) if s == "project" => false,
+        Some(Value::String(s)) if s == ax_policy::PRIVATE_SCOPE => true,
+        Some(_) => {
+            return Err(format!(
+                "scope must be project or {}",
+                ax_policy::PRIVATE_SCOPE
+            ))
+        }
+    };
+    if private_scope {
+        let name = params
+            .get("name")
+            .and_then(Value::as_str)
+            .ok_or("name is required with scope private_user")?;
+        let home = ax_utils::paths::home_dir().ok_or("no home folder")?;
+        let agent = ax_policy::get_private_agent(&home, policy_item_id(name)?)?
+            .ok_or_else(|| format!("personal agent not found: {name}"))?;
+        let mut value = private_agent_summary(&agent, false);
+        value["body"] = json!(agent.agent.body);
+        value["text"] = json!(format!("agent {name} ({})", ax_policy::PRIVATE_SCOPE));
+        return Ok(value);
+    }
     if let Some(name) = params.get("name").filter(|v| !v.is_null()) {
         let name = name.as_str().ok_or("name must be text")?;
         let agent = ax_policy::get_agent(ax.db_pool(), &root, policy_item_id(name)?)
@@ -5575,6 +5729,7 @@ async fn agents(ax: &mut Ax, params: Value) -> Result<Value, String> {
         agents,
         unmanaged,
         found,
+        private,
         problems,
     } = ax_policy::list_agents(ax.db_pool(), &root).await?;
     let mut text = format!("{} agents. Load one with ax_agents(name).\n", agents.len());
@@ -5611,15 +5766,74 @@ async fn agents(ax: &mut Ax, params: Value) -> Result<Value, String> {
             problem.path, problem.reason
         ));
     }
-    let rows: Vec<Value> = agents.iter().map(|a| agent_summary(&root, a)).collect();
+    // Personal agents (T-015): their own list, since one may share a name
+    // with a project agent and then shadows it for this user.
+    if !private.is_empty() {
+        text.push_str(&format!(
+            "{} personal agents (scope {}). Load one with ax_agents(name, scope: \"{}\").\n",
+            private.len(),
+            ax_policy::PRIVATE_SCOPE,
+            ax_policy::PRIVATE_SCOPE
+        ));
+    }
+    let project_names: Vec<&str> = agents.iter().map(|a| a.frontmatter.name.as_str()).collect();
+    let mut private_rows = Vec::new();
+    for agent in &private {
+        let fm = &agent.agent.frontmatter;
+        let shadows = project_names.contains(&fm.name.as_str());
+        let state = if fm.enabled { "" } else { ", disabled" };
+        let note = if shadows {
+            ", shadows the project agent of this name"
+        } else {
+            ""
+        };
+        text.push_str(&format!(
+            "- {} (personal{state}{note}): {}\n",
+            fm.name,
+            fm.description.lines().next().unwrap_or("")
+        ));
+        private_rows.push(private_agent_summary(agent, shadows));
+    }
+    let mut rows: Vec<Value> = agents.iter().map(|a| agent_summary(&root, a)).collect();
+    for row in &mut rows {
+        let shadowed = row["name"]
+            .as_str()
+            .is_some_and(|name| private.iter().any(|p| p.agent.frontmatter.name == name));
+        if shadowed {
+            row["shadowedBy"] = json!(ax_policy::PRIVATE_SCOPE);
+        }
+    }
     // Paths are inside the project; the server's own folders are not named.
     let problems: Vec<Value> = problems
         .iter()
         .map(|p| json!({ "path": p.path, "reason": p.reason }))
         .collect();
-    Ok(
-        json!({ "text": text, "agents": rows, "unmanaged": unmanaged, "found": found, "problems": problems }),
-    )
+    Ok(json!({
+        "text": text,
+        "agents": rows,
+        "private": private_rows,
+        "unmanaged": unmanaged,
+        "found": found,
+        "problems": problems,
+    }))
+}
+
+/// One personal agent as `ax_agents` lists it: no body, its host copies.
+fn private_agent_summary(agent: &ax_policy::PrivateAgent, shadows: bool) -> Value {
+    let fm = &agent.agent.frontmatter;
+    json!({
+        "name": fm.name,
+        "description": fm.description,
+        "model": fm.model,
+        "tools": fm.tools,
+        "maxTurns": fm.max_turns,
+        "enabled": fm.enabled,
+        "status": fm.status,
+        "scope": ax_policy::PRIVATE_SCOPE,
+        "path": agent.path,
+        "exports": agent.exports,
+        "shadows": shadows,
+    })
 }
 
 /// What `ax_policy_manage` refuses in a frontmatter before it maps it: a scope
@@ -5740,7 +5954,186 @@ mod agent_checks {
 
 /// `ax_policy_manage` with `kind: "agent"`: the same actions as for a rule or
 /// a skill, and `import` for a file found in the IDE folder.
+/// Whether an `ax_policy_manage` agent call is about a personal agent: the
+/// `scope` argument or the item's frontmatter says `private_user`, or an
+/// import names a personal folder (`~/.copilot/agents`, `~/.claude/agents`)
+/// without asking for the project scope.
+fn private_agent_call(action: &str, params: &Value) -> Result<bool, String> {
+    let scope = params.get("scope").filter(|v| !v.is_null()).or_else(|| {
+        params
+            .get("item")
+            .and_then(|i| i.get("frontmatter"))
+            .and_then(|f| f.get("scope"))
+            .filter(|v| !v.is_null())
+    });
+    match scope {
+        Some(Value::String(s)) if s == ax_policy::PRIVATE_SCOPE => Ok(true),
+        Some(Value::String(s)) if s == "project" => Ok(false),
+        Some(Value::String(s)) => Err(format!(
+            "an agent's scope is project or {}, not {s}",
+            ax_policy::PRIVATE_SCOPE
+        )),
+        Some(_) => Err("scope must be a text".into()),
+        None => Ok(action == "import"
+            && params
+                .get("source")
+                .and_then(Value::as_str)
+                .is_some_and(ax_policy::private_agents::is_personal_source)),
+    }
+}
+
+/// `ax_policy_manage` for a personal agent (T-015). Its file is in the home
+/// folder, so a change needs the global policy capability, as a change of a
+/// private rule or skill does; reading one does not.
+async fn private_agent_manage(
+    root: &std::path::Path,
+    action: &str,
+    params: &Value,
+) -> Result<Value, String> {
+    let home = ax_utils::paths::home_dir().ok_or("no home folder")?;
+    let wide = crate::policy_scope_grant::current().is_some();
+    if action != "get" && !wide {
+        return Err(format!(
+            "a personal agent ({}) changes only with the global policy capability (AX Admin with an owner or manager key); on this computer use `ax policy import --from-host copilot --user` or ax_policy_capture with kind agent and scope {}",
+            ax_policy::PRIVATE_SCOPE,
+            ax_policy::PRIVATE_SCOPE
+        ));
+    }
+    let id_param = || -> Result<String, String> {
+        let id = params
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or("id is required")?;
+        policy_item_id(id).map(str::to_owned)
+    };
+    let answer = |text: String, saved: &ax_policy::SavedPrivateAgent| {
+        let conflicts: Vec<String> = saved
+            .exports
+            .iter()
+            .filter(|e| e.state == "conflict")
+            .filter_map(|e| e.reason.clone())
+            .collect();
+        let text = if conflicts.is_empty() {
+            text
+        } else {
+            format!("{text}. {}", conflicts.join("; "))
+        };
+        let id = saved.agent.agent.frontmatter.name.clone();
+        json!({
+            "text": text,
+            "ok": true,
+            "kind": "agent",
+            "id": id,
+            "scope": ax_policy::PRIVATE_SCOPE,
+            "item": saved.agent.agent.item_json(),
+            "exports": saved.exports,
+        })
+    };
+    let audit = |id: String, change: &'static str| async move {
+        if let Some(grant) = crate::policy_scope_grant::current() {
+            crate::policy_scope_grant::audit(
+                &grant,
+                &format!("policy_scope.agent_{change}"),
+                "agent",
+                &id,
+                ax_policy::PRIVATE_SCOPE,
+                "",
+            )
+            .await;
+        }
+    };
+    match action {
+        "get" => {
+            let id = id_param()?;
+            let agent = ax_policy::get_private_agent(&home, &id)?
+                .ok_or_else(|| format!("personal agent not found: {id}"))?;
+            Ok(json!({
+                "text": format!("agent {id} ({})", ax_policy::PRIVATE_SCOPE),
+                "ok": true,
+                "kind": "agent",
+                "id": id,
+                "scope": ax_policy::PRIVATE_SCOPE,
+                "item": agent.agent.item_json(),
+                "exports": agent.exports,
+            }))
+        }
+        "save" => {
+            let item = params.get("item").ok_or("item is required")?;
+            let mut fm = item
+                .get("frontmatter")
+                .filter(|fm| fm.is_object())
+                .cloned()
+                .ok_or("item.frontmatter is required")?;
+            let body = item
+                .get("body")
+                .and_then(Value::as_str)
+                .ok_or("item.body is required")?;
+            if let Some(map) = fm.as_object_mut() {
+                map.remove("scope");
+            }
+            let frontmatter = ax_policy::AgentFrontmatter::from_json(&fm)?;
+            let saved = ax_policy::save_private_agent(&home, frontmatter, body)?;
+            let id = saved.agent.agent.frontmatter.name.clone();
+            let verb = if saved.created { "created" } else { "updated" };
+            audit(id.clone(), "save").await;
+            Ok(answer(format!("personal agent {id} {verb}"), &saved))
+        }
+        "set_enabled" => {
+            let id = id_param()?;
+            let enabled = params
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .ok_or("enabled (true or false) is required")?;
+            let saved = ax_policy::set_private_agent_enabled(&home, &id, enabled)?
+                .ok_or_else(|| format!("personal agent not found: {id}"))?;
+            let state = if enabled { "enabled" } else { "disabled" };
+            audit(id.clone(), "save").await;
+            Ok(answer(format!("personal agent {id} {state}"), &saved))
+        }
+        "delete" => {
+            let id = id_param()?;
+            let exports = ax_policy::delete_private_agent(&home, &id)?
+                .ok_or_else(|| format!("personal agent not found: {id}"))?;
+            audit(id.clone(), "delete").await;
+            Ok(json!({
+                "text": format!("personal agent {id} deleted; its file is backed up under ~/.ax/backups/host-import"),
+                "ok": true,
+                "kind": "agent",
+                "id": id,
+                "scope": ax_policy::PRIVATE_SCOPE,
+                "exports": exports,
+            }))
+        }
+        "import" => {
+            let text_of = |key: &str| match params.get(key) {
+                None | Some(Value::Null) => Ok(None),
+                Some(Value::String(s)) => Ok(Some(s.as_str())),
+                Some(_) => Err(format!("{key} must be text")),
+            };
+            let path = text_of("path")?.ok_or("path is required to import a personal agent")?;
+            let source = text_of("source")?.ok_or("source is required with path")?;
+            let name = text_of("name")?;
+            let replace = matches!(params.get("replace"), Some(Value::Bool(true)));
+            let read = ax_policy::read_found_agent(root, source, path, name)?;
+            let saved = ax_policy::private_agents::import_found_private(&home, read, replace)?;
+            let id = saved.agent.agent.frontmatter.name.clone();
+            audit(id.clone(), "save").await;
+            Ok(answer(
+                format!("agent {id} imported from {path} as a personal agent"),
+                &saved,
+            ))
+        }
+        other => Err(format!(
+            "unknown action {other}: use get, save, set_enabled, delete or import"
+        )),
+    }
+}
+
 async fn agent_manage(ax: &mut Ax, action: &str, params: &Value) -> Result<Value, String> {
+    if private_agent_call(action, params)? {
+        let root = ax.project_root().to_path_buf();
+        return private_agent_manage(&root, action, params).await;
+    }
     let root = ax.project_root().to_path_buf();
     let pool = ax.db_pool().clone();
     // The orchestration gate holds here too (SPEC-05 X13): an MCP server an

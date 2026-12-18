@@ -1,0 +1,29 @@
+---
+id: ax-only-memory
+level: CRITICAL
+alwaysApply: true
+scope: company
+tags: ["memory", "copilot", "vault"]
+triggers: ["remember", "memory", "store_memory", "/memories"]
+priority: 85
+seedVersion: 1
+---
+
+# ax is the only memory
+
+> **ABSOLUTE**: Durable memory goes to ax. Do not use a host's own memory tool next to it.
+
+## Required
+
+1. A decision, fix, lesson or convention: `ax_remember` with a trigger name (`ax remember --trigger <name>` on the command line).
+2. Topic knowledge or a user preference: the project note (`ax_project_memory`, `ax notes`).
+3. Look things up with `ax_recall` (`ax recall`), not with a host memory.
+
+## Never
+
+- Never call GitHub Copilot's `store_memory` or `vote_memory`, and never write to the VS Code memory tool (`/memories/`, `/memories/session/`, `/memories/repo/`).
+- Never copy a memory into an IDE instruction file to keep it.
+
+## Memories that are already in a host memory
+
+`ax intel import-host --from vscode-copilot` reads the VS Code memory tool files (read only) and proposes each one as an ax memory; accept or dismiss them with `ax intel proposals`, `ax intel accept <id>` and `ax intel dismiss <id>`. GitHub Copilot's own memory has no local files: switch it off in the GitHub Copilot settings on github.com.
