@@ -691,7 +691,7 @@ async fn call_tool_and_wrap_as(
             args[crate::tools::TURNS_ARG] = json!(turns);
             args
         }
-        "ax_session" | "ax_durable" => with_chat(args, &conversation),
+        "ax_session" | "ax_durable" | "ax_track" => with_chat(args, &conversation),
         _ => args,
     };
     let reuse_root =

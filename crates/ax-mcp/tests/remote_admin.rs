@@ -128,6 +128,8 @@ const RECORDED_WRITE_LIST: &[&str] = &[
     "ax_skill",
     "ax_stash",
     "ax_status",
+    // The work tracker: read with the context grant, put and event with the write grant.
+    "ax_track",
 ];
 
 fn isolate_usage_db() {

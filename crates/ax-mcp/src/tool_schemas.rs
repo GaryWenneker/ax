@@ -171,7 +171,11 @@ pub(crate) fn advertise_fresh(tools: &mut [Value]) {
             );
         }
         let name = tool["name"].as_str().unwrap_or_default();
-        let chat_state = cacheable || matches!(name, "ax_preflight" | "ax_session" | "ax_durable");
+        let chat_state = cacheable
+            || matches!(
+                name,
+                "ax_preflight" | "ax_session" | "ax_durable" | "ax_track"
+            );
         if let (true, Some(props)) = (
             chat_state,
             tool["inputSchema"]["properties"].as_object_mut(),
@@ -285,7 +289,11 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                             "trend": { "type": "string", "enum": ["day", "week"], "description": "Averages per day or week instead of rows" },
                             "byAgent": { "type": "boolean", "description": "With trend: one series per agent or client" },
                             "violations": { "type": "string", "enum": ["emoji"], "description": "Rule violations per agent and turn instead" },
-                            "callId": { "type": "integer", "description": "One preflight call with each item used or unused and the missing fetches" }
+                            "callId": { "type": "integer", "description": "One preflight call with each item used or unused and the missing fetches" },
+                            "items": { "type": "boolean", "description": "Per rule and skill over the period: sent as body or name, used, opened, missed, chars" },
+                            "until": { "type": "number" },
+                            "agent": { "type": "string" },
+                            "kind": { "type": "string", "enum": ["rule", "skill"] }
                         }
                     }
                 }
@@ -366,21 +374,25 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_artifact",
-            "description": "Versioned documents in .ax/artifacts/<slug>/ (outside git). create writes v1, update a new version; list, search, get, diff, restore, delete. Preflight lists the artifacts of the prompt's topic",
+            "description": "Versioned documents in .ax/artifacts/<slug>/ (outside git), with attachments. create writes v1, update a new version; list, search, get, attachment, diff, restore, delete. Preflight lists the topic's artifacts",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["list", "search", "get", "create", "update", "diff", "restore", "delete"] },
-                    "slug": { "type": "string", "description": "The artifact's name, as list shows it" },
+                    "action": { "type": "string", "enum": ["list", "search", "get", "attachment", "create", "update", "diff", "restore", "delete"] },
+                    "attachments": { "type": "array", "items": { "type": "object" }, "description": "[{path}] or [{name, dataBase64}]" },
+                    "removeAttachments": { "type": "array", "items": { "type": "string" } },
+                    "name": { "type": "string" },
+                    "base64": { "type": "boolean" },
+                    "slug": { "type": "string" },
                     "title": { "type": "string" },
                     "kind": { "type": "string", "enum": ["plan", "report", "overview", "spec", "review", "notes", "document"] },
-                    "topic": { "type": "string", "description": "Project note topic, e.g. release-flow" },
-                    "body": { "type": "string", "description": "create/update: the whole text (Markdown)" },
-                    "note": { "type": "string", "description": "update: what changed, in a few words" },
+                    "topic": { "type": "string", "description": "Project note topic" },
+                    "body": { "type": "string", "description": "The whole text (Markdown)" },
+                    "note": { "type": "string", "description": "update: what changed" },
                     "version": { "type": "number", "description": "get/restore: the version" },
-                    "from": { "type": "number", "description": "diff: older version (default to-1)" },
-                    "to": { "type": "number", "description": "diff: newer version (default newest)" },
-                    "query": { "type": "string", "description": "search: words of title, topic or text" },
+                    "from": { "type": "number" },
+                    "to": { "type": "number" },
+                    "query": { "type": "string" },
                     "limit": { "type": "number" },
                     "offset": { "type": "number" }
                 }
@@ -388,11 +400,16 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_intel",
-            "description": "Project intelligence of this project (.ax/intel, outside git, per person): ax keeps every finished turn with a summary it writes itself (and a better one from the local answer model when one is on) and proposes memories. overview: every topic with its note, artifacts and pending proposals. topic (topic): note, memories, artifacts, recent turns. turns (query, limit, offset): kept turns, newest first. earlier_work (prompt): the preflight block for a prompt. proposals (status): proposed memories. propose (kind, title, body, trigger, topic): add one; a duplicate (same trigger, title or nearly the same words) is not added. accept (id): save it as a memory with its trigger, or merge it into the vault memory it repeats. dismiss (id), edit (id, title, body, trigger, topic). dedupe (apply): merge duplicate vault memories, keeping the newest and linking the others. promote (turn): add durable lines (a directive the user stated, approved specs and rules, vault decisions with a trigger) to the topic notes, each with its source; ax runs this itself after every turn. CLI: ax intel",
+            "description": "Project intelligence of this project (.ax/intel, outside git, per person): ax keeps every finished turn with a summary it writes itself (and a better one from the local answer model when one is on) and proposes memories. overview: every topic with its note, artifacts and pending proposals. topic (topic): note, memories, artifacts, recent turns. turns (query, limit, offset): kept turns, newest first. earlier_work (prompt): the preflight block for a prompt. proposals (status, origin): proposed memories. scan_sessions (vendor, dryRun, force, importTurns): durable facts from every agent's session-state folders (checkpoints, plans, notes, memories; read only) become pending proposals, deduplicated; ax runs it itself every 6 h. propose (kind, title, body, trigger, topic): add one; a duplicate (same trigger, title or nearly the same words) is not added. accept (id): save it as a memory with its trigger, or merge it into the vault memory it repeats. dismiss (id), edit (id, title, body, trigger, topic). dedupe (apply): merge duplicate vault memories, keeping the newest and linking the others. promote (turn): add durable lines (a directive the user stated, approved specs and rules, vault decisions with a trigger) to the topic notes, each with its source; ax runs this itself after every turn. CLI: ax intel",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["overview", "topic", "turns", "earlier_work", "proposals", "propose", "accept", "dismiss", "edit", "dedupe", "promote"] },
+                    "action": { "type": "string", "enum": ["overview", "topic", "turns", "earlier_work", "proposals", "scan_sessions", "propose", "accept", "dismiss", "edit", "dedupe", "promote"] },
+                    "origin": { "type": "string", "description": "proposals: model, agent or session-state" },
+                    "vendor": { "type": "string", "description": "scan_sessions: one vendor (default all)" },
+                    "dryRun": { "type": "boolean" },
+                    "force": { "type": "boolean", "description": "scan_sessions: read unchanged files again" },
+                    "importTurns": { "type": "boolean", "description": "scan_sessions: import new chat turns first" },
                     "turn": { "type": "string", "description": "promote: the kept turn whose directive to add" },
                     "topic": { "type": "string" },
                     "prompt": { "type": "string", "description": "earlier_work: the prompt" },
@@ -573,6 +590,29 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                     "result": {},
                     "event": { "type": "string" },
                     "name": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "ax_track",
+            "description": "Work tracker: cached PR and work item state with history, across chats (local, no network). get (key): snapshot + age, stale past maxAgeMin. history (key, types). list (kind, status, own, waitingOfficeHours, olderThanMin). put (key, snapshot, fetchedUtc): store a fetch; an unchanged field stores nothing, a change one event. event (key, type, data): own action. Fetch fresh before a final verdict or a write. CLI: ax track",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["get", "history", "list", "put", "event"] },
+                    "key": { "type": "string", "description": "pr:<repo>/<id> or wi:<project>/<id>; a read may leave out the scope" },
+                    "snapshot": { "type": "object", "description": "PR: status, isDraft, title, author, isOwn, sourceBranch, targetBranch, lastSourceCommit, reviewers[{name,vote}], threads{active,resolved,human}, workItems, createdUtc, sourceUpdated, url. WI: state, title, workItemType, assignee, parent, iteration, area, changedDate, url. No comment text" },
+                    "fetchedUtc": { "type": "string" },
+                    "type": { "type": "string", "enum": ["review_request_sent", "reminder_sent", "thread_replied", "comment_posted", "pr_published", "commit_pushed", "vote_cast", "work_item_updated", "note"] },
+                    "data": { "type": "object", "description": "event: channel, postId, threadId, commit, vote, reviewer, url, note, at" },
+                    "types": { "type": "array", "items": { "type": "string" } },
+                    "kind": { "type": "string", "enum": ["pr", "wi"] },
+                    "status": { "type": "string" },
+                    "own": { "type": "boolean" },
+                    "waitingOfficeHours": { "type": "number" },
+                    "olderThanMin": { "type": "number" },
+                    "maxAgeMin": { "type": "number" },
+                    "limit": { "type": "number" }
                 }
             }
         }),

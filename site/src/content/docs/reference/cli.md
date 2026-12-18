@@ -927,13 +927,42 @@ ax notes preflight "how do we release?"
 | `ax artifact` / `ax artifact list` | Every artifact, newest first |
 | `ax artifact search <words>` | Artifacts about these words (title and topic count most) |
 | `ax artifact show <slug> [--version N]` | One version, the newest without `--version` |
-| `ax artifact create --title "..." [--kind plan] [--topic t]` | A new artifact. Kinds: `plan`, `report`, `overview`, `spec`, `review`, `notes`, `document`. The body is read from `--body` or standard input |
-| `ax artifact update <slug> [--note "..."]` | A new version; the same text writes none |
+| `ax artifact create --title "..." [--kind plan] [--topic t] [--attach FILE]...` | A new artifact. Kinds: `plan`, `report`, `overview`, `spec`, `review`, `notes`, `document`. The body is read from `--body` or standard input. `--attach` copies a file (screenshot, HTML, data) into the artifact |
+| `ax artifact update <slug> [--note "..."] [--attach FILE]... [--remove-attachment NAME]...` | A new version; the same text and attachments write none. With only `--attach` or `--remove-attachment` the text stays and nothing is read from standard input; a file with the name of an attachment replaces it |
+| `ax artifact attachment <slug> <name> [--version N] [--out FILE]` | One attachment: its size, type, sha256 and stored path; `--out` copies it out |
 | `ax artifact diff <slug> [--from N] [--to M]` | Unified diff of two versions (default: the two newest) |
 | `ax artifact restore <slug> <N>` | Write version N again as the newest |
-| `ax artifact delete <slug>` | Remove the artifact with every version |
+| `ax artifact delete <slug>` | Remove the artifact with every version and attachment. Files in its folder that ax did not write (an `assets/` folder made by hand) stay, and the answer names them |
 
-Every command takes `--json`. `AX_SESSION` names the session a new version comes from.
+Every command takes `--json`. `AX_SESSION` names the session a new version comes from. An attachment is at most 25 MiB, a version holds at most 200 MiB and 200 attachments; each file is kept once in `blobs/<sha256>` however many versions name it.
+
+```bash
+ax artifact create --title "Footer visual proof" --kind report --body "# Footer" --attach shots/home.png --attach shots/sheet.html
+ax artifact update footer-visual-proof --attach shots/home.png --note "after the fix"
+ax artifact attachment footer-visual-proof home.png --version 1 --out /tmp/home-v1.png
+```
+
+### `ax track`
+
+The [work tracker](/guides/work-tracker/): cached, append-only state of pull requests and work items, so an agent reads it in milliseconds instead of asking Azure DevOps or GitHub again every turn. Same as MCP `ax_track`. Keys are `pr:<repo>/<id>` and `wi:<project>/<id>`; reads also take `pr:<id>` when one repository has it.
+
+| Command | Does |
+|---|---|
+| `ax track` / `ax track list` | Tracked entities, newest first. Filters: `--kind pr\|wi`, `--status`, `--own`, `--waiting-office-hours N` (open, published, no vote, waiting more than N office hours, Monday to Friday 09:00 to 17:00 local), `--older-than-min N`, `--limit` |
+| `ax track get <key> [--max-age-min N]` | The snapshot with its age; `stale: true` when older than N minutes, and the newest own actions |
+| `ax track history <key> [--types a,b] [--limit N]` | Every event of one entity, oldest first |
+| `ax track put <key> [--snapshot JSON] [--fetched-utc T]` | Store a snapshot you just fetched (JSON from `--snapshot` or standard input). A snapshot that changes no field stores nothing; each changed field is one typed event (`published`, `vote_changed`, `state_changed`, ...) |
+| `ax track event <key> <type> [--channel ..] [--post-id ..] [--thread-id ..] [--commit ..] [--vote ..] [--reviewer ..] [--url ..] [--note ..] [--at T]` | Record an own action: `review_request_sent`, `reminder_sent`, `thread_replied`, `comment_posted`, `pr_published`, `commit_pushed`, `vote_cast`, `work_item_updated` or `note` |
+
+Every command takes `--json` and `--session`. No comment text and nothing that reads like a secret is stored. A cached value is never the basis of a final verdict (merge-ready, done) or of a write: fetch fresh first.
+
+```bash
+echo '{"status":"active","isDraft":false,"title":"Footer fix","reviewers":[{"name":"Ann","vote":0}]}' | ax track put pr:web/120876
+ax track event pr:web/120876 review_request_sent --channel teams --post-id 1718
+ax track get pr:120876 --max-age-min 15
+ax track history wi:XM/1145699 --types state_changed
+ax track list --own --waiting-office-hours 4
+```
 
 ### `ax intel`
 
@@ -945,10 +974,17 @@ Every command takes `--json`. `AX_SESSION` names the session a new version comes
 | `ax intel topic <topic>` | One topic: note, memories, artifacts and recent turns |
 | `ax intel turns` | Kept turns with their summaries, newest first |
 | `ax intel earlier "<prompt>"` | The Earlier work section `ax_preflight` adds for this prompt |
-| `ax intel proposals` | Proposed memories (pending by default) |
+| `ax intel proposals [--status s] [--origin o]` | Proposed memories (pending by default); `--origin session-state` shows only the ones the session-state scan found |
+| `ax intel scan-sessions [--vendor v] [--dry-run] [--force] [--import-turns]` | Read durable facts (checkpoints, plans, notes, memory files) from every agent's own session-state folders and propose them as memories. Read only; never confirmed by itself; a fact already proposed (also dismissed), in the vault or in a rule or skill is skipped. ax runs it itself at most every 6 hours (`AX_STATE_SCAN_HOURS`, `0` turns it off) |
 | `ax intel accept <id>` / `dismiss <id>` | Save a proposal as a memory (merged into the memory it repeats) or dismiss it |
 | `ax intel dedupe [--apply]` | List duplicate vault memories; `--apply` keeps the newest and switches the others off |
 | `ax intel summarize` | Write the answer model's summaries of the newest turns. ax starts this itself after a turn; `AX_INTEL_MODEL_SUMMARY=0` stops that |
+
+```bash
+ax intel scan-sessions --dry-run
+ax intel scan-sessions --vendor copilot-cli
+ax intel proposals --origin session-state
+```
 
 ### `ax memory list|get|edit|enable|disable|forget`
 
@@ -956,7 +992,7 @@ Browse and look after the memory vault. Same engine as MCP `ax_memory_manage`: `
 
 | Command | Does |
 |---|---|
-| `ax memory list` | Memories, newest first, without bodies. Filters: `--kind`, `--scope kept|automatic|all` (`kept` leaves out the records ax writes by itself: turns, documents, graph changes, activity and file changes; `automatic` shows only those), `--text`, `--from-session <id>`, `--on` / `--off`; paging with `--limit` (default 50, at most 100) and `--offset` |
+| `ax memory list` | Memories, newest first, without bodies, each with its kind, tags and cues (trigger names). Filters: `--kind`, `--scope kept|automatic|all` (`kept` leaves out the records ax writes by itself: turns, documents, graph changes, activity and file changes; `automatic` shows only those), `--text`, `--from-session <id>`, `--on` / `--off`; paging with `--limit` (default 50, at most 100) and `--offset` |
 | `ax memory get <id>` | One memory with its full text |
 | `ax memory edit <id>` | Change `--title`, `--body` (or `--body-stdin`), `--kind`, `--tags a,b` (replaces the tags). Fields you leave out stay |
 | `ax memory disable <id>` / `enable <id>` | Switch a memory off (kept, but agents no longer recall it) or on again |
@@ -2212,6 +2248,16 @@ ax skill report-installs --on
 ```
 
 Installed skills are usable immediately. A source is an `owner/repo` GitHub shorthand (letters, digits, `.`, `-` and `_` only), `git@github.com:owner/repo.git`, an https URL, or a local path; scp-style `user@host:path` for any host other than github.com is refused with a hint to use the https URL. Git clones always use https and keep a self-hosted port such as `https://gitlab.internal:8443/team/skills`. In a tree URL such as `https://github.com/o/r/tree/feature/x/skills/pdf`, a missing branch `feature` is retried as `feature/x` with path `skills/pdf`, and so on for up to eight segments. Azure `path` and `version` query values are percent-decoded. For a well-known URL, every file the index lists must be relative to the index or on the same origin (scheme, host and port); a file on another server is refused, and so is a redirect that leaves that origin. A relative entry must be a plain relative path: absolute, drive, UNC and `..` paths (backslashes included) are refused. Each download stops at 25 MiB. Skill downloads over HTTP (well-known indexes and their files, catalog search) use http or https only and refuse local hosts, private addresses, embedded credentials, and redirects to any of these. To install from an intranet skill index, list its host names in `allowPrivateHosts` in `.ax/skill-catalog.json`, for example `{"allowPrivateHosts": ["skills.corp.example"]}`: the CLI (`ax skill add`, `ax skill audit --source`) then fetches from those hosts, and from redirects to them, even when they resolve to a private, shared (100.64.0.0/10) or loopback address, and logs a warning each time. The list is empty by default. The Command Center install (`POST /api/policy/skills/catalog/install`) applies the same origin, address and size rules but does not read `allowPrivateHosts`, so an intranet index is installed with the CLI. A skill folder must carry the name in its `SKILL.md` frontmatter, except for a repository whose `SKILL.md` sits at the top level: that skill installs under its frontmatter name, without the repository's `.git` data. `ax skill audit` stores a quality report for one skill and does not hide it. `ax skill brief` prints the edits for skills and rules. `ax policy quality <id>` audits one rule file and stores the same kind of report. Preflight includes both, and `ax_rules` returns rule briefs in `audits`. The agent edits the named file and leaves the skill or rule enabled. `--source` audits a catalog candidate without installing it. The audit never follows a symlink: a symlinked `SKILL.md` or skill directory gives a `symlink` failure and an empty report instead of the target's content. An agent submits a verdict JSON file with `verdict` (`pass`, `revise`, or `reject`), scores `clarity`, `trigger`, `steps`, `files`, and `safety` from 1 to 5, and findings whose `evidence` quotes the skill text. Git sources and the publish remote (`--remote`, or `publishRemote` in `.ax/skill-catalog.json`) must be `https://`, `ssh://` or scp-style `user@host:path`; any other value, including one that starts with `-`, is refused before git runs, and so is a branch or tag that starts with `-`. Reporting an install to skills.sh stays off until `ax skill report-installs --on`.
+
+### `ax policy stats [path]`
+
+Per rule and skill over the last `--days` (default 30): how many preflight calls sent its body or only its name, in how many turns with evidence (the agent's transcript, for Claude Code and Copilot CLI, or later ax calls and `--used` feedback) it was used or opened, how often an agent fetched it when the preflight had not sent it, and its characters. `--agent` keeps one agent, `--kind rule|skill` one kind. A hook's `ax turn begin --agent …` preflight is not counted: its reply reaches no model. Same figures as MCP `ax_logs` with `quality: { items: true }`.
+
+```bash
+ax policy stats
+ax policy stats --days 14 --agent copilot-cli --kind rule
+ax policy stats --json
+```
 
 ### `ax policy skill <name> [path]`
 

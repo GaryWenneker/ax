@@ -54,6 +54,7 @@ pub mod settings_tool;
 pub mod smart_output;
 pub mod spec_decisions;
 pub mod staleness;
+pub mod state_scan;
 #[cfg(test)]
 pub(crate) mod test_env;
 pub mod tool_catalog;

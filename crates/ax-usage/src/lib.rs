@@ -239,6 +239,7 @@ pub mod chat_import;
 pub mod chat_sources;
 pub mod system_ask;
 pub mod topic_search;
+pub mod tracker;
 pub mod work_overview;
 pub use tokenizer::{
     count_file_tokens, count_tokens, token_cache_status, tokenize_text, tokenizer_available,

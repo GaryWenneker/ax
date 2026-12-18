@@ -8,7 +8,11 @@
 //! finds each preflight in those transcripts (an `ax_preflight` tool call, an
 //! `ax preflight` command, or the `UserPromptSubmit` hook that runs it) and
 //! keeps what the agent did in that turn: files it read, files it edited,
-//! searches, commands and the text it wrote. [`anchors_since`] caches the
+//! searches, commands and the text it wrote. GitHub Copilot CLI writes each
+//! session to `~/.copilot/session-state/<id>/events.jsonl` ([`parse_copilot`]:
+//! `user.message` starts a turn, `tool.execution_start` is a tool call with
+//! its arguments, `tool.execution_complete` its result, `assistant.message`
+//! the text). [`anchors_since`] caches the
 //! result per file (path, size and change time), so a later call rereads
 //! only transcripts that changed.
 
@@ -338,6 +342,108 @@ pub fn parse_claude(text: &str) -> Vec<Anchor> {
     out
 }
 
+/// The preflights of one Copilot CLI `events.jsonl`, each with its turn.
+pub fn parse_copilot(text: &str) -> Vec<Anchor> {
+    let mut out = Vec::new();
+    let mut open: Vec<Pending> = Vec::new();
+    let mut turn = TurnActivity::default();
+    // Without `tool.execution_start` events (older files) the tool requests of
+    // `assistant.message` are the calls.
+    let has_starts = text.contains("\"tool.execution_start\"");
+    let close = |open: &mut Vec<Pending>, turn: &mut TurnActivity, out: &mut Vec<Anchor>| {
+        if open.is_empty() {
+            *turn = TurnActivity::default();
+            return;
+        }
+        let shared = Arc::new(std::mem::take(turn));
+        for p in open.drain(..) {
+            out.push(Anchor {
+                at: p.at,
+                session: p.session,
+                hook: false,
+                agent: "copilot-cli",
+                turn: Arc::clone(&shared),
+                inject: p.inject,
+            });
+        }
+    };
+    let call = |open: &mut Vec<Pending>,
+                turn: &mut TurnActivity,
+                at: Option<i64>,
+                id: Option<&str>,
+                name: &str,
+                input: &Value| {
+        if let (Some(session), Some(at)) = (preflight_call(name, input), at) {
+            open.push(Pending {
+                at,
+                session,
+                hook: false,
+                tool_use_id: id.map(str::to_string),
+                inject: None,
+            });
+            turn.tool_calls += 1;
+        } else {
+            record_tool(turn, name, input);
+        }
+    };
+    for raw in text.lines() {
+        let Ok(line) = serde_json::from_str::<Value>(raw) else {
+            continue;
+        };
+        let kind = line.get("type").and_then(Value::as_str).unwrap_or("");
+        let data = line.get("data").unwrap_or(&Value::Null);
+        let at = line
+            .get("timestamp")
+            .and_then(Value::as_str)
+            .and_then(millis);
+        match kind {
+            "user.message" => close(&mut open, &mut turn, &mut out),
+            "assistant.message" => {
+                if let Some(t) = data.get("content").and_then(Value::as_str) {
+                    push_text(&mut turn.text, t);
+                }
+                if !has_starts {
+                    for req in data
+                        .get("toolRequests")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                    {
+                        let name = req.get("name").and_then(Value::as_str).unwrap_or("");
+                        let input = req.get("arguments").cloned().unwrap_or(Value::Null);
+                        let id = req.get("toolCallId").and_then(Value::as_str);
+                        call(&mut open, &mut turn, at, id, name, &input);
+                    }
+                }
+            }
+            "tool.execution_start" => {
+                let name = data.get("toolName").and_then(Value::as_str).unwrap_or("");
+                let input = data.get("arguments").cloned().unwrap_or(Value::Null);
+                let id = data.get("toolCallId").and_then(Value::as_str);
+                call(&mut open, &mut turn, at, id, name, &input);
+            }
+            "tool.execution_complete" => {
+                let id = data.get("toolCallId").and_then(Value::as_str);
+                if let Some(p) = open
+                    .iter_mut()
+                    .find(|p| p.inject.is_none() && id.is_some() && p.tool_use_id.as_deref() == id)
+                {
+                    let result = data.get("result").unwrap_or(&Value::Null);
+                    let body = result
+                        .get("detailedContent")
+                        .or_else(|| result.get("content"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    p.inject = Some(capped(body));
+                }
+            }
+            _ => {}
+        }
+    }
+    close(&mut open, &mut turn, &mut out);
+    out
+}
+
 /// Every Claude Code transcript under `projects` changed at or after `since`,
 /// subagent transcripts included.
 fn transcripts(projects: &Path, since: i64) -> Vec<PathBuf> {
@@ -359,11 +465,36 @@ fn cache() -> &'static Mutex<Cache> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// The `events.jsonl` of every Copilot CLI session under `dir` changed since `since`.
+fn copilot_transcripts(dir: &Path, since: i64) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .map(|e| e.path().join("events.jsonl"))
+        .filter(|p| crate::chat_sources::file_stamp(p).is_some_and(|(m, _)| m >= since))
+        .collect()
+}
+
 /// The preflights in the transcripts under `projects` changed since `since`,
 /// oldest first. Each file is parsed once per change.
 pub fn anchors_in(projects: &Path, since: i64) -> Vec<Anchor> {
+    anchors_of(transcripts(projects, since), since, parse_claude)
+}
+
+/// [`anchors_in`] for Copilot CLI's `session-state` folder.
+pub fn copilot_anchors_in(session_state: &Path, since: i64) -> Vec<Anchor> {
+    anchors_of(
+        copilot_transcripts(session_state, since),
+        since,
+        parse_copilot,
+    )
+}
+
+fn anchors_of(paths: Vec<PathBuf>, since: i64, parse: fn(&str) -> Vec<Anchor>) -> Vec<Anchor> {
     let mut out = Vec::new();
-    for path in transcripts(projects, since) {
+    for path in paths {
         let Some(stamp) = crate::chat_sources::file_stamp(&path) else {
             continue;
         };
@@ -378,11 +509,13 @@ pub fn anchors_in(projects: &Path, since: i64) -> Vec<Anchor> {
                 let Ok(text) = std::fs::read_to_string(&path) else {
                     continue;
                 };
-                let parsed = Arc::new(if text.contains("preflight") {
-                    parse_claude(&text)
-                } else {
-                    Vec::new()
-                });
+                let parsed = Arc::new(
+                    if text.contains("preflight") || text.contains("turn begin") {
+                        parse(&text)
+                    } else {
+                        Vec::new()
+                    },
+                );
                 if let Ok(mut c) = cache().lock() {
                     c.insert(path.clone(), (stamp, Arc::clone(&parsed)));
                 }
@@ -403,7 +536,13 @@ pub fn anchors_since(since: i64) -> Vec<Anchor> {
     let Some(home) = crate::chat_sources::SourceHome::detect() else {
         return Vec::new();
     };
-    anchors_in(&home.claude_projects, since)
+    let mut out = anchors_in(&home.claude_projects, since);
+    out.extend(copilot_anchors_in(
+        &crate::chat_sources::copilot_cli::session_state_dir(&home),
+        since,
+    ));
+    out.sort_by_key(|a| a.at);
+    out
 }
 
 /// A call log row to match: when it ended, how long it ran, its session.
@@ -584,5 +723,46 @@ mod tests {
             session: Some("y".into()),
         }];
         assert!(match_calls(&calls, &anchors).is_empty());
+    }
+
+    #[test]
+    fn a_copilot_session_state_turn_keeps_views_edits_and_the_reply() {
+        let t = [
+            line(serde_json::json!({"type":"session.start","timestamp":"2026-12-15T10:00:00Z","data":{"context":{"cwd":"/w/app"}}})),
+            line(serde_json::json!({"type":"user.message","timestamp":"2026-12-15T10:00:01Z","data":{"content":"fix the footer"}})),
+            line(serde_json::json!({"type":"tool.execution_start","timestamp":"2026-12-15T10:00:02Z","data":{"toolCallId":"c1","toolName":"bash","arguments":{"command":"ax preflight --session axs_9 --prompt-stdin"}}})),
+            line(serde_json::json!({"type":"tool.execution_complete","timestamp":"2026-12-15T10:00:04Z","data":{"toolCallId":"c1","success":true,"result":{"content":"### [CRITICAL] modal-forms\nUse modals"}}})),
+            line(serde_json::json!({"type":"tool.execution_start","timestamp":"2026-12-15T10:00:05Z","data":{"toolCallId":"c2","toolName":"view","arguments":{"path":"/w/app/src/Footer.tsx"}}})),
+            line(serde_json::json!({"type":"tool.execution_start","timestamp":"2026-12-15T10:00:06Z","data":{"toolCallId":"c3","toolName":"edit","arguments":{"path":"/w/app/src/Footer.tsx","new_str":"<Modal/>"}}})),
+            line(serde_json::json!({"type":"assistant.message","timestamp":"2026-12-15T10:00:07Z","data":{"content":"The footer form now opens in a modal, per modal-forms.","toolRequests":[]}})),
+            line(serde_json::json!({"type":"user.message","timestamp":"2026-12-15T10:01:00Z","data":{"content":"thanks"}})),
+        ]
+        .join("\n");
+        let anchors = parse_copilot(&t);
+        assert_eq!(anchors.len(), 1);
+        let a = &anchors[0];
+        assert_eq!(a.agent, "copilot-cli");
+        assert_eq!(a.session.as_deref(), Some("axs_9"));
+        assert!(a.inject.as_deref().unwrap().contains("modal-forms"));
+        assert!(a.turn.read.contains("/w/app/src/Footer.tsx"));
+        assert!(a.turn.edited.contains("/w/app/src/Footer.tsx"));
+        assert!(a.turn.text.contains("per modal-forms"));
+        assert_eq!(a.turn.tool_calls, 3);
+    }
+
+    #[test]
+    fn copilot_anchors_are_read_from_the_session_state_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = dir.path().join("sess-1");
+        std::fs::create_dir_all(&s).unwrap();
+        let t = [
+            line(serde_json::json!({"type":"user.message","timestamp":"2026-12-15T10:00:01Z","data":{"content":"go"}})),
+            line(serde_json::json!({"type":"assistant.message","timestamp":"2026-12-15T10:00:02Z","data":{"content":"","toolRequests":[{"toolCallId":"m1","name":"ax-ax_preflight","arguments":{"prompt":"go","session":"axs_2"}}]}})),
+        ]
+        .join("\n");
+        std::fs::write(s.join("events.jsonl"), t).unwrap();
+        let anchors = copilot_anchors_in(dir.path(), 0);
+        assert_eq!(anchors.len(), 1);
+        assert_eq!(anchors[0].session.as_deref(), Some("axs_2"));
     }
 }

@@ -674,10 +674,11 @@ fn project_memory_writes(args: &Value) -> bool {
         .is_some_and(|action| crate::tools::PROJECT_MEMORY_WRITE_ACTIONS.contains(&action))
 }
 
-/// Whether this `ax_artifact` or `ax_intel` call changes something.
+/// Whether this `ax_artifact`, `ax_intel` or `ax_track` call changes something.
 fn intel_writes(name: &str, args: &Value) -> bool {
     let action = args.get("action").and_then(Value::as_str);
     match name {
+        "ax_track" => action.is_some_and(|a| ax_usage::tracker::WRITE_ACTIONS.contains(&a)),
         "ax_artifact" => {
             action.is_some_and(|a| crate::intel_tool::ARTIFACT_WRITE_ACTIONS.contains(&a))
         }
@@ -743,7 +744,7 @@ pub fn tool_permitted(name: &str, args: &Value, write: bool) -> bool {
     if name == "ax_project_memory" {
         return write || !project_memory_writes(args);
     }
-    if name == "ax_artifact" || name == "ax_intel" {
+    if name == "ax_artifact" || name == "ax_intel" || name == "ax_track" {
         return write || !intel_writes(name, args);
     }
     CONTEXT_TOOLS.contains(&name) || (write && WRITE_TOOLS.contains(&name))
@@ -1858,7 +1859,7 @@ fn admin_read(name: &str, args: &Value) -> bool {
         }
         "ax_memory_manage" => !memory_manage_writes(args),
         "ax_project_memory" => !project_memory_writes(args),
-        "ax_artifact" | "ax_intel" => !intel_writes(name, args),
+        "ax_artifact" | "ax_intel" | "ax_track" => !intel_writes(name, args),
         "ax_neural_model" => !crate::model_tool::writes(args),
         _ => READ_TOOLS.contains(&name),
     }
@@ -2044,8 +2045,8 @@ fn client_tool_permitted(
         "ax_memory_manage" if memory_manage_writes(args) => "memory:write",
         "ax_project_memory" if project_memory_writes(args) => "memory:write",
         "ax_project_memory" => "memory:read",
-        "ax_artifact" | "ax_intel" if intel_writes(name, args) => "memory:write",
-        "ax_artifact" | "ax_intel" => "memory:read",
+        "ax_artifact" | "ax_intel" | "ax_track" if intel_writes(name, args) => "memory:write",
+        "ax_artifact" | "ax_intel" | "ax_track" => "memory:read",
         "ax_memory_manage" => "memory:read",
         "ax_neural_model" if crate::model_tool::writes(args) => "admin:nodes",
         "ax_policy_capture" if args.get("action").and_then(Value::as_str) == Some("save") => {
@@ -2688,6 +2689,16 @@ async fn post_request(
             }
             return error(StatusCode::FORBIDDEN, "Tool is unavailable remotely");
         }
+        // A remote caller sends attachment bytes; it never names a file on this server.
+        if name == "ax_artifact" && crate::intel_tool::attachments_name_paths(&args) {
+            return rpc(
+                request.id,
+                Err((
+                    "Remotely, attachments are sent as {name, dataBase64}; a path on the server is not read",
+                    -32602,
+                )),
+            );
+        }
         if admin_tool_permitted(&name, admin) {
             timeout = state.admin_timeout;
             // Remotely this tool re-imports the project's own policy files, lists
@@ -2744,6 +2755,7 @@ async fn post_request(
                 || name == "ax_project_memory"
                 || name == "ax_artifact"
                 || name == "ax_intel"
+                || name == "ax_track"
             {
                 let auth = format!("Bearer resource_metadata=\"{}\", scope=\"{} {}\", error=\"insufficient_scope\"",
                     state.config.metadata_url(), CONTEXT_SCOPE, WRITE_SCOPE);
@@ -3409,6 +3421,7 @@ fn rewrite_tool_list(
             "ax_project_memory",
             "ax_artifact",
             "ax_intel",
+            "ax_track",
             "ax_agents",
             "ax_graph",
             "ax_answer",

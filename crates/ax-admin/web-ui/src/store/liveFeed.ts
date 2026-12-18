@@ -8,8 +8,8 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import type { QueryStore } from './queryStore';
 
-export type LiveTopic = 'usage' | 'history' | 'graph' | 'memory' | 'policy' | 'settings' | 'global';
-export const LIVE_TOPICS: readonly LiveTopic[] = ['usage', 'history', 'graph', 'memory', 'policy', 'settings', 'global'];
+export type LiveTopic = 'usage' | 'history' | 'graph' | 'memory' | 'policy' | 'settings' | 'global' | 'tracker';
+export const LIVE_TOPICS: readonly LiveTopic[] = ['usage', 'history', 'graph', 'memory', 'policy', 'settings', 'global', 'tracker'];
 
 /**
  * Tools that compute something heavy, or answer what the user typed: they are read again only when
@@ -24,6 +24,8 @@ const TOOL_TOPICS: readonly [RegExp, readonly LiveTopic[]][] = [
   // Chats and turns are written to usage.db, which reports `usage`; the project history store reports `history`.
   [/^ax_history/, ['history', 'usage']],
   [/^ax_durable/, ['history']],
+  // Work tracker writes touch `.ax/tracker.stamp`, which the feed reports as `tracker` and `history`.
+  [/^ax_track\b/, ['tracker', 'history']],
   [/^ax_(memory|recall|project_memory|artifact|notes|intel)/, ['memory', 'history']],
   [/^ax_(rules|skill|agents|policy|spec|global_policy|plugins)/, ['policy', 'global']],
   [/^ax_(files|symbol|architecture|graph)/, ['graph']],

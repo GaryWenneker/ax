@@ -18,6 +18,7 @@ pub mod gemini;
 mod jobs;
 mod ledger;
 pub mod safety;
+pub mod session_state;
 pub mod vscode_copilot;
 
 use std::path::{Path, PathBuf};

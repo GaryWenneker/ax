@@ -90,7 +90,7 @@
     {
       "answers": "versioned documents of the project: plans, reports, overviews and their versions",
       "cli": "ax artifact",
-      "description": "Versioned documents in .ax/artifacts/<slug>/ (outside git)",
+      "description": "Versioned documents in .ax/artifacts/<slug>/ (outside git), with attachments",
       "inputSchema": {
         "properties": {
           "action": {
@@ -98,6 +98,7 @@
               "list",
               "search",
               "get",
+              "attachment",
               "create",
               "update",
               "diff",
@@ -106,12 +107,21 @@
             ],
             "type": "string"
           },
+          "attachments": {
+            "description": "[{path}] or [{name, dataBase64}]",
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "base64": {
+            "type": "boolean"
+          },
           "body": {
-            "description": "create/update: the whole text (Markdown)",
+            "description": "The whole text (Markdown)",
             "type": "string"
           },
           "from": {
-            "description": "diff: older version (default to-1)",
             "type": "number"
           },
           "kind": {
@@ -129,30 +139,36 @@
           "limit": {
             "type": "number"
           },
+          "name": {
+            "type": "string"
+          },
           "note": {
-            "description": "update: what changed, in a few words",
+            "description": "update: what changed",
             "type": "string"
           },
           "offset": {
             "type": "number"
           },
           "query": {
-            "description": "search: words of title, topic or text",
             "type": "string"
           },
+          "removeAttachments": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "slug": {
-            "description": "The artifact's name, as list shows it",
             "type": "string"
           },
           "title": {
             "type": "string"
           },
           "to": {
-            "description": "diff: newer version (default newest)",
             "type": "number"
           },
           "topic": {
-            "description": "Project note topic, e.g. release-flow",
+            "description": "Project note topic",
             "type": "string"
           },
           "version": {
@@ -836,6 +852,7 @@
               "turns",
               "earlier_work",
               "proposals",
+              "scan_sessions",
               "propose",
               "accept",
               "dismiss",
@@ -852,9 +869,20 @@
           "body": {
             "type": "string"
           },
+          "dryRun": {
+            "type": "boolean"
+          },
+          "force": {
+            "description": "scan_sessions: read unchanged files again",
+            "type": "boolean"
+          },
           "id": {
             "description": "accept/dismiss/edit: the proposal id",
             "type": "string"
+          },
+          "importTurns": {
+            "description": "scan_sessions: import new chat turns first",
+            "type": "boolean"
           },
           "kind": {
             "enum": [
@@ -871,6 +899,10 @@
           },
           "offset": {
             "type": "number"
+          },
+          "origin": {
+            "description": "proposals: model, agent or session-state",
+            "type": "string"
           },
           "prompt": {
             "description": "earlier_work: the prompt",
@@ -901,6 +933,10 @@
           },
           "turn": {
             "description": "promote: the kept turn whose directive to add",
+            "type": "string"
+          },
+          "vendor": {
+            "description": "scan_sessions: one vendor (default all)",
             "type": "string"
           }
         },
@@ -958,6 +994,9 @@
           "quality": {
             "description": "Preflight quality instead of a page: per ax_preflight call the share of injected items the turn used, unused and duplicate characters, fetches it missed, tokens and ms",
             "properties": {
+              "agent": {
+                "type": "string"
+              },
               "before": {
                 "description": "Only calls older than this id",
                 "type": "number"
@@ -969,6 +1008,17 @@
               "callId": {
                 "description": "One preflight call with each item used or unused and the missing fetches",
                 "type": "integer"
+              },
+              "items": {
+                "description": "Per rule and skill over the period: sent as body or name, used, opened, missed, chars",
+                "type": "boolean"
+              },
+              "kind": {
+                "enum": [
+                  "rule",
+                  "skill"
+                ],
+                "type": "string"
               },
               "limit": {
                 "type": "number"
@@ -987,6 +1037,9 @@
                   "week"
                 ],
                 "type": "string"
+              },
+              "until": {
+                "type": "number"
               },
               "violations": {
                 "description": "Rule violations per agent and turn instead",
@@ -2444,6 +2497,96 @@
       "kind": "fact",
       "name": "ax_tool_economics",
       "readActions": []
+    },
+    {
+      "answers": "cached pull request and work item state and its history: status, draft, reviewers and votes, threads, state, own actions",
+      "cli": "ax track",
+      "description": "Work tracker: cached PR and work item state with history, across chats (local, no network)",
+      "inputSchema": {
+        "properties": {
+          "action": {
+            "enum": [
+              "get",
+              "history",
+              "list",
+              "put",
+              "event"
+            ],
+            "type": "string"
+          },
+          "data": {
+            "description": "event: channel, postId, threadId, commit, vote, reviewer, url, note, at",
+            "type": "object"
+          },
+          "fetchedUtc": {
+            "type": "string"
+          },
+          "key": {
+            "description": "pr:<repo>/<id> or wi:<project>/<id>; a read may leave out the scope",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "pr",
+              "wi"
+            ],
+            "type": "string"
+          },
+          "limit": {
+            "type": "number"
+          },
+          "maxAgeMin": {
+            "type": "number"
+          },
+          "olderThanMin": {
+            "type": "number"
+          },
+          "own": {
+            "type": "boolean"
+          },
+          "snapshot": {
+            "description": "PR: status, isDraft, title, author, isOwn, sourceBranch, targetBranch, lastSourceCommit, reviewers[{name,vote}], threads{active,resolved,human}, workItems, createdUtc, sourceUpdated, url. WI: state, title, workItemType, assignee, parent, iteration, area, changedDate, url. No comment text",
+            "type": "object"
+          },
+          "status": {
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "review_request_sent",
+              "reminder_sent",
+              "thread_replied",
+              "comment_posted",
+              "pr_published",
+              "commit_pushed",
+              "vote_cast",
+              "work_item_updated",
+              "note"
+            ],
+            "type": "string"
+          },
+          "types": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "waitingOfficeHours": {
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "intents": [
+        "activity"
+      ],
+      "kind": "fact",
+      "name": "ax_track",
+      "readActions": [
+        "get",
+        "history",
+        "list"
+      ]
     }
   ]
 }

@@ -8,6 +8,14 @@
 //!   v2.md       the next one; a version is never changed after it is written
 //! ```
 //!
+//! A version may carry attachments (screenshots, HTML sheets, data files).
+//! Their bytes are stored once by content hash in `blobs/<sha256>`; each
+//! version lists the attachments it has (name, sha256, size, mime) in
+//! `meta.json`, so a later version keeps, replaces or drops them and a restore
+//! brings back the set of the version it restores. Delete removes only what ax
+//! wrote (`meta.json`, the `v<N>.md` files and `blobs/`): a folder made by hand
+//! next to them, such as `assets/`, is left where it is.
+//!
 //! The folder is outside git (`.ax/` is git-ignored, and it carries its own
 //! `.gitignore`), so artifacts belong to the person who works in this checkout,
 //! like their history and project notes. A restore writes the old text as a new
@@ -25,6 +33,14 @@ pub const VERSION_MAX_CHARS: usize = 400_000;
 pub const KINDS: &[&str] = &[
     "plan", "report", "overview", "spec", "review", "notes", "document",
 ];
+/// The most bytes one attachment holds.
+pub const ATTACHMENT_MAX_BYTES: u64 = 25 * 1024 * 1024;
+/// The most bytes the attachments of one version hold together.
+pub const VERSION_ATTACHMENTS_MAX_BYTES: u64 = 200 * 1024 * 1024;
+/// The most attachments one version has.
+pub const ATTACHMENTS_MAX: usize = 200;
+/// Where the attachment bytes are kept, by content hash.
+const BLOBS_DIR: &str = "blobs";
 /// Lines a diff keeps around each change.
 const DIFF_CONTEXT: usize = 3;
 /// Above this many lines per side a diff is a plain replace (no line matching).
@@ -43,6 +59,35 @@ pub struct ArtifactVersion {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
     pub chars: usize,
+    /// The attachments of this version.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
+}
+
+/// One attachment of a version. The bytes are in `blobs/<sha256>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Attachment {
+    /// The file name it is listed and fetched by (no folders).
+    pub name: String,
+    pub sha256: String,
+    pub size: u64,
+    pub mime: String,
+}
+
+/// An attachment to add: a file to copy, or bytes (remote callers send these).
+#[derive(Debug, Clone)]
+pub enum AttachmentSource {
+    Path(PathBuf),
+    Bytes(Vec<u8>),
+}
+
+/// What `create` and `update` take for one attachment.
+#[derive(Debug, Clone)]
+pub struct NewAttachment {
+    /// The name to list it by; default the file name of the path.
+    pub name: Option<String>,
+    pub source: AttachmentSource,
 }
 
 /// `meta.json` of an artifact.
@@ -73,6 +118,8 @@ pub struct ArtifactText {
     pub meta: ArtifactMeta,
     pub version: u32,
     pub body: String,
+    /// The attachments of this version.
+    pub attachments: Vec<Attachment>,
 }
 
 /// What `create` needs.
@@ -85,6 +132,7 @@ pub struct NewArtifact {
     pub session: Option<String>,
     /// A slug of the caller's choice; left empty, it comes from the title.
     pub slug: String,
+    pub attachments: Vec<NewAttachment>,
 }
 
 /// The folder of a project's artifacts.
@@ -202,8 +250,11 @@ pub fn create(root: &Path, new: NewArtifact) -> Result<ArtifactMeta, String> {
         n += 1;
     }
     let folder = dir.join(&slug);
+    // Attachments are read before the folder exists, so a bad one leaves nothing behind.
+    let staged = stage_attachments(&new.attachments)?;
     std::fs::create_dir_all(&folder)
         .map_err(|e| format!("could not create {}: {e}", folder.display()))?;
+    let attachments = store_attachments(&folder, staged, Vec::new(), &[])?;
     let at = now();
     let meta = ArtifactMeta {
         slug,
@@ -220,6 +271,7 @@ pub fn create(root: &Path, new: NewArtifact) -> Result<ArtifactMeta, String> {
             session: new.session.filter(|s| !s.trim().is_empty()),
             note: "created".into(),
             chars: new.body.chars().count(),
+            attachments,
         }],
     };
     write_atomic(&folder.join("v1.md"), &new.body)?;
@@ -236,14 +288,52 @@ pub struct Change {
     pub title: Option<String>,
     pub topic: Option<String>,
     pub kind: Option<String>,
+    /// Attachments to add; one with the name of an existing one replaces it.
+    pub attachments: Vec<NewAttachment>,
+    /// Names of attachments the new version no longer has.
+    pub remove_attachments: Vec<String>,
 }
 
-/// A new version. Text equal to the newest version writes no version; the
-/// title, topic and kind still change.
+/// A new version. Text and attachments equal to the newest version write no
+/// version; the title, topic and kind still change. An empty body keeps the
+/// text when the change adds or removes attachments.
 pub fn update(root: &Path, slug: &str, change: Change) -> Result<ArtifactMeta, String> {
-    check_body(&change.body)?;
+    update_with(root, slug, change, None)
+}
+
+fn update_with(
+    root: &Path,
+    slug: &str,
+    mut change: Change,
+    set_attachments: Option<Vec<Attachment>>,
+) -> Result<ArtifactMeta, String> {
     let dir = artifact_dir(root, slug)?;
     let mut meta = read_meta(&dir).ok_or_else(|| format!("no artifact \"{slug}\""))?;
+    let current =
+        std::fs::read_to_string(dir.join(format!("v{}.md", meta.latest))).unwrap_or_default();
+    let touches_files = !change.attachments.is_empty() || !change.remove_attachments.is_empty();
+    if change.body.trim().is_empty() && touches_files {
+        change.body = current.clone();
+    }
+    check_body(&change.body)?;
+    let previous = meta
+        .versions
+        .iter()
+        .find(|v| v.version == meta.latest)
+        .map(|v| v.attachments.clone())
+        .unwrap_or_default();
+    let attachments = match set_attachments {
+        Some(set) => set,
+        None => {
+            for name in &change.remove_attachments {
+                if !previous.iter().any(|a| a.name == *name) {
+                    return Err(format!("artifact \"{slug}\" has no attachment \"{name}\""));
+                }
+            }
+            let staged = stage_attachments(&change.attachments)?;
+            store_attachments(&dir, staged, previous.clone(), &change.remove_attachments)?
+        }
+    };
     if let Some(title) = change.title.filter(|t| !t.trim().is_empty()) {
         meta.title = title.trim().to_string();
     }
@@ -253,10 +343,8 @@ pub fn update(root: &Path, slug: &str, change: Change) -> Result<ArtifactMeta, S
     if let Some(kind) = change.kind.filter(|k| !k.trim().is_empty()) {
         meta.kind = normalize_kind(&kind);
     }
-    let current =
-        std::fs::read_to_string(dir.join(format!("v{}.md", meta.latest))).unwrap_or_default();
     let at = now();
-    if current != change.body {
+    if current != change.body || attachments != previous {
         let version = meta.latest + 1;
         write_atomic(&dir.join(format!("v{version}.md")), &change.body)?;
         meta.latest = version;
@@ -266,6 +354,7 @@ pub fn update(root: &Path, slug: &str, change: Change) -> Result<ArtifactMeta, S
             session: change.session.filter(|s| !s.trim().is_empty()),
             note: change.note.trim().to_string(),
             chars: change.body.chars().count(),
+            attachments,
         });
     }
     meta.updated = at;
@@ -295,10 +384,17 @@ pub fn get(root: &Path, slug: &str, version: Option<u32>) -> Result<ArtifactText
     let path = dir.join(format!("v{version}.md"));
     let body = std::fs::read_to_string(&path)
         .map_err(|_| format!("artifact \"{slug}\" has no version {version}"))?;
+    let attachments = meta
+        .versions
+        .iter()
+        .find(|v| v.version == version)
+        .map(|v| v.attachments.clone())
+        .unwrap_or_default();
     Ok(ArtifactText {
         meta,
         version,
         body,
+        attachments,
     })
 }
 
@@ -313,7 +409,8 @@ pub fn restore(
     if version == old.meta.latest {
         return Ok(old.meta);
     }
-    update(
+    // The text and the attachments of the restored version.
+    update_with(
         root,
         slug,
         Change {
@@ -322,17 +419,269 @@ pub fn restore(
             note: format!("restored v{version}"),
             ..Change::default()
         },
+        Some(old.attachments),
     )
+}
+
+/// What [`delete_report`] removed and what it left.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Deleted {
+    pub deleted: bool,
+    /// Files and folders in the artifact's folder that ax did not write, kept
+    /// (a hand-made `assets/` folder, for example).
+    pub kept: Vec<String>,
 }
 
 /// Removes an artifact with every version. True when there was one.
 pub fn delete(root: &Path, slug: &str) -> Result<bool, String> {
+    delete_report(root, slug).map(|d| d.deleted)
+}
+
+/// Whether ax wrote this entry of an artifact folder: `meta.json`, a version
+/// `v<N>.md`, the `blobs/` folder or one of its own temporary files.
+fn ax_owned(name: &str) -> bool {
+    if name == "meta.json" || name == BLOBS_DIR {
+        return true;
+    }
+    if let Some(n) = name.strip_prefix('v').and_then(|r| r.strip_suffix(".md")) {
+        return !n.is_empty() && n.chars().all(|c| c.is_ascii_digit());
+    }
+    name.starts_with('.') && name.ends_with(".tmp")
+}
+
+/// Removes what ax wrote of an artifact (versions, meta, blobs) and the folder
+/// when nothing else is left in it.
+pub fn delete_report(root: &Path, slug: &str) -> Result<Deleted, String> {
     let dir = artifact_dir(root, slug)?;
     if read_meta(&dir).is_none() {
-        return Ok(false);
+        return Ok(Deleted::default());
     }
-    std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
-    Ok(true)
+    let mut kept = Vec::new();
+    let entries = std::fs::read_dir(&dir).map_err(|e| e.to_string())?;
+    // meta.json goes last: until then the artifact is still listed.
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == "meta.json" {
+            continue;
+        }
+        if !ax_owned(&name) {
+            kept.push(name);
+            continue;
+        }
+        let path = entry.path();
+        let removed = if path.is_dir() {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+        removed.map_err(|e| format!("could not remove {}: {e}", path.display()))?;
+    }
+    std::fs::remove_file(dir.join("meta.json")).map_err(|e| e.to_string())?;
+    if kept.is_empty() {
+        let _ = std::fs::remove_dir(&dir);
+    }
+    kept.sort();
+    Ok(Deleted {
+        deleted: true,
+        kept,
+    })
+}
+
+/// An attachment read and hashed, not stored yet.
+struct Staged {
+    name: String,
+    bytes: Vec<u8>,
+    sha256: String,
+}
+
+/// A file name to list an attachment by: no folders, no leading dot, at most
+/// 120 characters.
+pub fn attachment_name(text: &str) -> Result<String, String> {
+    let base = text
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .trim()
+        .trim_start_matches('.');
+    let clean: String = base
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .take(120)
+        .collect();
+    if clean.trim().is_empty() {
+        return Err(format!("\"{text}\" gives no attachment name"));
+    }
+    Ok(clean)
+}
+
+fn stage_attachments(new: &[NewAttachment]) -> Result<Vec<Staged>, String> {
+    use sha2::{Digest, Sha256};
+    if new.len() > ATTACHMENTS_MAX {
+        return Err(format!(
+            "a version has at most {ATTACHMENTS_MAX} attachments"
+        ));
+    }
+    let mut out: Vec<Staged> = Vec::new();
+    for a in new {
+        let (name, bytes) = match &a.source {
+            AttachmentSource::Path(path) => {
+                let meta = std::fs::metadata(path)
+                    .map_err(|e| format!("attachment {}: {e}", path.display()))?;
+                if !meta.is_file() {
+                    return Err(format!("attachment {} is not a file", path.display()));
+                }
+                if meta.len() > ATTACHMENT_MAX_BYTES {
+                    return Err(format!(
+                        "attachment {} is {} bytes; one attachment holds at most {ATTACHMENT_MAX_BYTES}",
+                        path.display(),
+                        meta.len()
+                    ));
+                }
+                let bytes = std::fs::read(path)
+                    .map_err(|e| format!("attachment {}: {e}", path.display()))?;
+                let name = a
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| path.to_string_lossy().into_owned());
+                (name, bytes)
+            }
+            AttachmentSource::Bytes(bytes) => {
+                let name = a
+                    .name
+                    .clone()
+                    .ok_or("an attachment sent as data needs a name")?;
+                (name, bytes.clone())
+            }
+        };
+        if bytes.len() as u64 > ATTACHMENT_MAX_BYTES {
+            return Err(format!(
+                "attachment {name} is {} bytes; one attachment holds at most {ATTACHMENT_MAX_BYTES}",
+                bytes.len()
+            ));
+        }
+        let name = attachment_name(&name)?;
+        let sha256 = Sha256::digest(&bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        out.retain(|s: &Staged| s.name != name);
+        out.push(Staged {
+            name,
+            bytes,
+            sha256,
+        });
+    }
+    Ok(out)
+}
+
+/// Writes the staged bytes into `blobs/` (once per hash) and returns the
+/// attachment list of the new version: `previous` without `remove`, with the
+/// staged ones added or replacing those of the same name, sorted by name.
+fn store_attachments(
+    folder: &Path,
+    staged: Vec<Staged>,
+    previous: Vec<Attachment>,
+    remove: &[String],
+) -> Result<Vec<Attachment>, String> {
+    let mut list: Vec<Attachment> = previous
+        .into_iter()
+        .filter(|a| !remove.contains(&a.name) && !staged.iter().any(|s| s.name == a.name))
+        .collect();
+    let total: u64 = list.iter().map(|a| a.size).sum::<u64>()
+        + staged.iter().map(|s| s.bytes.len() as u64).sum::<u64>();
+    if total > VERSION_ATTACHMENTS_MAX_BYTES {
+        return Err(format!(
+            "the attachments of a version hold at most {VERSION_ATTACHMENTS_MAX_BYTES} bytes together ({total} given)"
+        ));
+    }
+    if list.len() + staged.len() > ATTACHMENTS_MAX {
+        return Err(format!(
+            "a version has at most {ATTACHMENTS_MAX} attachments"
+        ));
+    }
+    if !staged.is_empty() {
+        let blobs = folder.join(BLOBS_DIR);
+        std::fs::create_dir_all(&blobs)
+            .map_err(|e| format!("could not create {}: {e}", blobs.display()))?;
+        for s in staged {
+            let path = blobs.join(&s.sha256);
+            if !path.is_file() {
+                let tmp = blobs.join(format!(".{}.tmp", s.sha256));
+                std::fs::write(&tmp, &s.bytes)
+                    .map_err(|e| format!("could not write {}: {e}", tmp.display()))?;
+                std::fs::rename(&tmp, &path).map_err(|e| {
+                    let _ = std::fs::remove_file(&tmp);
+                    format!("could not write {}: {e}", path.display())
+                })?;
+            }
+            list.push(Attachment {
+                mime: mime_of(&s.name).to_string(),
+                size: s.bytes.len() as u64,
+                name: s.name,
+                sha256: s.sha256,
+            });
+        }
+    }
+    list.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(list)
+}
+
+/// The media type of a file name, by its extension.
+pub fn mime_of(name: &str) -> &'static str {
+    let ext = name
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "pdf" => "application/pdf",
+        "html" | "htm" => "text/html",
+        "md" => "text/markdown",
+        "txt" | "log" => "text/plain",
+        "csv" => "text/csv",
+        "json" => "application/json",
+        "xml" => "application/xml",
+        "zip" => "application/zip",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        _ => "application/octet-stream",
+    }
+}
+
+/// One attachment of a version (`None`: the newest) and the path of its bytes.
+pub fn attachment(
+    root: &Path,
+    slug: &str,
+    name: &str,
+    version: Option<u32>,
+) -> Result<(Attachment, PathBuf), String> {
+    let got = get(root, slug, version)?;
+    let found = got
+        .attachments
+        .into_iter()
+        .find(|a| a.name == name)
+        .ok_or_else(|| format!("v{} of {slug} has no attachment \"{name}\"", got.version))?;
+    let path = artifact_dir(root, slug)?
+        .join(BLOBS_DIR)
+        .join(&found.sha256);
+    if !path.is_file() {
+        return Err(format!(
+            "the bytes of {name} are missing ({})",
+            path.display()
+        ));
+    }
+    Ok((found, path))
 }
 
 /// A unified diff of two versions (`from` → `to`), with three lines of context.
@@ -559,6 +908,7 @@ mod tests {
                 body: body.into(),
                 session: Some("s-1".into()),
                 slug: String::new(),
+                attachments: Vec::new(),
             },
         )
         .unwrap()
@@ -679,5 +1029,204 @@ mod tests {
         let d = unified_diff(&old, &new, "x", "y");
         assert!(d.contains("@@ -7,7 +7,7 @@"), "{d}");
         assert!(!d.contains("line 1\n"), "{d}");
+    }
+
+    fn file(dir: &Path, name: &str, bytes: &[u8]) -> NewAttachment {
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        NewAttachment {
+            name: None,
+            source: AttachmentSource::Path(path),
+        }
+    }
+
+    #[test]
+    fn attachments_are_copied_hashed_versioned_and_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let src = tempfile::tempdir().unwrap();
+        let meta = create(
+            root,
+            NewArtifact {
+                title: "Visual proof".into(),
+                body: "# Proof".into(),
+                attachments: vec![
+                    file(src.path(), "home.png", b"PNG-1"),
+                    file(src.path(), "sheet.html", b"<p>"),
+                ],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let v1 = &meta.versions[0].attachments;
+        assert_eq!(
+            v1.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(),
+            vec!["home.png", "sheet.html"]
+        );
+        assert_eq!(v1[0].mime, "image/png");
+        assert_eq!(v1[0].size, 5);
+        assert_eq!(v1[0].sha256.len(), 64);
+        // The source file can go: ax holds a copy.
+        std::fs::remove_file(src.path().join("home.png")).unwrap();
+        let (a, path) = attachment(root, &meta.slug, "home.png", None).unwrap();
+        assert_eq!(std::fs::read(path).unwrap(), b"PNG-1");
+        assert_eq!(a.name, "home.png");
+
+        // Replacing one attachment with the same text is a new version that keeps the other.
+        let meta = update(
+            root,
+            &meta.slug,
+            Change {
+                attachments: vec![file(src.path(), "home.png", b"PNG-2")],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(meta.latest, 2);
+        let v2 = get(root, &meta.slug, None).unwrap();
+        assert_eq!(v2.body, "# Proof");
+        assert_eq!(v2.attachments.len(), 2);
+        let (_, path) = attachment(root, &meta.slug, "home.png", Some(1)).unwrap();
+        assert_eq!(
+            std::fs::read(path).unwrap(),
+            b"PNG-1",
+            "v1 keeps its own bytes"
+        );
+        let (_, path) = attachment(root, &meta.slug, "home.png", None).unwrap();
+        assert_eq!(std::fs::read(path).unwrap(), b"PNG-2");
+
+        // The same attachments again write no version.
+        let same = update(
+            root,
+            &meta.slug,
+            Change {
+                attachments: vec![file(src.path(), "home.png", b"PNG-2")],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(same.latest, 2);
+
+        // Removing one, then restoring v1, brings back the v1 set.
+        let meta = update(
+            root,
+            &meta.slug,
+            Change {
+                remove_attachments: vec!["sheet.html".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(get(root, &meta.slug, None).unwrap().attachments.len(), 1);
+        let meta = restore(root, &meta.slug, 1, None).unwrap();
+        let restored = get(root, &meta.slug, None).unwrap();
+        assert_eq!(
+            restored.attachments,
+            get(root, &meta.slug, Some(1)).unwrap().attachments
+        );
+        assert!(update(
+            root,
+            &meta.slug,
+            Change {
+                remove_attachments: vec!["nope.png".into()],
+                ..Default::default()
+            },
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn attachments_over_the_limit_and_bad_names_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let big = NewAttachment {
+            name: Some("big.bin".into()),
+            source: AttachmentSource::Bytes(vec![0; (ATTACHMENT_MAX_BYTES + 1) as usize]),
+        };
+        let err = create(
+            dir.path(),
+            NewArtifact {
+                title: "Big".into(),
+                body: "x".into(),
+                attachments: vec![big],
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("at most"), "{err}");
+        assert!(
+            list(dir.path()).is_empty(),
+            "a refused create leaves nothing"
+        );
+        assert_eq!(attachment_name("../../etc/passwd").unwrap(), "passwd");
+        assert_eq!(attachment_name("..").ok(), None);
+        assert!(NewAttachment {
+            name: None,
+            source: AttachmentSource::Bytes(vec![1])
+        }
+        .name
+        .is_none());
+        let err = create(
+            dir.path(),
+            NewArtifact {
+                title: "Nameless".into(),
+                body: "x".into(),
+                attachments: vec![NewAttachment {
+                    name: None,
+                    source: AttachmentSource::Bytes(vec![1]),
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("needs a name"), "{err}");
+    }
+
+    #[test]
+    fn delete_keeps_a_hand_made_assets_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let src = tempfile::tempdir().unwrap();
+        let meta = create(
+            root,
+            NewArtifact {
+                title: "Proof".into(),
+                body: "x".into(),
+                attachments: vec![file(src.path(), "a.png", b"A")],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        update(
+            root,
+            &meta.slug,
+            Change {
+                body: "y".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let folder = artifacts_dir(root).join(&meta.slug);
+        std::fs::create_dir_all(folder.join("assets")).unwrap();
+        std::fs::write(folder.join("assets").join("shot.png"), b"hand").unwrap();
+        let gone = delete_report(root, &meta.slug).unwrap();
+        assert!(gone.deleted);
+        assert_eq!(gone.kept, vec!["assets".to_string()]);
+        assert!(folder.join("assets").join("shot.png").is_file());
+        assert!(!folder.join("meta.json").exists());
+        assert!(!folder.join("v1.md").exists() && !folder.join("v2.md").exists());
+        assert!(!folder.join(BLOBS_DIR).exists());
+        assert!(list(root).is_empty());
+        // Without hand-made files the folder goes too.
+        let meta = create(
+            root,
+            NewArtifact {
+                title: "Plain".into(),
+                body: "x".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(delete(root, &meta.slug).unwrap());
+        assert!(!artifacts_dir(root).join(&meta.slug).exists());
     }
 }
