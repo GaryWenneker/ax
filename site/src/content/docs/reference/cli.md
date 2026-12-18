@@ -1004,8 +1004,12 @@ The [agent bridge](/guides/bridge/): messages and tasks between agents on this m
 | `ax bridge findings` | Every finding's state from `finding.report` and `finding.status` |
 | `ax bridge export <file.zip\|new folder> [--since SEQ] [--thread ID]` | The v1 folder format; a part carries the messages it replies to or approves |
 | `ax bridge import <bridge root\|mailbox\|file.zip>` | Read a v1 folder: known messages are skipped, invalid files listed and not stored, the source left unchanged; exits 1 when a file was rejected |
+| `ax bridge push [--remote URL] [--key-env VAR]` | Send the messages, attachments and receipts this machine has not sent yet to your ax remote server (write grant). The server: `--remote`, else `AX_BRIDGE_REMOTE`, else the one `ax mcp remote login` sign-in; the key: `$VAR`, else `AX_BRIDGE_REMOTE_KEY`, else that sign-in. A cursor per server keeps each run to what is new |
+| `ax bridge pull [--remote URL] [--key-env VAR]` | Fetch what is new on the server (context grant). Stored with origin `remote`: a pulled approval is shown, never counted as the user's word |
 
-Every command takes `--json` (the same JSON as `ax_bridge`) and `--agent`.
+Every command takes `--json` (the same JSON as `ax_bridge`), `--agent` and `--session` (the ax session a message is sent from, else `AX_SESSION`: an accepted task becomes a durable task in it). Approvals, denials and task moves are written only in [AX Admin](/admin/activity-bridge/).
+
+![ax bridge push](/screenshots/cli-bridge-push.png)
 
 ```bash
 ax bridge import ~/bridge
@@ -1015,6 +1019,8 @@ ax bridge send --agent claude --to copilot --type task.accept --payload '{"task_
 ax bridge send --agent claude --to copilot --type finding.status --payload '{"finding_id":"F-001","state":"released","version":"2026.13.8"}'
 ax bridge thread T-001
 ax bridge export bridge.zip --since 80
+ax bridge push
+ax bridge pull --remote https://ax.example.com/projects/billing/mcp --key-env AX_KEY
 ```
 
 ### `ax intel`
