@@ -212,7 +212,7 @@ fn a_turn_with_no_later_call_is_not_scored() {
     assert_eq!(q.evidence, "none");
     assert_eq!(
         q.items, 7,
-        "two rule pointers count for noise, not relevance"
+        "two rule pointers count for neither noise nor relevance"
     );
     assert_eq!((q.relevance, q.noise, q.missing_ratio), (None, None, None));
     assert!(missing.is_empty());
@@ -229,7 +229,9 @@ fn nothing_used_scores_zero_relevance_and_all_noise() {
     assert_eq!(q.evidence, "ax calls");
     assert_eq!(q.used_items, 0);
     assert_eq!(q.relevance, Some(0.0));
-    assert!(q.noise.unwrap() > 0.8, "{q:?}");
+    // Every rated item is noise; the rule pointers are policy overhead.
+    assert!(q.noise.unwrap() > 0.7, "{q:?}");
+    assert!(q.policy_chars > 0, "{q:?}");
     assert_eq!(q.missing_ratio, None, "nothing needed, nothing missing");
     assert!(missing.is_empty());
     assert!(verdicts.iter().all(|v| !v.used));
@@ -373,6 +375,36 @@ fn repeats_in_one_reply_and_bodies_sent_again_are_duplicates() {
         q.noise_chars,
         q.duplicate_chars + verdicts.iter().find(|v| v.id == "b").unwrap().chars
     );
+}
+
+#[test]
+fn rule_pointers_are_policy_overhead_not_noise() {
+    // A prompt that matched nothing: the reply is pointers and protocol only.
+    let reply = "<ax_policy_refs note=\"names only\">
+- english-only (CRITICAL): English only
+- utf8-no-bom (CRITICAL): UTF-8 without BOM
+- modal-forms (CRITICAL): Modals for forms
+</ax_policy_refs>
+<ax_chat session=axs_1>Pass the session.</ax_chat>
+<ax_left_out>Left out: spec (ax spec show).</ax_left_out>
+";
+    let items = parse_inject(reply);
+    assert!(items.iter().any(|i| i.kind == "ref"), "{items:?}");
+    let later = [call(1, "ax_status", "{}", 10)];
+    let (q, _, _) = score(&items, &[], &later, &[], 0, None);
+    assert_eq!(q.noise, Some(0.0), "{q:?}");
+    assert_eq!(q.noise_chars, 0);
+    let refs: i64 = items
+        .iter()
+        .filter(|i| i.kind == "ref")
+        .map(|i| i.chars)
+        .sum();
+    assert_eq!(q.policy_chars, refs);
+    assert!(q.policy_share.unwrap() > 0.0);
+    // Opening a pointer still shows as its use.
+    let opened = [call(2, "ax_rules", "{\"name\": \"modal-forms\"}", 10)];
+    let (_, verdicts, _) = score(&items, &[], &opened, &[], 0, None);
+    assert!(verdicts.iter().any(|v| v.id == "modal-forms" && v.used));
 }
 
 #[test]
@@ -580,6 +612,54 @@ async fn the_call_log_is_scored_per_turn_and_session() {
         serde_json::to_value(&scored).unwrap(),
         "the stored scores, in the same order"
     );
+}
+
+#[tokio::test]
+async fn turn_finish_used_feedback_scores_the_turn_without_a_next_preflight() {
+    use crate::savings::{record_mcp_call, McpCallRecord};
+    let _env = crate::store::UsageDbEnv::new().await;
+    record_mcp_call(McpCallRecord {
+        tool: "ax_preflight".into(),
+        project: Some("/p/app".into()),
+        response_chars: REPLY.len() as i64,
+        response_tokens_est: (REPLY.len() / 4) as i64,
+        counterfactual_files: None,
+        counterfactual_exact_files: None,
+        counterfactual_tokens_est: None,
+        tokens_saved_est: None,
+        duration_ms: Some(50),
+        ok: true,
+        savings_eligible: false,
+        response_preview: Some(REPLY.into()),
+        counterfactual_preview: None,
+        transport: "cli".into(),
+        internal: false,
+        request_preview: Some("{\"prompt\": \"fix the server\"}".into()),
+        session_id: Some("copilot-1".into()),
+        prompt: None,
+        follow_up: None,
+        noise_ratio: None,
+        inject_items: manifest_json("ax_preflight", REPLY),
+    })
+    .await
+    .unwrap();
+    // A hook-driven agent: no later ax call, only `ax turn finish --used`.
+    record_turn_feedback(
+        std::path::Path::new("/p/app"),
+        "copilot-1",
+        "t1",
+        &["rule:build-gate".into(), "skill:old-coder".into()],
+    )
+    .await
+    .unwrap();
+    let pool = crate::store::open_pool().await.unwrap();
+    let rows = quality_window_in(&pool, "/p/app", 0, None, 0, 10)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1, "the feedback row is not a preflight");
+    let q = &rows[0].quality;
+    assert_eq!(q.used_items, 2, "{q:?}");
+    assert_eq!(q.turn_calls, 0, "feedback is not a call of the turn: {q:?}");
 }
 
 /// Scores a copy of a real usage database, opened read-only:

@@ -170,6 +170,14 @@ pub async fn run(mut args: TurnArgs) -> Result<(), String> {
                     .map(String::from)
                     .collect();
                 ax_mcp::preflight_gate::record_feedback(&root, &[], &used);
+                // Preflight quality reads `used` from the call log.
+                if let Err(e) = ax_usage::preflight_quality::record_turn_feedback(
+                    &root, &session, &turn_id, &used,
+                )
+                .await
+                {
+                    eprintln!("warning: --used was not logged: {e}");
+                }
             }
             print_json_or(
                 args.json,

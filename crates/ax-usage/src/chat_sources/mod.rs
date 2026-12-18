@@ -533,6 +533,11 @@ pub struct VendorReport {
     pub other_project_sessions: usize,
     pub errors: Vec<String>,
     pub last_import_ms: Option<i64>,
+    /// Hook turns of an imported chat whose prompt the transcript does not
+    /// have (subagent prompts the Copilot hook recorded as requests), marked
+    /// `origin = agent` by this run. Never deleted.
+    #[serde(default)]
+    pub agent_turns_marked: usize,
 }
 
 /// What an import found and did.
@@ -564,6 +569,13 @@ pub struct ChatImportReport {
     /// Vendor chats waiting under Unassigned in total, from every run so far.
     #[serde(default)]
     pub parked_total: usize,
+    /// When the automatic import (on history reads, at most every five
+    /// minutes) last ran; None when it never did.
+    #[serde(default)]
+    pub auto_last_ms: Option<i64>,
+    /// How often the automatic import may run at most.
+    #[serde(default)]
+    pub auto_every_ms: i64,
     /// The chats with new turns, for the preview list (read a range at a time
     /// through `import_status`, never sent whole).
     #[serde(skip)]
@@ -581,6 +593,30 @@ impl ChatImportReport {
 
 /// The report in words, one line per vendor.
 pub fn format_report(report: &ChatImportReport) -> String {
+    format_report_at(report, now_ms())
+}
+
+/// "12 min ago", "3 h ago", "2 days ago" between `at_ms` and `now_ms`.
+pub fn ago(at_ms: i64, now_ms: i64) -> String {
+    let secs = ((now_ms - at_ms).max(0)) / 1000;
+    match secs {
+        0..=59 => "just now".into(),
+        60..=3_599 => format!("{} min ago", secs / 60),
+        3_600..=172_799 => format!("{} h ago", secs / 3_600),
+        _ => format!("{} days ago", secs / 86_400),
+    }
+}
+
+/// A moment as UTC date and time with how long ago it was.
+fn when(at_ms: i64, now_ms: i64) -> String {
+    let stamp = chrono::DateTime::from_timestamp_millis(at_ms)
+        .map(|d| d.format("%Y-%m-%d %H:%M UTC").to_string())
+        .unwrap_or_default();
+    format!("{stamp} ({})", ago(at_ms, now_ms))
+}
+
+/// [`format_report`] with a fixed clock (tests).
+pub fn format_report_at(report: &ChatImportReport, now_ms: i64) -> String {
     let verb = if report.dry_run {
         "would import"
     } else {
@@ -611,6 +647,19 @@ pub fn format_report(report: &ChatImportReport) -> String {
         if !v.errors.is_empty() {
             line.push_str(&format!("; {} could not be read", v.errors.len()));
         }
+        if v.agent_turns_marked > 0 {
+            line.push_str(&format!(
+                "; {} hook turn(s) the transcript does not have marked as agent prompts",
+                v.agent_turns_marked
+            ));
+        }
+        match v.last_import_ms.filter(|ms| *ms > 0) {
+            Some(at) => line.push_str(&format!(
+                "; last import before this run {}",
+                when(at, now_ms)
+            )),
+            None => line.push_str("; never imported before"),
+        }
         lines.push(line);
     }
     if report.parked_total > 0 {
@@ -619,11 +668,82 @@ pub fn format_report(report: &ChatImportReport) -> String {
             report.parked_total
         ));
     }
+    let every = if report.auto_every_ms > 0 {
+        report.auto_every_ms
+    } else {
+        AUTO_EVERY_MS
+    };
+    lines.push(format!(
+        "Automatic import: runs when history is read (ax history, ax_history, AX Admin), at most every {} min; {}",
+        every / 60_000,
+        match report.auto_last_ms.filter(|ms| *ms > 0) {
+            Some(at) => format!("last ran {}", when(at, now_ms)),
+            None => "has not run yet".into(),
+        }
+    ));
     if !report.complete {
         lines
             .push("Stopped at the time limit; the next run continues where this one ended.".into());
     }
     lines.join("\n")
+}
+
+/// One vendor's import state, for `ax doctor`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VendorImportRun {
+    pub vendor: String,
+    pub label: String,
+    pub detected: bool,
+    pub last_import_ms: Option<i64>,
+}
+
+/// When each vendor's chats were last imported and when the automatic import
+/// last ran, read from the import ledger without importing anything.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportRuns {
+    pub vendors: Vec<VendorImportRun>,
+    pub auto_last_ms: Option<i64>,
+    pub auto_every_ms: i64,
+}
+
+impl ImportRuns {
+    /// The latest import of any detected vendor.
+    pub fn latest_ms(&self) -> Option<i64> {
+        self.vendors
+            .iter()
+            .filter(|v| v.detected)
+            .filter_map(|v| v.last_import_ms)
+            .max()
+    }
+}
+
+/// [`ImportRuns`] from `pool` (the home store's ledger) for the vendors under `home`.
+pub async fn import_runs_in(pool: &SqlitePool, home: &SourceHome) -> ImportRuns {
+    let mut vendors = Vec::new();
+    for vendor in Vendor::supported_all() {
+        vendors.push(VendorImportRun {
+            vendor: vendor.name().into(),
+            label: vendor.label().into(),
+            detected: detect(vendor, home),
+            last_import_ms: ledger::last_run(pool, vendor.name())
+                .await
+                .filter(|ms| *ms > 0),
+        });
+    }
+    ImportRuns {
+        vendors,
+        auto_last_ms: ledger::last_auto_run(pool).await,
+        auto_every_ms: AUTO_EVERY_MS,
+    }
+}
+
+/// [`import_runs_in`] for this machine; None without a home folder or store.
+pub async fn import_runs() -> Option<ImportRuns> {
+    let home = SourceHome::detect()?;
+    let pool = crate::store::open_pool().await.ok()?;
+    Some(import_runs_in(&pool, &home).await)
 }
 
 /// Where the import writes: one pool for everything (tests), or the home store
@@ -736,6 +856,8 @@ async fn import_into(
     }
     report.total();
     report.parked_total = parked_total(&ledger_pool).await;
+    report.auto_last_ms = ledger::last_auto_run(&ledger_pool).await;
+    report.auto_every_ms = AUTO_EVERY_MS;
     Ok(report)
 }
 
@@ -1021,7 +1143,7 @@ async fn import_session(
             };
             match pool {
                 Some(pool) => {
-                    write_turns(
+                    let written = write_turns(
                         pool,
                         root,
                         source_dir.clone(),
@@ -1031,7 +1153,12 @@ async fn import_session(
                         fresh_turns,
                         options.dry_run,
                     )
-                    .await?
+                    .await?;
+                    if !options.dry_run && hook_records_subagents(vendor) {
+                        out.agent_turns_marked +=
+                            mark_agent_turns(pool, root, vendor, &default_session, &turns).await;
+                    }
+                    written
                 }
                 None => (fresh_turns.len(), 0),
             }
@@ -1311,6 +1438,101 @@ pub(crate) async fn write_turns(
         }
     }
     Ok((new, known))
+}
+
+/// Vendors whose prompt hook also fires for the agent's own subagent prompts
+/// (Copilot's `userPromptSubmitted`), so the hook records them as requests.
+fn hook_records_subagents(vendor: Vendor) -> bool {
+    matches!(vendor, Vendor::CopilotCli | Vendor::VscodeCopilot)
+}
+
+/// Whether a hook turn's summary is one of the transcript's requests: the
+/// same line, or one is the start of the other (a hook may keep a shorter or
+/// longer form of the same message), close in time.
+fn hook_turn_in_transcript(summary: &str, at_ms: i64, transcript: &[(String, i64)]) -> bool {
+    let summary = summary.trim();
+    if summary.is_empty() {
+        return true;
+    }
+    transcript.iter().any(|(line, t)| {
+        if (at_ms - t).abs() >= SAME_TURN_MS {
+            return false;
+        }
+        let line = line.trim();
+        line == summary
+            || (summary.chars().count() >= 20 && line.starts_with(summary))
+            || (line.chars().count() >= 20 && summary.starts_with(line))
+    })
+}
+
+/// Mark the hook turns of an imported chat that match no request of its
+/// transcript as `origin = agent`: prompts the agent sent to its subagents,
+/// not the person's. Only turns inside the transcript's time span are
+/// judged; imported and already marked turns are left alone, and nothing is
+/// deleted. Returns how many were marked.
+pub(crate) async fn mark_agent_turns(
+    pool: &SqlitePool,
+    root: &Path,
+    vendor: Vendor,
+    default_session: &str,
+    turns: &[ChatTurn],
+) -> usize {
+    let (Some(first), Some(last)) = (turns.first(), turns.last()) else {
+        return 0;
+    };
+    let project = crate::context_cache::project_scope(root);
+    let transcript: Vec<(String, i64)> = turns
+        .iter()
+        .map(|t| (crate::session_registry::summary_line(&t.prompt), t.at_ms))
+        .collect();
+    let mut sessions: Vec<String> = Vec::new();
+    for named in turns
+        .iter()
+        .map(|t| t.session.as_deref().unwrap_or(default_session))
+    {
+        let target = session_for_chat(pool, &project, vendor, named).await;
+        if !sessions.contains(&target) {
+            sessions.push(target);
+        }
+    }
+    let (lo, hi) = (
+        first.at_ms - SAME_TURN_MS,
+        last.end_ms.max(last.at_ms) + SAME_TURN_MS,
+    );
+    let mut marked = 0;
+    for session in &sessions {
+        let rows: Vec<(String, String, i64)> = sqlx::query_as(
+            "SELECT turn_id, prompt_summary, started_at_ms FROM ax_session_turn
+             WHERE project_id = ?1 AND session_id = ?2
+               AND source NOT LIKE 'import:%' AND origin NOT IN ('recovered', 'agent')
+               AND started_at_ms BETWEEN ?3 AND ?4",
+        )
+        .bind(&project)
+        .bind(session)
+        .bind(lo)
+        .bind(hi)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+        for (turn_id, summary, at_ms) in rows {
+            if hook_turn_in_transcript(&summary, at_ms, &transcript) {
+                continue;
+            }
+            let done = sqlx::query(
+                "UPDATE ax_session_turn SET origin = 'agent'
+                 WHERE project_id = ?1 AND session_id = ?2 AND turn_id = ?3",
+            )
+            .bind(&project)
+            .bind(session)
+            .bind(&turn_id)
+            .execute(pool)
+            .await;
+            if done.is_ok_and(|d| d.rows_affected() == 1) {
+                marked += 1;
+            }
+        }
+    }
+    marked
 }
 
 /// Keep a chat that names no project in the unassigned list (the list the

@@ -2211,7 +2211,8 @@ async fn preflight_as(
         gate.leave_out(format!("rule {}", p.id), format!("ax_rules name={}", p.id));
     }
     let refs = crate::preflight_gate::Gate::pointer_block(&always);
-    gate.count("policy_refs", refs.len(), false);
+    // Always-apply pointers go with every reply: policy overhead, not noise.
+    gate.count_overhead("policy_refs", refs.len());
     policy_inject.push_str(&refs);
     // Audits: only those of the rules and skills this prompt matched, once per
     // session, and never in a follow-up of a model job (same turn).
@@ -3263,18 +3264,13 @@ async fn chat_history_blocks(
         chats.sort_by_key(|c| std::cmp::Reverse(c.turns.last().map_or(0, |t| t.at_ms)));
         for chat in chats.iter().filter(|c| c.session != current).take(4) {
             if let Some(turn) = chat.turns.iter().rev().find(|t| !t.request.is_empty()) {
-                let mut line = format!(
-                    "- {} \"{}\"",
-                    ax_memory::format_when(turn.at_ms),
-                    turn.request
-                );
-                if let Some(answer) = &turn.answer {
-                    line.push_str(&format!(" → {answer}"));
-                }
-                if let Some(dir) = &chat.source_dir {
-                    line.push_str(&format!(" (in {dir})"));
-                }
-                lines.push(line);
+                lines.push(recent_work_line(
+                    turn.at_ms,
+                    &turn.request,
+                    turn.answer.as_deref(),
+                    chat.source_dir.as_deref(),
+                    &chat.session,
+                ));
             }
         }
         if !lines.is_empty() {
@@ -3282,13 +3278,35 @@ async fn chat_history_blocks(
                 id: "history:recent".into(),
                 class: ax_usage::ContextClass::Optional,
                 text: format!(
-                    "<ax_recent_work>Latest requests in this project's other chats (last two days):\n{}</ax_recent_work>",
+                    "<ax_recent_work>Latest requests in this project's other chats (last two days; ax_history fromSession=<Chat> reads one):\n{}</ax_recent_work>",
                     lines.join("\n")
                 ),
             });
         }
     }
     (None, blocks)
+}
+
+/// One `<ax_recent_work>` line: when, the request, the answer, the folder and
+/// the chat it came from, so `ax_history fromSession=<chat>` reads it at once.
+fn recent_work_line(
+    at_ms: i64,
+    request: &str,
+    answer: Option<&str>,
+    source_dir: Option<&str>,
+    session: &str,
+) -> String {
+    let mut line = format!("- {} \"{}\"", ax_memory::format_when(at_ms), request);
+    if let Some(answer) = answer {
+        line.push_str(&format!(" → {answer}"));
+    }
+    if let Some(dir) = source_dir {
+        line.push_str(&format!(" (in {dir})"));
+    }
+    if !session.is_empty() {
+        line.push_str(&format!(" · Chat: {session}"));
+    }
+    line
 }
 
 /// How far back a preflight looks for this project's recent work.
@@ -3329,7 +3347,11 @@ async fn turn_history_block(
                     && crate::preflight_gate::turn_is_current(row.created_at, score.score, now))
         });
     }
-    let turn_block = ax_memory::format_turn_history_block(&turns, 1_200);
+    let ids: Vec<String> = turns.iter().map(|t| t.id.clone()).collect();
+    let chats = ax_memory::store::session_ids_of(ax.db_pool(), &ids)
+        .await
+        .unwrap_or_default();
+    let turn_block = ax_memory::format_turn_history_block_with_chats(&turns, &chats, 1_200);
     if turn_block.is_empty() {
         return None;
     }
@@ -8908,6 +8930,22 @@ fn today_ymd() -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn recent_work_lines_name_their_chat() {
+        let line = super::recent_work_line(
+            1_800_000_000_000,
+            "Fix the hook",
+            Some("Done"),
+            Some("crates"),
+            "cpl_c4f55767-1",
+        );
+        assert!(
+            line.contains("\"Fix the hook\" → Done (in crates) · Chat: cpl_c4f55767-1"),
+            "{line}"
+        );
+        let bare = super::recent_work_line(1_800_000_000_000, "x", None, None, "");
+        assert!(!bare.contains("Chat:"), "{bare}");
+    }
 
     #[test]
     fn a_wrapped_turn_summary_reads_clean_with_its_envelope_and_raw_form() {

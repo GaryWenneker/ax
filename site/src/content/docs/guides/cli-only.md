@@ -64,8 +64,11 @@ printf '%s' '{"outcome":"…"}' | ax turn finish --outcome-stdin --json   # clos
 
 Every MCP tool is also `ax tool <name> --args '<json>'` (`ax tool --list`): it runs the MCP server's own pipeline in-process, so replies, `[ax cache hit]` reuse, policy delivery, call log, session events and memory match an MCP call.
 
+`ax tool <name> --schema` prints a tool's arguments (types, required, allowed values) before you call it.
+
 ```bash
 ax tool --list
+ax tool ax_durable --schema
 ax tool ax_explore --args '{"query":"turn lifecycle"}'
 printf '%s' '{"prompt":"…"}' | ax tool ax_preflight --args-stdin
 ```

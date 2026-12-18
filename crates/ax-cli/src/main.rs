@@ -58,6 +58,11 @@ use tracing_subscriber::EnvFilter;
 struct Cli {
     #[command(subcommand)]
     command: Option<Commands>,
+    /// Set by the Git hooks ax writes: return at once while a rebase,
+    /// cherry-pick, revert, merge or bisect is in progress, and never exit
+    /// non-zero, because Git makes a failing post-checkout fail the checkout.
+    #[arg(long = "git-hook", global = true, hide = true)]
+    git_hook: bool,
 }
 
 #[derive(Subcommand)]
@@ -2980,6 +2985,10 @@ async fn async_main() {
     ui::configure_clap(&mut cmd);
     let matches = cmd.get_matches();
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    let git_hook = cli.git_hook;
+    if git_hook && skip_in_git_hook() {
+        return;
+    }
     if should_refresh_ide_files(&cli.command) {
         commands::upgrade::refresh_cwd_ide_files();
     }
@@ -4409,6 +4418,15 @@ async fn async_main() {
         }
     }
 
+    if git_hook {
+        // A hook never fails the Git command that ran it. The error text can carry
+        // session or project details, so the hook prints only that it failed; running
+        // the same command without the hook shows the reason.
+        if result.is_err() {
+            eprintln!("ax (git hook): the command failed; run it in a terminal to see why");
+        }
+        return;
+    }
     if let Err(e) = result {
         let root = commands::resolve_project_root(None);
         let holder =
@@ -4420,6 +4438,14 @@ async fn async_main() {
     if status != 0 {
         std::process::exit(status);
     }
+}
+
+/// A hook run returns at once while Git is in the middle of a rebase,
+/// cherry-pick, revert, merge or bisect: Git runs the hooks for every step,
+/// and the index is synced once the operation has finished.
+fn skip_in_git_hook() -> bool {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    ax_sync::git_operation_in_progress(&cwd).is_some()
 }
 
 /// How long a command may run silently before a person is told that another
