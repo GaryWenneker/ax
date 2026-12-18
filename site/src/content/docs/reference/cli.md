@@ -1116,7 +1116,7 @@ ax sessions repair --dry-run --json
 ax sessions repair
 ```
 
-`ax sessions delete <id>` removes a session and its turns from this project's registry, for a test or stray session. The call log rows and memories it wrote stay. A session the project does not hold is refused with exit code 1.
+`ax sessions delete <id>` removes a session and its turns from this project's registry, for a test or stray session. The call log rows and memories it wrote stay. The session stays out of `ax sessions`, `ax sessions get` and `ax sessions doctor` after that, also though those rows still name it; a call that registers the id again makes it a session again. A session the project does not hold is refused with exit code 1.
 
 ```bash
 ax sessions delete copilot-hooktest

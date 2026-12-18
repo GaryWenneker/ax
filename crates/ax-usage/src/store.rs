@@ -241,6 +241,13 @@ CREATE TABLE IF NOT EXISTS rule_violation (
 );
 CREATE INDEX IF NOT EXISTS idx_rule_violation_project ON rule_violation(project, rule, created_at);
 
+CREATE TABLE IF NOT EXISTS ax_session_deleted (
+  project_id TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  deleted_at_ms INTEGER NOT NULL,
+  PRIMARY KEY (project_id, session_id)
+);
+
 CREATE TABLE IF NOT EXISTS ax_session_turn (
   project_id TEXT NOT NULL,
   session_id TEXT NOT NULL,
