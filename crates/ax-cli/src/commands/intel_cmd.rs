@@ -153,6 +153,10 @@ pub async fn run_intel(command: IntelCommands, json: bool) -> Result<(), String>
         C::Accept { id } => (json!({ "action": "accept", "id": id }), true),
         C::Dismiss { id } => (json!({ "action": "dismiss", "id": id }), false),
         C::Dedupe { apply } => (json!({ "action": "dedupe", "apply": apply }), true),
+        C::ImportHost { from, dir, dry_run } => (
+            json!({ "action": "import_host", "from": from, "dir": dir, "dryRun": dry_run }),
+            false,
+        ),
         C::Summarize { .. } | C::Promote { .. } => unreachable!("handled above"),
     };
     let ax = if needs_db {

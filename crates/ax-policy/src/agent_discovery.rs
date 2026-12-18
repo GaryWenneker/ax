@@ -324,6 +324,18 @@ fn in_policy(project_root: &Path, read: &FoundRead, agents: &[PolicyAgent]) -> O
     if agents.iter().any(|a| imported_from(a) == Some(&origin)) {
         return Some(true);
     }
+    // A copy Ax generated from one of its agents (T-011) is that agent.
+    if std::str::from_utf8(&read.bytes).is_ok_and(crate::host_export::is_generated) {
+        return Some(true);
+    }
+    // A personal agent and a project agent may share a name: either one
+    // holding this text is enough.
+    if agents
+        .iter()
+        .any(|a| a.frontmatter.name == read.found.name && a.body.trim() == read.body.trim())
+    {
+        return Some(true);
+    }
     let agent = agents
         .iter()
         .find(|a| a.frontmatter.name == read.found.name)?;
@@ -373,6 +385,16 @@ fn discover(project_root: &Path, home: Option<&Path>, agents: &[PolicyAgent]) ->
 /// Every agent file on this computer that policy does not hold yet.
 pub fn found_agents(project_root: &Path, agents: &[PolicyAgent]) -> Vec<FoundAgent> {
     discover(project_root, crate::paths::home_dir().as_deref(), agents)
+}
+
+/// [`found_agents`] with the home folder given.
+#[cfg(test)]
+pub(crate) fn found_agents_in(
+    project_root: &Path,
+    home: Option<&Path>,
+    agents: &[PolicyAgent],
+) -> Vec<FoundAgent> {
+    discover(project_root, home, agents)
 }
 
 pub(crate) fn read_found_in(

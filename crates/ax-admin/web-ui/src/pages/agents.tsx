@@ -8,8 +8,8 @@ import ConfirmDialog from '../components/ConfirmDialog';
 import { agentMenu, linkOf } from '../contextMenuModel';
 import Markdown from '../components/Markdown';
 import {
-  agentsFrom, countAgents, exportNote, filterAgents,
-  type AgentItem, type AgentStateFilter, type FoundAgent, type UnmanagedAgent,
+  agentsFrom, countAgents, exportNote, filterAgents, hostCopyNote, PRIVATE_PREFIX,
+  type AgentItem, type AgentStateFilter, type FoundAgent, type PrivateAgentItem, type UnmanagedAgent,
 } from '../policyModel';
 import { AGENT_PAGE_TABS, AGENT_TEXT, agentBody, agentSource, globalAgents, runTabsState, type AgentPageTab } from '../agentPageModel';
 import { PAGES, hashFor, type PageId } from '../pages';
@@ -67,7 +67,7 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
   const editBlocked = canList && !canManage ? 'Changing agents needs a key with the admin grant. This connection can read them.' : null;
 
   const list = useQuery('ax_agents', canList ? LIST_ARGS : null, { maxAgeMs: 20_000 });
-  const { agents, unmanaged: unmanagedAll, found, problems } = useMemo(() => agentsFrom(list.result?.structuredContent), [list.result]);
+  const { agents, privateAgents, unmanaged: unmanagedAll, found, problems } = useMemo(() => agentsFrom(list.result?.structuredContent), [list.result]);
   const listFailed = list.result?.isError === true;
   // The import dialog names every found file; the card below is for a server that does not look further than the IDE folder.
   const unmanaged = useMemo(() => unmanagedAll.filter((file) => !found.some((f) => f.path === file.path)), [unmanagedAll, found]);
@@ -86,6 +86,9 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
   const selectedName = nav.item;
   const selected = agents.find((agent) => agent.name === selectedName) ?? null;
   const selectedGlobal = selectedName?.startsWith(GLOBAL) ? selectedName.slice(GLOBAL.length) : null;
+  const selectedPrivate = selectedName?.startsWith(PRIVATE_PREFIX)
+    ? privateAgents.find((agent) => `${PRIVATE_PREFIX}${agent.name}` === selectedName) ?? null
+    : null;
   useFirstRow(shown.map((agent) => agent.name), list.result !== null && !list.loading && !list.refreshing, selectedName);
   const [editing, setEditing] = useState<{ agent: AgentItem | null } | null>(null);
   const [removing, setRemoving] = useState<AgentItem | null>(null);
@@ -184,6 +187,22 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
     }
   };
 
+  /** A personal agent lives in the home folder: its changes need the global policy right (T-015). */
+  const changePrivate = async (agent: PrivateAgentItem, args: Record<string, unknown>, done: string) => {
+    try {
+      const result = await manage({ ...args, id: agent.name, scope: 'private_user' });
+      const body = (result.structuredContent ?? {}) as { exports?: { state?: string; reason?: string }[] };
+      const conflict = (body.exports ?? []).find((e) => e.state === 'conflict');
+      if (conflict) toast('err', `${done}, but a host file was not changed: ${conflict.reason ?? 'a hand-written file is in the way'}`);
+      else toast('ok', done);
+      store.invalidate(['ax_agents']);
+      return true;
+    } catch (e) {
+      toast('err', e instanceof Error ? e.message : 'The change was refused');
+      return false;
+    }
+  };
+
   const firstShown = shown[0]?.name;
 
   // The row's menu: right click, the Menu key or Shift+F10.
@@ -219,7 +238,7 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
       <PageHero
         eyebrow="Shared Intelligence"
         title="Agents"
-        subtitle="Agent definitions of this project. An agent that is on is written to .claude/agents, where Claude Code reads it."
+        subtitle="Agent definitions of this project, your personal agents and the machine's global agents. A project agent that is on is written to .claude/agents; a personal agent's GitHub Copilot file is generated from ax."
         actions={canManage || (orchTool && orchOn) ? (
           <>
             {orchTool && orchOn && <button type="button" className="btn btn-secondary" onClick={() => setFromTemplate(true)}><Icon name="library" /> From a template</button>}
@@ -339,6 +358,8 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
                             {agent.description && <span className="policy-row-sub">{agent.description}</span>}
                           </span>
                           <span className="policy-row-badges">
+                            <Badge icon="folder" label="project" />
+                            {agent.shadowedBy && <Badge icon="warning" label="shadowed by your personal agent" tone="warn" />}
                             {agent.model && <Badge icon="symbol-misc" label={agent.model} />}
                             <ExportBadge agent={agent} />
                           </span>
@@ -369,6 +390,15 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
                   orchTool={orchTool}
                   orchOn={orchOn}
                 />
+              ) : selectedPrivate ? (
+                <PrivateDetail
+                  key={selectedPrivate.name}
+                  agent={selectedPrivate}
+                  canManage={canManage}
+                  onToggle={(enabled) => void changePrivate(selectedPrivate, { action: 'set_enabled', enabled }, `${selectedPrivate.name} is ${enabled ? 'on' : 'off'}.`)}
+                  onRemove={() => void changePrivate(selectedPrivate, { action: 'delete' }, `${selectedPrivate.name} is deleted; its file is backed up.`).then((ok) => { if (ok) nav.setItem(null); })}
+                  onClose={() => nav.setItem(null)}
+                />
               ) : selectedGlobal ? (
                 <GlobalDetail key={selectedGlobal} id={selectedGlobal} orchTool={orchTool} orchOn={orchOn} onClose={() => nav.setItem(null)} />
               ) : (
@@ -380,6 +410,25 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
                   </div>
                 </PageCard>
               )}
+              {privateAgents.length > 0 && (
+                <PageCard title="Personal agents" description="Yours only, in every project: ~/.ax/private_policy/agents. Never part of this project or its repository.">
+                  <VirtualItems items={privateAgents} what="agents">{(shown) => (<ul className="policy-list" aria-label="Personal agents">
+                    {shown.map((agent) => (
+                      <li key={agent.name} className={`policy-row${agent.enabled ? '' : ' policy-row--off'}${selectedPrivate?.name === agent.name ? ' policy-row--selected' : ''}`}>
+                        <button type="button" className="policy-row-main btn-reset" aria-current={selectedPrivate?.name === agent.name ? 'true' : undefined} onClick={() => nav.setItem(`${PRIVATE_PREFIX}${agent.name}`)}>
+                          <span className="policy-row-title mono">{agent.name}</span>
+                          {agent.description && <span className="policy-row-sub">{agent.description}</span>}
+                        </button>
+                        <span className="policy-row-badges">
+                          <Badge icon="person" label="personal" />
+                          {agent.shadows && <Badge icon="warning" label="shadows a project agent" tone="warn" />}
+                          {!agent.enabled && <Badge icon="circle-slash" label="off" />}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>)}</VirtualItems>
+                </PageCard>
+              )}
               {globalList.length > 0 && (
                 <PageCard title="Global agents" description="Shared by every project on this machine. They are changed on the machine (ax agent …); from here they can be read and run.">
                   <VirtualItems items={globalList} what="agents">{(shown) => (<ul className="policy-list" aria-label="Global agents">
@@ -389,6 +438,7 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
                           <span className="policy-row-title mono">{agent.id}</span>
                           <span className="policy-row-sub">{agent.name}{agent.version !== null ? `, v${agent.version}` : ''}</span>
                         </button>
+                        <Badge icon="globe" label="global" />
                         <Badge icon={agent.status === 'enabled' ? 'pass' : 'circle-slash'} label={agent.status.replace(/_/g, ' ') || 'unknown'} tone={agent.status === 'enabled' ? 'ok' : undefined} />
                       </li>
                     ))}
@@ -611,6 +661,57 @@ function Detail({ agent, canManage, onEdit, onDuplicate, onRemove, onToggle, onC
                 )}
           </>
         )}
+      </div>
+    </PageCard>
+  );
+}
+
+/** A personal agent (T-015): its text, its scope, the project agent it shadows and its host copies. */
+function PrivateDetail({ agent, canManage, onToggle, onRemove, onClose }: {
+  agent: PrivateAgentItem;
+  canManage: boolean;
+  onToggle: (enabled: boolean) => void;
+  onRemove: () => void;
+  onClose: () => void;
+}) {
+  const one = useQuery('ax_agents', { name: agent.name, scope: 'private_user' }, { maxAgeMs: 60_000 });
+  return (
+    <PageCard className="detail-card">
+      <div className="detail-head">
+        <div className="detail-title-row">
+          <h2 className="detail-title mono">{agent.name}</h2>
+          <button type="button" className="icon-btn" aria-label="Close details" onClick={onClose}><Icon name="close" /></button>
+        </div>
+        {agent.description && <p className="hint">{agent.description}</p>}
+        <div className="detail-badges">
+          <Badge icon={agent.enabled ? 'pass' : 'circle-slash'} label={agent.enabled ? 'on' : 'off'} tone={agent.enabled ? 'ok' : undefined} />
+          <Badge icon="person" label="personal (private_user)" />
+          {agent.model && <Badge icon="symbol-misc" label={agent.model} />}
+        </div>
+        <p className="hint">Kept in <span className="mono">{agent.path}</span>.</p>
+        {agent.shadows && (
+          <p className="policy-readonly" role="note"><Icon name="warning" /> This project has an agent with the same name. For you this personal agent wins; compare the two and keep one.</p>
+        )}
+        {agent.hostCopies.length === 0 && <p className="hint">No host copy: add <span className="mono">exportTo: [copilot]</span> to give GitHub Copilot one.</p>}
+        {agent.hostCopies.map((copy) => {
+          const note = hostCopyNote(copy);
+          return note.tone === 'warn'
+            ? <p key={copy.path} className="policy-readonly" role="note"><Icon name="warning" /> {note.text}</p>
+            : <p key={copy.path} className="hint">{note.text}</p>;
+        })}
+        {canManage && (
+          <div className="detail-actions">
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => onToggle(!agent.enabled)}>
+              <Icon name={agent.enabled ? 'circle-slash' : 'pass'} /> {agent.enabled ? 'Switch off' : 'Switch on'}
+            </button>
+            <button type="button" className="btn btn-subtle--remove btn-sm" onClick={onRemove}><Icon name="trash" /> Delete</button>
+          </div>
+        )}
+      </div>
+      <div className="detail-body">
+        <QueryView query={one} what={`the text of ${agent.name}`} empty={<p className="hint">{agent.name} has no instructions yet.</p>} lines={8} options={AGENT_TEXT}>
+          {(data) => <Markdown text={agentBody(data)} />}
+        </QueryView>
       </div>
     </PageCard>
   );

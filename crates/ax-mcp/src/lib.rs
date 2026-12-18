@@ -43,6 +43,7 @@ pub mod ppid_watchdog;
 pub mod preflight_eval;
 pub mod preflight_gate;
 pub mod preflight_model;
+pub mod projectless;
 pub mod prompt_code;
 pub mod protocol;
 pub mod proxy;

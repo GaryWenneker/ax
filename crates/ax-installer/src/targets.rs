@@ -39,6 +39,7 @@ pub fn display_name(target: &str) -> &'static str {
         "antigravity" => "Antigravity IDE",
         "kiro" => "Kiro",
         "vscode" => "VS Code (Copilot Chat)",
+        "vscode-user" => "VS Code user MCP (workspaceless chats)",
         "windsurf" => "Windsurf (Cascade)",
         "zed" => "Zed",
         "continue" => "Continue",
@@ -328,6 +329,8 @@ fn install_target(target: &str, project_root: &Path) -> Result<Option<TargetRepo
         "antigravity" => install_antigravity_mcp(project_root)?,
         "kiro" => install_kiro_mcp(project_root)?,
         "vscode" => install_vscode_mcp(project_root)?,
+        // Opt-in only (not in TARGETS, never detected): T-008.
+        "vscode-user" => install_vscode_user_mcp(&home_dir()?)?,
         "windsurf" => install_windsurf_mcp(project_root)?,
         "zed" => install_zed_mcp(project_root)?,
         "continue" => install_continue_mcp(project_root)?,
@@ -361,6 +364,7 @@ fn uninstall_target(target: &str, project_root: &Path) -> Result<Option<TargetRe
         "antigravity" => uninstall_antigravity_mcp()?,
         "kiro" => uninstall_kiro_mcp()?,
         "vscode" => uninstall_vscode_mcp()?,
+        "vscode-user" => uninstall_vscode_user_mcp(&home_dir()?)?,
         "windsurf" => uninstall_windsurf_mcp()?,
         "zed" => uninstall_zed_mcp()?,
         "continue" => uninstall_continue_mcp()?,
@@ -1182,6 +1186,185 @@ fn install_vscode_mcp(project_root: &Path) -> Result<TargetReport, String> {
         }
         Err(e) => report.note(format!("Copilot CLI MCP server not registered: {e}")),
     }
+    // T-008: Copilot's own instructions folder says how ax is used, also in a
+    // chat without a workspace.
+    match install_copilot_instructions(&copilot_instructions_file()?) {
+        Ok(Some(action)) => report.push_file(copilot_instructions_file()?, action),
+        Ok(None) => {}
+        Err(e) => report.note(e),
+    }
+    if !report_has_user_mcp() {
+        report.note(
+            "For Copilot chats without a workspace, `ax install --target vscode-user` adds ax to the VS Code user mcp.json too.",
+        );
+    }
+    Ok(report)
+}
+
+/// Whether the VS Code user `mcp.json` already names ax.
+fn report_has_user_mcp() -> bool {
+    home_dir()
+        .ok()
+        .and_then(|home| vscode_user_mcp_paths(&home).into_iter().next())
+        .and_then(|path| read_json_lenient(&path).ok())
+        .is_some_and(|config| config.get("servers").and_then(|s| s.get("ax")).is_some())
+}
+
+/// The marker of the instructions file ax writes for Copilot; a file without
+/// it is the user's and is never written over.
+const COPILOT_INSTRUCTIONS_MARKER: &str = "<!-- ax:copilot-instructions";
+
+/// `~/.copilot/instructions/ax.instructions.md` (`$COPILOT_HOME` when set).
+fn copilot_instructions_file() -> Result<PathBuf, String> {
+    Ok(copilot_home()?
+        .join("instructions")
+        .join("ax.instructions.md"))
+}
+
+/// The text of ax's Copilot instructions file (T-008, F-028, F-033).
+fn copilot_instructions_text() -> String {
+    format!(
+        r#"---
+applyTo: "**"
+---
+{COPILOT_INSTRUCTIONS_MARKER} v1: written by ax install; ax writes it again. Remove the marker line to keep your own version. -->
+# ax
+
+- Start every turn with `ax_preflight`. Without a workspace it still answers with your global and personal policy and memories, marked as having no project.
+- When the ax MCP tools are not available, use the CLI: `ax preflight`, `ax explore`, `ax recall --cue`, `ax remember --trigger`, `ax policy guard <path>`.
+- Policy lives in ax. Make a new rule, skill or agent with `ax_policy_capture` (kind rule, skill or agent; scope project, private_user or company) or in AX Admin, never as a file in `.github/`, `~/.copilot/agents`, `~/.agents/skills` or another IDE folder. ax generates those files from its own copy.
+- Memory lives in ax: use `ax_remember` and `ax_recall`, not `store_memory`, `vote_memory` or `/memories`. Bring old Copilot memories in with `ax intel import-host --from vscode-copilot`.
+"#
+    )
+}
+
+/// Writes ax's Copilot instructions file unless a hand-written file is there.
+fn install_copilot_instructions(path: &Path) -> Result<Option<FileAction>, String> {
+    let text = copilot_instructions_text();
+    match fs::read_to_string(path) {
+        Ok(existing) if existing == text => return Ok(None),
+        Ok(existing) if !existing.contains(COPILOT_INSTRUCTIONS_MARKER) => {
+            return Err(format!(
+                "{} is your own file; ax leaves it as it is.",
+                path.display()
+            ));
+        }
+        _ => {}
+    }
+    let existed = path.exists();
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(Some(if existed {
+        FileAction::Updated
+    } else {
+        FileAction::Created
+    }))
+}
+
+/// Removes ax's Copilot instructions file; a hand-written one stays.
+fn uninstall_copilot_instructions(path: &Path) -> bool {
+    fs::read_to_string(path).is_ok_and(|text| text.contains(COPILOT_INSTRUCTIONS_MARKER))
+        && fs::remove_file(path).is_ok()
+}
+
+/// The VS Code user folders' `mcp.json` (stable first, then Insiders) that
+/// exist under `home`; the stable one when none exists yet.
+fn vscode_user_mcp_paths(home: &Path) -> Vec<PathBuf> {
+    let base = if cfg!(target_os = "macos") {
+        home.join("Library").join("Application Support")
+    } else if cfg!(windows) {
+        std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join("AppData").join("Roaming"))
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".config"))
+    };
+    let all: Vec<PathBuf> = ["Code", "Code - Insiders"]
+        .iter()
+        .map(|app| base.join(app).join("User").join("mcp.json"))
+        .collect();
+    let existing: Vec<PathBuf> = all
+        .iter()
+        .filter(|p| p.parent().is_some_and(Path::is_dir))
+        .cloned()
+        .collect();
+    if existing.is_empty() {
+        all.into_iter().take(1).collect()
+    } else {
+        existing
+    }
+}
+
+/// The `ax` entry of the VS Code user `mcp.json`: no `--path` and no `cwd`,
+/// so a chat without a workspace starts ax too (projectless preflight).
+fn vscode_user_mcp_entry() -> Value {
+    serde_json::json!({
+        "type": "stdio",
+        "command": ax_bin(),
+        "args": ["serve", "--mcp"],
+    })
+}
+
+/// Copies `path` next to itself as `<name>.ax-backup-<seconds>`.
+fn backup_beside(path: &Path) -> Result<PathBuf, String> {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "mcp.json".into());
+    let copy = path.with_file_name(format!("{name}.ax-backup-{secs}"));
+    fs::copy(path, &copy).map_err(|e| format!("cannot back up {}: {e}", path.display()))?;
+    Ok(copy)
+}
+
+/// `ax install --target vscode-user` (T-008): ax in the VS Code user
+/// `mcp.json`, for Copilot chats without a workspace. Opt-in: this target is
+/// never detected or installed by `--all`. The user's other servers stay; a
+/// changed file is backed up first.
+fn install_vscode_user_mcp(home: &Path) -> Result<TargetReport, String> {
+    let mut report = TargetReport::new("vscode-user", display_name("vscode-user"));
+    for path in vscode_user_mcp_paths(home) {
+        let mut config = read_json_lenient(&path)?;
+        let before = config.clone();
+        object_entry(&mut config, "servers", &path)?.insert("ax".into(), vscode_user_mcp_entry());
+        if path.exists() && !json_equal(&before, &config) {
+            refuse_jsonc_rewrite(&path)?;
+            let copy = backup_beside(&path)?;
+            report.note(format!(
+                "The previous {} is kept as {}.",
+                path.display(),
+                copy.display()
+            ));
+        }
+        report.push_file(path.clone(), write_json_action(&path, &config)?);
+    }
+    report.note("Reload VS Code. A Copilot chat without a workspace now gets ax's global and personal policy and memories.");
+    Ok(report)
+}
+
+fn uninstall_vscode_user_mcp(home: &Path) -> Result<TargetReport, String> {
+    let mut report = TargetReport::new("vscode-user", display_name("vscode-user"));
+    for path in vscode_user_mcp_paths(home) {
+        if !path.exists() {
+            continue;
+        }
+        let mut config = read_json_lenient(&path)?;
+        let removed = config
+            .get_mut("servers")
+            .and_then(Value::as_object_mut)
+            .is_some_and(|servers| servers.remove("ax").is_some());
+        if removed {
+            backup_beside(&path)?;
+            report.push_file(path.clone(), write_json_action(&path, &config)?);
+        }
+    }
     Ok(report)
 }
 
@@ -1442,6 +1625,11 @@ fn uninstall_vscode_mcp() -> Result<TargetReport, String> {
         let _ = fs::remove_file(path);
     }
     let mut report = uninstall_vscode_lineage_mcp("vscode")?;
+    if let Ok(path) = copilot_instructions_file() {
+        if uninstall_copilot_instructions(&path) {
+            report.note(format!("Removed {}.", path.display()));
+        }
+    }
     if let Ok(path) = copilot_mcp_config_file() {
         match remove_mcp_servers(&path) {
             Ok(Some(action)) => report.push_file(path, action),
@@ -1793,6 +1981,65 @@ mod mcp_path_tests {
                 Some(PROCESS_CWD)
             );
         }
+    }
+
+    #[test]
+    fn copilot_instructions_are_written_kept_and_never_over_a_hand_written_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("instructions").join("ax.instructions.md");
+        assert_eq!(
+            install_copilot_instructions(&path).unwrap(),
+            Some(FileAction::Created)
+        );
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("ax_policy_capture") && text.contains("store_memory"));
+        assert!(text.starts_with("---\napplyTo:"));
+        assert_eq!(install_copilot_instructions(&path).unwrap(), None);
+        fs::write(&path, "# my own\n").unwrap();
+        assert!(install_copilot_instructions(&path).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "# my own\n");
+        assert!(!uninstall_copilot_instructions(&path));
+        assert!(path.exists());
+        fs::remove_file(&path).unwrap();
+        install_copilot_instructions(&path).unwrap();
+        assert!(uninstall_copilot_instructions(&path));
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn the_vscode_user_mcp_entry_is_added_with_a_backup_and_removed_again() {
+        let home = tempfile::tempdir().unwrap();
+        let path = vscode_user_mcp_paths(home.path()).remove(0);
+        if !path.starts_with(home.path()) {
+            // APPDATA or XDG_CONFIG_HOME points elsewhere: not written to.
+            return;
+        }
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            r#"{"servers":{"other":{"type":"stdio","command":"x"}}}"#,
+        )
+        .unwrap();
+        let report = install_vscode_user_mcp(home.path()).unwrap();
+        assert!(report.touched());
+        let config: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            config["servers"]["ax"]["args"],
+            serde_json::json!(["serve", "--mcp"])
+        );
+        assert!(config["servers"]["ax"].get("cwd").is_none());
+        assert_eq!(config["servers"]["other"]["command"], "x");
+        let backups = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".ax-backup-"))
+            .count();
+        assert_eq!(backups, 1);
+        assert!(!TARGETS.contains(&"vscode-user"));
+        uninstall_vscode_user_mcp(home.path()).unwrap();
+        let config: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(config["servers"].get("ax").is_none());
+        assert_eq!(config["servers"]["other"]["command"], "x");
     }
 
     #[test]

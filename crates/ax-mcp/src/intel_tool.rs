@@ -20,6 +20,7 @@ pub const INTEL_WRITE_ACTIONS: &[&str] = &[
     "dedupe",
     "promote",
     "scan_sessions",
+    "import_host",
 ];
 
 fn text(params: &Value, key: &str) -> String {
@@ -898,8 +899,44 @@ pub async fn intel_call(
             let apply = params.get("apply").and_then(Value::as_bool).unwrap_or(false);
             dedupe_vault(need_pool()?, apply).await
         }
+        // F-021: the VS Code Copilot memory tool's files become pending
+        // proposals; the files themselves are only read.
+        "import_host" => {
+            let from = params
+                .get("from")
+                .and_then(Value::as_str)
+                .unwrap_or(ax_memory::host_memory::VSCODE_COPILOT);
+            if from != ax_memory::host_memory::VSCODE_COPILOT {
+                return Err(format!(
+                    "unknown host {from}: only {} is read",
+                    ax_memory::host_memory::VSCODE_COPILOT
+                ));
+            }
+            let home = ax_utils::paths::home_dir().ok_or("no home folder")?;
+            let dirs = opt_text(params, "dir").map(|d| vec![std::path::PathBuf::from(d)]);
+            let dry_run = params.get("dryRun").and_then(Value::as_bool) == Some(true)
+                || params.get("dry_run").and_then(Value::as_bool) == Some(true);
+            let report =
+                ax_memory::host_memory::import_vscode_memories(root, &home, dirs, dry_run)?;
+            let text = if report.dirs.is_empty() {
+                "No VS Code Copilot memory folder on this computer.".to_string()
+            } else if dry_run {
+                format!(
+                    "Would propose {} memories ({} already proposed, {} skipped). Nothing was written.",
+                    report.added, report.duplicates, report.skipped
+                )
+            } else {
+                format!(
+                    "Proposed {} memories ({} already proposed, {} skipped). Accept or dismiss them with ax_intel proposals; the VS Code files are unchanged.",
+                    report.added, report.duplicates, report.skipped
+                )
+            };
+            let mut out = serde_json::to_value(&report).map_err(|e| e.to_string())?;
+            out["text"] = json!(text);
+            Ok(out)
+        }
         other => Err(format!(
-            "unknown action {other}: overview, topic, turns, earlier_work, proposals, propose, accept, dismiss, edit or dedupe"
+            "unknown action {other}: overview, topic, turns, earlier_work, proposals, propose, accept, dismiss, edit, dedupe or import_host"
         )),
     }
 }

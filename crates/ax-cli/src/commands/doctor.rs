@@ -186,6 +186,10 @@ pub async fn run(
     checks.push(chat_import_check().await);
     checks.push(chat_coverage_check().await);
     checks.push(statusline_check());
+    if let Some(home) = ax_utils::paths::home_dir() {
+        checks.extend(copilot_host_checks(&home, &root));
+        checks.extend(host_policy_checks(&home, &root));
+    }
 
     match ax_usage::load_cache_status(None).await.context_error {
         None => checks.push(check(
@@ -755,6 +759,185 @@ async fn feature_checks(root: &std::path::Path) -> Vec<serde_json::Value> {
             Err(e) => feature("sessions_registry", false, e, Some("ax db check")),
         },
     );
+    out
+}
+
+/// GitHub Copilot host checks (T-008): run only when `~/.copilot` exists.
+/// Each names the command that repairs it.
+fn copilot_host_checks(home: &std::path::Path, root: &std::path::Path) -> Vec<serde_json::Value> {
+    if !ax_policy::host_export::copilot_detected(home) {
+        return Vec::new();
+    }
+    let copilot = ax_policy::host_export::copilot_home(home);
+    let install = Some("ax install --target vscode".to_string());
+    let mut out = Vec::new();
+    let mcp = copilot.join("mcp-config.json");
+    let has_mcp = std::fs::read_to_string(&mcp)
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .is_some_and(|v| v["mcpServers"].get("ax").is_some());
+    out.push(if has_mcp {
+        check(
+            "copilot_mcp",
+            "operational",
+            format!("{} names ax", mcp.display()),
+            None,
+        )
+    } else {
+        check(
+            "copilot_mcp",
+            "degraded",
+            format!(
+                "{} does not name ax: the Copilot CLI and the Agents window have no ax tools",
+                mcp.display()
+            ),
+            install.clone(),
+        )
+    });
+    let hooks = copilot.join("hooks").join("ax.json");
+    out.push(if hooks.is_file() {
+        check(
+            "copilot_hooks",
+            "operational",
+            format!("{} is there", hooks.display()),
+            None,
+        )
+    } else {
+        check(
+            "copilot_hooks",
+            "degraded",
+            format!(
+                "{} is missing: Copilot CLI turns are not recorded",
+                hooks.display()
+            ),
+            install.clone(),
+        )
+    });
+    let instructions = copilot.join("instructions").join("ax.instructions.md");
+    out.push(if instructions.is_file() {
+        check(
+            "copilot_instructions",
+            "operational",
+            format!("{} is there", instructions.display()),
+            None,
+        )
+    } else {
+        check(
+            "copilot_instructions",
+            "degraded",
+            format!(
+                "{} is missing: Copilot is not told that policy and memory live in ax",
+                instructions.display()
+            ),
+            install,
+        )
+    });
+    let rule = home
+        .join(".ax")
+        .join("global_policy")
+        .join("rules")
+        .join("ax-only-memory.mdc");
+    out.push(if rule.is_file() {
+        check(
+            "ax_only_memory",
+            "operational",
+            "the ax-only-memory rule is on".into(),
+            None,
+        )
+    } else {
+        check(
+            "ax_only_memory",
+            "degraded",
+            "the ax-only-memory rule is off: Copilot may keep memories in its own store".into(),
+            Some("ax rules enable ax-only-memory --machine".into()),
+        )
+    });
+    if root.join(".ax").is_dir() {
+        let dirs = ax_memory::host_memory::vscode_memory_dirs(home);
+        if !dirs.is_empty() {
+            match ax_memory::host_memory::import_vscode_memories(root, home, Some(dirs), true) {
+                Ok(report) if report.added > 0 => out.push(check(
+                    "vscode_memory",
+                    "degraded",
+                    format!(
+                        "{} VS Code Copilot memories are not in ax yet",
+                        report.added
+                    ),
+                    Some("ax intel import-host --from vscode-copilot".into()),
+                )),
+                Ok(_) => out.push(check(
+                    "vscode_memory",
+                    "operational",
+                    "every VS Code Copilot memory is proposed in ax".into(),
+                    None,
+                )),
+                Err(e) => out.push(check("vscode_memory", "degraded", e, None)),
+            }
+        }
+    }
+    out
+}
+
+/// Skills and agents in host folders that ax did not generate (T-011, T-015):
+/// they are outside ax, or a hand-written copy shadows an ax item.
+fn host_policy_checks(home: &std::path::Path, root: &std::path::Path) -> Vec<serde_json::Value> {
+    let root = root.join(".ax").is_dir().then_some(root);
+    let items = ax_policy::host_report(home, root);
+    if items.is_empty() {
+        return vec![check(
+            "host_policy",
+            "operational",
+            "no hand-written skills or agents in IDE folders".into(),
+            None,
+        )];
+    }
+    let shadows: Vec<String> = items
+        .iter()
+        .filter(|i| i.in_ax.is_some())
+        .map(|i| {
+            format!(
+                "{} ({}, shadows {})",
+                i.path,
+                i.kind.as_str(),
+                i.in_ax.as_deref().unwrap_or("")
+            )
+        })
+        .collect();
+    let outside: Vec<String> = items
+        .iter()
+        .filter(|i| i.in_ax.is_none())
+        .map(|i| format!("{} ({})", i.path, i.kind.as_str()))
+        .collect();
+    let mut out = Vec::new();
+    if !outside.is_empty() {
+        let user = items.iter().any(|i| i.in_ax.is_none() && i.level == "user");
+        let host = items
+            .iter()
+            .find(|i| i.in_ax.is_none())
+            .map(|i| i.host.clone())
+            .unwrap_or_else(|| "copilot".into());
+        out.push(check(
+            "host_policy",
+            "degraded",
+            format!(
+                "{} skill(s) or agent(s) live only in an IDE folder: {}",
+                outside.len(),
+                outside.join(", ")
+            ),
+            Some(format!(
+                "ax policy import --from-host {host}{}",
+                if user { " --user" } else { "" }
+            )),
+        ));
+    }
+    if !shadows.is_empty() {
+        out.push(check(
+            "host_policy_shadows",
+            "degraded",
+            format!("hand-written IDE copies shadow ax items: {}", shadows.join(", ")),
+            Some("compare each with the ax copy, then remove the IDE file or import it (ax policy import --from-host <host> --dry-run)".into()),
+        ));
+    }
     out
 }
 

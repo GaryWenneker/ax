@@ -845,6 +845,10 @@ With orchestration on, **From a template** installs one of the templates (disabl
 
 ![ax agent and ax schedule in a terminal](/screenshots/cli-agents.png)
 
+#### Personal agents and scope
+
+Every row says where the agent lives: **project** (the project's `.agents/agents`), **personal** (`~/.ax/private_policy/agents`, scope `private_user`, yours in every project and never in the repository) or **global** (the machine's orchestration agents). Personal agents have their own list, **Personal agents**; opening one shows its text, where it is kept and its host copies: the GitHub Copilot file ax generates in `~/.copilot/agents/<name>.agent.md`, whether it is current, and a warning when a hand-written file is in the way. When a personal agent has the name of a project agent, both rows carry a warning: for you the personal one wins (it *shadows* the project agent). **Switch off** and **Delete** on a personal agent need the right to change global policy (an owner or manager key); a delete keeps a backup. The page follows changes live: a personal agent added, changed or removed on the computer (by `ax`, an agent or by hand) shows within seconds, because the live feed watches `~/.ax/private_policy` and `~/.ax/global_policy` too.
+
 #### Import agents you already have
 
 Ax looks for agent files that policy does not hold yet every time the page reads the list. It looks in:
@@ -853,8 +857,8 @@ Ax looks for agent files that policy does not hold yet every time the page reads
 |---|---|
 | `.claude/agents/<name>.md` in the project | Ax becomes the owner of the file; the file is not changed |
 | `.claude/agents` in the project, in a subfolder or under a name Ax cannot use (`Code_Reviewer.md`, or a `name:` with capitals or spaces) | The agent gets a usable name (`code-reviewer`) and the file moves to `.claude/agents/<name>.md`, so Claude Code does not see it twice |
-| `~/.claude/agents` of the user the server runs as | Copied into the project's policy; the file stays |
-| `~/.copilot/agents` of the user the server runs as, listed as *GitHub Copilot, your personal agents* | Copied into the project's policy; the file stays |
+| `~/.claude/agents` of the user the server runs as | Becomes a **personal** agent (`~/.ax/private_policy/agents`), not a project agent; the file is backed up and becomes the copy ax generates |
+| `~/.copilot/agents` of the user the server runs as, listed as *GitHub Copilot, your personal agents* | Becomes a **personal** agent, as above; its Copilot file is then generated from ax |
 | `.cursor/agents`, `.github/agents`, `.codex/agents`, `.gemini/agents`, `.opencode/agents`, `.kiro/agents`, `.qwen/agents` in the project | Copied into the project's policy; the file stays |
 
 When there is something to import, a note above the list says how many files Ax found, and **Import agents** in the page header shows the number. The dialog lists every file by folder, with the name the agent gets and what the import does to the file. **Import** brings in one file, **Import all** every file that can be imported, and **Look again** reads the folders once more. Nothing is imported without one of those actions.

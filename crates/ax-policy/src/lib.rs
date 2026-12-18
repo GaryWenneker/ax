@@ -15,6 +15,7 @@ pub mod global_payload;
 pub mod guard;
 pub mod hierarchy;
 pub mod history;
+pub mod host_export;
 pub mod ide_loaded;
 pub mod ide_seed;
 pub mod index;
@@ -24,6 +25,7 @@ pub mod migrate;
 pub mod pack;
 pub mod parse;
 pub mod paths;
+pub mod private_agents;
 pub mod provenance;
 pub mod relevance;
 pub mod review;
@@ -82,6 +84,9 @@ pub use hierarchy::{
     ensure_private_gitignore, ensure_scope_dirs, find_workspace_root, policy_dir_for_scope,
     policy_layer_dirs, policy_layers, PolicyLayer,
 };
+pub use host_export::{
+    host_report, import_from_host, sync_private, sync_project, HostFile, HostImportReport, HostItem,
+};
 pub use ide_seed::{
     seed_ide_agent_workflow, seed_ide_agent_workflow_with_force, sync_ide_bootstrap,
     sync_ide_bootstrap_with_force, verify_ide_bootstrap, IdeSeedResult,
@@ -115,6 +120,10 @@ pub use parse::{
 pub use paths::{
     ensure_policy_dirs, ensure_scaffold, is_stub_body, policy_root, resolve_source_path, rules_dir,
     skills_dir, STUB_BODY_MARKER,
+};
+pub use private_agents::{
+    delete_private_agent, get_private_agent, list_private_agents, parse_private_agent,
+    save_private_agent, set_private_agent_enabled, PrivateAgent, SavedPrivateAgent, PRIVATE_SCOPE,
 };
 pub use review::{
     approve_pending, approve_pending_kind, ensure_pending_dirs, list_in_place_pending,

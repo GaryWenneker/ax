@@ -78,7 +78,7 @@ See [Configuration](/getting-started/configuration/) for the full schema.
 
 ### `ax` / `ax install`
 
-Interactive installer — writes MCP config for detected AI agents (Cursor, Claude Code, Codex, opencode, Gemini CLI, Antigravity, Kiro, Hermes, VS Code Copilot, Windsurf, Zed). Does **not** index a project. After `ax install`, run `ax init` in each directory where you want to use ax. Prompt-hook and stop-hook are Claude Code-specific. `--target vscode` also adds the `ax` server to the GitHub Copilot CLI's `~/.copilot/mcp-config.json` (`$COPILOT_HOME/mcp-config.json` when set), so a Copilot CLI chat outside a VS Code workspace starts it too; other servers in that file are kept, and a changed file is first copied to `mcp-config.json.ax-backup-<seconds>`. The turn hooks for [per-turn memories](/guides/memory/#per-turn-memories) are added for Cursor and Claude Code. The [read-guard hook](#ax-read-guard) is added for every agent that can block a tool call: Cursor, Claude Code, VS Code Copilot, the Copilot CLI, Codex, Gemini CLI, and Windsurf. See [Integrations](/reference/integrations/) for per-agent details.
+Interactive installer — writes MCP config for detected AI agents (Cursor, Claude Code, Codex, opencode, Gemini CLI, Antigravity, Kiro, Hermes, VS Code Copilot, Windsurf, Zed). Does **not** index a project. After `ax install`, run `ax init` in each directory where you want to use ax. Prompt-hook and stop-hook are Claude Code-specific. `--target vscode` also adds the `ax` server to the GitHub Copilot CLI's `~/.copilot/mcp-config.json` (`$COPILOT_HOME/mcp-config.json` when set), so a Copilot CLI chat outside a VS Code workspace starts it too; other servers in that file are kept, and a changed file is first copied to `mcp-config.json.ax-backup-<seconds>`. It also writes `~/.copilot/instructions/ax.instructions.md`, which tells Copilot to start with `ax_preflight`, to make rules, skills and agents in ax and to keep memories in ax; a file of that name without ax's marker line is yours and is left alone. `--target vscode-user` (opt-in, never detected and not part of `--all`) adds ax to the VS Code user `mcp.json` (`~/Library/Application Support/Code/User/mcp.json` on macOS, `%APPDATA%\Code\User\mcp.json` on Windows, `~/.config/Code/User/mcp.json` on Linux; Insiders too when it is there) without a workspace path, so a Copilot chat without a workspace gets the [projectless preflight](#ax-preflight); a changed file is backed up first. Every `ax install` and `ax init` also switches the machine rule `policy-lives-in-ax` on (unless you switched it off), and `ax-only-memory` when GitHub Copilot is used here. The turn hooks for [per-turn memories](/guides/memory/#per-turn-memories) are added for Cursor and Claude Code. The [read-guard hook](#ax-read-guard) is added for every agent that can block a tool call: Cursor, Claude Code, VS Code Copilot, the Copilot CLI, Codex, Gemini CLI, and Windsurf. See [Integrations](/reference/integrations/) for per-agent details.
 
 | Argument / flag | Type | Description |
 |---|---|---|
@@ -100,6 +100,7 @@ ax install --yes
 ax install --yes --all
 ax install --target vscode
 ax install --yes --target vscode --path .
+ax install --target vscode-user
 ax install --mode cli-only
 ax install --mode cli-only --target vscode
 ax install --mode cli-only --target cursor
@@ -979,6 +980,13 @@ ax track list --own --waiting-office-hours 4
 | `ax intel accept <id>` / `dismiss <id>` | Save a proposal as a memory (merged into the memory it repeats) or dismiss it |
 | `ax intel dedupe [--apply]` | List duplicate vault memories; `--apply` keeps the newest and switches the others off |
 | `ax intel summarize` | Write the answer model's summaries of the newest turns. ax starts this itself after a turn; `AX_INTEL_MODEL_SUMMARY=0` stops that |
+| `ax intel import-host --from vscode-copilot [--dir <folder>] [--dry-run]` | Turn the memory files of the VS Code Copilot memory tool (`store_memory`, `/memories`) into pending proposals. The files are only read; each becomes one proposal of kind `preference`, a file imported before is a duplicate. `--dir` reads another folder, `--dry-run` writes nothing |
+
+```bash
+ax intel import-host --from vscode-copilot --dry-run
+ax intel import-host --from vscode-copilot
+ax intel proposals
+```
 
 ```bash
 ax intel scan-sessions --dry-run
@@ -1148,6 +1156,12 @@ Run the same policy/memory/working-context inject as MCP `ax_preflight`.
 ```bash
 ax preflight --prompt "How does auth refresh work?"
 printf '%s' "$PROMPT" | ax preflight --prompt-stdin --json
+```
+
+Outside every ax project (a folder without `.ax`, the home folder, a chat without a workspace) `ax preflight` does not fail. It answers with your company rules and skills (`~/.ax/global_policy`) and your personal ones (`~/.ax/private_policy`) that match the prompt, plus the memories of your default project when one is set (`ax history default-project <folder>`). The answer starts with `<ax_no_project>` and `--json` has `"noProject": true`; no project folder is made. MCP `ax_preflight` does the same when the server has no project.
+
+```bash
+cd ~ && ax preflight --prompt "write a release note" --json
 ```
 
 With an answer model on (and `ax model preflight all`, the default), preflight asks a warm worker for search terms. The first `ax preflight` starts that worker and runs without the model; it stays loaded for 15 minutes after its last step. When it needs longer than the quick wait (`--model-wait-ms`, default 250), it prints only `<ax_model_pending job="pf_…">` and no rules. Then poll until the preflight comes, or skip:
@@ -1321,6 +1335,12 @@ ax doctor --mode all --json
 `--mode` takes `cli` (the default) or `all`; any other value is rejected.
 
 `ax doctor` also runs a quick integrity check of `.ax/ax.db` and names `ax db repair` when that check finds a problem. When an older MCP build is registered, it names that process and its version and says to restart that MCP server in the agent you run (Cursor, VS Code with Copilot, Claude Code or Codex). It does not stop the server. A registered MCP process that has exited is removed first, so only servers that still run are named.
+
+When GitHub Copilot is used on this computer (`~/.copilot` or `$COPILOT_HOME` exists), `ax doctor` also checks the Copilot host: `copilot_mcp` (ax in `~/.copilot/mcp-config.json`), `copilot_hooks` (`~/.copilot/hooks/ax.json`), `copilot_instructions` (`~/.copilot/instructions/ax.instructions.md`), `ax_only_memory` (the machine rule is on) and `vscode_memory` (VS Code Copilot memories not yet proposed in ax). Each names its repair command. `host_policy` lists skills and agents that live only in an IDE folder (with the `ax policy import --from-host` command that moves them into ax), and `host_policy_shadows` names a hand-written IDE copy that has the name of an item ax holds.
+
+```bash
+ax doctor --json | jq '.checks[] | select(.id | startswith("copilot") or startswith("host_policy"))'
+```
 
 The `chat_coverage` check shows, per agent, the chats in History, the chats parked under Unassigned and the last chat import (the same as `ax history coverage`). From 10 parked chats on it is degraded and names `ax history assign` and `ax history default-project`.
 
@@ -2092,6 +2112,21 @@ ax policy import
 ax policy import ./my-project
 ```
 
+With `--from-host <host>` it moves the skills and agents a host keeps in its own folders into ax, once. They keep their names; the host files are then written again as copies ax generates (marked `generated by ax`), so the host still reads them and you change them in ax from then on. The originals are backed up under `~/.ax/backups/host-import/<time>/`. Skills move before agents, so an agent that names a skill finds it. An item ax already holds under that name is a conflict: it is reported and nothing is duplicated.
+
+| Flag | Description |
+|---|---|
+| `--from-host <host>` | `copilot` or `claude` |
+| `--user` | Your personal folders (`~/.copilot/agents`, `~/.agents/skills`, `~/.copilot/skills`, `~/.claude/agents`, `~/.claude/skills`) into your personal ax policy (`~/.ax/private_policy`, scope `private_user`). Without it: the project's folders (`.github/agents`, `.github/skills`, `.claude/agents`, `.claude/skills`) into the project's `.agents/` |
+| `--dry-run` | Report what would move; write nothing |
+| `--json` | `{ host, level, dryRun, imported, conflicts, exports }` |
+
+```bash
+ax policy import --from-host copilot --user --dry-run
+ax policy import --from-host copilot --user
+ax policy import --from-host claude
+```
+
 ### `ax policy dedup [path]`
 
 Remove project rules and skills that `~/.ax/global.db` already holds. A longer project copy is first promoted into the global row as a new version. Every removed body is kept as a revision; files on disk are not touched. This also runs automatically after sync, policy index, `ax global sync`, `ax install`, and, in the full ax, in `ax web` every 10 minutes. Exits non-zero when the run stops on an error. `--dry-run` on a `global.db` from before this feature reports that the schema is older; any real run upgrades it.
@@ -2217,14 +2252,16 @@ List the project's agent definitions: the files in `.agents/agents/`, the third 
 
 | Flag | Description |
 |---|---|
-| `--json` | `{ agents, unmanaged, found, problems }`, the same rows as the MCP tool `ax_agents` |
+| `--json` | `{ agents, private, unmanaged, found, problems }`, the same rows as the MCP tool `ax_agents` |
+
+Your personal agents (`~/.ax/private_policy/agents/<name>.md`, scope `private_user`) are listed too, marked `[personal]`, and `[shadows the project agent]` when the project has an agent of the same name: for you the personal one wins. A personal agent with `exportTo: [copilot]` (the default for a new one when GitHub Copilot is used here) has a generated copy in `~/.copilot/agents/<name>.agent.md`; ax never writes a personal agent into the project's `.github/agents`.
 
 ```bash
 ax policy agents
 ax policy agents --json
 ```
 
-`ax policy index` reads the agent files too and names them in its count line (`Indexed 12 rules, 4 skills, 2 agents`). A file with broken frontmatter is reported by path and skipped.
+`ax policy index` reads the agent files too and names them in its count line (`Indexed 12 rules, 4 skills, 2 agents`). A file with broken frontmatter is reported by path and skipped. It also writes the generated IDE copies again from the ax copies (items with `exportTo` in their frontmatter) and names each copy that changed, and each hand-written file in the way, which it never writes over.
 
 ### `ax skill`
 

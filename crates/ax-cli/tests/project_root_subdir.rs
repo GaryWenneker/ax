@@ -182,3 +182,42 @@ fn the_home_ax_folder_is_never_taken_for_a_project() {
     assert!(!out.status.success(), "{}", text(&out));
     assert!(text(&out).contains("not initialized"), "{}", text(&out));
 }
+
+/// F-033: a preflight outside every project answers with the company and
+/// personal policy, marked as having no project, instead of failing.
+#[test]
+fn a_preflight_without_a_project_returns_global_and_personal_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap().join("home");
+    let lone = dir.path().canonicalize().unwrap().join("lone");
+    let rules = home.join(".ax").join("global_policy").join("rules");
+    let private = home.join(".ax").join("private_policy").join("rules");
+    fs::create_dir_all(&rules).unwrap();
+    fs::create_dir_all(&private).unwrap();
+    fs::create_dir_all(&lone).unwrap();
+    fs::write(
+        rules.join("company-rule.mdc"),
+        "---\nid: company-rule\nlevel: CRITICAL\nalwaysApply: true\nscope: company\n---\nCompany says hello.\n",
+    )
+    .unwrap();
+    fs::write(
+        private.join("my-rule.mdc"),
+        "---\nid: my-rule\nlevel: INFO\nalwaysApply: true\nscope: private_user\n---\nMy own habit.\n",
+    )
+    .unwrap();
+    let out = ax(
+        &lone,
+        &home,
+        &["preflight", "--prompt", "fix the build", "--json"],
+        None,
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
+    assert_eq!(value["noProject"], true, "{value}");
+    let inject = value["inject"].as_str().unwrap();
+    assert!(inject.starts_with("<ax_no_project>"), "{inject}");
+    assert!(inject.contains("Company says hello."), "{inject}");
+    assert!(inject.contains("My own habit."), "{inject}");
+    // No project folder was made.
+    assert!(!lone.join(".ax").exists());
+}

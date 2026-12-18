@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   NO_FILTER, countItems, isPending, isRejected, draftFrom, draftProblem, filterFrom, filterItems, groupOptions, groupsFrom, itemArgument, resolveGroup, rulesFrom,
-  sectionsOf, skillsFrom, sortItems, summaryOf, withGroups, readOnlyReason, agentArgument, agentDraftFrom, agentDraftProblem, agentsFrom, freeAgentName, groupFound, importEffect, countAgents, exportNote, filterAgents, toolsOf, scopeName, scopeReach, wideScopesFrom } from './policyModel.ts';
+  sectionsOf, skillsFrom, sortItems, summaryOf, withGroups, readOnlyReason, agentArgument, agentDraftFrom, agentDraftProblem, agentsFrom, freeAgentName, groupFound, hostCopyNote, importEffect, privateAgentsFrom, countAgents, exportNote, filterAgents, toolsOf, scopeName, scopeReach, wideScopesFrom } from './policyModel.ts';
 
 const RULES = {
   audits: {},
@@ -166,7 +166,7 @@ test('agentsFrom reads a full answer and survives malformed fields', () => {
   });
   assert.deepEqual(full.problems, [{ path: '.agents/agents/broken.md', reason: 'frontmatter: bad' }]);
   assert.equal(full.agents.length, 2);
-  assert.deepEqual(full.agents[0], { name: 'spec-validator', description: 'Validates.', model: 'sonnet', tools: ['Read', 'Grep', 'Glob'], maxTurns: 30, enabled: true, status: 'approved', scope: 'project', exportState: 'written', exportPath: '.claude/agents/spec-validator.md', exportReason: '' });
+  assert.deepEqual(full.agents[0], { name: 'spec-validator', description: 'Validates.', model: 'sonnet', tools: ['Read', 'Grep', 'Glob'], maxTurns: 30, enabled: true, status: 'approved', scope: 'project', exportState: 'written', exportPath: '.claude/agents/spec-validator.md', exportReason: '', shadowedBy: '' });
   assert.deepEqual(full.agents[1]?.tools, ['Read', 'Edit']);
   assert.equal(full.agents[1]?.exportState, 'conflict');
   assert.equal(full.agents[1]?.exportReason, 'not written by Ax');
@@ -175,9 +175,9 @@ test('agentsFrom reads a full answer and survives malformed fields', () => {
   assert.deepEqual(countAgents(full.agents), { total: 2, enabled: 1, disabled: 1, conflicts: 1 });
 
   // Malformed: nothing throws, bad rows are left out, bad fields take a default.
-  for (const bad of [null, undefined, 'text', 42, [], { agents: 'no', unmanaged: 7 }]) assert.deepEqual(agentsFrom(bad), { agents: [], unmanaged: [], found: [], problems: [] });
+  for (const bad of [null, undefined, 'text', 42, [], { agents: 'no', unmanaged: 7 }]) assert.deepEqual(agentsFrom(bad), { agents: [], privateAgents: [], unmanaged: [], found: [], problems: [] });
   const odd = agentsFrom({ agents: [null, 3, {}, { name: 7 }, { name: 'ok', description: 5, model: {}, tools: 9, maxTurns: '30', enabled: 'yes', export: 'written' }], unmanaged: [null, { path: 'x' }, { name: 'a' }] });
-  assert.deepEqual(odd.agents, [{ name: 'ok', description: '', model: '', tools: [], maxTurns: null, enabled: true, status: 'approved', scope: 'project', exportState: 'none', exportPath: '', exportReason: '' }]);
+  assert.deepEqual(odd.agents, [{ name: 'ok', description: '', model: '', tools: [], maxTurns: null, enabled: true, status: 'approved', scope: 'project', exportState: 'none', exportPath: '', exportReason: '', shadowedBy: '' }]);
   assert.deepEqual(odd.unmanaged, [{ name: 'a', path: '' }]);
   assert.deepEqual(agentsFrom({ agents: [{ name: 'x', export: { state: 'weird' } }, { name: 'y', maxTurns: 1.5 }, { name: 'z', maxTurns: 0 }] }).agents.map((a) => [a.exportState, a.maxTurns]), [['none', null], ['none', null], ['none', null]]);
   assert.deepEqual(toolsOf('Read,  Grep ,'), ['Read', 'Grep']);
@@ -288,4 +288,25 @@ test('C3: a scope is named and its reach is said in words', () => {
   assert.match(scopeReach('private_user'), /never shared through git/);
   assert.equal(scopeReach('project'), 'this project');
   assert.equal(scopeReach('odd'), 'the odd scope');
+});
+
+test('T-015: personal agents are listed with their scope, their Copilot copy and the project agent they shadow', () => {
+  const list = agentsFrom({
+    agents: [{ name: 'vlk-rfr', description: 'Project copy', shadowedBy: 'private_user' }, { name: 'other', description: 'x' }],
+    private: [
+      { name: 'zeta', description: 'Mine', enabled: false, path: '~/.ax/private_policy/agents/zeta.md', exports: [] },
+      { name: 'vlk-rfr', description: 'Private rewrite', path: '~/.ax/private_policy/agents/vlk-rfr.md', shadows: true,
+        exports: [{ host: 'copilot', path: '~/.copilot/agents/vlk-rfr.agent.md', state: 'unchanged' }, { path: '' }] },
+      null, { name: 3 },
+    ],
+  });
+  assert.equal(list.agents[0]?.shadowedBy, 'private_user');
+  assert.equal(list.agents[1]?.shadowedBy, '');
+  assert.deepEqual(list.privateAgents.map((a) => [a.name, a.shadows, a.enabled]), [['vlk-rfr', true, true], ['zeta', false, false]]);
+  assert.deepEqual(list.privateAgents[0]?.hostCopies, [{ host: 'copilot', path: '~/.copilot/agents/vlk-rfr.agent.md', state: 'unchanged', reason: '' }]);
+  assert.deepEqual(privateAgentsFrom('no'), []);
+  assert.equal(hostCopyNote({ host: 'copilot', path: '~/.copilot/agents/a.agent.md', state: 'unchanged', reason: '' }).tone, 'ok');
+  assert.match(hostCopyNote({ host: 'copilot', path: 'p', state: 'conflict', reason: 'hand-written' }).text, /hand-written/);
+  assert.equal(hostCopyNote({ host: 'copilot', path: 'p', state: 'missing', reason: '' }).tone, 'warn');
+  assert.match(importEffect({ source: 'copilot-user', sourceLabel: '', path: '~/.copilot/agents/a.agent.md', name: 'a', declaredName: '', description: '', state: 'new', reason: '' }), /personal agent in ~\/\.ax\/private_policy\/agents\/a\.md/);
 });

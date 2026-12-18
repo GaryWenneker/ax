@@ -39,6 +39,7 @@ const RECOMMENDED: &[&str] = &[
     "rule:generated-files",
     "rule:policy-capture",
     "rule:emoji-moments",
+    "rule:policy-lives-in-ax",
     "skill:startup",
     "skill:capture",
     "skill:subagents",
@@ -635,6 +636,38 @@ pub fn ensure_selection(target: &Target) -> Result<Selection, String> {
         write_selection(target, &selection)?;
     }
     Ok(selection)
+}
+
+/// Enable each of `keys` that the selection of `target` has never decided on
+/// (neither on nor off). A key the user switched off stays off. The next
+/// reconcile writes the files. Used by install and init for the rules ax
+/// seeds on every machine (T-011) or for a detected host (T-008).
+pub fn enable_if_undecided(target: &Target, keys: &[&str]) -> Result<Vec<String>, String> {
+    if keys.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !target.exists() {
+        let root = target.policy_root();
+        std::fs::create_dir_all(&root).map_err(|e| format!("{}: {e}", root.display()))?;
+    }
+    let _guard = ApplyGuard::take(target)?;
+    let mut selection = ensure_selection(target)?;
+    let known: BTreeSet<String> = catalog(target.scope())
+        .iter()
+        .map(|c| c.key.clone())
+        .collect();
+    let at = now_ms();
+    let mut enabled = Vec::new();
+    for key in keys {
+        if known.contains(*key) && selection.get(key).is_none() {
+            selection.set(key, true, at);
+            enabled.push(key.to_string());
+        }
+    }
+    if !enabled.is_empty() {
+        write_selection(target, &selection)?;
+    }
+    Ok(enabled)
 }
 
 /// With `autoEnableNew`, a component this selection has never seen is
