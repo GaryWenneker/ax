@@ -7531,11 +7531,14 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 .collect();
             let links = session_spec_links(pool).await;
             let project_id = ax_usage::project_scope(&root);
+            // A deleted session is not listed for what the older stores still hold of it.
+            let deleted = ax_usage::deleted_sessions(&root).await;
             let merged: Vec<MergedSession> = with_registry_sessions(
                 with_cli_sessions(merge_sessions(&stored, &active), &cli),
                 &registry,
             )
             .into_iter()
+            .filter(|m| records.contains_key(m.id.as_str()) || !deleted.contains(&m.id))
             .filter(|m| {
                 m.stored.is_some()
                     || records.contains_key(m.id.as_str())
@@ -7727,6 +7730,11 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             );
             // The registry knows every session from its creation on, turns or not.
             let registered = ax_usage::get_session(&root, &id).await?;
+            if registered.is_none() && ax_usage::deleted_sessions(&root).await.contains(&id) {
+                return Err(format!(
+                    "session not found in this project: {id}. It was removed with ax sessions delete."
+                ));
+            }
             let registry_turns = if registered.is_some() {
                 ax_usage::session_turn_records(&root, &id).await?
             } else {
