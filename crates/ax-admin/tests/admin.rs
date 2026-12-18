@@ -1954,7 +1954,10 @@ async fn b2_two_calls_on_one_expired_session_reopen_it_once() {
     );
     a.unwrap();
     b.unwrap();
-    assert_eq!(state.stale_calls.load(Ordering::SeqCst), 2);
+    // The second call can start after the first one already renewed the
+    // session; then only one call meets the expired session.
+    let stale = state.stale_calls.load(Ordering::SeqCst);
+    assert!((1..=2).contains(&stale), "stale calls: {stale}");
     assert_eq!(
         state.inits.load(Ordering::SeqCst),
         2,
