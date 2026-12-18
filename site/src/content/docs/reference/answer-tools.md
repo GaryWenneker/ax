@@ -14,7 +14,7 @@ Every MCP tool is also on the command line as `ax tool <name> --args '<json>'`; 
 | MCP tool | Answers questions about | Actions | CLI | Arguments |
 |---|---|---|---|---|
 | `ax_history` | what was done when: turns, chats and commits by period, topic, agent, folder or commit | — | `ax history`, `ax tool ax_history` | `action`, `agent`, `allProjects`, `clear`, `commit`, `conversations`, `dataBase64`, `depth`, `diffChars`, `dryRun`, `first`, `folder`, `format`, `fromSession`, `id`, `ids`, `jobId`, `kind`, `limit`, `offset`, `path`, `period`, `previous`, `project`, `query`, `since`, `until`, `vendor` |
-| `ax_intel` | project intelligence: earlier work on a topic, kept turns, topic notes and proposed memories | overview, topic, turns, earlier_work, proposals | `ax intel`, `ax tool ax_intel` | `action`, `apply`, `body`, `id`, `kind`, `limit`, `offset`, `prompt`, `query`, `status`, `title`, `topic`, `trigger`, `turn` |
+| `ax_intel` | project intelligence: earlier work on a topic, kept turns, topic notes and proposed memories | overview, topic, turns, earlier_work, proposals | `ax intel`, `ax tool ax_intel` | `action`, `apply`, `body`, `dir`, `dryRun`, `from`, `id`, `kind`, `limit`, `offset`, `prompt`, `query`, `status`, `title`, `topic`, `trigger`, `turn` |
 
 ## files
 
@@ -55,7 +55,7 @@ Every MCP tool is also on the command line as `ax tool <name> --args '<json>'`; 
 | MCP tool | Answers questions about | Actions | CLI | Arguments |
 |---|---|---|---|---|
 | `ax_artifact` | versioned documents of the project: plans, reports, overviews and their versions | list, search, get, diff | `ax artifact`, `ax tool ax_artifact` | `action`, `body`, `from`, `kind`, `limit`, `note`, `offset`, `query`, `slug`, `title`, `to`, `topic`, `version` |
-| `ax_intel` | project intelligence: earlier work on a topic, kept turns, topic notes and proposed memories | overview, topic, turns, earlier_work, proposals | `ax intel`, `ax tool ax_intel` | `action`, `apply`, `body`, `id`, `kind`, `limit`, `offset`, `prompt`, `query`, `status`, `title`, `topic`, `trigger`, `turn` |
+| `ax_intel` | project intelligence: earlier work on a topic, kept turns, topic notes and proposed memories | overview, topic, turns, earlier_work, proposals | `ax intel`, `ax tool ax_intel` | `action`, `apply`, `body`, `dir`, `dryRun`, `from`, `id`, `kind`, `limit`, `offset`, `prompt`, `query`, `status`, `title`, `topic`, `trigger`, `turn` |
 | `ax_project_memory` | the project memory notes and what a preflight shows of them | list, get, preflight | `ax notes`, `ax tool ax_project_memory` | `action`, `body`, `description`, `prompt`, `topic` |
 
 ## code
@@ -83,10 +83,10 @@ Every MCP tool is also on the command line as `ax tool <name> --args '<json>'`; 
 
 | MCP tool | Answers questions about | Actions | CLI | Arguments |
 |---|---|---|---|---|
-| `ax_agents` | the agent definitions of the project | — | `ax agent`, `ax tool ax_agents` | `name` |
+| `ax_agents` | the agent definitions of the project | — | `ax agent`, `ax tool ax_agents` | `name`, `scope` |
 | `ax_neural_predict` | which skills, rules and files a task is predicted to need | — | `ax tool ax_neural_predict` | `task` |
 | `ax_policy_index` | the policy audit and its history | audit, history | `ax tool ax_policy_index` | `action`, `external`, `force`, `id`, `kind`, `location`, `name`, `overwrite`, `path`, `source`, `sync`, `text` |
-| `ax_policy_manage` | one rule, skill or agent in full, or what waits for approval | get, pending | `ax tool ax_policy_manage` | `action`*, `basedOn`, `create`, `enabled`, `id`, `item`, `kind`, `name`, `path`, `replace`, `source` |
+| `ax_policy_manage` | one rule, skill or agent in full, or what waits for approval | get, pending | `ax tool ax_policy_manage` | `action`*, `basedOn`, `create`, `dryRun`, `enabled`, `host`, `id`, `item`, `kind`, `name`, `path`, `replace`, `scope`, `source`, `user` |
 | `ax_rules` | the rules that apply to a prompt or files | — | `ax rules`, `ax tool ax_rules` | `files`, `prompt` |
 | `ax_seeding` | which bundled skills and rules the project uses | list, plan | `ax tool ax_seeding` | `action`, `cascade`, `disableAll`, `disable`, `dryRun`, `enableAll`, `enable`, `kind`, `profile`, `scope`, `select`, `selection`, `withDeps` |
 | `ax_skill` | the skills of the project, or one skill | — | `ax skill`, `ax tool ax_skill` | `name` |

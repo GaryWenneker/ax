@@ -3804,7 +3804,7 @@ async fn async_main() {
                 user,
                 dry_run,
                 json,
-            } => commands::policy::run_import_from_host(path, &host, user, dry_run, json),
+            } => commands::policy::run_import_from_host(path, &host, user, dry_run, json).await,
             PolicyCommands::Import { path, .. } => commands::policy::run_import(path).await,
             PolicyCommands::Pull {
                 url,

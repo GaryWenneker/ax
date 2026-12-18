@@ -826,3 +826,39 @@ fn only_startup_has_a_core_notice() {
     assert!(notice.contains("ax_preflight"));
     assert!(core_skill_notice("tdd").is_none());
 }
+
+/// T-011: install and init switch `policy-lives-in-ax` on for every machine,
+/// a clean one too, but never against a choice the user made.
+#[test]
+fn policy_lives_in_ax_is_seeded_unless_the_user_switched_it_off() {
+    let dir = tempdir().unwrap();
+    let target = Target::Machine {
+        home: dir.path().to_path_buf(),
+    };
+    let key = crate::seed::POLICY_LIVES_IN_AX_KEY;
+    assert_eq!(enable_if_undecided(&target, &[key]).unwrap(), vec![key]);
+    reconcile(&target).unwrap();
+    let file = file_of(&target, key);
+    assert!(file.is_file());
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("level: CRITICAL") && text.contains("alwaysApply: true"));
+    // Decided already: a second call changes nothing.
+    assert!(enable_if_undecided(&target, &[key]).unwrap().is_empty());
+
+    // Switched off by the user: it stays off.
+    let other = tempdir().unwrap();
+    let off = Target::Machine {
+        home: other.path().to_path_buf(),
+    };
+    let mut selection = ensure_selection(&off).unwrap();
+    selection.set(key, false, 1);
+    std::fs::create_dir_all(off.policy_root()).unwrap();
+    write_selection(&off, &selection).unwrap();
+    assert!(enable_if_undecided(&off, &[key]).unwrap().is_empty());
+    reconcile(&off).unwrap();
+    assert!(!file_of(&off, key).exists());
+    // An unknown key is ignored.
+    assert!(enable_if_undecided(&off, &["rule:no-such-rule"])
+        .unwrap()
+        .is_empty());
+}

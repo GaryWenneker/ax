@@ -45,6 +45,14 @@
           "name": {
             "description": "Agent to load; omit to list all agents",
             "type": "string"
+          },
+          "scope": {
+            "description": "With name: private_user loads your personal agent",
+            "enum": [
+              "project",
+              "private_user"
+            ],
+            "type": "string"
           }
         },
         "type": "object"
@@ -841,7 +849,8 @@
               "dismiss",
               "edit",
               "dedupe",
-              "promote"
+              "promote",
+              "import_host"
             ],
             "type": "string"
           },
@@ -850,6 +859,19 @@
             "type": "boolean"
           },
           "body": {
+            "type": "string"
+          },
+          "dir": {
+            "description": "import_host: read this folder instead",
+            "type": "string"
+          },
+          "dryRun": {
+            "type": "boolean"
+          },
+          "from": {
+            "enum": [
+              "vscode-copilot"
+            ],
             "type": "string"
           },
           "id": {
@@ -1682,7 +1704,8 @@
               "import",
               "pending",
               "approve",
-              "reject"
+              "reject",
+              "import_host"
             ],
             "type": "string"
           },
@@ -1694,9 +1717,20 @@
             "description": "save, kind agent: a new agent; refused with exists when the id is taken. Not with basedOn.",
             "type": "boolean"
           },
+          "dryRun": {
+            "type": "boolean"
+          },
           "enabled": {
             "description": "New state (set_enabled)",
             "type": "boolean"
+          },
+          "host": {
+            "description": "import_host: move this host's own skills and agents into ax (user: personal folders; dryRun)",
+            "enum": [
+              "copilot",
+              "claude"
+            ],
+            "type": "string"
           },
           "id": {
             "description": "Rule id, skill name or agent name (get, set_enabled, delete, import, approve, reject)",
@@ -1739,9 +1773,20 @@
             "description": "import with path: replace the stored agent of this name (a new version of it)",
             "type": "boolean"
           },
+          "scope": {
+            "description": "kind agent: private_user is your personal agent (~/.ax/private_policy/agents); import from source copilot-user or user is personal by default",
+            "enum": [
+              "project",
+              "private_user"
+            ],
+            "type": "string"
+          },
           "source": {
             "description": "import, kind agent: the source of a found file (project, user or a client id), with path",
             "type": "string"
+          },
+          "user": {
+            "type": "boolean"
           }
         },
         "required": [

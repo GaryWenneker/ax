@@ -21,8 +21,8 @@ A workflow with ordered steps is a skill. A constraint that must hold in named s
 ## Required
 
 - Copy three lists from the user's message: the goal (the decision the text must change), the hard boundaries (each must and each never they stated), and the situations (the cases and exceptions they named). On a revision, also copy hard boundaries already in the open skill or rule. Do not fill those lists from any other file.
-- If a skill or rule file is already open, that is the path. If they did not name a path and no such file is open, ask once: personal `~/.ax/private_policy/skills/<name>/SKILL.md` (ax indexes it; never an IDE folder such as `~/.cursor/skills`, `~/.copilot/skills` or `~/.agents/skills`, which ax does not read), or this repo `.agents/skills/<name>/SKILL.md` or `.agents/rules/<name>.mdc`. Wait for the answer.
-- When this repo already symlinks `.cursor/skills/<name>` to `.agents/skills/<name>`, add that symlink for a new skill. Do not invent that symlink in a repo that has none.
+- If a skill or rule file is already open in ax (`.agents/` or `~/.ax/private_policy/`), that is the path. If they did not name one, ask once: personal `~/.ax/private_policy/skills/<name>/SKILL.md` (scope `private_user`) or this repo `.agents/skills/<name>/SKILL.md` or `.agents/rules/<name>.mdc`. Wait for the answer. Save it with `ax_policy_capture` (`kind` skill or rule) or `ax policy capture`. Never write it into an IDE folder (`.cursor/`, `.github/`, `.claude/`, `~/.copilot/`, `~/.agents/skills`): ax generates those copies from its own (`exportTo`).
+- An open file in an IDE folder that ax did not generate is moved into ax first (`ax policy import --from-host <host>`), then revised there.
 - If one hard boundary cannot be written until they choose, ask that one question and wait.
 - When policy capture also matches, ask that interview once, fold the answers into the three lists, and do not add questions of your own.
 - In the skill or rule, the only severity words are `must` and `never`. One word per concept: do not call the same constraint a boundary in one section and a requirement in another.

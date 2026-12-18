@@ -258,6 +258,14 @@ The agent receives titles and ids, not the full bodies. A body is a later `ax_re
 
 The agent treats these as established context — it never has to ask "have we decided this before?" because the answer arrives automatically.
 
+### A chat without a project
+
+A chat that has no project (the VS Code Agents window, an empty window, a terminal in the home folder) still gets a preflight. It holds your company and personal rules and skills and, when you set a default project for such chats (`ax history default-project <folder>`), that project's memories in the same `<ax_memories>` block. It opens with `<ax_no_project>`, so the agent knows that project rules, the code graph and project memory are not there. Without a default project it has no memories and says how to set one.
+
+### Memories kept by another tool
+
+A memory an agent stored with GitHub Copilot's own memory tool (`store_memory`) stays in VS Code. `ax intel import-host --from vscode-copilot` turns those files into proposals in ax, without changing them; the optional machine rule `ax-only-memory` (on by default when Copilot is used here) keeps new memories in ax. See [GitHub Copilot](/guides/agent-hooks/#copilots-own-memory).
+
 ## Explicit recall via `ax_recall`
 
 Besides automatic injection, agents can explicitly search memories when they need deeper history:

@@ -118,6 +118,40 @@ The same install adds the `ax` server to `~/.copilot/mcp-config.json`, so a Copi
 }
 ``` The Copilot CLI payload names no event and uses `sessionId`; ax reads both shapes.
 
+### The rest of the Copilot setup
+
+`ax install --target vscode` (and `ax install` when VS Code is detected) sets up the whole Copilot host, so no hand-made workaround is needed:
+
+| What | Where | Notes |
+|---|---|---|
+| MCP server for a workspace | the workspace's `.vscode/mcp.json` | with `${workspaceFolder}` as its path |
+| MCP server for the Copilot CLI and the Agents window | `~/.copilot/mcp-config.json` | see above |
+| Hooks | `~/.claude/settings.json` (VS Code), `~/.copilot/hooks/ax.json` (CLI) | see above |
+| Instructions | `~/.copilot/instructions/ax.instructions.md` | start with `ax_preflight`; make rules, skills and agents in ax; keep memories in ax. A file without ax's marker line is yours and stays |
+| Skills location | `~/.agents/skills/<name>/`, `.github/skills/<name>/` | written by ax from the ax copy for skills with `exportTo: [copilot]`; see [Policy lives in ax](/guides/policy-engine/#policy-lives-in-ax) |
+| Machine rules | `~/.ax/global_policy/rules/` | `policy-lives-in-ax` always, `ax-only-memory` when Copilot is used here |
+| MCP server for chats without a workspace (opt-in) | the VS Code user `mcp.json` | `ax install --target vscode-user`; such a chat gets the [projectless preflight](/reference/cli/#ax-preflight) |
+
+```bash
+ax install --target vscode
+ax install --target vscode-user
+ax doctor
+```
+
+`ax doctor` checks each of these when Copilot is used on the computer (`copilot_mcp`, `copilot_hooks`, `copilot_instructions`, `ax_only_memory`, `vscode_memory`) and names the command that repairs one.
+
+### Copilot's own memory
+
+Copilot in VS Code has a memory tool of its own (`store_memory`, `/memories`), kept in VS Code's storage where ax cannot see it. The machine rule `ax-only-memory` tells agents to use `ax_remember` and `ax_recall` instead. Memories that are already there come into ax as proposals:
+
+```bash
+ax intel import-host --from vscode-copilot --dry-run
+ax intel import-host --from vscode-copilot
+ax intel proposals
+```
+
+Each memory file becomes one pending proposal; accept or dismiss it like any other (see [Project intelligence](/guides/project-intelligence/)). The VS Code files are only read, never changed or removed, and a file imported before is not proposed again.
+
 ## Cursor
 
 Cursor's user hooks live in `~/.cursor/hooks.json`. `ax install --target cursor` adds the read guard and the three turn hooks; `ax init` adds the session-model script for Token Savings.

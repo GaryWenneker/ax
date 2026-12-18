@@ -29,6 +29,17 @@ pub struct PreflightArgs {
 
 pub async fn run(args: PreflightArgs) -> Result<(), String> {
     let root = resolve_project_root(args.path.clone());
+    // F-033: outside every project, the global and personal policy and the
+    // default project's memories, marked as having no project.
+    if args.model_job.is_none() && crate::commands::find_project_root(&root).is_none() {
+        let prompt = if args.prompt_stdin {
+            read_stdin()?
+        } else {
+            args.prompt.clone().unwrap_or_default()
+        };
+        let result = ax_mcp::projectless::preflight(&json!({ "prompt": prompt })).await?;
+        return print_result(&result, args.json);
+    }
     // A follow-up for the answer model's step belongs to the turn its preflight opened:
     // no new turn, no new title.
     if let Some(job) = &args.model_job {

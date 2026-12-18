@@ -399,6 +399,15 @@ async fn dispatch(
                     return RequestOutcome::invalid_params(message);
                 }
             }
+            // F-033: a chat without a project still gets its global and
+            // personal policy and memories, marked as having no project. A
+            // remote server always serves a project.
+            if project_root.is_none() && !engine.is_remote() && name == "ax_preflight" {
+                let result = crate::projectless::preflight(&args)
+                    .await
+                    .map(|value| wrap_call_tool_result(value, false));
+                return RequestOutcome::with_lines(result, Vec::new());
+            }
             // An observer's reads leave no trace: they are not AX activity.
             let verbose = recorded()
                 && verbose_enabled(project_root.as_deref())

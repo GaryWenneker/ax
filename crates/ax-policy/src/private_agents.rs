@@ -190,13 +190,22 @@ pub fn save_private_agent(
         ));
     }
     let created = !path.exists();
-    if created
-        && !frontmatter.properties.contains_key(EXPORT_TO_KEY)
-        && host_export::copilot_detected(home)
-    {
-        frontmatter
-            .properties
-            .insert(EXPORT_TO_KEY.into(), json!([HOST_COPILOT]));
+    if !frontmatter.properties.contains_key(EXPORT_TO_KEY) {
+        if created {
+            if host_export::copilot_detected(home) {
+                frontmatter
+                    .properties
+                    .insert(EXPORT_TO_KEY.into(), json!([HOST_COPILOT]));
+            }
+        } else if let Some(hosts) = get_private_agent(home, &name)
+            .ok()
+            .flatten()
+            .and_then(|old| old.agent.frontmatter.properties.get(EXPORT_TO_KEY).cloned())
+        {
+            // An edit that does not name the hosts keeps them; `exportTo: []`
+            // takes the host copies away.
+            frontmatter.properties.insert(EXPORT_TO_KEY.into(), hosts);
+        }
     }
     let raw = serialize_private_agent(&frontmatter, body);
     std::fs::create_dir_all(private_agents_dir(home)).map_err(|e| e.to_string())?;

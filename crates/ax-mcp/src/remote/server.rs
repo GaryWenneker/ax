@@ -4430,3 +4430,35 @@ mod answer_args_tests {
         assert!(validated_call_args(&Some(json!(1)), &project(), old).is_err());
     }
 }
+
+#[cfg(test)]
+mod host_policy_gate_tests {
+    use super::*;
+
+    /// T-011: a remote capture of a skill or agent is refused like a rule
+    /// outside the project; a project rule still passes.
+    #[test]
+    fn remote_capture_keeps_rules_in_the_project_and_refuses_skills_and_agents() {
+        let rule =
+            json!({"action":"save","rule":{"frontmatter":{"id":"a","level":"INFO"},"body":"b"}});
+        assert!(remote_capture_allowed(&rule));
+        let wide_rule =
+            json!({"action":"save","rule":{"frontmatter":{"id":"a","scope":"company"},"body":"b"}});
+        assert!(!remote_capture_allowed(&wide_rule));
+        let agent = json!({"action":"save","kind":"agent","agent":{"frontmatter":{"name":"x","scope":"private_user"},"body":"b"}});
+        assert!(!remote_capture_allowed(&agent));
+        let skill =
+            json!({"action":"save","kind":"skill","skill":{"frontmatter":{"name":"x"},"body":"b"}});
+        assert!(!remote_capture_allowed(&skill));
+    }
+
+    /// T-015: a personal agent named by a top-level scope needs the grant.
+    #[test]
+    fn a_personal_agent_change_needs_the_global_policy_grant() {
+        let args = json!({"action":"delete","kind":"agent","scope":"private_user","id":"x"});
+        assert!(!remote_policy_manage_allowed(&args, false));
+        assert!(remote_policy_manage_allowed(&args, true));
+        let project = json!({"action":"delete","kind":"agent","scope":"project","id":"x"});
+        assert!(remote_policy_manage_allowed(&project, false));
+    }
+}

@@ -110,7 +110,7 @@ fn print_host_files(files: &[ax_policy::HostFile]) {
 /// `ax policy import --from-host <host> [--user] [--dry-run] [--json]`
 /// (T-011): moves the host's own skills and agents into ax under their names,
 /// writes the host files again as generated copies and names each conflict.
-pub fn run_import_from_host(
+pub async fn run_import_from_host(
     path: Option<String>,
     host: &str,
     user: bool,
@@ -124,6 +124,13 @@ pub fn run_import_from_host(
         Some(resolve_project_root(path))
     };
     let report = ax_policy::import_from_host(&home, root.as_deref(), host, user, dry_run)?;
+    if let (Some(root), false, false) = (root.as_deref(), dry_run, report.imported.is_empty()) {
+        // The project's index sees the imported items at once.
+        if let Ok(ax) = ax_core::Ax::open(root).await {
+            ax.index_policy(false).await.map_err(|e| e.to_string())?;
+            ax_policy::index_agents(ax.db_pool(), root, false).await?;
+        }
+    }
     if json {
         println!(
             "{}",

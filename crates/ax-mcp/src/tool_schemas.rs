@@ -85,16 +85,14 @@ pub(crate) fn rules_tool() -> Value {
 pub(crate) fn capture_tool() -> Value {
     json!({
         "name": "ax_policy_capture",
-        "description": "Propose or save a policy rule from directive language in the user prompt (je moet, always, never, @rule). Propose returns interview questions (level, triggers, globs, alwaysApply, priority). Ask user each question; save only after yes — persisted to ax.db in database mode. save also takes kind skill or agent (skill/agent: frontmatter+body; frontmatter.scope project, private_user or company): new rules, skills and agents are made here, never in an IDE folder.",
+        "description": "Propose or save a policy rule from a directive in the prompt (je moet, always, never, @rule). propose returns questions to ask; save only after yes. save also takes kind skill or agent (item: frontmatter, body).",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "prompt": { "type": "string", "description": "The user prompt (propose)" },
                 "files": { "type": "array", "items": { "type": "string" } },
-                "action": { "type": "string", "enum": ["propose", "save"], "description": "propose (default) needs prompt; save needs rule, skill or agent" },
+                "action": { "type": "string", "enum": ["propose", "save"], "description": "propose (default) needs prompt; save needs rule" },
                 "kind": { "type": "string", "enum": ["rule", "skill", "agent"] },
-                "skill": { "type": "object" },
-                "agent": { "type": "object" },
                 "rule": {
                     "type": "object",
                     "properties": {
@@ -300,7 +298,10 @@ pub(crate) fn extra_tools() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["get", "save", "set_enabled", "delete", "import", "pending", "approve", "reject"] },
+                    "action": { "type": "string", "enum": ["get", "save", "set_enabled", "delete", "import", "pending", "approve", "reject", "import_host"] },
+                    "host": { "type": "string", "enum": ["copilot", "claude"], "description": "import_host: move this host's own skills and agents into ax (user: personal folders; dryRun)" },
+                    "user": { "type": "boolean" },
+                    "dryRun": { "type": "boolean" },
                     "kind": { "type": "string", "enum": ["rule", "skill", "agent"], "description": "Required except for pending; approve and reject take rule or skill" },
                     "id": { "type": "string", "description": "Rule id, skill name or agent name (get, set_enabled, delete, import, approve, reject)" },
                     "enabled": { "type": "boolean", "description": "New state (set_enabled)" },
