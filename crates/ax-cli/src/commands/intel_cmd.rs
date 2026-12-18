@@ -137,9 +137,18 @@ pub async fn run_intel(command: IntelCommands, json: bool) -> Result<(), String>
             false,
         ),
         C::Earlier { prompt } => (json!({ "action": "earlier_work", "prompt": prompt }), true),
-        C::Proposals { status } => (
-            json!({ "action": "proposals", "status": status.unwrap_or_else(|| "pending".into()) }),
+        C::Proposals { status, origin } => (
+            json!({ "action": "proposals", "status": status.unwrap_or_else(|| "pending".into()), "origin": origin.unwrap_or_default() }),
             false,
+        ),
+        C::ScanSessions {
+            vendor,
+            dry_run,
+            force,
+            import_turns,
+        } => (
+            json!({ "action": "scan_sessions", "vendor": vendor.unwrap_or_default(), "dryRun": dry_run, "force": force, "importTurns": import_turns }),
+            true,
         ),
         C::Accept { id } => (json!({ "action": "accept", "id": id }), true),
         C::Dismiss { id } => (json!({ "action": "dismiss", "id": id }), false),

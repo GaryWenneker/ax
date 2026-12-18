@@ -212,7 +212,7 @@ fn clean_title(text: &str) -> Option<String> {
     (!line.is_empty() && line.len() <= 300 && !line.starts_with('{')).then(|| line.to_string())
 }
 
-fn cwd_of_line(line: &str) -> Option<String> {
+pub(crate) fn cwd_of_line(line: &str) -> Option<String> {
     let line: Value = serde_json::from_str(line).ok()?;
     let data = line.get("data").unwrap_or(&line);
     data.get("context")

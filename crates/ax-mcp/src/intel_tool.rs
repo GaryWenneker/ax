@@ -12,8 +12,15 @@ use sqlx::{Row, SqlitePool};
 /// `ax_artifact` actions that change an artifact.
 pub const ARTIFACT_WRITE_ACTIONS: &[&str] = &["create", "update", "restore", "delete"];
 /// `ax_intel` actions that change something.
-pub const INTEL_WRITE_ACTIONS: &[&str] =
-    &["propose", "accept", "dismiss", "edit", "dedupe", "promote"];
+pub const INTEL_WRITE_ACTIONS: &[&str] = &[
+    "propose",
+    "accept",
+    "dismiss",
+    "edit",
+    "dedupe",
+    "promote",
+    "scan_sessions",
+];
 
 fn text(params: &Value, key: &str) -> String {
     params
@@ -731,6 +738,26 @@ pub async fn intel_call(
         .unwrap_or("overview")
     {
         "overview" => Ok(overview(root)),
+        "scan_sessions" => {
+            let vendor = text(params, "vendor");
+            let vendors = if vendor.is_empty() || vendor == "all" {
+                Vec::new()
+            } else {
+                vec![ax_usage::chat_sources::Vendor::parse(&vendor)
+                    .ok_or_else(|| format!("unknown vendor {vendor}"))?]
+            };
+            let flag = |k: &str| params.get(k).and_then(Value::as_bool).unwrap_or(false);
+            let opts = crate::state_scan::ScanOptions {
+                vendors,
+                dry_run: flag("dryRun"),
+                force: flag("force"),
+                import_turns: flag("importTurns"),
+            };
+            let report = crate::state_scan::scan(root, pool, None, &opts).await?;
+            let mut value = serde_json::to_value(&report).map_err(|e| e.to_string())?;
+            value["text"] = json!(report.text());
+            Ok(value)
+        }
         "topic" => {
             let topic = text(params, "topic");
             if topic.trim().is_empty() {
@@ -783,9 +810,11 @@ pub async fn intel_call(
         }
         "proposals" => {
             let status = text(params, "status");
+            let origin = text(params, "origin");
             let all: Vec<Proposal> = intel::proposals(root)
                 .into_iter()
                 .filter(|p| status.is_empty() || status == "all" || p.status == status)
+                .filter(|p| origin.is_empty() || p.origin == origin)
                 .collect();
             let (limit, offset) = page(params);
             let total = all.len();
@@ -794,7 +823,10 @@ pub async fn intel_call(
                 .iter()
                 .skip(offset)
                 .take(limit)
-                .map(|p| format!("- {} [{}] {} {}: {}", p.id, p.status, p.kind, p.title, p.body))
+                .map(|p| {
+                    let from = if p.source.is_empty() { String::new() } else { format!(" (from {})", p.source) };
+                    format!("- {} [{}] {} {}: {}{from}", p.id, p.status, p.kind, p.title, p.body)
+                })
                 .collect();
             Ok(json!({
                 "text": if listing.is_empty() { "No proposals.".to_string() } else { listing.join("\n") },
@@ -817,6 +849,7 @@ pub async fn intel_call(
                 status: "pending".into(),
                 memory_id: String::new(),
                 origin: "agent".into(),
+                source: String::new(),
             };
             match intel::propose(root, p)? {
                 Proposed::Added(p) => Ok(json!({ "text": format!("Proposed {} \"{}\".", p.id, p.title), "proposal": proposal_json(&p), "duplicate": false })),

@@ -112,9 +112,13 @@ pub struct Proposal {
     /// The memory it became (accepted) or the one it was merged into.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub memory_id: String,
-    /// Who proposed it: `model` or `agent`.
+    /// Who proposed it: `model`, `agent` or `session-state`.
     #[serde(default)]
     pub origin: String,
+    /// Where it was found: for a session-state proposal the vendor, session
+    /// and file (`copilot-cli:<session>/checkpoints/003.md`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source: String,
 }
 
 pub fn intel_dir(root: &Path) -> PathBuf {
@@ -770,6 +774,7 @@ pub fn parse_model_reply(text: &str) -> (String, Vec<Proposal>) {
                     status: "pending".into(),
                     memory_id: String::new(),
                     origin: "model".into(),
+                    source: String::new(),
                 });
             }
         } else if in_summary && !line.is_empty() {
@@ -1137,6 +1142,7 @@ mod tests {
             status: String::new(),
             memory_id: String::new(),
             origin: "model".into(),
+            source: String::new(),
         };
         let Proposed::Added(first) = propose(root, p("One batch PR", "batch-pr")).unwrap() else {
             panic!("first is new");
