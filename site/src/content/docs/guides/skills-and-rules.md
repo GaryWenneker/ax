@@ -14,18 +14,19 @@ A new project starts **clean**: no bundled skill or rule is written until you ch
 | Profile | What it enables |
 |---|---|
 | `clean` | Nothing. The default for a new project and a new machine. |
-| `recommended` | A small maintained selection: `explore-before-grep`, `mcp-callmcp-shape`, `prefer-mcp-ops`, `subagents`, `utf8-no-bom`, `generated-files`, `policy-capture` (rules) and `startup`, `subagents`, `systematic-debugging`, `tdd`, `design-first` (skills). On a machine: `review-loop` and `pr-review-comments`. |
+| `recommended` | What `ax init --with policy` enables without a terminal. A small maintained selection: `explore-before-grep`, `mcp-callmcp-shape`, `prefer-mcp-ops`, `subagents`, `utf8-no-bom`, `generated-files`, `policy-capture` (rules) and `startup`, `subagents`, `systematic-debugging`, `tdd`, `design-first` (skills). On a machine: `review-loop` and `pr-review-comments`. |
 | `full` | Every bundled skill and rule. |
 | `custom` | Your own pick. Any change by id makes the selection custom. |
 | `existing` | Keep what is there. An install from before profiles migrates to this. |
 
 ## Choose during `ax init`
 
-On a terminal, `ax init` in a new project asks for a profile; **Custom** opens a checklist grouped by kind and category (arrow keys or j/k, space toggles, `a` all, `n` none, `g` the whole group, `/` find, enter confirms). Before anything is written you see the plan and confirm it. Items another item needs are added for you and listed.
+`ax init` installs only what ax needs to run through MCP or the CLI. Rules and skills are an **extra**: on a terminal a new project is asked *Add extras?*, and the answer defaults to no. Only when you say yes and tick **Rules and skills** do you get the profile picker; **Custom** opens a checklist grouped by kind and category (arrow keys or j/k, space toggles, `a` all, `n` none, `g` the whole group, `/` find, enter confirms). Before anything is written you see the plan and confirm it. Items another item needs are added for you and listed. See [`ax init`](/reference/cli/#ax-init-path) for the MCP-or-CLI choice and the other extras.
 
-Without a terminal, or with `--non-interactive`, a new project is clean. Options choose up front:
+Without a terminal, or with `--non-interactive`, a new project is clean. `--with policy` asks for the `recommended` profile; `--profile`, `--select` and `--import` choose up front and count as choosing rules and skills:
 
 ```bash
+ax init --with policy
 ax init --clean
 ax init --profile recommended
 ax init --profile recommended --select kubernetes-safety,docker-images

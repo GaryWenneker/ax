@@ -1510,6 +1510,8 @@ async fn init_options() -> Api {
         .collect();
     ok(json!({
         "profiles": crate::init::PROFILES,
+        "modes": crate::init::MODES,
+        "extras": crate::init::EXTRAS,
         "ides": ides,
         "axFound": crate::environments::ax_binary().is_some(),
     }))

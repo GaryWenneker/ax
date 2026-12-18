@@ -52,20 +52,29 @@ test('a new folder is initialized from the connect screen, started and connected
   await blade.getByLabel('Port', { exact: true }).fill(String(PORT));
   // No git hooks: --no-hooks, and the hooks folder gets no ax sync.
   await blade.getByLabel(/^Git hooks/).uncheck();
-  await expect(blade.getByTestId('init-global-note')).toContainText('Cursor savings hook');
   const commands = blade.getByRole('region', { name: 'Commands' });
-  await expect(commands).toContainText('ax init . --non-interactive --profile clean --no-hooks');
+  // Only what MCP needs: no extras ticked, so no --with and no savings note.
+  await expect(blade.getByTestId('init-mode-mcp')).toBeChecked();
+  for (const extra of ['policy', 'stacks', 'savings', 'statusline']) await expect(blade.getByTestId(`init-extra-${extra}`)).not.toBeChecked();
+  await expect(blade.getByTestId('init-global-note')).toHaveCount(0);
+  await expect(commands).toContainText('ax init . --non-interactive --mode mcp --profile clean --no-hooks');
+  await expect(commands).not.toContainText('--with');
   await expect(commands).toContainText('AX_INIT_IDES=none');
   await expect(commands).toContainText(`--port ${PORT}`);
   await expect(commands).not.toContainText('--force');
-  // The Claude Code status line is on by default; unticked, ax init gets --no-statusline.
-  const statusline = blade.getByRole('checkbox', { name: /Claude Code status line/ });
-  await expect(statusline).toBeChecked();
-  await expect(commands).not.toContainText('--no-statusline');
-  await statusline.uncheck();
-  await expect(commands).toContainText('ax init . --non-interactive --profile clean --no-hooks --no-statusline');
-  await statusline.check();
-  await expect(commands).not.toContainText('--no-statusline');
+  // CLI only is the other half of the hard choice.
+  await blade.getByTestId('init-mode-cli').check();
+  await expect(commands).toContainText('ax init . --non-interactive --mode cli --profile clean --no-hooks');
+  await blade.getByTestId('init-mode-mcp').check();
+  // Extras come only when ticked: rules and skills open the profiles.
+  await blade.getByTestId('init-extra-policy').check();
+  await expect(commands).toContainText('--mode mcp --with policy --profile recommended');
+  await blade.getByTestId('init-extra-savings').check();
+  await expect(blade.getByTestId('init-global-note')).toContainText('savings hook');
+  await shot(page, 'ax-admin-init-extras');
+  await blade.getByTestId('init-extra-savings').uncheck();
+  await blade.getByTestId('init-extra-policy').uncheck();
+  await expect(commands).toContainText('ax init . --non-interactive --mode mcp --profile clean --no-hooks');
   await shot(page, 'ax-admin-init-blade');
   await blade.getByTestId('init-run').click();
   const output = blade.getByTestId('init-output');

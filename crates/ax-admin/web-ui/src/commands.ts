@@ -166,7 +166,11 @@ export function shortPath(host: HostInfo, path: string): string {
 /** What `ax init` is asked for from AX Admin. `ides` null: ax chooses (saved list, else found IDEs). */
 export interface InitChoice {
   profile: string; workspace: boolean; hooks?: boolean; ides: readonly string[] | null; servePort: number | null;
-  /** Claude Code's status line runs `ax statusline` (plan limits); off passes `--no-statusline`. On when left out. */
+  /** How agents use ax: `mcp` or `cli` (`--mode`). Left out: what the project saved, else MCP. */
+  mode?: 'mcp' | 'cli' | null;
+  /** Extras beside what MCP or CLI needs (`--with`): policy, stacks, savings, statusline. None when left out. */
+  extras?: readonly string[];
+  /** Claude Code's status line runs `ax statusline` (plan limits): the extra `statusline`. Off when left out. */
   statusline?: boolean;
   /** Skill and rule ids: on top of the profile, or (profile `custom`) exactly these. */
   select?: readonly string[];
@@ -181,12 +185,27 @@ export interface InitChoice {
  * with the IDE answer, and `ax mcp remote init` when serving is asked for and the configuration
  * is not there yet. Never `--force`.
  */
+/** The profiles that switch bundled rules or skills on: choosing one is choosing the extra `policy`. */
+const POLICY_PROFILES = new Set(['recommended', 'full', 'custom', 'import']);
+
+/** The `--with` list `ax init` gets, in the order AX Admin's server writes it. */
+export function initExtras(choice: InitChoice): string[] {
+  const out: string[] = [];
+  for (const e of choice.extras ?? []) if (!out.includes(e)) out.push(e);
+  if (choice.statusline === true && !out.includes('statusline')) out.push('statusline');
+  const select = (choice.select ?? []).filter((id) => id.trim());
+  if ((POLICY_PROFILES.has(choice.profile) || (select.length > 0 && choice.profile !== 'import')) && !out.includes('policy')) out.push('policy');
+  return out;
+}
+
 export function initCommands(host: HostInfo, folder: string, choice: InitChoice, configExists = false): string {
   const select = (choice.select ?? []).filter((id) => id.trim()).map((id) => id.trim());
+  const extras = initExtras(choice);
+  const head = [...(choice.mode ? ['--mode', choice.mode] : []), ...(extras.length > 0 ? ['--with', extras.join(',')] : [])];
   const skills = choice.profile === 'import'
     ? ['--import', choice.importFile ?? '']
     : choice.profile === 'custom' ? [] : ['--profile', choice.profile];
-  const init = ax(host, 'init', '.', '--non-interactive', ...skills, ...(select.length > 0 && choice.profile !== 'import' ? ['--select', select.join(',')] : []), ...(choice.sharedPolicy?.trim() ? ['--shared-policy', choice.sharedPolicy.trim()] : []), ...(choice.workspace ? ['--workspace'] : []), ...(choice.hooks === false ? ['--no-hooks'] : []), ...(choice.statusline === false ? ['--no-statusline'] : []));
+  const init = ax(host, 'init', '.', '--non-interactive', ...head, ...skills, ...(select.length > 0 && choice.profile !== 'import' ? ['--select', select.join(',')] : []), ...(choice.sharedPolicy?.trim() ? ['--shared-policy', choice.sharedPolicy.trim()] : []), ...(choice.workspace ? ['--workspace'] : []), ...(choice.hooks === false ? ['--no-hooks'] : []));
   const ides = choice.ides === null ? null : choice.ides.length === 0 ? 'none' : choice.ides.join(' ');
   const lines: string[] = [];
   if (ides !== null) lines.push(host.shell === 'powershell' ? `$env:AX_INIT_IDES = ${quote(host.shell, ides)}` : `export AX_INIT_IDES=${arg(host.shell, ides)}`);

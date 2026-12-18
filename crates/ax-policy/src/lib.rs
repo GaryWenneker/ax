@@ -72,10 +72,12 @@ pub use capture::{
 pub use config::{
     agents_dir_name, configured_agents_dir, effective_storage, find_policy_root,
     load_policy_config, load_policy_roots, policy_storage_status, policy_sync_enabled,
-    read_project_ides, validate_agents_dir_name, write_global_policy_storage,
-    write_project_agents_dir, write_project_ides, write_project_policy_storage,
-    write_project_policy_sync, write_project_require_review, write_project_stacks, PolicyConfig,
-    PolicyRoot, PolicyStorage, PolicyStorageStatus, DEFAULT_AGENTS_DIR,
+    read_project_agent_mode, read_project_connected_ides, read_project_ides,
+    validate_agents_dir_name, write_global_policy_storage, write_project_agent_mode,
+    write_project_agents_dir, write_project_connected_ides, write_project_ides,
+    write_project_policy_storage, write_project_policy_sync, write_project_require_review,
+    write_project_stacks, PolicyConfig, PolicyRoot, PolicyStorage, PolicyStorageStatus,
+    DEFAULT_AGENTS_DIR,
 };
 pub use format::{build_preflight_meta, format_inject_block};
 pub use freshness::{ensure_policy_fresh, PolicyFreshness};
@@ -139,9 +141,9 @@ pub use seed::{
     check_cursor_rule_duplicates, global_db_seed_skills, global_db_seed_skills_disabled,
     global_db_seed_skills_enabled, restore_removed_item, restore_removed_project_item,
     seed_cursor_skills, seed_default_policy, seed_global_cursor_skills, seed_global_policy,
-    seed_global_policy_skills, seed_global_policy_with_force, seed_project_cursor_skills,
-    sync_instructions, sync_instructions_with_force, verify_content, verify_instructions,
-    InstructionCheck, RestoredItem, SeedResult, SyncResult,
+    seed_global_policy_opted_in, seed_global_policy_skills, seed_global_policy_with_force,
+    seed_project_cursor_skills, sync_instructions, sync_instructions_with_force, verify_content,
+    verify_instructions, InstructionCheck, RestoredItem, SeedResult, SyncResult,
 };
 pub use skill_groups::{
     catalog as skill_group_catalog, catalog_json as skill_groups_json, resolve_skill_group,

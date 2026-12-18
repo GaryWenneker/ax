@@ -47,6 +47,10 @@ pub const PROFILES: &[&str] = &[
     "custom",
     "import",
 ];
+/// How agents use ax: the hard choice of `ax init --mode`.
+pub const MODES: &[&str] = &["mcp", "cli"];
+/// What `ax init --with` can add beside what MCP or CLI needs; nothing by default.
+pub const EXTRAS: &[&str] = &["policy", "stacks", "savings", "statusline"];
 const MAX_LINES: usize = 4000;
 
 fn yes() -> bool {
@@ -57,6 +61,12 @@ fn yes() -> bool {
 #[serde(rename_all = "camelCase")]
 pub struct Request {
     pub folder: String,
+    /// `mcp` or `cli`. Left out: what the project saved, else MCP.
+    #[serde(default)]
+    pub mode: Option<String>,
+    /// Extras beside what MCP or CLI needs ([`EXTRAS`]). Left out or empty: none.
+    #[serde(default)]
+    pub extras: Option<Vec<String>>,
     #[serde(default)]
     pub profile: Option<String>,
     #[serde(default)]
@@ -74,8 +84,8 @@ pub struct Request {
     /// Also write `<folder>/.ax/remote-mcp.json` for serving on this port.
     #[serde(default)]
     pub serve_port: Option<u16>,
-    /// Set Claude Code's status line to `ax statusline` (plan limits). Left
-    /// out: on, as `ax init` does; `false` passes `--no-statusline`.
+    /// Set Claude Code's status line to `ax statusline` (plan limits): the same
+    /// as the extra `statusline`. Left out or `false`: not added.
     #[serde(default)]
     pub statusline: Option<bool>,
     /// Skill and rule ids: on top of the profile, or (profile `custom`) exactly these.
@@ -93,6 +103,8 @@ pub struct Request {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Plan {
     pub folder: PathBuf,
+    pub mode: Option<String>,
+    pub extras: Vec<String>,
     pub profile: String,
     pub workspace: bool,
     pub hooks: bool,
@@ -219,6 +231,42 @@ pub fn plan(req: &Request, home: Option<&Path>) -> Result<Plan, PlanError> {
         }
         Some(s) => Some(s.to_string()),
     };
+    let mode = match req.mode.as_deref().map(|m| m.trim().to_ascii_lowercase()) {
+        None => None,
+        Some(m) if m.is_empty() => None,
+        Some(m) if m == "cli-only" || m == "cli_only" => Some("cli".to_string()),
+        Some(m) if MODES.contains(&m.as_str()) => Some(m),
+        Some(m) => {
+            return Err(PlanError::Invalid(format!(
+                "Unknown mode {m}: use mcp or cli."
+            )))
+        }
+    };
+    let mut extras: Vec<String> = Vec::new();
+    for extra in req.extras.iter().flatten() {
+        let extra = extra.trim().to_ascii_lowercase();
+        if !EXTRAS.contains(&extra.as_str()) {
+            return Err(PlanError::Invalid(format!(
+                "Unknown extra {extra}: use {}.",
+                EXTRAS.join(", ")
+            )));
+        }
+        if !extras.contains(&extra) {
+            extras.push(extra);
+        }
+    }
+    if req.statusline == Some(true) && !extras.iter().any(|e| e == "statusline") {
+        extras.push("statusline".into());
+    }
+    // A profile that switches bundled rules or skills on, or ids to enable,
+    // is the choice for rules and skills.
+    let wants_policy = matches!(
+        profile.as_str(),
+        "recommended" | "full" | "custom" | "import"
+    ) || !select.is_empty();
+    if wants_policy && !extras.iter().any(|e| e == "policy") {
+        extras.push("policy".into());
+    }
     let ides = match &req.ides {
         None => None,
         Some(list) => {
@@ -245,15 +293,18 @@ pub fn plan(req: &Request, home: Option<&Path>) -> Result<Plan, PlanError> {
             folder.display()
         )));
     }
+    let statusline = extras.iter().any(|e| e == "statusline");
     Ok(Plan {
         config: crate::environments::default_config(&folder),
         folder,
+        mode,
+        extras,
         profile,
         workspace: req.workspace,
         hooks: req.hooks,
         ides,
         serve_port: req.serve_port,
-        statusline: req.statusline != Some(false),
+        statusline,
         select,
         import,
         shared_policy,
@@ -269,6 +320,14 @@ impl Plan {
             self.folder.display().to_string(),
             "--non-interactive".into(),
         ];
+        if let Some(mode) = &self.mode {
+            args.push("--mode".into());
+            args.push(mode.clone());
+        }
+        if !self.extras.is_empty() {
+            args.push("--with".into());
+            args.push(self.extras.join(","));
+        }
         match (self.profile.as_str(), &self.import) {
             ("import", Some(file)) => {
                 args.push("--import".into());
@@ -294,9 +353,6 @@ impl Plan {
         }
         if !self.hooks {
             args.push("--no-hooks".into());
-        }
-        if !self.statusline {
-            args.push("--no-statusline".into());
         }
         args
     }
@@ -607,6 +663,8 @@ mod tests {
     fn req(folder: &Path) -> Request {
         Request {
             folder: folder.display().to_string(),
+            mode: None,
+            extras: None,
             profile: None,
             workspace: false,
             hooks: true,
@@ -710,6 +768,48 @@ mod tests {
     }
 
     #[test]
+    fn a_new_folder_gets_only_what_mcp_or_cli_needs() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = plan(&req(dir.path()), None).unwrap();
+        assert!(p.extras.is_empty());
+        assert!(!p.statusline);
+        assert_eq!(
+            &p.init_args()[2..],
+            ["--non-interactive", "--profile", "clean"]
+        );
+        let cli = plan(
+            &Request {
+                mode: Some("CLI-only".into()),
+                extras: Some(vec!["stacks".into(), "savings".into(), "stacks".into()]),
+                ..req(dir.path())
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            &cli.init_args()[2..],
+            [
+                "--non-interactive",
+                "--mode",
+                "cli",
+                "--with",
+                "stacks,savings",
+                "--profile",
+                "clean"
+            ]
+        );
+        let bad = |r: Request| matches!(plan(&r, None), Err(PlanError::Invalid(_)));
+        assert!(bad(Request {
+            mode: Some("ssh".into()),
+            ..req(dir.path())
+        }));
+        assert!(bad(Request {
+            extras: Some(vec!["everything".into()]),
+            ..req(dir.path())
+        }));
+    }
+
+    #[test]
     fn options_become_arguments() {
         let dir = tempfile::tempdir().unwrap();
         let r = Request {
@@ -723,7 +823,14 @@ mod tests {
         let args = p.init_args();
         assert_eq!(
             &args[2..],
-            ["--non-interactive", "--profile", "full", "--workspace"]
+            [
+                "--non-interactive",
+                "--with",
+                "policy",
+                "--profile",
+                "full",
+                "--workspace"
+            ]
         );
         assert_eq!(p.ides_answer().as_deref(), Some("claude cursor"));
         let off = plan(
@@ -734,9 +841,28 @@ mod tests {
             None,
         )
         .unwrap();
+        // Not choosing the status line adds nothing; it is no longer turned off for good.
         assert_eq!(
-            off.init_args().last().map(String::as_str),
-            Some("--no-statusline")
+            &off.init_args()[2..],
+            ["--non-interactive", "--profile", "clean"]
+        );
+        let on = plan(
+            &Request {
+                statusline: Some(true),
+                ..req(dir.path())
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            &on.init_args()[2..],
+            [
+                "--non-interactive",
+                "--with",
+                "statusline",
+                "--profile",
+                "clean"
+            ]
         );
         let serve = p.serve_args().unwrap();
         assert!(serve.windows(2).any(|w| w == ["--port", "7444"]));
@@ -795,6 +921,8 @@ mod tests {
             &extra.init_args()[2..],
             [
                 "--non-interactive",
+                "--with",
+                "policy",
                 "--profile",
                 "recommended",
                 "--select",
@@ -814,7 +942,13 @@ mod tests {
         .unwrap();
         assert_eq!(
             &custom.init_args()[2..],
-            ["--non-interactive", "--select", "capture"]
+            [
+                "--non-interactive",
+                "--with",
+                "policy",
+                "--select",
+                "capture"
+            ]
         );
         let file = dir.path().join("selection.json");
         std::fs::write(&file, "{}").unwrap();
@@ -831,6 +965,8 @@ mod tests {
             &import.init_args()[2..],
             [
                 "--non-interactive".to_string(),
+                "--with".into(),
+                "policy".into(),
                 "--import".into(),
                 file.display().to_string()
             ]

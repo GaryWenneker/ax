@@ -6,6 +6,9 @@ use ax_context::directory::is_initialized;
 use ax_extraction::orchestrator::IndexOptions;
 use ax_sync::git_hooks::{install_git_sync_hooks, HookInstall};
 
+use crate::commands::seeding_cmd::{
+    agent_mode_for_init, extras_for_init, AgentMode, Extra, Extras,
+};
 use crate::commands::{check_unsafe_root, resolve_target_dir};
 use crate::installer::{run_installer, InstallOptions};
 use crate::ui::install_log::tildify;
@@ -176,7 +179,9 @@ async fn run_inner(
             .await?;
             println!();
         }
-        run_savings_setup().await;
+        if seeding.with.contains(&Extra::Savings) {
+            run_savings_setup().await;
+        }
         return Ok(());
     }
 
@@ -206,6 +211,18 @@ async fn run_inner(
 
     let ax_dir = root.join(".ax");
     ax_policy::ensure_ax_share_gitignore(&root).map_err(|e| format!(".ax/.gitignore: {e}"))?;
+    // The hard choice first: MCP server or CLI only. Init installs what that
+    // needs and connects the IDEs it finds; everything else is an extra.
+    let mode = agent_mode_for_init(&root, seeding, interactive)?;
+    ax_policy::write_project_agent_mode(&root, mode.as_str())?;
+    println!(
+        "{}",
+        ok_line(match mode {
+            AgentMode::Mcp => "Agents use ax through the MCP server",
+            AgentMode::Cli => "Agents use ax through the ax command only (no MCP server)",
+        })
+    );
+    let extras = extras_for_init(seeding, interactive, already_initialized)?;
     // Optional skills and rules: ax works without any of them. The selection
     // is settled (picker, options, or clean) before anything is seeded.
     let seeding_report = crate::commands::seeding_cmd::configure_for_init(
@@ -213,17 +230,27 @@ async fn run_inner(
         seeding,
         interactive,
         already_initialized,
+        &extras,
     )?;
     let seed = seed_step("Default policy", ax_policy::seed_default_policy(&ax_dir));
-    if let Err(e) = choose_agents_dir_for_init(&root, interactive) {
-        eprintln!("{}", dim(format!("Policy directory prompt skipped: {e}")));
+    if extras.has(Extra::Policy) {
+        if let Err(e) = choose_agents_dir_for_init(&root, interactive) {
+            eprintln!("{}", dim(format!("Policy directory prompt skipped: {e}")));
+        }
     }
     let cursor = seed_step(
         "Cursor skills",
         ax_policy::seed_project_cursor_skills(&root),
     );
-    let global_policy = seed_step("Global policy", ax_policy::seed_global_policy());
-    match choose_stacks_for_init(&root, interactive) {
+    let global_policy = seed_step(
+        "Global policy",
+        if extras.has(Extra::Policy) {
+            ax_policy::seed_global_policy_opted_in()
+        } else {
+            ax_policy::seed_global_policy()
+        },
+    );
+    match choose_stacks_for_init(&root, interactive, &extras) {
         Ok(selected) => match ax_policy::replace_selection(&root, &selected, false) {
             Ok(report) => {
                 if selected.is_empty() {
@@ -239,7 +266,9 @@ async fn run_inner(
         },
         Err(e) => eprintln!("{}", dim(format!("Stack prompt skipped: {e}"))),
     }
-    let ides = choose_ides_for_init(&root, interactive)?;
+    let ides = choose_ides_for_init(&root)?;
+    // The IDE bootstrap files follow the IDEs connected here and the mode.
+    ax_policy::write_project_connected_ides(&root, &ides.chosen)?;
     if ax_policy::read_configured_stacks(&root)
         .iter()
         .any(|id| id == "dotnet")
@@ -478,11 +507,31 @@ async fn run_inner(
     }
     ax_telemetry::flush_global(ax_telemetry::DEFAULT_FLUSH_TIMEOUT_MS).await;
 
-    apply_ide_choice(&root, ides)?;
-    if savings {
+    let statusline = extras.has(Extra::Statusline) || statusline_is_ax();
+    apply_ide_choice(&root, ides, mode, statusline)?;
+    if savings && extras.has(Extra::Savings) {
         run_savings_setup().await;
     }
     Ok(())
+}
+
+/// Claude Code's status line already runs `ax statusline`: keep it working
+/// (a moved ax binary gets its new path) without the user choosing it again.
+fn statusline_is_ax() -> bool {
+    let (Some(settings), Some(config)) = (
+        ax_installer::statusline::claude_settings_path(),
+        ax_installer::statusline::config_path(),
+    ) else {
+        return false;
+    };
+    matches!(
+        ax_installer::statusline::state(
+            &settings,
+            &config,
+            &ax_installer::ax_command::current().path
+        ),
+        ax_installer::statusline::StatuslineState::Ax { .. }
+    )
 }
 
 /// What `ax init` says about LLM offload. Init never switches offload on: it sends explore
@@ -777,14 +826,31 @@ pub(crate) fn prompt_menu(checked: &mut [bool], items: &[MenuItem]) -> Result<()
 fn choose_stacks_for_init(
     root: &std::path::Path,
     interactive: bool,
+    extras: &Extras,
 ) -> Result<Vec<String>, String> {
     let current = ax_policy::read_configured_stacks(root);
+    // Stacks are an extra: without that choice a new project gets none and an
+    // existing one keeps what it has.
+    if !extras.has(Extra::Stacks) {
+        return Ok(if extras.decided() && current.is_empty() {
+            Vec::new()
+        } else {
+            current
+        });
+    }
     let detected: Vec<String> = ax_policy::detect_stacks(root)
         .into_iter()
         .map(|d| d.id)
         .collect();
     if !interactive || !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-        return Ok(current);
+        // Chosen without a terminal: the stacks found, on top of the saved ones.
+        let mut ids = current;
+        for id in detected {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        return ax_policy::resolve_stacks(&ids);
     }
     let catalog = ax_policy::stack_catalog_list();
     let grouped = grouped_stacks(&catalog);
@@ -834,30 +900,13 @@ struct IdeChoice {
     asked: bool,
 }
 
-fn ide_items(detected: &[String]) -> Vec<MenuItem> {
-    ax_installer::ide_groups()
-        .into_iter()
-        .map(|(group, id)| {
-            let name = ax_installer::display_name(id);
-            let found = detected.iter().any(|d| d == id);
-            MenuItem {
-                group: group.to_string(),
-                id: id.to_string(),
-                note: if found {
-                    format!("{name} (found)")
-                } else {
-                    name.to_string()
-                },
-            }
-        })
-        .collect()
-}
-
 /// Answers the IDE question without a terminal (scripts, tests); treated like a typed answer.
 const ANSWER_ENV: &str = "AX_INIT_IDES";
 
-/// Ask which IDEs to connect. Without a terminal, keep the saved list (or the found IDEs).
-fn choose_ides_for_init(root: &std::path::Path, interactive: bool) -> Result<IdeChoice, String> {
+/// The IDEs to connect, found automatically: an `AX_INIT_IDES` answer wins,
+/// then the list saved for this project, else the IDEs found on this computer.
+/// Init asks nothing here.
+fn choose_ides_for_init(root: &std::path::Path) -> Result<IdeChoice, String> {
     let raw = ax_policy::read_project_ides(root);
     let saved = raw.as_deref().map(|list| {
         let (known, unknown) = ax_installer::known_ides(list);
@@ -885,46 +934,30 @@ fn choose_ides_for_init(root: &std::path::Path, interactive: bool) -> Result<Ide
             asked: true,
         });
     }
-    if !interactive || !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-        return Ok(IdeChoice {
-            chosen: defaults,
-            asked: false,
-        });
-    }
-    let items = ide_items(&detected);
-    println!("{}", info_line("Which IDEs and agents should ax connect?"));
-    let mut checked: Vec<bool> = items.iter().map(|i| defaults.contains(&i.id)).collect();
-    let chosen = match prompt_menu(&mut checked, &items) {
-        Ok(()) => items
+    if saved.is_none() && !defaults.is_empty() {
+        let names: Vec<&str> = defaults
             .iter()
-            .zip(checked)
-            .filter(|(_, on)| *on)
-            .map(|(i, _)| i.id.clone())
-            .collect(),
-        Err(err) => {
-            println!(
-                "  {}",
-                dim(format!(
-                    "Menu unavailable ({err}). Type ids separated by spaces, or 'none'."
-                ))
-            );
-            print!("IDEs: ");
-            let _ = std::io::Write::flush(&mut std::io::stdout());
-            let mut line = String::new();
-            std::io::stdin()
-                .read_line(&mut line)
-                .map_err(|e| e.to_string())?;
-            ax_installer::parse_ide_choice(&line, &defaults)?
-        }
-    };
+            .map(|id| ax_installer::display_name(id))
+            .collect();
+        println!(
+            "{}",
+            info_line(format!("IDEs found on this computer: {}", names.join(", ")))
+        );
+    }
+    // Found, not chosen: nothing is saved, so the next init finds again.
     Ok(IdeChoice {
-        chosen,
-        asked: true,
+        chosen: defaults,
+        asked: false,
     })
 }
 
 /// Save the answer, remove ax from IDEs that were dropped, and connect the chosen ones.
-fn apply_ide_choice(root: &std::path::Path, choice: IdeChoice) -> Result<(), String> {
+fn apply_ide_choice(
+    root: &std::path::Path,
+    choice: IdeChoice,
+    mode: AgentMode,
+    statusline: bool,
+) -> Result<(), String> {
     if choice.asked {
         ax_policy::write_project_ides(root, &choice.chosen)?;
         let configured: Vec<String> = ax_installer::agent_status(root)?
@@ -962,15 +995,24 @@ fn apply_ide_choice(root: &std::path::Path, choice: IdeChoice) -> Result<(), Str
         );
         return Ok(());
     }
-    run_installer(
+    if !statusline {
+        // Not chosen: this run leaves Claude Code's status line alone. Nothing is
+        // saved, so `ax init --with statusline` or `ax statusline install` adds it later.
+        std::env::set_var(ax_installer::statusline::OPT_OUT_ENV, "1");
+    }
+    let result = run_installer(
         root,
         InstallOptions {
             yes: true,
             install_all: false,
             targets: choice.chosen,
-            cli_only: false,
+            cli_only: mode == AgentMode::Cli,
         },
-    )
+    );
+    if !statusline {
+        std::env::remove_var(ax_installer::statusline::OPT_OUT_ENV);
+    }
+    result
 }
 
 async fn store_dotnet_code_review_in_global_db(

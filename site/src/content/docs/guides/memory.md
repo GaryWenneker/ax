@@ -264,7 +264,7 @@ A chat that has no project (the VS Code Agents window, an empty window, a termin
 
 ### Memories kept by another tool
 
-A memory an agent stored with GitHub Copilot's own memory tool (`store_memory`) stays in VS Code. `ax intel import-host --from vscode-copilot` turns those files into proposals in ax, without changing them; the optional machine rule `ax-only-memory` (on by default when Copilot is used here) keeps new memories in ax. See [GitHub Copilot](/guides/agent-hooks/#copilots-own-memory).
+A memory an agent stored with GitHub Copilot's own memory tool (`store_memory`) stays in VS Code. `ax intel import-host --from vscode-copilot` turns those files into proposals in ax, without changing them; the optional machine rule `ax-only-memory` (switched on by `ax init --with policy` when Copilot is used here) keeps new memories in ax. See [GitHub Copilot](/guides/agent-hooks/#copilots-own-memory).
 
 ## Explicit recall via `ax_recall`
 

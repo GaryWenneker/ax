@@ -558,7 +558,7 @@ export async function initOptions(): Promise<InitOptions> {
   };
 }
 
-export interface InitRequest { folder: string; profile: string; workspace: boolean; hooks: boolean; ides: string[] | null; rerun: boolean; servePort: number | null; statusline: boolean; select?: string[]; import?: string | null; sharedPolicy?: string | null }
+export interface InitRequest { folder: string; mode?: 'mcp' | 'cli'; extras?: string[]; profile: string; workspace: boolean; hooks: boolean; ides: string[] | null; rerun: boolean; servePort: number | null; statusline: boolean; select?: string[]; import?: string | null; sharedPolicy?: string | null }
 
 export interface InitJob {
   id: string;
