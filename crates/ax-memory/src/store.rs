@@ -332,6 +332,30 @@ pub async fn count_holding(pool: &SqlitePool, text: &str) -> Result<i64, AxError
     .map_err(|e| db_err(pool, e))
 }
 
+/// The chat (`memories.session_id`) of each memory in `ids` that has one:
+/// memory id → session id.
+pub async fn session_ids_of(
+    pool: &SqlitePool,
+    ids: &[String],
+) -> Result<std::collections::HashMap<String, String>, AxError> {
+    let mut out = std::collections::HashMap::new();
+    for chunk in ids.chunks(400) {
+        let marks = vec!["?"; chunk.len()].join(",");
+        let sql = format!(
+            "SELECT id, session_id FROM memories
+             WHERE id IN ({marks}) AND session_id IS NOT NULL AND session_id != ''"
+        );
+        let mut query = sqlx::query_as::<_, (String, String)>(sqlx::AssertSqlSafe(sql));
+        for id in chunk {
+            query = query.bind(id);
+        }
+        for (id, session) in query.fetch_all(pool).await.map_err(|e| db_err(pool, e))? {
+            out.insert(id, session);
+        }
+    }
+    Ok(out)
+}
+
 /// Enabled turn memories created after `after`, oldest first. At most `limit` rows.
 pub(crate) async fn turns_after(
     pool: &SqlitePool,
