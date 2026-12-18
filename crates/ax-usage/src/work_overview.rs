@@ -1501,14 +1501,15 @@ pub struct HistoryAsk {
     pub commit: Option<String>,
     /// Chats and commits of every project and folder on this machine. Without
     /// it the answer holds this project only: what was said in another folder
-    /// stays there. A `folder` filter names other folders and implies it.
+    /// stays there. A `folder` filter does not widen it: without this flag
+    /// it narrows the answer inside this project.
     pub all_folders: bool,
 }
 
 impl HistoryAsk {
     /// Whether chats and commits of other folders may be in the answer.
     fn every_folder(&self) -> bool {
-        self.all_folders || self.folder.is_some()
+        self.all_folders
     }
 
     fn has_filters(&self) -> bool {
@@ -2012,6 +2013,22 @@ mod filter_tests {
             folder: Some(folder.into()),
             remote: None,
         }
+    }
+
+    /// Gary, 2026-12-18: "Lekken moet je fixen". A folder filter narrows; only
+    /// the every-folder flag reaches another project.
+    #[test]
+    fn a_folder_filter_alone_stays_inside_the_project() {
+        let ask = HistoryAsk {
+            folder: Some("ax".into()),
+            ..HistoryAsk::default()
+        };
+        assert!(!ask.every_folder());
+        let ask = HistoryAsk {
+            all_folders: true,
+            ..ask
+        };
+        assert!(ask.every_folder());
     }
 
     #[test]
