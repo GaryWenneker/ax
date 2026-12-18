@@ -215,6 +215,7 @@ pub fn import_vscode_memories(
                 status: "pending".into(),
                 memory_id: String::new(),
                 origin: VSCODE_ORIGIN.into(),
+                source: String::new(),
             };
             if dry_run {
                 let duplicate = intel::proposals(root)

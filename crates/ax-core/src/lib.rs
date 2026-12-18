@@ -317,6 +317,7 @@ impl Ax {
             .await
             .unwrap_or(None);
         if stored_version.as_deref() != Some(EXTRACTION_VERSION) {
+            tracing::info!("{}", full_reindex_reason(stored_version.as_deref()));
             return self.index_all(opts, on_progress).await;
         }
         let _guard = self.index_mutex.lock().await;
@@ -1286,6 +1287,43 @@ async fn read_path_resync_paths(queries: &QueryBuilder, paths: &[String]) -> Vec
     out
 }
 
+/// Why `sync` re-indexes the whole project instead of the changed files.
+pub fn full_reindex_reason(stored_version: Option<&str>) -> String {
+    match stored_version {
+        None => format!(
+            "full re-index: the index has no extraction version (new or cleared index); this ax writes version {EXTRACTION_VERSION}"
+        ),
+        Some(stored) => format!(
+            "full re-index: the index was built with extraction version {stored} and this ax writes version {EXTRACTION_VERSION}, so every file is extracted again"
+        ),
+    }
+}
+
+/// Whether a scoped run touched a contract file: one that is a contract now,
+/// or one the index still holds contract nodes of (a contract edited into
+/// something else, or removed).
+async fn contract_paths_touched(
+    project_root: &Path,
+    queries: &QueryBuilder,
+    paths: &[String],
+) -> bool {
+    for p in paths {
+        if !ax_extraction::contracts::may_be_contract_path(p) {
+            continue;
+        }
+        let rel = Path::new(p)
+            .strip_prefix(project_root)
+            .map(|r| r.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| p.clone());
+        if ax_extraction::contracts::is_contract_file(project_root, &rel)
+            || ax_extraction::contracts::indexed_as_contract(queries, &rel).await
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// What a finalize pass covers.
 #[derive(Clone, Copy)]
 struct FinalizeRun<'a> {
@@ -1304,6 +1342,9 @@ struct FinalizeStages {
     done: Vec<(&'static str, u128)>,
 }
 
+/// A finalize stage that takes longer is logged as it ends.
+const SLOW_STAGE_MS: u128 = 5_000;
+
 impl FinalizeStages {
     fn new() -> Self {
         let now = std::time::Instant::now();
@@ -1320,10 +1361,13 @@ impl FinalizeStages {
         label: &'static str,
     ) {
         let now = std::time::Instant::now();
-        self.done.push((
-            self.current.0,
-            now.duration_since(self.current.1).as_millis(),
-        ));
+        let took = now.duration_since(self.current.1).as_millis();
+        if took >= SLOW_STAGE_MS {
+            // Logged as it ends, so a run that stalls later still shows how far it got.
+            tracing::info!("finalize stage {} took {took}ms", self.current.0);
+        }
+        self.done.push((self.current.0, took));
+        tracing::debug!("finalize stage {label} starts");
         self.current = (label, now);
         report_optimizing(on_progress, label);
     }
@@ -1397,7 +1441,15 @@ async fn finalize_after_extract(
             .set_metadata("docs_indexed", &docs_indexed.to_string())
             .await?;
     }
-    if project_wide || touched(ax_extraction::contracts::may_be_contract_path) {
+    // The contract pass reads the head of every YAML/JSON file of the project,
+    // so a scoped run starts it only when a touched file is a contract now or
+    // the index holds contract nodes of it (it was one), not for any JSON/YAML.
+    let contract_touched = !read_path
+        && match scope {
+            Some(paths) => contract_paths_touched(project_root, queries, paths).await,
+            None => false,
+        };
+    if project_wide || contract_touched {
         stages.mark(on_progress, "contracts");
         let contracts_indexed =
             ax_extraction::contracts::index_contracts(project_root, queries, exclude).await?;

@@ -37,6 +37,7 @@ pub mod preflight_quality;
 mod pricing;
 mod pricing_fetch;
 mod pricing_sync;
+pub mod project_key;
 pub mod project_store;
 /// The shared redactor; it lives in ax-utils so the orchestrator uses it too.
 mod redact {
@@ -52,7 +53,8 @@ mod savings;
 mod session_recovery;
 mod session_registry;
 pub use session_registry::{
-    clean_summary, delete_session, deleted_sessions, first_asks, last_turn_started,
+    clean_summary, delete_session, deleted_sessions, first_asks, is_session_deleted,
+    last_turn_started, remove_session_rows, undelete_session,
 };
 mod session_turns;
 mod spec_documents;
@@ -168,6 +170,7 @@ pub use pricing_sync::{
     spawn_ensure_daily_pricing_sync, sync_pricing, CodingAgentRow, PricingCatalogRow,
     PricingHistoryPoint, PricingStatus, PricingSyncReport, SourceSyncStatus,
 };
+pub use project_key::project_key;
 pub use project_store::{
     active_store_path, all_history_pools, backups_dir, history_db_path, known_project_roots,
     open_history_pool, open_project_pool, project_ax_dir, project_store_enabled,
@@ -195,7 +198,8 @@ pub use savings::{
     MCP_CALL_LOG_MAX_LIMIT, PREVIEW_MAX_BYTES,
 };
 pub use session_recovery::{
-    session_doctor, session_repair, RecoveryAction, RecoveryFinding, RecoveryReport, REPAIR_VERSION,
+    session_doctor, session_repair, session_repair_with_options, RecoveryAction, RecoveryFinding,
+    RecoveryReport, RepairOptions, REPAIR_VERSION,
 };
 pub use session_registry::{
     checked_session_id, checkpoint, derive_status, end_session, fill_origins, get_session,
@@ -235,6 +239,7 @@ pub mod chat_import;
 pub mod chat_sources;
 pub mod system_ask;
 pub mod topic_search;
+pub mod tracker;
 pub mod work_overview;
 pub use tokenizer::{
     count_file_tokens, count_tokens, token_cache_status, tokenize_text, tokenizer_available,

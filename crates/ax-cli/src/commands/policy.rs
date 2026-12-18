@@ -359,6 +359,36 @@ pub(crate) fn dedup_global_blocking() -> Result<ax_core::policy_dedup::DedupRepo
     .map_err(|_| "policy dedup thread panicked".to_string())?
 }
 
+/// `ax policy stats`: the same figures as `ax_logs` `quality.items`.
+pub async fn run_stats(
+    path: Option<String>,
+    days: i64,
+    agent: Option<String>,
+    kind: Option<String>,
+    json: bool,
+) -> Result<(), String> {
+    let root = resolve_project_root(path);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64);
+    let args = serde_json::json!({
+        "items": true,
+        "since": now - days.max(1) * 86_400_000,
+        "agent": agent.unwrap_or_default(),
+        "kind": kind.unwrap_or_default(),
+    });
+    let value = ax_mcp::tools::logs_quality(&root.display().to_string(), &args).await?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&value).unwrap_or_default()
+        );
+    } else {
+        println!("{}", value["text"].as_str().unwrap_or_default());
+    }
+    Ok(())
+}
+
 pub async fn run_rules(path: Option<String>, json: bool) -> Result<(), String> {
     let root = resolve_project_root(path);
     let ax = ax_core::Ax::open(&root).await.map_err(|e| e.to_string())?;

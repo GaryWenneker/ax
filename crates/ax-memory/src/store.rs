@@ -2050,6 +2050,31 @@ pub async fn list_filtered(
     Ok((rows.into_iter().map(row_from_db).collect(), total))
 }
 
+/// Every memory of `kind`, newest first, unranked and without a cap: a full
+/// listing for a dedupe pass or an export, where a ranked recall would stop at
+/// its limit. Paged so a large vault is never one query.
+pub async fn all_of_kind(pool: &SqlitePool, kind: &str) -> Result<Vec<MemoryMatch>, AxError> {
+    const PAGE: usize = 500;
+    let filter = MemoryListFilter {
+        kind: Some(kind.to_string()),
+        ..MemoryListFilter::default()
+    };
+    let mut out = Vec::new();
+    loop {
+        let (rows, total) = list_filtered(pool, &filter, PAGE, out.len()).await?;
+        let got = rows.len();
+        out.extend(rows.into_iter().map(|memory| MemoryMatch {
+            memory,
+            score: 1.0,
+            why: None,
+        }));
+        if got < PAGE || out.len() as i64 >= total {
+            break;
+        }
+    }
+    Ok(out)
+}
+
 /// Session id stored on each memory. Missing ids are omitted.
 pub async fn session_ids(
     pool: &SqlitePool,

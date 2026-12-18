@@ -888,3 +888,183 @@ async fn bench_rows_since_on_a_real_database() {
         eprintln!("rows {} in {:?}", rows.len(), t.elapsed());
     }
 }
+
+#[tokio::test]
+async fn rules_and_skills_are_counted_per_item_and_hook_preflights_are_left_out() {
+    use crate::savings::{record_mcp_call, McpCallRecord};
+    let _env = crate::store::UsageDbEnv::new().await;
+    let record =
+        |tool: &str, session: &str, transport: &str, request: &str, text: &str| McpCallRecord {
+            tool: tool.into(),
+            project: Some("/p/app".into()),
+            response_chars: text.len().max(10) as i64,
+            response_tokens_est: (text.len() / 4).max(5) as i64,
+            counterfactual_files: None,
+            counterfactual_exact_files: None,
+            counterfactual_tokens_est: None,
+            tokens_saved_est: None,
+            duration_ms: Some(120),
+            ok: true,
+            savings_eligible: false,
+            response_preview: Some(text.into()),
+            counterfactual_preview: None,
+            transport: transport.into(),
+            internal: false,
+            request_preview: Some(request.into()),
+            session_id: Some(session.into()),
+            prompt: None,
+            follow_up: None,
+            noise_ratio: None,
+            inject_items: manifest_json(tool, text),
+        };
+    let rec = |r| async move { record_mcp_call(r).await.unwrap() };
+    // A Copilot hook's turn begin: its reply reaches no model.
+    rec(record(
+        "ax_preflight",
+        "s0",
+        "cli",
+        "turn begin --session s0 --path /p/app --prompt-stdin --agent copilot --json",
+        REPLY,
+    ))
+    .await;
+    rec(record(
+        "ax_preflight",
+        "s1",
+        "mcp",
+        "{\"prompt\": \"fix\"}",
+        REPLY,
+    ))
+    .await;
+    rec(record(
+        "ax_skill",
+        "s1",
+        "mcp",
+        "{\"name\": \"old-coder\"}",
+        "skill",
+    ))
+    .await;
+    rec(record(
+        "ax_rules",
+        "s1",
+        "mcp",
+        "{\"name\": \"release-flow\"}",
+        "rule",
+    ))
+    .await;
+    rec(record(
+        "ax_preflight",
+        "s1",
+        "mcp",
+        "{\"prompt\": \"next\", \"used\": \"rule:build-gate\"}",
+        REPLY,
+    ))
+    .await;
+
+    let pool = crate::store::open_pool().await.unwrap();
+    assert_eq!(
+        quality_count_in(&pool, "/p/app", 0, None).await.unwrap(),
+        2,
+        "the hook's turn begin is not a scored preflight"
+    );
+    let stats = item_stats_in(&pool, "/p/app", 0, None, None, 1_000)
+        .await
+        .unwrap();
+    assert_eq!(stats.calls, 2);
+    let item = |id: &str| stats.items.iter().find(|i| i.id == id).unwrap().clone();
+    let gate = item("build-gate");
+    assert_eq!(
+        (
+            gate.kind.as_str(),
+            gate.delivered_body,
+            gate.delivered_pointer
+        ),
+        ("rule", 2, 0)
+    );
+    assert_eq!(gate.used, 1, "reported used by the next preflight");
+    assert_eq!(gate.how.get("reported used"), Some(&1));
+    let coder = item("old-coder");
+    assert_eq!(coder.kind, "skill");
+    assert_eq!((coder.used, coder.opened), (1, 1));
+    let english = item("english-only");
+    assert_eq!(
+        (
+            english.kind.as_str(),
+            english.delivered_body,
+            english.delivered_pointer
+        ),
+        ("ref", 0, 2)
+    );
+    let missed = item("release-flow");
+    assert_eq!(
+        (missed.kind.as_str(), missed.missed, missed.delivered_body),
+        ("rule", 1, 0)
+    );
+    assert!(gate.chars > 0 && gate.agents.values().sum::<i64>() == 2);
+    // One agent only.
+    let none = item_stats_in(&pool, "/p/app", 0, None, Some("claude"), 1_000)
+        .await
+        .unwrap();
+    assert_eq!(none.calls, 0);
+
+    // Settled calls keep their item verdicts; a second read gives the same figures.
+    sqlx::query("UPDATE mcp_call_log SET created_at = created_at - 3600000")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let first = item_stats_in(&pool, "/p/app", 0, None, None, 1_000)
+        .await
+        .unwrap();
+    let kept: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM preflight_quality_score WHERE items_json IS NOT NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(kept, 2);
+    sqlx::query("UPDATE mcp_call_log SET response_preview = NULL, inject_items = NULL")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let again = item_stats_in(&pool, "/p/app", 0, None, None, 1_000)
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&again.items).unwrap(),
+        serde_json::to_value(&first.items).unwrap()
+    );
+}
+
+#[test]
+fn a_recorded_copilot_turn_marks_the_rules_it_relied_on_used() {
+    // A Copilot CLI session-state transcript: the agent's own `ax preflight`,
+    // then it follows a rule's term, names a skill and edits the snippet's file.
+    let inject = "<ax_policy>\n## Rules (matched for this prompt)\n### [CRITICAL] modal-forms\nUse `ModalShell` from `components/ModalShell.tsx`.\n### [CRITICAL] other-rule\nNothing `special-term-x` here.\n## Skills (matched for this prompt)\n### skill: old-coder\nThe loop.\n</ax_policy>\n### Indexed source: crates/ax-admin/src/server.rs:10-40\nSelection: graph (freshness: fresh)\n````text\nfn serve() {}\n````\n";
+    let line = |v: Value| v.to_string();
+    let events = [
+        line(serde_json::json!({"type":"user.message","timestamp":"2026-12-15T10:00:01Z","data":{"content":"add the edit dialog"}})),
+        line(serde_json::json!({"type":"tool.execution_start","timestamp":"2026-12-15T10:00:02Z","data":{"toolCallId":"c1","toolName":"bash","arguments":{"command":"ax preflight --session axs_7 --prompt-stdin"}}})),
+        line(serde_json::json!({"type":"tool.execution_complete","timestamp":"2026-12-15T10:00:04Z","data":{"toolCallId":"c1","success":true,"result":{"content":inject}}})),
+        line(serde_json::json!({"type":"tool.execution_start","timestamp":"2026-12-15T10:00:05Z","data":{"toolCallId":"c2","toolName":"edit","arguments":{"path":"/r/crates/ax-admin/src/server.rs","new_str":"<ModalShell title=\"Edit\"/>"}}})),
+        line(serde_json::json!({"type":"assistant.message","timestamp":"2026-12-15T10:00:07Z","data":{"content":"Done, following the old-coder loop."}})),
+    ]
+    .join("\n");
+    let anchors = crate::agent_activity::parse_copilot(&events);
+    let a = &anchors[0];
+    let ev = TurnEvidence {
+        activity: a.turn.as_ref().clone(),
+        terms: a.inject.as_deref().map(item_terms).unwrap_or_default(),
+    };
+    let items = parse_inject(a.inject.as_deref().unwrap());
+    let (q, verdicts, _) = score(&items, &[], &[], &[], 0, Some(&ev));
+    assert_eq!(q.evidence, "transcript");
+    let used = |id: &str| {
+        verdicts
+            .iter()
+            .find(|v| v.id.starts_with(id))
+            .map(|v| v.used)
+    };
+    assert_eq!(used("modal-forms"), Some(true), "{verdicts:?}");
+    assert_eq!(used("old-coder"), Some(true));
+    assert_eq!(used("crates/ax-admin/src/server.rs"), Some(true));
+    assert_eq!(used("other-rule"), Some(false));
+}

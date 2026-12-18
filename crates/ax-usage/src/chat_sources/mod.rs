@@ -18,6 +18,7 @@ pub mod gemini;
 mod jobs;
 mod ledger;
 pub mod safety;
+pub mod session_state;
 pub mod vscode_copilot;
 
 use std::path::{Path, PathBuf};
@@ -1376,6 +1377,11 @@ pub(crate) async fn write_turns(
             resolved.insert(named.to_string(), target);
         }
         let session = resolved[named].as_str();
+        // A session deleted on purpose is not imported again; its turns count as kept.
+        if crate::session_registry::is_deleted_with(pool, &project, session).await? {
+            known += 1;
+            continue;
+        }
         let chat = (vendor != Vendor::Claude).then(|| {
             named
                 .strip_prefix(vendor.session_prefix())

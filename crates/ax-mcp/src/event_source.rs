@@ -95,6 +95,7 @@ pub fn read_only_call(name: &str, args: &Value) -> bool {
         "ax_sessions" => matches!(action, None | Some("list" | "get" | "context")),
         "ax_session" => matches!(action, None | Some("get")),
         "ax_durable" => matches!(action, Some("read" | "search" | "doc_get")),
+        "ax_track" => !action.is_some_and(|a| ax_usage::tracker::WRITE_ACTIONS.contains(&a)),
         "ax_memory_manage" => matches!(action, Some("list" | "get" | "cleanup")),
         "ax_project_memory" => matches!(action, None | Some("list" | "get" | "preflight")),
         "ax_artifact" => {

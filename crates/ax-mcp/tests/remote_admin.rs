@@ -128,6 +128,8 @@ const RECORDED_WRITE_LIST: &[&str] = &[
     "ax_skill",
     "ax_stash",
     "ax_status",
+    // The work tracker: read with the context grant, put and event with the write grant.
+    "ax_track",
 ];
 
 fn isolate_usage_db() {
@@ -6120,7 +6122,7 @@ async fn activity(root: &std::path::Path, tool: &str) -> (i64, i64, usize) {
         "SELECT COUNT(*) FROM mcp_call_log WHERE tool = ?1 AND (project = ?2 OR project = ?3)",
     )
     .bind(tool)
-    .bind(root.display().to_string())
+    .bind(ax_usage::project_key(&root.display().to_string()))
     .bind(&scope)
     .fetch_one(&pool)
     .await

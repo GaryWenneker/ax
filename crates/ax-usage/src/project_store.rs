@@ -214,11 +214,21 @@ struct Moved {
 }
 
 const CONVERSATIONS: &str =
-    "conversation_id IN (SELECT conversation FROM {s}.ax_durable_scope WHERE project IN (SELECT value FROM json_each(?1)))";
+    "(conversation_id IN (SELECT conversation FROM {s}.ax_durable_scope WHERE project IN (SELECT value FROM json_each(?1)))
+      OR conversation_id IN (SELECT conversation FROM {s}.ax_durable_entity WHERE project IN (SELECT value FROM json_each(?1))))";
+
+/// Stands in for `ax_durable_entity` of a store that predates it: no rows.
+const NO_ENTITIES: &str = "(SELECT NULL AS conversation, NULL AS project WHERE 0)";
 
 /// In copy order; removal runs in reverse, so the durable scope that names a
 /// project's conversations goes last.
 const MOVED: &[Moved] = &[
+    // Work tracker entities name their conversations, like the durable scope.
+    Moved {
+        table: "ax_durable_entity",
+        filter: "project IN (SELECT value FROM json_each(?1))",
+        key: &["project", "key"],
+    },
     Moved {
         table: "ax_durable_scope",
         filter: "project IN (SELECT value FROM json_each(?1))",
@@ -226,7 +236,8 @@ const MOVED: &[Moved] = &[
     },
     Moved {
         table: "ax_durable_conversation",
-        filter: "id IN (SELECT conversation FROM {s}.ax_durable_scope WHERE project IN (SELECT value FROM json_each(?1)))",
+        filter: "(id IN (SELECT conversation FROM {s}.ax_durable_scope WHERE project IN (SELECT value FROM json_each(?1)))
+                  OR id IN (SELECT conversation FROM {s}.ax_durable_entity WHERE project IN (SELECT value FROM json_each(?1))))",
         key: &["id"],
     },
     Moved {
@@ -258,6 +269,11 @@ const MOVED: &[Moved] = &[
         table: "ax_session_turn",
         filter: "project_id IN (SELECT value FROM json_each(?1))",
         key: &["project_id", "session_id", "turn_id"],
+    },
+    Moved {
+        table: "ax_session_deleted",
+        filter: "project_id IN (SELECT value FROM json_each(?1))",
+        key: &["project_id", "session_id"],
     },
     Moved {
         table: "ax_session_migration",
@@ -371,6 +387,9 @@ async fn fold_into_home(
     let result = async {
         let mut tx = conn.begin().await.map_err(|e| db_err("history read", e))?;
         let mut rows: u64 = 0;
+        let entity_table = !columns(&mut tx, "proj", "ax_durable_entity")
+            .await?
+            .is_empty();
         for moved in MOVED {
             let proj_cols = columns(&mut tx, "proj", moved.table).await?;
             if proj_cols.is_empty() {
@@ -386,7 +405,15 @@ async fn fold_into_home(
                 .map(|c| format!("\"{c}\""))
                 .collect::<Vec<_>>()
                 .join(", ");
-            let filter = moved.filter.replace("{s}", "proj");
+            // A store written before the work tracker has no entity table.
+            let filter = if entity_table {
+                moved.filter.replace("{s}", "proj")
+            } else {
+                moved
+                    .filter
+                    .replace("{s}.ax_durable_entity", NO_ENTITIES)
+                    .replace("{s}", "proj")
+            };
             // Safe: names come from the schema, values are bound.
             let sql = format!(
                 "INSERT OR IGNORE INTO main.{t} ({list}) SELECT {list} FROM proj.{t} WHERE {filter}",

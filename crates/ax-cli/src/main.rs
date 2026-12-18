@@ -277,6 +277,19 @@ enum Commands {
         #[arg(long, global = true)]
         json: bool,
     },
+    /// Work tracker: cached pull request and work item state and its history (as ax_track)
+    Track {
+        #[command(subcommand)]
+        command: Option<TrackCommands>,
+        #[arg(long, global = true)]
+        json: bool,
+        #[arg(
+            long,
+            global = true,
+            help = "The chat the write belongs to (default: AX_SESSION)"
+        )]
+        session: Option<String>,
+    },
     /// Project intelligence: kept turns, earlier work per topic and memory proposals (.ax/intel)
     Intel {
         #[command(subcommand)]
@@ -317,6 +330,12 @@ enum Commands {
         symbol: Option<String>,
         #[arg(long, help = "Same as ax_recall kind.")]
         kind: Option<String>,
+        #[arg(
+            long,
+            requires = "kind",
+            help = "With --kind: every memory of that kind, unranked and uncapped. Same as ax_recall all."
+        )]
+        all: bool,
         #[arg(
             long,
             help = "Only memories from this date (YYYY-MM-DD), period (\"last week\", \"gisteren\") or Unix ms. Same as ax_recall since."
@@ -1882,12 +1901,30 @@ enum SessionsCommands {
     Repair {
         #[arg(long = "dry-run", help = "Show what would change without writing")]
         dry_run: bool,
+        #[arg(
+            long = "close-stale",
+            help = "Also fail CLI turns left open for more than 6 hours (interrupted-turn)"
+        )]
+        close_stale: bool,
+        #[arg(
+            long = "drop-dangling",
+            help = "Also clear finished turns' references to memories that are gone (turn-memory-missing)"
+        )]
+        drop_dangling: bool,
         #[arg(long)]
         json: bool,
     },
     /// Remove a session and its turns from this project (test or stray sessions).
-    /// The call log and memories it wrote stay.
+    /// The call log and memories it wrote stay. A tombstone keeps it deleted:
+    /// activity, doctor, imports and the chat's next call do not bring it back.
     Delete {
+        id: String,
+        #[arg(long)]
+        path: Option<String>,
+    },
+    /// Remove the tombstone of a deleted session, so it can be registered and
+    /// repaired again
+    Undelete {
         id: String,
         #[arg(long)]
         path: Option<String>,
@@ -2458,6 +2495,18 @@ enum PolicyCommands {
     },
     /// Show one skill body
     Skill { name: String, path: Option<String> },
+    /// Per rule and skill: how often preflight sent it (body or name), and how often turns used, opened or missed it
+    Stats {
+        #[arg(long, default_value_t = 30, help = "The last this many days")]
+        days: i64,
+        #[arg(long, help = "One agent only (claude, copilot-cli, cursor, ...)")]
+        agent: Option<String>,
+        #[arg(long, help = "rule or skill")]
+        kind: Option<String>,
+        #[arg(long)]
+        json: bool,
+        path: Option<String>,
+    },
     /// Audit one rule and store the report. The rule stays enabled.
     Quality {
         id: String,
@@ -3173,6 +3222,25 @@ async fn async_main() {
         Some(Commands::Intel { command, json }) => {
             commands::intel_cmd::run_intel(command.unwrap_or(IntelCommands::Overview), json).await
         }
+        Some(Commands::Track {
+            command,
+            json,
+            session,
+        }) => {
+            commands::intel_cmd::run_track(
+                command.unwrap_or(TrackCommands::List {
+                    kind: None,
+                    status: None,
+                    own: false,
+                    waiting_office_hours: None,
+                    older_than_min: None,
+                    limit: None,
+                }),
+                json,
+                session,
+            )
+            .await
+        }
         Some(Commands::Recall {
             query,
             cue,
@@ -3186,11 +3254,16 @@ async fn async_main() {
             file,
             symbol,
             kind,
+            all,
             since,
             until,
             as_of,
             json,
-        }) => {
+        }) => 'recall: {
+            if all {
+                let kind = kind.clone().unwrap_or_default();
+                break 'recall commands::memory::run_recall_all(&kind, json).await;
+            }
             let bounds = commands::memory::recall_bound(since.as_deref(), true).and_then(|from| {
                 let to = match (as_of, until.as_deref()) {
                     (Some(ms), _) => Some(ms),
@@ -3487,17 +3560,50 @@ async fn async_main() {
             SessionsCommands::Doctor { json } => {
                 commands::memory_manage::run_sessions_recovery("doctor", false, json).await
             }
-            SessionsCommands::Repair { dry_run, json } => {
-                commands::memory_manage::run_sessions_recovery("repair", dry_run, json).await
+            SessionsCommands::Repair {
+                dry_run,
+                close_stale,
+                drop_dangling,
+                json,
+            } => {
+                commands::memory_manage::run_sessions_repair(
+                    dry_run,
+                    close_stale,
+                    drop_dangling,
+                    json,
+                )
+                .await
             }
             SessionsCommands::Delete { id, path } => {
                 let root = commands::resolve_project_root(path);
-                match ax_usage::delete_session(&root, &id).await {
+                match ax_usage::is_session_deleted(&root, &id).await {
+                    Ok(true) => Err(format!(
+                        "session {id} is already deleted (undo: ax sessions undelete {id})"
+                    )),
+                    Err(error) => Err(error),
+                    Ok(false) => match ax_usage::delete_session(&root, &id).await {
                     Ok(true) => {
-                        println!("session {id} deleted");
+                        println!("session {id} deleted (undo: ax sessions undelete {id})");
                         Ok(())
                     }
-                    Ok(false) => Err(format!("session not found in this project: {id}")),
+                    Ok(false) => {
+                        println!(
+                            "session {id} is not registered in this project; it is marked deleted so older records do not bring it back (undo: ax sessions undelete {id})"
+                        );
+                        Ok(())
+                    }
+                    Err(error) => Err(error),
+                    },
+                }
+            }
+            SessionsCommands::Undelete { id, path } => {
+                let root = commands::resolve_project_root(path);
+                match ax_usage::undelete_session(&root, &id).await {
+                    Ok(true) => {
+                        println!("session {id} is no longer deleted; ax sessions repair recovers what older records hold of it");
+                        Ok(())
+                    }
+                    Ok(false) => Err(format!("session {id} was not deleted in this project")),
                     Err(error) => Err(error),
                 }
             }
@@ -3846,6 +3952,13 @@ async fn async_main() {
                 json,
                 path,
             } => commands::skill_catalog::audit_rule(id, verdict, json, path).await,
+            PolicyCommands::Stats {
+                days,
+                agent,
+                kind,
+                json,
+                path,
+            } => commands::policy::run_stats(path, days, agent, kind, json).await,
             PolicyCommands::Guard {
                 file,
                 path,
@@ -4684,6 +4797,7 @@ fn cli_command_name(cmd: &Option<Commands>) -> Option<String> {
         Some(Commands::Notes { .. }) => Some("project-memory".into()),
         Some(Commands::Artifact { .. }) => Some("artifact".into()),
         Some(Commands::Intel { .. }) => Some("intel".into()),
+        Some(Commands::Track { .. }) => Some("track".into()),
         Some(Commands::Recall { .. }) => Some("recall".into()),
         Some(Commands::History { .. }) => Some("history".into()),
         Some(Commands::CaptureGit { .. }) => Some("capture-git".into()),
@@ -5270,8 +5384,14 @@ pub enum ArtifactCommands {
         body: Option<String>,
         #[arg(long)]
         slug: Option<String>,
+        #[arg(
+            long = "attach",
+            value_name = "FILE",
+            help = "A file to attach (screenshot, HTML, data); repeat for more"
+        )]
+        attach: Vec<String>,
     },
-    /// A new version; the body is read from --body or stdin
+    /// A new version; the body is read from --body or stdin (kept when only attachments change)
     Update {
         slug: String,
         #[arg(long)]
@@ -5280,6 +5400,27 @@ pub enum ArtifactCommands {
         note: Option<String>,
         #[arg(long)]
         title: Option<String>,
+        #[arg(
+            long = "attach",
+            value_name = "FILE",
+            help = "A file to add or replace (same name); repeat for more"
+        )]
+        attach: Vec<String>,
+        #[arg(
+            long = "remove-attachment",
+            value_name = "NAME",
+            help = "An attachment the new version drops"
+        )]
+        remove_attachment: Vec<String>,
+    },
+    /// One attachment of a version: its hash, size and stored path; --out copies it
+    Attachment {
+        slug: String,
+        name: String,
+        #[arg(long)]
+        version: Option<u32>,
+        #[arg(long, value_name = "FILE")]
+        out: Option<String>,
     },
     /// Unified diff of two versions
     Diff {
@@ -5293,6 +5434,82 @@ pub enum ArtifactCommands {
     Restore { slug: String, version: u32 },
     /// Remove an artifact with every version
     Delete { slug: String },
+}
+
+/// `ax track`: the work tracker, as `ax_track`.
+#[derive(Subcommand, Debug, Clone)]
+pub enum TrackCommands {
+    /// One entity's snapshot with its age (pr:<repo>/<id>, wi:<project>/<id>, or pr:<id>)
+    Get {
+        key: String,
+        #[arg(
+            long,
+            help = "Say it is stale when fetched longer ago than this many minutes"
+        )]
+        max_age_min: Option<i64>,
+    },
+    /// One entity's events, newest first
+    History {
+        key: String,
+        #[arg(
+            long,
+            value_delimiter = ',',
+            help = "Only these event types (published,vote_changed,review_request_sent,…)"
+        )]
+        types: Vec<String>,
+        #[arg(long)]
+        limit: Option<i64>,
+    },
+    /// The tracked entities, most recently fetched first
+    List {
+        #[arg(long, help = "pr or wi")]
+        kind: Option<String>,
+        #[arg(long, help = "PR status or work item state")]
+        status: Option<String>,
+        #[arg(long, help = "Only own pull requests")]
+        own: bool,
+        #[arg(
+            long,
+            help = "Open, published PRs without approval waiting at least this many office hours"
+        )]
+        waiting_office_hours: Option<f64>,
+        #[arg(long, help = "Fetched longer ago than this many minutes")]
+        older_than_min: Option<i64>,
+        #[arg(long)]
+        limit: Option<i64>,
+    },
+    /// Store a snapshot (JSON from --snapshot or stdin); an unchanged field stores nothing
+    Put {
+        key: String,
+        #[arg(long)]
+        snapshot: Option<String>,
+        #[arg(long, help = "When it was fetched (RFC 3339, default now)")]
+        fetched_utc: Option<String>,
+    },
+    /// Record an own action: review_request_sent, reminder_sent, thread_replied, comment_posted, pr_published, commit_pushed, vote_cast, work_item_updated, note
+    Event {
+        key: String,
+        #[arg(value_name = "TYPE")]
+        kind: String,
+        #[arg(long)]
+        channel: Option<String>,
+        #[arg(long)]
+        post_id: Option<String>,
+        #[arg(long)]
+        thread_id: Option<String>,
+        #[arg(long)]
+        commit: Option<String>,
+        #[arg(long)]
+        vote: Option<i64>,
+        #[arg(long)]
+        reviewer: Option<String>,
+        #[arg(long)]
+        url: Option<String>,
+        #[arg(long)]
+        note: Option<String>,
+        #[arg(long, help = "When it happened (RFC 3339, default now)")]
+        at: Option<String>,
+    },
 }
 
 /// `ax intel`: project intelligence in `.ax/intel/`, as `ax_intel`.
@@ -5315,6 +5532,25 @@ pub enum IntelCommands {
     Proposals {
         #[arg(long, help = "pending (default), accepted, merged, dismissed or all")]
         status: Option<String>,
+        #[arg(
+            long,
+            help = "Only proposals of this origin: model, agent or session-state"
+        )]
+        origin: Option<String>,
+    },
+    /// Durable facts from every agent's session-state folders (checkpoints, plans, notes) as proposals
+    ScanSessions {
+        #[arg(
+            long,
+            help = "One vendor (claude, codex, cursor-cli, copilot-cli, cursor-ide, vscode-copilot, gemini); default all"
+        )]
+        vendor: Option<String>,
+        #[arg(long, help = "Report what would be proposed; store nothing")]
+        dry_run: bool,
+        #[arg(long, help = "Read unchanged files again")]
+        force: bool,
+        #[arg(long, help = "Import new chat turns first (as ax history import)")]
+        import_turns: bool,
     },
     /// Save a proposal as a memory (or merge it into the one it repeats)
     Accept { id: String },

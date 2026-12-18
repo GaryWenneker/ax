@@ -1554,6 +1554,51 @@ impl HistoryAsk {
 }
 
 /// The answer to a history question: text, and the same as JSON.
+/// The work tracker events of the project between two moments (ms), newest first.
+async fn tracker_events(
+    root: &Path,
+    since_ms: i64,
+    until_ms: i64,
+) -> Vec<crate::tracker::TrackEvent> {
+    let Ok(pool) = crate::project_store::open_project_pool(root).await else {
+        return Vec::new();
+    };
+    crate::tracker::events_between(&pool, root, since_ms, until_ms, 500)
+        .await
+        .unwrap_or_default()
+}
+
+/// The history of one tracked entity when `query` is a tracker key.
+async fn tracker_history(root: &Path, query: &str, limit: Option<usize>) -> Option<HistoryAnswer> {
+    let query = query.trim();
+    if !(query.starts_with("pr:") || query.starts_with("wi:")) || query.contains(' ') {
+        return None;
+    }
+    let key = crate::tracker::EntityKey::parse(query).ok()?;
+    let pool = crate::project_store::open_project_pool(root).await.ok()?;
+    let found = crate::tracker::history(&pool, root, &key, &[], limit.map(|l| l as i64))
+        .await
+        .ok()?;
+    let (text, value) = match found {
+        None => (
+            format!("{} is not tracked (ax_track put stores it).", key.text()),
+            serde_json::json!({ "entries": [], "count": 0, "tracker": [] }),
+        ),
+        Some((name, events)) => {
+            let lines: Vec<String> = events.iter().map(crate::tracker::event_line).collect();
+            (
+                if lines.is_empty() {
+                    format!("No events of {name}.")
+                } else {
+                    format!("History of {name}:\n{}", lines.join("\n"))
+                },
+                serde_json::json!({ "entries": [], "count": events.len(), "key": name, "tracker": events }),
+            )
+        }
+    };
+    Some(HistoryAnswer { text, value })
+}
+
 #[derive(Debug, Clone)]
 pub struct HistoryAnswer {
     pub text: String,
@@ -1609,6 +1654,15 @@ pub async fn answer_history(
             }
             value["remote"] = serde_json::json!(ax_memory::commit_show::repo_remote(root));
             let mut text = format_overview(&chats, &commits, since_ms, until_ms, true);
+            // Work tracker events of the period: pull requests and work items.
+            let tracked = tracker_events(root, since_ms, until_ms).await;
+            if !tracked.is_empty() {
+                text.push_str("\nTracked pull requests and work items:\n");
+                for e in tracked.iter().take(50) {
+                    text.push_str(&format!("- {}\n", crate::tracker::event_line(e)));
+                }
+                value["tracker"] = serde_json::to_value(&tracked).unwrap_or_default();
+            }
             // "Staat er iets over oplevering vandaag?": what was delivered, by feature, first.
             if ask.query.as_deref().is_some_and(asks_for_delivery) {
                 let place = root.to_path_buf();
@@ -1630,6 +1684,10 @@ pub async fn answer_history(
             since_ms,
             until_ms,
         } => {
+            // A tracker key (`pr:website/120876`, `wi:Platform/1145699`): its events.
+            if let Some(answer) = tracker_history(root, &query, ask.limit).await {
+                return Ok(answer);
+            }
             // A topic in words ("informatie over het animeren van de icons in de
             // sidebar") is searched by its content over every source; a path, a
             // symbol, an id or a filtered ask keeps the lookup by words below.

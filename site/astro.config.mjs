@@ -178,6 +178,7 @@ export default defineConfig({
 						{ label: 'Memory', slug: 'guides/memory' },
 						{ label: 'Project memory', slug: 'guides/project-memory' },
 						{ label: 'Project intelligence', slug: 'guides/project-intelligence' },
+						{ label: 'Work tracker', slug: 'guides/work-tracker' },
 						{ label: 'Import agent chats', slug: 'guides/import-chats' },
 						{ label: 'Semantic search', slug: 'guides/semantic-search' },
 						{ label: 'Offline memory', slug: 'guides/offline-memory' },

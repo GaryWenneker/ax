@@ -228,6 +228,75 @@ fn contract_head(path: &Path) -> Option<String> {
     Some(String::from_utf8_lossy(&head).into_owned())
 }
 
+/// What kind of contract the file at `path` is, by extension, name and (for
+/// YAML/JSON) the first [`SNIFF_BYTES`]. `None` for any other file.
+fn contract_kind(path: &Path) -> Option<ContractKind> {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    if ext == "proto" {
+        Some(ContractKind::Protobuf)
+    } else if ext == "graphql" || ext == "gql" {
+        Some(ContractKind::GraphQl)
+    } else if matches!(ext.as_str(), "yaml" | "yml" | "json")
+        && (name.contains("openapi")
+            || name.contains("swagger")
+            || name == "api.yaml"
+            || name == "api.yml"
+            || name == "api.json")
+    {
+        Some(ContractKind::OpenApi)
+    } else if matches!(ext.as_str(), "yaml" | "yml" | "json") {
+        // Content sniff for openapi key — cheap peek.
+        if let Some(head) = contract_head(path) {
+            if head.contains("openapi:")
+                || head.contains("\"openapi\"")
+                || head.contains("swagger:")
+                || head.contains("\"swagger\"")
+            {
+                Some(ContractKind::OpenApi)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    }
+}
+
+/// True when the file `rel_path` under `project_root` is a contract the
+/// contract pass indexes. A scoped sync runs the pass only for such a file, or
+/// for a file the index still holds contract nodes of.
+pub fn is_contract_file(project_root: &Path, rel_path: &str) -> bool {
+    may_be_contract_path(rel_path) && contract_kind(&project_root.join(rel_path)).is_some()
+}
+
+/// True when the index holds nodes the contract pass wrote for `rel_path`:
+/// an operation (`contract:…`) or the contract's `Doc` node.
+pub async fn indexed_as_contract(queries: &QueryBuilder, rel_path: &str) -> bool {
+    match queries.get_nodes_by_file(rel_path).await {
+        Ok(nodes) => nodes.iter().any(|n| {
+            n.id.starts_with("contract:")
+                || (n.id == format!("doc:{rel_path}")
+                    && ["OpenAPI:", "Protobuf:", "GraphQL:"]
+                        .iter()
+                        .any(|label| n.qualified_name.starts_with(label)))
+        }),
+        // Unknown: let the pass decide.
+        Err(_) => true,
+    }
+}
+
 fn scan_contract_files(project_root: &Path, exclude: &[String]) -> Vec<ScannedContract> {
     let exclude_matcher = crate::orchestrator::build_exclude_matcher(project_root, exclude);
     let walker = WalkBuilder::new(project_root)
@@ -257,47 +326,7 @@ fn scan_contract_files(project_root: &Path, exclude: &[String]) -> Vec<ScannedCo
         {
             continue;
         }
-        let name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-
-        let kind = if ext == "proto" {
-            Some(ContractKind::Protobuf)
-        } else if ext == "graphql" || ext == "gql" {
-            Some(ContractKind::GraphQl)
-        } else if matches!(ext.as_str(), "yaml" | "yml" | "json")
-            && (name.contains("openapi")
-                || name.contains("swagger")
-                || name == "api.yaml"
-                || name == "api.yml"
-                || name == "api.json")
-        {
-            Some(ContractKind::OpenApi)
-        } else if matches!(ext.as_str(), "yaml" | "yml" | "json") {
-            // Content sniff for openapi key — cheap peek.
-            if let Some(head) = contract_head(path) {
-                if head.contains("openapi:")
-                    || head.contains("\"openapi\"")
-                    || head.contains("swagger:")
-                    || head.contains("\"swagger\"")
-                {
-                    Some(ContractKind::OpenApi)
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-        } else {
-            None
-        };
+        let kind = contract_kind(path);
 
         if let Some(kind) = kind {
             out.push(ScannedContract {

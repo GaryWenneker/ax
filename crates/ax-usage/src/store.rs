@@ -127,6 +127,22 @@ CREATE TABLE IF NOT EXISTS ax_durable_task (
   updated_at INTEGER NOT NULL
 );
 
+-- Work tracker entities (pull requests, work items): each owns one durable
+-- conversation that holds its snapshot document and its events.
+CREATE TABLE IF NOT EXISTS ax_durable_entity (
+  project TEXT NOT NULL,
+  key TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  conversation TEXT NOT NULL,
+  fetched_ms INTEGER NOT NULL DEFAULT 0,
+  source_updated TEXT,
+  updated_ms INTEGER NOT NULL,
+  events INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (project, key)
+);
+CREATE INDEX IF NOT EXISTS idx_ax_durable_entity_kind ON ax_durable_entity(project, kind, fetched_ms);
+CREATE INDEX IF NOT EXISTS idx_ax_durable_entity_conv ON ax_durable_entity(conversation);
+
 CREATE TABLE IF NOT EXISTS ax_durable_hook (
   conversation_id TEXT NOT NULL,
   event TEXT NOT NULL,
@@ -226,7 +242,6 @@ CREATE INDEX IF NOT EXISTS idx_ax_session_updated
 -- each call's agent and title by session_id alone.
 CREATE INDEX IF NOT EXISTS idx_ax_session_session
   ON ax_session(session_id);
-
 CREATE TABLE IF NOT EXISTS rule_violation (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   project TEXT NOT NULL,
@@ -241,6 +256,9 @@ CREATE TABLE IF NOT EXISTS rule_violation (
 );
 CREATE INDEX IF NOT EXISTS idx_rule_violation_project ON rule_violation(project, rule, created_at);
 
+-- Sessions deleted on purpose (`ax sessions delete`). Registering, importing,
+-- listing and doctor skip these ids, so activity, turn memories or the next call
+-- of the chat cannot bring the session back. `ax sessions undelete` removes the row.
 CREATE TABLE IF NOT EXISTS ax_session_deleted (
   project_id TEXT NOT NULL,
   session_id TEXT NOT NULL,
@@ -400,6 +418,7 @@ const MIGRATION_DROP_TOKEN_USAGE: &str = "DROP TABLE IF EXISTS token_usage";
 /// Additive columns for older databases. A "duplicate column name" failure is
 /// expected and ignored; any other failure is an error.
 const MIGRATION_ADD_COLUMNS: &[&str] = &[
+    "ALTER TABLE preflight_quality_score ADD COLUMN items_json TEXT",
     "ALTER TABLE mcp_context_cache ADD COLUMN project TEXT",
     "ALTER TABLE mcp_call_log ADD COLUMN counterfactual_exact_files INTEGER",
     "ALTER TABLE agent_session_log ADD COLUMN session_output_tokens INTEGER",
@@ -528,7 +547,8 @@ fn schema_fingerprint() -> i32 {
     ]
     .into_iter()
     .chain(MIGRATION_ADD_COLUMNS.iter().copied())
-    .chain(CHAT_SEARCH_SCHEMA.iter().copied());
+    .chain(CHAT_SEARCH_SCHEMA.iter().copied())
+    .chain(crate::project_key::MIGRATION_PROJECT_KEYS.iter().copied());
     for part in parts {
         for byte in part.bytes().chain(std::iter::once(0)) {
             hash ^= u32::from(byte);
@@ -723,6 +743,15 @@ pub(crate) async fn open_pool_at(path: &std::path::Path) -> Result<SqlitePool, A
             .execute(&pool)
             .await
             .map_err(|e| AxError::Database(DatabaseError::new(format!("chat index: {e}"))))?;
+    }
+
+    // One project key per project: rows written with a plain Windows path
+    // (`C:\x`) join the verbatim form `project_scope` uses. Idempotent.
+    for stmt in crate::project_key::MIGRATION_PROJECT_KEYS {
+        sqlx::query(*stmt)
+            .execute(&pool)
+            .await
+            .map_err(|e| AxError::Database(DatabaseError::new(format!("project keys: {e}"))))?;
     }
 
     // Safe: `fingerprint` is an `i32` hash.
@@ -1014,6 +1043,54 @@ mod tests {
         };
         assert_eq!(run(path.clone()), 1);
         assert_eq!(run(path), 2);
+    }
+
+    #[tokio::test]
+    async fn verbatim_project_keys_are_migrated_once_and_idempotently() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("usage.db");
+        let pool = open_pool_at(&path).await.unwrap();
+        for project in [
+            r"\\?\C:\dev\site",
+            r"C:\dev\site",
+            r"\\?\UNC\srv\share\x",
+            r"\\srv\share\x",
+            "/u/x",
+        ] {
+            sqlx::query("INSERT INTO mcp_call_log(tool,project,response_chars,response_tokens_est,ok,created_at) VALUES ('t',?,1,1,1,1)")
+                .bind(project)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        // An older database: the next open runs the migration.
+        sqlx::query("PRAGMA user_version = 1")
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+        let read = |pool: SqlitePool| async move {
+            sqlx::query_scalar::<_, String>("SELECT project FROM mcp_call_log ORDER BY id")
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+        };
+        let want = vec![
+            r"\\?\C:\dev\site".to_string(),
+            r"\\?\C:\dev\site".to_string(),
+            r"\\?\UNC\srv\share\x".to_string(),
+            r"\\?\UNC\srv\share\x".to_string(),
+            "/u/x".to_string(),
+        ];
+        let pool = open_pool_at(&path).await.unwrap();
+        assert_eq!(read(pool.clone()).await, want);
+        sqlx::query("PRAGMA user_version = 1")
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+        let pool = open_pool_at(&path).await.unwrap();
+        assert_eq!(read(pool).await, want, "a second run changes nothing");
     }
 
     #[tokio::test]

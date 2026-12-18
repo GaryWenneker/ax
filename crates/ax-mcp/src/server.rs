@@ -700,7 +700,7 @@ async fn call_tool_and_wrap_as(
             args[crate::tools::TURNS_ARG] = json!(turns);
             args
         }
-        "ax_session" | "ax_durable" => with_chat(args, &conversation),
+        "ax_session" | "ax_durable" | "ax_track" => with_chat(args, &conversation),
         _ => args,
     };
     let reuse_root =
@@ -3620,7 +3620,9 @@ mod event_source_integration {
         sqlx::query_as(
             "SELECT tool, COALESCE(session_id, '') FROM mcp_call_log WHERE project = ? ORDER BY id",
         )
-        .bind(root.display().to_string())
+        .bind(ax_usage::project_key::project_key(
+            &root.display().to_string(),
+        ))
         .fetch_all(&pool().await)
         .await
         .unwrap_or_default()

@@ -51,6 +51,9 @@ pub fn topics_of(path: &Path, project_root: &Path, ax_home: Option<&Path>) -> Ve
         return match base {
             "ax.db" => vec!["graph", "memory"],
             "history.db" => vec!["history"],
+            // Touched after every work tracker write (the tracker's rows may
+            // live in the home usage database).
+            "tracker.stamp" => vec!["tracker", "history"],
             "settings.json" => vec!["settings"],
             _ => Vec::new(),
         };
@@ -201,6 +204,7 @@ mod tests {
         assert_eq!(t("/h/.ax/usage.db-shm"), Vec::<&str>::new());
         assert_eq!(t("/p/.ax/history.db-wal"), vec!["history"]);
         assert_eq!(t("/p/.ax/ax.db-wal"), vec!["graph", "memory"]);
+        assert_eq!(t("/p/.ax/tracker.stamp"), vec!["tracker", "history"]);
         assert_eq!(t("/p/.ax/memory/gary/budget.md"), vec!["memory"]);
         assert_eq!(t("/p/.agents/rules/slim.md"), vec!["policy"]);
         assert_eq!(t("/h/.ax/private_policy/agents/vlk-rfr.md"), vec!["policy"]);

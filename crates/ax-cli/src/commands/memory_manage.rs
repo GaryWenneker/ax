@@ -318,8 +318,40 @@ pub async fn run_sessions_recovery(
     .await
 }
 
+/// `ax sessions repair [--dry-run] [--close-stale] [--drop-dangling]`.
+pub async fn run_sessions_repair(
+    dry_run: bool,
+    close_stale: bool,
+    drop_dangling: bool,
+    json_out: bool,
+) -> Result<(), String> {
+    call(
+        "ax_sessions",
+        repair_params(dry_run, close_stale, drop_dangling),
+        json_out,
+    )
+    .await
+}
+
+fn repair_params(dry_run: bool, close_stale: bool, drop_dangling: bool) -> Value {
+    json!({
+        "action": "repair",
+        "dryRun": dry_run,
+        "closeStale": close_stale,
+        "dropDangling": drop_dangling,
+    })
+}
+
 #[cfg(test)]
 mod session_list_tests {
+    #[test]
+    fn repair_flags_reach_the_tool() {
+        assert_eq!(
+            super::repair_params(true, true, false),
+            serde_json::json!({"action": "repair", "dryRun": true, "closeStale": true, "dropDangling": false})
+        );
+    }
+
     use super::*;
 
     #[test]
