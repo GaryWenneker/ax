@@ -9,7 +9,7 @@ Policy > Rules lists every rule the connected Ax delivers to agents, with its le
 
 ## The list
 
-The counters show the total, how many are on, how many are critical and how many always apply. **Shared with you** groups rules by source (repository, global, servers). Filter by text or source.
+The counters show the total, how many are on, how many are critical and how many always apply. **Shared with you** is one closed line above the list, with its counts and conflicts; **Show shared rules** opens it. It groups rules by source (repository, global, servers). Filter by text or source.
 
 ![The Rules page with the list of rules](/screenshots/ax-admin-page-shared-rules.png)
 

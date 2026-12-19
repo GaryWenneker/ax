@@ -468,6 +468,10 @@ pub fn router(app: Arc<App>) -> Router {
             "/shared-sources",
             get(list_shared_sources).post(add_shared_source),
         )
+        .route(
+            "/shared-sources/suggestions",
+            get(shared_source_suggestions),
+        )
         .route("/shared-sources/{id}", delete(remove_shared_source))
         .route("/shared-sources/{id}/sync", post(sync_shared_source))
         .route("/folders", get(list_folders))
@@ -1457,6 +1461,18 @@ fn source_id(id: &str) -> Result<String, ApiError> {
         return Err(bad_request("Unknown shared location"));
     }
     Ok(id.to_string())
+}
+
+/// Synced drives and folders on this computer that look like a shared location,
+/// so the Sources blade can offer them instead of asking for a typed path.
+async fn shared_source_suggestions() -> Api {
+    let Some(home) = ax_utils::paths::home_dir() else {
+        return ok(json!({ "drives": [], "folders": [], "partial": false }));
+    };
+    let found = tokio::task::spawn_blocking(move || crate::shared_suggestions::suggest(&home))
+        .await
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "failed", e.to_string()))?;
+    ok(serde_json::to_value(found).unwrap_or(Value::Null))
 }
 
 async fn remove_shared_source(Path(id): Path<String>) -> Api {
