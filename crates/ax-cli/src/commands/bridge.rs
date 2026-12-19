@@ -86,6 +86,24 @@ pub enum BridgeCommand {
     },
     /// Read a v1 bridge root, mailbox folder or .zip; known messages are skipped
     Import { source: PathBuf },
+    /// Send this machine's new messages and receipts to your ax remote server
+    Push {
+        /// Remote MCP endpoint, e.g. https://host/mcp/<project> (default: AX_BRIDGE_REMOTE, else your ax mcp remote login)
+        #[arg(long, value_name = "URL")]
+        remote: Option<String>,
+        /// Environment variable that holds an API key for it (default: AX_BRIDGE_REMOTE_KEY, else the sign-in)
+        #[arg(long, value_name = "VAR")]
+        key_env: Option<String>,
+    },
+    /// Fetch the messages and receipts your ax remote server has that this machine has not
+    Pull {
+        /// Remote MCP endpoint, e.g. https://host/mcp/<project> (default: AX_BRIDGE_REMOTE, else your ax mcp remote login)
+        #[arg(long, value_name = "URL")]
+        remote: Option<String>,
+        /// Environment variable that holds an API key for it (default: AX_BRIDGE_REMOTE_KEY, else the sign-in)
+        #[arg(long, value_name = "VAR")]
+        key_env: Option<String>,
+    },
 }
 
 fn absolute(path: PathBuf) -> PathBuf {
@@ -181,25 +199,50 @@ fn to_call(command: BridgeCommand) -> Result<(&'static str, Value), String> {
             "import",
             json!({ "source": absolute(source).display().to_string() }),
         ),
+        BridgeCommand::Push { remote, key_env } => {
+            ("push", json!({ "remote": remote, "keyEnv": key_env }))
+        }
+        BridgeCommand::Pull { remote, key_env } => {
+            ("pull", json!({ "remote": remote, "keyEnv": key_env }))
+        }
     })
+}
+
+/// The ax session a CLI call writes from: `--session`, else `AX_SESSION`.
+fn cli_session(flag: Option<String>) -> Option<String> {
+    flag.or_else(|| std::env::var("AX_SESSION").ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 pub async fn run(
     command: BridgeCommand,
     json_out: bool,
     agent: Option<String>,
+    session: Option<String>,
 ) -> Result<(), String> {
     let (action, args) = to_call(command)?;
     let pool = ax_usage::open_pool().await.map_err(|e| e.to_string())?;
     let root = find_project_root(&current_dir());
-    let value = ops::run(
-        &pool,
-        action,
-        &args,
-        &Identity::cli(agent.as_deref()),
-        root.as_deref(),
-    )
-    .await?;
+    let value = if ops::REMOTE_ACTIONS.contains(&action) {
+        // The same function as ax_bridge push / pull.
+        ax_mcp::bridge_tool::transfer(
+            &pool,
+            action,
+            args["remote"].as_str(),
+            args["keyEnv"].as_str(),
+        )
+        .await?
+    } else {
+        ops::run(
+            &pool,
+            action,
+            &args,
+            &Identity::cli(agent.as_deref()).in_session(cli_session(session).as_deref()),
+            root.as_deref(),
+        )
+        .await?
+    };
     if json_out {
         println!(
             "{}",
@@ -210,7 +253,14 @@ pub async fn run(
     }
     let rejected = value["rejected"].as_array().map_or(0, Vec::len);
     if rejected > 0 {
-        return Err(format!("{rejected} file(s) rejected"));
+        return Err(format!(
+            "{rejected} {} rejected",
+            if ops::REMOTE_ACTIONS.contains(&action) {
+                "message(s) or receipt(s)"
+            } else {
+                "file(s)"
+            }
+        ));
     }
     Ok(())
 }

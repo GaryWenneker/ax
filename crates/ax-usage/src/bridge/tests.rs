@@ -12,6 +12,7 @@ fn who(name: &str) -> Identity {
     Identity {
         names: vec![name.to_string()],
         host: None,
+        session: None,
     }
 }
 

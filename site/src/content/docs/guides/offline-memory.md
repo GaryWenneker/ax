@@ -97,7 +97,12 @@ prefix an id you invent with `offline:`; never edit a published event; never
 put a credential in one. Supported types are memories (`memory.created`,
 `decision.recorded`, `lesson.learned`, `memory.updated`, `memory.deleted`),
 sessions and turns, specs and plans and their steps, working context and
-checkpoints, test results and errors.
+checkpoints, test results and errors, and [agent bridge](/guides/bridge/#offline-bridge-events)
+messages and receipts (`bridge.message`, `bridge.receipt`). A bridge event is
+imported once into the bridge store; an approval in one is refused, because only
+the user writes approvals, in AX Admin.
+
+![A bridge.message event in the offline spool, imported once](/screenshots/cli-bridge-offline.png)
 
 ## Recovery and troubleshooting
 

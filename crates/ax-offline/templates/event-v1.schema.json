@@ -21,7 +21,8 @@
         "turn.started", "turn.completed", "turn.failed",
         "spec.created", "spec.updated",
         "plan.created", "plan.updated", "plan.step.started", "plan.step.completed", "plan.step.failed", "plan.step.blocked", "plan.completed",
-        "context.updated", "context.checkpoint", "test.result", "error.recorded"
+        "context.updated", "context.checkpoint", "test.result", "error.recorded",
+        "bridge.message", "bridge.receipt"
       ]
     },
     "publication": { "enum": ["atomic", "marker"] },

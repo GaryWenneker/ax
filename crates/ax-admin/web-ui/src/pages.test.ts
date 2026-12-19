@@ -6,7 +6,7 @@ import { MODES, NAV_GROUPS, PAGES, firstRowAddress, hasAdminAccess, hashFor, mod
 const MANAGEMENT_TOOLS = [
   'ax_sync', 'ax_index', 'ax_policy_index', 'ax_files',
   'ax_cost', 'ax_tool_economics', 'ax_budget', 'ax_optimization_advice', 'ax_logs',
-  'ax_policy_manage', 'ax_sessions', 'ax_specs', 'ax_settings', 'ax_offline',
+  'ax_policy_manage', 'ax_sessions', 'ax_specs', 'ax_settings', 'ax_offline', 'ax_bridge_admin',
 ];
 const tool = (name: string, admin = false) => ({ name, admin });
 
@@ -220,4 +220,11 @@ test('G.1: Offline & recovery is a System page of the memory pillar, for an admi
   assert.equal(page?.section, 'memory');
   assert.equal(hashFor('system-offline'), '#/system/offline');
   assert.equal(routeFromHash('#/system/offline', visiblePages(['ax_offline'])).page, 'system-offline');
+});
+
+test('ax.bridge v2: the Agent bridge page needs ax_bridge_admin, which only an admin sign-in lists', () => {
+  assert.ok(!visiblePages(CONTEXT, 'hardcore').some((p) => p.id === 'activity-bridge'));
+  const pages = visiblePages([...CONTEXT, 'ax_bridge_admin'], 'pro');
+  assert.ok(pages.some((p) => p.id === 'activity-bridge'));
+  assert.deepEqual(routeFromHash('#/activity/bridge/T-003', pages), { page: 'activity-bridge', item: 'T-003' });
 });

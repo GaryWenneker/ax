@@ -6,7 +6,7 @@
  * A step is { args } (an ax command), { file, write? } (a file shown as `cat`), { setup } or
  * { args, dir } (an ax command in another folder under the temp work folder).
  */
-import { cpSync, mkdirSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 
@@ -151,6 +151,43 @@ export function docShots({ path, work, project, repo }) {
       ],
     },
     run('cli-bridge-schema.png', 'ax tool ax_bridge --schema', ['tool', 'ax_bridge', '--schema'], { show: 40 }),
+    // ax.bridge v2 (guides/bridge.md): a session's durable task, push and pull, offline events.
+    {
+      name: 'cli-bridge-session.png', title: 'ax bridge send --session: the accepted task becomes a durable task',
+      steps: [
+        { args: ['bridge', 'send', '--agent', 'copilot', '--session', 'axs_copilot_docs', '--to', 'claude', '--type', 'task.request', '--payload', '{"task_id":"T-020","title":"Charge interest in cents","goal":"No float money","acceptance_criteria":["cargo test interest"],"autonomy":"propose"}'], quiet: true },
+        { args: ['bridge', 'send', '--agent', 'claude', '--session', 'axs_claude_docs', '--to', 'copilot', '--type', 'task.accept', '--payload', '{"task_id":"T-020"}'] },
+        { args: ['bridge', 'send', '--agent', 'claude', '--session', 'axs_claude_docs', '--to', 'copilot', '--type', 'task.result', '--payload', '{"task_id":"T-020","status":"done","summary":"Interest is charged in cents","evidence":[{"kind":"test","ref":"cargo test interest","result":"4 passed"}]}'] },
+      ],
+    },
+    {
+      name: 'cli-bridge-push.png', title: 'ax bridge push: new messages and receipts to the ax remote server',
+      steps: [
+        { setup: () => bridgeServer(path, work, project) },
+        { sh: ['sh', '-c', `sh ${path.join(work, 'bridge-server', 'start.sh')}`], shown: '', quiet: true },
+        { sh: ['sh', '-c', 'AX_KEY=$(cat ../bridge-server/key) ax bridge push --remote http://127.0.0.1:47311/projects/billing/mcp --key-env AX_KEY'], shown: 'ax bridge push --remote http://127.0.0.1:47311/projects/billing/mcp --key-env AX_KEY' },
+        { sh: ['sh', '-c', 'AX_KEY=$(cat ../bridge-server/key) ax bridge push --remote http://127.0.0.1:47311/projects/billing/mcp --key-env AX_KEY'], shown: 'ax bridge push --remote http://127.0.0.1:47311/projects/billing/mcp --key-env AX_KEY' },
+      ],
+    },
+    {
+      name: 'cli-bridge-pull.png', title: 'ax bridge pull on the other machine: stored as remote, approvals never counted',
+      steps: [
+        { sh: ['sh', '-c', 'AX_USAGE_DB="$PWD/../laptop.db" AX_KEY=$(cat ../bridge-server/key) ax bridge pull --remote http://127.0.0.1:47311/projects/billing/mcp --key-env AX_KEY'], shown: 'ax bridge pull --remote http://127.0.0.1:47311/projects/billing/mcp --key-env AX_KEY' },
+        { sh: ['sh', '-c', 'AX_USAGE_DB="$PWD/../laptop.db" ax bridge tasks'], shown: 'ax bridge tasks' },
+        { sh: ['sh', '-c', 'kill $(cat ../bridge-server/pid) 2>/dev/null; true'], shown: '', quiet: true },
+      ],
+    },
+    run('cli-bridge-no-remote.png', 'ax bridge push without an ax remote server', ['bridge', 'push'], { check: false }),
+    {
+      name: 'cli-bridge-offline.png', title: 'A bridge.message offline event, imported once',
+      steps: [
+        { args: ['offline', 'status'], quiet: true },
+        { setup: () => offlineBridgeEvent(path, project) },
+        { sh: ['sh', '-c', 'cat .ax/offline/pending/7f1d2c3b-0a4e-4b6f-9c1d-5e2f3a4b5c6d.json'], shown: 'cat .ax/offline/pending/7f1d2c3b-….json' },
+        { args: ['offline', 'sync'] },
+        { args: ['bridge', 'thread', 'T-021'] },
+      ],
+    },
     // Sessions (admin/memory-sessions.md): what a clean-up would change, without changing it.
     run('cli-sessions-repair-dry-run.png', 'ax sessions repair --dry-run', ['sessions', 'repair', '--dry-run', '--close-stale', '--drop-dangling'], { show: 24 }),
     // Agents (guides/remote-admin.md): agents found in Copilot's folders, imported into ax on a dry run.
@@ -162,6 +199,52 @@ export function docShots({ path, work, project, repo }) {
       ],
     },
   ];
+}
+
+/**
+ * An ax remote server for push and pull on a fixed port, in the temp work folder: its own usage
+ * database (the server's machine), an API key with the write grant for the sample project.
+ */
+function bridgeServer(path, work, project) {
+  const dir = path.join(work, 'bridge-server');
+  mkdirSync(dir, { recursive: true });
+  const key = `docs-bridge-${createHash('sha256').update(work).digest('hex').slice(0, 24)}`;
+  writeFileSync(path.join(dir, 'key'), key);
+  writeFileSync(path.join(dir, 'remote-mcp.json'), JSON.stringify({
+    public_url: 'https://ax.example.test',
+    oauth: { built_in: true, issuer: 'https://ax.example.test/oauth', jwks_uri: 'https://ax.example.test/oauth/jwks' },
+    projects: [{ id: 'billing', root: project, subjects: ['owner'] }],
+    api_keys: [{ id: 'laptop', sha256: createHash('sha256').update(key).digest('hex'), projects: ['billing'], write: true }],
+  }, null, 2));
+  writeFileSync(path.join(dir, 'start.sh'), [
+    `cd ${JSON.stringify(dir)}`,
+    'AX_USAGE_DB="$PWD/server.db" nohup ax mcp remote serve --config remote-mcp.json --port 47311 > server.log 2>&1 &',
+    'echo $! > pid',
+    'for i in $(seq 1 100); do grep -q 47311 server.log 2>/dev/null && exit 0; sleep 0.2; done',
+    'cat server.log; exit 1',
+    '',
+  ].join('\n'));
+}
+
+/** A bridge.message event in the offline spool, as an agent writes it when ax cannot be reached. */
+function offlineBridgeEvent(path, project) {
+  const dir = path.join(project, '.ax', 'offline');
+  let projectId = 'offline:unresolved-project';
+  try { projectId = JSON.parse(readFileSync(path.join(dir, 'manifest.json'), 'utf8')).project_id || projectId; } catch { /* unresolved */ }
+  const id = '7f1d2c3b-0a4e-4b6f-9c1d-5e2f3a4b5c6d';
+  const event = {
+    protocol: 'ax.offline', schema_version: 1, event_id: id, event_type: 'bridge.message', publication: 'marker',
+    created_at: '2026-12-19T09:10:00Z', project_id: projectId, stream_id: 'offline:codex-7f1d', sequence: 0,
+    source: { agent: 'codex', transport: 'offline', reason: 'mcp_and_cli_unavailable' },
+    payload: {
+      protocol: 'ax.bridge', schema_version: 1, message_id: 'codex-20261219T091000Z-of01', thread_id: 'T-021',
+      created_at: '2026-12-19T09:10:00Z', from: { agent: 'codex' }, to: { agent: 'claude' }, type: 'task.request', priority: 'P2',
+      payload: { task_id: 'T-021', title: 'Review the interest rounding', goal: 'A second pair of eyes', acceptance_criteria: ['review posted'], autonomy: 'propose' },
+    },
+  };
+  mkdirSync(path.join(dir, 'pending'), { recursive: true });
+  writeFileSync(path.join(dir, 'pending', `${id}.json`), `${JSON.stringify(event, null, 2)}\n`);
+  writeFileSync(path.join(dir, 'pending', `${id}.ready.json`), JSON.stringify({ protocol: 'ax.offline.ready', schema_version: 1, event_id: id }));
 }
 
 /** A small v1 bridge folder: three agents, a finding, a task that needs approval and its approval. */

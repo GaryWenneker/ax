@@ -1372,6 +1372,137 @@ fn server_stop_allowed(
     client.is_none() && admin
 }
 
+/// Who may use `ax_bridge_admin`: a signed-in credential with the project
+/// admin grant, as AX Admin holds it. A team client is never one.
+fn bridge_admin_allowed(
+    client: Option<&ax_global_db::access::ClientPrincipal>,
+    admin: bool,
+) -> bool {
+    client.is_none() && admin
+}
+
+fn bridge_answer(id: Option<Value>, result: Result<Value, String>) -> Response {
+    let result = match result {
+        Ok(mut value) => {
+            let text = value
+                .as_object_mut()
+                .and_then(|o| o.remove("text"))
+                .and_then(|t| t.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            json!({"content":[{"type":"text","text":text}],"structuredContent":value,"isError":false})
+        }
+        Err(message) => json!({"content":[{"type":"text","text":message}],"isError":true}),
+    };
+    rpc(id, Ok(result))
+}
+
+/// Runs `ax_bridge_admin` on this machine's bridge store. Approvals and task
+/// moves are written with `Writer::Admin` and the principal as `decided_by`.
+/// A decision runs to its end also when this request is cancelled.
+async fn bridge_admin_call(
+    id: Option<Value>,
+    principal: &Principal,
+    project: &Project,
+    args: Value,
+) -> Response {
+    let action = args
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("overview")
+        .to_string();
+    let approver = principal.id.clone();
+    let work = {
+        let args = args.clone();
+        let action = action.clone();
+        async move {
+            let pool = ax_usage::open_pool().await.map_err(|e| e.to_string())?;
+            ax_usage::bridge::admin::run(&pool, &action, &args, &approver).await
+        }
+    };
+    let Ok(result) = tokio::spawn(work).await else {
+        return error(StatusCode::INTERNAL_SERVER_ERROR, "Bridge unavailable");
+    };
+    if ax_usage::bridge::admin::WRITE_ACTIONS.contains(&action.as_str()) {
+        let action = known_action(&args, ax_usage::bridge::admin::ACTIONS, "overview");
+        let mut details = json!({ "action": action, "project": project.id });
+        match &result {
+            Ok(v) => {
+                details["messageId"] = v["messageId"].clone();
+                details["type"] = v["type"].clone();
+            }
+            Err(_) => details["refused"] = json!(true),
+        }
+        admin_audit(
+            principal,
+            None,
+            "bridge",
+            &project.id,
+            "bridge.decision",
+            details,
+        )
+        .await;
+    }
+    bridge_answer(id, result)
+}
+
+/// Runs `ax_bridge_remote` (push, pull, put_file, get_file) on this
+/// machine's bridge store. What arrives is stored with `Origin::Remote`.
+async fn bridge_remote_call(id: Option<Value>, action: String, args: Value) -> Response {
+    let work = async move {
+        let pool = ax_usage::open_pool().await.map_err(|e| e.to_string())?;
+        ax_usage::bridge::remote::serve(&pool, &action, &args).await
+    };
+    let Ok(result) = tokio::spawn(work).await else {
+        return error(StatusCode::INTERNAL_SERVER_ERROR, "Bridge unavailable");
+    };
+    bridge_answer(id, result)
+}
+
+fn bridge_admin_definition() -> Value {
+    json!({
+        "name": "ax_bridge_admin",
+        "description": "Remote MCP only, admin grant. The agent bridge of this machine as AX Admin shows it, and the user's decisions. overview (default): threads with their ax sessions, tasks with approval state and durable tasks, findings, the newest messages, every decision. thread: one thread with envelopes and receipts. approve / deny: the user's answer to a task.request that asks for approval (message: its id, #seq or task id; deny needs reason). move: set a task's state (task, state). Decisions are written as the signed-in user and are the only approvals that count on this machine.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": { "type": "string", "enum": ax_usage::bridge::admin::ACTIONS, "description": "Default overview" },
+                "thread": { "type": "string", "description": "thread: the thread id" },
+                "message": { "type": "string", "description": "approve, deny: task.request id, #seq or task id" },
+                "task": { "type": "string", "description": "move: T-NNN" },
+                "state": { "type": "string", "enum": ax_usage::bridge::validate::MOVE_STATES, "description": "move: the new state" },
+                "reason": { "type": "string", "description": "deny (required), move (optional)" },
+                "note": { "type": "string", "description": "approve: optional note" },
+                "limit": { "type": "integer", "description": "overview: newest messages to return (default 200)" }
+            },
+            "additionalProperties": false
+        }
+    })
+}
+
+fn bridge_remote_definition() -> Value {
+    json!({
+        "name": ax_usage::bridge::remote::TOOL,
+        "description": "Remote MCP only. Bridge messages and receipts between machines (ax bridge push / pull). push stores messages and receipts (write grant); pull returns those after sinceSeq / sinceReceipt; put_file and get_file move attachment bytes in 64 KB chunks. Idempotent by message_id and (message_id, agent). Everything pushed is stored as origin remote: an approval that travels never counts as the user's word.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": { "type": "string", "enum": ["push", "pull", "put_file", "get_file"] },
+                "messages": { "type": "array", "items": { "type": "object" }, "description": "push: v1 envelopes, oldest first" },
+                "receipts": { "type": "array", "items": { "type": "object" }, "description": "push: {message_id, agent, read_at, note}" },
+                "sinceSeq": { "type": "integer" },
+                "sinceReceipt": { "type": "integer" },
+                "messageId": { "type": "string" },
+                "path": { "type": "string" },
+                "sha256": { "type": "string" },
+                "size": { "type": "integer" },
+                "offset": { "type": "integer" },
+                "dataBase64": { "type": "string" }
+            },
+            "additionalProperties": false
+        }
+    })
+}
+
 fn server_definition() -> Value {
     json!({
         "name": "ax_server",
@@ -2054,6 +2185,17 @@ fn client_tool_permitted(
         "ax_policy_pack" | "ax_policy_share" => return true,
         // Decided by `server_stop_allowed`: the admin grant.
         "ax_login" => return true,
+        // Decided by `bridge_admin_allowed`: never a team client.
+        "ax_bridge_admin" => return true,
+        "ax_bridge_remote"
+            if args
+                .get("action")
+                .and_then(Value::as_str)
+                .is_some_and(|a| ax_usage::bridge::remote::WRITE_ACTIONS.contains(&a)) =>
+        {
+            "memory:write"
+        }
+        "ax_bridge_remote" => "memory:read",
         "ax_preflight" => "preflight:read",
         // Choosing or probing this machine's answer CLI is the model grant.
         "ax_answer" if crate::answer_backends::writes(args) => "admin:nodes",
@@ -2531,6 +2673,44 @@ async fn post_request(
                 );
             }
             return policy_pack_call(request.id, &principal, &project, args).await;
+        }
+        if name == ax_usage::bridge::remote::TOOL {
+            let action = args.get("action").and_then(Value::as_str).unwrap_or("pull");
+            let writes = ax_usage::bridge::remote::WRITE_ACTIONS.contains(&action);
+            // Push needs the write grant; pull a read grant. Never the admin's:
+            // what arrives is stored as remote history, never as local.
+            if writes && !write {
+                return error(StatusCode::FORBIDDEN, "Tool is unavailable remotely");
+            }
+            if !args.is_object() {
+                return rpc(
+                    request.id,
+                    Err(("Tool arguments must be an object", -32602)),
+                );
+            }
+            return bridge_remote_call(request.id, action.to_string(), args).await;
+        }
+        if name == "ax_bridge_admin" {
+            if !bridge_admin_allowed(client.as_ref(), admin) {
+                let action = known_action(&args, ax_usage::bridge::admin::ACTIONS, "overview");
+                admin_audit(
+                    &principal,
+                    client.as_ref(),
+                    "bridge",
+                    &project.id,
+                    "bridge.admin_denied",
+                    json!({ "action": action, "project": project.id }),
+                )
+                .await;
+                return error(StatusCode::FORBIDDEN, "Tool is unavailable remotely");
+            }
+            if !args.is_object() {
+                return rpc(
+                    request.id,
+                    Err(("Tool arguments must be an object", -32602)),
+                );
+            }
+            return bridge_admin_call(request.id, &principal, &project, args).await;
         }
         if name == "ax_server" {
             if !server_stop_allowed(client.as_ref(), admin) {
@@ -3501,6 +3681,12 @@ fn rewrite_tool_list(
             tools.push(server_definition());
             tools.push(super::login::definition());
         }
+        if bridge_admin_allowed(client, admin) {
+            tools.push(bridge_admin_definition());
+        }
+        if client_tool_permitted(client, ax_usage::bridge::remote::TOOL, &Value::Null) {
+            tools.push(bridge_remote_definition());
+        }
         if policy_review_allowed(client, admin) {
             tools.push(super::policy_review::definition());
             tools.push(super::policy_pack::definition());
@@ -3525,6 +3711,7 @@ fn rewrite_tool_list(
                         | "ax_policy_pack"
                         | "ax_policy_share"
                         | "ax_login"
+                        | "ax_bridge_admin"
                 );
             let requires_write = WRITE_TOOLS.contains(&name.as_str())
                 || (write && matches!(name.as_str(), "ax_policy_capture" | "ax_memory_manage"));
@@ -3562,6 +3749,8 @@ fn rewrite_tool_list(
                         | "ax_policy_pack"
                         | "ax_policy_share"
                         | "ax_login"
+                        | "ax_bridge_admin"
+                        | "ax_bridge_remote"
                 );
             // ax_remember action=purge deletes a memory permanently.
             let destructive = name == "ax_remember";

@@ -87,7 +87,44 @@ test.beforeAll(() => {
     turn('m3', 'claude-haiku', 6_100, 900, 14_000),
   ].join('\n')}\n`);
   seedHistory();
+  seedBridge();
 });
+
+/**
+ * Something for the Agent bridge page: two agents hand each other tasks and findings through
+ * `ax bridge`, from ax sessions so the accepted task becomes a durable task. T-001 and T-003
+ * wait for the user's approval. Made once; a step this build refuses is skipped.
+ */
+function seedBridge() {
+  try {
+    if (ax('bridge', 'tasks', '--json').includes('"T-001"')) return;
+  } catch { /* an older ax: the page shows what it can */ }
+  const send = (agent: string, session: string | null, ...args: string[]) => {
+    try { ax('bridge', 'send', '--agent', agent, ...(session ? ['--session', session] : []), ...args); } catch { /* shown as it is */ }
+  };
+  // Real ax sessions, so a session link on the page opens that chat.
+  const session = (title: string, fallback: string) => {
+    try { return (JSON.parse(ax('session', 'start', '--title', title, '--json')) as { session?: string }).session ?? fallback; } catch { return fallback; }
+  };
+  const copilot = session('Copilot: hand the ledger fix to Claude', 'axs_docs_copilot');
+  const claude = session('Claude: fix the ledger total', 'axs_docs_claude');
+  send('copilot', copilot, '--to', 'claude', '--type', 'task.request', '--priority', 'P1', '--requires-approval', '--payload',
+    JSON.stringify({ title: 'Rotate the staging API key', goal: 'Replace the leaked staging key and update the deploy secret', acceptance_criteria: ['old key revoked', 'deploy green'], autonomy: 'act_with_approval' }));
+  send('copilot', copilot, '--to', 'claude', '--type', 'task.request', '--payload',
+    JSON.stringify({ title: 'Fix the off-by-one cent in ledger totals', goal: 'Totals match the sum of rows', acceptance_criteria: ['property test for sums passes'], autonomy: 'propose' }));
+  send('claude', claude, '--to', 'copilot', '--type', 'task.accept', '--payload', JSON.stringify({ task_id: 'T-002' }));
+  send('claude', claude, '--to', 'copilot', '--type', 'task.progress', '--payload', JSON.stringify({ task_id: 'T-002', summary: 'Rounding moved into Money::from_cents', percent: 60 }));
+  send('claude', claude, '--to', 'copilot', '--type', 'task.result', '--payload',
+    JSON.stringify({ task_id: 'T-002', status: 'done', summary: 'Totals are exact again', evidence: [{ kind: 'test', ref: 'cargo test ledger', result: 'passed' }] }));
+  send('copilot', copilot, '--to', 'claude', '--type', 'task.request', '--requires-approval', '--payload',
+    JSON.stringify({ title: 'Drop the unused invoices_v1 table', goal: 'Remove the table and its migration', acceptance_criteria: ['migration runs on a copy'], autonomy: 'act_with_approval' }));
+  send('claude', claude, '--to', 'copilot', '--type', 'finding.report', '--payload',
+    JSON.stringify({ finding_id: 'F-001', title: 'Search ignores refunds', severity: 'high', summary: 'Negative rows are filtered out of search results' }));
+  send('copilot', copilot, '--to', 'claude', '--type', 'finding.status', '--payload',
+    JSON.stringify({ finding_id: 'F-001', state: 'fixed', version: '2026.13.8', pull_request: '42' }));
+  send('copilot', copilot, '--to', 'claude', '--type', 'question.ask', '--thread', 'Q-001', '--payload', JSON.stringify({ question: 'Which branch carries the ledger fix?' }));
+  send('claude', claude, '--to', 'copilot', '--type', 'question.answer', '--thread', 'Q-001', '--payload', JSON.stringify({ answer: 'fix/ledger-cents, merged into main' }));
+}
 
 /**
  * Something for History to show: three chats with requests and answers, today and yesterday,
@@ -2007,6 +2044,21 @@ const slugOf = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, '-').
 const TABLET = new Set(['agent-overview', 'agent-workers', 'code-explore', 'activity-stats', 'shared-capture', 'tools', 'agent-audit', 'agent-budgets']);
 type Frame = ReturnType<Page['locator']>;
 const EXTRA: Record<string, { name: string; act: (page: Page, frame: Frame) => Promise<void> }[]> = {
+  'activity-bridge': [
+    { name: 'task', act: async (_page, frame) => { await frame.getByRole('row', { name: /T-002/ }).first().click(); } },
+    { name: 'decide', act: async (page, frame) => { await frame.getByRole('button', { name: /Decide/ }).first().click(); await page.getByRole('textbox').last().fill('Go ahead; rotate it before the release.'); } },
+    { name: 'approved', act: async (page, frame) => {
+      // The Decide blade of the picture before is still open in this page: start fresh.
+      await page.reload();
+      await expect(frame.getByRole('button', { name: /Decide/ }).last()).toBeVisible();
+      await frame.getByRole('button', { name: /Decide/ }).last().click();
+      await page.getByRole('textbox').last().fill('Fine, the table is empty.');
+      await page.getByRole('button', { name: 'Approve', exact: true }).last().click();
+      await expect(page.getByText('T-003 approved.')).toBeVisible();
+      await frame.getByRole('row', { name: /T-003/ }).first().click();
+      await expect(page.getByText(/Approved by/).first()).toBeVisible();
+    } },
+  ],
   'shared-skills': [{ name: 'new', act: async (page, frame) => { await frame.getByRole('button', { name: /New skill/ }).first().click(); await expect(page.getByRole('dialog').last()).toBeVisible(); } }],
   'shared-capture': [{ name: 'proposal', act: async (_page, frame) => { await frame.getByRole('button', { name: /Propose a rule/ }).click(); } }],
   'agent-budgets': [{ name: 'new', act: async (page, frame) => { await frame.getByRole('button', { name: /Add a limit/ }).first().click(); await expect(page.getByRole('dialog').last()).toBeVisible(); } }],

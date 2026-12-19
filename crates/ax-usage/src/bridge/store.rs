@@ -50,6 +50,35 @@ pub(crate) const SCHEMA: &[&str] = &[
   record TEXT NOT NULL,
   updated_at_ms INTEGER NOT NULL
 )",
+    // The ax sessions that wrote in a thread, per agent: History links to them.
+    "CREATE TABLE IF NOT EXISTS ax_bridge_session (
+  thread_id TEXT NOT NULL,
+  agent TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  project_root TEXT,
+  first_seq INTEGER NOT NULL,
+  PRIMARY KEY (thread_id, agent, session_id)
+)",
+    // A bridge task and the durable task that follows it in the assignee's session.
+    "CREATE TABLE IF NOT EXISTS ax_bridge_task_link (
+  task_id TEXT NOT NULL,
+  agent TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  project_root TEXT NOT NULL,
+  durable_task TEXT NOT NULL,
+  state TEXT NOT NULL,
+  updated_at_ms INTEGER NOT NULL,
+  PRIMARY KEY (task_id, agent)
+)",
+    // How far push and pull got, per remote server (message seq and receipt rowid).
+    "CREATE TABLE IF NOT EXISTS ax_bridge_remote_cursor (
+  remote TEXT PRIMARY KEY,
+  pushed_seq INTEGER NOT NULL DEFAULT 0,
+  pushed_receipt INTEGER NOT NULL DEFAULT 0,
+  pulled_seq INTEGER NOT NULL DEFAULT 0,
+  pulled_receipt INTEGER NOT NULL DEFAULT 0,
+  updated_at_ms INTEGER NOT NULL
+)",
     "CREATE TRIGGER IF NOT EXISTS ax_bridge_message_append_only_u BEFORE UPDATE ON ax_bridge_message BEGIN SELECT RAISE(ABORT, 'ax_bridge_message is append-only'); END",
     "CREATE TRIGGER IF NOT EXISTS ax_bridge_message_append_only_d BEFORE DELETE ON ax_bridge_message BEGIN SELECT RAISE(ABORT, 'ax_bridge_message is append-only'); END",
     "CREATE TRIGGER IF NOT EXISTS ax_bridge_receipt_append_only_u BEFORE UPDATE ON ax_bridge_receipt BEGIN SELECT RAISE(ABORT, 'ax_bridge_receipt is append-only'); END",
@@ -78,7 +107,17 @@ impl Origin {
     }
 }
 
-/// Who asks for the write; decides which types may be written.
+/// Who asks for the write; decides which types may be written and where the
+/// row may say it came from.
+///
+/// | writer | origins | user-only types |
+/// |---|---|---|
+/// | `Agent` | local, import | refused |
+/// | `Admin` | local | written |
+/// | `Transfer` | import, remote | kept as history, never local |
+///
+/// So an approval with `origin = local` can only have been written by
+/// `Writer::Admin`: that is the one approval that counts as the user's word.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Writer {
     /// An agent through `ax bridge` or `ax_bridge`: never a user-only type.
@@ -88,6 +127,36 @@ pub enum Writer {
     Admin,
     /// An import or a pull: history as it was written elsewhere.
     Transfer,
+}
+
+impl Writer {
+    /// Whether this writer may store a row with `origin`.
+    pub fn allows(self, origin: Origin) -> bool {
+        matches!(
+            (self, origin),
+            (Writer::Agent, Origin::Local | Origin::Import)
+                | (Writer::Admin, Origin::Local)
+                | (Writer::Transfer, Origin::Import | Origin::Remote)
+        )
+    }
+}
+
+fn origin_refusal(writer: Writer, origin: Origin) -> String {
+    format!(
+        "a {} write cannot be stored with origin {}",
+        match writer {
+            Writer::Agent => "agent",
+            Writer::Admin => "AX Admin",
+            Writer::Transfer => "transfer",
+        },
+        origin.as_str()
+    )
+}
+
+/// Whether a stored approval or task move is the user's own word: written on
+/// this machine, which only `Writer::Admin` can do (see [`Writer`]).
+pub fn counts_as_user(m: &Stored) -> bool {
+    m.origin == Origin::Local.as_str() && USER_ONLY_TYPES.contains(&m.kind())
 }
 
 /// The refusal for a user-only type written by an agent.
@@ -215,6 +284,9 @@ pub async fn insert_message(
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
+    if !writer.allows(origin) {
+        return Err(origin_refusal(writer, origin));
+    }
     if writer == Writer::Agent && USER_ONLY_TYPES.contains(&kind.as_str()) {
         return Err(refusal(&kind));
     }
@@ -476,4 +548,238 @@ pub async fn last_seq(pool: &SqlitePool) -> Result<i64, String> {
         .fetch_one(pool)
         .await
         .map_err(db)
+}
+
+/// One receipt with its store position (`rowid`), for push and pull.
+#[derive(Clone, Debug, Serialize)]
+pub struct NumberedReceipt {
+    pub pos: i64,
+    #[serde(flatten)]
+    pub receipt: Receipt,
+}
+
+/// Receipts after store position `after`, oldest first.
+pub async fn receipts_after(
+    pool: &SqlitePool,
+    after: i64,
+    limit: i64,
+) -> Result<Vec<NumberedReceipt>, String> {
+    let rows = sqlx::query(
+        "SELECT rowid AS pos, message_id, agent, read_at, note FROM ax_bridge_receipt
+         WHERE rowid > ?1 ORDER BY rowid LIMIT ?2",
+    )
+    .bind(after)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+    .map_err(db)?;
+    Ok(rows
+        .iter()
+        .map(|r| NumberedReceipt {
+            pos: r.get("pos"),
+            receipt: Receipt {
+                message_id: r.get("message_id"),
+                agent: r.get("agent"),
+                read_at: r.get("read_at"),
+                note: r.get("note"),
+            },
+        })
+        .collect())
+}
+
+/// The highest receipt position (0 when there is none).
+pub async fn last_receipt_pos(pool: &SqlitePool) -> Result<i64, String> {
+    sqlx::query_scalar("SELECT COALESCE(MAX(rowid), 0) FROM ax_bridge_receipt")
+        .fetch_one(pool)
+        .await
+        .map_err(db)
+}
+
+/// Records that `agent` wrote in `thread` from ax session `session`.
+pub async fn record_session(
+    pool: &SqlitePool,
+    thread: &str,
+    agent: &str,
+    session: &str,
+    project_root: Option<&str>,
+    seq: i64,
+) -> Result<(), String> {
+    sqlx::query(
+        "INSERT OR IGNORE INTO ax_bridge_session (thread_id, agent, session_id, project_root, first_seq)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+    )
+    .bind(thread)
+    .bind(agent)
+    .bind(session)
+    .bind(project_root)
+    .bind(seq)
+    .execute(pool)
+    .await
+    .map_err(db)?;
+    Ok(())
+}
+
+/// One ax session that wrote in a thread.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadSession {
+    pub thread_id: String,
+    pub agent: String,
+    pub session_id: String,
+    pub project_root: Option<String>,
+    pub first_seq: i64,
+}
+
+/// The sessions of one thread, or of every thread.
+pub async fn thread_sessions(
+    pool: &SqlitePool,
+    thread: Option<&str>,
+) -> Result<Vec<ThreadSession>, String> {
+    let rows = sqlx::query(
+        "SELECT thread_id, agent, session_id, project_root, first_seq FROM ax_bridge_session
+         WHERE ?1 IS NULL OR thread_id = ?1 ORDER BY thread_id, first_seq",
+    )
+    .bind(thread)
+    .fetch_all(pool)
+    .await
+    .map_err(db)?;
+    Ok(rows
+        .iter()
+        .map(|r| ThreadSession {
+            thread_id: r.get("thread_id"),
+            agent: r.get("agent"),
+            session_id: r.get("session_id"),
+            project_root: r.get("project_root"),
+            first_seq: r.get("first_seq"),
+        })
+        .collect())
+}
+
+/// The durable task that follows a bridge task in its assignee's session.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskLink {
+    pub task_id: String,
+    pub agent: String,
+    pub session_id: String,
+    pub project_root: String,
+    pub durable_task: String,
+    pub state: String,
+}
+
+pub async fn task_link(
+    pool: &SqlitePool,
+    task_id: &str,
+    agent: &str,
+) -> Result<Option<TaskLink>, String> {
+    let row = sqlx::query(
+        "SELECT task_id, agent, session_id, project_root, durable_task, state
+         FROM ax_bridge_task_link WHERE task_id = ?1 AND agent = ?2",
+    )
+    .bind(task_id)
+    .bind(agent)
+    .fetch_optional(pool)
+    .await
+    .map_err(db)?;
+    Ok(row.map(|r| TaskLink {
+        task_id: r.get("task_id"),
+        agent: r.get("agent"),
+        session_id: r.get("session_id"),
+        project_root: r.get("project_root"),
+        durable_task: r.get("durable_task"),
+        state: r.get("state"),
+    }))
+}
+
+pub async fn task_links(pool: &SqlitePool) -> Result<Vec<TaskLink>, String> {
+    let rows = sqlx::query(
+        "SELECT task_id, agent, session_id, project_root, durable_task, state
+         FROM ax_bridge_task_link ORDER BY task_id, agent",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(db)?;
+    Ok(rows
+        .iter()
+        .map(|r| TaskLink {
+            task_id: r.get("task_id"),
+            agent: r.get("agent"),
+            session_id: r.get("session_id"),
+            project_root: r.get("project_root"),
+            durable_task: r.get("durable_task"),
+            state: r.get("state"),
+        })
+        .collect())
+}
+
+pub async fn save_task_link(pool: &SqlitePool, link: &TaskLink) -> Result<(), String> {
+    sqlx::query(
+        "INSERT INTO ax_bridge_task_link
+           (task_id, agent, session_id, project_root, durable_task, state, updated_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(task_id, agent) DO UPDATE SET session_id = excluded.session_id,
+           project_root = excluded.project_root, durable_task = excluded.durable_task,
+           state = excluded.state, updated_at_ms = excluded.updated_at_ms",
+    )
+    .bind(&link.task_id)
+    .bind(&link.agent)
+    .bind(&link.session_id)
+    .bind(&link.project_root)
+    .bind(&link.durable_task)
+    .bind(&link.state)
+    .bind(now_ms())
+    .execute(pool)
+    .await
+    .map_err(db)?;
+    Ok(())
+}
+
+/// How far push and pull got with one remote server.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Cursor {
+    pub pushed_seq: i64,
+    pub pushed_receipt: i64,
+    pub pulled_seq: i64,
+    pub pulled_receipt: i64,
+}
+
+pub async fn cursor(pool: &SqlitePool, remote: &str) -> Result<Cursor, String> {
+    let row = sqlx::query(
+        "SELECT pushed_seq, pushed_receipt, pulled_seq, pulled_receipt
+         FROM ax_bridge_remote_cursor WHERE remote = ?1",
+    )
+    .bind(remote)
+    .fetch_optional(pool)
+    .await
+    .map_err(db)?;
+    Ok(row
+        .map(|r| Cursor {
+            pushed_seq: r.get("pushed_seq"),
+            pushed_receipt: r.get("pushed_receipt"),
+            pulled_seq: r.get("pulled_seq"),
+            pulled_receipt: r.get("pulled_receipt"),
+        })
+        .unwrap_or_default())
+}
+
+pub async fn save_cursor(pool: &SqlitePool, remote: &str, c: &Cursor) -> Result<(), String> {
+    sqlx::query(
+        "INSERT INTO ax_bridge_remote_cursor
+           (remote, pushed_seq, pushed_receipt, pulled_seq, pulled_receipt, updated_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(remote) DO UPDATE SET pushed_seq = excluded.pushed_seq,
+           pushed_receipt = excluded.pushed_receipt, pulled_seq = excluded.pulled_seq,
+           pulled_receipt = excluded.pulled_receipt, updated_at_ms = excluded.updated_at_ms",
+    )
+    .bind(remote)
+    .bind(c.pushed_seq)
+    .bind(c.pushed_receipt)
+    .bind(c.pulled_seq)
+    .bind(c.pulled_receipt)
+    .bind(now_ms())
+    .execute(pool)
+    .await
+    .map_err(db)?;
+    Ok(())
 }

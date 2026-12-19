@@ -7,9 +7,12 @@
 //! CLI (`ax bridge`) and the MCP tool (`ax_bridge`) share, so both answer the
 //! same way.
 
+pub mod admin;
 pub mod folder;
 pub mod ops;
+pub mod remote;
 pub mod store;
+pub mod tasks;
 pub mod validate;
 
 use std::path::{Component, Path, PathBuf};
@@ -166,6 +169,23 @@ pub fn store_attachment(
     Ok(entry)
 }
 
+/// Removes the attachment folder of a message the store does not hold: the
+/// files copied for a write that was refused afterwards. A message that is
+/// stored keeps its files; ids that are not message ids are never paths here.
+pub(crate) async fn drop_orphan_attachments(pool: &sqlx::SqlitePool, message_id: &str) {
+    if !validate::is_message_id(message_id) {
+        return;
+    }
+    if store::exists(pool, message_id).await == Ok(false) {
+        let dir = attachments_dir().join(message_id);
+        if dir.exists() {
+            if let Err(e) = std::fs::remove_dir_all(&dir) {
+                tracing::warn!("bridge: cannot remove {}: {e}", dir.display());
+            }
+        }
+    }
+}
+
 /// A new message id: `<agent>-<UTC yyyyMMddTHHmmssZ>-<6 [a-z0-9]>`.
 pub fn new_message_id(agent: &str) -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -226,6 +246,8 @@ pub fn resolve_agent(registry: &[Agent], name: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_v2;
 
 #[cfg(test)]
 mod unit_tests {

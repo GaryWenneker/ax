@@ -160,3 +160,67 @@ async fn cli_and_mcp_send_read_and_report_the_same_bridge() {
     assert!(schema.status.success());
     assert!(String::from_utf8_lossy(&schema.stdout).contains("inbox"));
 }
+
+#[tokio::test]
+async fn push_and_pull_without_a_remote_fail_the_same_way_in_both_doors() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    assert!(ax(root, &["init"]).status.success());
+    isolated_home();
+    std::env::remove_var("AX_BRIDGE_REMOTE");
+    std::env::remove_var("AX_BRIDGE_REMOTE_KEY");
+    let mut engine = ax_mcp::McpEngine::with_project_root(root.to_path_buf());
+    engine.policy_sessions().begin("claude-code");
+    for action in ["push", "pull"] {
+        let out = ax(root, &["bridge", action]);
+        assert!(!out.status.success(), "{action}");
+        let cli = String::from_utf8_lossy(&out.stderr).to_string();
+        assert!(cli.contains("no ax remote server"), "{cli}");
+        assert!(cli.contains("ax mcp remote login"), "{cli}");
+        let mcp = ax_mcp::call_tool(&mut engine, "ax_bridge", json!({"action": action}))
+            .await
+            .unwrap_err();
+        assert!(
+            mcp.contains("no ax remote server is configured for ax bridge"),
+            "{mcp}"
+        );
+        assert!(mcp.contains("ax mcp remote login"), "{mcp}");
+        // A plain-HTTP address that is not this machine is refused before any call.
+        let out = ax(
+            root,
+            &[
+                "bridge",
+                action,
+                "--remote",
+                "http://ax.example.com/projects/a/mcp",
+            ],
+        );
+        assert!(!out.status.success());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("HTTPS"),
+            "{action}"
+        );
+    }
+    // The session a CLI message is sent from is kept on its thread.
+    let sent = ax_json(
+        root,
+        &[
+            "bridge",
+            "send",
+            "--agent",
+            "codex",
+            "--session",
+            "axs_cli_test",
+            "--to",
+            "gemini",
+            "--type",
+            "question.ask",
+            "--thread",
+            "T-009",
+            "--payload",
+            r#"{"question":"which branch?"}"#,
+            "--json",
+        ],
+    );
+    assert_eq!(sent["session"], "axs_cli_test");
+}

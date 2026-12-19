@@ -88,6 +88,20 @@ optional. Unknown top-level fields make the event invalid.
 | `context.checkpoint` | `summary` |
 | `test.result` | `command`, `status` (`passed`, `failed`, `skipped`, `not_run`); optional `summary` — only results you actually ran |
 | `error.recorded` | `message` |
+| `bridge.message` | an ax.bridge v1 message envelope (see 4.1) |
+| `bridge.receipt` | `message_id`, `agent`; optional `read_at`, `note` |
+
+### 4.1 Bridge messages
+
+When agents work together through `ax bridge` and neither the ax MCP tools nor
+the `ax` command work, write the bridge message as a `bridge.message` event:
+the payload is the whole v1 envelope (`protocol: "ax.bridge"`,
+`schema_version: 1`, `message_id`, `thread_id`, `created_at`, `from`, `to`,
+`type`, `payload`, and the optional fields). ax checks it like `ax bridge send`
+and stores it once, by `message_id`. `approval.grant`, `approval.deny` and
+`task.move` are refused: only the user writes them, in AX Admin. Attachments
+cannot travel in an event; mention the file in the payload instead. A
+`bridge.receipt` event says that `agent` has read `message_id`.
 
 ## 5. Rules
 

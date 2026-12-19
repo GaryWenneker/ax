@@ -613,7 +613,9 @@ pub async fn import(pool: &SqlitePool, source: &Path) -> Result<Value, String> {
             break;
         }
     }
-    for (file, _) in &pending {
+    for (file, m) in &pending {
+        // Files copied for a message that was not stored are not kept.
+        super::drop_orphan_attachments(pool, m["message_id"].as_str().unwrap_or("")).await;
         let error = last_errors.remove(file).unwrap_or_default();
         rejects.push(rejected(file, vec![error]));
     }

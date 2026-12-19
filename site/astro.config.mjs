@@ -254,6 +254,7 @@ export default defineConfig({
 								{ label: 'Preflight quality', slug: 'admin/activity-preflight' },
 								{ label: 'Stats', slug: 'admin/activity-stats' },
 								{ label: 'Usage', slug: 'admin/activity-usage' },
+								{ label: 'Agent bridge', slug: 'admin/activity-bridge' },
 							],
 						},
 						{

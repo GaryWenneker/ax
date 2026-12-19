@@ -202,7 +202,7 @@
     {
       "answers": "messages, tasks and findings between agents on the bridge",
       "cli": "ax bridge",
-      "description": "Messages and tasks between agents (ax.bridge v2, in usage.db)",
+      "description": "Messages and tasks between agents (ax.bridge v2, usage.db)",
       "inputSchema": {
         "properties": {
           "action": {
@@ -216,16 +216,18 @@
               "tasks",
               "findings",
               "export",
-              "import"
+              "import",
+              "push",
+              "pull"
             ],
             "type": "string"
           },
           "all": {
-            "description": "ack: every unread message",
+            "description": "ack: every unread",
             "type": "boolean"
           },
           "attachments": {
-            "description": "send: local files, at most 20 MB each",
+            "description": "send: local files, 20 MB each",
             "items": {
               "properties": {
                 "description": {
@@ -246,19 +248,23 @@
             "description": "send: message id answered",
             "type": "string"
           },
+          "keyEnv": {
+            "description": "push/pull: env var with an API key",
+            "type": "string"
+          },
           "message": {
             "description": "read: message id or #seq",
             "type": "string"
           },
           "messages": {
-            "description": "ack: message ids or #seq",
+            "description": "ack: ids or #seq",
             "items": {
               "type": "string"
             },
             "type": "array"
           },
           "payload": {
-            "description": "send: the type's fields; task.request gets the next T-NNN when task_id is left out",
+            "description": "send: the type's fields; task.request gets the next T-NNN",
             "type": "object"
           },
           "priority": {
@@ -270,18 +276,22 @@
             "type": "string"
           },
           "references": {
-            "description": "send: v1 references (findings, tasks, files, commits, urls, ...)",
+            "description": "send: v1 references",
             "type": "object"
+          },
+          "remote": {
+            "description": "push/pull: remote MCP URL (default AX_BRIDGE_REMOTE or the ax mcp remote login sign-in)",
+            "type": "string"
           },
           "requiresApproval": {
             "type": "boolean"
           },
           "since": {
-            "description": "export: only messages after this seq",
+            "description": "export: after this seq",
             "type": "number"
           },
           "source": {
-            "description": "import: v1 bridge root, mailbox folder or .zip",
+            "description": "import: v1 root, mailbox or .zip",
             "type": "string"
           },
           "target": {
@@ -297,7 +307,7 @@
             "type": "string"
           },
           "type": {
-            "description": "send: task.request, task.accept, task.progress, task.result, finding.report, finding.status, question.ask, context.share, ...",
+            "description": "send: task.request, task.accept, task.progress, task.result, finding.report, finding.status, question.ask, ...",
             "type": "string"
           }
         },

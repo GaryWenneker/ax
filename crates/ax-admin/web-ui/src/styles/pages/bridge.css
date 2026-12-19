@@ -1,0 +1,69 @@
+/* The Agent bridge page (pages/bridge.tsx). */
+.bridge-title {
+  max-width: 36ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bridge-sessions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+.bridge-session {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.bridge-pending,
+.bridge-decisions {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.bridge-pending li {
+  display: grid;
+  grid-template-columns: 6ch minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 8px;
+  border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent);
+}
+
+.bridge-decisions li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.bridge-decision--foreign {
+  color: var(--muted, #9a9a9a);
+}
+
+.bridge-move {
+  display: grid;
+  grid-template-columns: 16ch minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.bridge-reason {
+  width: 100%;
+  resize: vertical;
+}
+
+.bridge-envelope td {
+  background: color-mix(in srgb, var(--accent-text) 4%, transparent);
+}
+
+.bridge-messages {
+  max-height: 60vh;
+  overflow-y: auto;
+  min-height: 0;
+}
