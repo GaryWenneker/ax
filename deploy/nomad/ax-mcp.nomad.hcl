@@ -121,7 +121,7 @@ job "ax-mcp" {
 
       config {
         # The ax release this file was published with (deploy/scripts/set-version.mjs).
-        image        = "ghcr.io/garywenneker/ax-slim:2026.13.8-server"
+        image        = "ghcr.io/garywenneker/ax-slim:2026.13.9-server"
         ports        = ["http"]
         cap_drop     = ["ALL"]
         security_opt = ["no-new-privileges"]
