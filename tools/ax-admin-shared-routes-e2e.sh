@@ -116,8 +116,9 @@ MY_KEY="e2e-you-$(uuidgen | tr 'A-Z' 'a-z')"
 config "$WORK/my-mcp.json" app "$M" "$MY_KEY"
 serve "$MH" "$WORK/my-mcp.json" "$MY_PORT" "$WORK/my.log"
 
-# A synced drive folder, added from the browser.
-D="$WORK/drive/team-notes"
+# A folder on a synced drive (a Google Drive in the File Provider layout), which
+# the Sources blade finds by itself and adds with one click.
+D="$MH/Library/CloudStorage/GoogleDrive-team@example.test/My Drive/team-notes"
 put "$D/rules/drive-commits.md" $'---\nid: drive-commits\nlevel: INFO\nalwaysApply: true\n---\nWrite commit messages in the imperative.\n'
 
 mkdir -p "$WORK/admin"

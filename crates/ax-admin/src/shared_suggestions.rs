@@ -110,7 +110,7 @@ pub fn drives(home: &Path) -> Vec<Drive> {
                 })
             })
             .collect();
-        found.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        found.sort_by_key(|a| a.name.to_lowercase());
         out.extend(found);
     }
     let icloud = home.join("Library/Mobile Documents/com~apple~CloudDocs");
@@ -133,7 +133,7 @@ pub fn drives(home: &Path) -> Vec<Drive> {
                 })
             })
             .collect();
-        found.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        found.sort_by_key(|a| a.name.to_lowercase());
         for d in found {
             if !out.iter().any(|o| o.path == d.path) {
                 out.push(d);
@@ -171,7 +171,7 @@ fn home_drive_name(raw: &str) -> Option<String> {
         "iCloudDrive" => Some("iCloud Drive".into()),
         "Box" | "Box Sync" => Some("Box".into()),
         "pCloud Drive" => Some("pCloud".into()),
-        r if r == "OneDrive" => Some("OneDrive".into()),
+        "OneDrive" => Some("OneDrive".into()),
         r if r.starts_with("OneDrive - ") || r.starts_with("OneDrive-") => Some(format!(
             "OneDrive ({})",
             r[8..].trim_start_matches([' ', '-'])

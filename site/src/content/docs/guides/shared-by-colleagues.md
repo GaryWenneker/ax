@@ -9,7 +9,11 @@ What colleagues share reaches you by three routes:
 - **Global**: a shared global location on your computer, for every project: a folder colleagues fill (a synced drive) or a team policy git repository that ax clones under `~/.ax/shared`. See [Shared global locations](#shared-global-locations).
 - **Server**: a colleague's or the team's ax server that [AX Admin](/guides/remote-admin/) is connected to. AX Admin pulls its agents, skills and rules and keeps a copy. See [Shared ax servers](#shared-ax-servers).
 
-[AX Admin](/guides/remote-admin/) shows all three on the **Agents**, **Skills** and **Rules** pages under **Shared with you**, with a filter per route. The card sits above the page's own list as one line with its counts and conflicts; **Show shared …** opens it, and the page remembers that per kind. Open, its list scrolls in a box of its own, so the project's own agents, skills and rules stay in view and a badge on each item: **Repository**, **Global: &lt;name&gt;** or **Shared by server &lt;name&gt;**. Each item shows who shared it, in which client's format, since when it is new for you, and whether it clashes with another version.
+[AX Admin](/guides/remote-admin/) shows all three on the **Agents**, **Skills** and **Rules** pages under **Shared with you**, with a filter per route and a badge on each item: **Repository**, **Global: &lt;name&gt;** or **Shared by server &lt;name&gt;**. Each item shows who shared it, in which client's format, since when it is new for you, and whether it clashes with another version.
+
+The card sits above the page's own list as one closed line with its counts and conflicts, so the project's own agents, skills and rules come first. **Show shared …** opens it, and the page remembers that per kind. Open, its list scrolls in a box of its own.
+
+![The Rules page with Shared with you closed to one line above the project's own rules](/screenshots/ax-admin-shared-routes-closed.png)
 
 ![The Agents page with an agent from the repository, from a shared global location and from a shared ax server](/screenshots/ax-admin-shared-routes-agents.png)
 
@@ -65,6 +69,8 @@ You can also use **Sources** on the **Shared with you** card in AX Admin. You do
 - **Found on this computer** lists the folders with rules, skills or agents on your synced drives (Google Drive, OneDrive, Dropbox, iCloud Drive, Box) and the folders in your home folder whose name says they are shared (`team-policy`, `shared-rules`). **Add** registers one with a click. AX Admin looks a few levels deep, reads folder names only and stops after a few seconds.
 - **Browse a synced drive** opens the folder picker on that drive; **Choose a folder…** opens it where you were. Click through, then **Choose this folder**.
 - A git address is still pasted into the field; the button then reads **Add repository**.
+
+![Sources finds a folder with rules on a synced Google Drive and adds it with one click](/screenshots/ax-admin-shared-routes-found.png)
 
 - A git repository is cloned into `~/.ax/shared/<id>` and pulled (`--ff-only`) every 15 minutes, or at once with `ax policy shared sync` or **Sync**. Git uses your own credentials: an SSH key or a credential helper. Ax never asks for a password. An address with a password or token in it (`https://user:secret@…`, `?token=…`) is refused, so no secret ends up in the configuration.
 - A folder is read where it is.

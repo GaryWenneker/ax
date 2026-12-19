@@ -97,12 +97,14 @@ export default function SharedPolicy({ kind, tools }: { kind: SharedKind; tools:
 
   return (
     <PageCard
-      className={`shared-policy${expanded ? ' is-open' : ' is-closed'}`}
+      className={`shared-policy shared-policy--${kind}${expanded ? ' is-open' : ' is-closed'}`}
       title="Shared with you"
       {...(expanded ? { description: `${n.Many} colleagues share through the repository, a shared global location (a synced folder or team repo) or a shared ax server. A shared one is read-only until you adopt it.` } : {})}
       actions={(
         <div className="shared-policy-stats">
-          <Badge icon="files" label={`${all.length} ${all.length === 1 ? n.one : n.many}`} />
+          {catalog === null
+            ? <Badge icon="sync" label="Reading…" tone="muted" />
+            : <Badge icon="files" label={`${all.length} ${all.length === 1 ? n.one : n.many}`} />}
           {colleagues > 0 && <Badge icon="organization" label={`${colleagues} from colleagues`} tone="info" />}
           {fresh > 0 && <Badge icon="sparkle" label={`${fresh} new since your last visit`} tone="ok" />}
           {conflicts.length > 0 && <Badge icon="warning" label={`${conflicts.length} ${conflicts.length === 1 ? 'conflict' : 'conflicts'}`} tone="warn" />}

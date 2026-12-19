@@ -40,11 +40,13 @@ async function connect(page: Page) {
 }
 
 const panel = (page: Page) => page.getByRole('region', { name: 'Shared with you' });
-/** The panel is closed by default, below one line; open it to see the shared items. */
+/** The panel is closed by default, below one line; open it (the one of the page now shown) to see the shared items. */
 async function openShared(page: Page) {
-  const toggle = panel(page).getByTestId('shared-policy-toggle');
+  const kind = /#\/shared\/(rules|skills|agents)/.exec(page.url())?.[1]?.replace(/s$/, '') ?? 'rule';
+  const toggle = page.locator(`.shared-policy--${kind}`).getByTestId('shared-policy-toggle');
   await expect(toggle).toBeVisible();
   if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
 }
 
 test('a colleague’s Copilot agent shows who shared it and where it comes from', async ({ page }) => {
