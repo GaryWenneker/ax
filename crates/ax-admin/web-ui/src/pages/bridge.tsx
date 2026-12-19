@@ -161,7 +161,7 @@ function TaskBlade({ task, overview, onClose, onDone, toSession }: {
       <div className="card-body bridge-blade">
         <Problem message={error} />
         <h3 className="offline-sub">Approval</h3>
-        <DecisionList decisions={decisions} />
+        {decisions.length === 0 && task.approval === 'not needed' ? <p className="hint">This task needs no approval.</p> : <DecisionList decisions={decisions} />}
         <h3 className="offline-sub">Move</h3>
         <div className="bridge-move">
           <select aria-label="New state" className="settings-input select-compact" value={state} onChange={(e) => setState(e.target.value)}>

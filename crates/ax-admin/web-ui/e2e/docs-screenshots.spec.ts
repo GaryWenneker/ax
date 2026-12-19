@@ -102,8 +102,12 @@ function seedBridge() {
   const send = (agent: string, session: string | null, ...args: string[]) => {
     try { ax('bridge', 'send', '--agent', agent, ...(session ? ['--session', session] : []), ...args); } catch { /* shown as it is */ }
   };
-  const copilot = 'axs_docs_copilot';
-  const claude = 'axs_docs_claude';
+  // Real ax sessions, so a session link on the page opens that chat.
+  const session = (title: string, fallback: string) => {
+    try { return (JSON.parse(ax('session', 'start', '--title', title, '--json')) as { session?: string }).session ?? fallback; } catch { return fallback; }
+  };
+  const copilot = session('Copilot: hand the ledger fix to Claude', 'axs_docs_copilot');
+  const claude = session('Claude: fix the ledger total', 'axs_docs_claude');
   send('copilot', copilot, '--to', 'claude', '--type', 'task.request', '--priority', 'P1', '--requires-approval', '--payload',
     JSON.stringify({ title: 'Rotate the staging API key', goal: 'Replace the leaked staging key and update the deploy secret', acceptance_criteria: ['old key revoked', 'deploy green'], autonomy: 'act_with_approval' }));
   send('copilot', copilot, '--to', 'claude', '--type', 'task.request', '--payload',
@@ -2044,11 +2048,15 @@ const EXTRA: Record<string, { name: string; act: (page: Page, frame: Frame) => P
     { name: 'task', act: async (_page, frame) => { await frame.getByRole('row', { name: /T-002/ }).first().click(); } },
     { name: 'decide', act: async (page, frame) => { await frame.getByRole('button', { name: /Decide/ }).first().click(); await page.getByRole('textbox').last().fill('Go ahead; rotate it before the release.'); } },
     { name: 'approved', act: async (page, frame) => {
-      await frame.getByRole('row', { name: /T-003/ }).first().click();
-      await page.getByRole('button', { name: /Approve or deny/ }).last().click();
+      // The Decide blade of the picture before is still open in this page: start fresh.
+      await page.reload();
+      await expect(frame.getByRole('button', { name: /Decide/ }).last()).toBeVisible();
+      await frame.getByRole('button', { name: /Decide/ }).last().click();
       await page.getByRole('textbox').last().fill('Fine, the table is empty.');
-      await page.getByRole('button', { name: /Approve$/ }).last().click();
-      await page.waitForTimeout(1_500);
+      await page.getByRole('button', { name: 'Approve', exact: true }).last().click();
+      await expect(page.getByText('T-003 approved.')).toBeVisible();
+      await frame.getByRole('row', { name: /T-003/ }).first().click();
+      await expect(page.getByText(/Approved by/).first()).toBeVisible();
     } },
   ],
   'shared-skills': [{ name: 'new', act: async (page, frame) => { await frame.getByRole('button', { name: /New skill/ }).first().click(); await expect(page.getByRole('dialog').last()).toBeVisible(); } }],

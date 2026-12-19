@@ -29,6 +29,10 @@ After **Approve**, the decision line names who approved and when:
 
 ## Findings, threads and messages
 
+A session link opens that agent's chat on the Sessions page:
+
+![A thread's session, opened in Sessions](/screenshots/ax-admin-page-activity-bridge-open.png)
+
 **Findings** shows each finding's state from its `finding.report` and the newest `finding.status`, with severity and version. **Threads** lists each thread with its participants and the ax sessions they wrote from; a session opens that chat in [Sessions](/admin/memory-sessions/). **Messages** lists the newest messages with their origin (`local`, `import` or `remote`, the last two marked "not local") and who has read them; a click shows the envelope.
 
 ![ax bridge tasks in a terminal](/screenshots/cli-bridge-tasks.png)
