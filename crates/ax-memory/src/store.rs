@@ -1436,7 +1436,7 @@ async fn recall_scoped_in(
 
 /// Two turns that match a query about equally (scores within this share of each
 /// other) are listed later one first.
-const NEAR_TIE: f64 = 0.02;
+const NEAR_TIE: f64 = 0.05;
 
 /// Among ranked matches, turns that stand together and match about equally (each
 /// within [`NEAR_TIE`] of the first of the group) are listed newest first: a later
@@ -2715,9 +2715,9 @@ mod tests {
         let ids = |m: &[MemoryMatch]| m.iter().map(|x| x.memory.id.clone()).collect::<Vec<_>>();
         // The scores a real run gave for the three turns.
         let mut matches = vec![
-            hit("correction", "turn", 1.304, 23),
-            hit("first", "turn", 1.285, 3),
-            hit("final", "turn", 1.283, 47),
+            hit("correction", "turn", 1.303, 23),
+            hit("first", "turn", 1.298, 3),
+            hit("final", "turn", 1.27, 47),
         ];
         later_turn_first(&mut matches);
         assert_eq!(ids(&matches), ["final", "correction", "first"]);
@@ -2727,9 +2727,14 @@ mod tests {
             hit("new", "turn", 1.29, 9),
             hit("note", "decision", 1.29, 20),
             hit("after", "turn", 1.29, 30),
+            hit("weaker", "turn", 1.20, 40),
         ];
         later_turn_first(&mut matches);
-        assert_eq!(ids(&matches), ["best", "new", "old", "note", "after"]);
+        assert_eq!(
+            ids(&matches),
+            ["best", "new", "old", "note", "after", "weaker"],
+            "a turn clearly below the group does not pass it"
+        );
     }
 
     #[test]

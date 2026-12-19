@@ -116,6 +116,22 @@ fn first_line(text: &str) -> String {
     out
 }
 
+/// A stored request as one line. A summary that is only the opening of an envelope
+/// (older versions stored `<wake reason=…>` and nothing of what was said) is named
+/// by its envelope, as new summaries are, so the turn and its chat stay listed.
+fn request_line(summary: &str) -> String {
+    let line = first_line(summary);
+    if !line.is_empty() {
+        return line;
+    }
+    match crate::envelope::unwrap(summary).kind {
+        Some(kind) if kind != crate::envelope::EnvelopeKind::Continued => {
+            format!("{} message", kind.label())
+        }
+        _ => line,
+    }
+}
+
 type TurnRow = (
     String,
     String,
@@ -373,7 +389,7 @@ async fn chats_between_keys(
         chat.turns.push(OverviewTurn {
             at_ms,
             turn,
-            request: first_line(&summary),
+            request: request_line(&summary),
             answer: None,
         });
     }
@@ -719,6 +735,61 @@ mod tests {
     /// A period with more turns than a page: every page says more follow, and
     /// the pages together hold each turn exactly once, over two stores and
     /// with turns that started in the same millisecond.
+    /// A chat whose stored requests are only envelope openings (rows an older
+    /// version wrote) is still in the overview; a turn with no text at all is not.
+    #[tokio::test]
+    async fn a_chat_with_only_envelope_openings_is_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = crate::store::open_pool_at(&dir.path().join("u.db"))
+            .await
+            .unwrap();
+        for (session, turn, at) in [
+            ("old", "t1", 1_000),
+            ("old", "t2", 2_000),
+            ("mark", "t1", 3_000),
+        ] {
+            record_turn_start_with(
+                &pool,
+                "/p/ax",
+                TurnStart {
+                    session_id: session.into(),
+                    turn_id: turn.into(),
+                    prompt: String::new(),
+                    started_at_ms: at,
+                    source: "import".into(),
+                    ..TurnStart::default()
+                },
+            )
+            .await
+            .unwrap();
+        }
+        for (turn, summary) in [
+            (
+                "t1",
+                "<wake reason=\"mention\" current-time=\"2026-12-10T07:19:40Z\">",
+            ),
+            ("t2", "<relay from=\"coordinator\" session=\"[redacted]\">"),
+        ] {
+            sqlx::query("UPDATE ax_session_turn SET prompt_summary = ? WHERE session_id = 'old' AND turn_id = ?")
+                .bind(summary)
+                .bind(turn)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let page = chats_page_over(&[pool], None, 0, i64::MAX, 10, None)
+            .await
+            .unwrap();
+        assert_eq!(page.chats.len(), 1, "{:?}", page.chats);
+        let requests: Vec<&str> = page.chats[0]
+            .turns
+            .iter()
+            .map(|t| t.request.as_str())
+            .collect();
+        assert_eq!(page.chats[0].session, "old");
+        assert_eq!(requests, ["Wake message", "Coordinator message"]);
+    }
+
     #[tokio::test]
     async fn pages_of_a_long_period_hold_every_turn_once() {
         let dir = tempfile::tempdir().unwrap();
