@@ -884,6 +884,7 @@ A period works in `--since`, in `--until` and inside the question itself. It can
 | `last week` / `vorige week` | Monday to Sunday of the week before |
 | `last month` / `vorige maand`, `this month` | That calendar month |
 | `last 3 days` / `laatste 3 dagen` | The last 3 days, today included |
+| `3 days ago` / `3 dagen geleden` | That one day, three days back (`1 day ago` is yesterday) |
 | `2026-12-09` | That date |
 
 A period alone gives an overview: every chat and commit of that period, per day. With a topic it gives the turns, commits and chats about that topic in that period.
@@ -1272,6 +1273,10 @@ Every session of this project, by last activity, with its status, source, title 
 
 Every session is kept in a registry in the project's `.ax/history.db` (in `~/.ax/usage.db` for a folder without `.ax`; see [Where ax keeps your data](/getting-started/configuration/#where-ax-keeps-your-data)): sessions started with `ax session start`, by an agent's first ax MCP call, or by `ax turn begin`. A registered session is never pruned, also after it is completed. Its status is `active`, `completed`, `interrupted` (a turn has been open for more than 6 hours) or `abandoned` (no activity for 7 days while still active). Each turn has a sequence number in its session; a retried `ax turn begin` with the same turn id adds nothing.
 
+`get` lists the turns newest first, 50 on a page. A session with more turns ends its text with a line that names the next call: `--offset` skips that many turns from the newest and `--limit` sets the page size (maximum 500), so every turn can be read. A turn that was never finished while the session went on with a later turn is listed as `interrupted`; only the newest turn of a session can be `open`.
+
+![ax sessions get with a page of three turns and the line that names the next page](/screenshots/cli-sessions-get-pages.png)
+
 `list` filters: `--status`, `--agent`, `--source` (`cli`, `mcp`, `hook`, `replica`, or `recovered` when repair could not tell), `--spec`, `--plan`, `--since` (last activity on or after) and `--until` (started on or before). Times are `YYYY-MM-DD` or Unix milliseconds.
 
 `doctor` compares the registry with the older records (working-context notes, the activity log, the MCP call index, durable transcripts, turn snapshots under `.ax/cli-turns/` and turn memories) and lists what is missing or does not agree. It writes nothing. `repair --dry-run` lists the changes `repair` would make. `repair` first copies this project's registry rows to `backups/sessions-<hash>-<run>.db` beside the usage store (`~/.ax/backups/` by default), then registers the missing sessions and turns with their original times (`origin: recovered`), records the run, and runs the check again. A second `repair` adds nothing. Conflicts it cannot settle (a snapshot in the wrong folder, a turn memory that no longer exists) are reported and left alone.
@@ -1289,6 +1294,7 @@ A session that `repair` rebuilt has `origin` `recovered`. `get` and `list` then 
 ax sessions list --limit 20
 ax sessions list --status completed --source cli --since 2026-11-01
 ax sessions get axs_870896cd466d482f --json
+ax sessions get axs_870896cd466d482f --limit 20 --offset 20
 ax sessions doctor
 ax sessions repair --dry-run --json
 ax sessions repair

@@ -185,6 +185,23 @@ const SHOTS = [
     ],
   },
   {
+    name: 'cli-history-days-ago.png', title: 'A day, counted back from today',
+    steps: [
+      { args: ['history', '3 dagen geleden'], show: 6 },
+      { args: ['history', '3 days ago'], show: 6 },
+    ],
+  },
+  {
+    name: 'cli-sessions-get-pages.png', title: 'The turns of a session, a page at a time',
+    steps: [
+      ...['Add a late fee', 'Round the fee to cents', 'Mail the invoice', 'Test the reminder', 'Write the changelog'].flatMap((ask) => [
+        { args: ['turn-hook', 'start'], quiet: true, input: JSON.stringify({ session_id: 'chat-invoices', cwd: project, hook_event_name: 'UserPromptSubmit', prompt: ask }) },
+        { args: ['turn-hook', 'end'], quiet: true, input: JSON.stringify({ session_id: 'chat-invoices', cwd: project, hook_event_name: 'Stop', last_assistant_message: `${ask}: done.` }) },
+      ]),
+      { args: ['sessions', 'get', 'chat-invoices', '--limit', '3'], show: 14 },
+    ],
+  },
+  {
     name: 'cli-no-record.png', title: 'A run that records nothing',
     steps: [
       { sh: ['env', 'AX_NO_RECORD=1', axBin, 'recall', 'late fees', '--limit', '2'], shown: 'AX_NO_RECORD=1 ax recall "late fees" --limit 2' },

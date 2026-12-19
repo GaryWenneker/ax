@@ -163,8 +163,11 @@ pub async fn remove(pool: &SqlitePool, id: &str, root: &Path) -> Result<bool> {
 }
 
 pub async fn start_lease(pool: &SqlitePool, snapshot: &PublisherSnapshot) -> Result<String> {
-    let instance = uuid::Uuid::new_v4().to_string();
+    // The id ends with this process's id, so a later start can see that the
+    // holder of a lease is gone (killed, crashed) without waiting for it to go stale.
+    let instance = format!("{}{PID_MARK}{}", uuid::Uuid::new_v4(), std::process::id());
     let t = now();
+    release_dead_holder(pool, snapshot).await?;
     let result = sqlx::query("INSERT INTO remote_mcp_runtime_leases (publisher_id, instance_id, config_fingerprint, started_at, last_heartbeat_at, stopped_at) SELECT ?, ?, ?, ?, ?, NULL WHERE EXISTS (SELECT 1 FROM remote_mcp_publishers WHERE id = ? AND config_fingerprint = ?) ON CONFLICT(publisher_id) DO UPDATE SET instance_id=excluded.instance_id, config_fingerprint=excluded.config_fingerprint, started_at=excluded.started_at, last_heartbeat_at=excluded.last_heartbeat_at, stopped_at=NULL WHERE remote_mcp_runtime_leases.stopped_at IS NOT NULL OR remote_mcp_runtime_leases.last_heartbeat_at <= ?")
         .bind(&snapshot.id).bind(&instance).bind(&snapshot.config_fingerprint).bind(t).bind(t).bind(&snapshot.id).bind(&snapshot.config_fingerprint).bind(t - LEASE_STALE_SECONDS).execute(pool).await?;
     if result.rows_affected() != 1 {
@@ -172,6 +175,36 @@ pub async fn start_lease(pool: &SqlitePool, snapshot: &PublisherSnapshot) -> Res
     }
     Ok(instance)
 }
+/// Between the random part of an instance id and the process id of its holder.
+const PID_MARK: &str = ".pid";
+
+/// The process id an instance id carries; `None` for an id of an older build.
+fn holder_pid(instance: &str) -> Option<u32> {
+    instance.rsplit_once(PID_MARK)?.1.parse().ok()
+}
+
+/// Mark the publisher's lease stopped when the process that holds it no longer
+/// runs. A killed server leaves a lease that looks live until it goes stale
+/// ([`LEASE_STALE_SECONDS`]), and every start in that time was refused.
+async fn release_dead_holder(pool: &SqlitePool, snapshot: &PublisherSnapshot) -> Result<()> {
+    let held: Option<(String,)> = sqlx::query_as(
+        "SELECT instance_id FROM remote_mcp_runtime_leases WHERE publisher_id = ? AND stopped_at IS NULL",
+    )
+    .bind(&snapshot.id)
+    .fetch_optional(pool)
+    .await?;
+    let Some((holder,)) = held else {
+        return Ok(());
+    };
+    let gone = holder_pid(&holder)
+        .is_some_and(|pid| pid != std::process::id() && !ax_utils::is_pid_alive(pid));
+    if gone {
+        sqlx::query("UPDATE remote_mcp_runtime_leases SET stopped_at = ? WHERE publisher_id = ? AND instance_id = ? AND stopped_at IS NULL")
+            .bind(now()).bind(&snapshot.id).bind(&holder).execute(pool).await?;
+    }
+    Ok(())
+}
+
 pub async fn heartbeat(pool: &SqlitePool, publisher: &str, instance: &str) -> Result<()> {
     sqlx::query("UPDATE remote_mcp_runtime_leases SET last_heartbeat_at = ? WHERE publisher_id = ? AND instance_id = ? AND stopped_at IS NULL")
         .bind(now()).bind(publisher).bind(instance).execute(pool).await?;
@@ -268,6 +301,40 @@ mod tests {
         assert_eq!(list_for_root(&pool, &b).await.unwrap().len(), 1);
         register(&pool, &one, true).await.unwrap();
         assert!(list_for_root(&pool, &b).await.unwrap().is_empty());
+    }
+    /// A server that was killed leaves a fresh lease. The next start takes it
+    /// over at once, because the process that held it is gone; a lease whose
+    /// holder still runs keeps refusing.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_start_takes_over_the_lease_of_a_killed_server() {
+        let (_temp, pool, a, _b) = fixture().await;
+        let one = snapshot(&a, "one.example");
+        register(&pool, &one, true).await.unwrap();
+        let first = start_lease(&pool, &one).await.unwrap();
+        assert_eq!(holder_pid(&first), Some(std::process::id()));
+        assert!(start_lease(&pool, &one).await.is_err(), "the holder runs");
+        // The same lease, held by a process that has ended.
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let dead = child.id();
+        child.wait().unwrap();
+        sqlx::query("UPDATE remote_mcp_runtime_leases SET instance_id = ?")
+            .bind(format!("killed{PID_MARK}{dead}"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let second = start_lease(&pool, &one).await.unwrap();
+        assert_ne!(second, first);
+        assert_eq!(
+            list_for_root(&pool, &a).await.unwrap()[0].runtime_status,
+            "running"
+        );
+        // An id of an older build names no process: it waits to go stale, as before.
+        sqlx::query("UPDATE remote_mcp_runtime_leases SET instance_id = 'old-build-id'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(start_lease(&pool, &one).await.is_err());
     }
     #[tokio::test]
     async fn live_snapshot_conflicts_and_old_lease_cleanup_cannot_stop_new_instance() {

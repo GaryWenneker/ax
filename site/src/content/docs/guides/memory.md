@@ -516,7 +516,10 @@ A period can be English or Dutch. Put it in `--since` or `--until`, or inside th
 - `today` / `vandaag`, `yesterday` / `gisteren`, `eergisteren` (the day before yesterday);
 - `this week` / `deze week`, `last week` / `vorige week` (Monday to Sunday);
 - `this month`, `last month` / `vorige maand`;
-- `last 3 days` / `laatste 3 dagen`.
+- `last 3 days` / `laatste 3 dagen`;
+- `3 days ago` / `3 dagen geleden`: that one day.
+
+![ax history for the day three days back, asked in Dutch and in English](/screenshots/cli-history-days-ago.png)
 
 **Filters** narrow the answer. They combine with a period and a topic:
 

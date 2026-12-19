@@ -1913,6 +1913,13 @@ enum SessionsCommands {
     /// One session: status, turns, memories, notes and warnings (same as ax_sessions get)
     Get {
         id: String,
+        #[arg(
+            long,
+            help = "Turns on one page, newest first (default 50, maximum 500)"
+        )]
+        limit: Option<u32>,
+        #[arg(long, help = "Turns to skip, counted from the newest")]
+        offset: Option<u32>,
         #[arg(long)]
         json: bool,
     },
@@ -3580,8 +3587,13 @@ async fn async_main() {
                 )
                 .await
             }
-            SessionsCommands::Get { id, json } => {
-                commands::memory_manage::run_sessions_get(id, json).await
+            SessionsCommands::Get {
+                id,
+                limit,
+                offset,
+                json,
+            } => {
+                commands::memory_manage::run_sessions_get(id, limit, offset, json).await
             }
             SessionsCommands::Doctor { json } => {
                 commands::memory_manage::run_sessions_recovery("doctor", false, json).await

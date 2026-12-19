@@ -754,6 +754,11 @@ pub fn named_period(text: &str, now_ms: i64) -> Option<(i64, i64)> {
     if let Some(n) = last_n_days(&lower) {
         return days(n);
     }
+    // "3 days ago": that one day, like "yesterday" for one day back.
+    if let Some(n) = n_days_ago(&lower) {
+        let start = day_start(today - chrono::Duration::days(n))?;
+        return Some((start, day_start(today - chrono::Duration::days(n - 1))? - 1));
+    }
     let code = PERIODS.iter().find(|(phrase, _)| lower == *phrase)?.1;
     if let Some((day, part)) = code.split_once('@') {
         let back = if day == "-1d" { 1 } else { 0 };
@@ -808,6 +813,22 @@ fn last_n_days(lower: &str) -> Option<i64> {
     }
 }
 
+/// N from "3 days ago" and "3 dagen geleden": the day N days back.
+fn n_days_ago(lower: &str) -> Option<i64> {
+    let words: Vec<&str> = lower.split_whitespace().collect();
+    match words.as_slice() {
+        [n, unit, back]
+            if matches!(
+                (*unit, *back),
+                ("days" | "day", "ago") | ("dagen" | "dag", "geleden")
+            ) =>
+        {
+            n.parse::<i64>().ok().filter(|n| (1..=366).contains(n))
+        }
+        _ => None,
+    }
+}
+
 /// Words that only frame a question about past work ("what did I do last
 /// week"): without other words the question is about the whole period.
 const FRAME_WORDS: &[&str] = &[
@@ -844,6 +865,11 @@ pub fn period_in_question(text: &str, now_ms: i64) -> Option<((i64, i64), String
             let rest = [&words[..i], &words[i + 3..]].concat().join(" ");
             let start = named_period(&format!("last {n} days"), now_ms)?;
             return Some((start, rest));
+        }
+        if let Some(n) = n_days_ago(&phrase) {
+            let rest = [&words[..i], &words[i + 3..]].concat().join(" ");
+            let period = named_period(&format!("{n} days ago"), now_ms)?;
+            return Some((period, rest));
         }
     }
     for (phrase, _) in PERIODS {
@@ -960,6 +986,17 @@ mod period_tests {
             named_period("afgelopen 3 dagen", now),
             Some((at(2026, 12, 9, 0), now))
         );
+        // "3 days ago" is that one day, in both languages and inside a question.
+        let that_day = Some((at(2026, 12, 8, 0), at(2026, 12, 9, 0) - 1));
+        assert_eq!(named_period("3 days ago", now), that_day);
+        assert_eq!(named_period("3 dagen geleden", now), that_day);
+        assert_eq!(
+            named_period("1 dag geleden", now),
+            named_period("gisteren", now)
+        );
+        let (period, rest) = period_in_question("wat deed ik 3 dagen geleden", now).unwrap();
+        assert_eq!(Some(period), that_day);
+        assert!(!rest.contains("geleden"), "{rest}");
         assert_eq!(
             named_period("2026-12-10", now),
             Some((at(2026, 12, 10, 0), at(2026, 12, 11, 0) - 1))
