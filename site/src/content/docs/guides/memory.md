@@ -543,7 +543,16 @@ ax history --since 2026-12-01 --until 2026-12-07
 
 **What was delivered.** A period question that asks what was delivered ("staat er iets over oplevering van functionaliteiten vandaag?", "what shipped this week?") starts with the period's merges and commits on every branch, grouped by feature: each merge's commits under the feature it names, other commits under the feature their subject names (`History chat: …`). JSON: `delivered`.
 
-**Over MCP**, `ax_history` takes the same: `query`, `previous`, `since`, `until`, `agent`, `fromSession`, `folder`, `commit`, `conversations`, `kind`, `allProjects`, `limit`, `depth` and `id`.
+**A long period comes in pages.** An overview holds at most `--limit` requests (500 by default, 2000 at most): the newest of the period. When the period holds earlier ones, the answer says so instead of leaving them out: the text ends with a line that gives a cursor, and `--json` has `more: true` and `nextCursor`. The same call with `--cursor <cursor>` (MCP: `cursor`) gives the page before it, and the last page has no cursor. Together the pages hold every request exactly once.
+
+```bash
+ax history "last 30 days" --json
+ax history "last 30 days" --json --cursor <nextCursor>
+```
+
+![ax history today --limit 1 shows one request and the line with the cursor of the earlier page](/screenshots/cli-history-pages.png)
+
+**Over MCP**, `ax_history` takes the same: `query`, `previous`, `since`, `until`, `agent`, `fromSession`, `folder`, `commit`, `conversations`, `kind`, `allProjects`, `limit`, `cursor`, `depth` and `id`.
 
 <a id="questions-about-a-topic"></a>
 

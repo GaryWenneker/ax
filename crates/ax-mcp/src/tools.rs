@@ -5128,6 +5128,7 @@ async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             folder: text_param("folder"),
             commit: text_param("commit"),
             all_folders: params.get("allProjects").and_then(Value::as_bool) == Some(true),
+            cursor: text_param("cursor"),
         };
         let answer =
             ax_usage::work_overview::answer_history(ax.db_pool(), ax.project_root(), &ask).await?;

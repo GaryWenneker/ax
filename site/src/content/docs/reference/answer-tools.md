@@ -14,7 +14,7 @@ Every MCP tool is also on the command line as `ax tool <name> --args '<json>'`; 
 | MCP tool | Answers questions about | Actions | CLI | Arguments |
 |---|---|---|---|---|
 | `ax_bridge` | messages, tasks and findings between agents on the bridge | inbox, thread, tasks, findings | `ax bridge`, `ax tool ax_bridge` | `action`, `all`, `attachments`, `inReplyTo`, `keyEnv`, `message`, `messages`, `payload`, `priority`, `references`, `remote`, `requiresApproval`, `since`, `source`, `target`, `thread`, `to`, `type` |
-| `ax_history` | what was done when: turns, chats and commits by period, topic, agent, folder or commit | — | `ax history`, `ax tool ax_history` | `action`, `agent`, `allProjects`, `clear`, `commit`, `conversations`, `dataBase64`, `depth`, `diffChars`, `dryRun`, `first`, `folder`, `format`, `fromSession`, `id`, `ids`, `jobId`, `kind`, `limit`, `offset`, `path`, `period`, `previous`, `project`, `query`, `since`, `until`, `vendor` |
+| `ax_history` | what was done when: turns, chats and commits by period, topic, agent, folder or commit | — | `ax history`, `ax tool ax_history` | `action`, `agent`, `allProjects`, `clear`, `commit`, `conversations`, `cursor`, `dataBase64`, `depth`, `diffChars`, `dryRun`, `first`, `folder`, `format`, `fromSession`, `id`, `ids`, `jobId`, `kind`, `limit`, `offset`, `path`, `period`, `previous`, `project`, `query`, `since`, `until`, `vendor` |
 | `ax_intel` | project intelligence: earlier work on a topic, kept turns, topic notes and proposed memories | overview, topic, turns, earlier_work, proposals | `ax intel`, `ax tool ax_intel` | `action`, `apply`, `body`, `dir`, `dryRun`, `force`, `from`, `id`, `importTurns`, `kind`, `limit`, `offset`, `origin`, `prompt`, `query`, `status`, `title`, `topic`, `trigger`, `turn`, `vendor` |
 | `ax_track` | cached pull request and work item state and its history: status, draft, reviewers and votes, threads, state, own actions | get, history, list | `ax track`, `ax tool ax_track` | `action`, `data`, `fetchedUtc`, `key`, `kind`, `limit`, `maxAgeMin`, `olderThanMin`, `own`, `snapshot`, `status`, `type`, `types`, `waitingOfficeHours` |
 
@@ -23,19 +23,19 @@ Every MCP tool is also on the command line as `ax tool <name> --args '<json>'`; 
 | MCP tool | Answers questions about | Actions | CLI | Arguments |
 |---|---|---|---|---|
 | `ax_files` | the project's files and what the index leaves out | list, table, exclusions | `ax files`, `ax tool ax_files` | `action` |
-| `ax_history` | what was done when: turns, chats and commits by period, topic, agent, folder or commit | — | `ax history`, `ax tool ax_history` | `action`, `agent`, `allProjects`, `clear`, `commit`, `conversations`, `dataBase64`, `depth`, `diffChars`, `dryRun`, `first`, `folder`, `format`, `fromSession`, `id`, `ids`, `jobId`, `kind`, `limit`, `offset`, `path`, `period`, `previous`, `project`, `query`, `since`, `until`, `vendor` |
+| `ax_history` | what was done when: turns, chats and commits by period, topic, agent, folder or commit | — | `ax history`, `ax tool ax_history` | `action`, `agent`, `allProjects`, `clear`, `commit`, `conversations`, `cursor`, `dataBase64`, `depth`, `diffChars`, `dryRun`, `first`, `folder`, `format`, `fromSession`, `id`, `ids`, `jobId`, `kind`, `limit`, `offset`, `path`, `period`, `previous`, `project`, `query`, `since`, `until`, `vendor` |
 
 ## time
 
 | MCP tool | Answers questions about | Actions | CLI | Arguments |
 |---|---|---|---|---|
-| `ax_history` | what was done when: turns, chats and commits by period, topic, agent, folder or commit | — | `ax history`, `ax tool ax_history` | `action`, `agent`, `allProjects`, `clear`, `commit`, `conversations`, `dataBase64`, `depth`, `diffChars`, `dryRun`, `first`, `folder`, `format`, `fromSession`, `id`, `ids`, `jobId`, `kind`, `limit`, `offset`, `path`, `period`, `previous`, `project`, `query`, `since`, `until`, `vendor` |
+| `ax_history` | what was done when: turns, chats and commits by period, topic, agent, folder or commit | — | `ax history`, `ax tool ax_history` | `action`, `agent`, `allProjects`, `clear`, `commit`, `conversations`, `cursor`, `dataBase64`, `depth`, `diffChars`, `dryRun`, `first`, `folder`, `format`, `fromSession`, `id`, `ids`, `jobId`, `kind`, `limit`, `offset`, `path`, `period`, `previous`, `project`, `query`, `since`, `until`, `vendor` |
 
 ## commit
 
 | MCP tool | Answers questions about | Actions | CLI | Arguments |
 |---|---|---|---|---|
-| `ax_history` | what was done when: turns, chats and commits by period, topic, agent, folder or commit | — | `ax history`, `ax tool ax_history` | `action`, `agent`, `allProjects`, `clear`, `commit`, `conversations`, `dataBase64`, `depth`, `diffChars`, `dryRun`, `first`, `folder`, `format`, `fromSession`, `id`, `ids`, `jobId`, `kind`, `limit`, `offset`, `path`, `period`, `previous`, `project`, `query`, `since`, `until`, `vendor` |
+| `ax_history` | what was done when: turns, chats and commits by period, topic, agent, folder or commit | — | `ax history`, `ax tool ax_history` | `action`, `agent`, `allProjects`, `clear`, `commit`, `conversations`, `cursor`, `dataBase64`, `depth`, `diffChars`, `dryRun`, `first`, `folder`, `format`, `fromSession`, `id`, `ids`, `jobId`, `kind`, `limit`, `offset`, `path`, `period`, `previous`, `project`, `query`, `since`, `until`, `vendor` |
 
 ## session
 

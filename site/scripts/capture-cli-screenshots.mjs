@@ -179,6 +179,12 @@ const SHOTS = [
     ],
   },
   {
+    name: 'cli-history-pages.png', title: 'A long period comes in pages',
+    steps: [
+      { args: ['history', 'today', '--limit', '1'], show: 16 },
+    ],
+  },
+  {
     name: 'cli-recall-long-request.png', title: 'A word from the middle of a long request finds its turn',
     steps: [
       { args: ['turn-hook', 'start'], quiet: true, input: JSON.stringify({ session_id: 'chat-ledger', cwd: project, hook_event_name: 'UserPromptSubmit', prompt: 'Review the invoice ledger. ' + 'Check every line item and its tax code. '.repeat(120) + 'Keep the escrow holdback at 30 days. ' + 'Then summarise. '.repeat(40) }) },

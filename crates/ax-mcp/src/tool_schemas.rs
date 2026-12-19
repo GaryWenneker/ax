@@ -851,6 +851,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                     "folder": { "type": "string", "description": "Path text" },
                     "commit": { "type": "string", "description": "Hash or subject text" },
                     "allProjects": { "type": "boolean" },
+                    "cursor": { "type": "string" },
                     "action": { "type": "string", "enum": ["sources", "import", "import_status", "unassigned", "assign", "drop", "default_project", "coverage"] },
                     "clear": { "type": "boolean" },
                     "vendor": { "type": "string", "description": "all, claude, codex, cursor-cli, copilot-cli, cursor-ide, vscode-copilot, gemini (comma list)" },

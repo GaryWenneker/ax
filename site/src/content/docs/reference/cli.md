@@ -765,7 +765,7 @@ What did I do when: dated agent turns (prompt, outcome, files, commits), chats a
 ```text
 ax history [QUERY] [--since X] [--until Y] [--all] [--agent NAME] [--folder TEXT] [--commit HASH_OR_TEXT]
            [--from-session ID] [--conversations] [--session ID] [--kind user|assistant|tool] [--all]
-           [--depth hot|archive] [--limit N] [--json]
+           [--depth hot|archive] [--limit N] [--cursor CURSOR] [--json]
 ```
 
 | Argument / flag | Type | Default | Description |
@@ -782,12 +782,20 @@ ax history [QUERY] [--since X] [--until Y] [--all] [--agent NAME] [--folder TEXT
 | `--session` | string | — | With `--conversations`: only this session |
 | `--kind` | `user` \| `assistant` \| `tool` | — | With `--conversations`: only requests, answers, or tool entries |
 | `--all` | flag | — | Every project and folder on this machine, not only this project. Same as `ax_history` `allProjects` |
-| `--limit` | number | `20` | Max entries (1–50; 1–100 with `--conversations`) |
+| `--limit` | number | `20` | Max entries (1–50; 1–100 with `--conversations`). For a period overview: the requests on one page, newest first (default 500, 1–2000) |
+| `--cursor` | string | — | Period overview: the page before this one. A page holds the newest requests of the period. When the period holds earlier ones, the answer ends with a line that gives the cursor (`nextCursor` and `more: true` in `--json`); the same call with `--cursor` gives the earlier page. The pages hold every request exactly once. Same as `ax_history` `cursor` |
 | `--id` | string | — | Show one turn memory with its full outcome |
 | `--depth` | `hot` \| `archive` \| `backup` | `hot` | `archive` includes demoted turns, graph diffs, and activity; `backup` searches like `hot`. Same as `ax_history` `depth` |
 | `--json` | flag | — | JSON output (`entries`, `count`; for a period the days with their chats, turns and commits; with `--conversations`: `hits`, `count`) |
 
 The filters combine with a period and a topic.
+
+```bash
+ax history "last 30 days" --limit 500 --json
+ax history "last 30 days" --limit 500 --json --cursor <nextCursor>
+```
+
+![ax history today --limit 1 shows one request and ends with the line that gives the cursor of the earlier page](/screenshots/cli-history-pages.png)
 
 #### `ax history import`
 

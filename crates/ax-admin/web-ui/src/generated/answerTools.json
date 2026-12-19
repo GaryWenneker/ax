@@ -807,6 +807,9 @@
           "conversations": {
             "type": "boolean"
           },
+          "cursor": {
+            "type": "string"
+          },
           "dataBase64": {
             "type": "string"
           },

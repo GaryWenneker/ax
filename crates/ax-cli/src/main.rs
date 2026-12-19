@@ -438,6 +438,11 @@ enum Commands {
         commit: Option<String>,
         #[arg(
             long,
+            help = "The page before this one: the cursor the previous page ended with"
+        )]
+        cursor: Option<String>,
+        #[arg(
+            long,
             requires = "conversations",
             value_parser = ["user", "assistant", "tool"],
             help = "With --conversations: only requests (user), answers (assistant) or tool entries"
@@ -3338,6 +3343,7 @@ async fn async_main() {
             agent,
             folder,
             commit,
+            cursor,
             kind,
             limit,
             id,
@@ -3399,6 +3405,7 @@ async fn async_main() {
                 agent,
                 folder,
                 commit,
+                cursor,
                 from_session,
             };
             commands::memory::run_history(query, range, limit, id, depth, json).await
