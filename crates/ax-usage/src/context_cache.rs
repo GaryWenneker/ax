@@ -590,7 +590,7 @@ pub async fn note_session_event(
     existing_cache_id: Option<&str>,
     project: Option<&std::path::Path>,
 ) -> Result<(), String> {
-    if !cache_enabled() || body.trim().is_empty() {
+    if !cache_enabled() || body.trim().is_empty() || crate::recording::no_record() {
         return Ok(());
     }
     let pool = open_pool().await.map_err(|e| e.to_string())?;

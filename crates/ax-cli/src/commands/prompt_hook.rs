@@ -230,7 +230,7 @@ pub async fn run() -> Result<(), String> {
         let _ = ax_usage::record_mcp_call(ax_usage::McpCallRecord {
             tool: "ax_preflight".into(),
             project: project.as_ref().map(|p| p.display().to_string()),
-            response_chars: out.len() as i64,
+            response_chars: out.chars().count() as i64,
             response_tokens_est: tokens,
             counterfactual_files: None,
             counterfactual_exact_files: None,

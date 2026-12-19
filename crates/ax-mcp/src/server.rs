@@ -723,7 +723,7 @@ async fn call_tool_and_wrap_as(
                 spawn_record_mcp_call(McpCallRecord {
                     tool: name.to_string(),
                     project: project_root.map(|p| p.display().to_string()),
-                    response_chars: sent_text(&wrapped).len() as i64,
+                    response_chars: sent_text(&wrapped).chars().count() as i64,
                     response_tokens_est: ax_usage::count_tokens(&sent_text(&wrapped)) as i64,
                     counterfactual_files: None,
                     counterfactual_exact_files: None,
@@ -977,7 +977,7 @@ async fn call_tool_and_wrap_as(
                 spawn_record_mcp_call(McpCallRecord {
                     tool: name.to_string(),
                     project,
-                    response_chars: text.len() as i64,
+                    response_chars: text.chars().count() as i64,
                     response_tokens_est: ax_usage::count_tokens(&text) as i64,
                     counterfactual_files: None,
                     counterfactual_exact_files: None,

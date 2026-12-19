@@ -311,6 +311,14 @@ pub async fn register_session(
     let pool = crate::project_store::open_project_pool(root)
         .await
         .map_err(|e| e.to_string())?;
+    // Recording is off: a session that exists is read, not touched or reopened.
+    if crate::recording::no_record() {
+        if let Some(found) =
+            get_session_with(&pool, &project_scope(root), input.session_id.trim()).await?
+        {
+            return Ok(found);
+        }
+    }
     register_session_with(&pool, &project_scope(root), input).await
 }
 

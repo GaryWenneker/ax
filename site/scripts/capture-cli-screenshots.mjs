@@ -185,6 +185,13 @@ const SHOTS = [
     ],
   },
   {
+    name: 'cli-no-record.png', title: 'A run that records nothing',
+    steps: [
+      { sh: ['env', 'AX_NO_RECORD=1', axBin, 'recall', 'late fees', '--limit', '2'], shown: 'AX_NO_RECORD=1 ax recall "late fees" --limit 2' },
+      { args: ['tool', 'ax_logs', '--args', '{"limit":4}'] },
+    ],
+  },
+  {
     name: 'cli-recall-long-request.png', title: 'A word from the middle of a long request finds its turn',
     steps: [
       { args: ['turn-hook', 'start'], quiet: true, input: JSON.stringify({ session_id: 'chat-ledger', cwd: project, hook_event_name: 'UserPromptSubmit', prompt: 'Review the invoice ledger. ' + 'Check every line item and its tax code. '.repeat(120) + 'Keep the escrow holdback at 30 days. ' + 'Then summarise. '.repeat(40) }) },

@@ -607,6 +607,9 @@ async fn record_mcp_call_once(record: &McpCallRecord) -> Result<(), String> {
 }
 
 pub async fn record_mcp_call(record: McpCallRecord) -> Result<(), String> {
+    if crate::recording::no_record() {
+        return Ok(());
+    }
     let mut attempt = 0u64;
     loop {
         match record_mcp_call_once(&record).await {
@@ -1175,7 +1178,8 @@ pub async fn flush_cli_call(
         // (another program's command would land in a chat it was never part of).
         let named = crate::cli_session::process_binding()
             .is_none_or(|b| matches!(b.origin, "flag" | "env" | "hook-turn"));
-        if let (true, Some(root)) = (ok && named && tool != "ax_durable", project) {
+        let noted = ok && named && tool != "ax_durable" && !crate::recording::no_record();
+        if let (true, Some(root)) = (noted, project) {
             let summary: String = text.chars().take(160).collect();
             let _ = crate::durable::note_project_tool_if_open(root, session, &tool, &summary).await;
         }
@@ -1189,7 +1193,7 @@ pub async fn flush_cli_call(
     record_mcp_call(McpCallRecord {
         tool,
         project: project.map(|p| p.display().to_string()),
-        response_chars: text.len() as i64,
+        response_chars: text.chars().count() as i64,
         response_tokens_est: est.response_tokens_est,
         counterfactual_files: eligible.then_some(est.counterfactual_files),
         counterfactual_exact_files: eligible.then_some(est.counterfactual_exact_files),
