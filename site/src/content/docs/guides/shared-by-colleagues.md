@@ -66,7 +66,7 @@ ax install --shared-policy ~/Drive/team-policy                    # while instal
 
 You can also use **Sources** on the **Shared with you** card in AX Admin. You do not type a path there:
 
-- **Found on this computer** lists the folders with rules, skills or agents on your synced drives (Google Drive, OneDrive, Dropbox, iCloud Drive, Box) and the folders in your home folder whose name says they are shared (`team-policy`, `shared-rules`). **Add** registers one with a click. AX Admin looks a few levels deep, reads folder names only and stops after a few seconds.
+- The blade names your synced drives (Google Drive, OneDrive, Dropbox, iCloud Drive, Box) without reading inside them. **Look for shared folders** then lists, under **Found on this computer**, the folders with rules, skills or agents on those drives and the folders in your home folder whose name says they are shared (`team-policy`, `shared-rules`). macOS may ask once whether AX Admin may read a drive; Desktop, Documents and Downloads are left alone. AX Admin looks a few levels deep, reads folder names only and answers within a few seconds with what it found. **Add** registers a found folder with one click.
 - **Browse a synced drive** opens the folder picker on that drive; **Choose a folder…** opens it where you were. Click through, then **Choose this folder**.
 - A git address is still pasted into the field; the button then reads **Add repository**.
 

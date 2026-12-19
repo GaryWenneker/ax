@@ -16,7 +16,8 @@ export interface FoundLocation {
   git: boolean;
 }
 
-export interface SourceSuggestions { drives: SyncedDrive[]; folders: FoundLocation[]; partial: boolean }
+/** `scanned` is false while only the drives are listed: AX Admin reads inside them when asked (a macOS privacy prompt may follow). */
+export interface SourceSuggestions { drives: SyncedDrive[]; folders: FoundLocation[]; partial: boolean; scanned: boolean }
 
 const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
 const count = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.floor(v) : 0);
@@ -36,7 +37,7 @@ export function suggestionsFrom(value: unknown): SourceSuggestions {
     if (!name || !path) return [];
     return [{ name, path, drive: str(o.drive), rules: count(o.rules), skills: count(o.skills), agents: count(o.agents), git: o.git === true }];
   });
-  return { drives, folders, partial: d.partial === true };
+  return { drives, folders, partial: d.partial === true, scanned: d.scanned === true };
 }
 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;

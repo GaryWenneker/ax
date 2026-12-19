@@ -93,6 +93,10 @@ test('a synced folder and the team server are added under Sources', async ({ pag
   await panel(page).getByTestId('shared-sources-open').click();
   const blade = page.getByTestId('shared-sources-blade');
   await expect(blade).toContainText('team-policy');
+  // The drive is listed at once; nothing inside it is read until asked (macOS may prompt).
+  await expect(blade.getByRole('button', { name: /Google Drive \(team@example\.test\)/ })).toBeVisible();
+  await expect(blade.getByRole('list', { name: 'Found on this computer' })).toHaveCount(0);
+  await blade.getByTestId('shared-source-scan').click();
   // The folder on the synced drive is found, not typed.
   const found = blade.getByRole('list', { name: 'Found on this computer' });
   await expect(found).toContainText('team-notes');

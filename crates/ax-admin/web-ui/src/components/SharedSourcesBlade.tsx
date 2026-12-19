@@ -55,7 +55,7 @@ export default function SharedSourcesBlade({ catalogSources, onChanged, onClose 
     let live = true;
     sharedSourceSuggestions()
       .then((s) => { if (live) setFound(s); })
-      .catch(() => { if (live) setFound({ drives: [], folders: [], partial: false }); });
+      .catch(() => { if (live) setFound({ drives: [], folders: [], partial: false, scanned: false }); });
     return () => { live = false; };
   }, []);
 
@@ -85,6 +85,21 @@ export default function SharedSourcesBlade({ catalogSources, onChanged, onClose 
   const items = (id: string) => catalogSources.find((s) => s.id === id)?.items ?? null;
   const offered = found && sources ? notRegistered(found.folders, sources) : [];
   const driveName = (path: string) => found?.drives.find((d) => d.path === path)?.name ?? null;
+  const [scanning, setScanning] = useState(false);
+  // Reading inside the drives is the user's step: macOS may ask once whether AX Admin may.
+  const scan = () => {
+    setScanning(true);
+    setProblem(null);
+    sharedSourceSuggestions(true)
+      .then(setFound)
+      .catch((e) => setProblem(describe(e)))
+      .finally(() => setScanning(false));
+  };
+  const scanButton = (
+    <button type="button" className="btn btn-secondary btn-sm" disabled={scanning} onClick={scan} data-testid="shared-source-scan">
+      <Icon name={scanning ? 'loading' : 'search'} className={scanning ? 'codicon-modifier-spin' : ''} /> {scanning ? 'Looking…' : found?.scanned ? 'Look again' : 'Look for shared folders'}
+    </button>
+  );
   const addFound = (path: string, label: string) => void act(`found:${path}`, () => addSharedSource(path, label));
   const lastSlash = (p: string) => p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? '';
 
@@ -121,9 +136,16 @@ export default function SharedSourcesBlade({ catalogSources, onChanged, onClose 
             )}</VirtualItems>
           )}
           <h4 className="shared-blade-head">Add a location</h4>
-          {found === null ? <p className="hint">Looking for synced drives and shared folders on this computer…</p> : offered.length > 0 ? (
+          {found === null ? <p className="hint">Reading the synced drives of this computer…</p> : !found.scanned ? (
+            <p className="hint shared-scan-row">
+              <span>{found.drives.length > 0
+                ? `AX Admin can look on ${found.drives.map((d) => d.name).join(', ')} and in your home folder for folders with rules, skills or agents. macOS may ask once whether it may read them.`
+                : 'AX Admin can look in your home folder for folders with rules, skills or agents. No synced drive (Google Drive, OneDrive, Dropbox, iCloud Drive) was found.'}</span>
+              {scanButton}
+            </p>
+          ) : offered.length > 0 ? (
             <>
-              <p className="hint">Found on this computer: folders with rules, skills or agents{found.drives.length > 0 ? ' on your synced drives' : ''}. One click adds one.</p>
+              <p className="hint shared-scan-row"><span>Found on this computer: folders with rules, skills or agents. One click adds one.{found.partial ? ' Not every folder was looked at.' : ''}</span>{scanButton}</p>
               <ul className="shared-source-found" aria-label="Found on this computer" data-testid="shared-source-found">
                 {/* fixed-list: at most 25 found folders */}
                 {offered.map((f) => (
@@ -143,9 +165,7 @@ export default function SharedSourcesBlade({ catalogSources, onChanged, onClose 
               </ul>
             </>
           ) : (
-            <p className="hint">{found.drives.length > 0
-              ? `No folder with rules, skills or agents found on ${found.drives.map((d) => d.name).join(', ')}${found.partial ? ' (not every folder was looked at)' : ''}. Choose one below.`
-              : 'No synced drive (Google Drive, OneDrive, Dropbox, iCloud Drive) found on this computer. Choose a folder below, or give a git address.'}</p>
+            <p className="hint shared-scan-row"><span>No new folder with rules, skills or agents found{found.drives.length > 0 ? ` on ${found.drives.map((d) => d.name).join(', ')} or` : ''} in your home folder{found.partial ? ' (not every folder was looked at in time)' : ''}. Choose one below.</span>{scanButton}</p>
           )}
           {found && found.drives.length > 0 && (
             <div className="shared-drives" aria-label="Synced drives">

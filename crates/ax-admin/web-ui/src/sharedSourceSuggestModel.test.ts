@@ -7,11 +7,13 @@ test('drives and found folders are read, broken entries dropped', () => {
     drives: [{ name: 'Google Drive (a@b.c)', path: '/h/Library/CloudStorage/GoogleDrive-a@b.c' }, { name: 'x' }],
     folders: [{ name: 'ax', path: '/d/Team/ax', drive: 'Google Drive (a@b.c)', rules: 3, skills: 1, agents: 0, git: false }, { path: '/no-name' }],
     partial: true,
+    scanned: true,
   });
   assert.equal(s.drives.length, 1);
   assert.deepEqual(s.folders, [{ name: 'ax', path: '/d/Team/ax', drive: 'Google Drive (a@b.c)', rules: 3, skills: 1, agents: 0, git: false }]);
   assert.equal(s.partial, true);
-  assert.deepEqual(suggestionsFrom(null), { drives: [], folders: [], partial: false });
+  assert.equal(s.scanned, true);
+  assert.deepEqual(suggestionsFrom(null), { drives: [], folders: [], partial: false, scanned: false });
 });
 
 test('what a found folder holds is said in words', () => {

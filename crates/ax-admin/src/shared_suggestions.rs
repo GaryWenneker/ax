@@ -11,6 +11,7 @@
 use serde::Serialize;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 /// At most this many folders are read in one walk, over all roots.
@@ -222,16 +223,100 @@ fn sounds_shared(name: &str) -> bool {
     .any(|w| n.contains(w))
 }
 
-/// Walk the synced drives and the home folder for folders with a shared layout.
-pub fn suggest(home: &Path) -> Suggestions {
-    suggest_with(home, drives(home), BUDGET)
+/// Folders of the home folder that macOS guards with a privacy prompt: reading
+/// them from AX Admin would ask the user out of nowhere, so the walk leaves them.
+const HOME_PROMPTED: &[&str] = &["Desktop", "Documents", "Downloads"];
+
+/// The drives only: listing `~/Library/CloudStorage` and checking that a drive
+/// folder exists reads nothing inside a drive, so it never asks the user anything.
+pub fn drives_only(home: &Path) -> Suggestions {
+    Suggestions {
+        drives: drives(home),
+        folders: Vec::new(),
+        partial: false,
+    }
 }
 
-fn suggest_with(home: &Path, drives: Vec<Drive>, budget: Duration) -> Suggestions {
+/// One walk at a time: a walk blocked by a privacy prompt or a slow network
+/// drive keeps running alone, and a later request waits on it instead of
+/// starting another.
+struct Scan {
+    drives: Vec<Drive>,
+    found: Mutex<Vec<Found>>,
+    done: Mutex<Option<bool>>,
+    ended: Condvar,
+}
+
+static RUNNING: Mutex<Option<Arc<Scan>>> = Mutex::new(None);
+
+/// Walk the synced drives and the home folder for folders with a shared layout,
+/// on a thread of its own. Answers after `BUDGET` at the latest with what was
+/// found so far: a read that blocks (a privacy prompt, a drive offline) cannot
+/// hold the request up.
+pub fn suggest(home: &Path) -> Suggestions {
+    let scan = {
+        let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+        match running.as_ref() {
+            Some(s) if s.done.lock().map(|d| d.is_none()).unwrap_or(false) => s.clone(),
+            _ => {
+                let scan = Arc::new(Scan {
+                    drives: drives(home),
+                    found: Mutex::new(Vec::new()),
+                    done: Mutex::new(None),
+                    ended: Condvar::new(),
+                });
+                let worker = scan.clone();
+                let home = home.to_path_buf();
+                let spawned = std::thread::Builder::new()
+                    .name("shared-suggestions".into())
+                    .spawn(move || {
+                        let partial = walk(&home, &worker.drives, BUDGET, &worker.found);
+                        if let Ok(mut d) = worker.done.lock() {
+                            *d = Some(partial);
+                        }
+                        worker.ended.notify_all();
+                    });
+                if spawned.is_err() {
+                    return Suggestions {
+                        drives: scan.drives.clone(),
+                        folders: Vec::new(),
+                        partial: true,
+                    };
+                }
+                *running = Some(scan.clone());
+                scan
+            }
+        }
+    };
+    let deadline = Instant::now() + BUDGET + Duration::from_millis(200);
+    let mut done = scan.done.lock().unwrap_or_else(|e| e.into_inner());
+    while done.is_none() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        done = scan
+            .ended
+            .wait_timeout(done, left)
+            .map(|(g, _)| g)
+            .unwrap_or_else(|e| e.into_inner().0);
+    }
+    let partial = done.unwrap_or(true);
+    drop(done);
+    let folders = scan.found.lock().map(|f| f.clone()).unwrap_or_default();
+    Suggestions {
+        drives: scan.drives.clone(),
+        folders,
+        partial,
+    }
+}
+
+/// The walk itself; found folders go into `out` as they turn up. True when it
+/// stopped at a limit.
+fn walk(home: &Path, drives: &[Drive], budget: Duration, out: &Mutex<Vec<Found>>) -> bool {
     let started = Instant::now();
     let mut visits = 0usize;
-    let mut partial = false;
-    let mut folders: Vec<Found> = Vec::new();
+    let mut count = 0usize;
     let mut roots: Vec<(PathBuf, Option<String>, usize)> = drives
         .iter()
         .map(|d| (PathBuf::from(&d.path), Some(d.name.clone()), DRIVE_DEPTH))
@@ -239,12 +324,11 @@ fn suggest_with(home: &Path, drives: Vec<Drive>, budget: Duration) -> Suggestion
     roots.push((home.to_path_buf(), None, HOME_DEPTH));
     let drive_paths: Vec<PathBuf> = drives.iter().map(|d| PathBuf::from(&d.path)).collect();
 
-    'roots: for (root, drive, max_depth) in roots {
+    for (root, drive, max_depth) in roots {
         let mut queue: VecDeque<(PathBuf, usize)> = VecDeque::from([(root.clone(), 0)]);
         while let Some((dir, depth)) = queue.pop_front() {
-            if visits >= MAX_VISITS || started.elapsed() > budget || folders.len() >= MAX_FOUND {
-                partial = true;
-                break 'roots;
+            if visits >= MAX_VISITS || started.elapsed() > budget || count >= MAX_FOUND {
+                return true;
             }
             visits += 1;
             if depth > 0 {
@@ -255,15 +339,18 @@ fn suggest_with(home: &Path, drives: Vec<Drive>, budget: Duration) -> Suggestion
                 let offered = drive.is_some() || sounds_shared(&name);
                 if offered {
                     if let Some((rules, skills, agents)) = layout_counts(&dir) {
-                        folders.push(Found {
-                            name,
-                            path: dir.display().to_string(),
-                            drive: drive.clone(),
-                            rules,
-                            skills,
-                            agents,
-                            git: dir.join(".git").exists(),
-                        });
+                        if let Ok(mut f) = out.lock() {
+                            f.push(Found {
+                                name,
+                                path: dir.display().to_string(),
+                                drive: drive.clone(),
+                                rules,
+                                skills,
+                                agents,
+                                git: dir.join(".git").exists(),
+                            });
+                        }
+                        count += 1;
                         // A shared location is one whole: its own rules/ are not offered again.
                         continue;
                     }
@@ -275,12 +362,15 @@ fn suggest_with(home: &Path, drives: Vec<Drive>, budget: Duration) -> Suggestion
             let Ok(entries) = std::fs::read_dir(&dir) else {
                 continue;
             };
+            let in_home_top = drive.is_none() && depth == 0;
             let mut children: Vec<PathBuf> = entries
                 .flatten()
                 .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
                 .filter(|e| {
                     let n = e.file_name().to_string_lossy().to_string();
-                    !n.starts_with('.') && !SKIP.contains(&n.as_str())
+                    !n.starts_with('.')
+                        && !SKIP.contains(&n.as_str())
+                        && !(in_home_top && HOME_PROMPTED.contains(&n.as_str()))
                 })
                 .map(|e| e.path())
                 // The home walk leaves the drives to their own walk.
@@ -290,9 +380,16 @@ fn suggest_with(home: &Path, drives: Vec<Drive>, budget: Duration) -> Suggestion
             queue.extend(children.into_iter().map(|p| (p, depth + 1)));
         }
     }
+    false
+}
+
+#[cfg(test)]
+fn suggest_with(home: &Path, drives: Vec<Drive>, budget: Duration) -> Suggestions {
+    let out = Mutex::new(Vec::new());
+    let partial = walk(home, &drives, budget, &out);
     Suggestions {
         drives,
-        folders,
+        folders: out.into_inner().unwrap_or_default(),
         partial,
     }
 }
@@ -361,6 +458,8 @@ mod tests {
         // Hidden and skipped folders are not entered.
         touch(&home.join(".config/team-policy/rules/a.md"));
         touch(&home.join("node_modules/policy/rules/a.md"));
+        // Folders macOS guards with a prompt are left alone.
+        touch(&home.join("Documents/team-policy/rules/a.md"));
         let s = suggest_with(home, drives(home), Duration::from_secs(10));
         let paths: Vec<_> = s.folders.iter().map(|f| f.path.clone()).collect();
         assert_eq!(
@@ -376,6 +475,16 @@ mod tests {
         assert_eq!(s.folders[1].drive, None);
         assert_eq!(s.folders[1].skills, 1);
         assert!(!s.partial);
+    }
+
+    #[test]
+    fn the_threaded_scan_answers_and_finds_the_same() {
+        let dir = tempfile::tempdir().unwrap();
+        touch(&dir.path().join("team-policy/rules/a.md"));
+        let s = suggest(dir.path());
+        assert!(!s.partial);
+        assert_eq!(s.folders.len(), 1);
+        assert!(drives_only(dir.path()).folders.is_empty());
     }
 
     #[test]

@@ -702,8 +702,8 @@ export async function sharedServerItems(): Promise<Record<string, unknown>[]> {
 }
 
 /** Synced drives and folders here that look like a shared location, to offer in the Sources blade. */
-export async function sharedSourceSuggestions(): Promise<SourceSuggestions> {
-  return suggestionsFrom(await request('GET', '/shared-sources/suggestions'));
+export async function sharedSourceSuggestions(scan = false): Promise<SourceSuggestions> {
+  return suggestionsFrom(await request('GET', `/shared-sources/suggestions${scan ? '?scan=true' : ''}`));
 }
 
 export async function listSharedSources(): Promise<SharedSource[]> {
