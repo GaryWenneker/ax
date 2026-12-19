@@ -40,9 +40,9 @@ async fn a_piped_cli_command_logs_its_reply_like_an_mcp_call() {
         rows.iter()
             .any(|(tool, transport, chars)| tool == "ax_history"
                 && transport == "cli"
-                && *chars == printed.len() as i64),
-        "{rows:?} vs {} printed bytes",
-        printed.len()
+                && *chars == printed.chars().count() as i64),
+        "{rows:?} vs {} printed characters",
+        printed.chars().count()
     );
 }
 

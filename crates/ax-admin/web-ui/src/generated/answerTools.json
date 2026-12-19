@@ -807,6 +807,9 @@
           "conversations": {
             "type": "boolean"
           },
+          "cursor": {
+            "type": "string"
+          },
           "dataBase64": {
             "type": "string"
           },
@@ -2330,11 +2333,11 @@
             "type": "string"
           },
           "limit": {
-            "description": "list: rows per page (default 50, maximum 100)",
+            "description": "list: rows per page (default 50, maximum 100); get: turns per page (maximum 500)",
             "type": "number"
           },
           "offset": {
-            "description": "list: rows to skip",
+            "description": "list: rows to skip; get: turns to skip",
             "type": "number"
           },
           "plan": {

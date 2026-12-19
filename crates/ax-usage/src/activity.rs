@@ -260,6 +260,10 @@ pub async fn record_activity(
         token_metrics: record.token_metrics.clone(),
         error: record.error.clone().map(|e| redact_summary(&e)),
     };
+    // Recording is off: the caller gets the event, nothing is stored.
+    if crate::recording::no_record() {
+        return Ok(event);
+    }
 
     let pool = crate::project_store::open_project_pool(root)
         .await

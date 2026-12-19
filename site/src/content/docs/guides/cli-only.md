@@ -101,6 +101,17 @@ CLI graph and policy commands write the **same inbound / outbound shapes** MCP u
 
 Requires **ax 8.4.4+**. Details: [MCP Logging & Quality — Directions](/guides/mcp-quality/#directions-inbound-outbound-internal).
 
+## A run that records nothing
+
+A validation or test round calls ax many times in a real project. Set `AX_NO_RECORD=1` for those calls (CLI, or the environment of an MCP server) and they leave no call-log row, no activity event and no session-index row, and a session that already exists is not touched: its status and last-update time stay as they were. The answers are the same. What a command is asked to store (a memory, a turn, a new session) is still stored, so use a copy of the project for a round that writes.
+
+```bash
+AX_NO_RECORD=1 ax recall "late fees"
+AX_NO_RECORD=1 ax history today --json
+```
+
+![ax recall with AX_NO_RECORD=1 answers as usual, and the call log that follows has no row for it](/screenshots/cli-no-record.png)
+
 ## Diagnostics
 
 ```bash

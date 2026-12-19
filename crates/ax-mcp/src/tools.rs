@@ -5128,6 +5128,7 @@ async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             folder: text_param("folder"),
             commit: text_param("commit"),
             all_folders: params.get("allProjects").and_then(Value::as_bool) == Some(true),
+            cursor: text_param("cursor"),
         };
         let answer =
             ax_usage::work_overview::answer_history(ax.db_pool(), ax.project_root(), &ask).await?;
@@ -7686,7 +7687,6 @@ fn session_turns_json(
 ) -> Vec<Value> {
     turns
         .iter()
-        .take(SESSION_TURNS_MAX)
         .enumerate()
         .map(|(index, turn)| {
             // turns[index - 1] is the next newer turn; its start ends this one.
@@ -7824,7 +7824,6 @@ fn cli_turns_json(turns: &[ax_usage::CliTurn]) -> Vec<Value> {
     let total = turns.len();
     turns
         .iter()
-        .take(SESSION_TURNS_MAX)
         .enumerate()
         .map(|(index, turn)| {
             let number = total - index;
@@ -8050,21 +8049,28 @@ fn session_passes(
 
 /// Registry turns as `ax_sessions get` returns them, newest first.
 fn registry_turns_json(turns: &[ax_usage::TurnRecord]) -> Vec<Value> {
+    let newest = turns.iter().map(|t| t.seq).max().unwrap_or(0);
     turns
         .iter()
         .rev()
-        .take(SESSION_TURNS_MAX)
         .map(|turn| {
-            let status = if turn.state == "open" {
-                "active"
+            // A turn that never ended while the chat went on with a later one was
+            // interrupted: only the newest turn can still be open.
+            let state = if turn.state == "open" && turn.seq < newest {
+                "interrupted"
             } else {
-                "finished"
+                turn.state.as_str()
+            };
+            let status = match state {
+                "open" => "active",
+                "interrupted" => "interrupted",
+                _ => "finished",
             };
             let mut item = json!({
                 "id": format!("turn-{}", turn.seq),
                 "turnId": turn.turn_id,
                 "number": turn.seq,
-                "state": turn.state,
+                "state": state,
                 "startedAt": turn.started_at_ms,
                 "status": status,
                 "calls": 0,
@@ -8713,7 +8719,25 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                     "derived",
                 )
             };
+            // One page of turns, newest first; `offset` reaches the earlier ones.
+            let per_page = params
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map_or(SESSION_TURNS_MAX, |n| (n as usize).clamp(1, 500));
+            let skipped = params
+                .get("offset")
+                .and_then(Value::as_u64)
+                .map_or(0, |n| n as usize);
+            let listed = turns.len();
+            let turns: Vec<Value> = turns.into_iter().skip(skipped).take(per_page).collect();
+            let next_offset = (skipped + turns.len() < listed).then_some(skipped + turns.len());
             session["turnCount"] = json!(turn_count);
+            session["turnsShown"] = json!(turns.len());
+            session["turnOffset"] = json!(skipped);
+            session["turnsMore"] = json!(next_offset.is_some());
+            if let Some(next) = next_offset {
+                session["nextTurnOffset"] = json!(next);
+            }
             session["turnSource"] = json!(turn_source);
             let project_id = ax_usage::project_scope(&root);
             let fallback = unregistered_record(&project_id, &id, updated);
@@ -8767,6 +8791,13 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 rows.len(),
                 calls.len(),
             ));
+            if let Some(next) = next_offset {
+                text.push_str(&format!(
+                    "Turns {} to {} of {listed} are listed, newest first. Earlier turns: ax sessions get {id} --offset {next} (ax_sessions offset).\n",
+                    skipped + 1,
+                    skipped + turns.len(),
+                ));
+            }
             for warning in &warnings {
                 text.push_str(&format!("Warning: {warning}\n"));
             }
@@ -11263,6 +11294,41 @@ mod tests {
         assert_eq!(json[1]["failed"], true);
         assert_eq!(json[1]["summary"], "fix the login");
         assert_eq!(json[1]["source"], "cli");
+    }
+
+    /// A turn that never ended while the chat went on is shown as interrupted;
+    /// the newest turn may still be open, and every turn is in the list.
+    #[test]
+    fn an_open_turn_before_a_later_one_is_interrupted() {
+        let turn = |seq: i64, state: &str| ax_usage::TurnRecord {
+            session_id: "s".into(),
+            turn_id: format!("t{seq}"),
+            seq,
+            state: state.into(),
+            prompt_summary: String::new(),
+            agent_turn_id: None,
+            memory_id: None,
+            source: "hook".into(),
+            origin: "registered".into(),
+            started_at_ms: seq,
+            ended_at_ms: None,
+        };
+        let mut turns = vec![turn(1, "open"), turn(2, "finished"), turn(3, "open")];
+        turns.extend((4..=60).map(|n| turn(n, "finished")));
+        turns.push(turn(61, "open"));
+        let json = registry_turns_json(&turns);
+        assert_eq!(json.len(), 61, "no turn is left out");
+        let state = |n: i64| {
+            let item = json.iter().find(|t| t["number"] == n).unwrap();
+            (
+                item["state"].as_str().unwrap().to_string(),
+                item["status"].as_str().unwrap().to_string(),
+            )
+        };
+        assert_eq!(state(1), ("interrupted".into(), "interrupted".into()));
+        assert_eq!(state(3), ("interrupted".into(), "interrupted".into()));
+        assert_eq!(state(2), ("finished".into(), "finished".into()));
+        assert_eq!(state(61), ("open".into(), "active".into()));
     }
 
     #[test]
