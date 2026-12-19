@@ -397,7 +397,14 @@ fn only_the_admin_module_writes_as_the_admin() {
                     !l.starts_with("//") && l.contains("Writer::Admin")
                 });
                 if code {
-                    found.push(path.strip_prefix(&crates).unwrap().display().to_string());
+                    found.push(
+                        path.strip_prefix(&crates)
+                            .unwrap()
+                            .components()
+                            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                            .collect::<Vec<_>>()
+                            .join("/"),
+                    );
                 }
             }
         }
