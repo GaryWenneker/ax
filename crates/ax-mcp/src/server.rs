@@ -878,7 +878,7 @@ async fn call_tool_and_wrap_as(
                         })),
                         None,
                         *sent_tokens,
-                        stub.len() as i64,
+                        stub.chars().count() as i64,
                         saved,
                     )
                 }
@@ -889,7 +889,7 @@ async fn call_tool_and_wrap_as(
                         structured,
                         token_budget_hint(name, est.response_tokens_est),
                         est.response_tokens_est,
-                        model_text.len() as i64,
+                        model_text.chars().count() as i64,
                         est.tokens_saved_est,
                     )
                 }
@@ -910,8 +910,10 @@ async fn call_tool_and_wrap_as(
             // The log counts exactly what the agent gets: the text with any
             // token-budget hint appended, measured after wrapping.
             let sent = sent_text(&wrapped);
-            let (response_chars, response_tokens) =
-                (sent.len() as i64, ax_usage::count_tokens(&sent) as i64);
+            let (response_chars, response_tokens) = (
+                sent.chars().count() as i64,
+                ax_usage::count_tokens(&sent) as i64,
+            );
             let cache_id = match &cached {
                 ax_usage::CacheOutcome::Stubbed { id, .. } => Some(id.clone()),
                 ax_usage::CacheOutcome::Passthrough => None,
@@ -3769,7 +3771,11 @@ mod event_source_integration {
             .await;
             let Ok(reply) = outcome.result else { continue };
             let text = sent_text(&reply);
-            sent.push((name.to_string(), text.len(), ax_usage::count_tokens(&text)));
+            sent.push((
+                name.to_string(),
+                text.chars().count(),
+                ax_usage::count_tokens(&text),
+            ));
         }
         assert!(
             sent.iter()
