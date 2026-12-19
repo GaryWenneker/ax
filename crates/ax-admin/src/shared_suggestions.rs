@@ -99,7 +99,7 @@ pub struct Suggestions {
 pub fn drives(home: &Path) -> Vec<Drive> {
     let mut out = Vec::new();
     // macOS File Provider drives: ~/Library/CloudStorage/<Provider>-<account>.
-    if let Ok(entries) = std::fs::read_dir(home.join("Library/CloudStorage")) {
+    if let Ok(entries) = std::fs::read_dir(home.join("Library").join("CloudStorage")) {
         let mut found: Vec<Drive> = entries
             .flatten()
             .filter(|e| e.path().is_dir())
@@ -114,7 +114,10 @@ pub fn drives(home: &Path) -> Vec<Drive> {
         found.sort_by_key(|a| a.name.to_lowercase());
         out.extend(found);
     }
-    let icloud = home.join("Library/Mobile Documents/com~apple~CloudDocs");
+    let icloud = home
+        .join("Library")
+        .join("Mobile Documents")
+        .join("com~apple~CloudDocs");
     if icloud.is_dir() {
         out.push(Drive {
             name: "iCloud Drive".into(),
@@ -423,7 +426,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
         std::fs::create_dir_all(home.join("Library/CloudStorage/GoogleDrive-a@b.c")).unwrap();
-        std::fs::create_dir_all(home.join("Library/Mobile Documents/com~apple~CloudDocs")).unwrap();
+        std::fs::create_dir_all(
+            home.join("Library")
+                .join("Mobile Documents")
+                .join("com~apple~CloudDocs"),
+        )
+        .unwrap();
         std::fs::create_dir_all(home.join("Dropbox")).unwrap();
         std::fs::create_dir_all(home.join("Projects")).unwrap();
         let names: Vec<_> = drives(home).into_iter().map(|d| d.name).collect();
@@ -448,7 +456,10 @@ mod tests {
     fn a_policy_folder_on_a_drive_is_found_and_a_project_in_home_only_by_name() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
-        let drive = home.join("Library/CloudStorage/GoogleDrive-a@b.c");
+        let drive = home
+            .join("Library")
+            .join("CloudStorage")
+            .join("GoogleDrive-a@b.c");
         touch(&drive.join("My Drive/Team/ax/rules/style.md"));
         touch(&drive.join("My Drive/Team/ax/rules/nested/rules/x.md"));
         // A project checkout in home: has rules, but its name does not say "shared".
@@ -465,8 +476,13 @@ mod tests {
         assert_eq!(
             paths,
             [
-                drive.join("My Drive/Team/ax").display().to_string(),
-                home.join("work/team-policy").display().to_string(),
+                drive
+                    .join("My Drive")
+                    .join("Team")
+                    .join("ax")
+                    .display()
+                    .to_string(),
+                home.join("work").join("team-policy").display().to_string(),
             ],
             "{paths:?}"
         );
