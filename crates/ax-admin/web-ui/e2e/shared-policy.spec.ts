@@ -40,10 +40,19 @@ async function connect(page: Page) {
 }
 
 const panel = (page: Page) => page.getByRole('region', { name: 'Shared with you' });
+/** The panel is closed by default, below one line; open it (the one of the page now shown) to see the shared items. */
+async function openShared(page: Page) {
+  const kind = /#\/shared\/(rules|skills|agents)/.exec(page.url())?.[1]?.replace(/s$/, '') ?? 'rule';
+  const toggle = page.locator(`.shared-policy--${kind}`).getByTestId('shared-policy-toggle');
+  await expect(toggle).toBeVisible();
+  if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+}
 
 test('a colleague’s Copilot agent shows who shared it and where it comes from', async ({ page }) => {
   await connect(page);
   await page.goto('/#/shared/agents');
+  await openShared(page);
   const shared = panel(page);
   await expect(shared).toBeVisible();
   const reviewer = shared.getByRole('button', { name: /^reviewer, Repository, Shared by Ada Colleague, GitHub Copilot/ });
@@ -65,9 +74,12 @@ test('a colleague’s Copilot agent shows who shared it and where it comes from'
 test('a Cursor rule and a Claude Code skill arrive with their author, and a clash is shown side by side', async ({ page }) => {
   await connect(page);
   await page.goto('/#/shared/skills');
+  await openShared(page);
   await expect(panel(page).getByRole('button', { name: /^release, Repository, Shared by Ada Colleague, Claude Code/ })).toBeVisible();
 
   await page.goto('/#/shared/rules');
+
+  await openShared(page);
   const shared = panel(page);
   await expect(shared.getByRole('button', { name: /^testing, Repository, Shared by Ada Colleague, Cursor/ })).toBeVisible();
   await expect(shared.getByRole('button', { name: /^style, Repository, Shared by you, Cursor/ })).toBeVisible();
@@ -86,6 +98,7 @@ test('a Cursor rule and a Claude Code skill arrive with their author, and a clas
 test('a skill conflict merges line by line, keeps one file and trashes the other', async ({ page }) => {
   await connect(page);
   await page.goto('/#/shared/skills');
+  await openShared(page);
   const shared = panel(page);
   const conflicts = shared.getByRole('list', { name: 'Conflicts' });
   await expect(conflicts).toContainText('deploy');
@@ -150,6 +163,7 @@ test('what a colleague commits after your last visit is marked new', async ({ pa
   test.skip(!ROOT, 'needs the project folder');
   await connect(page);
   await page.goto('/#/shared/agents');
+  await openShared(page);
   await expect(panel(page)).toBeVisible();
   // The visit above is the last one; now a colleague commits another agent.
   writeFileSync(`${ROOT}/.github/agents/docs.agent.md`, '---\nname: docs\ndescription: Keeps the docs current\n---\nUpdate the docs.\n');

@@ -35,6 +35,14 @@ async function headers(request: APIRequestContext) {
 }
 
 const panel = (page: Page) => page.getByRole('region', { name: 'Shared with you' });
+/** The panel is closed by default, below one line; open it (the one of the page now shown) to see the shared items. */
+async function openShared(page: Page) {
+  const kind = /#\/shared\/(rules|skills|agents)/.exec(page.url())?.[1]?.replace(/s$/, '') ?? 'rule';
+  const toggle = page.locator(`.shared-policy--${kind}`).getByTestId('shared-policy-toggle');
+  await expect(toggle).toBeVisible();
+  if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+}
 
 test('your ax and the team server are saved connections; yours stays in use', async ({ request }) => {
   const h = await headers(request);
@@ -51,6 +59,7 @@ test('your ax and the team server are saved connections; yours stays in use', as
 
 test('the team repo from ax init --shared-policy shows as a global route, private policy never', async ({ page }) => {
   await page.goto('/#/shared/rules');
+  await openShared(page);
   const shared = panel(page);
   await expect(shared).toBeVisible();
   const tabs = shared.getByRole('button', { name: /^global-tabs, Global: team-policy/ });
@@ -74,18 +83,44 @@ test('the team repo from ax init --shared-policy shows as a global route, privat
 
 test('a synced folder and the team server are added under Sources', async ({ page }) => {
   await page.goto('/#/shared/rules');
+  // Closed, the card is one line: the project's own rules come first.
+  const toggle = page.locator('.shared-policy--rule').getByTestId('shared-policy-toggle');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(panel(page).getByRole('list', { name: 'Shared rules' })).toHaveCount(0);
+  await expect(panel(page)).toContainText(/\d+ rules/);
+  await expect(panel(page)).not.toContainText('Reading…');
+  await shot(page, 'ax-admin-shared-routes-closed');
   await panel(page).getByTestId('shared-sources-open').click();
   const blade = page.getByTestId('shared-sources-blade');
   await expect(blade).toContainText('team-policy');
-  await blade.getByLabel('Folder or git address').fill(DRIVE);
-  await blade.getByLabel(/^Name/).fill('Team drive');
-  await blade.getByTestId('shared-source-add').click();
-  await expect(blade.getByRole('list', { name: 'Locations' })).toContainText('Team drive');
+  // The drive is listed at once; nothing inside it is read until asked (macOS may prompt).
+  await expect(blade.getByRole('button', { name: /Google Drive \(team@example\.test\)/ })).toBeVisible();
+  await expect(blade.getByRole('list', { name: 'Found on this computer' })).toHaveCount(0);
+  await blade.getByTestId('shared-source-scan').click();
+  // The folder on the synced drive is found, not typed.
+  const found = blade.getByRole('list', { name: 'Found on this computer' });
+  await expect(found).toContainText('team-notes');
+  await expect(found).toContainText('Google Drive (team@example.test)');
+  await expect(found).toContainText('1 rule');
+  await expect(blade.getByRole('button', { name: /Google Drive \(team@example\.test\)/ })).toBeVisible();
+  await shot(page, 'ax-admin-shared-routes-found');
+  await found.getByRole('button', { name: 'Add team-notes' }).click();
+  await expect(blade.getByRole('list', { name: 'Locations' })).toContainText('team-notes');
+  await expect(blade.getByRole('list', { name: 'Found on this computer' })).toHaveCount(0);
   // A credential in an address is refused and never stored.
   await blade.getByLabel('Folder or git address').fill('https://ada:hunter2@git.example.test/team.git');
   await blade.getByTestId('shared-source-add').click();
   await expect(blade.getByRole('alert')).toContainText(/credential|password|token/i);
   expect(readFileSync(`${env('AX_E2E_ROUTES_MY_HOME')}/.ax/shared-sources.json`, 'utf8').includes('hunter2') || false).toBe(false);
+  // A folder is chosen by clicking through, not typed.
+  await blade.getByTestId('shared-source-browse').click();
+  const picker = page.getByTestId('folder-picker');
+  await expect(picker).toContainText('Choose the shared folder');
+  await picker.getByRole('button', { name: 'Go to a path' }).click();
+  await picker.getByTestId('folder-picker-path').fill(DRIVE);
+  await picker.getByRole('button', { name: 'Go', exact: true }).click();
+  await picker.getByTestId('folder-picker-choose').click();
+  await expect(blade.getByLabel('Folder or git address')).toHaveValue(DRIVE);
   // The team server: pull its policy.
   const servers = blade.getByRole('list', { name: 'Servers' });
   await servers.getByRole('checkbox', { name: 'Team ax' }).click();
@@ -102,14 +137,16 @@ test('a synced folder and the team server are added under Sources', async ({ pag
 
 test('all three routes in one overview, with a filter and badges', async ({ page }) => {
   await page.goto('/#/shared/rules');
+  await openShared(page);
   const shared = panel(page);
-  await expect(shared.getByRole('button', { name: /^drive-commits, Global: Team drive/ })).toBeVisible();
+  await expect(shared.getByRole('button', { name: /^drive-commits, Global: team-notes/ })).toBeVisible();
   await expect(shared.getByRole('button', { name: /^team-style, Shared by server Team ax/ })).toBeVisible();
   await shot(page, 'ax-admin-shared-routes-rules');
   await shared.getByRole('button', { name: /^Servers/ }).click();
   await expect(shared.getByRole('button', { name: /^team-style/ })).toBeVisible();
   await expect(shared.getByRole('button', { name: /^global-tabs/ })).toHaveCount(0);
   await page.goto('/#/shared/agents');
+  await openShared(page);
   const agents = panel(page);
   await expect(agents.getByRole('button', { name: /^repo-helper, Repository, Shared by Ada Colleague/ })).toBeVisible();
   await expect(agents.getByRole('button', { name: /^global-helper, Global: team-policy/ })).toBeVisible();
@@ -119,6 +156,7 @@ test('all three routes in one overview, with a filter and badges', async ({ page
 
 test('adopting a server agent writes it into the project; a clash asks first', async ({ page }) => {
   await page.goto('/#/shared/agents');
+  await openShared(page);
   const agents = panel(page);
   await agents.getByRole('button', { name: /^team-reviewer, Shared by server Team ax/ }).click();
   const blade = page.getByTestId('shared-item-blade');
@@ -131,6 +169,7 @@ test('adopting a server agent writes it into the project; a clash asks first', a
   expect(readFileSync(file, 'utf8')).toContain('List the risky changes first');
   // A global rule whose id the project already has: never replaced without asking.
   await page.goto('/#/shared/rules');
+  await openShared(page);
   await panel(page).getByRole('button', { name: /^global-tabs, Global: team-policy/ }).click();
   const rule = page.getByTestId('shared-item-blade');
   await rule.getByTestId('shared-adopt').click();
@@ -155,5 +194,6 @@ test('with the server gone, its items still show from the cache', async ({ page,
   expect(after.error).toBeTruthy();
   expect(after.items).toBe(3);
   await page.goto('/#/shared/skills');
+  await openShared(page);
   await expect(panel(page).getByRole('button', { name: /^team-deploy, Shared by server Team ax/ })).toBeVisible();
 });

@@ -6,6 +6,7 @@ import { toolsFrom, type Tool } from './remoteData.ts';
 import type { SignInStatus } from './signIn';
 import { jobFrom, updateStatusFrom, type UpdateJob, type UpdateStatus } from './updateModel.ts';
 import { folderListingFrom, type FolderListing } from './folderPickerModel.ts';
+import { suggestionsFrom, type SourceSuggestions } from './sharedSourceSuggestModel.ts';
 
 export type { Tool } from './remoteData';
 
@@ -698,6 +699,11 @@ export async function syncSharedServer(id: string): Promise<SharedServer | null>
 export async function sharedServerItems(): Promise<Record<string, unknown>[]> {
   const data = await request('GET', '/shared-servers/items');
   return Array.isArray(data.items) ? (data.items.filter((x) => typeof x === 'object' && x !== null) as Record<string, unknown>[]) : [];
+}
+
+/** Synced drives and folders here that look like a shared location, to offer in the Sources blade. */
+export async function sharedSourceSuggestions(scan = false): Promise<SourceSuggestions> {
+  return suggestionsFrom(await request('GET', `/shared-sources/suggestions${scan ? '?scan=true' : ''}`));
 }
 
 export async function listSharedSources(): Promise<SharedSource[]> {
