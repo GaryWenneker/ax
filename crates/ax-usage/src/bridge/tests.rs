@@ -734,10 +734,20 @@ async fn a_task_step_needs_the_request_of_its_task() {
     // Once the request is there, the same steps go through.
     let req = send(&pool, "claude", request("copilot", "Real")).await;
     let task = req["taskId"].as_str().unwrap();
-    send(&pool, "copilot", json!({"to": "claude", "type": "task.accept",
-        "payload": {"task_id": task, "plan": "p"}})).await;
-    send(&pool, "copilot", json!({"to": "claude", "type": "task.progress",
-        "thread": task, "payload": {"task_id": task, "summary": "half"}})).await;
+    send(
+        &pool,
+        "copilot",
+        json!({"to": "claude", "type": "task.accept",
+        "payload": {"task_id": task, "plan": "p"}}),
+    )
+    .await;
+    send(
+        &pool,
+        "copilot",
+        json!({"to": "claude", "type": "task.progress",
+        "thread": task, "payload": {"task_id": task, "summary": "half"}}),
+    )
+    .await;
     let tasks = ops::task_states(&pool).await.unwrap();
     assert_eq!(tasks.len(), 1);
     assert_eq!(tasks[0]["state"], "in-progress");
@@ -747,12 +757,22 @@ async fn a_task_step_needs_the_request_of_its_task() {
 async fn a_question_without_a_thread_opens_its_own() {
     let _env = UsageDbEnv::new().await;
     let pool = open_pool().await.unwrap();
-    let asked = send(&pool, "copilot", json!({"to": "claude", "type": "question.ask",
-        "payload": {"question": "Which port?"}})).await;
+    let asked = send(
+        &pool,
+        "copilot",
+        json!({"to": "claude", "type": "question.ask",
+        "payload": {"question": "Which port?"}}),
+    )
+    .await;
     assert_eq!(asked["threadId"], asked["messageId"]);
     // The answer joins it through inReplyTo.
-    let answer = send(&pool, "claude", json!({"to": "copilot", "type": "question.answer",
-        "inReplyTo": asked["messageId"], "payload": {"answer": "7081"}})).await;
+    let answer = send(
+        &pool,
+        "claude",
+        json!({"to": "copilot", "type": "question.answer",
+        "inReplyTo": asked["messageId"], "payload": {"answer": "7081"}}),
+    )
+    .await;
     assert_eq!(answer["threadId"], asked["threadId"]);
 }
 
@@ -763,15 +783,24 @@ async fn a_zip_export_without_receipts_keeps_the_receipts_folder() {
     send(&pool, "copilot", request("claude", "Unread")).await;
     let dir = tempfile::tempdir().unwrap();
     let target = dir.path().join("out.zip");
-    ops::run(&pool, "export", &json!({"target": target.display().to_string()}), &who("claude"), None)
-        .await
-        .unwrap();
+    ops::run(
+        &pool,
+        "export",
+        &json!({"target": target.display().to_string()}),
+        &who("claude"),
+        None,
+    )
+    .await
+    .unwrap();
     let unpacked = dir.path().join("unpacked");
     zip::ZipArchive::new(std::fs::File::open(&target).unwrap())
         .unwrap()
         .extract(&unpacked)
         .unwrap();
-    assert!(unpacked.join("mailbox/receipts").is_dir(), "no receipts folder in the zip");
+    assert!(
+        unpacked.join("mailbox/receipts").is_dir(),
+        "no receipts folder in the zip"
+    );
     assert_eq!(check_export(&unpacked), 1);
     run_v1_validator(&unpacked);
 }
