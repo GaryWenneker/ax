@@ -167,6 +167,9 @@ pub async fn handle(
                     return Ok(json!({
                         "enabled": true,
                         "semantic": true,
+                        // A model the owner turned on with `ax model use` ranks by
+                        // meaning; it needs no bake-off admission.
+                        "semanticActive": true,
                         "model": spec.id,
                         "hits": rows,
                         "scannedMemoryColumn": false

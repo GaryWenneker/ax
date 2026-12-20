@@ -97,6 +97,17 @@ const SHOTS = [
     ],
   },
   {
+    name: 'cli-semantic-exact-first.png', title: 'Exact hits first, neighbours by meaning otherwise', needsModel: true,
+    steps: [
+      { args: ['remember', 'Note 1337: the russet heron rampart setting was reviewed', '--kind', 'note'], quiet: true },
+      { args: ['remember', 'We settled on Postgres for the audit trail', '--kind', 'decision'], quiet: true },
+      { args: ['remember', 'Deploys go out on Thursday afternoon', '--kind', 'note'], quiet: true },
+      { args: ['model', 'pull', 'multilingual-e5-small', '--from', '@models', '--use'], quiet: true },
+      { args: ['recall', 'russet heron rampart', '--limit', '5'] },
+      { args: ['recall', 'where do we store the compliance log', '--limit', '1'] },
+    ],
+  },
+  {
     name: 'cli-admin.png', title: 'ax admin',
     steps: [{ args: ['admin', 'version'] }, { args: ['admin', 'connections'] }, { args: ['admin', '--help'] }],
   },

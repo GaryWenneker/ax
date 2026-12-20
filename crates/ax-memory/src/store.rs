@@ -1522,6 +1522,14 @@ fn singular(term: &str) -> Option<&str> {
     term.strip_suffix('s').filter(|s| s.chars().count() >= 3)
 }
 
+/// Whether `memory` holds every content word of `query` (stop words and bare
+/// numbers aside): an exact hit, as opposed to one that shares some words or
+/// only the meaning. False for a query without content words.
+pub fn holds_every_term(query: &str, memory: &MemoryRow) -> bool {
+    let terms = coverage_terms(query);
+    !terms.is_empty() && term_hit_count(&terms, memory) == terms.len()
+}
+
 fn term_hit_count(terms: &[String], memory: &MemoryRow) -> usize {
     let stem = std::env::var_os("AX_MEMORY_BENCH_IDENTIFIER_STEM").is_some();
     let boundary = !stem && std::env::var_os("AX_MEMORY_BENCH_IDENTIFIER_BOUNDARY").is_some();

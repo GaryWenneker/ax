@@ -4571,6 +4571,14 @@ pub fn register_topic_embedder() {
     ax_usage::topic_search::set_embedder(std::sync::Arc::new(|query: &str, texts: &[String]| {
         let spec = ax_neural::semantic::search_active()
             .ok_or("no semantic model is on (ax model use), or this ax is built without it")?;
+        // Asked only which model is on: answer without loading it.
+        if query.is_empty() && texts.is_empty() {
+            return Ok(ax_usage::topic_search::Embedded {
+                model: spec.id.to_string(),
+                query: Vec::new(),
+                passages: Vec::new(),
+            });
+        }
         Ok(ax_usage::topic_search::Embedded {
             model: spec.id.to_string(),
             query: ax_neural::semantic::embed_query(spec, query)?,
