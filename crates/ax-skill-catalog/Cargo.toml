@@ -1,6 +1,6 @@
 [package]
 name = "ax-skill-catalog"
-version = "2026.13.10"
+version = "2026.13.11"
 license = "MIT"
 edition = "2021"
 
