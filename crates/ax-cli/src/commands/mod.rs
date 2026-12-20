@@ -134,9 +134,49 @@ pub fn resolve_project_root(path: Option<String>) -> PathBuf {
         Some(path) => PathBuf::from(path),
         None => {
             let cwd = current_dir();
-            find_project_root(&cwd).unwrap_or(cwd)
+            match find_project_root(&cwd) {
+                Some(root) => {
+                    note_passed_over_ax_folder(&cwd, &root);
+                    root
+                }
+                None => cwd,
+            }
         }
     }
+}
+
+/// A folder between `start` and the project `root` that has its own `.ax`
+/// without a project in it: the nearest one, or none.
+pub fn passed_over_ax_folder(start: &Path, root: &Path) -> Option<PathBuf> {
+    let start = start.canonicalize().unwrap_or_else(|_| start.to_path_buf());
+    // A worktree uses its main checkout, which is not above it: nothing between.
+    if !start.starts_with(root) {
+        return None;
+    }
+    start
+        .ancestors()
+        .take_while(|dir| *dir != root)
+        .find(|dir| dir.join(".ax").is_dir() && !ax_context::directory::is_initialized(dir))
+        .map(Path::to_path_buf)
+}
+
+/// Says on stderr, once per command, that the project in use is not the folder
+/// with its own `.ax` the command was run in. Without it a command in a scratch
+/// folder with an empty `.ax` wrote to the project above it unnoticed (five
+/// test memories landed in the owner's vault that way).
+fn note_passed_over_ax_folder(start: &Path, root: &Path) {
+    static NOTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let Some(folder) = passed_over_ax_folder(start, root) else {
+        return;
+    };
+    if NOTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    eprintln!(
+        "ax: {} has its own .ax without a project in it; using the project at {}.\n    Run `ax init` there for a project of its own, or pass --path.",
+        folder.display(),
+        root.display()
+    );
 }
 
 /// The nearest directory at or above `start` with an initialized project, skipping `$HOME`.
@@ -178,4 +218,30 @@ pub fn check_unsafe_root(path: &Path) -> Result<(), String> {
 pub(crate) fn stash_cli_graph(tool: &str, value: &impl serde::Serialize, text: &str) {
     let structured = serde_json::to_value(value).unwrap_or_else(|_| serde_json::json!({}));
     ax_usage::stash_cli_result(tool, &structured, text);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_nearer_ax_folder_without_a_project_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let scratch = root.join("scratch");
+        let deep = scratch.join("src");
+        std::fs::create_dir_all(&deep).unwrap();
+        // No .ax in between: nothing to say.
+        assert_eq!(passed_over_ax_folder(&deep, &root), None);
+        std::fs::create_dir_all(scratch.join(".ax")).unwrap();
+        assert_eq!(passed_over_ax_folder(&deep, &root), Some(scratch.clone()));
+        assert_eq!(passed_over_ax_folder(&scratch, &root), Some(scratch));
+        // The project itself, and a project that is not above the folder.
+        assert_eq!(passed_over_ax_folder(&root, &root), None);
+        let elsewhere = tempfile::tempdir().unwrap();
+        assert_eq!(
+            passed_over_ax_folder(&deep, &elsewhere.path().canonicalize().unwrap()),
+            None
+        );
+    }
 }

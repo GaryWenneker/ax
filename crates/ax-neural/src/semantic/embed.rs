@@ -17,13 +17,42 @@ struct Loaded {
 
 /// One model kept loaded per process; loading takes about half a second.
 static LOADED: Mutex<Option<Loaded>> = Mutex::new(None);
+/// Texts embedded at the same time, at most.
+const MAX_WORKERS: usize = 4;
 
 fn load(spec: &'static ModelSpec) -> Result<Loaded, String> {
     let dir = model_dir(spec.id)?;
     let model_path = dir.join(FileRole::Model.local_name());
     let tokenizer_path = dir.join(FileRole::Tokenizer.local_name());
-    let mut tokenizer = tokenizers::Tokenizer::from_file(&tokenizer_path)
-        .map_err(|e| format!("read tokenizer {}: {e}", tokenizer_path.display()))?;
+    // The tokenizer (a 17 MB JSON for the multilingual models) and the model
+    // are read side by side: a command that loads them for one search waited
+    // for one after the other.
+    let (tokenizer, model) = std::thread::scope(|scope| {
+        let tokenizer = scope.spawn(|| load_tokenizer(spec, &tokenizer_path));
+        let model = load_plan(&model_path);
+        (
+            tokenizer
+                .join()
+                .unwrap_or_else(|_| Err("reading the tokenizer panicked".into())),
+            model,
+        )
+    });
+    let tokenizer = tokenizer?;
+    let (plan, inputs) = model?;
+    Ok(Loaded {
+        id: spec.id,
+        plan,
+        tokenizer: Arc::new(tokenizer),
+        token_types: inputs >= 3,
+    })
+}
+
+fn load_tokenizer(
+    spec: &'static ModelSpec,
+    path: &std::path::Path,
+) -> Result<tokenizers::Tokenizer, String> {
+    let mut tokenizer = tokenizers::Tokenizer::from_file(path)
+        .map_err(|e| format!("read tokenizer {}: {e}", path.display()))?;
     tokenizer
         .with_truncation(Some(tokenizers::TruncationParams {
             max_length: spec.max_tokens,
@@ -31,20 +60,20 @@ fn load(spec: &'static ModelSpec) -> Result<Loaded, String> {
         }))
         .map_err(|e| format!("tokenizer truncation: {e}"))?;
     tokenizer.with_padding(None);
+    Ok(tokenizer)
+}
+
+/// The runnable model and how many inputs it takes.
+fn load_plan(path: &std::path::Path) -> Result<(Arc<Plan>, usize), String> {
     let model = tract_onnx::onnx()
-        .model_for_path(&model_path)
-        .map_err(|e| format!("read model {}: {e}", model_path.display()))?;
+        .model_for_path(path)
+        .map_err(|e| format!("read model {}: {e}", path.display()))?;
     let inputs = model.input_outlets().map_err(|e| e.to_string())?.len();
     let plan = model
         .into_optimized()
         .and_then(|m| m.into_runnable())
-        .map_err(|e| format!("prepare model {}: {e}", model_path.display()))?;
-    Ok(Loaded {
-        id: spec.id,
-        plan,
-        tokenizer: Arc::new(tokenizer),
-        token_types: inputs >= 3,
-    })
+        .map_err(|e| format!("prepare model {}: {e}", path.display()))?;
+    Ok((plan, inputs))
 }
 
 fn loaded(
@@ -67,10 +96,46 @@ pub fn unload() {
 /// One normalised vector per text, the texts already prefixed.
 pub fn embed(spec: &'static ModelSpec, texts: &[String]) -> Result<Vec<Vec<f32>>, String> {
     let (plan, tokenizer, token_types) = loaded(spec)?;
-    texts
-        .iter()
-        .map(|text| embed_one(&plan, &tokenizer, token_types, text))
-        .collect()
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(MAX_WORKERS)
+        .min(texts.len());
+    if workers < 2 {
+        return texts
+            .iter()
+            .map(|text| embed_one(&plan, &tokenizer, token_types, text))
+            .collect();
+    }
+    // Several texts (the candidates of a rerank, a batch of memories without a
+    // vector) are embedded side by side; the order of the result is the order
+    // of `texts`.
+    let size = texts.len().div_ceil(workers);
+    let parts: Vec<Result<Vec<Vec<f32>>, String>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = texts
+            .chunks(size)
+            .map(|chunk| {
+                let (plan, tokenizer) = (&plan, &tokenizer);
+                scope.spawn(move || {
+                    chunk
+                        .iter()
+                        .map(|text| embed_one(plan, tokenizer, token_types, text))
+                        .collect::<Result<Vec<_>, String>>()
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| {
+                h.join()
+                    .unwrap_or_else(|_| Err("embedding a text panicked".into()))
+            })
+            .collect()
+    });
+    let mut out = Vec::with_capacity(texts.len());
+    for part in parts {
+        out.extend(part?);
+    }
+    Ok(out)
 }
 
 fn embed_one(
