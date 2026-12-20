@@ -759,17 +759,25 @@ fn rerank(found: &mut Vec<Finding>, question: &str, embed: &Embedder) -> Retriev
         )
     });
     let take = found.len().min(RERANK_CANDIDATES);
-    // More exact matches than the model ranks: a similarity for the first few
-    // only would lift those above the rest by chance (of fifty requests that
-    // hold every word, the ten that happened to be read outranked the one that
-    // holds the question word for word). The word order stands, the partial
-    // matches below them go as before, and the model is not loaded.
+    // The word order stands, and the model is not loaded, when meaning has
+    // nothing to add to the words:
+    // - more exact matches than the model ranks: a similarity for the first few
+    //   only would lift those above the rest by chance (of fifty requests that
+    //   hold every word, the ten that happened to be read outranked the one that
+    //   holds the question word for word);
+    // - a question of one word whose candidates all hold it: they differ in
+    //   nothing the model can read from one word, and loading it made such a
+    //   search three times as slow.
+    // Partial matches below them go, as they do after a rerank.
     let complete = found.iter().filter(|f| f.complete).count();
-    if complete > take {
+    let one_word = question.split_whitespace().count() == 1;
+    if complete > take || (one_word && complete == found.len()) {
         found.retain(|f| f.complete);
-        return unranked(Some(
-            "more exact matches than the model ranks, so the word order stands",
-        ));
+        return unranked(Some(if one_word {
+            "a one-word question, so the word order stands"
+        } else {
+            "more exact matches than the model ranks, so the word order stands"
+        }));
     }
     let texts: Vec<String> = found[..take]
         .iter()
@@ -2441,11 +2449,11 @@ mod tests {
         );
     }
 
-    /// More exact matches than the model ranks: none of them gets a similarity
-    /// (the first ten alone would outrank the rest by chance), the model is not
-    /// loaded, and the partial matches below them go.
+    /// More exact matches than the model ranks, or a question of one word: no
+    /// finding gets a similarity, the model is not loaded, and the partial
+    /// matches below the exact ones go.
     #[tokio::test]
-    async fn many_exact_matches_keep_their_word_order() {
+    async fn exact_matches_keep_their_word_order() {
         let (dir, pool) = seeded().await;
         let root = dir.path().join("project");
         let sources = Sources {
@@ -2493,5 +2501,21 @@ mod tests {
         let after: Vec<String> = found.iter().map(|f| f.id.clone()).collect();
         assert_eq!(after, before, "exact matches in their order, no partial");
         assert!(found.iter().all(|f| f.semantic.is_none() && f.score == 1.0));
+
+        // A question of one word whose findings all hold it: the same.
+        let mut few: Vec<Finding> = before
+            .iter()
+            .take(3)
+            .map(|id| Finding {
+                id: id.clone(),
+                complete: true,
+                score: 1.0,
+                semantic: None,
+                ..one.clone()
+            })
+            .collect();
+        let how = rerank(&mut few, "sidebar", &model_only);
+        assert_eq!((how.mode.as_str(), how.reranked), ("semantic", 0));
+        assert_eq!(few.len(), 3);
     }
 }

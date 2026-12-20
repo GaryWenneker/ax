@@ -26,10 +26,14 @@ const MIN_STANDOUT_SIGMA: f32 = 3.0;
 /// Below this many scored memories the spread says nothing: only the floor applies.
 const MIN_ROWS_FOR_STANDOUT: usize = 30;
 
+/// The memories that get a vector and are ranked by meaning. A memory without
+/// text is not among them: the model gives an empty passage a vector that is
+/// close to every question, so five empty notes filled a recall at 0.824 each.
 const CANDIDATES: &str = "FROM memories m
     WHERE COALESCE(m.enabled, 1) = 1
       AND m.kind NOT IN ('turn', 'file_change')
-      AND COALESCE(m.tier, 't2') != 't3'";
+      AND COALESCE(m.tier, 't2') != 't3'
+      AND TRIM(COALESCE(m.title, '') || COALESCE(m.body, ''), ' ' || char(9, 10, 13)) != ''";
 
 pub fn content_hash(title: &str, body: &str) -> String {
     blake3::hash(passage(title, body).as_bytes())
@@ -443,6 +447,64 @@ mod tests {
             "where do we store the compliance log",
             &[]
         ));
+    }
+
+    async fn vault(rows: &[(&str, &str, &str, &str)]) -> SqlitePool {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE memories (id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT,
+                body TEXT, enabled INTEGER, tier TEXT, updated_at INTEGER NOT NULL DEFAULT 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TABLE neural_embedding (entity_kind TEXT NOT NULL, entity_id TEXT NOT NULL,
+                content_hash TEXT NOT NULL, model_id TEXT NOT NULL, dim INTEGER NOT NULL,
+                embedding BLOB NOT NULL, created_at INTEGER NOT NULL,
+                PRIMARY KEY (entity_kind, entity_id, model_id))",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        for (id, kind, title, body) in rows {
+            sqlx::query("INSERT INTO memories (id, kind, title, body) VALUES (?, ?, ?, ?)")
+                .bind(id)
+                .bind(kind)
+                .bind(title)
+                .bind(body)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        pool
+    }
+
+    /// A memory without text gets no vector and is never a hit, also when an
+    /// older build stored a vector for it.
+    #[tokio::test]
+    async fn an_empty_memory_is_not_ranked() {
+        let pool = vault(&[
+            ("note", "note", "Deploys", "Deploys go out on Thursday."),
+            ("turn", "turn", "Which database?", "Outcome: Postgres."),
+            ("empty", "note", "", ""),
+            ("blank", "note", " ", "\n\t "),
+            ("change", "file_change", "a.rs", "edited"),
+        ])
+        .await;
+        let spec = super::super::spec("multilingual-e5-small").unwrap();
+        assert_eq!(coverage(&pool, spec.id).await.unwrap(), (0, 1));
+        for id in ["note", "turn", "empty", "blank", "change"] {
+            store(&pool, id, "h", spec.id, &[1.0, 0.0]).await.unwrap();
+        }
+        let hits = rank(&pool, spec, &[1.0, 0.0], 10, false).await.unwrap();
+        let mut ids: Vec<&str> = hits.iter().map(|h| h.id.as_str()).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, ["note"]);
     }
 
     #[test]
