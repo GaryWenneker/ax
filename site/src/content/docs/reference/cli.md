@@ -29,6 +29,14 @@ These commands belong to the full ax. Their sections below are marked "Full ax o
 
 The headless installer (`install-slim.sh`) installs the binary only. It does not configure agents; run [`ax install`](#ax--ax-install) yourself for that.
 
+## Which project a command uses
+
+Without `--path`, a command works on the nearest folder at or above the current one that holds a project (`.ax/ax.db`), never your home folder. A linked git worktree without its own project uses its main checkout's.
+
+When a folder in between has its own `.ax` without a project in it (a scratch folder, a half-finished `ax init`), ax says on stderr which project it uses instead, once per command. Run `ax init` in that folder for a project of its own, or pass `--path`.
+
+![ax recall in a folder with its own empty .ax names the project above it that it uses](/screenshots/cli-project-in-use.png)
+
 ## Global options
 
 ![ax global init --help](/screenshots/cli-help-global-init.png)

@@ -108,6 +108,13 @@ const SHOTS = [
     ],
   },
   {
+    name: 'cli-project-in-use.png', title: 'A folder with its own empty .ax: ax names the project it uses',
+    steps: [
+      { setup: () => mkdirSync(path.join(project, 'scratch', '.ax'), { recursive: true }) },
+      { args: ['recall', 'late fee', '--limit', '1'], dir: path.join(path.basename(project), 'scratch'), check: false },
+    ],
+  },
+  {
     name: 'cli-admin.png', title: 'ax admin',
     steps: [{ args: ['admin', 'version'] }, { args: ['admin', 'connections'] }, { args: ['admin', '--help'] }],
   },
