@@ -76,7 +76,7 @@ Every MCP tool is also on the command line as `ax tool <name> --args '<json>'`; 
 
 ## code
 
-![ax impact --help: one of the next commands to try](/screenshots/cli-help-impact.png)
+![ax impact --help](/screenshots/cli-help-impact.png)
 
 | MCP tool | Answers questions about | Actions | CLI | Arguments |
 |---|---|---|---|---|
@@ -113,7 +113,7 @@ Every MCP tool is also on the command line as `ax tool <name> --args '<json>'`; 
 
 ## calls
 
-![ax costs --help](/screenshots/cli-help-costs.png)
+![ax_logs for one tool: the calls ax recorded](/screenshots/cli-logs-tool.png)
 
 | MCP tool | Answers questions about | Actions | CLI | Arguments |
 |---|---|---|---|---|
@@ -125,7 +125,7 @@ Every MCP tool is also on the command line as `ax tool <name> --args '<json>'`; 
 
 ## status
 
-![ax neural status](/screenshots/cli-run-neural-status.png)
+![ax status: the state of the index](/screenshots/cli-status.png)
 
 | MCP tool | Answers questions about | Actions | CLI | Arguments |
 |---|---|---|---|---|
