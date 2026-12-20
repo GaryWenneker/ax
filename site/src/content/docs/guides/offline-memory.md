@@ -8,15 +8,21 @@ plans is written as small JSON files in the project, and ax imports each file
 exactly once when it runs again. Nothing is lost silently, nothing is imported
 twice, and nothing destructive happens without a person.
 
+![The Project memory page](/screenshots/ax-admin-page-memory-notes.png)
+
 This page explains when that happens, how to integrate with it, how to
 recover, and what it does not do. The [memory guide](/guides/memory/#offline-events)
 describes what an imported event becomes; the [CLI reference](/reference/cli/#ax-offline)
 lists every `ax offline` command.
 
+![ax offline --help](/screenshots/cli-help-offline.png)
+
 ## When ax falls back
 
 An agent tries the ways to reach ax in this order and stops at the first that
 works:
+
+![Processing events](/screenshots/ax-admin-page-system-offline-tab-processing.png)
 
 | Order | Mechanism | Status line the agent reports |
 |---|---|---|
@@ -30,8 +36,12 @@ policy or authorization is `AX: BLOCKED`, never a reason to fall back: the
 offline folder is not a way around a rule. Agents report the line once, when
 the mode changes.
 
+![Synced events](/screenshots/ax-admin-page-system-offline-tab-synced.png)
+
 The instructions ax installs for agents (the `degraded-continue` rule and the
 IDE files) already describe step 3, so an agent needs nothing else.
+
+![ax recall finds nothing for a Dutch question until the model is on; then it finds the English memory about the SQLite lock](/screenshots/cli-semantic-recall.png)
 
 ## What happens to an offline event
 
@@ -53,6 +63,8 @@ never applied by itself: it waits in `conflicts/` until someone runs
 `ax offline resolve ID --apply --yes`, and that authorization covers exactly
 those bytes.
 
+![ax offline resolve --help](/screenshots/cli-help-offline-resolve.png)
+
 ## Integrations
 
 | How the agent reaches ax | What to use |
@@ -68,6 +80,8 @@ those bytes.
 The complete format is in `.ax/offline/protocol.md` in every project that has
 a spool, with JSON Schemas in `.ax/offline/schemas/`. A decision, written by
 an agent that can only create files:
+
+![Rejected events](/screenshots/ax-admin-page-system-offline-tab-rejected.png)
 
 ```json
 {
@@ -86,6 +100,8 @@ an agent that can only create files:
 
 Save it as `.ax/offline/pending/3f1c2a9e-7d4b-4c55-9a51-0e7f0a6b1c2d.json`,
 then create `3f1c2a9e-7d4b-4c55-9a51-0e7f0a6b1c2d.ready.json` beside it:
+
+![Conflicts](/screenshots/ax-admin-page-system-offline-tab-conflicts.png)
 
 ```json
 { "protocol": "ax.offline.ready", "schema_version": 1, "event_id": "3f1c2a9e-7d4b-4c55-9a51-0e7f0a6b1c2d" }
@@ -128,6 +144,8 @@ ax offline conflicts
 
 Every manual decision is kept in `.ax/offline/resolutions.jsonl`. Export
 redacted diagnostics from the ax-admin page when you report a problem.
+
+![Settings > Vault folders](/screenshots/ax-admin-page-system-settings-section-vault-folders.png)
 
 ## Migration
 

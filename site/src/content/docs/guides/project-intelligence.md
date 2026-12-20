@@ -5,6 +5,8 @@ description: What ax keeps about your work on a project, per person in .ax/ - tu
 
 Project intelligence is what ax knows about the work done on a project: what was asked, what came out, which documents were written, and what is worth remembering. A new agent turn about a topic starts with that context, so the agent does not re-derive what an earlier turn already found.
 
+![Earlier work for a prompt](/screenshots/ax-admin-detail-intel-earlier-work.png)
+
 Everything lives in the project's `.ax/` folder. It is per person and never goes into git: `.ax/.gitignore` keeps it out, and each folder ax writes adds its own `.gitignore` as well.
 
 ![AX Admin: Project intelligence with topics, proposed memories and kept turns](/screenshots/ax-admin-page-memory-intel.png)
@@ -23,9 +25,13 @@ Everything lives in the project's `.ax/` folder. It is per person and never goes
 
 All files are append-only JSON lines or plain Markdown. A newer line for the same id replaces the older one. Text that looks like a credential is stored as `[redacted]`.
 
+![ax history today --all lists per day the chats of every folder with their requests and answers, and the commits](/screenshots/cli-history-period.png)
+
 ## How ax writes it
 
 **Every finished turn.** When a turn finishes (an [IDE hook](/guides/agent-hooks/), `ax turn finish`, or the next preflight closing it), ax writes a line to `.ax/intel/turns.jsonl` with a summary it builds without a model:
+
+![ax turn finish --help](/screenshots/cli-help-turn-finish.png)
 
 ```text
 Asked: Fix the ledger total that was off by one cent. Result: The ledger total is right again: rounding happens once, in Money::from_cents. Changed 2 file(s): src/money.rs, src/ledger.rs. Commits: 3f2a9c1e Round money once, at the edge.
@@ -33,9 +39,15 @@ Asked: Fix the ledger total that was off by one cent. Result: The ledger total i
 
 **With the local answer model.** When an [answer model](/guides/semantic-search/) is active, ax starts `ax intel summarize` in the background after the turn. It never makes the turn wait. The model writes a better 1-3 sentence summary and proposes at most two memories. Set `AX_INTEL_MODEL_SUMMARY=0` to switch this off.
 
+![ax intel summarize --help](/screenshots/cli-help-intel-summarize.png)
+
 **Duplicates are merged.** A proposal that repeats a pending one (same trigger, same title, or text that is at least 80% the same) is not added again. Accepting a proposal that repeats a vault memory merges it: the existing memory gets the new trigger name and the proposal is marked `merged`. `ax intel dedupe` lists duplicate vault memories; `--apply` keeps the newest of each group, switches the others off and links them to it (`supersedes`).
 
+![ax intel --help](/screenshots/cli-help-intel.png)
+
 **Topic notes, filled by ax.** After every turn, for every agent (Claude Code, GitHub Copilot, Cursor, Codex, the local model and the CLI all end a turn through ax), ax adds the durable lines of that turn to the topic notes in `.ax/memory/`. Nobody has to ask for it:
+
+![ax notes lists the project memory notes and previews the preflight block for a prompt](/screenshots/cli-notes.png)
 
 | Source | Example line | Source tag |
 |---|---|---|
@@ -46,15 +58,21 @@ Asked: Fix the ledger total that was off by one cent. Result: The ledger total i
 
 Each line goes to the note whose topic or description fits it best, else to `conventions`, `specs` or `decisions`, and ends with its source:
 
+![ax history today --limit 1 shows one request and the line with the cursor of the earlier page](/screenshots/cli-history-pages.png)
+
 ```text
 - 2026-12-12: From now on always store money as integer cents. (source: session 3f1c… turn trn_e74d8cf9)
 ```
 
 ax never invents a line. A line without a source is refused, and so is a line from a draft (a spec revision or rule that is not approved), a line that looks like it holds a secret, and a line that repeats one already in the note (from any agent). Chit-chat states no directive and adds nothing. A note ax fills is capped at 8,000 characters: the oldest lines ax wrote go first, lines you wrote stay. `MEMORY.md` is rewritten with every change. A line you delete does not come back: `.ax/intel/promoted.jsonl` remembers what was added. `AX_INTEL_PROMOTE=0` switches it off; `ax intel promote` runs the same step by hand.
 
+![ax intel scan-sessions --help](/screenshots/cli-help-intel-scan-sessions.png)
+
 ## How the agent writes it: the capture skill
 
 ax seeds a `capture` skill into every project and IDE (and the startup skill and IDE rules point to it). At the end of a turn it tells the agent to store what matters, in the right place:
+
+![A turn recorded by the agent hooks](/screenshots/cli-chat-turn.png)
 
 | What came out of the turn | Where it goes |
 |---|---|
@@ -65,9 +83,13 @@ ax seeds a `capture` skill into every project and IDE (and the startup skill and
 
 It also says what not to store: trivia, anything already in the code or git history, and never a secret, key or password.
 
+![Code in a chat](/screenshots/ax-admin-detail-history-chat-code.png)
+
 ## How the agent reads it: Earlier work
 
 Every `ax_preflight` looks for the prompt's topic: a project note or artifact topic whose words appear in the prompt. When it finds one, the preflight adds a section within a budget of 2400 characters:
+
+![A note open](/screenshots/ax-admin-detail-project-memory-note.png)
 
 ```text
 <ax_section name="earlier_work">
@@ -84,11 +106,17 @@ Artifacts:
 
 Each turn names its session by name and id, so the agent (or you in AX Admin) can open that chat. Later turns of the same session do not get the block again while it is unchanged: they get one line saying it is already in the context. A changed block (a new turn, artifact or decision) is shown in full again.
 
+![ax sessions get with a page of three turns and the line that names the next page](/screenshots/cli-sessions-get-pages.png)
+
 Cost: reading the topic, the turns and the artifacts takes about 0.5 ms on a small project. With 5000 kept turns and 60 artifacts it took 23-42 ms in a debug build; ax reads only the last 256 KB of `turns.jsonl`.
+
+![A topic open](/screenshots/ax-admin-page-memory-intel-open.png)
 
 ## Artifacts
 
 An artifact is a document that outlives the turn: a plan, report, overview, spec, review, notes or a plain document. Every change is a new version; nothing is overwritten.
+
+![ax track history: every event of a pull request, newest first](/screenshots/cli-track-history.png)
 
 ```bash
 ax artifact create --title "Ledger rounding plan" --kind plan --topic ledger < plan.md
@@ -101,9 +129,13 @@ ax artifact search rounding
 
 The MCP tool `ax_artifact` has the same actions: `list`, `search`, `get`, `attachment`, `create`, `update`, `diff`, `restore` and `delete`.
 
+![ax artifact list](/screenshots/cli-run-artifact-list.png)
+
 ### Attachments
 
 A version can carry files next to its text: screenshots, an HTML page, a data file. ax copies each file into the artifact (`blobs/<sha256>`, stored once however many versions name it), so the original may go. A version lists its attachments with name, size, type and hash; attaching, replacing (the same name) or removing one is a new version that keeps the text, and `restore` brings back the attachments of the old version too.
+
+![An artifact open](/screenshots/ax-admin-page-memory-artifacts-open.png)
 
 ```bash
 ax artifact create --title "Footer visual proof" --kind report --body "# Footer" --attach shots/home.png
@@ -129,6 +161,8 @@ In AX Admin, **Persistent Memory → Artifacts** lists them (search and filter b
 
 Besides their turns, agents keep what they learned in files of their own. ax reads those (never changes them) and proposes the durable facts in them as memories:
 
+![Import agent chats](/screenshots/ax-admin-detail-history-import-agents.png)
+
 | Agent | Read from |
 |---|---|
 | GitHub Copilot CLI | `~/.copilot/session-state/<session>/checkpoints/*.md` (its technical details), `plan.md` and `files/*.md`; the session's folder comes from its `events.jsonl` |
@@ -140,9 +174,15 @@ Besides their turns, agents keep what they learned in files of their own. ax rea
 
 From checkpoints and plans only list lines of durable sections (technical details, decisions, conventions, lessons, notes) count, and only lines that read like a lasting fact (`always`, `never`, `must`, `because`, a fix or a root cause). Left out: pull request and ticket status, to-dos and next steps, anything time-bound (`today`, `currently`), lines that read like a secret, and code or path lists.
 
+![Commit lines with pull request links](/screenshots/ax-admin-detail-history-commit-links.png)
+
 A session belongs to the ax project its folder is in; sessions of another project are left for that project, and plans and machine-wide memories that name no folder are counted as without a project. Each fact gets a stable id from the agent, session, file and text, so a later scan recognises it. A fact is not proposed again when it was proposed before (also when it was dismissed), when the vault already holds it, or when a rule or skill in `.agents/` already says it. Unchanged files are not read again.
 
+![A chat picked up again from its project](/screenshots/cli-session-resume.png)
+
 Proposals are never confirmed by themselves: they wait in **Project intelligence** (and `ax intel proposals --origin session-state`), each with the file it came from. ax runs the scan in the background at most every 6 hours, on preflight and on a history read (`AX_STATE_SCAN_HOURS` sets the hours, `0` or `AX_STATE_SCAN_OFF` turns it off).
+
+![ax intel proposals --help](/screenshots/cli-help-intel-proposals.png)
 
 ```bash
 ax intel scan-sessions --dry-run          # what would be proposed, per agent
@@ -152,6 +192,8 @@ ax intel proposals --origin session-state
 ```
 
 The report lists per agent the sessions and files found, how many belong to this project, to other projects or to none, the candidates, the new proposals, the duplicates skipped (and how many a rule or skill already covers), and the lines left out.
+
+![Chats ax keeps per project](/screenshots/cli-history-conversations.png)
 
 ## CLI and MCP
 
@@ -170,9 +212,13 @@ ax intel promote               # add durable lines to the topic notes now (ax do
 
 The MCP tool `ax_intel` (not in the default tool list: AX Admin, `AX_MCP_TOOLS=all` or the CLI) has the actions `overview`, `topic`, `turns`, `earlier_work`, `proposals`, `scan_sessions`, `propose`, `accept`, `dismiss`, `edit`, `dedupe` and `promote`. On a remote server the write actions of `ax_intel` and `ax_artifact` need memory write access.
 
+![ax tool recall: counts from a terminal](/screenshots/cli-memory-count.png)
+
 ## Example
 
 A turn asks "Fix the ledger total that was off by one cent". The agent fixes it and, following the capture skill, ends the turn with:
+
+![A proposed rule](/screenshots/ax-admin-page-shared-capture-proposal.png)
 
 ```json
 {"tool": "ax_remember", "text": "Round money once, at the edge: amounts stay integer cents and Money::from_cents rounds half to even.", "kind": "decision", "triggers": ["ledger-rounding"], "topic": "ledger"}
@@ -181,3 +227,5 @@ A turn asks "Fix the ledger total that was off by one cent". The agent fixes it 
 ```
 
 ax keeps the turn with its summary and commit. A week later, in a new chat, the prompt "add a property test for ledger sums" gets the Earlier work section for `ledger`: the turn, the decision, the note's newest line and the plan. The agent reads the plan with `ax_artifact action=get` and updates it to v2 when the test is in.
+
+![Results from another period](/screenshots/ax-admin-detail-history-chat-other-period.png)
