@@ -692,7 +692,7 @@ pub struct Retrieval {
     pub model: String,
     /// Findings scored by meaning.
     pub reranked: usize,
-    /// Why the search stayed lexical.
+    /// Why the search stayed lexical, or why the model ranked nothing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }
@@ -737,17 +737,19 @@ const SEMANTIC_SPREAD: f32 = 0.08;
 /// similarity to the question; a partial match well below the best is noise and
 /// goes. Says how the findings were retrieved.
 fn rerank(found: &mut Vec<Finding>, question: &str, embed: &Embedder) -> Retrieval {
+    // The model that is on, asked without loading it (an empty question).
+    let unranked = |note: Option<&str>| match embed("", &[]) {
+        Ok(e) => Retrieval {
+            mode: "semantic".into(),
+            model: e.model,
+            reranked: 0,
+            note: note.map(str::to_string),
+        },
+        Err(why) => Retrieval::lexical(&why),
+    };
     if found.is_empty() {
         // Nothing to rank: report the model that would have ranked.
-        return match embed(question, &[]) {
-            Ok(e) => Retrieval {
-                mode: "semantic".into(),
-                model: e.model,
-                reranked: 0,
-                note: None,
-            },
-            Err(why) => Retrieval::lexical(&why),
-        };
+        return unranked(None);
     }
     found.sort_by(|a, b| {
         b.complete.cmp(&a.complete).then(
@@ -757,6 +759,18 @@ fn rerank(found: &mut Vec<Finding>, question: &str, embed: &Embedder) -> Retriev
         )
     });
     let take = found.len().min(RERANK_CANDIDATES);
+    // More exact matches than the model ranks: a similarity for the first few
+    // only would lift those above the rest by chance (of fifty requests that
+    // hold every word, the ten that happened to be read outranked the one that
+    // holds the question word for word). The word order stands, the partial
+    // matches below them go as before, and the model is not loaded.
+    let complete = found.iter().filter(|f| f.complete).count();
+    if complete > take {
+        found.retain(|f| f.complete);
+        return unranked(Some(
+            "more exact matches than the model ranks, so the word order stands",
+        ));
+    }
     let texts: Vec<String> = found[..take]
         .iter()
         .map(|f| {
@@ -2425,5 +2439,59 @@ mod tests {
             kept, found.findings,
             "a lexical fallback keeps the word ranking"
         );
+    }
+
+    /// More exact matches than the model ranks: none of them gets a similarity
+    /// (the first ten alone would outrank the rest by chance), the model is not
+    /// loaded, and the partial matches below them go.
+    #[tokio::test]
+    async fn many_exact_matches_keep_their_word_order() {
+        let (dir, pool) = seeded().await;
+        let root = dir.path().join("project");
+        let sources = Sources {
+            memory: None,
+            chats: Some(&pool),
+            every_folder: true,
+            root: &root,
+        };
+        let topic = clean_topic("geef mij informatie over het animeren van de icons in de sidebar");
+        let one = search_topic(&sources, &topic, None, None).await.findings[0].clone();
+        let mut found: Vec<Finding> = (0..RERANK_CANDIDATES + 2)
+            .map(|n| Finding {
+                id: format!("exact-{n}"),
+                complete: true,
+                score: 1.0,
+                semantic: None,
+                ..one.clone()
+            })
+            .collect();
+        found.push(Finding {
+            id: "partial".into(),
+            complete: false,
+            score: 0.4,
+            semantic: None,
+            ..one.clone()
+        });
+        let before: Vec<String> = found
+            .iter()
+            .filter(|f| f.complete)
+            .map(|f| f.id.clone())
+            .collect();
+        let model_only: Embedder = std::sync::Arc::new(|q: &str, texts: &[String]| {
+            assert!(q.is_empty() && texts.is_empty(), "the model is not loaded");
+            Ok(Embedded {
+                model: "multilingual-e5-small".into(),
+                query: Vec::new(),
+                passages: Vec::new(),
+            })
+        });
+        let how = rerank(&mut found, &topic.label(), &model_only);
+        assert_eq!(how.mode, "semantic");
+        assert_eq!(how.model, "multilingual-e5-small");
+        assert_eq!(how.reranked, 0);
+        assert!(how.note.is_some());
+        let after: Vec<String> = found.iter().map(|f| f.id.clone()).collect();
+        assert_eq!(after, before, "exact matches in their order, no partial");
+        assert!(found.iter().all(|f| f.semantic.is_none() && f.score == 1.0));
     }
 }

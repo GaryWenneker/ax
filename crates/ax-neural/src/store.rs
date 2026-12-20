@@ -165,6 +165,7 @@ async fn search_semantic_admitted(
             "storedVectors": count,
             "scannedMemoryColumn": false,
             "challengerAdmitted": admitted,
+            "semanticActive": false,
             "model": ax_memory::embed::ACTIVE_MODEL,
             "reason": reason
         })
@@ -176,6 +177,7 @@ async fn search_semantic_admitted(
             "storedVectors": count,
             "scannedMemoryColumn": false,
             "challengerAdmitted": false,
+            "semanticActive": false,
             "model": ax_memory::embed::ACTIVE_MODEL,
         }));
     }
@@ -186,6 +188,7 @@ async fn search_semantic_admitted(
             "storedVectors": count,
             "scannedMemoryColumn": false,
             "challengerAdmitted": true,
+            "semanticActive": false,
             "model": ax_memory::embed::ACTIVE_MODEL,
         }));
     };
@@ -208,6 +211,7 @@ async fn search_semantic_admitted(
         "storedVectors": count,
         "scannedMemoryColumn": false,
         "challengerAdmitted": true,
+        "semanticActive": true,
         "model": crate::runtime::semantic_search_model(true),
     }))
 }

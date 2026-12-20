@@ -286,6 +286,13 @@ fn select(mut hits: Vec<Hit>, limit: usize) -> Vec<Hit> {
 /// fusion of the lexical order and the semantic order. Does nothing when semantic search
 /// is off, and for an id or cue lookup or a backup search. A filter keeps the hits
 /// that pass it.
+///
+/// Exact hits come first and stand alone: when a lexical match holds every content
+/// word of the query, the question is answered by its words, so the lexical result
+/// is returned as it is. Neighbours by meaning are for a question whose words no
+/// memory holds in full ("where do we store the compliance log" for "Postgres for
+/// the audit trail"). Before this, a three-word query with one exact match came
+/// back padded to the limit with memories that shared none of its words.
 pub async fn fuse_recall(
     pool: &SqlitePool,
     request: &SearchRequest,
@@ -298,6 +305,9 @@ pub async fn fuse_recall(
         || request.cue.as_deref().is_some_and(|s| !s.is_empty())
         || request.depth == ax_memory::Depth::Backup
     {
+        return;
+    }
+    if answered_by_words(&request.query, matches) {
         return;
     }
     // A filter (period, session, kind, file) keeps only the semantic hits that
@@ -356,6 +366,13 @@ pub async fn fuse_recall(
     matches.truncate(limit);
 }
 
+/// Whether a lexical match holds every content word of the query.
+fn answered_by_words(query: &str, matches: &[MemoryMatch]) -> bool {
+    matches
+        .iter()
+        .any(|m| ax_memory::store::holds_every_term(query, &m.memory))
+}
+
 fn tracing_note(error: &str) {
     eprintln!("ax: semantic search skipped: {error}");
 }
@@ -408,6 +425,24 @@ mod tests {
             score: 1.0,
             why: None,
         }
+    }
+
+    #[test]
+    fn a_query_a_memory_holds_in_full_is_answered_by_words() {
+        let mut exact = row("exact");
+        exact.memory.body = "The russet heron rampart setting was reviewed.".into();
+        let mut partial = row("partial");
+        partial.memory.body = "A heron was seen at the harbor.".into();
+        assert!(answered_by_words(
+            "russet heron rampart",
+            &[partial.clone(), exact]
+        ));
+        // Some of the words, or none: neighbours by meaning may be added.
+        assert!(!answered_by_words("russet heron rampart", &[partial]));
+        assert!(!answered_by_words(
+            "where do we store the compliance log",
+            &[]
+        ));
     }
 
     #[test]
