@@ -44,5 +44,9 @@
     "@types/vscode": "1.150.0",
     "@vscode/vsce": "4.1.1",
     "typescript": "7.0.2"
+  },
+  "overrides": {
+    "minimatch": "11.0.13",
+    "@isaacs/nonrecursive-glob-match": "1.1.0"
   }
 }
