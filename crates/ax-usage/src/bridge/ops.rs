@@ -249,6 +249,29 @@ async fn next_task_id(pool: &SqlitePool) -> Result<String, String> {
     Ok(format!("T-{:03}", max + 1))
 }
 
+/// Task messages that answer a `task.request`: sent only when the request is in the store.
+const TASK_FOLLOW_UPS: &[&str] = &[
+    "task.accept",
+    "task.progress",
+    "task.result",
+    "task.fail",
+    "task.decline",
+    "task.cancel",
+];
+
+/// Whether the store holds a `task.request` for `task_id`.
+async fn task_requested(pool: &SqlitePool, task_id: &str) -> Result<bool, String> {
+    let found: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM ax_bridge_message
+         WHERE type = 'task.request' AND json_extract(payload, '$.task_id') = ? LIMIT 1",
+    )
+    .bind(task_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| format!("bridge store: {e}"))?;
+    Ok(found.is_some())
+}
+
 async fn send(
     pool: &SqlitePool,
     args: &Value,
@@ -297,6 +320,7 @@ async fn send(
         ),
         None => None,
     };
+    let message_id = super::new_message_id(&agent);
     let thread = arg(args, "thread")
         .map(str::to_string)
         .or_else(|| {
@@ -307,9 +331,23 @@ async fn send(
             Some(id.to_string())
         })
         .or_else(|| parent.as_ref().map(|p| p.thread().to_string()))
+        // A message that starts a conversation (a question, shared context, a
+        // hello) opens its own thread, named after the message.
+        .or_else(|| (!kind.starts_with("task.")).then(|| message_id.clone()))
         .ok_or("send needs a thread (or a task_id, a finding_id or inReplyTo to take it from)")?;
+    if TASK_FOLLOW_UPS.contains(&kind) {
+        let task_id = payload
+            .get("task_id")
+            .and_then(Value::as_str)
+            .unwrap_or(&thread);
+        if !task_requested(pool, task_id).await? {
+            return Err(format!(
+                "{kind} names task {task_id}, but this store has no task.request for it; \
+                 import or pull the request first (ax bridge import, ax bridge pull)"
+            ));
+        }
+    }
 
-    let message_id = super::new_message_id(&agent);
     let mut envelope = json!({
         "protocol": "ax.bridge",
         "schema_version": 1,
