@@ -33,6 +33,8 @@ axum = "0.8"
 include_dir = { version = "0.7", optional = true }
 url = "2"
 subtle = "2"
+sha2 = "0.11"
+hex = "0.4"
 keyring = { version = "3", features = ["apple-native", "windows-native", "async-secret-service", "async-io", "crypto-rust"] }
 
 [target.'cfg(windows)'.dependencies]
@@ -44,8 +46,6 @@ ax-usage = { workspace = true }
 ax-core = { workspace = true }
 ax-extraction = { workspace = true }
 tempfile = "3"
-sha2 = "0.11"
-hex = "0.4"
 tower = { version = "0.5", features = ["util"] }
 jsonwebtoken = "12.0.0"
 futures-core = "0.3"

@@ -26,7 +26,7 @@ browser (this computer only)  ->  ax admin  ->  HTTPS  ->  ax mcp remote serve
 
 - The only thing ax-admin talks to is the environment's [remote MCP](/guides/remote-mcp/) address. It uses no `ax web` API, no replication API and no local `.ax` database.
 - The `ax admin` process makes the calls, not the browser page. The server therefore needs no CORS setting and no `allowed_origins` entry.
-- The interface is served on `127.0.0.1` only. There is no option to bind another address.
+- The interface is served on `127.0.0.1` only. There is no option to bind another address. To reach it from elsewhere, put a tunnel in front of it and turn on a [public address](#open-it-at-a-public-address): that address needs a sign-in.
 - Pages follow the tools the connected server offers. An Ax without a tool simply shows fewer pages, so one ax-admin works with different Ax versions.
 
 ## Install
@@ -458,6 +458,29 @@ Safety:
 Every action is a request to AX Admin's own loopback address with its request token, like every other change; nothing else on the network can start or stop an ax. Tested on macOS; the Linux (`ss`, `/proc`, systemd) and Windows (`netstat`, PowerShell, `tasklist /svc`) paths are written for those systems but not yet run there.
 
 ![ax init in a new project: what Initialize runs](/screenshots/cli-init.png)
+
+## Open it at a public address
+
+ax-admin answers on loopback only. To use it from another computer or a phone, let a tunnel on this computer (Cloudflare Tunnel, for example) forward an HTTPS address to its port, and turn that address on in ax-admin. Until you do, ax-admin refuses every request for another address.
+
+```bash
+ax-admin public enable --origin https://admin.example.com --key-file ~/.ax-admin/public-key.txt
+```
+
+The command prints the address and writes a new access key to the file (only you can read it). Without `--key-file` it prints the key once. ax-admin keeps only the SHA-256 of the key, in `~/.ax-admin/public-access.json`. Restart ax-admin to use the address.
+
+Point the tunnel at the loopback port, for Cloudflare Tunnel a public hostname with the service `http://127.0.0.1:<port>`. Then open the address:
+
+- A browser without a session gets a sign-in page. Enter the access key once; a secure, HTTP-only cookie keeps that browser signed in for 30 days, across restarts of ax-admin.
+- Ten wrong keys in ten minutes pause the sign-in for the rest of those ten minutes.
+- Requests from another origin are refused, and every change still needs the page's request token, as on loopback.
+- `ax-admin public enable` again makes a new key and signs out every browser. `ax-admin public disable` closes the address; `ax-admin public status` shows it. `ax admin public …` does the same from headless ax.
+
+Actions that open something on the computer that runs ax-admin (a browser sign-in, a folder picker) still open there, not on the device you use.
+
+:::caution
+The public address gives the full ax-admin, with the keys of its saved connections, to whoever has the access key. Keep the key private. You can add Cloudflare Access (or another sign-in at the tunnel) in front of the address as a second lock.
+:::
 
 ## Where credentials are kept
 

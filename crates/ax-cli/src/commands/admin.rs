@@ -302,7 +302,9 @@ pub async fn run(options: Options) -> Result<(), String> {
             println!("{}", interface_line());
             Ok(())
         }
-        Some(Command::Connections) => ax_admin::cli::run(options, PROGRAM, Ui::None).await,
+        Some(Command::Connections | Command::Public(_)) => {
+            ax_admin::cli::run(options, PROGRAM, Ui::None).await
+        }
         Some(Command::Prepare) => {
             // The update runs this on the new ax before it restarts AX Admin.
             let dir = interface_dir(&UiSource::from_environment()?).await?;

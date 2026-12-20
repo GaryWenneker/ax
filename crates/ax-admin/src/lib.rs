@@ -13,6 +13,7 @@ pub mod keep_awake;
 pub mod login;
 pub mod mcp;
 pub mod processes;
+pub mod public;
 pub mod secrets;
 pub mod server;
 pub mod shared_servers;
