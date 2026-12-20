@@ -162,7 +162,10 @@ impl Gate {
             query: Query::new(prompt, files),
             enabled,
             feedback,
-            change: asks_for_change(prompt) || !files.is_empty(),
+            // A question about a rule needs the rules it is about (round 15, H2).
+            change: asks_for_change(prompt)
+                || crate::tools::asks_about_rules(prompt)
+                || !files.is_empty(),
             prompt_lc: prompt.to_lowercase(),
             ..Self::default()
         }
@@ -249,12 +252,28 @@ impl Gate {
         if !self.enabled {
             return Some(text.to_string());
         }
-        let mut kept = Vec::new();
+        // Per `## ` section: its heading and prose stay only with a kept entry
+        // (round 19: empty "## decisions" and a section's intro went along).
+        let mut kept: Vec<&str> = Vec::new();
+        let mut head: Vec<&str> = Vec::new();
+        let mut head_out = true;
         let mut entries = 0usize;
         for line in text.lines() {
             let trimmed = line.trim_start();
+            if line.starts_with("## ") {
+                head = vec![line];
+                head_out = false;
+                continue;
+            }
             if !trimmed.starts_with("- ") {
-                kept.push(line);
+                if head_out {
+                    if !line.trim().is_empty() || kept.last().is_some_and(|l| !l.trim().is_empty())
+                    {
+                        kept.push(line);
+                    }
+                } else {
+                    head.push(line);
+                }
                 continue;
             }
             let item = Item {
@@ -262,6 +281,13 @@ impl Gate {
                 ..Item::default()
             };
             if self.score(name, &item).score >= min {
+                if !head_out {
+                    if kept.last().is_some_and(|l| !l.trim().is_empty()) {
+                        kept.push("");
+                    }
+                    kept.extend(head.drain(..).filter(|l| !l.trim().is_empty()));
+                    head_out = true;
+                }
                 kept.push(line);
                 entries += 1;
             }
@@ -273,6 +299,57 @@ impl Gate {
         let out = kept.join("\n");
         self.count(name, out.len(), true);
         Some(out)
+    }
+
+    /// A rule body cut to what the prompt concerns: the part before the first
+    /// `## ` heading always stays (title and the rule itself); a later section
+    /// stays when it relates to the prompt, the others are named in one line.
+    /// Preflight quality scored most sections of long rules unused.
+    pub fn trim_body(&self, id: &str, body: &str) -> String {
+        let mut sections: Vec<(Option<String>, String)> = vec![(None, String::new())];
+        let mut fence = false;
+        for line in body.lines() {
+            if line.trim_start().starts_with("```") {
+                fence = !fence;
+            }
+            if !fence && line.starts_with("## ") {
+                sections.push((Some(line[3..].trim().to_string()), String::new()));
+            }
+            let last = sections.last_mut().expect("one section");
+            last.1.push_str(line);
+            last.1.push('\n');
+        }
+        if sections.len() <= 2 {
+            return body.to_string();
+        }
+        let mut out = String::new();
+        let mut left = Vec::new();
+        for (heading, text) in &sections {
+            let keep = match heading {
+                None => true,
+                Some(h) => {
+                    // Not the rule's id: every section would share it.
+                    let item = Item {
+                        labels: vec![h.as_str()],
+                        text,
+                        ..Item::default()
+                    };
+                    relevance::score(&self.query, &item).related()
+                }
+            };
+            if keep {
+                out.push_str(text);
+            } else if let Some(h) = heading {
+                left.push(h.clone());
+            }
+        }
+        if !left.is_empty() {
+            out.push_str(&format!(
+                "\n(Also in this rule: {}. `ax_rules name={id}` shows them.)\n",
+                left.join("; ")
+            ));
+        }
+        out
     }
 
     /// Choose what of the policy is sent with bodies, as optional blocks, as
@@ -522,6 +599,11 @@ impl Gate {
         for (_, skill, reason) in extra.into_iter().take(2) {
             self.reasons.push((format!("skill:{}", skill.name), reason));
             sel.optional.skills.push(skill);
+        }
+        for rule in sel.required.rules.iter_mut() {
+            if rule.id != ax_policy::emoji::RULE_ID {
+                rule.body = self.trim_body(&rule.id, &rule.body);
+            }
         }
         sel
     }
@@ -938,8 +1020,118 @@ pub async fn hook_policy(
     out
 }
 
+/// [`learn_from_quality`] once at a time per process, off the request path.
+pub fn spawn_learn(root: &Path) {
+    static RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if RUNNING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    let root = root.to_path_buf();
+    tokio::spawn(async move {
+        learn_from_quality(&root).await;
+        RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
+    });
+}
+
+fn learned_path(root: &Path) -> PathBuf {
+    root.join(".ax").join("preflight-feedback-learned.json")
+}
+
+/// Calls looked at per preflight: each one reads its turn's transcript.
+const LEARN_PER_CALL: usize = 8;
+
+/// Feed what Preflight quality saw into the gate's weights: for each scored
+/// preflight of this project (hook or MCP) since the last one learned from,
+/// every rule, skill and memory it sent counts as shown, and the ones the turn
+/// used (by the agent's own transcript) as used. A block sent turn after turn
+/// and never used drops below the threshold; one that is used rises.
+pub async fn learn_from_quality(root: &Path) {
+    if !root.join(".ax").is_dir() {
+        return;
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let last: i64 = std::fs::read_to_string(learned_path(root))
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0);
+    let project = root.display().to_string();
+    let since = now - 14 * 24 * 3_600_000;
+    let Ok(rows) = ax_usage::preflight_quality::quality_rows_since(&project, since, 400).await
+    else {
+        return;
+    };
+    // Oldest first; a turn still running (under two minutes old) waits.
+    let mut new: Vec<_> = rows
+        .into_iter()
+        .filter(|r| r.id > last && r.at < now - 120_000)
+        .collect();
+    new.sort_by_key(|r| r.id);
+    // The first time: start from the newest calls, not two weeks back.
+    if last == 0 && new.len() > 60 {
+        new.drain(..new.len() - 60);
+    }
+    new.truncate(LEARN_PER_CALL);
+    let Some(newest) = new.last().map(|r| r.id) else {
+        return;
+    };
+    let mut fb = load_feedback(root);
+    for row in &new {
+        if !row.quality.observed || row.quality.evidence != "transcript" {
+            continue;
+        }
+        let Ok(Some(detail)) = ax_usage::preflight_quality::quality_call(&project, row.id).await
+        else {
+            continue;
+        };
+        let key = |v: &ax_usage::preflight_quality::ItemVerdict| match v.kind.as_str() {
+            "rule" | "ref" => Some(format!("rule:{}", v.id)),
+            "skill" => Some(format!("skill:{}", v.id)),
+            "memory" => Some(format!("memory:{}", v.id)),
+            _ => None,
+        };
+        let shown: Vec<String> = detail
+            .injected
+            .iter()
+            .filter(|v| v.scored)
+            .filter_map(key)
+            .collect();
+        let used: Vec<String> = detail
+            .injected
+            .iter()
+            .filter(|v| v.scored && v.used)
+            .filter_map(key)
+            .collect();
+        fb.record(&shown, &used, now);
+    }
+    let _ = ax_utils::update_locked(&feedback_path(root), |_| {
+        serde_json::to_vec(&fb)
+            .map(Some)
+            .map_err(|e| std::io::Error::other(e.to_string()))
+    });
+    let _ = std::fs::write(learned_path(root), newest.to_string());
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_rule_body_keeps_its_core_and_the_sections_the_prompt_is_about() {
+        let gate = super::Gate::new(
+            "fix the release workflow for windows",
+            &[],
+            super::Feedback::default(),
+            true,
+        );
+        let body = "# Release rules\n\nAlways sign.\n\n## Windows release\nUse the windows runner for release builds.\n\n## Screenshots\nDark mode pictures only.\n";
+        let out = gate.trim_body("release", body);
+        assert!(out.contains("Always sign."), "{out}");
+        assert!(out.contains("windows runner"), "{out}");
+        assert!(!out.contains("Dark mode pictures"), "{out}");
+        assert!(out.contains("Also in this rule: Screenshots"), "{out}");
+    }
+
     #[test]
     fn only_a_plain_question_is_no_change() {
         use super::asks_for_change;
