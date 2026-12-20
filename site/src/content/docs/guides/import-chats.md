@@ -21,17 +21,27 @@ ax History shows what you and your agents did. Chats you had before ax ran, or i
 
 `Cursor/…` and `Code/…` live under `~/Library/Application Support` on macOS, `%APPDATA%` on Windows and `~/.config` on Linux.
 
+![ax history today --limit 1 shows one request and the line with the cursor of the earlier page](/screenshots/cli-history-pages.png)
+
 ax imports only what was said in the conversation. It never reads an agent's settings, sign-in files, skills, rules, plans, checkpoints, memories, tool calls, tool output or thinking. Some files are refused by name: `~/.codex/auth.json`, `config.toml` and `logs_2.sqlite`, `~/.copilot/config.json`, `~/.cursor/mcp.json`, `cli-config.json` and `agent-cli-state.json`, `~/.gemini/oauth_creds.json`, and `~/.claude/.credentials*`. ax never queries `ItemTable` in a `.vscdb` file, because it holds sign-in tokens. Vendor databases are opened read-only and immutable, and ax reads them a page at a time. Chat text is redacted the same way as every other turn ax keeps.
+
+![A turn recorded by the agent hooks](/screenshots/cli-chat-turn.png)
 
 ## Where a chat lands
 
 Each chat goes to the ax project of the folder it ran in. A chat whose folder is in no ax project waits under **Unassigned** on the same panel. From there you can assign it to a project or remove it. Imported turns carry the agent's name (`codex`, `cursor`, `copilot`, `gemini`, `claude`), `source` `import:<vendor>` and `origin` `recovered`. Session ids get a prefix per agent: `cx_`, `cur_`, `curide_`, `cpl_`, `vsc_` and `gem_`. Claude Code keeps its own session id, so a chat the hooks already recorded matches the imported one. For the other agents, ax first looks for a session in the project that already carries the chat's own id (`external_chat_id`), for example the `copilot-<id>` session a Copilot hook registered. When it finds one, the imported turns join that session, and a request the hook already logged is not added again. Only when no such session exists does the import start a prefixed one, and it records the chat id on it.
 
+![ax policy import --from-host copilot --dry-run: a Copilot agent found in .github/agents](/screenshots/cli-policy-import-host.png)
+
 Copilot's prompt hook also fires for the prompts the agent sends to its own subagents. After importing a Copilot chat, ax marks the hook turns of that chat whose prompt the transcript does not have (inside the transcript's time span) as `origin` `agent`. They are never deleted, History leaves them out of the requests, and the import report says how many it marked.
+
+![A chat with your own requests](/screenshots/ax-admin-detail-history-chat-gary.png)
 
 ## A default project for chats without one
 
 A chat that ran outside any ax project (a VS Code empty window, a Copilot chat of the VS Code Agents window in `~/.copilot/chats/<id>`, a terminal in your home folder) has no project of its own. By default it waits under Unassigned. You can name one project that takes such chats instead, so they reach History at once:
+
+![ax history today --all lists per day the chats of every folder with their requests and answers, and the commits](/screenshots/cli-history-period.png)
 
 ```bash
 ax history default-project ~/notes     # chats without a project go to ~/notes
@@ -41,9 +51,13 @@ ax history default-project --clear     # park them under Unassigned again
 
 The setting is `history.defaultProject` in `~/.ax/config.json`. It is off until you set it, and the folder must be an ax project (`ax init` there first). A chat written there keeps the folder it ran in as its source folder, so History still shows where it ran. Chats parked before you set it stay under Unassigned until you assign them, and a chat you assigned keeps its project.
 
+![ax init --help](/screenshots/cli-help-init.png)
+
 ## Titles of chats without a workspace
 
 A Copilot CLI session gets its title from the `summary` in its `session-state/<id>/workspace.yaml`. A chat of the VS Code Agents window (its folder is `~/.copilot/chats/<chat id>`) gets the title VS Code keeps for it in `<app data>/Code/agentSessionData/<chat id>/session.db`. A chat with neither is named after its first request.
+
+![Chats ax keeps per project](/screenshots/cli-history-conversations.png)
 
 ## How far the import reached
 
@@ -54,9 +68,13 @@ ax history coverage --json
 
 `ax doctor` runs the same check as `chat_coverage` (the separate `chat_import` check says when each agent was last imported). From 10 parked chats on, the check is degraded, and `ax_preflight` adds a short `<ax_history_parked>` note with what to do: assign them, or set a default project.
 
+![ax doctor --help: checks after any way of installing](/screenshots/cli-help-doctor.png)
+
 ## Only what is new
 
 A ledger in `~/.ax/usage.db` (`ax_chat_import_ledger`) keeps, per chat, the last turn imported, the turn count, a hash of the turns and the file's size and time. A chat whose file did not change is skipped without reading it. A chat that grew is read after its last imported turn. If the turns before that point changed, ax checks the chat turn by turn and still adds only the turns History lacks. The first run reads everything, with no 30-day limit.
+
+![Files changed in a chat](/screenshots/ax-admin-detail-history-chat-files.png)
 
 ## In AX Admin
 
@@ -74,11 +92,17 @@ ax history import --vendor codex,gemini --since "last week" --json
 
 A chat under Unassigned can also be assigned from the terminal: `ax history unassigned` lists them, `ax history assign <id> --project <folder>` writes one into that project, and the chat's later turns follow it there.
 
+![ax history --help](/screenshots/cli-help-history.png)
+
 `--vendor` takes `all`, or one or more of `claude`, `codex`, `cursor-cli`, `cursor-ide`, `copilot-cli`, `vscode-copilot` and `gemini`, separated by commas. `--sources` only counts. `--project <path>` imports only the chats of that project, and `--quiet` prints nothing. `ax history --import-chats` is the same as `--vendor all`.
+
+![A question about a period with nothing in it](/screenshots/ax-admin-detail-history-period-fallback.png)
 
 ## From an agent
 
 `ax_history` has the same fields:
+
+![The files of a chat as a list](/screenshots/ax-admin-detail-history-chat-list.png)
 
 - `action: "sources"` counts per agent: `detected`, `path`, `sessionsFound`, `newSessions`, `newTurns` and `alreadyIndexed`.
 - `action: "import"` takes `vendor`, `dryRun`, `since` and `project`. It answers within 5 seconds with the report. A longer run answers with a `jobId`.
@@ -88,6 +112,10 @@ A chat under Unassigned can also be assigned from the terminal: `ax history unas
 
 The `import-chats` skill tells an agent to run the dry run first, show the counts, and then import. It is part of the recommended profile (`ax init --profile recommended`).
 
+![ax sessions repair --dry-run](/screenshots/cli-sessions-repair-dry-run.png)
+
 ## On its own
 
 History also imports new chats without being asked. A History read in an agent, or `ax history`, starts an import of every agent at most every 5 minutes, across all ax processes on the machine. The CLI gives that run 15 seconds, and a run that does not finish continues next time.
+
+![ax bridge import: messages, receipts, attachments and agents read from a v1 folder](/screenshots/cli-bridge-import.png)

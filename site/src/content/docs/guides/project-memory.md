@@ -11,12 +11,16 @@ Project memory is what every agent in the project should know before it starts: 
 
 Project memory lives in `.ax/memory/` of the project:
 
+![The Project intelligence page](/screenshots/ax-admin-page-memory-intel.png)
+
 | File | What it holds |
 |---|---|
 | `MEMORY.md` | The index: one line per note with its topic and description. ax writes it; do not edit it by hand |
 | `<topic>.md` | One note per topic, such as `release-flow.md`. Front matter with `description` and `updated`, then the text |
 
 A note looks like this:
+
+![ax recall finds nothing for a Dutch question until the model is on; then it finds the English memory about the SQLite lock](/screenshots/cli-semantic-recall.png)
 
 ```markdown
 ---
@@ -30,24 +34,36 @@ Publish the site after each release
 
 `.ax/memory/` is not committed: `.ax/.gitignore` keeps it out of git. What the whole team must follow belongs in a [rule or skill](/guides/policy-engine/) under `.agents/`, which git does share.
 
+![ax memory list](/screenshots/cli-run-memory-list.png)
+
 ax 2026.11.0 kept the notes in `.agents/memory/`, inside git. A newer ax moves every note from there into `.ax/memory/` the next time it reads the notes, and removes the old folder. A topic that exists in both places keeps the `.ax` note, with the old text added below it. Commit the removal of `.agents/memory/` so it leaves git too.
 
+![A topic open](/screenshots/ax-admin-page-memory-intel-open.png)
+
 Project memory is not the [memory vault](/guides/memory/). The vault is a database of memories, turns and history on one machine. Project memory is a few short files that you and your agents read and edit.
+
+![The History timeline](/screenshots/ax-admin-page-memory-history.png)
 
 ## What an agent gets
 
 Every `ax_preflight` shows the project memory inside `<ax_section name="project_memory">`:
+
+![ax tool recall: counts from a terminal](/screenshots/cli-memory-count.png)
 
 - the index, so the agent knows which notes exist;
 - the notes the prompt is about. A note counts when its words appear in the prompt. Words of the topic name count double.
 
 The block holds at most 6000 characters. A note that is about the prompt but does not fit is named, not cut silently:
 
+![Earlier work for a prompt](/screenshots/ax-admin-detail-intel-earlier-work.png)
+
 ```text
 Also about this prompt, not shown for size: deploy-azure, release-flow
 ```
 
 The agent can then read such a note with `ax notes show <topic>` or `ax_project_memory` `action: "get"`.
+
+![ax notes show --help](/screenshots/cli-help-notes-show.png)
 
 ## CLI
 
@@ -71,9 +87,13 @@ ax notes preflight "how do we release?"
 
 Every command takes `--json`. See [`ax notes`](/reference/cli/#ax-notes).
 
+![ax notes --help](/screenshots/cli-help-notes.png)
+
 ## MCP
 
 `ax_project_memory` does the same over MCP:
+
+![ax remember and ax recall in a terminal](/screenshots/cli-memory.png)
 
 | Field | Meaning |
 |---|---|
@@ -85,9 +105,13 @@ Every command takes `--json`. See [`ax notes`](/reference/cli/#ax-notes).
 
 On a [remote server](/guides/remote-mcp/), `set`, `append` and `delete` need memory write access. See [`ax_project_memory`](/reference/mcp-server/#memory-tools).
 
+![ax notes append --help](/screenshots/cli-help-notes-append.png)
+
 ## Decisions land in it
 
 A decision you store with a topic is added to that note on its own, as a dated line with its title:
+
+![ax sessions get with a page of three turns and the line that names the next page](/screenshots/cli-sessions-get-pages.png)
 
 ```bash
 ax remember "Release only from main after CI is green" --kind decision --topic release-flow
@@ -95,11 +119,17 @@ ax remember "Release only from main after CI is green" --kind decision --topic r
 
 Over MCP, pass `topic` to `ax_remember`. The decision is kept in the vault as before, and `release-flow.md` gets a line such as `- 2026-12-11: Release only from main after CI is green`.
 
+![Sessions with their calls, next to the Vault and the Call log](/screenshots/ax-admin-hooks-sessions.png)
+
 ax also fills the notes by itself after every turn, for every agent: a directive the user stated, approved specs and rules, and vault decisions with a trigger name, each line ending with its source, such as `(source: session … turn …)` or `(source: spec billing-v2 r3)`. A line without a source or from a draft is never written. See [Project intelligence](/guides/project-intelligence/#how-ax-writes-it).
+
+![A turn in the Vault](/screenshots/ax-admin-detail-vault-turn.png)
 
 ## AX Admin
 
 **Persistent Memory → Project memory** (`/memory/notes`) shows the same notes in the browser:
+
+![ax notes list](/screenshots/cli-run-notes-list.png)
 
 - **The numbers** on top: how many notes, their characters, the last update, and a meter of the preflight budget (6,000 characters) that the index alone takes in every preflight. The rest goes to the notes a prompt is about.
 - **Notes**: one row per topic with its description, size and last update, and a filter by topic or description. A note that takes more than half the budget has its size marked.
@@ -117,6 +147,8 @@ ax also fills the notes by itself after every turn, for every agent: a directive
 ![AX Admin Project memory: what an agent gets for a prompt, and why each note is in or out](/screenshots/ax-admin-detail-project-memory-preview.png)
 
 Editing needs write access on the connection.
+
+![A commit in the Vault](/screenshots/ax-admin-detail-vault-commit.png)
 
 ## See also
 

@@ -8,6 +8,8 @@ banner:
 
 Start Ax in your project, then open Command Center:
 
+![Settings > Command Center sign-ins](/screenshots/ax-admin-page-system-settings-section-command-center-sign-ins.png)
+
 ```bash
 ax init
 ax web --open
@@ -30,7 +32,11 @@ Choose the intended project in the header before searching code, editing policy 
 
 Open **Rules** or **Skills**, select an item to read it, and edit only when you intend to change team policy. Use scope, tags and groups to narrow the list. The package actions export or compare policy bundles; **Review** is the queue for incoming policy, not a queue for graph or memory replication.
 
+![Current and incoming policy content](/screenshots/cc-policy-review-detail.png)
+
 **Specs & Plans** sits between Skills and Memory and opens as a workspace with three panes:
+
+![The Specs & plans page](/screenshots/ax-admin-page-policy-specs.png)
 
 - **Explorer (left):** specifications, with their plans nested under them. **Needs review** holds documents whose type or parent is not stored yet, such as plans captured from plan mode. No parent is guessed for them.
 - **Document (center):** the approved text, editing under **Content** (Markdown, WYSIWYG, Split, and Diff), and the version list under **History**.
@@ -38,7 +44,11 @@ Open **Rules** or **Skills**, select an item to read it, and edit only when you 
 
 The Specs page imports finished plans from the plan folders (`.cursor/plans`, `.claude/plans` and the like) each time it opens or saves, so a plan written on disk shows up after a reload. Other panels that list specs reuse an import from the last 30 seconds. A read-only Command Center (`ax share`) lists what is stored without importing, and its viewers can still open the tree, provenance and plan comparisons.
 
+![ax share --help](/screenshots/cli-help-share.png)
+
 **All documents** switches to the flat list. Below 1280 px the context panel becomes a drawer, and on a phone one pane shows at a time.
+
+![Logging event, time and context columns](/screenshots/cc-logging-columns.png)
 
 Use **Memory** to recall a decision or convention. **New memory** opens a composer; **Capture from git** imports relevant history. **Sync docs catalog** refreshes documentation knowledge. Column filters apply to loaded rows; use the page search for broader retrieval.
 
@@ -55,7 +65,11 @@ Use **Memory** to recall a decision or convention. **New memory** opens a compos
 
 MCP tool calls and CLI graph/policy/memory commands both appear here. From **ax 8.4.4**, CLI writes the same `inbound tool=` / `outbound tool=` bodies MCP uses (branded `[ax]`), so inbound and outbound are not MCP-only. Domain lifecycle detail still shows as **Internal**. If you only see Internal after CLI work, upgrade the binary — see [MCP Logging & Quality](/guides/mcp-quality/#directions-inbound-outbound-internal).
 
+![MCP Quality — correlation, enrichment, tool mix, findings, and Copy fixpack](/screenshots/cc-mcp-quality-dark.png)
+
 Routine Workspace, Memory and Ship events use readable action titles with counts/timing on a quiet second line. The marker has its own gutter; unrelated events have no dotted connector. Kind/tool labels are not duplicated. **Raw line** in the inspector preserves the original entry, and searches still match raw fields such as `duration_ms=162`.
+
+![New memory modal — centered modal with blurred backdrop, title, kind selector, body field, and save action](/screenshots/cc-modal-composer-dark.png)
 
 The source log path is available in the project label tooltip. Existing rows remain readable while the stream reconnects. The app header/status bar switches the project. Timezone is under **Settings → Appearance**.
 
@@ -108,9 +122,13 @@ Open the hamburger menu to choose a page. **Filters** and **Sort and filter** op
 
 The sidebar's **Reload MCP** is an action, not a page. Old `/ship` and `/agent` bookmarks open Stats. Direct Match/editor/Sonar routes need not be sidebar items to exist.
 
+![A workflow run on the canvas](/screenshots/ax-admin-page-agent-workflows-open.png)
+
 ## Find the right setting
 
 Open **Settings** and use its second navigation column. **Filter settings** searches section names. To bookmark a section, use `/settings?section=ID` with the ID below.
+
+![Users & roles: what a connection may do is decided by the server](/screenshots/ax-admin-page-system-settings-section-users-roles.png)
 
 | Group | Section / ID | What to do there | Guide |
 |---|---|---|---|
@@ -143,19 +161,29 @@ Open **Settings** and use its second navigation column. **Filter settings** sear
 
 **Replication** synchronizes project data between a Primary and replicas. **Policy sync** moves a policy pack through Git. **Policy sharing** retrieves a team policy source. **Sharing** exposes Command Center on the LAN. **Remote MCP** serves project tools through authenticated HTTPS. Each has its own setup and access model.
 
+![Ax Command Center policy review interface](/screenshots/cc-policy-review-dark.png)
+
 Use the local Command Center on the hosting computer to create/export remote host configuration, authenticate an outbound connection or mount the vault. An externally accessed admin page can show **Local Command Center host required** or a local-browser restriction; open `http://127.0.0.1:7070/settings` on that host for those operations. Appearance choices are saved in the current browser. Access mutations need the appropriate permissions; a visible section is not a grant of access.
 
+![Settings > This browser: theme, accent and mode](/screenshots/ax-admin-page-system-settings-section-this-browser.png)
+
 For an unconfigured Primary, open **Replication → Set up replication → Start Primary**. Empty identifiers and credentials can be generated. A saved configuration replaces the setup form; its credential is masked with reveal/copy actions. Removing local configuration makes setup available again without deleting synchronized project data. Follow the [replication guide](/guides/standalone-ax/) for joining a replica and outage recovery.
+
+![Saved Primary configuration with a masked credential and eye/copy controls](/screenshots/cc-replication-configured.png)
 
 ## Secure Command Center sign-in and passkeys
 
 Command Center can optionally require a human sign-in. Existing loopback-only standalone installations keep their local Owner experience until an Owner enables web authentication. Configure a stable origin for the browser, especially when using HTTPS behind a reverse proxy:
+
+![Project browser — browse your disk for indexed ax projects, filter, initialize, and switch workspace](/screenshots/cc-project-browser-dark.png)
 
 ```bash
 AX_WEB_AUTH_ORIGIN=https://admin.example.com ax web --open
 ```
 
 The configured origin must exactly match the address used in the browser. Passkeys must be registered on the same stable hostname where they will later be used. For local development, `http://localhost:7070` works with browsers' localhost secure-context exception. Do not use arbitrary forwarded Host values as RP identity.
+
+![Explore answering where totals are rounded](/screenshots/ax-admin-page-code-explore-another.png)
 
 1. Open **Settings → Security & passkeys** on the trusted local Command Center.
 2. Set the existing Owner's password (at least 12 characters) or register a passkey.
@@ -167,8 +195,14 @@ The configured origin must exactly match the address used in the browser. Passke
 
 **Security boundaries:** the interactive browser session is separate from MCP client tokens, OAuth, share tokens and Primary/Replica node credentials. Disabling web sign-in does not grant anonymous access to a remotely hosted Command Center. A client token (`axc_`) keeps working on the APIs its scopes allow (for example `memory:read` or `context:read`) whether web sign-in is on or off; without such a token, data APIs need a signed-in session.
 
+![A session opened from the call log](/screenshots/ax-admin-page-activity-logs-open.png)
+
 **Sign-in limits:** each address gets 5 password or recovery-code attempts per identity and 30 attempts in total every 5 minutes; further attempts get `429 Too Many Requests`. A successful sign-in clears the count for that identity. Behind a reverse proxy or tunnel on the same computer every client shares the proxy's address, so only the limit of 5 attempts per identity applies there; the 30-attempt limit would let one client lock everyone out.
+
+![The Add a limit modal](/screenshots/ax-admin-page-agent-budgets-new.png)
 
 ## CLI, MCP and HTTP features
 
 The web UI is one way to use Ax. The [CLI reference](/reference/cli/) covers installation, graph queries, memory, policy, indexing, LSP, exports, budgets, server/replica operation and remote MCP. The [MCP reference](/reference/mcp-server/) covers agent tools, preflight, source retrieval, conversation/durable context, policy and operations. The [HTTP reference](/reference/web-api/) describes the web endpoints, permissions and streaming responses. For an agent integration, start with [Integrations](/reference/integrations/) and [Smart Output](/guides/smart-output/).
+
+![Local MCP controls with consistent spacing and dropdown chevron](/screenshots/cc-settings-remote-dark.png)
