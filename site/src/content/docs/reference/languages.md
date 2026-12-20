@@ -34,17 +34,23 @@ Language support is automatic from the file extension — there's nothing to con
 
 ## Documentation files
 
+![A file open](/screenshots/ax-admin-page-code-files-file.png)
+
 Beyond source code, ax indexes **documentation files** as `Doc` nodes in the same knowledge graph. Markdown is fully parsed; PDF, Office, and other formats are registered as **opaque** nodes (presence in the graph, no content extraction).
 
 See [Indexing — Documentation files](/guides/indexing/#documentation-files) for how doc inventory is surfaced to agents.
 
 ### Parsed (Markdown)
 
+![A symbol with its source](/screenshots/ax-admin-page-code-symbol.png)
+
 | Extensions | What ax extracts |
 |---|---|
 | `.md`, `.mdx` | Title (first `#`), heading outline, relative links between docs (`references` edges), inline `` `symbol` `` mentions linked to code (`documents` edges) |
 
 ### Opaque (presence only)
+
+![ax files: every indexed file, also the opaque ones](/screenshots/cli-files.png)
 
 These appear as square `Doc` nodes in the graph. ax does **not** read their contents — useful for inventory, linking from Markdown, and architecture reports.
 
@@ -55,6 +61,8 @@ These appear as square `Doc` nodes in the graph. ax does **not** read their cont
 | **Other** | `.csv`, `.tsv`, `.rtf`, `.txt`, `.tex`, `.epub`, `.json`, `.xml`, `.html`, `.htm` |
 
 ### Agent visibility
+
+![ax status --help](/screenshots/cli-help-status.png)
 
 Doc counts by extension are **auto-injected every turn** via the `<ax_index>` block in `ax_preflight`. On demand: `ax status`, `ax status --json` (`stats.docsByExtension`), or MCP `ax_status`.
 

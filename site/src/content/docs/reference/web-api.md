@@ -15,6 +15,8 @@ banner:
 
 ## Graph and index
 
+![ax node: a symbol with its source, callers and callees](/screenshots/cli-node.png)
+
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/stats` | Index counts for the active project |
@@ -37,6 +39,8 @@ banner:
 List routes take `limit` and `offset`. `limit` is kept between 1 and the route's maximum, and a negative `offset` starts at the first row.
 
 ## Policy (rules and skills)
+
+![ax share --help](/screenshots/cli-help-share.png)
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -86,6 +90,8 @@ Install and audit from a well-known URL follow the same rule as `ax skill instal
 
 ### Remote policy share
 
+![ax policy share --help](/screenshots/cli-help-policy-share.png)
+
 | Method | Path | Purpose |
 |---|---|---|
 | GET, PUT | `/api/policy/share/config` | Share source configuration; the response never contains the git API token (see below) |
@@ -105,6 +111,8 @@ See [Remote Policy Share](/guides/policy-sharing/).
 
 ## Specs
 
+![The Specs & plans page](/screenshots/ax-admin-page-policy-specs.png)
+
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/specs` | List specs and imported plans |
@@ -112,6 +120,8 @@ See [Remote Policy Share](/guides/policy-sharing/).
 The list imports finished plans from the plan folders on disk at most once every 30 seconds. `GET /api/specs?refresh=1` (or `refresh=true`) rescans the folders first; the Specs page sends it. A read-only Command Center lists what is stored without importing.
 
 ## Memory and links
+
+![ax recall finds nothing for a Dutch question until the model is on; then it finds the English memory about the SQLite lock](/screenshots/cli-semantic-recall.png)
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -130,6 +140,8 @@ The list imports finished plans from the plan folders on disk at most once every
 
 ## Vault drive (WebDAV)
 
+![Sources finds a folder with rules on a synced Google Drive and adds it with one click](/screenshots/ax-admin-shared-routes-found.png)
+
 | Method | Path | Purpose |
 |---|---|---|
 | any | `/ax/…`, `/dav/…` | WebDAV view of rules, skills and memories (`/ax` is the mounted volume name) |
@@ -144,6 +156,8 @@ See [Obsidian Vault](/guides/obsidian-vault/).
 
 ## Ship (quality gate)
 
+![.ax/ship.toml as ax init seeds it](/screenshots/cli-config-ship.png)
+
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/ship/events` | Pipeline events (SSE) |
@@ -156,6 +170,8 @@ See [Obsidian Vault](/guides/obsidian-vault/).
 The `/api/ship/sonar/*` endpoints (discover, install, start, stop, bootstrap, setup, token, scan, exclude, and the `/api/ship/sonar/ui` proxy) still exist for the optional `sonar` gate step. The Command Center no longer has a page or buttons for them.
 
 ## Usage, savings, pricing and MCP logging
+
+![ax mcp audit](/screenshots/cli-run-mcp-audit.png)
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -177,6 +193,8 @@ The `/api/ship/sonar/*` endpoints (discover, install, start, stop, bootstrap, se
 
 ## Workspace
 
+![ax init --help](/screenshots/cli-help-init.png)
+
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/workspace/current` | Active project |
@@ -197,6 +215,8 @@ Reading `current` leaves the recent-project list alone; opening and switching a 
 
 ## IDEs and agents
 
+![Settings — IDEs and coding agents found on this machine, with Connect and Disconnect](/screenshots/cc-settings-dark.png)
+
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/agent/status` | Detected IDEs / agents and their ax wiring |
@@ -216,6 +236,8 @@ In read-only mode every `/api/agent` request other than `GET` and `HEAD` returns
 
 ## Operations and integrations
 
+![Sync asks first](/screenshots/ax-admin-page-system-operations-confirm.png)
+
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/ops/mcp-health` | Shared MCP daemon health |
@@ -232,6 +254,8 @@ In read-only mode every `/api/agent` request other than `GET` and `HEAD` returns
 | GET | `/api/reset-client-cache` | Clear a stale service worker / browser cache |
 
 ## Interactive Command Center sign-in and WebAuthn
+
+![Add connection with Browser sign-in: client ID, write and admin access](/screenshots/ax-admin-detail-browser-sign-in-form.png)
 
 Interactive human sessions use an opaque, HttpOnly, SameSite cookie. Passkeys are verified server-side against the configured relying party ID and origin. Browser identities must not be confused with MCP client tokens.
 
@@ -264,6 +288,8 @@ With sign-in on, every `/api` request needs a session, and the gate applies the 
 
 ## Global rules and skills
 
+![ax web --help](/screenshots/cli-help-web.png)
+
 Changing the global level needs an owner or an appointed global policy manager (see [Global rules and skills](/guides/global-policy/)). It applies to `PUT /api/policy/rules/{id}?origin=global`, `PUT /api/policy/skills/{name}?origin=global`, `POST /api/policy/relocate`, `POST /api/policy/copies/delete`, and to every WebDAV request that writes a page under `global/`, also as the destination of a move or copy.
 
 - A signed-in member must be an owner or an appointed manager, wherever the request comes from.
@@ -271,6 +297,8 @@ Changing the global level needs an owner or an appointed global policy manager (
 - A refused request answers `403` with `{"error": "…", "code": "global_policy_forbidden"}` and is written to the audit log when a member made it.
 
 ### Global policy managers
+
+![Who manages global policy](/screenshots/ax-admin-detail-global-policy-managers.png)
 
 | Method | Path | Description |
 |---|---|---|
@@ -281,6 +309,8 @@ Changing the global level needs an owner or an appointed global policy manager (
 These follow the rules of the access endpoints below (local-owner session with CSRF, a signed-in Admin or Owner, or a client credential with `admin:team`). Appointing and revoking additionally need an Owner; anyone else gets 403.
 
 ## Team, clients and replication access
+
+![Clients, effective scopes and credential metadata](/screenshots/cc-access-clients-dark.png)
 
 These endpoints enforce the local-owner session or a client credential with the corresponding `admin:team`, `admin:clients` or `admin:nodes` scope. Mutations are rejected in read-only mode. Local browser mutations use the CSRF value from `/api/access/session` in `X-Ax-Access-Csrf`. Token values are returned only when created/revealed; keep them out of logs and screenshots. A client credential acts with the role of the member it belongs to, so only an Owner can create, issue, rotate or change the scopes of a client that belongs to an Owner; anyone else gets 403.
 
@@ -310,6 +340,8 @@ Starting the local service as a replica enrolls with the Primary and applies its
 
 ## Local remote-MCP connection login
 
+![ax mcp remote init without flags writes .ax/remote-mcp.json and prints the key once and the serve command](/screenshots/cli-remote-init-defaults.png)
+
 Use these on the hosting computer through local Command Center. They manage the local OAuth client connection, not public server access grants. Mutations require `X-Ax-Csrf` from the status response.
 
 | Method | Path | Purpose |
@@ -321,6 +353,8 @@ Use these on the hosting computer through local Command Center. They manage the 
 | POST | `/api/remote-mcp/logout` | Remove a saved connection and attempt provider revocation |
 
 ## SonarQube service controls
+
+![A rule opened, with the rules and skills it names](/screenshots/ax-admin-shared-policy-item.png)
 
 These are host operations, not passive documentation examples. Streaming variants return progress via SSE. Use the configured credentials and local host access for service administration.
 
@@ -350,6 +384,8 @@ The other `/api/ship` writes follow the same `Origin` rule when they carry no JS
 
 ## Live data refresh
 
+![A work item moves from Committed to Done: one state_changed event](/screenshots/cli-track-work-item.png)
+
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/changes` | Shared SSE notifications for graph, memory, policy and usage changes |
@@ -358,6 +394,8 @@ The other `/api/ship` writes follow the same `Origin` rule when they carry no JS
 `/api/changes` sends a `change` event (`{"topic":…,"version":…}`) per changed area. Once it has recorded the current state it sends the SSE comment `: ready`; a change made after that comment is reported. Browsers using `EventSource` ignore the comment.
 
 ## Project publication and remote host setup
+
+![ax mcp remote serve in a folder without a configuration names the places it looked and suggests ax mcp remote init](/screenshots/cli-remote-serve-no-config.png)
 
 These local-owner endpoints live under `/api/remote-mcp/publications`. They require local Command Center access; mutations use `X-Ax-Csrf`. Export requests bind the active workspace and configuration fingerprint, so switching projects or changing configuration can reject stale requests. Exports contain public connection metadata; local exports can contain this computer's paths. Host actions manage the hosted service, while deleting a publication removes only its export registration.
 

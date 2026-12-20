@@ -7,6 +7,8 @@ description: Supported agents, and manual MCP setup.
 
 ## Supported agents
 
+![ax install --help](/screenshots/cli-help-install.png)
+
 - **Claude Code**
 - **Cursor**
 - **Codex CLI**
@@ -28,6 +30,8 @@ VS Code, Windsurf, and Zed are MCP-only integrations — these editors have no C
 For agents that cannot use MCP, `ax install --mode cli-only` still writes instruction rules/skills for every supported IDE (and shared `AGENTS.md`) without MCP configs — see [CLI-only mode](/guides/cli-only/). From **ax 8.4.4**, those CLI graph/policy/memory commands still write inbound/outbound Logging rows (same daily verbose file as MCP) — see [MCP Logging & Quality](/guides/mcp-quality/#directions-inbound-outbound-internal).
 
 ## Manual setup
+
+![ax mcp remote init without flags writes .ax/remote-mcp.json and prints the key once and the serve command](/screenshots/cli-remote-init-defaults.png)
 
 Install the CLI globally (any method from [Installation](/getting-started/installation/)), then add the MCP server to `~/.claude.json`:
 
