@@ -530,7 +530,10 @@ fn anchors_of(paths: Vec<PathBuf>, since: i64, parse: fn(&str) -> Vec<Anchor>) -
 
 /// [`anchors_in`] on this machine's Claude Code folder.
 pub fn anchors_since(since: i64) -> Vec<Anchor> {
-    if std::env::var_os("AX_QUALITY_NO_TRANSCRIPTS").is_some() {
+    // A unit test never reads this machine's own transcripts: a real preflight
+    // made while the test ran matched the test's calls by time and gave them
+    // that chat's agent. Tests pass transcripts in through [`anchors_in`].
+    if cfg!(test) || std::env::var_os("AX_QUALITY_NO_TRANSCRIPTS").is_some() {
         return Vec::new();
     }
     let Some(home) = crate::chat_sources::SourceHome::detect() else {
