@@ -607,6 +607,32 @@ fn args_line(schema: &Value) -> String {
     }
 }
 
+/// The picture under each heading of the "Answer tools" page: every docs section shows one
+/// (site/tests/docs-screenshots.test.ts), so the generator writes them.
+const INTENT_PICTURES: &[(&str, &str, &str)] = &[
+    ("activity", "cli-call-log.png", "The call log: the activity a turn records"),
+    ("files", "cli-help-files.png", "ax files --help"),
+    ("time", "cli-help-history.png", "ax history --help"),
+    ("commit", "cli-history-period.png", "ax history today --all lists per day the chats of every folder with their requests and answers, and the commits"),
+    ("session", "cli-help-delivery.png", "ax delivery --help"),
+    ("memory", "cli-help-memory.png", "ax memory --help"),
+    ("notes", "cli-help-notes.png", "ax notes --help"),
+    ("code", "cli-help-impact.png", "ax impact --help"),
+    ("rules", "cli-help-rules.png", "ax rules --help"),
+    ("calls", "cli-logs-tool.png", "ax_logs for one tool: the calls ax recorded"),
+    ("status", "cli-status.png", "ax status: the state of the index"),
+    ("specs", "cli-help-spec.png", "ax spec --help: specs and plans from a terminal"),
+    ("never", "ax-admin-detail-history-thinking.png", "The answer model at work"),
+];
+
+fn picture(key: &str) -> String {
+    INTENT_PICTURES
+        .iter()
+        .find(|(k, _, _)| *k == key)
+        .map(|(_, file, alt)| format!("![{alt}](/screenshots/{file})\n\n"))
+        .unwrap_or_default()
+}
+
 /// The docs page "Answer tools", written from the catalogue.
 pub fn answer_tools_markdown() -> String {
     let catalog = answer_catalog();
@@ -618,7 +644,7 @@ pub fn answer_tools_markdown() -> String {
          Every MCP tool is also on the command line as `ax tool <name> --args '<json>'`; the dedicated command is listed where there is one. Arguments marked * are required.\n",
     );
     for intent in INTENTS {
-        out.push_str(&format!("\n## {intent}\n\n| MCP tool | Answers questions about | Actions | CLI | Arguments |\n|---|---|---|---|---|\n"));
+        out.push_str(&format!("\n## {intent}\n\n{}| MCP tool | Answers questions about | Actions | CLI | Arguments |\n|---|---|---|---|---|\n", picture(intent)));
         for t in tools.iter().filter(|t| {
             t["kind"] == "fact"
                 && t["intents"]
@@ -659,7 +685,7 @@ pub fn answer_tools_markdown() -> String {
             .collect::<Vec<_>>()
             .join(", ")
     };
-    out.push_str(&format!("\n## Never called to answer\n\n**Actions** (they write or change): {}.\n\n**Internal** (an agent's own loop or the answer path): {}.\n", list("action"), list("internal")));
+    out.push_str(&format!("\n## Never called to answer\n\n{}**Actions** (they write or change): {}.\n\n**Internal** (an agent's own loop or the answer path): {}.\n", picture("never"), list("action"), list("internal")));
     out
 }
 
