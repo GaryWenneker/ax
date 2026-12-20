@@ -50,6 +50,12 @@ const PROFILE_TEXT: Record<string, string> = {
   custom: 'Exactly the skills and rules you name by id; everything else bundled is off.',
   import: 'The selection saved with ax configure --export, from a file.',
 };
+/** The extras beside what MCP or CLI needs, in the order offered. All off unless chosen. */
+const EXTRA_LABEL: Record<'stacks' | 'savings' | 'statusline', [string, string]> = {
+  stacks: ['Stack rules and skills', 'for the languages and frameworks ax finds in the folder'],
+  savings: ['Savings hook', 'the Cursor savings hook and the import of the Claude and Cursor savings logs, for your user account outside this folder'],
+  statusline: ['Claude Code status line', 'ax statusline records Claude\'s plan limits for the Usage page; a status line you have keeps running first'],
+};
 /** Profiles that replace the current selection on a project that already has one. */
 const REPLACES = new Set(['clean', 'recommended', 'full', 'custom', 'import']);
 const idsOf = (raw: string) => raw.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean);
@@ -73,6 +79,9 @@ export default function InitBlade({ host, folder: initialFolder = '', port: init
   const ids = useId();
   const [options, setOptions] = useState<InitOptions | null>(null);
   const [folder, setFolder] = useState(initialFolder);
+  const [mode, setMode] = useState<'mcp' | 'cli'>('mcp');
+  const [withPolicy, setWithPolicy] = useState(false);
+  const [extraOn, setExtraOn] = useState<Record<'stacks' | 'savings' | 'statusline', boolean>>({ stacks: false, savings: false, statusline: false });
   const [profile, setProfile] = useState(initialized ? 'existing' : 'clean');
   const [profileTouched, setProfileTouched] = useState(false);
   const [extraIds, setExtraIds] = useState('');
@@ -85,7 +94,6 @@ export default function InitBlade({ host, folder: initialFolder = '', port: init
   const [serve, setServe] = useState(true);
   const [port, setPort] = useState(initialPort ? String(initialPort) : '');
   const [rerun, setRerun] = useState(false);
-  const [statusline, setStatusline] = useState(true);
   const [needsRerun, setNeedsRerun] = useState(initialized);
   const [problem, setProblem] = useState<string | null>(null);
   const [job, setJob] = useState<InitJob | null>(null);
@@ -130,20 +138,24 @@ export default function InitBlade({ host, folder: initialFolder = '', port: init
 
   const servePort = serve ? Number(port) : null;
   const trimmed = folder.trim();
-  const select = profile === 'import' ? [] : idsOf(extraIds);
-  const preview = trimmed ? initCommands(host, trimmed, { profile, workspace, hooks, ides: autoIdes ? null : ides, servePort: servePort && Number.isInteger(servePort) ? servePort : null, statusline, select, importFile: importFile.trim(), sharedPolicy }) : null;
+  // Without the rules-and-skills extra, a new project starts clean and an existing one keeps what it has.
+  const effectiveProfile = withPolicy ? profile : (folderIsAx || needsRerun ? 'existing' : 'clean');
+  const select = !withPolicy || profile === 'import' ? [] : idsOf(extraIds);
+  const team = withPolicy ? sharedPolicy.trim() : '';
+  const extras = [...(withPolicy ? ['policy'] : []), ...(['stacks', 'savings', 'statusline'] as const).filter((e) => extraOn[e])];
+  const preview = trimmed ? initCommands(host, trimmed, { mode, extras, profile: effectiveProfile, workspace, hooks, ides: autoIdes ? null : ides, servePort: servePort && Number.isInteger(servePort) ? servePort : null, select, importFile: importFile.trim(), sharedPolicy: team }) : null;
   const running = job?.state === 'running';
-  const dirty = !job && (folder !== initialFolder || profileTouched || extraIds.trim() !== '' || importFile.trim() !== '' || sharedPolicy.trim() !== '' || workspace || !hooks || !autoIdes || !statusline);
+  const dirty = !job && (folder !== initialFolder || mode !== 'mcp' || extras.length > 0 || profileTouched || extraIds.trim() !== '' || importFile.trim() !== '' || sharedPolicy.trim() !== '' || workspace || !hooks || !autoIdes);
 
   const run = async (again = rerun) => {
     if (!trimmed) { setProblem('Choose the folder to initialize'); folderRef.current?.focus(); return; }
-    if (profile === 'custom' && select.length === 0) { setProblem('Name the skills and rules to enable, by id'); return; }
-    if (profile === 'import' && !importFile.trim()) { setProblem('Give the selection file to import'); return; }
+    if (withPolicy && profile === 'custom' && select.length === 0) { setProblem('Name the skills and rules to enable, by id'); return; }
+    if (withPolicy && profile === 'import' && !importFile.trim()) { setProblem('Give the selection file to import'); return; }
     if (serve && (!Number.isInteger(servePort) || (servePort ?? 0) < 1024 || (servePort ?? 0) > 65535)) { setProblem('Choose a port from 1024 to 65535'); return; }
     setProblem(null);
     setLines([]);
     try {
-      const j = await startInit({ folder: trimmed, profile, workspace, hooks, ides: autoIdes ? null : ides, rerun: again, servePort: serve ? servePort : null, statusline, select, import: profile === 'import' ? importFile.trim() : null, sharedPolicy: sharedPolicy.trim() || null });
+      const j = await startInit({ folder: trimmed, mode, extras, profile: effectiveProfile, workspace, hooks, ides: autoIdes ? null : ides, rerun: again, servePort: serve ? servePort : null, statusline: extraOn.statusline, select, import: withPolicy && profile === 'import' ? importFile.trim() : null, sharedPolicy: team || null });
       remember(trimmed);
       setLines(j.lines);
       setJob(j);
@@ -230,29 +242,17 @@ export default function InitBlade({ host, folder: initialFolder = '', port: init
               )}
             </div>
 
-            <div className="admin-field" role="radiogroup" aria-label="Skills, rules and policy">
-              <span className="admin-field-label">Skills, rules and policy</span>
-              {(options?.profiles ?? ['existing', 'clean', 'recommended', 'full', 'custom', 'import']).map((p) => (
-                <label key={p} className="init-check">
-                  <input type="radio" name={`${ids}-profile`} value={p} checked={profile === p} onChange={() => { setProfile(p); setProfileTouched(true); }} data-testid={`init-profile-${p}`} />
-                  <span><strong>{PROFILE_LABEL[p] ?? `${p[0]?.toUpperCase()}${p.slice(1)}`}</strong> <span className="hint">{PROFILE_TEXT[p] ?? ''}</span></span>
-                </label>
-              ))}
-              {profile === 'import' ? (
-                <div className="init-sub">
-                  <label className="admin-field-label" htmlFor={`${ids}-import`}>Selection file</label>
-                  <input id={`${ids}-import`} className="settings-input settings-input--mono" value={importFile} onChange={(e) => setImportFile(e.target.value)} placeholder={host.shell === 'powershell' ? 'C:\\Users\\me\\selection.json' : '/Users/me/selection.json'} spellCheck={false} autoComplete="off" data-testid="init-import" />
-                </div>
-              ) : (
-                <div className="init-sub">
-                  <label className="admin-field-label" htmlFor={`${ids}-select`}>{profile === 'custom' ? 'Skill and rule ids' : 'Also enable (optional)'}</label>
-                  <input id={`${ids}-select`} className="settings-input settings-input--mono" value={extraIds} onChange={(e) => setExtraIds(e.target.value)} placeholder="capture, old-coder" spellCheck={false} autoComplete="off" data-testid="init-select" />
-                  <span className="admin-field-hint">Ids as ax configure lists them, separated by commas. What they need is enabled with them.</span>
-                </div>
-              )}
-              {(needsRerun || initialized) && REPLACES.has(profile) && (
-                <span className="admin-field-hint init-warn" data-testid="init-replaces">This replaces the project's selection of bundled skills and rules. Rules and skills you wrote yourself stay as they are; choose Keep what is there to change nothing.</span>
-              )}
+            <div className="admin-field" role="radiogroup" aria-label="How agents use ax">
+              <span className="admin-field-label">How agents use ax</span>
+              <label className="init-check">
+                <input type="radio" name={`${ids}-mode`} value="mcp" checked={mode === 'mcp'} onChange={() => setMode('mcp')} data-testid="init-mode-mcp" />
+                <span><strong>MCP</strong> <span className="hint">The ax MCP server, connected to the IDEs below (recommended).</span></span>
+              </label>
+              <label className="init-check">
+                <input type="radio" name={`${ids}-mode`} value="cli" checked={mode === 'cli'} onChange={() => setMode('cli')} data-testid="init-mode-cli" />
+                <span><strong>CLI only</strong> <span className="hint">The ax command, with the instruction files and hooks the agents need; no MCP server.</span></span>
+              </label>
+              <span className="admin-field-hint">ax init installs only what this needs. Everything else is an extra below and is off unless you tick it.</span>
             </div>
 
             <div className="admin-field">
@@ -274,6 +274,56 @@ export default function InitBlade({ host, folder: initialFolder = '', port: init
               )}
             </div>
 
+            <div className="admin-field" data-testid="init-extras">
+              <span className="admin-field-label">Extras (optional)</span>
+              <span className="admin-field-hint">None is needed to run ax. Nothing here is installed unless you tick it.</span>
+              <label className="init-check">
+                <input type="checkbox" checked={withPolicy} onChange={(e) => { setWithPolicy(e.target.checked); if (e.target.checked && !profileTouched && !(folderIsAx || needsRerun)) setProfile('recommended'); }} data-testid="init-extra-policy" />
+                <span><strong>Rules and skills</strong> <span className="hint">bundled rules and skills, and a team policy</span></span>
+              </label>
+              {withPolicy && (
+              <div className="init-sub" role="radiogroup" aria-label="Skills, rules and policy">
+              {(options?.profiles ?? ['existing', 'clean', 'recommended', 'full', 'custom', 'import']).filter((p) => p !== 'clean').map((p) => (
+                <label key={p} className="init-check">
+                  <input type="radio" name={`${ids}-profile`} value={p} checked={profile === p} onChange={() => { setProfile(p); setProfileTouched(true); }} data-testid={`init-profile-${p}`} />
+                  <span><strong>{PROFILE_LABEL[p] ?? `${p[0]?.toUpperCase()}${p.slice(1)}`}</strong> <span className="hint">{PROFILE_TEXT[p] ?? ''}</span></span>
+                </label>
+              ))}
+              {profile === 'import' ? (
+                <div className="init-sub">
+                  <label className="admin-field-label" htmlFor={`${ids}-import`}>Selection file</label>
+                  <input id={`${ids}-import`} className="settings-input settings-input--mono" value={importFile} onChange={(e) => setImportFile(e.target.value)} placeholder={host.shell === 'powershell' ? 'C:\\Users\\me\\selection.json' : '/Users/me/selection.json'} spellCheck={false} autoComplete="off" data-testid="init-import" />
+                </div>
+              ) : (
+                <div className="init-sub">
+                  <label className="admin-field-label" htmlFor={`${ids}-select`}>{profile === 'custom' ? 'Skill and rule ids' : 'Also enable (optional)'}</label>
+                  <input id={`${ids}-select`} className="settings-input settings-input--mono" value={extraIds} onChange={(e) => setExtraIds(e.target.value)} placeholder="capture, old-coder" spellCheck={false} autoComplete="off" data-testid="init-select" />
+                  <span className="admin-field-hint">Ids as ax configure lists them, separated by commas. What they need is enabled with them.</span>
+                </div>
+              )}
+              {(needsRerun || initialized) && REPLACES.has(profile) && (
+                <span className="admin-field-hint init-warn" data-testid="init-replaces">This replaces the project's selection of bundled skills and rules. Rules and skills you wrote yourself stay as they are; choose Keep what is there to change nothing.</span>
+              )}
+                <div className="init-sub">
+                  <label className="admin-field-label" htmlFor={`${ids}-shared`}>Team policy (optional)</label>
+                  <input id={`${ids}-shared`} className="settings-input settings-input--mono" value={sharedPolicy} onChange={(e) => setSharedPolicy(e.target.value)} placeholder="/shared/policy or git@host:team/policy.git" spellCheck={false} autoComplete="off" data-testid="init-shared-policy" />
+                  <span className="admin-field-hint">A shared policy folder or git repository whose rules and skills this project also uses (ax policy shared add).</span>
+                </div>
+              </div>
+              )}
+              {(['stacks', 'savings', 'statusline'] as const).map((e) => (
+                <label key={e} className="init-check">
+                  <input type="checkbox" checked={extraOn[e]} onChange={(ev) => setExtraOn((old) => ({ ...old, [e]: ev.target.checked }))} data-testid={`init-extra-${e}`} />
+                  <span><strong>{EXTRA_LABEL[e][0]}</strong> <span className="hint">{EXTRA_LABEL[e][1]}</span></span>
+                </label>
+              ))}
+              {extraOn.savings && (
+                <p className="admin-field-hint init-global" data-testid="init-global-note">
+                  The savings hook is written for your user account ({host.shell === 'powershell' ? '%USERPROFILE%\\.cursor\\hooks.json' : '~/.cursor/hooks.json'}, with ax-session-model.sh beside it). It is shared by every project and stays when this project is removed.
+                </p>
+              )}
+            </div>
+
             <div className="admin-field">
               <span className="admin-field-label">More</span>
               <label className="init-check">
@@ -286,22 +336,10 @@ export default function InitBlade({ host, folder: initialFolder = '', port: init
                 <input aria-label="Port" className="settings-input settings-input--mono init-port" inputMode="numeric" value={port} disabled={!serve} onChange={(e) => setPort(e.target.value.replace(/[^0-9]/g, ''))} />
               </label>
               <span className="admin-field-hint">Writes .ax/remote-mcp.json with an admin key that AX Admin keeps; an existing file is left as it is.</span>
-              <div className="init-sub">
-                <label className="admin-field-label" htmlFor={`${ids}-shared`}>Team policy (optional)</label>
-                <input id={`${ids}-shared`} className="settings-input settings-input--mono" value={sharedPolicy} onChange={(e) => setSharedPolicy(e.target.value)} placeholder="/shared/policy or git@host:team/policy.git" spellCheck={false} autoComplete="off" data-testid="init-shared-policy" />
-                <span className="admin-field-hint">A shared policy folder or git repository whose rules and skills this project also uses (ax policy shared add).</span>
-              </div>
               <label className="init-check">
                 <input type="checkbox" checked={hooks} onChange={(e) => setHooks(e.target.checked)} />
                 <span>Git hooks <span className="hint">(ax sync after commit, merge and checkout; off passes --no-hooks, then keep the index fresh with ax sync)</span></span>
               </label>
-              <label className="init-check">
-                <input type="checkbox" checked={statusline} onChange={(e) => setStatusline(e.target.checked)} />
-                <span>Claude Code status line <span className="hint">(when Claude Code is connected, ax statusline records Claude's plan limits for the Usage page; a status line you have keeps running first)</span></span>
-              </label>
-              <p className="admin-field-hint init-global" data-testid="init-global-note">
-                Outside this folder, ax init also installs the Cursor savings hook for your user account ({host.shell === 'powershell' ? '%USERPROFILE%\\.cursor\\hooks.json' : '~/.cursor/hooks.json'}, with ax-session-model.sh beside it) and imports the Claude and Cursor savings logs. It is shared by every project and stays when this project is removed.
-              </p>
             </div>
 
             <button type="submit" hidden />

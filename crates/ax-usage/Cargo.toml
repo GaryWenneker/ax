@@ -1,6 +1,6 @@
 [package]
 name = "ax-usage"
-version = "2026.13.6"
+version = "2026.13.10"
 license = "MIT"
 edition = "2021"
 description = "Context-token savings metrics for ax MCP graph queries"
@@ -11,6 +11,7 @@ ax-memory = { workspace = true }
 ax-offline = { workspace = true }
 tempfile = "3"
 hex = "0.4"
+base64 = "0.22"
 serde = { workspace = true }
 serde_json = { workspace = true }
 sqlx = { workspace = true }

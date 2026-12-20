@@ -468,6 +468,10 @@ pub fn router(app: Arc<App>) -> Router {
             "/shared-sources",
             get(list_shared_sources).post(add_shared_source),
         )
+        .route(
+            "/shared-sources/suggestions",
+            get(shared_source_suggestions),
+        )
         .route("/shared-sources/{id}", delete(remove_shared_source))
         .route("/shared-sources/{id}/sync", post(sync_shared_source))
         .route("/folders", get(list_folders))
@@ -1459,6 +1463,39 @@ fn source_id(id: &str) -> Result<String, ApiError> {
     Ok(id.to_string())
 }
 
+/// Synced drives and folders on this computer that look like a shared location,
+/// so the Sources blade can offer them instead of asking for a typed path.
+/// Without `scan=true` only the drives are listed: nothing inside a drive or a
+/// guarded folder is read until the user asks, so macOS never prompts unasked.
+async fn shared_source_suggestions(
+    axum::extract::Query(q): axum::extract::Query<SuggestionsQuery>,
+) -> Api {
+    let Some(home) = ax_utils::paths::home_dir() else {
+        return ok(json!({ "drives": [], "folders": [], "partial": false, "scanned": false }));
+    };
+    let scan = q.scan;
+    let found = tokio::task::spawn_blocking(move || {
+        if scan {
+            crate::shared_suggestions::suggest(&home)
+        } else {
+            crate::shared_suggestions::drives_only(&home)
+        }
+    })
+    .await
+    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "failed", e.to_string()))?;
+    let mut answer = serde_json::to_value(found).unwrap_or(Value::Null);
+    if let Some(o) = answer.as_object_mut() {
+        o.insert("scanned".into(), Value::Bool(scan));
+    }
+    ok(answer)
+}
+
+#[derive(Deserialize, Default)]
+struct SuggestionsQuery {
+    #[serde(default)]
+    scan: bool,
+}
+
 async fn remove_shared_source(Path(id): Path<String>) -> Api {
     run_ax_shared(vec!["remove".into(), source_id(&id)?]).await?;
     shared_sources_list().await
@@ -1510,6 +1547,8 @@ async fn init_options() -> Api {
         .collect();
     ok(json!({
         "profiles": crate::init::PROFILES,
+        "modes": crate::init::MODES,
+        "extras": crate::init::EXTRAS,
         "ides": ides,
         "axFound": crate::environments::ax_binary().is_some(),
     }))

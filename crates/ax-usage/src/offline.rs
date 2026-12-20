@@ -356,6 +356,87 @@ impl<'a> FullImporter<'a> {
     }
 }
 
+impl FullImporter<'_> {
+    /// `bridge.message`: the v1 envelope into the machine's bridge store, as
+    /// an agent would send it (`Origin::Import`, `Writer::Agent`), so the
+    /// user-only types (approvals, task moves) are refused here as they are
+    /// through the CLI and MCP.
+    async fn bridge_message(&self, event: &Validated) -> Result<Decision, ImportError> {
+        use crate::bridge::store::{self as bridge, Origin, Writer};
+        let pool = crate::open_pool().await.map_err(store_error)?;
+        let mut envelope = event.event.payload.clone();
+        if let Some(obj) = envelope.as_object_mut() {
+            obj.remove("sequence");
+        }
+        let id = text(&envelope, "message_id").unwrap_or_default();
+        let ids = BTreeMap::from([("message_id".to_string(), id.clone())]);
+        if let Some(existing) = bridge::get(&pool, &id).await.map_err(store_error)? {
+            return if existing.envelope == envelope {
+                self.record(event, ids).await
+            } else {
+                Ok(conflict("bridge_message_id_reused"))
+            };
+        }
+        if let Some(parent) = text(&envelope, "in_reply_to") {
+            if !bridge::exists(&pool, &parent).await.map_err(store_error)? {
+                return Ok(Decision::Deferred {
+                    reason: "dependency_pending: in_reply_to".into(),
+                });
+            }
+        }
+        if envelope
+            .get("attachments")
+            .and_then(Value::as_array)
+            .is_some_and(|a| !a.is_empty())
+        {
+            return Ok(conflict("bridge_attachments_not_carried"));
+        }
+        match bridge::insert_message(&pool, envelope, Origin::Import, Writer::Agent).await {
+            Ok(stored) => {
+                let mut ids = ids;
+                ids.insert("seq".into(), stored.seq.to_string());
+                self.record(event, ids).await
+            }
+            Err(e) if e.contains("is refused") => Ok(conflict("bridge_user_only_type")),
+            Err(e) => Ok(conflict(&format!("bridge_rejected: {e}"))),
+        }
+    }
+
+    /// `bridge.receipt`: one receipt, once per message and agent.
+    async fn bridge_receipt(&self, event: &Validated) -> Result<Decision, ImportError> {
+        use crate::bridge::store::{self as bridge, Origin};
+        let pool = crate::open_pool().await.map_err(store_error)?;
+        let payload = &event.event.payload;
+        let (Some(id), Some(agent)) = (text(payload, "message_id"), text(payload, "agent")) else {
+            return Ok(conflict("missing_message_id_or_agent"));
+        };
+        if !bridge::exists(&pool, &id).await.map_err(store_error)? {
+            return Ok(Decision::Deferred {
+                reason: "dependency_pending: bridge message".into(),
+            });
+        }
+        match bridge::insert_receipt(
+            &pool,
+            &id,
+            &agent,
+            text(payload, "read_at").as_deref(),
+            text(payload, "note").as_deref(),
+            Origin::Import,
+        )
+        .await
+        {
+            Ok(_) => {
+                self.record(
+                    event,
+                    BTreeMap::from([("message_id".to_string(), id), ("agent".to_string(), agent)]),
+                )
+                .await
+            }
+            Err(e) => Ok(conflict(&format!("bridge_receipt_rejected: {e}"))),
+        }
+    }
+}
+
 impl Importer for FullImporter<'_> {
     async fn applied(&mut self, event_id: &str) -> Result<Option<AppliedRecord>, ImportError> {
         self.inner.applied(event_id).await
@@ -368,6 +449,8 @@ impl Importer for FullImporter<'_> {
             EventType::PlanCreated => self.plan_created(event).await,
             EventType::PlanUpdated => self.revised(event, false).await,
             EventType::ContextUpdated => self.context_updated(event).await,
+            EventType::BridgeMessage => self.bridge_message(event).await,
+            EventType::BridgeReceipt => self.bridge_receipt(event).await,
             _ => self.inner.apply(event).await,
         }
     }

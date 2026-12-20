@@ -32,6 +32,8 @@ interface Props {
   language?: string;
   className?: string;
   'aria-label'?: string;
+  /** Test id of the outer element; `diff-view` when left out. */
+  'data-testid'?: string;
 }
 
 /**
@@ -41,7 +43,7 @@ interface Props {
  * language of its file. The numbers and +/- markers are drawn by CSS, so selecting
  * and copying lines copies code only; the copy button copies the whole diff.
  */
-export default function DiffView({ text, rows: given, language = '', className, 'aria-label': label = 'Diff' }: Props) {
+export default function DiffView({ text, rows: given, language = '', className, 'aria-label': label = 'Diff', 'data-testid': testId = 'diff-view' }: Props) {
   const rows = useMemo(() => given ?? parseDiff(text ?? ''), [given, text]);
   const width = useMemo(() => gutterWidth(rows), [rows]);
   const languages = useMemo(() => (language ? [language] : languagesOf(rows)), [language, rows]);
@@ -57,7 +59,7 @@ export default function DiffView({ text, rows: given, language = '', className, 
   }, [rows, language, ready]);
   const style = { '--diff-num': `${width}ch` } as CSSProperties;
   return (
-    <div className={`code-block diff-view${className ? ` ${className}` : ''}`} data-testid="diff-view">
+    <div className={`code-block diff-view${className ? ` ${className}` : ''}`} data-testid={testId}>
       <div className="diff-rows hl" style={style} role="group" aria-label={label}>
         {rows.map((row, i) => {
           if (row.kind === 'file') {

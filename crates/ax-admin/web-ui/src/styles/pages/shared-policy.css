@@ -52,3 +52,17 @@
 .shared-conflicts--ignored li, .shared-conflicts--trash li { border-color: var(--border); }
 .shared-conflicts--trash .shared-conflict-text { display: grid; gap: 2px; justify-items: start; }
 .conflict-more { display: flex; flex-wrap: wrap; gap: 6px; }
+/* Closed by default, one line above the project's own list; open, its list scrolls inside a bounded box. */
+.shared-policy.is-closed .card-head { align-items: center; padding-bottom: 0; }
+.shared-policy.is-closed > .card-content { padding-top: 0; padding-bottom: calc(var(--card-pad-y) - 4px); gap: 0; }
+.shared-policy.is-open .vitems { max-height: min(40vh, 420px); overflow-y: auto; min-height: 0; }
+.shared-policy-stats { align-items: center; }
+/* Shared sources: found locations and the folder picker beside the address. */
+.shared-source-found { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.shared-source-found li { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 8px 10px; border: 1px dashed var(--border-hi, var(--border)); border-radius: 8px; }
+.shared-source-pick { display: flex; gap: 6px; min-width: 0; }
+.shared-source-pick .settings-input { flex: 1; min-width: 0; }
+.shared-drives { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.shared-scan-row { display: flex; gap: 12px; align-items: center; justify-content: space-between; margin: 0; }
+.shared-scan-row > span { min-width: 0; }
+.shared-scan-row .btn { flex-shrink: 0; }

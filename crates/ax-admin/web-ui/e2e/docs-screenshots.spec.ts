@@ -87,7 +87,44 @@ test.beforeAll(() => {
     turn('m3', 'claude-haiku', 6_100, 900, 14_000),
   ].join('\n')}\n`);
   seedHistory();
+  seedBridge();
 });
+
+/**
+ * Something for the Agent bridge page: two agents hand each other tasks and findings through
+ * `ax bridge`, from ax sessions so the accepted task becomes a durable task. T-001 and T-003
+ * wait for the user's approval. Made once; a step this build refuses is skipped.
+ */
+function seedBridge() {
+  try {
+    if (ax('bridge', 'tasks', '--json').includes('"T-001"')) return;
+  } catch { /* an older ax: the page shows what it can */ }
+  const send = (agent: string, session: string | null, ...args: string[]) => {
+    try { ax('bridge', 'send', '--agent', agent, ...(session ? ['--session', session] : []), ...args); } catch { /* shown as it is */ }
+  };
+  // Real ax sessions, so a session link on the page opens that chat.
+  const session = (title: string, fallback: string) => {
+    try { return (JSON.parse(ax('session', 'start', '--title', title, '--json')) as { session?: string }).session ?? fallback; } catch { return fallback; }
+  };
+  const copilot = session('Copilot: hand the ledger fix to Claude', 'axs_docs_copilot');
+  const claude = session('Claude: fix the ledger total', 'axs_docs_claude');
+  send('copilot', copilot, '--to', 'claude', '--type', 'task.request', '--priority', 'P1', '--requires-approval', '--payload',
+    JSON.stringify({ title: 'Rotate the staging API key', goal: 'Replace the leaked staging key and update the deploy secret', acceptance_criteria: ['old key revoked', 'deploy green'], autonomy: 'act_with_approval' }));
+  send('copilot', copilot, '--to', 'claude', '--type', 'task.request', '--payload',
+    JSON.stringify({ title: 'Fix the off-by-one cent in ledger totals', goal: 'Totals match the sum of rows', acceptance_criteria: ['property test for sums passes'], autonomy: 'propose' }));
+  send('claude', claude, '--to', 'copilot', '--type', 'task.accept', '--payload', JSON.stringify({ task_id: 'T-002' }));
+  send('claude', claude, '--to', 'copilot', '--type', 'task.progress', '--payload', JSON.stringify({ task_id: 'T-002', summary: 'Rounding moved into Money::from_cents', percent: 60 }));
+  send('claude', claude, '--to', 'copilot', '--type', 'task.result', '--payload',
+    JSON.stringify({ task_id: 'T-002', status: 'done', summary: 'Totals are exact again', evidence: [{ kind: 'test', ref: 'cargo test ledger', result: 'passed' }] }));
+  send('copilot', copilot, '--to', 'claude', '--type', 'task.request', '--requires-approval', '--payload',
+    JSON.stringify({ title: 'Drop the unused invoices_v1 table', goal: 'Remove the table and its migration', acceptance_criteria: ['migration runs on a copy'], autonomy: 'act_with_approval' }));
+  send('claude', claude, '--to', 'copilot', '--type', 'finding.report', '--payload',
+    JSON.stringify({ finding_id: 'F-001', title: 'Search ignores refunds', severity: 'high', summary: 'Negative rows are filtered out of search results' }));
+  send('copilot', copilot, '--to', 'claude', '--type', 'finding.status', '--payload',
+    JSON.stringify({ finding_id: 'F-001', state: 'fixed', version: '2026.13.8', pull_request: '42' }));
+  send('copilot', copilot, '--to', 'claude', '--type', 'question.ask', '--thread', 'Q-001', '--payload', JSON.stringify({ question: 'Which branch carries the ledger fix?' }));
+  send('claude', claude, '--to', 'copilot', '--type', 'question.answer', '--thread', 'Q-001', '--payload', JSON.stringify({ answer: 'fix/ledger-cents, merged into main' }));
+}
 
 /**
  * Something for History to show: three chats with requests and answers, today and yesterday,
@@ -339,7 +376,7 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
     ready: async (page) => {
       const blade = page.getByRole('dialog', { name: 'Ledger rounding plan' });
       await blade.getByRole('tab', { name: 'Changes' }).click();
-      await expect(blade.getByTestId('artifact-diff')).toContainText('+3. Add a property test', { timeout: 15_000 });
+      await expect(blade.getByTestId('artifact-diff').locator('.diff-row--add').filter({ hasText: '3. Add a property test' })).toBeVisible({ timeout: 15_000 });
     },
   },
   {
@@ -842,6 +879,25 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
     // Settings → Local models, scrolled to the answer models: what each model can do, and the note that it never replaces the agent.
     name: 'ax-admin-detail-local-models', route: '/#/system/settings',
     ready: async (page) => {
+      // Without answer models in the e2e sandbox (AX_MODELS_DIR), the catalogue shows the first answer
+      // model active and the second installed, as on a machine that has downloaded both.
+      if (!process.env.AX_MODELS_DIR) {
+        await page.route('**/api/remote/tools/ax_neural_model', async (route) => {
+          const args = (route.request().postDataJSON() as { arguments?: { action?: string } }).arguments ?? {};
+          const res = await route.fetch();
+          if (args.action !== 'status' && args.action !== 'list' && args.action !== undefined) return route.fulfill({ response: res });
+          const body = await res.json() as { structuredContent?: { models?: Record<string, unknown>[] } };
+          let n = 0;
+          for (const m of body.structuredContent?.models ?? []) {
+            if (m.kind !== 'generative') continue;
+            if (n < 2) { m.installed = true; m.active = n === 0; }
+            n += 1;
+          }
+          await route.fulfill({ response: res, json: { ...body, text: JSON.stringify(body.structuredContent) } });
+        });
+        await page.reload();
+        await settled(page);
+      }
       await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Local models', exact: true }).click();
       await expect(page.getByTestId('model-agent-note')).toBeVisible();
       const answers = page.getByTestId('answer-models');
@@ -877,15 +933,35 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
   },
   {
     // History with an answer model on: the model's reaction on the question and its Markdown answer.
-    // Needs an answer model installed in the e2e sandbox (AX_MODELS_DIR); it waits for the whole answer.
+    // With an answer model in the e2e sandbox (AX_MODELS_DIR) it waits for the model's whole answer;
+    // without one the answer model is mocked, so the picture and the pictures after it are still taken.
     name: 'ax-admin-detail-history-model-answer', route: '/#/memory/history',
     ready: async (page) => {
+      if (!process.env.AX_MODELS_DIR) {
+        await mockAnswerModel(page, () => ({
+          reaction: '',
+          // Grounded like a real answer: every bullet cites a numbered source and names no fact the sources lack.
+          text: 'The ledger total was wrong because amounts were summed as floats, so a cent could get lost.\n\n- The ledger summed floats; since the fix it sums integer cents [7].\n- Each invoice line is rounded to whole cents before the ledger stores it [4].\n- The total is now kept in integer cents, never floats [1].',
+        }));
+      }
       const frame = page.locator('.page-frame:not([hidden])');
       await frame.getByRole('radio', { name: 'All time' }).click();
       await frame.getByRole('searchbox', { name: 'Search all history' }).fill('why was the ledger total wrong?');
       await frame.getByRole('button', { name: 'Search', exact: true }).click();
-      await expect(frame.getByTestId('model-answer')).toBeVisible({ timeout: 60_000 });
-      await expect(frame.getByTestId('model-answer').and(frame.locator('[data-done=true]'))).toBeVisible({ timeout: 120_000 });
+      // A first question shows the model's cited bullets inside ax's grounded answer, with its sources.
+      if (process.env.AX_MODELS_DIR) test.setTimeout(180_000);
+      const grounded = frame.getByTestId('grounded-answer').first();
+      await expect(grounded).toBeVisible({ timeout: 60_000 });
+      await expect(grounded.and(frame.locator('[data-done=true]'))).toBeVisible({ timeout: 120_000 });
+      await expect(frame.getByTestId('model-rejected')).toHaveCount(0);
+      if (!process.env.AX_MODELS_DIR) await expect(grounded).toContainText('a cent could get lost');
+      // The picture starts at the question, so the model's words show above its sources.
+      await frame.getByTestId('chat-msg-user').first().evaluate((el) => {
+        const log = el.closest('[role=log]') as HTMLElement | null;
+        if (log) log.scrollTop = el.getBoundingClientRect().top - log.getBoundingClientRect().top + log.scrollTop - 8;
+        window.scrollTo(0, 0);
+        document.querySelectorAll<HTMLElement>('.page-frame:not([hidden]), main').forEach((m) => { m.scrollTop = 0; });
+      });
       // ax puts no reaction of its own on the question once the answer is there.
       await expect(frame.getByTestId('chat-msg-user').first().getByTestId('chat-reaction')).toHaveCount(0);
       await page.waitForTimeout(600);
@@ -1456,7 +1532,11 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
       const frame = page.locator('.page-frame:not([hidden])');
       await frame.getByRole('searchbox', { name: 'Symbol search' }).fill('wat is er eergisteren gedaan?');
       await frame.getByRole('button', { name: 'Run', exact: true }).click();
-      await expect(frame.getByTestId('search-in-history').or(frame.locator('.code-history-hint'))).toBeVisible({ timeout: 30_000 });
+      // The question is answered from History in a card of its own, with a link to open it there.
+      const card = frame.locator('.code-history-answer');
+      await expect(card).toBeVisible({ timeout: 30_000 });
+      await expect(card.getByRole('button', { name: 'Open in History' }).or(card.getByRole('link', { name: 'Open in History' }))).toBeVisible({ timeout: 30_000 });
+      await page.waitForTimeout(400);
     },
   },
   {
@@ -1498,10 +1578,18 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
       const frame = page.locator('.page-frame:not([hidden])');
       // An explore call: its answer is Markdown, shown formatted with headings, lists and code.
       const log = frame.getByTestId('call-log');
+      // Only the explore calls, so the open call is one of them and not the newest sync.
+      await frame.getByPlaceholder('Only this tool, for example ax_explore').fill('ax_explore');
+      await frame.getByRole('button', { name: 'Show', exact: true }).click();
       const row = log.getByRole('row').filter({ hasText: 'ax_explore' }).first();
-      await (await row.count() ? row : log).getByRole('button', { name: /^Show details of call/ }).first().click();
+      await expect(row).toBeVisible({ timeout: 30_000 });
       const sent = frame.getByRole('heading', { name: 'Sent to ax' });
-      await expect(sent).toBeVisible({ timeout: 30_000 });
+      // The log refreshes while new calls come in; open the call again until its exchange shows.
+      await expect(async () => {
+        const open = (await row.count() ? row : log).getByRole('button', { name: /^Show details of call/ }).first();
+        if (await open.count()) await open.click();
+        await expect(sent).toBeVisible({ timeout: 4_000 });
+      }).toPass({ timeout: 30_000 });
       await sent.evaluate((el) => { el.scrollIntoView({ block: 'start' }); el.closest('.log-scroll')?.scrollBy(0, -52); });
     },
   },
@@ -1956,6 +2044,21 @@ const slugOf = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, '-').
 const TABLET = new Set(['agent-overview', 'agent-workers', 'code-explore', 'activity-stats', 'shared-capture', 'tools', 'agent-audit', 'agent-budgets']);
 type Frame = ReturnType<Page['locator']>;
 const EXTRA: Record<string, { name: string; act: (page: Page, frame: Frame) => Promise<void> }[]> = {
+  'activity-bridge': [
+    { name: 'task', act: async (_page, frame) => { await frame.getByRole('row', { name: /T-002/ }).first().click(); } },
+    { name: 'decide', act: async (page, frame) => { await frame.getByRole('button', { name: /Decide/ }).first().click(); await page.getByRole('textbox').last().fill('Go ahead; rotate it before the release.'); } },
+    { name: 'approved', act: async (page, frame) => {
+      // The Decide blade of the picture before is still open in this page: start fresh.
+      await page.reload();
+      await expect(frame.getByRole('button', { name: /Decide/ }).last()).toBeVisible();
+      await frame.getByRole('button', { name: /Decide/ }).last().click();
+      await page.getByRole('textbox').last().fill('Fine, the table is empty.');
+      await page.getByRole('button', { name: 'Approve', exact: true }).last().click();
+      await expect(page.getByText('T-003 approved.')).toBeVisible();
+      await frame.getByRole('row', { name: /T-003/ }).first().click();
+      await expect(page.getByText(/Approved by/).first()).toBeVisible();
+    } },
+  ],
   'shared-skills': [{ name: 'new', act: async (page, frame) => { await frame.getByRole('button', { name: /New skill/ }).first().click(); await expect(page.getByRole('dialog').last()).toBeVisible(); } }],
   'shared-capture': [{ name: 'proposal', act: async (_page, frame) => { await frame.getByRole('button', { name: /Propose a rule/ }).click(); } }],
   'agent-budgets': [{ name: 'new', act: async (page, frame) => { await frame.getByRole('button', { name: /Add a limit/ }).first().click(); await expect(page.getByRole('dialog').last()).toBeVisible(); } }],

@@ -1,9 +1,12 @@
 //! Context-token savings metrics stored in `~/.ax/usage.db`.
 
 mod activity;
+pub mod recording;
+pub use recording::no_record;
 mod advice;
 pub mod agent_activity;
 mod background;
+pub mod bridge;
 mod budget;
 pub mod budget_limits;
 mod cache_status;

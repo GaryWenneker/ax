@@ -246,6 +246,33 @@ pub(crate) fn extra_tools() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "ax_bridge",
+            "description": "Messages and tasks between agents (ax.bridge v2, usage.db). You are the agent your MCP client name maps to. inbox: your unread, P1 first; read: one (default next unread) plus your receipt; ack: receipts only; send: validate and append; thread, tasks, findings: state; export/import: v1 folder or .zip; push/pull: sync with the ax remote server. approval.grant, approval.deny and task.move are refused: only AX Admin writes them.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["send", "inbox", "read", "ack", "thread", "tasks", "findings", "export", "import", "push", "pull"], "description": "Default inbox" },
+                    "to": { "type": "string", "description": "send: agent id, or any" },
+                    "type": { "type": "string", "description": "send: task.request, task.accept, task.progress, task.result, finding.report, finding.status, question.ask, ..." },
+                    "thread": { "type": "string", "description": "send, thread, export: thread id (a task's is its T-NNN)" },
+                    "payload": { "type": "object", "description": "send: the type's fields; task.request gets the next T-NNN" },
+                    "priority": { "type": "string", "enum": ["P1", "P2", "P3"] },
+                    "inReplyTo": { "type": "string", "description": "send: message id answered" },
+                    "requiresApproval": { "type": "boolean" },
+                    "references": { "type": "object", "description": "send: v1 references" },
+                    "attachments": { "type": "array", "items": { "type": "object", "properties": { "file": { "type": "string" }, "description": { "type": "string" } }, "required": ["file"] }, "description": "send: local files, 20 MB each" },
+                    "message": { "type": "string", "description": "read: message id or #seq" },
+                    "messages": { "type": "array", "items": { "type": "string" }, "description": "ack: ids or #seq" },
+                    "all": { "type": "boolean", "description": "ack: every unread" },
+                    "since": { "type": "number", "description": "export: after this seq" },
+                    "target": { "type": "string", "description": "export: .zip or new folder" },
+                    "source": { "type": "string", "description": "import: v1 root, mailbox or .zip" },
+                    "remote": { "type": "string", "description": "push/pull: remote MCP URL (default AX_BRIDGE_REMOTE or the ax mcp remote login sign-in)" },
+                    "keyEnv": { "type": "string", "description": "push/pull: env var with an API key" }
+                }
+            }
+        }),
+        json!({
             "name": "ax_settings",
             "description": "Read or change the project settings an admin manages: MCP output, context budget, timezone, review comment language, and the ship target branch, test runner, index scope and PR provider, the Command Center dashboard port, policy sync, review and default storage, the name of the rules folder (saving another name moves that folder on the server), and (read-only) the git repositories it found. get returns every value with its schema. set changes only the keys in values and writes nothing when one value is invalid.",
             "inputSchema": {
@@ -490,8 +517,8 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                     "id": { "type": "string", "description": "get, context, end, resume, delete, undelete: the session id" },
                     "turnId": { "type": "string", "description": "resume: the recorded turn to resume at; another turn is refused" },
                     "until": { "type": "number", "description": "context: count only calls up to this time (Unix milliseconds), for example a call's time from ax_logs" },
-                    "limit": { "type": "number", "description": "list: rows per page (default 50, maximum 100)" },
-                    "offset": { "type": "number", "description": "list: rows to skip" },
+                    "limit": { "type": "number", "description": "list: rows per page (default 50, maximum 100); get: turns per page (maximum 500)" },
+                    "offset": { "type": "number", "description": "list: rows to skip; get: turns to skip" },
                     "status": { "type": "string", "enum": ["active", "completed", "interrupted", "abandoned"], "description": "list: only sessions in this lifecycle state" },
                     "text": { "type": "string", "description": "list: only sessions with every one of these words in their id, objective, title, agent or source" },
                     "agent": { "type": "string", "description": "list: only sessions of this agent" },
@@ -824,6 +851,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                     "folder": { "type": "string", "description": "Path text" },
                     "commit": { "type": "string", "description": "Hash or subject text" },
                     "allProjects": { "type": "boolean" },
+                    "cursor": { "type": "string" },
                     "action": { "type": "string", "enum": ["sources", "import", "import_status", "unassigned", "assign", "drop", "default_project", "coverage"] },
                     "clear": { "type": "boolean" },
                     "vendor": { "type": "string", "description": "all, claude, codex, cursor-cli, copilot-cli, cursor-ide, vscode-copilot, gemini (comma list)" },

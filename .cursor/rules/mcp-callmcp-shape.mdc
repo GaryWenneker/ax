@@ -52,7 +52,7 @@ When `user-ax` MCP is available:
 1. Call `ax_preflight` once per turn **before** other work.
 2. Pass the user prompt in `arguments.prompt`; optional `arguments.files` for open/changed paths.
 3. Optional `arguments.projectPath` when cwd differs from the indexed MCP root (monorepos).
-4. On failure: report `ax MCP unreachable: [error]`, state `Mode: DEGRADED`, continue best-effort.
+4. On failure: report `ax MCP unreachable: [error]`, state `Mode: CLI`, and continue with the CLI (`ax preflight` / `ax turn begin`, `ax explore`, …) at full functionality. `Mode: DEGRADED` is only for an ax capability that fails through the CLI too.
 
 ## Forbidden
 

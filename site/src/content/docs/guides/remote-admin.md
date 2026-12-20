@@ -753,6 +753,10 @@ Savings are counted for graph answers that replace reading files (`ax_explore`, 
 
 ![ax explore --help: a graph answer that replaces reading files](/screenshots/cli-help-explore.png)
 
+Agent bridge: tasks, findings and messages between agents, and the approvals only you give. See [Agent bridge](/admin/activity-bridge/).
+
+![ax-admin Agent bridge: a task waits for approval](/screenshots/ax-admin-page-activity-bridge.png)
+
 **System**
 
 Index & sync:

@@ -1436,20 +1436,28 @@ async fn recall_scoped_in(
 
 /// Two turns that match a query about equally (scores within this share of each
 /// other) are listed later one first.
-const NEAR_TIE: f64 = 0.02;
+const NEAR_TIE: f64 = 0.05;
 
-/// Among ranked matches, a turn directly below an about equally matching earlier
-/// turn moves above it: a later statement on the same subject (a correction)
-/// stands before the one it follows. Other kinds and clear score gaps keep
-/// their order.
+/// Among ranked matches, turns that stand together and match about equally (each
+/// within [`NEAR_TIE`] of the first of the group) are listed newest first: a later
+/// statement on the same subject (a correction, the final decision) stands before
+/// the ones it follows. Other kinds and clear score gaps keep their order.
 pub fn later_turn_first(matches: &mut [MemoryMatch]) {
-    for i in 1..matches.len() {
-        let (upper, lower) = (&matches[i - 1], &matches[i]);
-        let both_turns = upper.memory.kind == "turn" && lower.memory.kind == "turn";
-        let near = upper.score > 0.0 && (upper.score - lower.score).abs() <= NEAR_TIE * upper.score;
-        if both_turns && near && lower.memory.created_at > upper.memory.created_at {
-            matches.swap(i - 1, i);
+    let mut start = 0;
+    while start < matches.len() {
+        let top = matches[start].score;
+        let mut end = start + 1;
+        if matches[start].memory.kind == "turn" && top > 0.0 {
+            while end < matches.len()
+                && matches[end].memory.kind == "turn"
+                && (top - matches[end].score).abs() <= NEAR_TIE * top
+            {
+                end += 1;
+            }
+            // Stable: turns of the same moment keep their ranked order.
+            matches[start..end].sort_by_key(|a| std::cmp::Reverse(a.memory.created_at));
         }
+        start = end;
     }
 }
 
@@ -2677,6 +2685,56 @@ mod tests {
         assert_eq!(terms, ["embedding", "haalt", "modellen"]);
         let terms = coverage_terms("Welke regel heb ik ingesteld voor screenshots?");
         assert_eq!(terms, ["ingesteld", "regel", "screenshots"]);
+    }
+
+    /// A decision corrected twice: the three turns match about equally, so the
+    /// final one stands first, then the correction, then the first statement. A
+    /// clearly better match and a memory of another kind keep their place.
+    #[test]
+    fn near_tied_turns_are_listed_newest_first() {
+        fn hit(id: &str, kind: &str, score: f64, created_at: i64) -> MemoryMatch {
+            MemoryMatch {
+                memory: MemoryRow {
+                    id: id.into(),
+                    kind: kind.into(),
+                    title: id.into(),
+                    body: String::new(),
+                    tags: vec![],
+                    files: vec![],
+                    confidence: 1.0,
+                    source: "test".into(),
+                    enabled: true,
+                    created_at,
+                    updated_at: created_at,
+                    tier: "t2".into(),
+                },
+                score,
+                why: None,
+            }
+        }
+        let ids = |m: &[MemoryMatch]| m.iter().map(|x| x.memory.id.clone()).collect::<Vec<_>>();
+        // The scores a real run gave for the three turns.
+        let mut matches = vec![
+            hit("correction", "turn", 1.303, 23),
+            hit("first", "turn", 1.298, 3),
+            hit("final", "turn", 1.27, 47),
+        ];
+        later_turn_first(&mut matches);
+        assert_eq!(ids(&matches), ["final", "correction", "first"]);
+        let mut matches = vec![
+            hit("best", "turn", 2.0, 1),
+            hit("old", "turn", 1.30, 2),
+            hit("new", "turn", 1.29, 9),
+            hit("note", "decision", 1.29, 20),
+            hit("after", "turn", 1.29, 30),
+            hit("weaker", "turn", 1.20, 40),
+        ];
+        later_turn_first(&mut matches);
+        assert_eq!(
+            ids(&matches),
+            ["best", "new", "old", "note", "after", "weaker"],
+            "a turn clearly below the group does not pass it"
+        );
     }
 
     #[test]

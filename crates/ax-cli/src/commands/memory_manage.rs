@@ -300,8 +300,20 @@ pub async fn run_sessions_list(
     .await
 }
 
-pub async fn run_sessions_get(id: String, json_out: bool) -> Result<(), String> {
-    call("ax_sessions", json!({"action": "get", "id": id}), json_out).await
+pub async fn run_sessions_get(
+    id: String,
+    limit: Option<u32>,
+    offset: Option<u32>,
+    json_out: bool,
+) -> Result<(), String> {
+    let mut params = json!({"action": "get", "id": id});
+    if let Some(limit) = limit {
+        params["limit"] = json!(limit);
+    }
+    if let Some(offset) = offset {
+        params["offset"] = json!(offset);
+    }
+    call("ax_sessions", params, json_out).await
 }
 
 /// `ax sessions doctor` and `ax sessions repair [--dry-run]`.

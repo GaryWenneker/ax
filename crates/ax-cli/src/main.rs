@@ -438,6 +438,11 @@ enum Commands {
         commit: Option<String>,
         #[arg(
             long,
+            help = "The page before this one: the cursor the previous page ended with"
+        )]
+        cursor: Option<String>,
+        #[arg(
+            long,
             requires = "conversations",
             value_parser = ["user", "assistant", "tool"],
             help = "With --conversations: only requests (user), answers (assistant) or tool entries"
@@ -903,6 +908,25 @@ enum Commands {
         to: Option<String>,
         #[arg(long, help = "JSON output")]
         json: bool,
+    },
+    /// Messages and tasks between agents (ax.bridge v2, as ax_bridge): send, inbox, read, ack, thread, tasks, findings, export, import, push, pull
+    Bridge {
+        #[command(subcommand)]
+        command: commands::bridge::BridgeCommand,
+        #[arg(long, global = true, help = "JSON output")]
+        json: bool,
+        #[arg(
+            long,
+            global = true,
+            help = "The agent you are on the bridge (default: AX_AGENT)"
+        )]
+        agent: Option<String>,
+        #[arg(
+            long,
+            global = true,
+            help = "The ax session you write from (default: AX_SESSION); task steps then follow a durable task"
+        )]
+        session: Option<String>,
     },
     /// Offline event spool: status, list, inspect, validate, sync, retry, doctor, conflicts, resolve, prune
     Offline {
@@ -1889,6 +1913,13 @@ enum SessionsCommands {
     /// One session: status, turns, memories, notes and warnings (same as ax_sessions get)
     Get {
         id: String,
+        #[arg(
+            long,
+            help = "Turns on one page, newest first (default 50, maximum 500)"
+        )]
+        limit: Option<u32>,
+        #[arg(long, help = "Turns to skip, counted from the newest")]
+        offset: Option<u32>,
         #[arg(long)]
         json: bool,
     },
@@ -3319,6 +3350,7 @@ async fn async_main() {
             agent,
             folder,
             commit,
+            cursor,
             kind,
             limit,
             id,
@@ -3380,6 +3412,7 @@ async fn async_main() {
                 agent,
                 folder,
                 commit,
+                cursor,
                 from_session,
             };
             commands::memory::run_history(query, range, limit, id, depth, json).await
@@ -3554,8 +3587,13 @@ async fn async_main() {
                 )
                 .await
             }
-            SessionsCommands::Get { id, json } => {
-                commands::memory_manage::run_sessions_get(id, json).await
+            SessionsCommands::Get {
+                id,
+                limit,
+                offset,
+                json,
+            } => {
+                commands::memory_manage::run_sessions_get(id, limit, offset, json).await
             }
             SessionsCommands::Doctor { json } => {
                 commands::memory_manage::run_sessions_recovery("doctor", false, json).await
@@ -4278,6 +4316,12 @@ async fn async_main() {
                 json,
             } => commands::agent::run_optimize(path, json).await,
         },
+        Some(Commands::Bridge {
+            command,
+            json,
+            agent,
+            session,
+        }) => commands::bridge::run(command, json, agent, session).await,
         Some(Commands::Offline { action }) => commands::offline::run(action).await,
         Some(Commands::Budget { action }) => match action {
             Some(BudgetAction::Plan { json }) => commands::budget_cmd::run_plan(json, None).await,
@@ -4861,6 +4905,7 @@ fn cli_command_name(cmd: &Option<Commands>) -> Option<String> {
         Some(Commands::Savings { .. }) => Some("savings".into()),
         Some(Commands::Pricing { .. }) => Some("pricing".into()),
         Some(Commands::Costs { .. }) => Some("costs".into()),
+        Some(Commands::Bridge { .. }) => Some("bridge".into()),
         Some(Commands::Offline { .. }) => Some("offline".into()),
         Some(Commands::Budget { .. }) => Some("budget".into()),
         Some(Commands::Agent { .. }) => Some("agent".into()),

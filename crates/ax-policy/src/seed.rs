@@ -808,18 +808,29 @@ pub fn seed_global_policy() -> std::io::Result<SeedResult> {
 /// As [`seed_global_policy`]. `force` no longer rewrites existing files: an
 /// edited machine rule is the user's (rule `preserve-user-policy`).
 pub fn seed_global_policy_with_force(force: bool) -> std::io::Result<SeedResult> {
+    seed_global_policy_inner(force, false)
+}
+
+/// As [`seed_global_policy`], for a user who said yes to optional rules and
+/// skills: `policy-lives-in-ax` (T-011) is switched on unless the user switched
+/// it off before, and `ax-only-memory` too when GitHub Copilot is used here
+/// (T-008). Without that yes, install and init write no rule or skill.
+pub fn seed_global_policy_opted_in() -> std::io::Result<SeedResult> {
+    seed_global_policy_inner(false, true)
+}
+
+fn seed_global_policy_inner(force: bool, opted_in: bool) -> std::io::Result<SeedResult> {
     let Some(target) = crate::seeding::Target::machine() else {
         return Ok(SeedResult::default());
     };
-    // Every install and init seeds `policy-lives-in-ax` (T-011), unless the
-    // user switched it off in the machine selection. `ax-only-memory` comes
-    // along when GitHub Copilot is used here (T-008).
-    let mut seeded_on_install = vec![POLICY_LIVES_IN_AX_KEY];
-    if crate::paths::home_dir().is_some_and(|home| crate::host_export::copilot_detected(&home)) {
-        seeded_on_install.push(AX_ONLY_MEMORY_KEY);
+    if opted_in {
+        let mut keys = vec![POLICY_LIVES_IN_AX_KEY];
+        if crate::paths::home_dir().is_some_and(|home| crate::host_export::copilot_detected(&home))
+        {
+            keys.push(AX_ONLY_MEMORY_KEY);
+        }
+        crate::seeding::enable_if_undecided(&target, &keys).map_err(std::io::Error::other)?;
     }
-    crate::seeding::enable_if_undecided(&target, &seeded_on_install)
-        .map_err(std::io::Error::other)?;
     let report = if force {
         crate::seeding::reconcile_upgrading(&target)
     } else {
@@ -829,7 +840,7 @@ pub fn seed_global_policy_with_force(force: bool) -> std::io::Result<SeedResult>
     Ok(seed_result_of(crate::seeding::SeedScope::Machine, &report))
 }
 
-/// The machine rule every install seeds: policy lives in ax (T-011).
+/// The machine rule a user who opts in to rules and skills gets: policy lives in ax (T-011).
 pub const POLICY_LIVES_IN_AX_KEY: &str = "rule:policy-lives-in-ax";
 /// The optional machine rule that makes ax the only memory (F-021).
 pub const AX_ONLY_MEMORY_KEY: &str = "rule:ax-only-memory";

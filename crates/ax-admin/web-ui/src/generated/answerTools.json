@@ -200,6 +200,132 @@
       ]
     },
     {
+      "answers": "messages, tasks and findings between agents on the bridge",
+      "cli": "ax bridge",
+      "description": "Messages and tasks between agents (ax.bridge v2, usage.db)",
+      "inputSchema": {
+        "properties": {
+          "action": {
+            "description": "Default inbox",
+            "enum": [
+              "send",
+              "inbox",
+              "read",
+              "ack",
+              "thread",
+              "tasks",
+              "findings",
+              "export",
+              "import",
+              "push",
+              "pull"
+            ],
+            "type": "string"
+          },
+          "all": {
+            "description": "ack: every unread",
+            "type": "boolean"
+          },
+          "attachments": {
+            "description": "send: local files, 20 MB each",
+            "items": {
+              "properties": {
+                "description": {
+                  "type": "string"
+                },
+                "file": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "file"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "inReplyTo": {
+            "description": "send: message id answered",
+            "type": "string"
+          },
+          "keyEnv": {
+            "description": "push/pull: env var with an API key",
+            "type": "string"
+          },
+          "message": {
+            "description": "read: message id or #seq",
+            "type": "string"
+          },
+          "messages": {
+            "description": "ack: ids or #seq",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "payload": {
+            "description": "send: the type's fields; task.request gets the next T-NNN",
+            "type": "object"
+          },
+          "priority": {
+            "enum": [
+              "P1",
+              "P2",
+              "P3"
+            ],
+            "type": "string"
+          },
+          "references": {
+            "description": "send: v1 references",
+            "type": "object"
+          },
+          "remote": {
+            "description": "push/pull: remote MCP URL (default AX_BRIDGE_REMOTE or the ax mcp remote login sign-in)",
+            "type": "string"
+          },
+          "requiresApproval": {
+            "type": "boolean"
+          },
+          "since": {
+            "description": "export: after this seq",
+            "type": "number"
+          },
+          "source": {
+            "description": "import: v1 root, mailbox or .zip",
+            "type": "string"
+          },
+          "target": {
+            "description": "export: .zip or new folder",
+            "type": "string"
+          },
+          "thread": {
+            "description": "send, thread, export: thread id (a task's is its T-NNN)",
+            "type": "string"
+          },
+          "to": {
+            "description": "send: agent id, or any",
+            "type": "string"
+          },
+          "type": {
+            "description": "send: task.request, task.accept, task.progress, task.result, finding.report, finding.status, question.ask, ...",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "intents": [
+        "activity"
+      ],
+      "kind": "fact",
+      "name": "ax_bridge",
+      "readActions": [
+        "inbox",
+        "thread",
+        "tasks",
+        "findings"
+      ]
+    },
+    {
       "answers": "the budget decision and month-to-date spend",
       "cli": "ax budget",
       "description": "Local budget decision (allow, warn, or deny) with the stored settings and month-to-date spend",
@@ -680,6 +806,9 @@
           },
           "conversations": {
             "type": "boolean"
+          },
+          "cursor": {
+            "type": "string"
           },
           "dataBase64": {
             "type": "string"
@@ -2204,11 +2333,11 @@
             "type": "string"
           },
           "limit": {
-            "description": "list: rows per page (default 50, maximum 100)",
+            "description": "list: rows per page (default 50, maximum 100); get: turns per page (maximum 500)",
             "type": "number"
           },
           "offset": {
-            "description": "list: rows to skip",
+            "description": "list: rows to skip; get: turns to skip",
             "type": "number"
           },
           "plan": {

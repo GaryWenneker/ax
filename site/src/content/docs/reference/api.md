@@ -7,6 +7,8 @@ ax is built in Rust. The primary interfaces are the **CLI** and **MCP server**. 
 
 ## Cargo dependency
 
+![ax version: the version of the crates](/screenshots/cli-version.png)
+
 ```toml
 [dependencies]
 ax-core = { git = "https://github.com/GaryWenneker/ax", package = "ax-core" }
@@ -16,6 +18,8 @@ tokio = { version = "1", features = ["full"] }
 When `ax-core` is published to [crates.io](https://crates.io), you can switch to a version pin.
 
 ## Basic usage
+
+![A search result opened as a symbol](/screenshots/ax-admin-page-code-search-open.png)
 
 ```rust
 use ax_core::Ax;
@@ -39,6 +43,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Key types
 
+![ax mcp remote init --help: the configuration and the first API key](/screenshots/cli-help-mcp-remote-init.png)
+
 | Type / method | Purpose |
 |---|---|
 | `Ax::init(path)` / `Ax::open(path)` | Create or open a project index |
@@ -50,6 +56,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | `build_context(task, opts)` | Markdown context for LLMs |
 
 ## npm package
+
+![ax api --help](/screenshots/cli-help-api.png)
 
 `@garywenneker/ax` on npm is a **CLI launcher only** — it downloads the native binary from GitHub Releases. It does not expose a JavaScript/TypeScript library. Use MCP or the Rust crate for programmatic access.
 

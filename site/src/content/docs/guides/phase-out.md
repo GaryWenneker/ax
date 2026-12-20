@@ -5,10 +5,14 @@ description: Ax is headless ax, and ax admin serves its visual interface, ax-adm
 
 Ax is one program with one interface:
 
+![install-admin.sh --help: the separate ax-admin program](/screenshots/cli-installer-admin-help.png)
+
 - **ax** (headless ax): the CLI and the MCP server.
 - **ax-admin**, the only visual interface. Headless ax serves it: run `ax admin`.
 
 The full ax is no longer released. That was the installation from `install.sh` and `install.ps1`, Homebrew, npm and the earlier Chocolatey package of the full ax, with the built-in Command Center (`ax web`), the desktop client (`ax desktop`) and `ax share`.
+
+![ax desktop --help](/screenshots/cli-help-desktop.png)
 
 ## What changed
 
@@ -28,19 +32,29 @@ The full ax is no longer released. That was the installation from `install.sh` a
 
 A release ships no full ax. `install.sh` and `install.ps1` run the headless installer.
 
+![install-slim.sh installing headless ax](/screenshots/cli-installer-run.png)
+
 ## If you have the full ax installed
 
 The next install or update moves it to headless ax: `install-slim.sh`, `install-slim.ps1`, the old `install.sh` and `install.ps1` commands, and `ax upgrade` in the full ax all install headless ax in its place. The installers also remove the full ax's program folders and point agents at headless ax with `ax init --all`. Run `ax admin` for the visual interface. See [Move from the full ax to headless ax](/troubleshooting/#move-from-the-full-ax-to-headless-ax).
 
+![ax upgrade --help](/screenshots/cli-help-upgrade.png)
+
 Project data in `.ax/` and user data in `~/.ax/` stay as they are. Full and headless ax share one database schema; headless ax brings an older database up to date when it opens it.
+
+![Initialize a project: MCP or CLI, no extras ticked](/screenshots/ax-admin-init-blade.png)
 
 ## What stays the same
 
 Headless ax keeps the CLI, MCP over stdio (`ax serve --mcp`), `ax mcp remote serve`, indexing, graph queries, policy, specs, sessions and the memory vault. Agents keep using the same MCP tools. Project data stays in each project's `.ax/` directory.
 
+![ax mcp remote serve --help: the server a cloud deploy runs](/screenshots/cli-help-mcp-remote-serve.png)
+
 ## From the Command Center to ax-admin
 
 `ax-admin` connects to an Ax through its [remote MCP](/guides/remote-mcp/) address. A page appears when the connected server offers the tools for it.
+
+![ax-admin — sync and rebuild index on a connected environment](/screenshots/ax-admin-operations.png)
 
 | Command Center page | ax-admin page |
 |---|---|
@@ -58,7 +72,11 @@ Headless ax keeps the CLI, MCP over stdio (`ax serve --mcp`), `ax mcp remote ser
 
 `ax-admin` also has Explore, Sessions and a Tools page that runs every tool the server offers.
 
+![Users & roles: what a connection may do is decided by the server](/screenshots/ax-admin-page-system-settings-section-users-roles.png)
+
 Not in `ax-admin` today:
+
+![ax-admin Usage: plan limits according to Claude, the same week in ax's tokens, and the top threads](/screenshots/ax-admin-detail-usage-limits.png)
 
 - the graph canvas
 - the rule and skill editors
@@ -70,8 +88,14 @@ Not in `ax-admin` today:
 
 See [Limits](/guides/remote-admin/#limits) in the `ax-admin` guide for the current list.
 
+![The Rules page with the list of rules](/screenshots/ax-admin-page-shared-rules.png)
+
 ## Documentation
 
 This documentation is written for headless ax and `ax-admin`: each guide leads with the CLI command or MCP tool and names the `ax-admin` page where there is one.
 
+![Settings > Command Center sign-ins](/screenshots/ax-admin-page-system-settings-section-command-center-sign-ins.png)
+
 The pages under **Full ax (not released)** in the sidebar describe what only the full ax has: the Command Center, the desktop client, `ax share`, the Cloudflare tunnel for the Command Center, the Obsidian vault and the Command Center pages for the standalone server with replicas (the server itself, `ax server`, is part of headless ax). They carry a notice at the top and stay available for installations that still run the full ax.
+
+![ax server --help](/screenshots/cli-help-server.png)

@@ -43,9 +43,13 @@ A connection keeps the folder of its project, so **Start ax**, **Initialize** an
 
 ## Initialize a project
 
-**Initialize a project…** runs `ax init` in a folder. Choose what happens to skills, rules and policy: **Keep what is there** (the default for a folder that has `.ax`), Clean, Recommended, Full, **Only these** ids, or **Import a saved selection**, plus extra ids and a team policy location.
+**Initialize a project…** runs `ax init` in a folder and installs only what ax needs to run. First comes the hard choice, **How agents use ax**: **MCP** (the ax MCP server, the default) or **CLI only** (the `ax` command with its instruction files and hooks, no MCP server). The IDEs on this computer are found and connected without a question; untick **Let ax choose** to pick them yourself.
 
-![Initialize a project](/screenshots/ax-admin-init-blade.png)
+![Initialize a project: MCP or CLI, no extras ticked](/screenshots/ax-admin-init-blade.png)
+
+Everything else sits under **Extras (optional)** and is off until you tick it: **Rules and skills**, **Stack rules and skills**, the **Savings hook** and the **Claude Code status line**. Ticking **Rules and skills** opens the profiles: **Keep what is there** (the default for a folder that has `.ax`), Recommended, Full, **Only these** ids or **Import a saved selection**, plus extra ids and a team policy location. **What runs** shows the result as `--mode` and `--with`.
+
+![Extras ticked: rules and skills open their profiles](/screenshots/ax-admin-init-extras.png)
 
 Click the **Folder** field to choose the folder: AX Admin lists the folders of this computer, and you click through them as in a file dialog. Recent and known folders are one click away above the list, a project that already has `.ax` is marked **ax project**, a git repository **git**, and **Go to a path** opens a folder you type.
 
@@ -59,7 +63,7 @@ Click the **Folder** field to choose the folder: AX Admin lists the folders of t
 
 ## Re-run on a project
 
-On a project that has `.ax`, **Keep what is there** is chosen: the command gets `--profile existing` and nothing is switched on or off.
+On a project that has `.ax`, nothing is added: the command gets `--profile existing`, the rules, skills and stacks the project has stay, and its saved MCP or CLI choice is kept unless you change it.
 
 ![A re-run keeps the skills, rules and policy that are there](/screenshots/ax-admin-init-keep.png)
 

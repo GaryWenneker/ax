@@ -292,6 +292,8 @@ pub struct HistoryRange {
     pub agent: Option<String>,
     pub folder: Option<String>,
     pub commit: Option<String>,
+    /// The previous page's cursor: the overview gives the page before it.
+    pub cursor: Option<String>,
     /// Only this session or chat, for the overview and topic answers.
     pub from_session: Option<String>,
 }
@@ -520,6 +522,7 @@ pub async fn run_history(
             folder: range.folder.clone(),
             commit: range.commit.clone(),
             all_folders: range.all,
+            cursor: range.cursor.clone(),
         };
         let answer =
             ax_usage::work_overview::answer_history(ax.db_pool(), ax.project_root(), &ask).await?;
@@ -534,9 +537,15 @@ pub async fn run_history(
         if !range.conversations {
             let limit = limit.unwrap_or(500).clamp(1, 2000) as usize;
             let scope = (!range.all).then_some(root.as_path());
-            let text =
-                ax_usage::work_overview::overview_text(scope, since_ms, until_ms, limit, json)
-                    .await?;
+            let text = ax_usage::work_overview::overview_page(
+                scope,
+                since_ms,
+                until_ms,
+                limit,
+                json,
+                range.cursor.as_deref(),
+            )
+            .await?;
             println!("{text}");
             return Ok(());
         }

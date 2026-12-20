@@ -11,32 +11,43 @@ Every MCP tool is also on the command line as `ax tool <name> --args '<json>'`; 
 
 ## activity
 
+![The call log: the activity a turn records](/screenshots/cli-call-log.png)
+
 | MCP tool | Answers questions about | Actions | CLI | Arguments |
 |---|---|---|---|---|
-| `ax_history` | what was done when: turns, chats and commits by period, topic, agent, folder or commit | — | `ax history`, `ax tool ax_history` | `action`, `agent`, `allProjects`, `clear`, `commit`, `conversations`, `dataBase64`, `depth`, `diffChars`, `dryRun`, `first`, `folder`, `format`, `fromSession`, `id`, `ids`, `jobId`, `kind`, `limit`, `offset`, `path`, `period`, `previous`, `project`, `query`, `since`, `until`, `vendor` |
+| `ax_bridge` | messages, tasks and findings between agents on the bridge | inbox, thread, tasks, findings | `ax bridge`, `ax tool ax_bridge` | `action`, `all`, `attachments`, `inReplyTo`, `keyEnv`, `message`, `messages`, `payload`, `priority`, `references`, `remote`, `requiresApproval`, `since`, `source`, `target`, `thread`, `to`, `type` |
+| `ax_history` | what was done when: turns, chats and commits by period, topic, agent, folder or commit | — | `ax history`, `ax tool ax_history` | `action`, `agent`, `allProjects`, `clear`, `commit`, `conversations`, `cursor`, `dataBase64`, `depth`, `diffChars`, `dryRun`, `first`, `folder`, `format`, `fromSession`, `id`, `ids`, `jobId`, `kind`, `limit`, `offset`, `path`, `period`, `previous`, `project`, `query`, `since`, `until`, `vendor` |
 | `ax_intel` | project intelligence: earlier work on a topic, kept turns, topic notes and proposed memories | overview, topic, turns, earlier_work, proposals | `ax intel`, `ax tool ax_intel` | `action`, `apply`, `body`, `dir`, `dryRun`, `force`, `from`, `id`, `importTurns`, `kind`, `limit`, `offset`, `origin`, `prompt`, `query`, `status`, `title`, `topic`, `trigger`, `turn`, `vendor` |
 | `ax_track` | cached pull request and work item state and its history: status, draft, reviewers and votes, threads, state, own actions | get, history, list | `ax track`, `ax tool ax_track` | `action`, `data`, `fetchedUtc`, `key`, `kind`, `limit`, `maxAgeMin`, `olderThanMin`, `own`, `snapshot`, `status`, `type`, `types`, `waitingOfficeHours` |
 
 ## files
 
+![ax files --help](/screenshots/cli-help-files.png)
+
 | MCP tool | Answers questions about | Actions | CLI | Arguments |
 |---|---|---|---|---|
 | `ax_files` | the project's files and what the index leaves out | list, table, exclusions | `ax files`, `ax tool ax_files` | `action` |
-| `ax_history` | what was done when: turns, chats and commits by period, topic, agent, folder or commit | — | `ax history`, `ax tool ax_history` | `action`, `agent`, `allProjects`, `clear`, `commit`, `conversations`, `dataBase64`, `depth`, `diffChars`, `dryRun`, `first`, `folder`, `format`, `fromSession`, `id`, `ids`, `jobId`, `kind`, `limit`, `offset`, `path`, `period`, `previous`, `project`, `query`, `since`, `until`, `vendor` |
+| `ax_history` | what was done when: turns, chats and commits by period, topic, agent, folder or commit | — | `ax history`, `ax tool ax_history` | `action`, `agent`, `allProjects`, `clear`, `commit`, `conversations`, `cursor`, `dataBase64`, `depth`, `diffChars`, `dryRun`, `first`, `folder`, `format`, `fromSession`, `id`, `ids`, `jobId`, `kind`, `limit`, `offset`, `path`, `period`, `previous`, `project`, `query`, `since`, `until`, `vendor` |
 
 ## time
 
+![ax history --help](/screenshots/cli-help-history.png)
+
 | MCP tool | Answers questions about | Actions | CLI | Arguments |
 |---|---|---|---|---|
-| `ax_history` | what was done when: turns, chats and commits by period, topic, agent, folder or commit | — | `ax history`, `ax tool ax_history` | `action`, `agent`, `allProjects`, `clear`, `commit`, `conversations`, `dataBase64`, `depth`, `diffChars`, `dryRun`, `first`, `folder`, `format`, `fromSession`, `id`, `ids`, `jobId`, `kind`, `limit`, `offset`, `path`, `period`, `previous`, `project`, `query`, `since`, `until`, `vendor` |
+| `ax_history` | what was done when: turns, chats and commits by period, topic, agent, folder or commit | — | `ax history`, `ax tool ax_history` | `action`, `agent`, `allProjects`, `clear`, `commit`, `conversations`, `cursor`, `dataBase64`, `depth`, `diffChars`, `dryRun`, `first`, `folder`, `format`, `fromSession`, `id`, `ids`, `jobId`, `kind`, `limit`, `offset`, `path`, `period`, `previous`, `project`, `query`, `since`, `until`, `vendor` |
 
 ## commit
 
+![ax history today --all lists per day the chats of every folder with their requests and answers, and the commits](/screenshots/cli-history-period.png)
+
 | MCP tool | Answers questions about | Actions | CLI | Arguments |
 |---|---|---|---|---|
-| `ax_history` | what was done when: turns, chats and commits by period, topic, agent, folder or commit | — | `ax history`, `ax tool ax_history` | `action`, `agent`, `allProjects`, `clear`, `commit`, `conversations`, `dataBase64`, `depth`, `diffChars`, `dryRun`, `first`, `folder`, `format`, `fromSession`, `id`, `ids`, `jobId`, `kind`, `limit`, `offset`, `path`, `period`, `previous`, `project`, `query`, `since`, `until`, `vendor` |
+| `ax_history` | what was done when: turns, chats and commits by period, topic, agent, folder or commit | — | `ax history`, `ax tool ax_history` | `action`, `agent`, `allProjects`, `clear`, `commit`, `conversations`, `cursor`, `dataBase64`, `depth`, `diffChars`, `dryRun`, `first`, `folder`, `format`, `fromSession`, `id`, `ids`, `jobId`, `kind`, `limit`, `offset`, `path`, `period`, `previous`, `project`, `query`, `since`, `until`, `vendor` |
 
 ## session
+
+![ax delivery --help](/screenshots/cli-help-delivery.png)
 
 | MCP tool | Answers questions about | Actions | CLI | Arguments |
 |---|---|---|---|---|
@@ -44,6 +55,8 @@ Every MCP tool is also on the command line as `ax tool <name> --args '<json>'`; 
 | `ax_sessions` | the agents' sessions: status, agent, folder, turns | list, get, context | `ax sessions`, `ax tool ax_sessions` | `action`, `agent`, `closeStale`, `createdBefore`, `dropDangling`, `dryRun`, `id`, `limit`, `offset`, `plan`, `since`, `source`, `spec`, `status`, `text`, `turnId`, `until` |
 
 ## memory
+
+![ax memory --help](/screenshots/cli-help-memory.png)
 
 | MCP tool | Answers questions about | Actions | CLI | Arguments |
 |---|---|---|---|---|
@@ -53,6 +66,8 @@ Every MCP tool is also on the command line as `ax tool <name> --args '<json>'`; 
 
 ## notes
 
+![ax notes --help](/screenshots/cli-help-notes.png)
+
 | MCP tool | Answers questions about | Actions | CLI | Arguments |
 |---|---|---|---|---|
 | `ax_artifact` | versioned documents of the project: plans, reports, overviews and their versions | list, search, get, diff | `ax artifact`, `ax tool ax_artifact` | `action`, `attachments`, `base64`, `body`, `from`, `kind`, `limit`, `name`, `note`, `offset`, `query`, `removeAttachments`, `slug`, `title`, `to`, `topic`, `version` |
@@ -60,6 +75,8 @@ Every MCP tool is also on the command line as `ax tool <name> --args '<json>'`; 
 | `ax_project_memory` | the project memory notes and what a preflight shows of them | list, get, preflight | `ax notes`, `ax tool ax_project_memory` | `action`, `body`, `description`, `prompt`, `topic` |
 
 ## code
+
+![ax impact --help: one of the next commands to try](/screenshots/cli-help-impact.png)
 
 | MCP tool | Answers questions about | Actions | CLI | Arguments |
 |---|---|---|---|---|
@@ -82,6 +99,8 @@ Every MCP tool is also on the command line as `ax tool <name> --args '<json>'`; 
 
 ## rules
 
+![ax rules --help](/screenshots/cli-help-rules.png)
+
 | MCP tool | Answers questions about | Actions | CLI | Arguments |
 |---|---|---|---|---|
 | `ax_agents` | the agent definitions of the project | — | `ax agent`, `ax tool ax_agents` | `name`, `scope` |
@@ -94,6 +113,8 @@ Every MCP tool is also on the command line as `ax tool <name> --args '<json>'`; 
 
 ## calls
 
+![ax costs --help](/screenshots/cli-help-costs.png)
+
 | MCP tool | Answers questions about | Actions | CLI | Arguments |
 |---|---|---|---|---|
 | `ax_budget` | the budget decision and month-to-date spend | check | `ax budget`, `ax tool ax_budget` | `action`, `billing`, `currency`, `enabled`, `monthly`, `undo`, `usdPerEur`, `workingDays` |
@@ -103,6 +124,8 @@ Every MCP tool is also on the command line as `ax tool <name> --args '<json>'`; 
 | `ax_tool_economics` | model use, tokens and estimated cost this month | — | `ax costs`, `ax tool ax_tool_economics` | `sessionId` |
 
 ## status
+
+![ax neural status](/screenshots/cli-run-neural-status.png)
 
 | MCP tool | Answers questions about | Actions | CLI | Arguments |
 |---|---|---|---|---|
@@ -119,6 +142,8 @@ Every MCP tool is also on the command line as `ax tool <name> --args '<json>'`; 
 
 ## specs
 
+![ax spec --help: specs and plans from a terminal](/screenshots/cli-help-spec.png)
+
 | MCP tool | Answers questions about | Actions | CLI | Arguments |
 |---|---|---|---|---|
 | `ax_artifact` | versioned documents of the project: plans, reports, overviews and their versions | list, search, get, diff | `ax artifact`, `ax tool ax_artifact` | `action`, `attachments`, `base64`, `body`, `from`, `kind`, `limit`, `name`, `note`, `offset`, `query`, `removeAttachments`, `slug`, `title`, `to`, `topic`, `version` |
@@ -130,6 +155,8 @@ Every MCP tool is also on the command line as `ax tool <name> --args '<json>'`; 
 | `ax_specs` | the specs and plans and their revisions | list, get, plan | `ax specs`, `ax tool ax_specs` | `action`, `basedOn`, `body`, `id`, `version` |
 
 ## Never called to answer
+
+![The answer model at work](/screenshots/ax-admin-detail-history-thinking.png)
 
 **Actions** (they write or change): `ax_index`, `ax_neural_evaluate`, `ax_neural_feedback`, `ax_neural_graph`, `ax_neural_learn`, `ax_neural_promote`, `ax_neural_register`, `ax_neural_rollback`, `ax_policy_capture`, `ax_remember`, `ax_ship`, `ax_spec_amend`, `ax_spec_approve`, `ax_spec_compatibility`, `ax_spec_create`, `ax_spec_flag`, `ax_spec_link`, `ax_spec_plan`, `ax_spec_policy`, `ax_spec_revise`, `ax_spec_select`, `ax_sync`.
 

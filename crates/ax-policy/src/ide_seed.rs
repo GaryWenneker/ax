@@ -671,6 +671,50 @@ fn note_ide(project_root: &Path, rel: &str, force: bool) -> std::io::Result<()> 
     )
 }
 
+/// Which IDE bootstrap files a project wants: `agents.connected` (the IDEs
+/// `ax init` connected) and `agents.mode` in `ax.json`. A project from before
+/// those keys wants every surface, as it always did.
+struct IdeScope {
+    connected: Option<Vec<String>>,
+    cli: bool,
+}
+
+impl IdeScope {
+    fn of(project_root: &Path) -> Self {
+        IdeScope {
+            connected: crate::config::read_project_connected_ides(project_root),
+            cli: crate::config::read_project_agent_mode(project_root).as_deref() == Some("cli"),
+        }
+    }
+
+    fn any(&self, ids: &[&str]) -> bool {
+        match &self.connected {
+            None => true,
+            Some(list) => list.iter().any(|id| ids.contains(&id.as_str())),
+        }
+    }
+
+    /// Whether the bootstrap file `rel` belongs to an IDE this project uses.
+    /// MCP-only files are left out in CLI mode.
+    fn wants(&self, rel: &str) -> bool {
+        match rel {
+            ".cursor/rules/ax.mdc" => self.any(&["cursor"]),
+            r if r == format!(".cursor/rules/{MCP_CALLMCP_SHAPE_FILE}") => {
+                !self.cli && self.any(&["cursor"])
+            }
+            ".continue/rules/ax.md" => self.any(&["continue"]),
+            r if r.starts_with(".continue/mcpServers/") => !self.cli && self.any(&["continue"]),
+            ".claude/rules/ax.md" | ".claude/CLAUDE.md" => self.any(&["claude"]),
+            "AGENTS.md" => self.connected.as_ref().is_none_or(|l| !l.is_empty()),
+            "GEMINI.md" => self.any(&["gemini", "antigravity"]),
+            ".github/copilot-instructions.md" => self.any(&["vscode"]),
+            ".windsurfrules" => self.any(&["windsurf"]),
+            ".clinerules" => self.any(&["antigravity", "cline"]),
+            _ => true,
+        }
+    }
+}
+
 /// Ensure IDE bootstrap files exist (create or repair on init).
 ///
 /// Seeds **all** agent surfaces (Cursor, Continue, Claude, …) so a teammate on a
@@ -690,17 +734,32 @@ pub fn seed_ide_agent_workflow_with_force(
     force: bool,
 ) -> std::io::Result<IdeSeedResult> {
     prepare_ide_history(project_root)?;
+    let scope = IdeScope::of(project_root);
     let mut result = IdeSeedResult::default();
     remove_legacy_cursor_rule(project_root, &mut result);
     for file in dedicated_files(project_root) {
-        write_if_missing_or_stale(project_root, &file, &mut result, force)?;
+        if scope.wants(&file.rel) {
+            write_if_missing_or_stale(project_root, &file, &mut result, force)?;
+        }
     }
-    seed_claude_bootstrap(project_root, &mut result, force)?;
-    seed_agents_bootstrap(project_root, &mut result)?;
-    seed_gemini_bootstrap(project_root, &mut result)?;
-    seed_copilot_bootstrap(project_root, &mut result)?;
-    seed_windsurf_bootstrap(project_root, &mut result)?;
-    seed_cline_bootstrap(project_root, &mut result, force)?;
+    if scope.wants(".claude/CLAUDE.md") {
+        seed_claude_bootstrap(project_root, &mut result, force)?;
+    }
+    if scope.wants("AGENTS.md") {
+        seed_agents_bootstrap(project_root, &mut result)?;
+    }
+    if scope.wants("GEMINI.md") {
+        seed_gemini_bootstrap(project_root, &mut result)?;
+    }
+    if scope.wants(".github/copilot-instructions.md") {
+        seed_copilot_bootstrap(project_root, &mut result)?;
+    }
+    if scope.wants(".windsurfrules") {
+        seed_windsurf_bootstrap(project_root, &mut result)?;
+    }
+    if scope.wants(".clinerules") {
+        seed_cline_bootstrap(project_root, &mut result, force)?;
+    }
     Ok(result)
 }
 
@@ -982,6 +1041,8 @@ pub fn verify_ide_bootstrap(project_root: &Path) -> Vec<InstructionCheck> {
         ),
     ];
     forgive_removed_ide(project_root, &mut checks);
+    let scope = IdeScope::of(project_root);
+    checks.retain(|check| scope.wants(&check.label));
     checks
 }
 
@@ -1036,6 +1097,43 @@ pub fn sync_ide_bootstrap_with_force(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_connected_ides_get_bootstrap_files_and_cli_mode_gets_no_mcp_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        crate::config::write_project_agent_mode(root, "cli").unwrap();
+        crate::config::write_project_connected_ides(root, &["claude".into(), "cursor".into()])
+            .unwrap();
+        seed_ide_agent_workflow(root).unwrap();
+        for wanted in [
+            ".claude/rules/ax.md",
+            ".claude/CLAUDE.md",
+            ".cursor/rules/ax.mdc",
+            "AGENTS.md",
+        ] {
+            assert!(root.join(wanted).is_file(), "{wanted} missing");
+        }
+        for unwanted in [
+            ".cursor/rules/mcp-callmcp-shape.mdc",
+            ".continue/rules/ax.md",
+            ".continue/mcpServers/ax.json",
+            "GEMINI.md",
+            ".github/copilot-instructions.md",
+            ".windsurfrules",
+            ".clinerules",
+        ] {
+            assert!(!root.join(unwanted).exists(), "{unwanted} was written");
+        }
+        let checks = verify_ide_bootstrap(root);
+        assert!(checks.iter().all(|c| c.ok), "{checks:?}");
+        assert!(!checks.iter().any(|c| c.label == "GEMINI.md"));
+
+        crate::config::write_project_agent_mode(root, "mcp").unwrap();
+        seed_ide_agent_workflow(root).unwrap();
+        assert!(root.join(".cursor/rules/mcp-callmcp-shape.mdc").is_file());
+        assert!(!root.join(".continue/mcpServers/ax.json").exists());
+    }
     use tempfile::tempdir;
 
     /// Transport is not function: an unreachable MCP server means `Mode: CLI`

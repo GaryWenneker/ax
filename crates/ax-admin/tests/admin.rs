@@ -2705,3 +2705,107 @@ async fn opening_signing_in_and_watching_for_30_minutes_write_no_ax_activity() {
         "only the operation and the agent's call are AX activity"
     );
 }
+
+// ---------------------------------------------------------------- ax.bridge v2
+
+/// The Agent bridge page decides through `ax_bridge_admin`: only with the
+/// page's request token and only for a connection signed in as an admin. The
+/// decision names that admin and counts as the user's word.
+#[tokio::test]
+async fn bridge_decisions_need_the_request_token_and_an_admin_sign_in() {
+    isolate_usage_db();
+    let upstream = Upstream::start().await;
+    let admin = Admin::start().await;
+    let pool = ax_usage::open_pool().await.unwrap();
+    let who = ax_usage::bridge::ops::Identity {
+        names: vec!["copilot".into()],
+        ..Default::default()
+    };
+    let sent = ax_usage::bridge::ops::run(
+        &pool,
+        "send",
+        &json!({"to": "claude", "type": "task.request", "thread": "T-702", "requiresApproval": true,
+            "payload": {"task_id": "T-702", "title": "Rotate the key", "goal": "g",
+                "acceptance_criteria": ["a"], "autonomy": "act_with_approval"}}),
+        &who,
+        None,
+    )
+    .await
+    .unwrap();
+    let request = sent["messageId"].as_str().unwrap().to_owned();
+    let approval = || async {
+        ax_usage::bridge::ops::task_states(&pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|t| t["taskId"] == "T-702")
+            .unwrap()
+    };
+
+    // A context sign-in has no ax_bridge_admin: the page is not shown and a call is refused.
+    admin
+        .add("Alpha", &upstream.url("alpha"), CONTEXT_KEY)
+        .await;
+    assert!(!admin
+        .tool_names()
+        .await
+        .contains(&"ax_bridge_admin".to_string()));
+    let (status, _) = admin
+        .tool(
+            "ax_bridge_admin",
+            json!({"action": "approve", "message": request}),
+        )
+        .await;
+    assert_ne!(status, StatusCode::OK);
+    assert_eq!(approval().await["approval"], "needed");
+
+    let id = admin
+        .add("Alpha admin", &upstream.url("alpha"), ADMIN_KEY)
+        .await;
+    let (status, _) = admin
+        .call(
+            "POST",
+            &format!("/api/connections/{id}/activate"),
+            json!({}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(admin
+        .tool_names()
+        .await
+        .contains(&"ax_bridge_admin".to_string()));
+    // Without the page's request token nothing is written.
+    let (_, list) = admin.get("/api/connections").await;
+    let connection = list["activeId"].as_str().unwrap().to_owned();
+    for token in [None, Some("wrong")] {
+        let mut req = admin
+            .request("POST", "/api/remote/tools/ax_bridge_admin")
+            .header("content-type", "application/json");
+        if let Some(token) = token {
+            req = req.header(CSRF_HEADER, token);
+        }
+        let body = json!({"connection": connection, "arguments": {"action": "approve", "message": request}});
+        let (status, _, _) = admin
+            .send(req.body(Body::from(body.to_string())).unwrap())
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{token:?}");
+    }
+    assert_eq!(approval().await["approval"], "needed");
+
+    // With both, the approval is written as the admin and counts.
+    let (status, body) = admin
+        .tool(
+            "ax_bridge_admin",
+            json!({"action": "approve", "message": request, "note": "ok"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let task = approval().await;
+    assert_eq!(task["approval"], "granted");
+    assert_eq!(task["approvalCounts"], true);
+    assert_eq!(task["approvalBy"], "key:adm");
+    let (status, body) = admin
+        .tool("ax_bridge_admin", json!({"action": "overview"}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}

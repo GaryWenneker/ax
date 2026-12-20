@@ -572,6 +572,60 @@ pub fn write_project_ides(project_root: &Path, ides: &[String]) -> Result<(), St
     })
 }
 
+/// `agents.mode` in the project `ax.json`: `mcp` or `cli`, the hard choice
+/// `ax init` makes. `None` when it was never saved.
+pub fn read_project_agent_mode(project_root: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(config_path(project_root)).ok()?;
+    let root: serde_json::Value = serde_json::from_str(&text).ok()?;
+    root.get("agents")?
+        .get("mode")?
+        .as_str()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+}
+
+/// Save `agents.mode` in the project `ax.json`, keeping every other key.
+pub fn write_project_agent_mode(project_root: &Path, mode: &str) -> Result<(), String> {
+    let path = config_path(project_root);
+    update_config(&path, |root| {
+        let agents = root
+            .entry("agents")
+            .or_insert_with(|| serde_json::json!({}));
+        if !agents.is_object() {
+            *agents = serde_json::json!({});
+        }
+        agents["mode"] = serde_json::json!(mode);
+    })
+}
+
+/// `agents.connected` in the project `ax.json`: the IDEs `ax init` connected
+/// last (found or chosen). Its IDE bootstrap files are the only ones ax writes.
+/// `None` for a project from before this key: every surface, as before.
+pub fn read_project_connected_ides(project_root: &Path) -> Option<Vec<String>> {
+    let text = std::fs::read_to_string(config_path(project_root)).ok()?;
+    let root: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let list = root.get("agents")?.get("connected")?.as_array()?;
+    Some(
+        list.iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect(),
+    )
+}
+
+/// Save `agents.connected` in the project `ax.json`, keeping every other key.
+pub fn write_project_connected_ides(project_root: &Path, ides: &[String]) -> Result<(), String> {
+    let path = config_path(project_root);
+    update_config(&path, |root| {
+        let agents = root
+            .entry("agents")
+            .or_insert_with(|| serde_json::json!({}));
+        if !agents.is_object() {
+            *agents = serde_json::json!({});
+        }
+        agents["connected"] = serde_json::json!(ides);
+    })
+}
+
 pub const DEFAULT_AGENTS_DIR: &str = ".agents";
 
 /// `policy.agentsDir` when the project `ax.json` defines it. A value that

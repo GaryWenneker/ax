@@ -116,6 +116,22 @@ fn first_line(text: &str) -> String {
     out
 }
 
+/// A stored request as one line. A summary that is only the opening of an envelope
+/// (older versions stored `<wake reason=…>` and nothing of what was said) is named
+/// by its envelope, as new summaries are, so the turn and its chat stay listed.
+fn request_line(summary: &str) -> String {
+    let line = first_line(summary);
+    if !line.is_empty() {
+        return line;
+    }
+    match crate::envelope::unwrap(summary).kind {
+        Some(kind) if kind != crate::envelope::EnvelopeKind::Continued => {
+            format!("{} message", kind.label())
+        }
+        _ => line,
+    }
+}
+
 type TurnRow = (
     String,
     String,
@@ -127,20 +143,141 @@ type TurnRow = (
     Option<String>,
 );
 
+/// Where a turn stands in a period: start (ms), project, session, turn id.
+/// Turns are read in this order, so a key names the place a page stopped.
+type TurnKey = (i64, String, String, String);
+
+/// A page stop as text for `--cursor` / `cursor`.
+fn encode_cursor(key: &TurnKey) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode(serde_json::json!([key.0, key.1, key.2, key.3]).to_string())
+}
+
+fn decode_cursor(cursor: &str) -> Result<TurnKey, String> {
+    use base64::Engine;
+    let bad =
+        || "cursor is not one ax history gave: pass nextCursor of the previous page".to_string();
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(cursor.trim())
+        .map_err(|_| bad())?;
+    serde_json::from_slice::<TurnKey>(&bytes).map_err(|_| bad())
+}
+
+/// One page of a period's chats.
+#[derive(Debug, Clone, Default)]
+pub struct ChatPage {
+    pub chats: Vec<OverviewChat>,
+    /// Set when the period holds earlier turns than this page: pass it as the
+    /// cursor of the next call. `None` on the last page.
+    pub next_cursor: Option<String>,
+}
+
 /// The chats with turns between `since_ms` and `until_ms`, oldest first, in one
-/// project or (`None`) in every project and folder. At most `limit` turns.
+/// project or (`None`) in every project and folder. At most `limit` turns: the
+/// newest of a longer period (see [`chats_page`] for the earlier ones).
 pub async fn chats_in_period(
     project: Option<&str>,
     since_ms: i64,
     until_ms: i64,
     limit: usize,
 ) -> Result<Vec<OverviewChat>, String> {
+    Ok(chats_page(project, since_ms, until_ms, limit, None)
+        .await?
+        .chats)
+}
+
+/// A page of at most `limit` turns of the period: the newest ones, or with
+/// `cursor` (the previous page's `next_cursor`) the ones before that page.
+/// Within a page the chats and turns read oldest first. Pages follow each
+/// other without a gap or a repeat, over one store or all of them: every turn
+/// comes exactly once.
+pub async fn chats_page(
+    project: Option<&str>,
+    since_ms: i64,
+    until_ms: i64,
+    limit: usize,
+    cursor: Option<&str>,
+) -> Result<ChatPage, String> {
+    let pools = history_pools(project).await?;
+    chats_page_over(&pools, project, since_ms, until_ms, limit, cursor).await
+}
+
+/// [`chats_page`] over the given stores.
+async fn chats_page_over(
+    pools: &[SqlitePool],
+    project: Option<&str>,
+    since_ms: i64,
+    until_ms: i64,
+    limit: usize,
+    cursor: Option<&str>,
+) -> Result<ChatPage, String> {
+    let limit = limit.max(1);
+    let after = cursor.map(decode_cursor).transpose()?;
+    // The page's turns by key, over every store: the newest `limit` before the cursor.
+    let mut keys: Vec<TurnKey> = Vec::new();
+    for pool in pools {
+        keys.extend(turn_keys(pool, project, since_ms, until_ms, limit + 1, after.as_ref()).await?);
+    }
+    keys.sort_by(|a, b| b.cmp(a));
+    keys.dedup();
+    let more = keys.len() > limit;
+    keys.truncate(limit);
+    let last = keys.last().cloned();
     let mut chats = Vec::new();
-    for pool in history_pools(project).await? {
-        chats.extend(chats_in_period_with(&pool, project, since_ms, until_ms, limit).await?);
+    if last.is_some() {
+        for pool in pools {
+            chats.extend(
+                chats_between_keys(
+                    pool,
+                    project,
+                    since_ms,
+                    until_ms,
+                    limit,
+                    after.as_ref(),
+                    last.as_ref(),
+                )
+                .await?,
+            );
+        }
     }
     chats.sort_by_key(|c: &OverviewChat| c.turns.first().map_or(0, |t| t.at_ms));
-    Ok(chats)
+    Ok(ChatPage {
+        chats,
+        next_cursor: last.filter(|_| more).map(|k| encode_cursor(&k)),
+    })
+}
+
+/// The keys of the newest `limit` turns of the period before `after`, newest first.
+async fn turn_keys(
+    pool: &SqlitePool,
+    project: Option<&str>,
+    since_ms: i64,
+    until_ms: i64,
+    limit: usize,
+    after: Option<&TurnKey>,
+) -> Result<Vec<TurnKey>, String> {
+    sqlx::query_as(
+        "SELECT t.started_at_ms, t.project_id, t.session_id, t.turn_id
+         FROM ax_session_turn t
+         WHERE (?1 IS NULL OR t.project_id = ?1) AND t.started_at_ms BETWEEN ?2 AND ?3
+           AND t.origin != 'agent'
+           AND (?5 IS NULL OR (t.started_at_ms, t.project_id, t.session_id, t.turn_id)
+                < (?5, ?6, ?7, ?8))
+         ORDER BY t.started_at_ms DESC, t.project_id DESC, t.session_id DESC, t.turn_id DESC
+         LIMIT ?4",
+    )
+    .bind(project)
+    .bind(since_ms)
+    .bind(until_ms)
+    .bind(limit.max(1) as i64)
+    .bind(after.map(|k| k.0))
+    .bind(after.map(|k| k.1.as_str()))
+    .bind(after.map(|k| k.2.as_str()))
+    .bind(after.map(|k| k.3.as_str()))
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// The stores to read for `project`: its own (or the home store when it is
@@ -180,12 +317,27 @@ pub async fn chat_folders(since_ms: i64, until_ms: i64) -> Vec<String> {
 /// The person's requests per chat between `since_ms` and `until_ms`. Turns
 /// marked `origin = agent` (subagent prompts a hook recorded, found by the
 /// chat import) are not requests and are left out.
+#[cfg(test)]
 pub(crate) async fn chats_in_period_with(
     pool: &SqlitePool,
     project: Option<&str>,
     since_ms: i64,
     until_ms: i64,
     limit: usize,
+) -> Result<Vec<OverviewChat>, String> {
+    chats_between_keys(pool, project, since_ms, until_ms, limit, None, None).await
+}
+
+/// As [`chats_in_period_with`], for the turns before `after` back to and with `last`
+/// (without both: the period's oldest `limit` turns).
+async fn chats_between_keys(
+    pool: &SqlitePool,
+    project: Option<&str>,
+    since_ms: i64,
+    until_ms: i64,
+    limit: usize,
+    after: Option<&TurnKey>,
+    last: Option<&TurnKey>,
 ) -> Result<Vec<OverviewChat>, String> {
     let rows: Vec<TurnRow> = sqlx::query_as(
         "SELECT t.project_id, t.session_id, t.turn_id, t.prompt_summary, t.started_at_ms,
@@ -194,12 +346,24 @@ pub(crate) async fn chats_in_period_with(
          LEFT JOIN ax_session s ON s.project_id = t.project_id AND s.session_id = t.session_id
          WHERE (?1 IS NULL OR t.project_id = ?1) AND t.started_at_ms BETWEEN ?2 AND ?3
            AND t.origin != 'agent'
-         ORDER BY t.started_at_ms LIMIT ?4",
+           AND (?5 IS NULL OR (t.started_at_ms, t.project_id, t.session_id, t.turn_id)
+                < (?5, ?6, ?7, ?8))
+           AND (?9 IS NULL OR (t.started_at_ms, t.project_id, t.session_id, t.turn_id)
+                >= (?9, ?10, ?11, ?12))
+         ORDER BY t.started_at_ms, t.project_id, t.session_id, t.turn_id LIMIT ?4",
     )
     .bind(project)
     .bind(since_ms)
     .bind(until_ms)
     .bind(limit.max(1) as i64)
+    .bind(after.map(|k| k.0))
+    .bind(after.map(|k| k.1.as_str()))
+    .bind(after.map(|k| k.2.as_str()))
+    .bind(after.map(|k| k.3.as_str()))
+    .bind(last.map(|k| k.0))
+    .bind(last.map(|k| k.1.as_str()))
+    .bind(last.map(|k| k.2.as_str()))
+    .bind(last.map(|k| k.3.as_str()))
     .fetch_all(pool)
     .await
     .map_err(|e| e.to_string())?;
@@ -225,7 +389,7 @@ pub(crate) async fn chats_in_period_with(
         chat.turns.push(OverviewTurn {
             at_ms,
             turn,
-            request: first_line(&summary),
+            request: request_line(&summary),
             answer: None,
         });
     }
@@ -567,6 +731,158 @@ pub fn format_overview(
 mod tests {
     use super::*;
     use crate::session_registry::{record_turn_start_with, TurnStart};
+
+    /// A period with more turns than a page: every page says more follow, and
+    /// the pages together hold each turn exactly once, over two stores and
+    /// with turns that started in the same millisecond.
+    /// A chat whose stored requests are only envelope openings (rows an older
+    /// version wrote) is still in the overview; a turn with no text at all is not.
+    #[tokio::test]
+    async fn a_chat_with_only_envelope_openings_is_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = crate::store::open_pool_at(&dir.path().join("u.db"))
+            .await
+            .unwrap();
+        for (session, turn, at) in [
+            ("old", "t1", 1_000),
+            ("old", "t2", 2_000),
+            ("mark", "t1", 3_000),
+        ] {
+            record_turn_start_with(
+                &pool,
+                "/p/ax",
+                TurnStart {
+                    session_id: session.into(),
+                    turn_id: turn.into(),
+                    prompt: String::new(),
+                    started_at_ms: at,
+                    source: "import".into(),
+                    ..TurnStart::default()
+                },
+            )
+            .await
+            .unwrap();
+        }
+        for (turn, summary) in [
+            (
+                "t1",
+                "<wake reason=\"mention\" current-time=\"2026-12-10T07:19:40Z\">",
+            ),
+            ("t2", "<relay from=\"coordinator\" session=\"[redacted]\">"),
+        ] {
+            sqlx::query("UPDATE ax_session_turn SET prompt_summary = ? WHERE session_id = 'old' AND turn_id = ?")
+                .bind(summary)
+                .bind(turn)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let page = chats_page_over(&[pool], None, 0, i64::MAX, 10, None)
+            .await
+            .unwrap();
+        assert_eq!(page.chats.len(), 1, "{:?}", page.chats);
+        let requests: Vec<&str> = page.chats[0]
+            .turns
+            .iter()
+            .map(|t| t.request.as_str())
+            .collect();
+        assert_eq!(page.chats[0].session, "old");
+        assert_eq!(requests, ["Wake message", "Coordinator message"]);
+    }
+
+    #[tokio::test]
+    async fn pages_of_a_long_period_hold_every_turn_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut pools = Vec::new();
+        let day = 1_796_936_400_000_i64;
+        let mut want = std::collections::BTreeSet::new();
+        for (store, project) in [("a.db", "/p/ax"), ("b.db", "/p/other")] {
+            let pool = crate::store::open_pool_at(&dir.path().join(store))
+                .await
+                .unwrap();
+            for n in 0..23 {
+                let turn = format!("t{n:02}");
+                record_turn_start_with(
+                    &pool,
+                    project,
+                    TurnStart {
+                        session_id: format!("s-{}", n % 3),
+                        turn_id: turn.clone(),
+                        prompt: format!("Request {n} of {project}"),
+                        // Three turns share each millisecond.
+                        started_at_ms: day + (n / 3) * 1_000,
+                        source: "hook".into(),
+                        ..TurnStart::default()
+                    },
+                )
+                .await
+                .unwrap();
+                want.insert((project.to_string(), format!("s-{}", n % 3), turn));
+            }
+            pools.push(pool);
+        }
+        let mut seen = Vec::new();
+        let mut cursor: Option<String> = None;
+        let mut pages = 0;
+        let mut oldest_so_far = i64::MAX;
+        loop {
+            let page = chats_page_over(&pools, None, 0, i64::MAX, 10, cursor.as_deref())
+                .await
+                .unwrap();
+            pages += 1;
+            let turns: usize = page.chats.iter().map(|c| c.turns.len()).sum();
+            // Newest page first: nothing on this page is newer than the page before.
+            let times = page
+                .chats
+                .iter()
+                .flat_map(|c| c.turns.iter().map(|t| t.at_ms));
+            assert!(times.clone().max().unwrap() <= oldest_so_far);
+            oldest_so_far = times.min().unwrap();
+            if pages == 1 {
+                assert_eq!(
+                    page.chats
+                        .iter()
+                        .flat_map(|c| c.turns.iter().map(|t| t.at_ms))
+                        .max(),
+                    Some(day + 7_000),
+                    "the first page holds the newest turn"
+                );
+            }
+            for chat in &page.chats {
+                for turn in &chat.turns {
+                    seen.push((
+                        chat.project.clone(),
+                        chat.session.clone(),
+                        turn.turn.clone(),
+                    ));
+                }
+            }
+            match page.next_cursor {
+                Some(next) => {
+                    assert_eq!(turns, 10, "a page with more to come is full");
+                    cursor = Some(next);
+                }
+                None => break,
+            }
+            assert!(pages < 10, "paging does not end");
+        }
+        assert_eq!(pages, 5, "46 turns in pages of 10");
+        assert_eq!(seen.len(), 46, "no turn twice");
+        assert_eq!(
+            seen.into_iter().collect::<std::collections::BTreeSet<_>>(),
+            want
+        );
+        // A period that fits one page has no cursor; a made-up cursor is refused.
+        let whole = chats_page_over(&pools, None, 0, i64::MAX, 46, None)
+            .await
+            .unwrap();
+        assert!(whole.next_cursor.is_none());
+        assert!(
+            chats_page_over(&pools, None, 0, i64::MAX, 10, Some("nonsense"))
+                .await
+                .is_err()
+        );
+    }
 
     #[test]
     fn a_capped_day_keeps_every_merged_pull_request() {
@@ -1104,8 +1420,31 @@ pub async fn overview_text(
     limit: usize,
     json: bool,
 ) -> Result<String, String> {
+    overview_page(project_root, since_ms, until_ms, limit, json, None).await
+}
+
+/// The line that ends a page when the period holds earlier requests than it shows.
+pub fn more_line(shown: usize, cursor: &str) -> String {
+    format!(
+        "\nEarlier requests of this period are not on this page: it holds the newest {shown}. Earlier page: the same call with --cursor {cursor} (ax_history cursor).\n"
+    )
+}
+
+/// As [`overview_text`], one page: the newest turns, or those before `cursor`. A period with
+/// more turns than `limit` says so: `more` and `nextCursor` in JSON, a closing
+/// line in text. Nothing is left out without that mark.
+pub async fn overview_page(
+    project_root: Option<&std::path::Path>,
+    since_ms: i64,
+    until_ms: i64,
+    limit: usize,
+    json: bool,
+    cursor: Option<&str>,
+) -> Result<String, String> {
     let project = project_root.map(crate::context_cache::project_scope);
-    let chats = chats_in_period(project.as_deref(), since_ms, until_ms, limit).await?;
+    let page = chats_page(project.as_deref(), since_ms, until_ms, limit, cursor).await?;
+    let next_cursor = page.next_cursor;
+    let chats = page.chats;
     let mut folders: Vec<std::path::PathBuf> =
         project_root.map(Path::to_path_buf).into_iter().collect();
     for chat in &chats {
@@ -1135,16 +1474,17 @@ pub async fn overview_text(
             "untilMs": until_ms,
             "chats": chats,
             "commits": commits,
+            "more": next_cursor.is_some(),
+            "nextCursor": next_cursor,
         })
         .to_string());
     }
-    Ok(format_overview(
-        &chats,
-        &commits,
-        since_ms,
-        until_ms,
-        project_root.is_none(),
-    ))
+    let mut text = format_overview(&chats, &commits, since_ms, until_ms, project_root.is_none());
+    if let Some(cursor) = &next_cursor {
+        let shown: usize = chats.iter().map(|c| c.turns.len()).sum();
+        text.push_str(&more_line(shown, cursor));
+    }
+    Ok(text)
 }
 
 use std::path::Path;
@@ -1501,14 +1841,17 @@ pub struct HistoryAsk {
     pub commit: Option<String>,
     /// Chats and commits of every project and folder on this machine. Without
     /// it the answer holds this project only: what was said in another folder
-    /// stays there. A `folder` filter names other folders and implies it.
+    /// stays there. A `folder` filter does not widen it: without this flag
+    /// it narrows the answer inside this project.
     pub all_folders: bool,
+    /// The previous page's `nextCursor`: the overview gives the page before it.
+    pub cursor: Option<String>,
 }
 
 impl HistoryAsk {
     /// Whether chats and commits of other folders may be in the answer.
     fn every_folder(&self) -> bool {
-        self.all_folders || self.folder.is_some()
+        self.all_folders
     }
 
     fn has_filters(&self) -> bool {
@@ -1637,9 +1980,18 @@ pub async fn answer_history(
             let limit = ask.limit.unwrap_or(500).clamp(1, 2000);
             // This project's chats and commits; every project and folder on request.
             let scope = (!ask.every_folder()).then_some(root);
-            let value: serde_json::Value =
-                serde_json::from_str(&overview_text(scope, since_ms, until_ms, limit, true).await?)
-                    .map_err(|e| e.to_string())?;
+            let value: serde_json::Value = serde_json::from_str(
+                &overview_page(
+                    scope,
+                    since_ms,
+                    until_ms,
+                    limit,
+                    true,
+                    ask.cursor.as_deref(),
+                )
+                .await?,
+            )
+            .map_err(|e| e.to_string())?;
             let mut value = value;
             let mut chats: Vec<OverviewChat> =
                 serde_json::from_value(value["chats"].clone()).unwrap_or_default();
@@ -1669,6 +2021,9 @@ pub async fn answer_history(
             value["remote"] = serde_json::json!(ax_memory::commit_show::repo_remote(root));
             let mut text =
                 format_overview(&chats, &commits, since_ms, until_ms, ask.every_folder());
+            if let Some(cursor) = value["nextCursor"].as_str() {
+                text.push_str(&more_line(limit, cursor));
+            }
             if !ask.every_folder() {
                 text.push_str(OTHER_FOLDERS_HINT);
             }
@@ -2012,6 +2367,22 @@ mod filter_tests {
             folder: Some(folder.into()),
             remote: None,
         }
+    }
+
+    /// Gary, 2026-12-18: "Lekken moet je fixen". A folder filter narrows; only
+    /// the every-folder flag reaches another project.
+    #[test]
+    fn a_folder_filter_alone_stays_inside_the_project() {
+        let ask = HistoryAsk {
+            folder: Some("ax".into()),
+            ..HistoryAsk::default()
+        };
+        assert!(!ask.every_folder());
+        let ask = HistoryAsk {
+            all_folders: true,
+            ..ask
+        };
+        assert!(ask.every_folder());
     }
 
     #[test]

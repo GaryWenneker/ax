@@ -12,8 +12,9 @@ use ax_types::ExploreOptions;
 
 use crate::commands::{find_project_root, resolve_project_root};
 
-/// Byte budget for the explore text the hook injects.
-const MAX_INJECT_BYTES: usize = 16000;
+/// Byte budget for the explore text the hook injects. Preflight quality found
+/// the full 16 KB unused: a lead to the code, the rest through ax_explore.
+const MAX_INJECT_BYTES: usize = 3000;
 
 /// Cut explore text to at most [`MAX_INJECT_BYTES`] on a char boundary and
 /// note where it was cut.
@@ -99,9 +100,23 @@ pub async fn run() -> Result<(), String> {
     // against main, and the answer to a prompt that names a period. First, before
     // the rules: at the end of a long policy block it is not read (round 8, P1).
     if let Some(root) = project.clone() {
-        if let Some(line) = ax_mcp::checkout_note::note_for(&root).await {
+        // Only for a question (see preflight): a task works on this checkout.
+        let question = !ax_mcp::preflight_gate::asks_for_change(&prompt);
+        if let Some(line) = if question {
+            ax_mcp::checkout_note::note_for(&root).await
+        } else {
+            None
+        } {
             out.push_str(&line);
             out.push('\n');
+            // A question about a rule on a checkout behind: the rule as it is on
+            // the default branch (round 15, H2: the agent never called preflight).
+            if ax_mcp::tools::asks_about_rules(&prompt) {
+                if let Some(note) = ax_mcp::checkout_note::policy_for(&root, &prompt).await {
+                    out.push_str(&note);
+                    out.push('\n');
+                }
+            }
         }
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -230,7 +245,7 @@ pub async fn run() -> Result<(), String> {
         let _ = ax_usage::record_mcp_call(ax_usage::McpCallRecord {
             tool: "ax_preflight".into(),
             project: project.as_ref().map(|p| p.display().to_string()),
-            response_chars: out.len() as i64,
+            response_chars: out.chars().count() as i64,
             response_tokens_est: tokens,
             counterfactual_files: None,
             counterfactual_exact_files: None,

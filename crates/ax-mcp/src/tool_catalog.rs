@@ -404,6 +404,13 @@ pub const CATALOG: &[Entry] = &[
         Some("ax offline"),
     ),
     fact(
+        "ax_bridge",
+        "messages, tasks and findings between agents on the bridge",
+        &["activity"],
+        &["inbox", "thread", "tasks", "findings"],
+        Some("ax bridge"),
+    ),
+    fact(
         "ax_neural_status",
         "the neural layer and its measured effect",
         &["status"],

@@ -72,6 +72,15 @@ export default function SharedPolicy({ kind, tools }: { kind: SharedKind; tools:
   const [open, setOpen] = useState<SharedItem | null>(null);
   const [conflict, setConflict] = useState<SharedConflict | null>(null);
   const [sources, setSources] = useState(false);
+  // Closed by default: the project's own items come first on the page (Gary, 2026-12-19).
+  const openKey = `ax-admin.shared-policy.open.${kind}`;
+  const [expanded, setExpanded] = useState(() => storage()?.getItem(openKey) === '1');
+  useEffect(() => { setExpanded(storage()?.getItem(openKey) === '1'); }, [openKey]);
+  const toggle = () => {
+    const next = !expanded;
+    setExpanded(next);
+    try { storage()?.setItem(openKey, next ? '1' : '0'); } catch { /* private mode: not remembered */ }
+  };
   const [note, setNote] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const n = NAMES[kind];
   const { refetch } = query;
@@ -88,20 +97,24 @@ export default function SharedPolicy({ kind, tools }: { kind: SharedKind; tools:
 
   return (
     <PageCard
-      className="shared-policy"
+      className={`shared-policy shared-policy--${kind}${expanded ? ' is-open' : ' is-closed'}`}
       title="Shared with you"
-      description={`${n.Many} colleagues share through the repository, a shared global location (a synced folder or team repo) or a shared ax server. A shared one is read-only until you adopt it.`}
+      {...(expanded ? { description: `${n.Many} colleagues share through the repository, a shared global location (a synced folder or team repo) or a shared ax server. A shared one is read-only until you adopt it.` } : {})}
       actions={(
         <div className="shared-policy-stats">
-          <Badge icon="files" label={`${all.length} ${all.length === 1 ? n.one : n.many}`} />
+          {catalog === null
+            ? <Badge icon="sync" label="Reading…" tone="muted" />
+            : <Badge icon="files" label={`${all.length} ${all.length === 1 ? n.one : n.many}`} />}
           {colleagues > 0 && <Badge icon="organization" label={`${colleagues} from colleagues`} tone="info" />}
           {fresh > 0 && <Badge icon="sparkle" label={`${fresh} new since your last visit`} tone="ok" />}
           {conflicts.length > 0 && <Badge icon="warning" label={`${conflicts.length} ${conflicts.length === 1 ? 'conflict' : 'conflicts'}`} tone="warn" />}
           <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSources(true)} data-testid="shared-sources-open"><Icon name="settings-gear" /> Sources</button>
+          <button type="button" className="btn btn-subtle btn-sm" onClick={toggle} aria-expanded={expanded} data-testid="shared-policy-toggle"><Icon name={expanded ? 'chevron-up' : 'chevron-down'} /> {expanded ? 'Hide' : `Show shared ${n.many}`}</button>
         </div>
       )}
       body
     >
+      {expanded && <>
       {note && <div className={`settings-toast settings-toast--${note.kind}`} role={note.kind === 'err' ? 'alert' : 'status'}>{note.text}</div>}
       <div className="shared-routes" role="group" aria-label="Where from">
         {ROUTES.map((r) => (
@@ -150,6 +163,7 @@ export default function SharedPolicy({ kind, tools }: { kind: SharedKind; tools:
           </ul>
         )}</VirtualItems>
       )}
+      </>}
       {open && (
         <SharedItemBlade
           item={open}

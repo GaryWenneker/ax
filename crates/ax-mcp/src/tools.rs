@@ -159,6 +159,7 @@ impl ToolHandler {
             "ax_status" => status(ax).await,
             "ax_budget" => budget_tool(ax, params).await,
             "ax_offline" => crate::offline_tool::offline_tool(ax, params).await,
+            "ax_bridge" => crate::bridge_tool::bridge_tool(ax, params).await,
             "ax_logs" => logs_tool(ax, params).await,
             #[cfg(feature = "orchestration")]
             "ax_settings" => {
@@ -2180,6 +2181,9 @@ async fn preflight_as(
         && !prompt.trim().is_empty()
         && crate::preflight_gate::gate_enabled(ax.project_root());
     let feedback = if gate_on {
+        // In the background: reading transcripts must not slow this preflight;
+        // the weights count from the next one.
+        crate::preflight_gate::spawn_learn(ax.project_root());
         crate::preflight_gate::load_feedback(ax.project_root())
     } else {
         Default::default()
@@ -2400,10 +2404,17 @@ async fn preflight_as(
 
     let mut optional_blocks: Vec<ax_usage::ContextBlock> = policy_blocks;
     // Before the rules: a long policy block pushes a line at its end out of sight.
-    let checkout = crate::checkout_note::note_for(ax.project_root())
-        .await
-        .map(|line| format!("{line}\n\n"))
-        .unwrap_or_default();
+    // Only for a question: with a task the note went unused 22 times in 24
+    // (Preflight quality, round 16), the agent works on the checkout it has.
+    let question = !crate::preflight_gate::asks_for_change(&prompt);
+    let checkout = if question {
+        crate::checkout_note::note_for(ax.project_root())
+            .await
+            .map(|line| format!("{line}\n\n"))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
     // A question about a rule, in a checkout far behind main: the rules made since.
     let checkout = if !checkout.is_empty() && asks_about_rules(&prompt) {
         match crate::checkout_note::policy_for(ax.project_root(), &prompt).await {
@@ -2511,7 +2522,9 @@ async fn preflight_as(
         // with every prompt that shared one word with it, and was not used.
         // A question needs a note line that is clearly about it: one shared word
         // ("commit") brought the commit conventions to "what did commit X do".
-        let min = if gate.change { 0.3 } else { 0.6 };
+        // 0.6 still let "admin" in install-admin.ps1 bring the admin-ui notes
+        // to "when did install-admin.ps1 change" (round 19).
+        let min = if gate.change { 0.3 } else { 0.75 };
         if let Some(notes) = gate.filter_lines_at(
             "project_memory",
             &notes,
@@ -2528,6 +2541,7 @@ async fn preflight_as(
         earlier_work_section(
             ax,
             params.get("prompt").and_then(Value::as_str).unwrap_or(""),
+            gate.enabled,
             session_delivered.as_ref(),
             &mut delivered,
             &mut inject,
@@ -2547,6 +2561,18 @@ async fn preflight_as(
             }
             inject.push_str(&format!("<ax_tracker>{line}</ax_tracker>"));
         }
+        // Unread bridge messages for the calling agent: a short block, or nothing.
+        let client = params
+            .get(crate::server::SESSION_ARG)
+            .and_then(|s| s.get("client"))
+            .and_then(Value::as_str);
+        if let Some(block) = crate::bridge_tool::preflight_inbox(client).await {
+            if !inject.is_empty() {
+                inject.push('\n');
+            }
+            inject.push_str(&block);
+        }
+        stages.lap("bridge_inbox");
         // Durable facts in the agents' session-state folders become proposals,
         // in the background, at most once per AX_STATE_SCAN_HOURS (default 6).
         if !cfg!(test) {
@@ -3188,7 +3214,7 @@ fn asks_what_was_said(rest: &str) -> bool {
 }
 
 /// A prompt that asks about a rule, agreement or convention.
-fn asks_about_rules(prompt: &str) -> bool {
+pub fn asks_about_rules(prompt: &str) -> bool {
     let lower = prompt.to_lowercase();
     [
         "regel",
@@ -3788,6 +3814,7 @@ fn chat_of(params: &Value) -> String {
 async fn earlier_work_section(
     ax: &Ax,
     prompt: &str,
+    gated: bool,
     session_delivered: Option<&std::collections::HashMap<String, u64>>,
     delivered: &mut Vec<(String, u64)>,
     inject: &mut String,
@@ -3801,6 +3828,11 @@ async fn earlier_work_section(
     let Some(work) = work else {
         return;
     };
+    // Gated: only when the prompt names the topic or picks up earlier work.
+    // Matched on topic alone it went unused in every scored call (round 17).
+    if gated && !earlier_work_wanted(prompt, &work.topic) {
+        return;
+    }
     let decisions =
         crate::intel_tool::topic_memories(ax.db_pool(), &work.topic.replace('-', " "), 3).await;
     let block = ax_memory::intel::format_earlier_work(
@@ -3822,6 +3854,50 @@ async fn earlier_work_section(
         inject.push('\n');
     }
     inject.push_str(&ax_section("earlier_work", &body));
+}
+
+/// The prompt names the topic (`admin-ui` → "admin" and "ui" both in it) or
+/// asks to pick up earlier work.
+fn earlier_work_wanted(prompt: &str, topic: &str) -> bool {
+    let lower = prompt.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let parts: Vec<&str> = topic
+        .split(['-', '_', ' '])
+        .filter(|p| !p.is_empty())
+        .collect();
+    if !parts.is_empty()
+        && parts
+            .iter()
+            .all(|p| words.contains(&p.to_lowercase().as_str()))
+    {
+        return true;
+    }
+    const PAST: &[&str] = &[
+        "eerder",
+        "eerdere",
+        "vorige",
+        "vorig",
+        "verder",
+        "ga door",
+        "ga verder",
+        "waar waren",
+        "waar was",
+        "hervat",
+        "laatst",
+        "gisteren",
+        "earlier",
+        "previous",
+        "last time",
+        "continue",
+        "pick up",
+        "resume",
+        "where were",
+        "where was",
+    ];
+    PAST.iter().any(|p| lower.contains(p))
 }
 
 fn ax_section(name: &str, body: &str) -> String {
@@ -5115,6 +5191,7 @@ async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             folder: text_param("folder"),
             commit: text_param("commit"),
             all_folders: params.get("allProjects").and_then(Value::as_bool) == Some(true),
+            cursor: text_param("cursor"),
         };
         let answer =
             ax_usage::work_overview::answer_history(ax.db_pool(), ax.project_root(), &ask).await?;
@@ -7673,7 +7750,6 @@ fn session_turns_json(
 ) -> Vec<Value> {
     turns
         .iter()
-        .take(SESSION_TURNS_MAX)
         .enumerate()
         .map(|(index, turn)| {
             // turns[index - 1] is the next newer turn; its start ends this one.
@@ -7811,7 +7887,6 @@ fn cli_turns_json(turns: &[ax_usage::CliTurn]) -> Vec<Value> {
     let total = turns.len();
     turns
         .iter()
-        .take(SESSION_TURNS_MAX)
         .enumerate()
         .map(|(index, turn)| {
             let number = total - index;
@@ -8037,21 +8112,28 @@ fn session_passes(
 
 /// Registry turns as `ax_sessions get` returns them, newest first.
 fn registry_turns_json(turns: &[ax_usage::TurnRecord]) -> Vec<Value> {
+    let newest = turns.iter().map(|t| t.seq).max().unwrap_or(0);
     turns
         .iter()
         .rev()
-        .take(SESSION_TURNS_MAX)
         .map(|turn| {
-            let status = if turn.state == "open" {
-                "active"
+            // A turn that never ended while the chat went on with a later one was
+            // interrupted: only the newest turn can still be open.
+            let state = if turn.state == "open" && turn.seq < newest {
+                "interrupted"
             } else {
-                "finished"
+                turn.state.as_str()
+            };
+            let status = match state {
+                "open" => "active",
+                "interrupted" => "interrupted",
+                _ => "finished",
             };
             let mut item = json!({
                 "id": format!("turn-{}", turn.seq),
                 "turnId": turn.turn_id,
                 "number": turn.seq,
-                "state": turn.state,
+                "state": state,
                 "startedAt": turn.started_at_ms,
                 "status": status,
                 "calls": 0,
@@ -8700,7 +8782,25 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                     "derived",
                 )
             };
+            // One page of turns, newest first; `offset` reaches the earlier ones.
+            let per_page = params
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map_or(SESSION_TURNS_MAX, |n| (n as usize).clamp(1, 500));
+            let skipped = params
+                .get("offset")
+                .and_then(Value::as_u64)
+                .map_or(0, |n| n as usize);
+            let listed = turns.len();
+            let turns: Vec<Value> = turns.into_iter().skip(skipped).take(per_page).collect();
+            let next_offset = (skipped + turns.len() < listed).then_some(skipped + turns.len());
             session["turnCount"] = json!(turn_count);
+            session["turnsShown"] = json!(turns.len());
+            session["turnOffset"] = json!(skipped);
+            session["turnsMore"] = json!(next_offset.is_some());
+            if let Some(next) = next_offset {
+                session["nextTurnOffset"] = json!(next);
+            }
             session["turnSource"] = json!(turn_source);
             let project_id = ax_usage::project_scope(&root);
             let fallback = unregistered_record(&project_id, &id, updated);
@@ -8754,6 +8854,13 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 rows.len(),
                 calls.len(),
             ));
+            if let Some(next) = next_offset {
+                text.push_str(&format!(
+                    "Turns {} to {} of {listed} are listed, newest first. Earlier turns: ax sessions get {id} --offset {next} (ax_sessions offset).\n",
+                    skipped + 1,
+                    skipped + turns.len(),
+                ));
+            }
             for warning in &warnings {
                 text.push_str(&format!("Warning: {warning}\n"));
             }
@@ -11252,6 +11359,41 @@ mod tests {
         assert_eq!(json[1]["source"], "cli");
     }
 
+    /// A turn that never ended while the chat went on is shown as interrupted;
+    /// the newest turn may still be open, and every turn is in the list.
+    #[test]
+    fn an_open_turn_before_a_later_one_is_interrupted() {
+        let turn = |seq: i64, state: &str| ax_usage::TurnRecord {
+            session_id: "s".into(),
+            turn_id: format!("t{seq}"),
+            seq,
+            state: state.into(),
+            prompt_summary: String::new(),
+            agent_turn_id: None,
+            memory_id: None,
+            source: "hook".into(),
+            origin: "registered".into(),
+            started_at_ms: seq,
+            ended_at_ms: None,
+        };
+        let mut turns = vec![turn(1, "open"), turn(2, "finished"), turn(3, "open")];
+        turns.extend((4..=60).map(|n| turn(n, "finished")));
+        turns.push(turn(61, "open"));
+        let json = registry_turns_json(&turns);
+        assert_eq!(json.len(), 61, "no turn is left out");
+        let state = |n: i64| {
+            let item = json.iter().find(|t| t["number"] == n).unwrap();
+            (
+                item["state"].as_str().unwrap().to_string(),
+                item["status"].as_str().unwrap().to_string(),
+            )
+        };
+        assert_eq!(state(1), ("interrupted".into(), "interrupted".into()));
+        assert_eq!(state(3), ("interrupted".into(), "interrupted".into()));
+        assert_eq!(state(2), ("finished".into(), "finished".into()));
+        assert_eq!(state(61), ("open".into(), "active".into()));
+    }
+
     #[test]
     fn session_turns_json_carries_context_tokens_per_turn() {
         let calls = [
@@ -12733,5 +12875,24 @@ mod history_default_project_tests {
         assert!(cleared["defaultProject"].is_null(), "{cleared}");
         let options = chat_import_options(Some("all"), true, None, None, 0).unwrap();
         assert_eq!(options.default_project, None);
+    }
+}
+
+#[cfg(test)]
+mod earlier_work_gate_tests {
+    use super::earlier_work_wanted;
+
+    #[test]
+    fn earlier_work_only_when_the_prompt_names_the_topic_or_the_past() {
+        assert!(!earlier_work_wanted("wat doet prompt_code.rs", "admin-ui"));
+        assert!(earlier_work_wanted(
+            "de admin ui knoppen zijn te klein",
+            "admin-ui"
+        ));
+        assert!(earlier_work_wanted(
+            "ga verder met de usage pagina",
+            "admin-ui"
+        ));
+        assert!(!earlier_work_wanted("maak de knoppen groter", "admin-ui"));
     }
 }

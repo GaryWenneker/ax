@@ -12,13 +12,17 @@ const describe = (e: unknown) => (e instanceof Error ? e.message : 'Something we
  * lists the folders (a browser page cannot see full paths). Recent and known folders are one
  * click away; a path can still be pasted for a folder far away.
  */
-export default function FolderPicker({ start, shortcuts, onPick, onClose }: {
+export default function FolderPicker({ start, shortcuts, onPick, onClose, title = 'Choose the project folder', subtitle = 'Click through the folders of this computer, then choose the one to initialize.', shortcutLabel }: {
   /** Where to open: the folder chosen before, else the home folder. */
   start: string | null;
   /** Recent and known folders, offered as shortcuts. */
   shortcuts: readonly string[];
   onPick: (folder: { path: string; ax: boolean }) => void;
   onClose: () => void;
+  title?: string;
+  subtitle?: string;
+  /** A name for a shortcut instead of its path ("Google Drive"). */
+  shortcutLabel?: (path: string) => string | null;
 }) {
   const ids = useId();
   const [path, setPath] = useState<string | null>(start);
@@ -54,7 +58,7 @@ export default function FolderPicker({ start, shortcuts, onPick, onClose }: {
   const choose = () => { if (listing) onPick({ path: listing.path, ax: listing.ax }); };
 
   return (
-    <Dialog title="Choose the project folder" subtitle="Click through the folders of this computer, then choose the one to initialize." onClose={onClose} size="lg" testId="folder-picker"
+    <Dialog title={title} subtitle={subtitle} onClose={onClose} size="lg" testId="folder-picker"
       footer={(
         <div className="fp-footer">
           <span className="fp-current mono" title={listing?.path}>{listing ? tilde(listing.path, home) : '…'}</span>
@@ -87,7 +91,7 @@ export default function FolderPicker({ start, shortcuts, onPick, onClose }: {
         {shortcuts.length > 0 && (
           <div className="fp-shortcuts" aria-label="Recent and known folders">
             {/* fixed-list: at most ten recent folders and the known ones */}
-            {shortcuts.map((f) => <button key={f} type="button" className="chip fp-shortcut" title={f} onClick={() => go(f)}><Icon name="history" /> {tilde(f, home)}</button>)}
+            {shortcuts.map((f) => <button key={f} type="button" className="chip fp-shortcut" title={f} onClick={() => go(f)}><Icon name={shortcutLabel?.(f) ? 'cloud' : 'history'} /> {shortcutLabel?.(f) ?? tilde(f, home)}</button>)}
           </div>
         )}
         <div className="fp-tools">
