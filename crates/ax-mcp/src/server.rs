@@ -526,6 +526,12 @@ pub(crate) fn record_shown_once(engine: &mut McpEngine, mut value: Value) -> Val
     value
 }
 
+/// Whether the caller asked for the answer as data: `ax_history` with
+/// `format: "json"`. Such an answer is returned whole, never as a cache stub.
+fn asks_for_data(name: &str, args: &Value) -> bool {
+    name == "ax_history" && args.get("format").and_then(Value::as_str) == Some("json")
+}
+
 #[cfg(test)]
 static TOOL_RUNS: std::sync::Mutex<Vec<(PathBuf, String)>> = std::sync::Mutex::new(Vec::new());
 
@@ -687,6 +693,7 @@ async fn call_tool_and_wrap_as(
     let links = ax_usage::call_links::links_from_args(name, &args);
     let started = std::time::Instant::now();
     let (args, conversation, graph_conversation) = prepare_call_args(engine, name, args);
+    let whole_reply = admin_client || asks_for_data(name, &args);
     let session_write = name == "ax_session"
         && matches!(
             args.get("action").and_then(Value::as_str),
@@ -840,7 +847,10 @@ async fn call_tool_and_wrap_as(
             }
             // A page in ax-admin needs the whole answer and holds no agent context to keep
             // small: a stub would cost it one ax_expand round trip per 12,000 characters.
-            let cached = if admin_client {
+            // So does a program that asked for the answer as data (`format: "json"`): a
+            // stub kept the first lines of the JSON and dropped the structured part, so
+            // the caller had to page the text back together to get one day's commits.
+            let cached = if whole_reply {
                 ax_usage::CacheOutcome::Passthrough
             } else {
                 ax_usage::cache_project_reply(project_root, name, &annotated).await
@@ -3438,6 +3448,18 @@ mod reuse_integration {
             .contains("TAIL-EXCEPTION"));
         let missing = call(&mut engine, "ax_recall", json!({"id":"foreign-memory"})).await;
         assert_eq!(missing["isError"], true);
+    }
+
+    #[test]
+    fn a_history_asked_as_json_is_returned_whole() {
+        use crate::server::asks_for_data;
+        assert!(asks_for_data(
+            "ax_history",
+            &json!({"since":"today","format":"json"})
+        ));
+        assert!(!asks_for_data("ax_history", &json!({"since":"today"})));
+        assert!(!asks_for_data("ax_history", &json!({"format":"text"})));
+        assert!(!asks_for_data("ax_recall", &json!({"format":"json"})));
     }
 
     #[tokio::test]

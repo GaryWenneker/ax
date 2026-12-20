@@ -929,7 +929,7 @@ A question, answered from all history and the memories:
 
 ![AX Admin Search: a question is sent to History](/screenshots/ax-admin-detail-search-question.png)
 
-Over MCP, `ax_history` with `format: "json"` returns the answer's JSON as its text, so a long answer kept in the context cache reads back as data through `ax_expand`.
+Over MCP, `ax_history` with `format: "json"` returns the answer's JSON as its text and is always returned whole, with its structured part: a program that asks for data gets all of it in one call, however long the day was. Without `format: "json"` a long answer is kept in the context cache and read on through `ax_expand`.
 
 ![ax durable compact --help](/screenshots/cli-help-durable-compact.png)
 
