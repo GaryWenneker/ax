@@ -2753,6 +2753,19 @@ async fn preflight_as(
             .into_iter()
             .filter_map(|mut block| {
                 match block.id.as_str() {
+                    // A housekeeping notice for AX Admin, not context: only
+                    // with a prompt about chats or history (judge: 96% noise).
+                    "history:parked" => {
+                        let text = block.text.clone();
+                        if !gate.keep(
+                            "history:parked",
+                            &["history", "chat", "chats", "unassigned", "sessions"],
+                            &text,
+                            "ax history unassigned",
+                        ) {
+                            return None;
+                        }
+                    }
                     "history:chats" | "history:recent" => {
                         let fetch = "ax_history";
                         block.text = gate.filter_lines(&block.id, &block.text, fetch)?;
@@ -3875,22 +3888,15 @@ fn earlier_work_wanted(prompt: &str, topic: &str) -> bool {
     {
         return true;
     }
+    // Picking up earlier work only: "gisteren" or "laatst aangepast" asks about
+    // history, which earlier_work did not answer (judge: noise every time).
     const PAST: &[&str] = &[
-        "eerder",
-        "eerdere",
-        "vorige",
-        "vorig",
-        "verder",
         "ga door",
         "ga verder",
         "waar waren",
         "waar was",
         "hervat",
-        "laatst",
-        "gisteren",
-        "earlier",
-        "previous",
-        "last time",
+        "verder met",
         "continue",
         "pick up",
         "resume",

@@ -19,7 +19,16 @@ fn projection_tokens_with_mode(value: &Value, full: bool) -> usize {
     let metadata = if full {
         value.clone()
     } else {
-        crate::server::lean_structured("ax_preflight", value).unwrap_or(Value::Null)
+        let mut lean = crate::server::lean_structured("ax_preflight", value).unwrap_or(Value::Null);
+        // Diagnostics for scripts and AX Admin, not context: counted, the policy
+        // sources alone (~1,300 tokens) left a 3,000-token budget no room for
+        // history or memories (preflight research, 2026-12-20).
+        if let Some(obj) = lean.as_object_mut() {
+            for key in ["policySources", "indexStats", "timings"] {
+                obj.remove(key);
+            }
+        }
+        lean
     };
     count_tokens(text) + count_tokens(&metadata.to_string())
 }
@@ -85,7 +94,7 @@ fn render_with_iterations(
         "limit":limit, "requestedBudget":limit, "requiredMinimum":minimum,
         "overBudget":overflow, "tokens":0, "finalTokens":0,
         "measurement":if ax_usage::tokenizer_available() {"o200k_base"} else {"estimate"},
-        "projection":"content.text + structuredContent JSON"});
+        "projection":"content.text + structuredContent JSON (without diagnostics)"});
     if let Some(neural) = neural {
         out["contextBudget"]["neural"] = neural;
     }

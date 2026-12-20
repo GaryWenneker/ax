@@ -614,13 +614,15 @@ impl Gate {
             return String::new();
         }
         let mut out = String::from(
-            "<ax_policy_refs note=\"These rules and skills still apply but do not concern this prompt, so only their names are sent. Body: ax_rules name=<id> / ax_skill name=<name> (CLI: ax rules show <id>).\">\n",
+            "<ax_policy_refs note=\"Still apply, not about this prompt. Body: ax_rules name=<id>.\">\n",
         );
+        // Id and title, without the level: the titled list with levels was
+        // 73% noise by an independent judge (2026-12-20); the title stays
+        // because a short always-apply rule is its title.
         for p in pointers {
             out.push_str(&format!(
-                "- {} ({}): {}\n",
+                "- {}: {}\n",
                 p.id,
-                p.level,
                 ax_utils::truncate_chars(&p.title, 60, "…")
             ));
         }
@@ -1230,10 +1232,7 @@ mod tests {
         assert_eq!(sel.pointers.len(), 1);
         assert_eq!(sel.pointers[0].id, "utf8-no-bom");
         let block = Gate::pointer_block(&sel.pointers);
-        assert!(
-            block.contains("utf8-no-bom (CRITICAL): utf8-no-bom title"),
-            "{block}"
-        );
+        assert!(block.contains("utf8-no-bom: utf8-no-bom title"), "{block}");
     }
 
     #[test]
