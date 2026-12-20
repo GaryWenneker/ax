@@ -2181,6 +2181,9 @@ async fn preflight_as(
         && !prompt.trim().is_empty()
         && crate::preflight_gate::gate_enabled(ax.project_root());
     let feedback = if gate_on {
+        // In the background: reading transcripts must not slow this preflight;
+        // the weights count from the next one.
+        crate::preflight_gate::spawn_learn(ax.project_root());
         crate::preflight_gate::load_feedback(ax.project_root())
     } else {
         Default::default()
@@ -2401,10 +2404,17 @@ async fn preflight_as(
 
     let mut optional_blocks: Vec<ax_usage::ContextBlock> = policy_blocks;
     // Before the rules: a long policy block pushes a line at its end out of sight.
-    let checkout = crate::checkout_note::note_for(ax.project_root())
-        .await
-        .map(|line| format!("{line}\n\n"))
-        .unwrap_or_default();
+    // Only for a question: with a task the note went unused 22 times in 24
+    // (Preflight quality, round 16), the agent works on the checkout it has.
+    let question = !crate::preflight_gate::asks_for_change(&prompt);
+    let checkout = if question {
+        crate::checkout_note::note_for(ax.project_root())
+            .await
+            .map(|line| format!("{line}\n\n"))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
     // A question about a rule, in a checkout far behind main: the rules made since.
     let checkout = if !checkout.is_empty() && asks_about_rules(&prompt) {
         match crate::checkout_note::policy_for(ax.project_root(), &prompt).await {
@@ -2512,7 +2522,9 @@ async fn preflight_as(
         // with every prompt that shared one word with it, and was not used.
         // A question needs a note line that is clearly about it: one shared word
         // ("commit") brought the commit conventions to "what did commit X do".
-        let min = if gate.change { 0.3 } else { 0.6 };
+        // 0.6 still let "admin" in install-admin.ps1 bring the admin-ui notes
+        // to "when did install-admin.ps1 change" (round 19).
+        let min = if gate.change { 0.3 } else { 0.75 };
         if let Some(notes) = gate.filter_lines_at(
             "project_memory",
             &notes,
@@ -2529,6 +2541,7 @@ async fn preflight_as(
         earlier_work_section(
             ax,
             params.get("prompt").and_then(Value::as_str).unwrap_or(""),
+            gate.enabled,
             session_delivered.as_ref(),
             &mut delivered,
             &mut inject,
@@ -3201,7 +3214,7 @@ fn asks_what_was_said(rest: &str) -> bool {
 }
 
 /// A prompt that asks about a rule, agreement or convention.
-fn asks_about_rules(prompt: &str) -> bool {
+pub fn asks_about_rules(prompt: &str) -> bool {
     let lower = prompt.to_lowercase();
     [
         "regel",
@@ -3801,6 +3814,7 @@ fn chat_of(params: &Value) -> String {
 async fn earlier_work_section(
     ax: &Ax,
     prompt: &str,
+    gated: bool,
     session_delivered: Option<&std::collections::HashMap<String, u64>>,
     delivered: &mut Vec<(String, u64)>,
     inject: &mut String,
@@ -3814,6 +3828,11 @@ async fn earlier_work_section(
     let Some(work) = work else {
         return;
     };
+    // Gated: only when the prompt names the topic or picks up earlier work.
+    // Matched on topic alone it went unused in every scored call (round 17).
+    if gated && !earlier_work_wanted(prompt, &work.topic) {
+        return;
+    }
     let decisions =
         crate::intel_tool::topic_memories(ax.db_pool(), &work.topic.replace('-', " "), 3).await;
     let block = ax_memory::intel::format_earlier_work(
@@ -3835,6 +3854,50 @@ async fn earlier_work_section(
         inject.push('\n');
     }
     inject.push_str(&ax_section("earlier_work", &body));
+}
+
+/// The prompt names the topic (`admin-ui` → "admin" and "ui" both in it) or
+/// asks to pick up earlier work.
+fn earlier_work_wanted(prompt: &str, topic: &str) -> bool {
+    let lower = prompt.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let parts: Vec<&str> = topic
+        .split(['-', '_', ' '])
+        .filter(|p| !p.is_empty())
+        .collect();
+    if !parts.is_empty()
+        && parts
+            .iter()
+            .all(|p| words.contains(&p.to_lowercase().as_str()))
+    {
+        return true;
+    }
+    const PAST: &[&str] = &[
+        "eerder",
+        "eerdere",
+        "vorige",
+        "vorig",
+        "verder",
+        "ga door",
+        "ga verder",
+        "waar waren",
+        "waar was",
+        "hervat",
+        "laatst",
+        "gisteren",
+        "earlier",
+        "previous",
+        "last time",
+        "continue",
+        "pick up",
+        "resume",
+        "where were",
+        "where was",
+    ];
+    PAST.iter().any(|p| lower.contains(p))
 }
 
 fn ax_section(name: &str, body: &str) -> String {
@@ -12812,5 +12875,24 @@ mod history_default_project_tests {
         assert!(cleared["defaultProject"].is_null(), "{cleared}");
         let options = chat_import_options(Some("all"), true, None, None, 0).unwrap();
         assert_eq!(options.default_project, None);
+    }
+}
+
+#[cfg(test)]
+mod earlier_work_gate_tests {
+    use super::earlier_work_wanted;
+
+    #[test]
+    fn earlier_work_only_when_the_prompt_names_the_topic_or_the_past() {
+        assert!(!earlier_work_wanted("wat doet prompt_code.rs", "admin-ui"));
+        assert!(earlier_work_wanted(
+            "de admin ui knoppen zijn te klein",
+            "admin-ui"
+        ));
+        assert!(earlier_work_wanted(
+            "ga verder met de usage pagina",
+            "admin-ui"
+        ));
+        assert!(!earlier_work_wanted("maak de knoppen groter", "admin-ui"));
     }
 }

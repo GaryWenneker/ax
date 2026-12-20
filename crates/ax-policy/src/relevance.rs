@@ -395,7 +395,8 @@ impl Feedback {
     }
 
     /// The factor a block's score is multiplied by: 1.0 without evidence,
-    /// toward 0.7 when shown and never used, toward 1.3 when always used.
+    /// toward 0.4 when shown and never used, toward 1.3 when always used. At
+    /// 0.7 a rule sent 37 times and used 3 still passed (round 18).
     pub fn weight(&self, name: &str) -> f32 {
         let Some((shown, used)) = self.blocks.get(name) else {
             return 1.0;
@@ -403,7 +404,7 @@ impl Feedback {
         // Evidence grows with how often the block was seen (max at ~5 views).
         let evidence = (shown / 5.0).min(1.0);
         let ratio = if *shown > 0.0 { used / shown } else { 0.0 };
-        (1.0 + evidence * (ratio * 0.6 - 0.3)) as f32
+        (1.0 + evidence * (ratio * 0.9 - 0.6)) as f32
     }
 }
 
