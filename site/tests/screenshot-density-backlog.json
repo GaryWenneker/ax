@@ -1,16 +1,4 @@
 [
-  "guides/agent-hooks.md",
-  "guides/agent-orchestration.md",
-  "guides/command-center.md",
-  "guides/headless-ax.md",
-  "guides/mcp-quality.md",
-  "guides/memory.md",
-  "guides/policy-engine.md",
-  "guides/policy-sharing.md",
-  "guides/remote-mcp.md",
-  "guides/semantic-search.md",
-  "guides/standalone-ax.md",
-  "guides/token-savings.md",
   "reference/answer-tools.md",
   "reference/api.md",
   "reference/cli.md",
@@ -18,6 +6,5 @@
   "reference/integrations.md",
   "reference/languages.md",
   "reference/mcp-server.md",
-  "reference/web-api.md",
-  "troubleshooting.md"
+  "reference/web-api.md"
 ]
