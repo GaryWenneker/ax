@@ -5,7 +5,8 @@
 //! files of their own: Copilot CLI writes `checkpoints/*.md` (with a
 //! `technical_details` part), `plan.md` and `files/*.md` per session; Claude
 //! Code keeps topic memories in `projects/<folder>/memory/*.md`; VS Code
-//! Copilot keeps memory-tool notes per workspace. This module finds those
+//! Copilot keeps memory-tool notes per workspace; Codex keeps what its memory
+//! pipeline took from each thread in `memories_<n>.sqlite`. This module finds those
 //! files ([`discover`]) and pulls candidate durable facts out of them
 //! ([`candidates`]): bullet lines that state a fix, decision, convention or
 //! lesson, never PR or ticket status, secrets, code or copied files. What to do
@@ -43,6 +44,9 @@ pub struct StateFile {
     pub kind: &'static str,
     pub mtime_ms: i64,
     pub size: u64,
+    /// The text, for a memory that is a database row rather than a file
+    /// (`path` is then the database with `#` and the row's key).
+    pub text: Option<String>,
 }
 
 /// A durable fact found in a session-state file.
@@ -111,6 +115,7 @@ fn push_file(
         kind,
         mtime_ms,
         size,
+        text: None,
     });
 }
 
@@ -304,8 +309,103 @@ fn gemini(home: &SourceHome, out: &mut Vec<StateFile>) {
     }
 }
 
+/// The highest-numbered `<stem>_<n>.sqlite` in `dir` (Codex numbers its
+/// databases by schema).
+fn newest_db(dir: &Path, stem: &str) -> Option<PathBuf> {
+    let prefix = format!("{stem}_");
+    let mut best: Option<(u32, PathBuf)> = None;
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(n) = name
+            .strip_prefix(&prefix)
+            .and_then(|r| r.strip_suffix(".sqlite"))
+            .and_then(|n| n.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if entry.path().is_file() && best.as_ref().is_none_or(|(b, _)| n > *b) {
+            best = Some((n, entry.path()));
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+/// Codex: what its memory pipeline took from each thread
+/// (`stage1_outputs.raw_memory` in `~/.codex/memories_<n>.sqlite`), with the
+/// thread's folder from `threads.cwd` in `~/.codex/state_<n>.sqlite`, and the
+/// Markdown under `~/.codex/memories/` (machine-wide, no folder). The
+/// databases are opened read-only (a copy when their log holds changes).
+pub async fn discover_codex(home: &SourceHome) -> Vec<StateFile> {
+    let codex = home.home.join(".codex");
+    let mut out = Vec::new();
+    let folder = codex.join("memories");
+    for p in md_files(&folder) {
+        push_file(
+            &mut out,
+            Vendor::Codex,
+            "memories",
+            &None,
+            &folder,
+            p,
+            "memory",
+        );
+    }
+    let Some(db) = newest_db(&codex, "memories") else {
+        return out;
+    };
+    let Ok(opened) = safety::open_sqlite(&db, true).await else {
+        return out;
+    };
+    let rows = sqlx::query_as::<_, (String, i64, String)>(
+        "SELECT thread_id, source_updated_at, raw_memory FROM stage1_outputs \
+         ORDER BY source_updated_at DESC, thread_id DESC LIMIT 2000",
+    )
+    .fetch_all(&opened.pool)
+    .await
+    .unwrap_or_default();
+    drop(opened);
+    if rows.is_empty() {
+        return out;
+    }
+    let mut cwds: std::collections::HashMap<String, String> = Default::default();
+    if let Some(state) = newest_db(&codex, "state") {
+        if let Ok(opened) = safety::open_sqlite(&state, true).await {
+            cwds = sqlx::query_as::<_, (String, String)>(
+                "SELECT id, cwd FROM threads WHERE cwd != ''",
+            )
+            .fetch_all(&opened.pool)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        }
+    }
+    let name = db
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    for (thread, updated, memory) in rows {
+        if memory.trim().is_empty() || memory.len() as u64 > FILE_MAX_BYTES {
+            continue;
+        }
+        out.push(StateFile {
+            vendor: Vendor::Codex,
+            cwd: cwds.get(&thread).map(PathBuf::from),
+            path: PathBuf::from(format!("{}#{thread}", db.display())),
+            artifact: format!("{name}#{thread}"),
+            session: thread,
+            kind: "memory",
+            mtime_ms: updated,
+            size: memory.len() as u64,
+            text: Some(memory),
+        });
+    }
+    out
+}
+
 /// Every session-state file of the given vendors on this machine. Codex keeps
-/// no such files; Cursor's plans are listed under `cursor-cli`.
+/// its memories in a database: [`discover_codex`] reads those. Cursor's plans
+/// are listed under `cursor-cli`.
 pub fn discover(home: &SourceHome, vendors: &[Vendor]) -> Vec<StateFile> {
     let mut out = Vec::new();
     for v in vendors {
@@ -323,6 +423,9 @@ pub fn discover(home: &SourceHome, vendors: &[Vendor]) -> Vec<StateFile> {
 
 /// Reads one session-state file (at most [`FILE_MAX_BYTES`]).
 pub fn read(file: &StateFile) -> Option<String> {
+    if let Some(text) = &file.text {
+        return Some(text.clone());
+    }
     if file.size > FILE_MAX_BYTES {
         return None;
     }
@@ -602,7 +705,7 @@ fn front_matter(text: &str) -> (Option<String>, Option<String>, &str) {
 pub fn candidates(file: &StateFile, text: &str) -> (Vec<Candidate>, usize) {
     let mut out: Vec<Candidate> = Vec::new();
     let mut skipped = 0;
-    // A Claude Code or memory-tool memory is one fact: its name, description and body.
+    // A Claude Code, memory-tool or Codex memory is one fact: its name, description and body.
     if file.kind == "memory" && file.vendor != Vendor::Gemini {
         let (name, description, body) = front_matter(text);
         let body: String = body

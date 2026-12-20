@@ -1,5 +1,5 @@
 //! The session-state scan: durable facts from every vendor's own session
-//! folders (checkpoints, plans, notes, memories) become memory proposals of
+//! folders (checkpoints, plans, notes, memories; Codex's memory database) become memory proposals of
 //! the project they belong to, once, never confirmed on their own.
 //!
 //! Each run reads the files that changed since the last run (a ledger in
@@ -299,13 +299,16 @@ pub async fn scan(
     let Some(home) = home.or_else(SourceHome::detect) else {
         return Ok(report);
     };
-    let files = tokio::task::spawn_blocking({
+    let mut files = tokio::task::spawn_blocking({
         let home = home.clone();
         let vendors = vendors.clone();
         move || session_state::discover(&home, &vendors)
     })
     .await
     .map_err(|e| e.to_string())?;
+    if vendors.contains(&Vendor::Codex) {
+        files.extend(session_state::discover_codex(&home).await);
+    }
     let mut ledger = read_ledger(root);
     let existing: HashMap<String, Proposal> = intel::proposals(root)
         .into_iter()
@@ -645,5 +648,88 @@ mod tests {
             .unwrap();
         assert_eq!(r.new, 2, "{}", r.text());
         assert_eq!(r.duplicates, 1);
+    }
+
+    async fn sqlite(path: &Path, sql: &[&'static str], cwd: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(true);
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .unwrap();
+        for q in sql {
+            let query = sqlx::query(*q);
+            let query = if q.contains('?') {
+                query.bind(cwd)
+            } else {
+                query
+            };
+            query.execute(&pool).await.unwrap();
+        }
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn codex_memories_of_this_project_become_proposals() {
+        let f = fixture();
+        let codex = f.home.home.join(".codex");
+        let cwd = f.root.to_string_lossy().into_owned();
+        sqlite(
+            &codex.join("state_5.sqlite"),
+            &[
+                "CREATE TABLE threads (id TEXT PRIMARY KEY, cwd TEXT NOT NULL)",
+                "INSERT INTO threads VALUES ('t-here', ?), ('t-else', '/somewhere/else')",
+            ],
+            &cwd,
+        )
+        .await;
+        let db = codex.join("memories_1.sqlite");
+        sqlite(
+            &db,
+            &[
+                "CREATE TABLE stage1_outputs (thread_id TEXT PRIMARY KEY, source_updated_at INTEGER NOT NULL, raw_memory TEXT NOT NULL, rollout_summary TEXT NOT NULL, generated_at INTEGER NOT NULL)",
+                "INSERT INTO stage1_outputs VALUES ('t-here', 10, '# Use pnpm in this repo\n\nThe lock file is pnpm-lock.yaml, so npm install breaks the build.', '', 0)",
+                "INSERT INTO stage1_outputs VALUES ('t-else', 11, '# Another project\n\nThis memory belongs to a folder that is not this project.', '', 0)",
+                "INSERT INTO stage1_outputs VALUES ('t-none', 12, '   ', '', 0)",
+            ],
+            "",
+        )
+        .await;
+        let before = std::fs::read(&db).unwrap();
+
+        let found = session_state::discover_codex(&f.home).await;
+        assert_eq!(found.len(), 2, "the empty memory is left out");
+
+        let opts = ScanOptions {
+            vendors: vec![Vendor::Codex],
+            ..ScanOptions::default()
+        };
+        let first = scan(&f.root, None, Some(f.home.clone()), &opts)
+            .await
+            .unwrap();
+        let cx = &first.vendors[0];
+        assert_eq!(cx.vendor, "codex");
+        assert_eq!(cx.sessions_this_project, 1);
+        assert_eq!(cx.sessions_without_project, 1);
+        assert_eq!(first.new, 1, "{}", first.text());
+        let p = &first.proposals[0];
+        assert_eq!(p.title, "Use pnpm in this repo");
+        assert_eq!(p.status, "pending");
+        assert_eq!(p.session_id, "cx_t-here");
+        assert_eq!(p.source, "codex:t-here/memories_1.sqlite#t-here");
+
+        let again = scan(&f.root, None, Some(f.home.clone()), &opts)
+            .await
+            .unwrap();
+        assert_eq!(again.new, 0);
+        assert_eq!(again.vendors[0].files_read, 0);
+        assert_eq!(
+            std::fs::read(&db).unwrap(),
+            before,
+            "Codex files are only read"
+        );
     }
 }
