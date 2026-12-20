@@ -391,6 +391,12 @@ async fn fold_into_home(
             .await?
             .is_empty();
         for moved in MOVED {
+            // A cache is not history: the home store drops its old rows, and
+            // copying them back made every command, `ax version` too, write
+            // the same few rows again and report them.
+            if moved.table == "mcp_context_cache" {
+                continue;
+            }
             let proj_cols = columns(&mut tx, "proj", moved.table).await?;
             if proj_cols.is_empty() {
                 continue;

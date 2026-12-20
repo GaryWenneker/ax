@@ -85,12 +85,34 @@ async fn existing_home_rows_stay_readable_next_to_a_project_store() {
     .await
     .unwrap();
     assert!(moved.join(".ax/history.db").is_file());
+    // A cached answer in that store is not history and stays where it is: the
+    // home store drops old cache rows, so copying them made every command
+    // (`ax version` too) write them again.
+    let in_project = ax_usage::open_project_pool(&moved).await.unwrap();
+    sqlx::query(
+        "INSERT INTO mcp_context_cache (id, tool, body, original_tokens, created_at, expires_at, project)
+         VALUES ('ctx_old', 'ax_explore', 'x', 1, 1, 2, ?)",
+    )
+    .bind(ax_usage::project_scope(&moved))
+    .execute(&in_project)
+    .await
+    .unwrap();
     std::env::remove_var("AX_PROJECT_HISTORY_STORE");
 
     let listed = ax_usage::list_sessions(&moved, &ax_usage::SessionFilter::default())
         .await
         .unwrap();
     assert_eq!(listed.len(), 1, "a row in the project store stays readable");
+    assert_eq!(
+        count(
+            &usage,
+            "SELECT COUNT(*) FROM mcp_context_cache WHERE id = ?",
+            "ctx_old"
+        )
+        .await,
+        0,
+        "a cache row is not copied into the home store"
+    );
 
     // New writes go to the home store; nothing was removed from it.
     ax_usage::register_session(
