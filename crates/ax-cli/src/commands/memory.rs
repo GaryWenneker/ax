@@ -87,13 +87,22 @@ pub async fn run_remember(args: RememberArgs) -> Result<(), String> {
         let purged = ax_memory::purge_memory(ax.db_pool(), &id)
             .await
             .map_err(|e| e.to_string())?;
+        // The lines ax derived from it in the topic notes go with it.
+        let note_lines = if purged {
+            ax_memory::topic_lines::forget_memory(&root, &id)
+        } else {
+            0
+        };
         if json {
             println!(
                 "{}",
-                serde_json::json!({ "ok": purged, "id": id, "purged": purged })
+                serde_json::json!({ "ok": purged, "id": id, "purged": purged, "noteLinesRemoved": note_lines })
             );
         } else if purged {
             println!("Purged {id}");
+            if note_lines > 0 {
+                println!("Removed {note_lines} line(s) derived from it from the project notes");
+            }
         } else {
             println!("No memory with id {id}");
         }

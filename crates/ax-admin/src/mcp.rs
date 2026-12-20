@@ -540,24 +540,46 @@ impl Remote {
     }
 
     /// Server identity and the tools it offers to this credential.
+    ///
+    /// A server too busy to answer in time is still the server this connection
+    /// talked to before: its identity and tool list as last read are returned
+    /// instead of a timeout. They change only when the server restarts, and
+    /// that ends the session. Before, a page that asked this under load got a
+    /// 504 for a question the client could answer.
     pub async fn info(&self) -> Result<RemoteInfo, McpError> {
-        let (result, session) = self
+        let (result, session) = match self
             .rpc("tools/list", json!({}), self.limits.handshake)
-            .await?;
+            .await
+        {
+            Ok(answer) => answer,
+            Err(McpError::Timeout) => {
+                let session = self.session.lock().await.clone();
+                let tools = self.tools.lock().await.clone();
+                return match (session, tools) {
+                    (Some(session), Some(tools)) => Ok(Self::info_of(&session, tools)),
+                    _ => Err(McpError::Timeout),
+                };
+            }
+            Err(other) => return Err(other),
+        };
         let tools = result
             .get("tools")
             .and_then(Value::as_array)
             .cloned()
             .ok_or_else(|| McpError::Protocol("tool list is missing".into()))?;
         *self.tools.lock().await = Some(tools.clone());
-        Ok(RemoteInfo {
+        Ok(Self::info_of(&session, tools))
+    }
+
+    fn info_of(session: &Session, tools: Vec<Value>) -> RemoteInfo {
+        RemoteInfo {
             server_name: session.server_name.clone(),
             server_version: session.server_version.clone(),
             server_commit: session.server_commit.clone(),
             server_built_at: session.server_built_at.clone(),
             protocol_version: session.version.clone(),
             tools,
-        })
+        }
     }
 
     /// The server's `tools/list` entry for `name`, if it lists the tool.

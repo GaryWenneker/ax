@@ -331,6 +331,35 @@ pub fn add(root: &Path, topic: &str, text: &str, source: Option<&Source>) -> Out
     }
 }
 
+/// Removes the lines ax derived from memory `id` from every topic note, when
+/// that memory is purged: the line said what a memory that no longer exists
+/// decided. A note that holds nothing else goes too. Lines a person wrote and
+/// lines from other sources stay. Returns how many lines were removed.
+pub fn forget_memory(root: &Path, id: &str) -> usize {
+    let id = id.trim();
+    if id.is_empty() {
+        return 0;
+    }
+    let mark = format!("{SOURCE_MARK}memory {} trigger ", short(id));
+    let mut removed = 0;
+    for note in project_notes::list(root) {
+        let kept: Vec<&str> = note.body.lines().filter(|l| !l.contains(&mark)).collect();
+        let gone = note.body.lines().count() - kept.len();
+        if gone == 0 {
+            continue;
+        }
+        let done = if kept.iter().all(|l| l.trim().is_empty()) {
+            project_notes::delete(root, &note.topic).is_ok()
+        } else {
+            project_notes::set(root, &note.topic, &kept.join("\n"), "").is_ok()
+        };
+        if done {
+            removed += gone;
+        }
+    }
+    removed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -406,6 +435,43 @@ mod tests {
         project_notes::set(root, "money", "Hand-written line about money.", "").unwrap();
         let back = add(root, "money", "Store money as integer cents", Some(&turn()));
         assert!(matches!(back, Outcome::Duplicate { .. }), "{back:?}");
+    }
+
+    #[test]
+    fn a_purged_memory_takes_its_derived_lines_along() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let memory = |id: &str| Source::Memory {
+            id: id.into(),
+            trigger: "cue".into(),
+        };
+        let added = |o: Outcome| matches!(o, Outcome::Added { .. });
+        assert!(added(add(
+            root,
+            "decisions",
+            "The export timeout is ninety seconds",
+            Some(&memory("mem-export-timeout-0001"))
+        )));
+        assert!(added(add(
+            root,
+            "decisions",
+            "Deploys go out on Thursday afternoon",
+            Some(&memory("mem-deploy-day-0002"))
+        )));
+        assert!(added(add(
+            root,
+            "scratch",
+            "Widgets are calibrated every Monday",
+            Some(&memory("mem-export-timeout-0001"))
+        )));
+        assert_eq!(forget_memory(root, "mem-export-timeout-0001"), 2);
+        let decisions = project_notes::get(root, "decisions").unwrap().unwrap();
+        assert!(!decisions.body.contains("ninety seconds"));
+        assert!(decisions.body.contains("Thursday afternoon"));
+        // The note that held nothing else is gone; a second purge finds nothing.
+        assert!(project_notes::get(root, "scratch").unwrap().is_none());
+        assert_eq!(forget_memory(root, "mem-export-timeout-0001"), 0);
+        assert_eq!(forget_memory(root, ""), 0);
     }
 
     #[test]

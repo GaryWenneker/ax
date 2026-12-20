@@ -4279,7 +4279,15 @@ async fn remember_inner(ax: &mut Ax, params: &Value) -> Result<Value, String> {
         let purged = ax_memory::purge_memory(ax.db_pool(), id)
             .await
             .map_err(|e| e.to_string())?;
-        return Ok(json!({ "ok": purged, "id": id, "purged": purged }));
+        // The lines ax derived from it in the topic notes go with it.
+        let note_lines = if purged {
+            ax_memory::topic_lines::forget_memory(ax.project_root(), id)
+        } else {
+            0
+        };
+        return Ok(
+            json!({ "ok": purged, "id": id, "purged": purged, "noteLinesRemoved": note_lines }),
+        );
     }
     let body = params
         .get("body")
@@ -7720,11 +7728,13 @@ async fn memory_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 &id,
             )
             .await;
+            let note_lines = ax_memory::topic_lines::forget_memory(ax.project_root(), &id);
             Ok(json!({
                 "text": format!("Memory {id} forgotten."),
                 "ok": true,
                 "memoryId": id,
                 "forgotten": true,
+                "noteLinesRemoved": note_lines,
             }))
         }
         other => Err(format!(

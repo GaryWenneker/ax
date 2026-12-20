@@ -2012,6 +2012,49 @@ async fn a_tool_the_server_marks_as_admin_gets_the_admin_timeout() {
     );
 }
 
+/// A server too busy to list its tools in time: the identity and tools read
+/// before are returned, not a timeout. Without an earlier read it is a timeout.
+#[tokio::test]
+async fn a_busy_server_keeps_the_info_read_before() {
+    isolate_usage_db();
+    let lists = Arc::new(AtomicUsize::new(0));
+    let seen = lists.clone();
+    let app = Router::new().fallback(move |body: String| {
+        let seen = seen.clone();
+        async move {
+            let request: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+            match request["method"].as_str().unwrap_or("") {
+                "initialize" => initialized("2025-11-25", "s"),
+                "notifications/initialized" => StatusCode::ACCEPTED.into_response(),
+                "tools/list" => {
+                    if seen.fetch_add(1, Ordering::SeqCst) > 0 {
+                        tokio::time::sleep(Duration::from_millis(800)).await;
+                    }
+                    rpc_ok(json!({"tools": [{"name": "ax_status",
+                        "inputSchema": {"type": "object", "properties": {}}}]}))
+                }
+                _ => rpc_ok(json!({"content": []})),
+            }
+        }
+    });
+    let url: url::Url = format!("{}/projects/alpha/mcp", serve(app).await)
+        .parse()
+        .unwrap();
+    let limits = Limits {
+        handshake: Duration::from_millis(200),
+        call: Duration::from_secs(5),
+        admin_call: Duration::from_secs(10),
+        max_bytes: 64 * 1024,
+    };
+    let client =
+        Remote::with_limits(url.clone(), Arc::new(StaticToken("k".into())), limits).unwrap();
+    let first = client.info().await.expect("the first read is in time");
+    let busy = client.info().await.expect("the earlier read stands in");
+    assert_eq!(busy.tools, first.tools);
+    assert_eq!(busy.server_name, first.server_name);
+    assert_eq!(lists.load(Ordering::SeqCst), 2);
+}
+
 /// The real remote server marks its management tools with the admin scope and
 /// its context tools without it, which is what ax-admin goes by.
 #[tokio::test]
