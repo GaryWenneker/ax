@@ -7,6 +7,8 @@ Ax is open source under the [MIT license](https://github.com/GaryWenneker/ax/blo
 
 ## Check where a download was built
 
+![An archive downloaded, checked against SHA256SUMS and run](/screenshots/cli-download-by-hand.png)
+
 Every release archive carries a GitHub artifact attestation: signed build provenance that ties it to the [Release workflow](https://github.com/GaryWenneker/ax/blob/main/.github/workflows/release.yml) run and the `main` commit it was built from. Check one with the [GitHub CLI](https://cli.github.com/):
 
 ```bash
@@ -16,6 +18,8 @@ gh attestation verify ax-slim-linux-x64.tar.gz --repo GaryWenneker/ax
 The command fails for an archive that the Release workflow did not build, or that was changed afterwards. Releases published before attestations were added have none.
 
 ## Signatures per platform
+
+![install-slim.sh checking the archive it installs](/screenshots/cli-installer-run.png)
 
 | Platform | What a release carries | Checked by |
 |---|---|---|
@@ -32,6 +36,8 @@ Only the Release workflow attests and signs. It runs on GitHub Actions, on a com
 
 ### Without the GitHub CLI
 
+![install-slim.sh --help](/screenshots/cli-installer-help.png)
+
 Check the Sigstore signature that is published next to every archive, with [cosign](https://docs.sigstore.dev/cosign/system_config/installation/):
 
 ```bash
@@ -44,6 +50,8 @@ cosign verify-blob ax-slim-linux-x64.tar.gz \
 ```
 
 ## What the installers check
+
+![AX_VERIFY=require refuses an install it cannot check](/screenshots/cli-installer-verify.png)
 
 `install-slim.sh` and `install-slim.ps1` always check the download against the release's `SHA256SUMS`. The environment variable `AX_VERIFY` sets the signature check on top of that:
 
@@ -65,6 +73,8 @@ $env:AX_VERIFY = 'require'; irm https://getax.wenneker.io/install-slim.ps1 | iex
 
 ## Check a container image
 
+![ax mcp remote serve --help: what the container image runs](/screenshots/cli-help-mcp-remote-serve.png)
+
 The images on GHCR are signed by digest, so every tag of an image is covered:
 
 ```bash
@@ -76,6 +86,8 @@ cosign verify ghcr.io/garywenneker/ax-slim:latest \
 Images published before signing was added have no signature.
 
 ## Privacy policy
+
+![ax telemetry](/screenshots/cli-run-telemetry.png)
 
 This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
 
