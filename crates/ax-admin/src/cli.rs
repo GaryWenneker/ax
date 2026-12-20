@@ -44,6 +44,28 @@ pub enum Command {
     Version,
     /// Get and check the interface of this version, then stop (used by the update)
     Prepare,
+    /// Open this AX Admin at a public HTTPS address (a tunnel such as
+    /// Cloudflare Tunnel forwarding to the loopback port), behind a sign-in
+    #[command(subcommand)]
+    Public(PublicCommand),
+}
+
+#[derive(Subcommand, Debug, Clone)]
+pub enum PublicCommand {
+    /// Turn the public address on, or replace its access key. Prints the new
+    /// key once and signs out every browser. Restart AX Admin afterwards.
+    Enable {
+        /// The HTTPS address the tunnel serves, such as https://admin.example.com
+        #[arg(long)]
+        origin: String,
+        /// Write the key to this file (created private) instead of printing it
+        #[arg(long)]
+        key_file: Option<std::path::PathBuf>,
+    },
+    /// Turn the public address off and sign out every browser. Restart AX Admin afterwards.
+    Disable,
+    /// Show whether a public address is on (never the key)
+    Status,
 }
 
 /// The version of the admin interface in this program.
@@ -79,6 +101,63 @@ fn list_connections(program: &str) -> Result<(), String> {
         println!("{marker} {}\t{}\t{auth}", connection.name, connection.url);
     }
     Ok(())
+}
+
+fn public_command(program: &str, command: PublicCommand) -> Result<(), String> {
+    let home = home_dir()?;
+    match command {
+        PublicCommand::Enable { origin, key_file } => {
+            let enabled = crate::public::enable(&home, &origin)?;
+            match key_file {
+                Some(path) => {
+                    write_new_private(&path, format!("{}\n", enabled.key).as_bytes())?;
+                    println!("Public address on: {}", enabled.origin);
+                    println!(
+                        "The access key is in {} (only you can read it).",
+                        path.display()
+                    );
+                }
+                None => {
+                    println!("Public address on: {}", enabled.origin);
+                    println!("Access key (shown once): {}", enabled.key);
+                }
+            }
+            println!("Every browser was signed out. Restart {program} to use the address.");
+            Ok(())
+        }
+        PublicCommand::Disable => {
+            if crate::public::disable(&home)? {
+                println!("Public address off. Restart {program} to close it.");
+            } else {
+                println!("No public address was on.");
+            }
+            Ok(())
+        }
+        PublicCommand::Status => {
+            match crate::public::Public::load(&home)? {
+                Some(public) => println!("Public address on: {}", public.origin()),
+                None => println!("No public address. AX Admin answers on loopback only."),
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Writes a new file that only this user can read; an existing file is replaced.
+fn write_new_private(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    let _ = std::fs::remove_file(path);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(path)
+        .map_err(|e| format!("Cannot create {}: {e}", path.display()))?;
+    std::io::Write::write_all(&mut file, bytes)
+        .map_err(|e| format!("Cannot write {}: {e}", path.display()))
 }
 
 /// How long open requests may finish after Ctrl+C.
@@ -186,6 +265,7 @@ pub async fn run_with(options: Options, program: &str, ui: Ui, host: Host) -> Re
             Ok(())
         }
         Some(Command::Connections) => list_connections(program),
+        Some(Command::Public(command)) => public_command(program, command),
         None => {
             crate::diagnostics::init(options.verbose);
             let _awake = if crate::keep_awake::allowed_to_sleep(options.allow_sleep) {

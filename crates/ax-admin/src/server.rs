@@ -156,6 +156,9 @@ pub struct App {
     leftovers: Mutex<std::collections::HashSet<String>>,
     csrf: String,
     port: u16,
+    /// The public HTTPS address in front of the port, when one is turned on
+    /// (see `public`).
+    public: Option<Arc<crate::public::Public>>,
     /// Where local remote MCP servers announce themselves (see `discover`).
     runtime_dir: Option<PathBuf>,
     /// Output of servers started from here (`<home>/logs`).
@@ -275,6 +278,7 @@ impl App {
                 uuid::Uuid::new_v4().simple()
             ),
             port,
+            public: crate::public::Public::load(&home)?.map(Arc::new),
             runtime_dir: ax_utils::paths::remote_runtime_dir(),
             environments: crate::environments::Manager::new(
                 std::env::var_os("AX_ADMIN_ENVIRONMENTS_FILE")
@@ -383,17 +387,24 @@ async fn blocking<T: Send + 'static>(
         .map_err(internal)
 }
 
+fn forbidden(message: &str) -> Response {
+    let mut response = ApiError(StatusCode::FORBIDDEN, "forbidden", message.into()).into_response();
+    no_store(&mut response);
+    response
+}
+
 /// Rejects requests that do not come from this application's own page.
 async fn guard(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
     let headers = request.headers();
     let hosts = app.allowed_hosts();
     let host = headers.get(header::HOST).and_then(|v| v.to_str().ok());
-    let forbidden = |message: &str| {
-        let mut response =
-            ApiError(StatusCode::FORBIDDEN, "forbidden", message.into()).into_response();
-        no_store(&mut response);
-        response
-    };
+    let public = app
+        .public
+        .clone()
+        .filter(|public| host.is_some_and(|host| public.is_host(host)));
+    if let Some(public) = public {
+        return public_guard(&app, &public, request, next).await;
+    }
     if !host.is_some_and(|host| hosts.iter().any(|allowed| allowed == host)) {
         return forbidden("Request host is not allowed");
     }
@@ -407,6 +418,12 @@ async fn guard(State(app): State<Arc<App>>, request: Request, next: Next) -> Res
             return forbidden("Request origin is not allowed");
         }
     }
+    checked(&app, request, next).await
+}
+
+/// The request token check every change needs, then the request itself.
+async fn checked(app: &App, request: Request, next: Next) -> Response {
+    let headers = request.headers();
     if !matches!(*request.method(), Method::GET | Method::HEAD) {
         let token = headers
             .get(CSRF_HEADER)
@@ -419,6 +436,127 @@ async fn guard(State(app): State<Arc<App>>, request: Request, next: Next) -> Res
     }
     let mut response = next.run(request).await;
     no_store(&mut response);
+    response
+}
+
+/// Requests for the public address: the sign-in page and its form, and for a
+/// signed-in browser everything the loopback page may do.
+async fn public_guard(
+    app: &App,
+    public: &crate::public::Public,
+    request: Request,
+    next: Next,
+) -> Response {
+    let headers = request.headers();
+    if let Some(origin) = headers.get(header::ORIGIN) {
+        if origin.to_str().ok() != Some(public.origin()) {
+            return public_headers(forbidden("Request origin is not allowed"));
+        }
+    }
+    let token = headers
+        .get(header::COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(crate::public::cookie_value)
+        .unwrap_or("")
+        .to_owned();
+    let path = request.uri().path().to_owned();
+    let method = request.method().clone();
+    if path == "/api/public/login" && method == Method::POST {
+        return public_headers(public_sign_in(public, request).await);
+    }
+    if path == "/api/public/logout" && method == Method::POST {
+        // Same-origin only: an Origin header is required here.
+        if headers.get(header::ORIGIN).is_none() {
+            return public_headers(forbidden("Request origin is missing"));
+        }
+        public.sign_out(&token);
+        let mut response = Response::builder()
+            .status(StatusCode::SEE_OTHER)
+            .header(header::LOCATION, "/")
+            .body(Body::empty())
+            .unwrap_or_default();
+        set_cookie(&mut response, &crate::public::cleared_cookie());
+        return public_headers(response);
+    }
+    if !public.is_signed_in(&token) {
+        let response = if path.starts_with("/api/") {
+            ApiError(
+                StatusCode::UNAUTHORIZED,
+                "sign_in_required",
+                "Sign in at the public address first".into(),
+            )
+            .into_response()
+        } else if matches!(method, Method::GET | Method::HEAD) {
+            login_response(StatusCode::OK, None)
+        } else {
+            StatusCode::METHOD_NOT_ALLOWED.into_response()
+        };
+        return public_headers(response);
+    }
+    public_headers(checked(app, request, next).await)
+}
+
+async fn public_sign_in(public: &crate::public::Public, request: Request) -> Response {
+    // A form post from the sign-in page always names its origin.
+    if request.headers().get(header::ORIGIN).is_none() {
+        return forbidden("Request origin is missing");
+    }
+    let Ok(body) = axum::body::to_bytes(request.into_body(), 4096).await else {
+        return login_response(StatusCode::BAD_REQUEST, Some("The form could not be read."));
+    };
+    let key = url::form_urlencoded::parse(&body)
+        .find(|(name, _)| name == "key")
+        .map(|(_, value)| value.into_owned())
+        .unwrap_or_default();
+    match public.sign_in(&key) {
+        crate::public::SignIn::Ok(token) => {
+            let mut response = Response::builder()
+                .status(StatusCode::SEE_OTHER)
+                .header(header::LOCATION, "/")
+                .body(Body::empty())
+                .unwrap_or_default();
+            set_cookie(&mut response, &crate::public::session_cookie(&token));
+            response
+        }
+        crate::public::SignIn::Wrong => {
+            login_response(StatusCode::UNAUTHORIZED, Some("That key is not right."))
+        }
+        crate::public::SignIn::Paused => login_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            Some("Too many wrong keys. Try again in ten minutes."),
+        ),
+    }
+}
+
+fn login_response(status: StatusCode, message: Option<&str>) -> Response {
+    (
+        status,
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        crate::public::login_page(message),
+    )
+        .into_response()
+}
+
+fn set_cookie(response: &mut Response, value: &str) {
+    if let Ok(value) = HeaderValue::from_str(value) {
+        response.headers_mut().append(header::SET_COOKIE, value);
+    }
+}
+
+/// What every answer at the public address carries: never cached, never
+/// framed, no referrer.
+fn public_headers(mut response: Response) -> Response {
+    no_store(&mut response);
+    let headers = response.headers_mut();
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(
+        header::STRICT_TRANSPORT_SECURITY,
+        HeaderValue::from_static("max-age=31536000"),
+    );
     response
 }
 
