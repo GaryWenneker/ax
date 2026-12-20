@@ -5583,7 +5583,7 @@ pub enum IntelCommands {
         )]
         origin: Option<String>,
     },
-    /// Durable facts from every agent's session-state folders (checkpoints, plans, notes) as proposals
+    /// Durable facts from every agent's session-state folders (checkpoints, plans, notes, memories) as proposals
     ScanSessions {
         #[arg(
             long,

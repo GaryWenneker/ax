@@ -170,7 +170,7 @@ Besides their turns, agents keep what they learned in files of their own. ax rea
 | Cursor | `~/.cursor/plans/*.md` |
 | VS Code Copilot Chat | the memory tool's notes per workspace (`workspaceStorage/<id>/GitHub.copilot-chat/memory-tool/memories/*.md`) |
 | Gemini CLI | the `Gemini Added Memories` of `~/.gemini/GEMINI.md` |
-| Codex | keeps no such files |
+| Codex | what its memory pipeline took from each thread (`stage1_outputs` in `~/.codex/memories_<n>.sqlite`, one fact per thread; the thread's folder comes from `threads.cwd` in `~/.codex/state_<n>.sqlite`) and the Markdown under `~/.codex/memories/` (machine-wide). The databases are opened read-only; one whose log holds changes is copied first |
 
 From checkpoints and plans only list lines of durable sections (technical details, decisions, conventions, lessons, notes) count, and only lines that read like a lasting fact (`always`, `never`, `must`, `because`, a fix or a root cause). Left out: pull request and ticket status, to-dos and next steps, anything time-bound (`today`, `currently`), lines that read like a secret, and code or path lists.
 
