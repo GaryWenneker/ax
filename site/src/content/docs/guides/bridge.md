@@ -125,7 +125,7 @@ When an agent accepts a task from a session, ax starts a durable task (`ax_durab
 
 ## Two machines: export and import
 
-`export` writes the store, or part of it, in exactly the v1 folder format: `mailbox/messages`, `mailbox/receipts`, `mailbox/attachments`, `mailbox/agents.json`, the protocol's schemas and an empty `findings/findings.json`, so the v1 validator (`node protocol/validate.cjs <folder>`) accepts it. `--since <seq>` takes the messages after that number and `--thread <id>` one thread; both add the messages they reply to or approve, so a part still validates on its own. Each sender's `sequence` is numbered again from 0. A target ending in `.zip` is written as a zip; a folder target must be new or empty. On the other machine, `ax bridge import` reads it and skips what it already has.
+`export` writes the store, or part of it, in exactly the v1 folder format: `mailbox/messages`, `mailbox/receipts`, `mailbox/attachments`, `mailbox/agents.json`, the protocol's schemas and an empty `findings/findings.json`, so the v1 validator (`node protocol/validate.cjs <folder>`) accepts it. `--since <seq>` takes the messages after that number and `--thread <id>` one thread; both add the messages they reply to or approve, so a part still validates on its own. Each sender's `sequence` is numbered again from 0. A target ending in `.zip` is written as a zip, empty folders such as `mailbox/receipts` included; a folder target must be new or empty. On the other machine, `ax bridge import` reads it and skips what it already has.
 
 ![ax bridge export: everything as a zip, and thread T-001 as a folder](/screenshots/cli-bridge-export.png)
 

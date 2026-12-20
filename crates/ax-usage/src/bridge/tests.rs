@@ -755,3 +755,23 @@ async fn a_question_without_a_thread_opens_its_own() {
         "inReplyTo": asked["messageId"], "payload": {"answer": "7081"}})).await;
     assert_eq!(answer["threadId"], asked["threadId"]);
 }
+
+#[tokio::test]
+async fn a_zip_export_without_receipts_keeps_the_receipts_folder() {
+    let _env = UsageDbEnv::new().await;
+    let pool = open_pool().await.unwrap();
+    send(&pool, "copilot", request("claude", "Unread")).await;
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("out.zip");
+    ops::run(&pool, "export", &json!({"target": target.display().to_string()}), &who("claude"), None)
+        .await
+        .unwrap();
+    let unpacked = dir.path().join("unpacked");
+    zip::ZipArchive::new(std::fs::File::open(&target).unwrap())
+        .unwrap()
+        .extract(&unpacked)
+        .unwrap();
+    assert!(unpacked.join("mailbox/receipts").is_dir(), "no receipts folder in the zip");
+    assert_eq!(check_export(&unpacked), 1);
+    run_v1_validator(&unpacked);
+}
