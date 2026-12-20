@@ -38,7 +38,7 @@ When the calling agent has unread messages, every `ax_preflight` (and `ax prefli
 
 ## Send
 
-`send` builds the v1 envelope for you: the message id from your agent and the time, the thread from the payload's `task_id` or `finding_id` (or from the message you reply to), the project you are in, and attachments copied with their sha256 (at most 20 MB each). A `task.request` without a `task_id` gets the next free `T-NNN`. Nothing is stored when a check fails.
+`send` builds the v1 envelope for you: the message id from your agent and the time, the thread from the payload's `task_id` or `finding_id` (or from the message you reply to; a question, shared context or hello that has neither opens a thread named after itself), the project you are in, and attachments copied with their sha256 (at most 20 MB each). A `task.request` without a `task_id` gets the next free `T-NNN`. A task step (`task.accept`, `task.progress`, `task.result`, `task.fail`, `task.decline`, `task.cancel`) is refused until the store holds the `task.request` of its task: import or pull the request first. Nothing is stored when a check fails.
 
 ![ax bridge send: a task accepted, then its result with evidence and an attachment](/screenshots/cli-bridge-send.png)
 
@@ -125,7 +125,7 @@ When an agent accepts a task from a session, ax starts a durable task (`ax_durab
 
 ## Two machines: export and import
 
-`export` writes the store, or part of it, in exactly the v1 folder format: `mailbox/messages`, `mailbox/receipts`, `mailbox/attachments`, `mailbox/agents.json`, the protocol's schemas and an empty `findings/findings.json`, so the v1 validator (`node protocol/validate.cjs <folder>`) accepts it. `--since <seq>` takes the messages after that number and `--thread <id>` one thread; both add the messages they reply to or approve, so a part still validates on its own. Each sender's `sequence` is numbered again from 0. A target ending in `.zip` is written as a zip; a folder target must be new or empty. On the other machine, `ax bridge import` reads it and skips what it already has.
+`export` writes the store, or part of it, in exactly the v1 folder format: `mailbox/messages`, `mailbox/receipts`, `mailbox/attachments`, `mailbox/agents.json`, the protocol's schemas and an empty `findings/findings.json`, so the v1 validator (`node protocol/validate.cjs <folder>`) accepts it. `--since <seq>` takes the messages after that number and `--thread <id>` one thread; both add the messages they reply to or approve, so a part still validates on its own. Each sender's `sequence` is numbered again from 0. A target ending in `.zip` is written as a zip, empty folders such as `mailbox/receipts` included; a folder target must be new or empty. On the other machine, `ax bridge import` reads it and skips what it already has.
 
 ![ax bridge export: everything as a zip, and thread T-001 as a folder](/screenshots/cli-bridge-export.png)
 

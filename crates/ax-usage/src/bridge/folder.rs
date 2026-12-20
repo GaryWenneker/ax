@@ -317,14 +317,16 @@ fn write_zip(dir: &Path, target: &Path) -> Result<(), String> {
     let file = std::fs::File::create(target).map_err(|e| io(target, e))?;
     let mut zip = zip::ZipWriter::new(file);
     let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-    let mut files: Vec<PathBuf> = walkdir::WalkDir::new(dir)
+    // Folders too: an empty `mailbox/receipts` must survive the zip, or the v1
+    // validator stops on the missing folder.
+    let mut entries: Vec<(PathBuf, bool)> = walkdir::WalkDir::new(dir)
+        .min_depth(1)
         .into_iter()
         .filter_map(Result::ok)
-        .filter(|e| e.file_type().is_file())
-        .map(|e| e.into_path())
+        .map(|e| (e.path().to_path_buf(), e.file_type().is_dir()))
         .collect();
-    files.sort();
-    for path in files {
+    entries.sort();
+    for (path, is_dir) in entries {
         let rel = path
             .strip_prefix(dir)
             .map_err(|e| e.to_string())?
@@ -332,6 +334,10 @@ fn write_zip(dir: &Path, target: &Path) -> Result<(), String> {
             .map(|c| c.as_os_str().to_string_lossy().into_owned())
             .collect::<Vec<_>>()
             .join("/");
+        if is_dir {
+            zip.add_directory(rel, options).map_err(|e| e.to_string())?;
+            continue;
+        }
         zip.start_file(rel, options).map_err(|e| e.to_string())?;
         let bytes = std::fs::read(&path).map_err(|e| io(&path, e))?;
         zip.write_all(&bytes).map_err(|e| io(target, e))?;

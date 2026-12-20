@@ -210,7 +210,7 @@ async fn invalid_messages_are_refused_before_anything_is_written() {
     let err = ops::run(
         &pool,
         "send",
-        &json!({"to": "claude", "type": "context.share", "payload": {"summary": "s"}}),
+        &json!({"to": "claude", "type": "task.cancel", "payload": {"reason": "s"}}),
         &who("copilot"),
         None,
     )
@@ -715,4 +715,92 @@ async fn a_real_v1_mailbox_round_trips_when_one_is_given() {
     check_export(&export);
     run_v1_validator(&export);
     println!("{}\n{}", out["text"], done["text"]);
+}
+
+#[tokio::test]
+async fn a_task_step_needs_the_request_of_its_task() {
+    let _env = UsageDbEnv::new().await;
+    let pool = open_pool().await.unwrap();
+    // An accept for a task nobody requested is refused, and nothing is written.
+    let orphan = json!({"to": "claude", "type": "task.accept",
+        "payload": {"task_id": "T-900", "plan": "p"}});
+    let err = ops::run(&pool, "send", &orphan, &who("copilot"), None)
+        .await
+        .unwrap_err();
+    assert!(err.contains("no task.request"), "{err}");
+    let tasks = ops::task_states(&pool).await.unwrap();
+    assert!(tasks.is_empty(), "{tasks:?}");
+
+    // Once the request is there, the same steps go through.
+    let req = send(&pool, "claude", request("copilot", "Real")).await;
+    let task = req["taskId"].as_str().unwrap();
+    send(
+        &pool,
+        "copilot",
+        json!({"to": "claude", "type": "task.accept",
+        "payload": {"task_id": task, "plan": "p"}}),
+    )
+    .await;
+    send(
+        &pool,
+        "copilot",
+        json!({"to": "claude", "type": "task.progress",
+        "thread": task, "payload": {"task_id": task, "summary": "half"}}),
+    )
+    .await;
+    let tasks = ops::task_states(&pool).await.unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0]["state"], "in-progress");
+}
+
+#[tokio::test]
+async fn a_question_without_a_thread_opens_its_own() {
+    let _env = UsageDbEnv::new().await;
+    let pool = open_pool().await.unwrap();
+    let asked = send(
+        &pool,
+        "copilot",
+        json!({"to": "claude", "type": "question.ask",
+        "payload": {"question": "Which port?"}}),
+    )
+    .await;
+    assert_eq!(asked["threadId"], asked["messageId"]);
+    // The answer joins it through inReplyTo.
+    let answer = send(
+        &pool,
+        "claude",
+        json!({"to": "copilot", "type": "question.answer",
+        "inReplyTo": asked["messageId"], "payload": {"answer": "7081"}}),
+    )
+    .await;
+    assert_eq!(answer["threadId"], asked["threadId"]);
+}
+
+#[tokio::test]
+async fn a_zip_export_without_receipts_keeps_the_receipts_folder() {
+    let _env = UsageDbEnv::new().await;
+    let pool = open_pool().await.unwrap();
+    send(&pool, "copilot", request("claude", "Unread")).await;
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("out.zip");
+    ops::run(
+        &pool,
+        "export",
+        &json!({"target": target.display().to_string()}),
+        &who("claude"),
+        None,
+    )
+    .await
+    .unwrap();
+    let unpacked = dir.path().join("unpacked");
+    zip::ZipArchive::new(std::fs::File::open(&target).unwrap())
+        .unwrap()
+        .extract(&unpacked)
+        .unwrap();
+    assert!(
+        unpacked.join("mailbox/receipts").is_dir(),
+        "no receipts folder in the zip"
+    );
+    assert_eq!(check_export(&unpacked), 1);
+    run_v1_validator(&unpacked);
 }
