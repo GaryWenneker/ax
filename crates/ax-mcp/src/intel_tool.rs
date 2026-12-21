@@ -809,6 +809,25 @@ pub async fn intel_call(
             let block = intel::format_earlier_work(&work, &decisions, intel::EARLIER_WORK_BUDGET_CHARS);
             Ok(json!({ "text": block, "block": block, "work": work }))
         }
+        "resume" => {
+            // Where work was left: for the branch named, or the one checked out.
+            let named = text(params, "branch");
+            let branch = if named.trim().is_empty() {
+                intel::current_branch(root).unwrap_or_default()
+            } else {
+                named.trim().to_string()
+            };
+            let files = intel::changed_files(root);
+            let session = text(params, "session");
+            let limit = params.get("limit").and_then(Value::as_u64).unwrap_or(5).clamp(1, 10) as usize;
+            let now_ms = intel::now_ms();
+            let Some(resume) = intel::resume(root, &branch, &files, &session, limit, now_ms)
+            else {
+                return Ok(json!({ "text": "No earlier session of this project in the last 14 days.", "block": "" }));
+            };
+            let block = intel::format_resume(&resume, intel::RESUME_BUDGET_CHARS * 2);
+            Ok(json!({ "text": block, "block": block, "resume": resume }))
+        }
         "proposals" => {
             let status = text(params, "status");
             let origin = text(params, "origin");
@@ -936,7 +955,7 @@ pub async fn intel_call(
             Ok(out)
         }
         other => Err(format!(
-            "unknown action {other}: overview, topic, turns, earlier_work, proposals, propose, accept, dismiss, edit, dedupe or import_host"
+            "unknown action {other}: overview, topic, turns, earlier_work, resume, proposals, propose, accept, dismiss, edit, dedupe or import_host"
         )),
     }
 }

@@ -52,6 +52,38 @@ Each phase is its own pull request, so its effect can be measured.
 
 Still to do in phase 1: files for turns that end through MCP or the CLI, the full prompt in the session registry, a session id on every logged call, and a store of their own for test runs.
 
+### Phase 3, first part: how a new chat starts (approved 2026-12-21, "Ja en bouw")
+
+The owner asked whether preflight or more tools could give a new chat good memory at once, approved the answer and asked for it in one change, with the lessons of the comparison below.
+
+1. Every kept turn names the git branch it worked on.
+2. The first preflight of a chat gets `where_you_left_off`, once: the latest sessions of the project with how each ended, the ones on the checked-out branch or on the files changed now first, and the index of the project notes. It does not depend on the prompt.
+3. `ax intel resume` and `ax_intel action=resume` give the same at any time, for any branch.
+4. A short prompt that fits two or more topics equally gets `which_topic`, which names them.
+5. A hedged suggestion ("misschien moet je…") is no directive.
+
+Found already built, so not built again: memory recall in preflight already searches by words and by meaning together (`recall_scoped`), and already leaves the automatic `graph_diff`, `file_change` and turn rows out (`is_injectable`). The turns of Earlier work are still matched on shared words only.
+
+### What Claude's own memory does differently
+
+Read on 2026-12-21 in the Help Center (https://support.claude.com/en/articles/11817273) and in how the Claude app works with memory.
+
+| | Claude's memory | ax on 2026-12-21 |
+|---|---|---|
+| What is kept | What the person said and will still matter in a month; a passing remark is not kept | Every turn, every graph and file change; 103 curated memories among 451,482 |
+| When it is decided | After the turn, with the whole exchange in view | At turn end, by a list of phrases ("je moet", "always") |
+| Shape | A few small files per subject, each with one line that says what it holds | Rows in the vault, plus topic notes with a one-line index (`MEMORY.md`) |
+| What a new chat sees | The index of all files, always; it opens a file when the question is about the person's own world | The prompt's matches only; no index, nothing of the last session |
+| A correction | Rewrites the line in place and keeps the old value as history; "forget" removes it | A new line is appended; the old line stays; a correction is not recognised |
+| How to behave | A separate list of preferences, applied to every reply | Rules; a correction of behaviour does not reach them |
+| When it is used | Only when it changes the answer; never to show that something is remembered | A relevance threshold on words and topics |
+
+Taken from it:
+
+- In this change: the notes index for a new chat (point 2), and no rule from a hedged remark (point 5).
+- Phase 2: a correction rewrites the line it corrects and keeps the old value as history, instead of adding a line beside it; what is kept of a turn is decided after the turn from the whole exchange, not from a phrase; a correction of how the agent works becomes a preference that goes with every preflight.
+- Phase 6: a kept line must still matter in a month; the change log leaves the vault.
+
 ## Tests
 
 Every phase is tested by replaying the owner's own sessions against the preflight before and after the change. A case is one correction: the request, the state of the session at that moment, and what the owner corrected. A case passes when the agent gets the rule or the lesson that would have prevented the correction. A second set, turns without a correction, must not get worse. The replay writes to a store of its own.

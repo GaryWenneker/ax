@@ -137,6 +137,10 @@ pub async fn run_intel(command: IntelCommands, json: bool) -> Result<(), String>
             false,
         ),
         C::Earlier { prompt } => (json!({ "action": "earlier_work", "prompt": prompt }), true),
+        C::Resume { branch, limit } => (
+            json!({ "action": "resume", "branch": branch.unwrap_or_default(), "limit": limit.unwrap_or(5) }),
+            true,
+        ),
         C::Proposals { status, origin } => (
             json!({ "action": "proposals", "status": status.unwrap_or_else(|| "pending".into()), "origin": origin.unwrap_or_default() }),
             false,

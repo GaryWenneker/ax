@@ -988,6 +988,7 @@
               "topic",
               "turns",
               "earlier_work",
+              "resume",
               "proposals",
               "scan_sessions",
               "propose",
@@ -1005,6 +1006,10 @@
             "type": "boolean"
           },
           "body": {
+            "type": "string"
+          },
+          "branch": {
+            "description": "resume: a branch other than the one checked out",
             "type": "string"
           },
           "dir": {
