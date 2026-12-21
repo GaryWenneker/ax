@@ -1231,7 +1231,7 @@ The first admin key is made this way. Once you are connected with it, further ke
 
 ## Updating
 
-AX Admin checks once every six hours whether a newer ax release exists. It asks the same places as the installers: `getax.wenneker.io/releases/latest.txt`, then the latest release on GitHub. Proxies come from `HTTPS_PROXY` and `HTTP_PROXY`, as for other ax downloads. Offline, or behind a firewall that blocks both, it shows nothing and tries again after an hour. Pre-releases are never offered. `AX_NO_UPDATE_CHECK=1` turns the check off.
+AX Admin checks once every six hours whether a newer ax release exists. It asks the same places as the installers, the latest release on GitHub and `getax.wenneker.io/releases/latest.txt`, and takes the newer answer, so a pointer that has not moved yet does not hide a release. Proxies come from `HTTPS_PROXY` and `HTTP_PROXY`, as for other ax downloads. Offline, or behind a firewall that blocks both, it shows nothing and tries again after an hour. Pre-releases are never offered. `AX_NO_UPDATE_CHECK=1` turns the check off.
 
 ![Settings > Chat style](/screenshots/ax-admin-page-system-settings-section-chat-style.png)
 
