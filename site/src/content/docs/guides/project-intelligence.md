@@ -37,9 +37,9 @@ All files are append-only JSON lines or plain Markdown. A newer line for the sam
 Asked: Fix the ledger total that was off by one cent. Result: The ledger total is right again: rounding happens once, in Money::from_cents. Changed 2 file(s): src/money.rs, src/ledger.rs. Commits: 3f2a9c1e Round money once, at the edge.
 ```
 
-**A turn is one turn of one chat.** An IDE hook numbers the turns of each chat from 1, so ax tells a turn apart by its session and its id together. The first turn of every chat is its own turn, in the list of turns, in Earlier work and for the answer model's summary.
-
-**Who asked.** A request is kept up to 4000 characters, an outcome up to 1200. When the request did not come from you, the line says who sent it in `speaker`:
+- **A turn is one turn of one chat.** An IDE hook numbers the turns of each chat from 1, so ax tells a turn apart by its session and its id together. The first turn of every chat is its own turn, in the list of turns, in Earlier work and for the answer model's summary.
+- **How much is kept.** A request up to 4000 characters, an outcome up to 1200.
+- **Who asked.** When the request did not come from you, the line says who sent it in `speaker` (the table below). A turn with a `speaker` never adds a directive to the topic notes: "from now on…" in a message another agent sent is that agent's plan, not your convention.
 
 | `speaker` | The request was |
 |---|---|
@@ -48,8 +48,6 @@ Asked: Fix the ledger total that was off by one cent. Result: The ledger total i
 | `Agent report` | another agent's message |
 | `Coordinator` | a coordinator session's own note, with no words of yours in it |
 | `Wake` | a wake message with no human message in it |
-
-A turn with a `speaker` never adds a directive to the topic notes: "from now on…" in a message another agent sent is that agent's plan, not your convention.
 
 **With the local answer model.** When an [answer model](/guides/semantic-search/) is active, ax starts `ax intel summarize` in the background after the turn. It never makes the turn wait. The model writes a better 1-3 sentence summary and proposes at most two memories. Set `AX_INTEL_MODEL_SUMMARY=0` to switch this off.
 
@@ -118,7 +116,8 @@ Artifacts:
 </ax_section>
 ```
 
-Two kinds of turns are left out of the section. A turn whose request only reports that something finished (`Task update`, `Agent report`) names no topic. A request of 40 characters or more that is asked again word for word, as a test run does with its questions, counts once: its newest turn. A short request such as "go on" is different work every time and is kept.
+- **Left out: notifications.** A turn whose request only reports that something finished (`Task update`, `Agent report`) names no topic.
+- **Counted once: a repeated request.** A request of 40 characters or more that is asked again word for word, as a test run does with its questions, counts once: its newest turn. A short request such as "go on" is different work every time and is kept.
 
 Each turn names its session by name and id, so the agent (or you in AX Admin) can open that chat. Later turns of the same session do not get the block again while it is unchanged: they get one line saying it is already in the context. A changed block (a new turn, artifact or decision) is shown in full again.
 
