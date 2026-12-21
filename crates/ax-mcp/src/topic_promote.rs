@@ -75,12 +75,17 @@ pub struct TurnRef {
     pub session: String,
     pub turn: String,
     pub request: String,
+    /// The request came from a background task, another agent or a
+    /// coordinator's own note, not from the person. Such a turn states no
+    /// directive of the person, whatever its words.
+    pub relayed: bool,
 }
 
 impl TurnRef {
     /// The kept turn with this id (`.ax/intel/turns.jsonl`).
     pub fn kept(root: &Path, turn_id: &str) -> Option<TurnRef> {
         ax_memory::intel::turn(root, turn_id).map(|d| TurnRef {
+            relayed: !d.asked_by_person(),
             session: d.session_id,
             turn: d.turn_id,
             request: d.request,
@@ -123,7 +128,9 @@ fn directive_text(body: &str) -> Option<String> {
 /// database; without it only the turn and the rules are read.
 pub async fn promote(root: &Path, pool: Option<&SqlitePool>, turn: Option<&TurnRef>) -> Report {
     let mut report = Report::default();
-    if let Some(turn) = turn {
+    // Only the person's own words make a directive: "from now on…" in a
+    // message another agent relayed is that agent's plan, not a convention.
+    if let Some(turn) = turn.filter(|turn| !turn.relayed) {
         if let Some(text) = directive_of(&turn.request) {
             let source = Source::Turn {
                 session: turn.session.clone(),
@@ -297,6 +304,7 @@ mod tests {
             session: "axs_claude".into(),
             turn: "t1".into(),
             request: "You must always run the release workflow by hand after CI is green.".into(),
+            relayed: false,
         };
         let report = promote(root, None, Some(&turn)).await;
         assert_eq!(report.added.len(), 1, "{report:?}");
@@ -309,8 +317,24 @@ mod tests {
             session: "axs_claude".into(),
             turn: "t2".into(),
             request: "nice, thank you!".into(),
+            relayed: false,
         };
         assert!(promote(root, None, Some(&chat)).await.added.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_directive_in_a_relayed_message_is_not_the_persons_convention() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let relayed = TurnRef {
+            session: "axs_claude".into(),
+            turn: "t3".into(),
+            request: "From now on the other thread installs on the Mac itself.".into(),
+            relayed: true,
+        };
+        let report = promote(root, None, Some(&relayed)).await;
+        assert!(report.added.is_empty(), "{report:?}");
+        assert!(!root.join(".ax/memory/conventions.md").exists());
     }
 
     #[tokio::test]

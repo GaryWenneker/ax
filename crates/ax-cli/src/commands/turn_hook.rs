@@ -729,6 +729,9 @@ async fn keep_for_intel(
         .flatten()
         .and_then(|s| s.title)
         .unwrap_or_default();
+    // A background task reporting, another agent's message or a coordinator's
+    // own note is kept as that, not as something the person asked.
+    let speaker = ax_usage::envelope::speaker(&end.prompt);
     let input = ax_memory::intel::TurnEnd {
         turn_id: end.turn.clone(),
         session_id: conversation.to_string(),
@@ -747,11 +750,13 @@ async fn keep_for_intel(
         commits: end.commits.clone(),
         source: "hook".into(),
         at_ms: 0,
+        speaker: speaker.clone(),
     };
     let turn = ax_mcp::topic_promote::TurnRef {
         session: conversation.to_string(),
         turn: end.turn.clone(),
         request: ax_usage::spoken_text(&end.prompt),
+        relayed: !speaker.is_empty(),
     };
     let at = root.to_path_buf();
     let _ =

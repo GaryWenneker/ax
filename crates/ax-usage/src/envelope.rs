@@ -40,6 +40,10 @@ pub struct Unwrapped {
     pub text: String,
     /// The envelope it came in, when it came in one.
     pub kind: Option<EnvelopeKind>,
+    /// Whether `text` is what a person said: a plain message, the person's
+    /// own words inside a wake or a relay, or a continued conversation. A
+    /// task notification, an agent's report and a coordinator's own note are not.
+    pub human: bool,
 }
 
 /// Inner text of every `<tag …>…</tag>` whose opening tag holds `attr`.
@@ -151,9 +155,11 @@ pub fn unwrap(message: &str) -> Unwrapped {
             }
         }
     }
+    let mut human = true;
     let (body, kind) = if text.starts_with("This session is being continued") {
         (continued_text(text), Some(EnvelopeKind::Continued))
     } else if starts_with_tag(text, "task-notification") {
+        human = false;
         let summary = elements(text, "summary", None);
         let status = elements(text, "status", None);
         let said = summary
@@ -163,6 +169,7 @@ pub fn unwrap(message: &str) -> Unwrapped {
             .unwrap_or_default();
         (said, Some(EnvelopeKind::TaskUpdate))
     } else if starts_with_tag(text, "agent-message") {
+        human = false;
         let inner = elements(text, "agent-message", None)
             .first()
             .copied()
@@ -172,13 +179,19 @@ pub fn unwrap(message: &str) -> Unwrapped {
             Some(EnvelopeKind::AgentReport),
         )
     } else if starts_with_tag(text, "wake") {
-        let human = elements(text, "message", Some("from=\"human\""));
+        let said = elements(text, "message", Some("from=\"human\""));
         let any = elements(text, "message", None);
-        let picked = if human.is_empty() { any } else { human };
+        let picked = if said.is_empty() {
+            human = false;
+            any
+        } else {
+            said
+        };
         (picked.join("\n"), Some(EnvelopeKind::Wake))
     } else if starts_with_tag(text, "relay") {
         let cited = elements(text, "cited", Some("author=\"user\""));
         let picked = if cited.is_empty() {
+            human = false;
             elements(text, "note", None)
         } else {
             cited
@@ -191,7 +204,22 @@ pub fn unwrap(message: &str) -> Unwrapped {
     Unwrapped {
         text: tidy(&without_leading_urls(&spoken)),
         kind,
+        human,
     }
+}
+
+/// Who sent a message when it was not the person: the envelope's label
+/// (`Task update`, `Agent report`, `Coordinator`, `Wake`). Empty when the
+/// message is the person's own words, with or without an envelope.
+pub fn speaker(message: &str) -> String {
+    let u = unwrap(message);
+    if u.human {
+        return String::new();
+    }
+    u.kind
+        .map(EnvelopeKind::label)
+        .unwrap_or("Agent")
+        .to_string()
 }
 
 /// A one-line title from a message: the first line of its human content, cut at a
@@ -240,6 +268,7 @@ mod tests {
     fn a_relay_is_the_cited_user_message() {
         let u = unwrap(RELAY);
         assert_eq!(u.kind, Some(EnvelopeKind::Coordinator));
+        assert!(u.human, "the cited user message is the person speaking");
         assert_eq!(
             u.text,
             "als ik aan de scrollbar sleep aan de rechterzijde, dan blijft die niet plakken aan mijn cursor.\ndus als ik helemaal naar beneden sleep, dan blijft ie uiteindelijk ergens."
@@ -266,6 +295,7 @@ mod tests {
             u.text,
             "Your last turn ended as failed. Please pick the work back up."
         );
+        assert!(!u.human, "a coordinator's own note is not the person");
     }
 
     #[test]
@@ -278,6 +308,7 @@ mod tests {
         let u = unwrap(msg);
         assert_eq!(u.kind, Some(EnvelopeKind::Wake));
         assert_eq!(u.text, "Geef ze gezipt aan mij hier");
+        assert!(u.human);
     }
 
     #[test]
@@ -348,5 +379,27 @@ mod tests {
         );
         assert_eq!(unwrap("Why does <div> wrap?").text, "Why does <div> wrap?");
         assert_eq!(unwrap("Fix it").kind, None);
+    }
+
+    #[test]
+    fn a_plain_message_is_human_and_a_notification_or_report_is_not() {
+        assert!(unwrap("de grafiek doet het nog steeds niet").human);
+        let note = "<task-notification><summary>Background command \"Build\" completed (exit code 0)</summary></task-notification>";
+        let u = unwrap(note);
+        assert_eq!(u.kind, Some(EnvelopeKind::TaskUpdate));
+        assert!(!u.human);
+        let report =
+            "<agent-message from=\"validator\">Round 9 passed. Details follow.</agent-message>";
+        let u = unwrap(report);
+        assert_eq!(u.kind, Some(EnvelopeKind::AgentReport));
+        assert!(!u.human);
+        assert_eq!(speaker(report), "Agent report");
+        assert_eq!(speaker(note), "Task update");
+        assert_eq!(speaker("Fix it"), "");
+        assert_eq!(
+            speaker(RELAY),
+            "",
+            "a relay that cites the user is the user"
+        );
     }
 }

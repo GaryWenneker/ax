@@ -771,6 +771,7 @@ pub async fn turn_finish(
             commits: commits.clone(),
             source: "cli".into(),
             at_ms: now_ms(),
+            speaker: crate::envelope::speaker(&snap.prompt),
         },
     );
 
