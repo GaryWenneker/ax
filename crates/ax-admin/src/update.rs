@@ -1,8 +1,8 @@
 //! Release check and one-click update for AX Admin and the ax beside it.
 //!
 //! The check asks the same places as the installers and `ax upgrade --check`:
-//! `getax.wenneker.io/releases/latest.txt` first, then the latest-release page
-//! on GitHub. The answer is kept for six hours (in memory and in
+//! the latest-release page on GitHub and `getax.wenneker.io/releases/latest.txt`,
+//! and takes the newer answer. The answer is kept for six hours (in memory and in
 //! `<home>/update-check.json`); a failed check is tried again after an hour.
 //! An offline computer simply sees no update: nothing here ever fails a page.
 //!
@@ -145,34 +145,61 @@ fn http_client(timeout: Duration) -> Result<reqwest::Client, String> {
         .map_err(|e| e.to_string())
 }
 
-/// The newest release: the website's pointer, else GitHub's latest-release page.
+/// The newer of two release versions; one that is no release does not count.
+pub fn newest_release(a: Option<&str>, b: Option<&str>) -> Option<String> {
+    let parsed = |v: Option<&str>| v.and_then(parse_release);
+    let best = match (parsed(a), parsed(b)) {
+        (Some(a), Some(b)) => a.max(b),
+        (Some(v), None) | (None, Some(v)) => v,
+        (None, None) => return None,
+    };
+    Some(format!("{}.{}.{}", best.0, best.1, best.2))
+}
+
+/// The newest release: the newer of GitHub's latest-release page and the
+/// website's pointer. GitHub names a release once all its programs are
+/// published. The pointer moves later, by a pull request, and can stay behind
+/// (it did for a day when a documentation test stopped that pull request), so
+/// it alone would hide a release the installers already install. Either
+/// answer is enough; both must fail for an error.
 pub async fn resolve_latest(latest_url: &str, github_url: &str) -> Result<String, String> {
     let client = http_client(CHECK_TIMEOUT)?;
     let mut errors = Vec::new();
-    match client.get(latest_url).send().await {
-        Ok(response) if response.status().is_success() => {
-            let text = response.text().await.unwrap_or_default();
-            match parse_release(&text) {
-                Some((a, b, c)) => return Ok(format!("{a}.{b}.{c}")),
-                None => errors.push(format!("{latest_url} holds no release version")),
-            }
-        }
-        Ok(response) => errors.push(format!("{latest_url} answered {}", response.status())),
-        Err(e) => errors.push(format!("{latest_url}: {e}")),
-    }
-    match client.get(github_url).send().await {
+    let github = match client.get(github_url).send().await {
         Ok(response) => {
             let path = response.url().path().to_owned();
-            if let Some(tag) = path.rsplit_once("/releases/tag/").map(|(_, tag)| tag) {
-                if let Some((a, b, c)) = parse_release(tag) {
-                    return Ok(format!("{a}.{b}.{c}"));
-                }
+            let tag = path
+                .rsplit_once("/releases/tag/")
+                .map(|(_, tag)| tag.to_owned())
+                .filter(|tag| parse_release(tag).is_some());
+            if tag.is_none() {
+                errors.push(format!("{github_url} named no release"));
             }
-            errors.push(format!("{github_url} named no release"));
+            tag
         }
-        Err(e) => errors.push(format!("{github_url}: {e}")),
-    }
-    Err(errors.join("; "))
+        Err(e) => {
+            errors.push(format!("{github_url}: {e}"));
+            None
+        }
+    };
+    let pointer = match client.get(latest_url).send().await {
+        Ok(response) if response.status().is_success() => {
+            let text = response.text().await.unwrap_or_default();
+            if parse_release(&text).is_none() {
+                errors.push(format!("{latest_url} holds no release version"));
+            }
+            Some(text)
+        }
+        Ok(response) => {
+            errors.push(format!("{latest_url} answered {}", response.status()));
+            None
+        }
+        Err(e) => {
+            errors.push(format!("{latest_url}: {e}"));
+            None
+        }
+    };
+    newest_release(github.as_deref(), pointer.as_deref()).ok_or_else(|| errors.join("; "))
 }
 
 /// How AX Admin was started.
@@ -1254,6 +1281,120 @@ fn restore_running_program(bin: &Path, aside: Option<&Path>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_newest_release_is_the_newer_of_github_and_the_pointer() {
+        // The pointer stayed behind after a release: GitHub's answer wins.
+        assert_eq!(
+            newest_release(Some("v2026.13.12"), Some("v2026.13.11\n")).as_deref(),
+            Some("2026.13.12")
+        );
+        // A pointer ahead of GitHub (a mirror that lags) wins the same way.
+        assert_eq!(
+            newest_release(Some("v2026.13.11"), Some("2026.13.12")).as_deref(),
+            Some("2026.13.12")
+        );
+        // Versions compare by number, not as text.
+        assert_eq!(
+            newest_release(Some("v2026.9.30"), Some("v2026.13.0")).as_deref(),
+            Some("2026.13.0")
+        );
+        // One answer is enough, whichever it is.
+        assert_eq!(
+            newest_release(None, Some("v2026.13.11")).as_deref(),
+            Some("2026.13.11")
+        );
+        assert_eq!(
+            newest_release(Some("v2026.13.12"), None).as_deref(),
+            Some("2026.13.12")
+        );
+        // A pre-release or a page of text is no release.
+        assert_eq!(
+            newest_release(Some("v2026.14.0-rc.1"), Some("v2026.13.12")).as_deref(),
+            Some("2026.13.12")
+        );
+        assert_eq!(newest_release(Some("<html>"), None), None);
+        assert_eq!(newest_release(None, None), None);
+    }
+
+    /// A web server on loopback that answers every request the same way:
+    /// `redirect` sends the client to that path first, then `body` is served.
+    async fn serve(redirect: Option<&'static str>, body: &'static str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut request = vec![0u8; 4096];
+                let read = socket.read(&mut request).await.unwrap_or(0);
+                let request = String::from_utf8_lossy(&request[..read]).into_owned();
+                let path = request.split_whitespace().nth(1).unwrap_or("/");
+                let reply = match redirect.filter(|to| path != *to) {
+                    Some(to) => format!(
+                        "HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    ),
+                    None => format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    ),
+                };
+                let _ = socket.write_all(reply.as_bytes()).await;
+            }
+        });
+        address
+    }
+
+    #[tokio::test]
+    async fn a_pointer_that_stayed_behind_does_not_hide_the_release_github_names() {
+        // The state of 2026-12-21: GitHub's latest release is 2026.13.12, the
+        // website's pointer still says 2026.13.11.
+        let github = serve(Some("/GaryWenneker/ax/releases/tag/v2026.13.12"), "").await;
+        let pointer = serve(None, "v2026.13.11\n").await;
+        let latest = resolve_latest(
+            &format!("{pointer}/releases/latest.txt"),
+            &format!("{github}/GaryWenneker/ax/releases/latest"),
+        )
+        .await;
+        assert_eq!(latest.as_deref(), Ok("2026.13.12"));
+    }
+
+    #[tokio::test]
+    async fn either_place_alone_answers_and_both_failing_is_an_error() {
+        let github = serve(Some("/GaryWenneker/ax/releases/tag/v2026.13.12"), "").await;
+        let pointer = serve(None, "v2026.13.11\n").await;
+        let nowhere = "http://127.0.0.1:9";
+        assert_eq!(
+            resolve_latest(
+                &format!("{nowhere}/latest.txt"),
+                &format!("{github}/latest")
+            )
+            .await
+            .as_deref(),
+            Ok("2026.13.12")
+        );
+        assert_eq!(
+            resolve_latest(
+                &format!("{pointer}/latest.txt"),
+                &format!("{nowhere}/latest")
+            )
+            .await
+            .as_deref(),
+            Ok("2026.13.11")
+        );
+        let error = resolve_latest(
+            &format!("{nowhere}/latest.txt"),
+            &format!("{nowhere}/latest"),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error.contains("/latest.txt") && error.contains("/latest:"),
+            "{error}"
+        );
+    }
 
     #[test]
     fn releases_parse_and_prereleases_do_not() {
