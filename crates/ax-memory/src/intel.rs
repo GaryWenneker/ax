@@ -29,12 +29,18 @@ pub const INTEL_DIR: &str = ".ax/intel";
 const TURNS_FILE: &str = "turns.jsonl";
 const SUMMARIES_FILE: &str = "summaries.jsonl";
 const PROPOSALS_FILE: &str = "proposals.jsonl";
-/// Characters of a request or outcome a digest keeps.
+/// Characters of an outcome a digest keeps.
 const DIGEST_TEXT_MAX: usize = 1_200;
+/// Characters of a request a digest keeps: what an IDE hook keeps of a prompt,
+/// so the second half of a long request (often the nuance) is not lost.
+const DIGEST_REQUEST_MAX: usize = 4_000;
 /// Characters the earlier-work block may use.
 pub const EARLIER_WORK_BUDGET_CHARS: usize = 2_400;
+/// A request of at least this many characters that is asked again word for
+/// word counts once in earlier work.
+const REPEAT_MIN_CHARS: usize = 40;
 /// Bytes read from the end of `turns.jsonl` for a preflight: recent turns only.
-const TAIL_BYTES: u64 = 256 * 1024;
+const TAIL_BYTES: u64 = 1024 * 1024;
 
 /// A commit a turn made.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +76,24 @@ pub struct TurnDigest {
     /// `hook` (IDE hooks) or `cli` (`ax turn finish`, MCP).
     #[serde(default)]
     pub source: String,
+    /// Who sent the request when it was not the person: `Task update` (a
+    /// background task reporting), `Agent report`, `Coordinator` (another
+    /// session's own note) or `Wake`. Empty when the person asked.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub speaker: String,
+}
+
+impl TurnDigest {
+    /// Whether the person asked for this turn in their own words.
+    pub fn asked_by_person(&self) -> bool {
+        self.speaker.is_empty()
+    }
+
+    /// Whether the request only reports that something finished (a background
+    /// task, another agent): the turn says nothing about a topic by itself.
+    pub fn is_notification(&self) -> bool {
+        matches!(self.speaker.as_str(), "Task update" | "Agent report")
+    }
 }
 
 /// What a turn end hands to [`record_turn`].
@@ -85,6 +109,8 @@ pub struct TurnEnd {
     pub commits: Vec<String>,
     pub source: String,
     pub at_ms: i64,
+    /// See [`TurnDigest::speaker`]; empty when the person asked.
+    pub speaker: String,
 }
 
 /// A memory ax proposes.
@@ -294,7 +320,7 @@ pub fn record_turn(root: &Path, end: TurnEnd) -> Result<TurnDigest, String> {
     if end.turn_id.trim().is_empty() {
         return Err("a turn without an id is not kept".into());
     }
-    let request = crate::redact_secrets(&clip(&end.request, DIGEST_TEXT_MAX));
+    let request = crate::redact_secrets(&clip(&end.request, DIGEST_REQUEST_MAX));
     let outcome = crate::redact_secrets(&clip(&end.outcome, DIGEST_TEXT_MAX));
     let commits: Vec<DigestCommit> = end.commits.iter().filter_map(|c| parse_commit(c)).collect();
     // ax's own files are not the work of the turn.
@@ -323,6 +349,7 @@ pub fn record_turn(root: &Path, end: TurnEnd) -> Result<TurnDigest, String> {
         summary,
         model_summary: String::new(),
         source: end.source,
+        speaker: clip(&end.speaker, 40),
     };
     append_line(root, TURNS_FILE, &digest)?;
     Ok(digest)
@@ -460,12 +487,21 @@ pub fn spawn_promoter(root: &Path, turn_id: &str) {
 #[serde(rename_all = "camelCase")]
 struct ModelSummary {
     turn_id: String,
+    /// The turn's session. Lines written before turns were told apart by
+    /// session have none and match on the turn id alone.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    session_id: String,
     summary: String,
     at_ms: i64,
 }
 
-/// Stores the answer model's summary of a turn.
-pub fn record_model_summary(root: &Path, turn_id: &str, summary: &str) -> Result<(), String> {
+/// Stores the answer model's summary of a turn of a session.
+pub fn record_model_summary(
+    root: &Path,
+    session_id: &str,
+    turn_id: &str,
+    summary: &str,
+) -> Result<(), String> {
     let summary = clip(&crate::redact_secrets(summary), 600);
     if summary.is_empty() {
         return Ok(());
@@ -475,25 +511,35 @@ pub fn record_model_summary(root: &Path, turn_id: &str, summary: &str) -> Result
         SUMMARIES_FILE,
         &ModelSummary {
             turn_id: turn_id.to_string(),
+            session_id: session_id.to_string(),
             summary,
             at_ms: chrono::Utc::now().timestamp_millis(),
         },
     )
 }
 
+/// Turns as readers see them: one per turn of a session, the newest line of
+/// it, with the answer model's summary when one was written. An IDE hook
+/// numbers the turns of each chat from 1, so a turn is told apart by its
+/// session and its id together; the id alone would fold the first turn of
+/// every chat into one.
 fn merge_digests(root: &Path, raw: Vec<TurnDigest>) -> Vec<TurnDigest> {
-    let summaries: HashMap<String, String> =
-        read_lines::<ModelSummary>(&intel_dir(root).join(SUMMARIES_FILE), Some(TAIL_BYTES))
-            .into_iter()
-            .map(|s| (s.turn_id, s.summary))
-            .collect();
-    let mut by_id: HashMap<String, usize> = HashMap::new();
+    let mut summaries: HashMap<(String, String), String> = HashMap::new();
+    for s in read_lines::<ModelSummary>(&intel_dir(root).join(SUMMARIES_FILE), Some(TAIL_BYTES)) {
+        summaries.insert((s.session_id, s.turn_id), s.summary);
+    }
+    let mut by_id: HashMap<(String, String), usize> = HashMap::new();
     let mut out: Vec<TurnDigest> = Vec::new();
     for mut d in raw {
-        if let Some(s) = summaries.get(&d.turn_id) {
+        let key = (d.session_id.clone(), d.turn_id.clone());
+        // A summary line from before sessions were recorded has no session.
+        let summary = summaries
+            .get(&key)
+            .or_else(|| summaries.get(&(String::new(), d.turn_id.clone())));
+        if let Some(s) = summary {
             d.model_summary = s.clone();
         }
-        match by_id.get(&d.turn_id) {
+        match by_id.get(&key) {
             Some(&i) => {
                 // A later line of the same turn fills in what the earlier one lacked.
                 let old = &out[i];
@@ -506,10 +552,13 @@ fn merge_digests(root: &Path, raw: Vec<TurnDigest>) -> Vec<TurnDigest> {
                 if d.session_name.is_empty() {
                     d.session_name = old.session_name.clone();
                 }
+                if d.speaker.is_empty() {
+                    d.speaker = old.speaker.clone();
+                }
                 out[i] = d;
             }
             None => {
-                by_id.insert(d.turn_id.clone(), out.len());
+                by_id.insert(key, out.len());
                 out.push(d);
             }
         }
@@ -530,9 +579,18 @@ pub fn all_turns(root: &Path) -> Vec<TurnDigest> {
     merge_digests(root, raw)
 }
 
-/// One turn by id.
+/// The newest turn with this id. Ids from `ax turn` are unique in a project;
+/// an IDE hook's are only unique within a chat, so name the session with
+/// [`turn_in`] when it is known.
 pub fn turn(root: &Path, turn_id: &str) -> Option<TurnDigest> {
     all_turns(root).into_iter().find(|d| d.turn_id == turn_id)
+}
+
+/// One turn of one session.
+pub fn turn_in(root: &Path, session_id: &str, turn_id: &str) -> Option<TurnDigest> {
+    all_turns(root)
+        .into_iter()
+        .find(|d| d.turn_id == turn_id && d.session_id == session_id)
 }
 
 // ---------------------------------------------------------------- proposals
@@ -801,6 +859,15 @@ fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// A request as compared for repeats: its words, lower case, one space apart.
+fn request_key(request: &str) -> String {
+    request
+        .split_whitespace()
+        .map(str::to_lowercase)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn overlap(prompt: &[String], text: &str) -> usize {
     let them = word_set(text);
     prompt
@@ -871,8 +938,20 @@ pub fn earlier_work(root: &Path, prompt: &str, max_turns: usize) -> Option<Earli
     query.sort();
     query.dedup();
 
+    let mut asked: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut scored: Vec<(usize, TurnDigest)> = recent_turns(root)
         .into_iter()
+        // A notification that a background task or another agent finished
+        // names no topic; the turn that asked for the work does.
+        .filter(|d| !d.is_notification())
+        // The same long request asked again (a test run that repeats its
+        // questions) is one piece of earlier work: its newest turn, which
+        // comes first here. A short one ("go on", "merge it") is a different
+        // piece of work every time and is kept.
+        .filter(|d| {
+            let key = request_key(&d.request);
+            key.chars().count() < REPEAT_MIN_CHARS || asked.insert(key)
+        })
         .filter_map(|d| {
             let text = format!("{} {} {}", d.request, d.summary, d.files.join(" "));
             let score = overlap(&query, &text);
@@ -1057,6 +1136,7 @@ mod tests {
             commits: vec!["abc1234def Release: tag first".into()],
             source: "cli".into(),
             at_ms,
+            speaker: String::new(),
         }
     }
 
@@ -1107,7 +1187,13 @@ mod tests {
             ),
         )
         .unwrap();
-        record_model_summary(root, "t1", "Fixed the release flow; next is the site.").unwrap();
+        record_model_summary(
+            root,
+            "s-1",
+            "t1",
+            "Fixed the release flow; next is the site.",
+        )
+        .unwrap();
         let all = all_turns(root);
         assert_eq!(all.len(), 2);
         assert_eq!(all[0].turn_id, "t2");
@@ -1262,5 +1348,165 @@ mod tests {
         let small = format_earlier_work(&work, &[], 120);
         assert!(small.chars().count() <= 120, "{small}");
         assert!(earlier_work(root, "unrelated weather question", 3).is_none());
+    }
+
+    fn asked(session: &str, turn: &str, request: &str, at_ms: i64) -> TurnEnd {
+        TurnEnd {
+            session_id: session.into(),
+            files: Vec::new(),
+            commits: Vec::new(),
+            ..end(turn, request, "Done.", at_ms)
+        }
+    }
+
+    #[test]
+    fn the_first_turn_of_every_chat_is_its_own_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        // An IDE hook numbers the turns of each chat from 1.
+        record_turn(root, asked("chat-a", "1", "Fix the release flow", 1_000)).unwrap();
+        record_turn(
+            root,
+            asked("chat-b", "1", "Speed up the history page", 2_000),
+        )
+        .unwrap();
+        record_turn(root, asked("chat-b", "2", "Now page the results", 3_000)).unwrap();
+        // The same turn written twice (a retried finish) is still one turn.
+        record_turn(root, asked("chat-b", "2", "Now page the results", 3_500)).unwrap();
+
+        let turns = recent_turns(root);
+        assert_eq!(turns.len(), 3, "{turns:?}");
+        assert_eq!(
+            turn_in(root, "chat-a", "1").unwrap().request,
+            "Fix the release flow"
+        );
+        assert_eq!(
+            turn_in(root, "chat-b", "1").unwrap().request,
+            "Speed up the history page"
+        );
+        assert!(turn_in(root, "chat-c", "1").is_none());
+    }
+
+    #[test]
+    fn a_model_summary_belongs_to_the_turn_of_its_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        record_turn(root, asked("chat-a", "1", "Fix the release flow", 1_000)).unwrap();
+        record_turn(
+            root,
+            asked("chat-b", "1", "Speed up the history page", 2_000),
+        )
+        .unwrap();
+        record_model_summary(root, "chat-a", "1", "Tagged before publishing.").unwrap();
+        assert_eq!(
+            turn_in(root, "chat-a", "1").unwrap().model_summary,
+            "Tagged before publishing."
+        );
+        assert_eq!(turn_in(root, "chat-b", "1").unwrap().model_summary, "");
+    }
+
+    #[test]
+    fn a_long_request_keeps_its_second_half() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let request = format!(
+            "{} and keep the buttons below the values",
+            "x".repeat(2_000)
+        );
+        let kept = record_turn(root, asked("chat-a", "1", &request, 1_000)).unwrap();
+        assert!(
+            kept.request.ends_with("below the values"),
+            "{}",
+            kept.request
+        );
+    }
+
+    #[test]
+    fn earlier_work_counts_a_repeated_question_once_and_skips_notifications() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let question = "What is resilient memory in ax and in which phases was it built?";
+        // A test run asks the same question in a new chat every time.
+        for (i, chat) in ["run-1", "run-2", "run-3", "run-4"].iter().enumerate() {
+            record_turn(root, asked(chat, "1", question, 1_000 + i as i64)).unwrap();
+        }
+        record_turn(
+            root,
+            asked(
+                "work",
+                "1",
+                "Add a phase to resilient memory for offline events",
+                500,
+            ),
+        )
+        .unwrap();
+        record_turn(
+            root,
+            TurnEnd {
+                speaker: "Task update".into(),
+                ..asked(
+                    "work",
+                    "2",
+                    "Background command \"Build resilient memory phases\" completed (exit code 0)",
+                    2_000,
+                )
+            },
+        )
+        .unwrap();
+
+        let work = earlier_work(root, "how is resilient memory built in phases?", 5).unwrap();
+        let ids: Vec<(String, String)> = work
+            .turns
+            .iter()
+            .map(|t| (t.session_id.clone(), t.turn_id.clone()))
+            .collect();
+        assert_eq!(
+            ids,
+            vec![
+                ("run-4".to_string(), "1".to_string()),
+                ("work".to_string(), "1".to_string()),
+            ],
+            "the newest of the repeated question, the real work, no notification"
+        );
+    }
+
+    #[test]
+    fn a_short_request_asked_again_is_different_work_every_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for (i, chat) in ["a", "b"].iter().enumerate() {
+            record_turn(
+                root,
+                TurnEnd {
+                    outcome: "Merged the release flow change.".into(),
+                    ..asked(chat, "1", "merge the release flow", 1_000 + i as i64)
+                },
+            )
+            .unwrap();
+        }
+        let work = earlier_work(root, "release flow merge", 5).unwrap();
+        assert_eq!(work.turns.len(), 2);
+    }
+
+    #[test]
+    fn a_turn_keeps_who_sent_its_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let relayed = record_turn(
+            root,
+            TurnEnd {
+                speaker: "Coordinator".into(),
+                ..asked("chat-a", "1", "From now on install on the Mac", 1_000)
+            },
+        )
+        .unwrap();
+        assert!(!relayed.asked_by_person());
+        assert!(!relayed.is_notification());
+        let own = record_turn(root, asked("chat-a", "2", "Fix the chart", 2_000)).unwrap();
+        assert!(own.asked_by_person());
+        // A turn the person asked writes no speaker at all.
+        let line = serde_json::to_string(&own).unwrap();
+        assert!(!line.contains("speaker"), "{line}");
+        assert_eq!(turn_in(root, "chat-a", "1").unwrap().speaker, "Coordinator");
     }
 }

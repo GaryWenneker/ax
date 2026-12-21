@@ -996,7 +996,7 @@ pub fn summarize_pending(root: &Path, limit: usize) -> Result<usize, String> {
         }
         let (summary, memories) = intel::parse_model_reply(&reply);
         if !summary.is_empty() {
-            intel::record_model_summary(root, &d.turn_id, &summary)?;
+            intel::record_model_summary(root, &d.session_id, &d.turn_id, &summary)?;
             done += 1;
         }
         for mut m in memories {
