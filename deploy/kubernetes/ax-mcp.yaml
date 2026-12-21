@@ -106,7 +106,7 @@ spec:
         envFrom:
         - configMapRef:
             name: ax-mcp-config
-        image: ghcr.io/garywenneker/ax-slim:2026.13.11-server
+        image: ghcr.io/garywenneker/ax-slim:2026.13.12-server
         imagePullPolicy: IfNotPresent
         livenessProbe:
           failureThreshold: 3
