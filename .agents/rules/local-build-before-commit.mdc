@@ -1,0 +1,37 @@
+---
+id: local-build-before-commit
+level: CRITICAL
+alwaysApply: false
+globs: ["crates/**","site/**","slim/**","scripts/**",".github/**"]
+triggers: ["build","test","testen","push","pull request","pr","merge","github","klaar","finish","release"]
+tags: ["captured","workflow","testing"]
+priority: 85
+enabled: true
+status: approved
+scope: project
+---
+
+# Build and test locally before anything goes to GitHub
+
+Captured from the owner on 2026-12-22: "eigenlijk zou je gewoon steeds lokaal moeten builden en dan testen en niet alles mergen en dan vervolgens een of andere pr build maken. pas als alles lokaal goed werkt, dan pas zou het richting github mogen."
+
+Locally is where the agent works: the owner's Mac, or a cloud sandbox when the agent runs there. Say which.
+
+## Required
+
+1. Build the change locally the way it ships: for the headless ax `slim/build.sh native`, or the same `cargo build` line with its features and profile. Run that build.
+2. Run the tests of what changed on that build. A change to what ax sends an agent also gets the replay of [[measure-on-real-sessions]].
+3. Push, or open or update a pull request, only after 1 and 2 pass. Say in the pull request what was built and run locally, and what was not.
+4. When the base branch moved: merge it locally, build and test again, then push.
+
+## Forbidden
+
+- Pushing to find out in CI whether it builds or passes.
+- Pushing a merge of the base branch that was not built and tested locally.
+- Calling work tested on a build that is older than its last change.
+
+## Related
+
+- [[always-commit-and-push-finished-work]]: finished means it passed locally
+- [[rebuild-headless-and-admin-after-feature]]: the build the owner tests on his Mac
+- [[measure-on-real-sessions]]: the replay for preflight and memory changes
