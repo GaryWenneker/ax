@@ -810,6 +810,14 @@ pub async fn intel_call(
             Ok(json!({ "text": block, "block": block, "work": work }))
         }
         "resume" => {
+            // One session: its last turns in full, to go on where it stopped.
+            let of = text(params, "sessionId");
+            if !of.trim().is_empty() {
+                let turns = params.get("limit").and_then(Value::as_u64).unwrap_or(6).clamp(1, 20) as usize;
+                let detail = intel::resume_session(root, &of, turns, &crate::tools::read_prompt)?;
+                let block = intel::format_resume_session(&detail, intel::RESUME_SESSION_BUDGET_CHARS);
+                return Ok(json!({ "text": block, "block": block, "session": detail }));
+            }
             // Where work was left: for the branch named, or the one checked out.
             let named = text(params, "branch");
             let branch = if named.trim().is_empty() {
@@ -821,7 +829,7 @@ pub async fn intel_call(
             let session = text(params, "session");
             let limit = params.get("limit").and_then(Value::as_u64).unwrap_or(5).clamp(1, 10) as usize;
             let now_ms = intel::now_ms();
-            let Some(resume) = intel::resume(root, &branch, &files, &session, limit, now_ms)
+            let Some(resume) = intel::resume(root, &branch, &files, &session, limit, now_ms, &crate::tools::read_prompt)
             else {
                 return Ok(json!({ "text": "No earlier session of this project in the last 14 days.", "block": "" }));
             };

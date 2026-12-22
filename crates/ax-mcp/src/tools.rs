@@ -3897,6 +3897,15 @@ async fn earlier_work_section(
     inject.push_str(&ax_section("earlier_work", &body));
 }
 
+/// What a prompt says and who sent it when that was not the person: the
+/// reader [`ax_memory::intel::resume`] uses for a turn that never ended.
+pub(crate) fn read_prompt(prompt: &str) -> (String, String) {
+    (
+        ax_usage::envelope::unwrap(prompt).text,
+        ax_usage::envelope::speaker(prompt),
+    )
+}
+
 /// "Where work in this project was left", for the first preflight of a chat:
 /// the latest sessions other than this one, with how each ended; the ones on
 /// the checked-out branch or on the files changed now come first. `None`
@@ -3907,7 +3916,7 @@ async fn resume_block(root: &Path, current_session: &str) -> Option<String> {
         let branch = ax_memory::intel::current_branch(&root).unwrap_or_default();
         let files = ax_memory::intel::changed_files(&root);
         let now_ms = ax_memory::intel::now_ms();
-        ax_memory::intel::resume(&root, &branch, &files, &current, 3, now_ms)
+        ax_memory::intel::resume(&root, &branch, &files, &current, 3, now_ms, &read_prompt)
             .map(|r| ax_memory::intel::format_resume(&r, ax_memory::intel::RESUME_BUDGET_CHARS))
     })
     .await

@@ -29,8 +29,9 @@ pub const INTEL_DIR: &str = ".ax/intel";
 const TURNS_FILE: &str = "turns.jsonl";
 const SUMMARIES_FILE: &str = "summaries.jsonl";
 const PROPOSALS_FILE: &str = "proposals.jsonl";
-/// Characters of an outcome a digest keeps.
-const DIGEST_TEXT_MAX: usize = 1_200;
+/// Characters of an outcome a digest keeps: what is still open or not checked
+/// is usually said at its end.
+const DIGEST_TEXT_MAX: usize = 4_000;
 /// Characters of a request a digest keeps: what an IDE hook keeps of a prompt,
 /// so the second half of a long request (often the nuance) is not lost.
 const DIGEST_REQUEST_MAX: usize = 4_000;
@@ -1220,15 +1221,96 @@ pub fn earlier_work_reminder(work: &EarlierWork) -> String {
 // ---------------------------------------------------------------- where you left off
 
 /// Characters the block for a new chat may use.
-pub const RESUME_BUDGET_CHARS: usize = 900;
+pub const RESUME_BUDGET_CHARS: usize = 4_000;
+/// Characters the last turns of one session may use (`resume` with a session).
+pub const RESUME_SESSION_BUDGET_CHARS: usize = 8_000;
+/// Characters of the block kept for the notes index, so the sessions cannot
+/// push it out.
+const RESUME_NOTES_CHARS: usize = 500;
 /// Topics the notes index of a new chat lists at most.
 const RESUME_MAX_NOTES: usize = 12;
 /// A session older than this is not where anyone left off.
 const RESUME_MAX_AGE_MS: i64 = 14 * 24 * 3600 * 1000;
+/// Characters of that outcome the first session of the block shows, and a later one.
+const RESUME_ENDED_FIRST: usize = 1_200;
+const RESUME_ENDED_LATER: usize = 420;
+/// Characters of a request a session carries.
+const RESUME_REQUEST_CHARS: usize = 400;
 
 /// Now, in milliseconds since the epoch: the time [`resume`] measures age from.
 pub fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
+}
+
+/// `text` on one line: every run of whitespace is one space. At most `max`
+/// characters.
+fn one_line(text: &str, max: usize) -> String {
+    clip(&text.split_whitespace().collect::<Vec<_>>().join(" "), max)
+}
+
+fn minute_of(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms)
+        .map(|t| {
+            t.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
+/// A turn an IDE hook saw start: what `ax turn-hook` writes to `.ax/turns`
+/// when a prompt is sent. It stays there when the turn never ends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartedTurn {
+    pub turn_id: String,
+    /// The prompt as the agent got it, envelope and all.
+    pub prompt: String,
+    /// When the file was written.
+    pub at_ms: i64,
+}
+
+/// The newest turn an IDE hook saw start in `session_id`, ended or not.
+pub fn started_turn(root: &Path, session_id: &str) -> Option<StartedTurn> {
+    #[derive(Deserialize)]
+    struct Snapshot {
+        turn: String,
+        #[serde(default)]
+        prompt: String,
+    }
+    let name = &blake3::hash(session_id.as_bytes()).to_hex()[..16];
+    let path = root.join(".ax/turns").join(format!("{name}.json"));
+    let text = std::fs::read_to_string(&path).ok()?;
+    let snapshot: Snapshot = serde_json::from_str(&text).ok()?;
+    let at_ms = std::fs::metadata(&path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis() as i64);
+    Some(StartedTurn {
+        turn_id: snapshot.turn,
+        prompt: snapshot.prompt,
+        at_ms,
+    })
+}
+
+/// What a prompt says and who sent it when that was not the person. The
+/// caller passes the reader of the agents' envelopes; this crate has none.
+pub type ReadPrompt<'a> = &'a dyn Fn(&str) -> (String, String);
+
+/// A prompt read as it stands, from the person.
+pub fn prompt_as_is(prompt: &str) -> (String, String) {
+    (prompt.to_string(), String::new())
+}
+
+/// A request a session got that has no outcome: the session stopped there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResumeOpen {
+    pub turn_id: String,
+    /// Who sent it when that was not the person.
+    pub speaker: String,
+    pub request: String,
+    pub at_ms: i64,
 }
 
 /// One earlier session of the project, as a new chat gets it.
@@ -1242,6 +1324,24 @@ pub struct ResumeSession {
     pub turns: usize,
     /// Where it ended: the first sentence of its newest outcome.
     pub last: String,
+    /// Its newest outcome, on one line: what is done, what is not checked and
+    /// what waits are in the sentences after the first.
+    pub ended: String,
+    /// The turn that outcome belongs to.
+    pub ended_turn: String,
+    /// What the person asked last, newest first: the session's own name is
+    /// only its first prompt.
+    pub asked: Vec<String>,
+    /// A request newer than that outcome that got none.
+    pub open: Option<ResumeOpen>,
+    /// The branches it worked on, newest first.
+    pub branches: Vec<String>,
+    /// The files it changed, newest first, and how many in all.
+    pub files: Vec<String>,
+    pub file_count: usize,
+    /// The commits it made, newest first, and how many in all.
+    pub commits: Vec<DigestCommit>,
+    pub commit_count: usize,
     /// It worked on the branch the new chat is on.
     pub same_branch: bool,
     /// How many of the files that are changed now it changed too.
@@ -1261,12 +1361,58 @@ pub struct Resume {
     pub notes: Vec<(String, String)>,
 }
 
+/// Each value once, in the order given, at most `max`; and how many there are.
+fn distinct<T: Clone + PartialEq>(all: impl Iterator<Item = T>, max: usize) -> (Vec<T>, usize) {
+    let mut seen: Vec<T> = Vec::new();
+    for v in all {
+        if !seen.contains(&v) {
+            seen.push(v);
+        }
+    }
+    let count = seen.len();
+    seen.truncate(max);
+    (seen, count)
+}
+
+/// The request of `session_id` that has no outcome, when its newest turn is
+/// one: a kept turn that ended without an outcome, or a turn an IDE hook saw
+/// start and never saw end. `list` is the session's kept turns, newest first.
+fn open_request(
+    root: &Path,
+    session_id: &str,
+    list: &[&TurnDigest],
+    read: ReadPrompt,
+) -> Option<ResumeOpen> {
+    let newest = list.first()?;
+    if let Some(started) = started_turn(root, session_id) {
+        let kept = list.iter().any(|d| d.turn_id == started.turn_id);
+        if !kept && started.at_ms >= newest.at_ms && !started.prompt.trim().is_empty() {
+            let (text, speaker) = read(&started.prompt);
+            return Some(ResumeOpen {
+                turn_id: started.turn_id,
+                speaker,
+                request: one_line(&crate::redact_secrets(&text), RESUME_REQUEST_CHARS),
+                at_ms: started.at_ms,
+            });
+        }
+    }
+    let without_outcome =
+        newest.outcome.trim().is_empty() || newest.outcome.starts_with("Closed by ax");
+    (without_outcome && !newest.request.trim().is_empty()).then(|| ResumeOpen {
+        turn_id: newest.turn_id.clone(),
+        speaker: newest.speaker.clone(),
+        request: one_line(&newest.request, RESUME_REQUEST_CHARS),
+        at_ms: newest.at_ms,
+    })
+}
+
 /// Where work in this project was left: at most `max` sessions other than
 /// `current_session`: first the ones that worked on `branch` or changed one of
 /// `files` (the files that are changed now), then the newest.
 /// A session that is one turn of a request other sessions asked too (a test
 /// run that repeats its questions) is no work to pick up, nor is a session
-/// whose turns left no outcome. `now_ms` is the time to measure age from.
+/// whose turns left no outcome. `now_ms` is the time to measure age from;
+/// `read` reads the prompt of a turn that never ended.
 pub fn resume(
     root: &Path,
     branch: &str,
@@ -1274,6 +1420,7 @@ pub fn resume(
     current_session: &str,
     max: usize,
     now_ms: i64,
+    read: ReadPrompt,
 ) -> Option<Resume> {
     let turns: Vec<TurnDigest> = recent_turns(root)
         .into_iter()
@@ -1310,6 +1457,22 @@ pub fn resume(
             let newest = list
                 .iter()
                 .find(|d| !d.outcome.trim().is_empty() && !d.outcome.starts_with("Closed by ax"))?;
+            let (said, _) = distinct(
+                list.iter()
+                    .filter(|d| said_by_person(d) && !d.request.trim().is_empty())
+                    .map(|d| one_line(&d.request, RESUME_REQUEST_CHARS)),
+                3,
+            );
+            let (branches, _) = distinct(
+                list.iter()
+                    .filter(|d| !d.branch.is_empty())
+                    .map(|d| d.branch.clone()),
+                3,
+            );
+            let (changed, file_count) =
+                distinct(list.iter().flat_map(|d| d.files.iter().cloned()), 6);
+            let (commits, commit_count) =
+                distinct(list.iter().flat_map(|d| d.commits.iter().cloned()), 4);
             Some(ResumeSession {
                 session_id: id.clone(),
                 session_name: list
@@ -1321,6 +1484,15 @@ pub fn resume(
                 at_ms: list[0].at_ms,
                 turns: list.len(),
                 last: first_sentence(&newest.outcome, 200),
+                ended: one_line(&newest.outcome, DIGEST_TEXT_MAX),
+                ended_turn: newest.turn_id.clone(),
+                asked: said,
+                open: open_request(root, id, list, read),
+                branches,
+                files: changed,
+                file_count,
+                commits,
+                commit_count,
                 same_branch: !branch.is_empty() && list.iter().any(|d| d.branch == branch),
                 shared_files: files
                     .iter()
@@ -1344,20 +1516,147 @@ pub fn resume(
     })
 }
 
-/// The text of the block, within `budget` characters.
+/// Whether the person asked for this turn. A turn kept before turns named
+/// their speaker has none: there the agent host's own wording of a finished
+/// background task tells it apart.
+fn said_by_person(d: &TurnDigest) -> bool {
+    d.asked_by_person() && !d.request.starts_with("Background command \"")
+}
+
+/// `text` within `max` characters, by leaving out its middle: an outcome
+/// opens with where things stand and closes with what is still open, so both
+/// ends stay. Three fifths go to the start.
+fn clip_middle(text: &str, max: usize) -> String {
+    const GAP: &str = " […] ";
+    let text = text.trim();
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= max {
+        return text.to_string();
+    }
+    let room = max.saturating_sub(GAP.chars().count());
+    if room < 40 {
+        return clip(text, max);
+    }
+    let head = room * 3 / 5;
+    let tail = room - head;
+    let start: String = chars[..head].iter().collect();
+    let end: String = chars[chars.len() - tail..].iter().collect();
+    format!("{}{GAP}{}", start.trim_end(), end.trim_start())
+}
+
+/// `line` within `max` characters, its indent and both its ends kept.
+fn clip_line(line: &str, max: usize) -> String {
+    let indent = line.len() - line.trim_start().len();
+    format!(
+        "{}{}",
+        &line[..indent],
+        clip_middle(&line[indent..], max.saturating_sub(indent))
+    )
+}
+
+fn from_speaker(speaker: &str) -> String {
+    if speaker.is_empty() {
+        String::new()
+    } else {
+        format!(", from {speaker}")
+    }
+}
+
+fn files_line(files: &[String], count: usize) -> String {
+    let more = count.saturating_sub(files.len());
+    format!(
+        "Changed {count} file(s): {}{}",
+        files.join(", "),
+        if more > 0 {
+            format!(" and {more} more")
+        } else {
+            String::new()
+        }
+    )
+}
+
+fn commits_line(commits: &[DigestCommit], count: usize) -> String {
+    let shown: Vec<String> = commits
+        .iter()
+        .map(|c| {
+            let hash: String = c.hash.chars().take(8).collect();
+            if c.subject.is_empty() {
+                hash
+            } else {
+                format!("{hash} {}", clip(&c.subject, 70))
+            }
+        })
+        .collect();
+    let more = count.saturating_sub(commits.len());
+    format!(
+        "Commits: {}{}",
+        shown.join("; "),
+        if more > 0 {
+            format!(" and {more} more")
+        } else {
+            String::new()
+        }
+    )
+}
+
+/// The index of the notes, within `budget` characters.
+fn format_notes(notes: &[(String, String)], budget: usize) -> String {
+    let head = "Project notes kept (read one with ax_project_memory action=get topic=<name>):\n";
+    if notes.is_empty() || head.chars().count() >= budget {
+        return String::new();
+    }
+    let mut out = head.to_string();
+    for (topic, description) in notes {
+        let line = if description.is_empty() {
+            format!("- {topic}\n")
+        } else {
+            format!("- {topic}: {}\n", clip(description, 110))
+        };
+        if out.chars().count() + line.chars().count() >= budget {
+            break;
+        }
+        out.push_str(&line);
+    }
+    if out == head {
+        String::new()
+    } else {
+        out
+    }
+}
+
+/// The text of the block, within `budget` characters. The first session gets
+/// the most room: it is the one a new chat most likely goes on with. The notes
+/// index keeps a part of the budget of its own.
 pub fn format_resume(resume: &Resume, budget: usize) -> String {
+    let notes = format_notes(
+        &resume.notes,
+        budget.min(RESUME_NOTES_CHARS.max(budget / 5)),
+    );
+    let room = budget.saturating_sub(notes.chars().count());
     let mut out = String::new();
-    let fits = |out: &String, line: &str| out.chars().count() + line.chars().count() < budget;
     if !resume.sessions.is_empty() {
-        out.push_str(&if resume.branch.is_empty() {
+        let foot = "The last turns of one session in full: ax_intel action=resume sessionId=<id> (CLI: ax intel resume --session-id <id>).\n";
+        let room = room.saturating_sub(foot.chars().count());
+        let head = if resume.branch.is_empty() {
             "Where work in this project was left (newest first):\n".to_string()
         } else {
             format!(
                 "Where work in this project was left (you are on branch {}; sessions on it or on the files changed now first):\n",
                 resume.branch
             )
-        });
-        for s in &resume.sessions {
+        };
+        out.push_str(&head);
+        for (i, s) in resume.sessions.iter().enumerate() {
+            // What is left is shared by the sessions still to come: the first
+            // counts for four, every later one for two. What one leaves
+            // unused goes to the next.
+            let left = room.saturating_sub(out.chars().count());
+            let later = 2 * (resume.sessions.len() - i - 1);
+            let share = if i == 0 {
+                left * 4 / (4 + later)
+            } else {
+                left * 2 / (2 + later)
+            };
             let name = if s.session_name.is_empty() {
                 format!("session {}", s.session_id)
             } else {
@@ -1373,38 +1672,241 @@ pub fn format_resume(resume: &Resume, budget: usize) -> String {
                 (false, 0) => String::new(),
                 (false, n) => format!(", {n} of the files changed now"),
             };
-            let line = format!(
-                "- {} {name}, {} turn(s){place}: {}\n",
+            let other: Vec<&str> = s
+                .branches
+                .iter()
+                .map(String::as_str)
+                .filter(|b| *b != resume.branch)
+                .collect();
+            let on = if other.is_empty() {
+                String::new()
+            } else {
+                format!(", on branch {}", other.join(", "))
+            };
+            let mut block = format!(
+                "- {} {name}, {} turn(s){place}{on}\n",
                 day_of(s.at_ms),
-                s.turns,
-                s.last
+                s.turns
             );
-            if !fits(&out, &line) {
+            if block.chars().count() > share && i > 0 {
                 break;
             }
-            out.push_str(&line);
-        }
-        out.push_str("Open one with ax_sessions action=get.\n");
-    }
-    if !resume.notes.is_empty() {
-        let head =
-            "Project notes kept (read one with ax_project_memory action=get topic=<name>):\n";
-        if fits(&out, head) {
-            out.push_str(head);
-            for (topic, description) in &resume.notes {
-                let line = if description.is_empty() {
-                    format!("- {topic}\n")
-                } else {
-                    format!("- {topic}: {}\n", clip(description, 110))
-                };
-                if !fits(&out, &line) {
-                    break;
-                }
-                out.push_str(&line);
+            // In the order a reader needs them; a line that does not fit in
+            // the session's share is left out, the next may still fit.
+            let mut lines: Vec<String> = Vec::new();
+            if let Some(open) = &s.open {
+                lines.push(format!(
+                    "  Stopped at (turn {}{}, no outcome kept): \"{}\"",
+                    open.turn_id,
+                    from_speaker(&open.speaker),
+                    clip(
+                        &open.request,
+                        if i == 0 { RESUME_REQUEST_CHARS } else { 240 }
+                    )
+                ));
             }
+            let ended_room = if i == 0 {
+                RESUME_ENDED_FIRST
+            } else {
+                RESUME_ENDED_LATER
+            };
+            lines.push(format!(
+                "  {} (turn {}): {}",
+                if s.open.is_some() {
+                    "Before that it ended"
+                } else {
+                    "Ended"
+                },
+                s.ended_turn,
+                clip_middle(&s.ended, ended_room)
+            ));
+            let said: Vec<String> = s
+                .asked
+                .iter()
+                .take(if i == 0 { 2 } else { 1 })
+                .map(|a| format!("\"{}\"", clip(a, if i == 0 { 240 } else { 160 })))
+                .collect();
+            if !said.is_empty() {
+                lines.push(format!(
+                    "  The person asked last: {}",
+                    said.join("; before that ")
+                ));
+            }
+            if s.commit_count > 0 {
+                lines.push(format!("  {}", commits_line(&s.commits, s.commit_count)));
+            }
+            if s.file_count > 0 {
+                lines.push(format!("  {}", files_line(&s.files, s.file_count)));
+            }
+            // Where it stopped and how it ended are never dropped whole: they
+            // share what the session has, the other lines take what is left.
+            let must = 1 + usize::from(s.open.is_some());
+            for (n, line) in lines.iter().enumerate() {
+                let used = block.chars().count();
+                let len = line.chars().count() + 1;
+                let room = share.saturating_sub(used);
+                if n < must {
+                    let part = room / (must - n);
+                    if len <= part {
+                        block.push_str(line);
+                        block.push('\n');
+                    } else if part > 40 {
+                        block.push_str(&clip_line(line, part - 1));
+                        block.push('\n');
+                    }
+                } else if len <= room {
+                    block.push_str(line);
+                    block.push('\n');
+                }
+            }
+            out.push_str(&block);
         }
+        out.push_str(foot);
     }
+    out.push_str(&notes);
     out.trim_end().to_string()
+}
+
+/// The last turns of one session, as a chat that goes on with it gets them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResumeDetail {
+    pub session_id: String,
+    pub session_name: String,
+    /// Every kept turn of the session.
+    pub turn_count: usize,
+    /// The newest turns, oldest first.
+    pub turns: Vec<TurnDigest>,
+    pub open: Option<ResumeOpen>,
+}
+
+/// The newest `max` kept turns of the session `id` names: its whole id, or
+/// the start of it when one session only starts so. Read from every kept
+/// turn, not only the recent ones.
+pub fn resume_session(
+    root: &Path,
+    id: &str,
+    max: usize,
+    read: ReadPrompt,
+) -> Result<ResumeDetail, String> {
+    let id = id.trim();
+    if id.is_empty() {
+        return Err("sessionId is required".into());
+    }
+    let all = all_turns(root);
+    let (matches, _) = distinct(
+        all.iter()
+            .filter(|d| d.session_id == id || (id.len() >= 6 && d.session_id.starts_with(id)))
+            .map(|d| d.session_id.clone()),
+        usize::MAX,
+    );
+    let session_id = match matches.as_slice() {
+        [] => return Err(format!("no kept turn of a session {id}")),
+        [one] => one.clone(),
+        many if many.iter().any(|m| m == id) => id.to_string(),
+        many => {
+            return Err(format!(
+                "{} sessions start with {id}: {}",
+                many.len(),
+                many.iter().take(5).cloned().collect::<Vec<_>>().join(", ")
+            ))
+        }
+    };
+    let list: Vec<&TurnDigest> = all.iter().filter(|d| d.session_id == session_id).collect();
+    let open = open_request(root, &session_id, &list, read);
+    let mut turns: Vec<TurnDigest> = list.iter().take(max.max(1)).map(|d| (*d).clone()).collect();
+    turns.reverse();
+    Ok(ResumeDetail {
+        session_name: list
+            .iter()
+            .map(|d| d.session_name.as_str())
+            .find(|n| !n.is_empty())
+            .unwrap_or_default()
+            .to_string(),
+        turn_count: list.len(),
+        session_id,
+        turns,
+        open,
+    })
+}
+
+/// The text of one session's last turns, within `budget` characters: the
+/// newest turn whole, older ones shorter the further back they are.
+pub fn format_resume_session(detail: &ResumeDetail, budget: usize) -> String {
+    let mut head = format!(
+        "Session \"{}\" ({}): the last {} of {} kept turn(s), oldest first.\n",
+        clip(&detail.session_name, 80),
+        detail.session_id,
+        detail.turns.len(),
+        detail.turn_count
+    );
+    let mut tail = String::new();
+    if let Some(open) = &detail.open {
+        tail = format!(
+            "Stopped at turn {} ({}{}), no outcome kept: \"{}\"\n",
+            open.turn_id,
+            minute_of(open.at_ms),
+            from_speaker(&open.speaker),
+            open.request
+        );
+    }
+    let fixed = head.chars().count() + tail.chars().count();
+    // Newest first while filling, so the budget goes to the end of the session.
+    let mut blocks: Vec<String> = Vec::new();
+    let mut used = fixed;
+    for (back, d) in detail.turns.iter().rev().enumerate() {
+        if detail.open.as_ref().is_some_and(|o| o.turn_id == d.turn_id)
+            && d.outcome.trim().is_empty()
+        {
+            continue;
+        }
+        let (request_max, outcome_max) = match back {
+            0 => (1_200, 4_000),
+            1 => (600, 1_500),
+            _ => (300, 600),
+        };
+        let mut block = format!(
+            "Turn {} ({}{}{}):\n  Asked: {}\n",
+            d.turn_id,
+            minute_of(d.at_ms),
+            from_speaker(&d.speaker),
+            if d.branch.is_empty() {
+                String::new()
+            } else {
+                format!(", branch {}", d.branch)
+            },
+            one_line(&d.request, request_max)
+        );
+        if !d.outcome.trim().is_empty() {
+            block.push_str(&format!(
+                "  Outcome: {}\n",
+                clip_middle(&one_line(&d.outcome, DIGEST_TEXT_MAX), outcome_max)
+            ));
+        }
+        if !d.commits.is_empty() {
+            let (commits, count) = distinct(d.commits.iter().cloned(), 6);
+            block.push_str(&format!("  {}\n", commits_line(&commits, count)));
+        }
+        if !d.files.is_empty() {
+            let (files, count) = distinct(d.files.iter().cloned(), 8);
+            block.push_str(&format!("  {}\n", files_line(&files, count)));
+        }
+        let len = block.chars().count();
+        if used + len > budget {
+            if blocks.is_empty() {
+                blocks.push(clip(&block, budget.saturating_sub(used).max(200)) + "\n");
+            }
+            break;
+        }
+        used += len;
+        blocks.push(block);
+    }
+    blocks.reverse();
+    for block in blocks {
+        head.push_str(&block);
+    }
+    head.push_str(&tail);
+    head.trim_end().to_string()
 }
 
 #[cfg(test)]
@@ -1858,7 +2360,7 @@ mod tests {
         .unwrap();
         record_turn(root, worked("me", "1", "Continue", "", "feat/public", now)).unwrap();
 
-        let resume = resume(root, "feat/public", &[], "me", 3, now).unwrap();
+        let resume = resume(root, "feat/public", &[], "me", 3, now, &prompt_as_is).unwrap();
         let ids: Vec<&str> = resume
             .sessions
             .iter()
@@ -1878,7 +2380,16 @@ mod tests {
 
         let text = format_resume(&resume, RESUME_BUDGET_CHARS);
         assert!(text.contains("you are on branch feat/public"), "{text}");
-        assert!(text.contains("session \"old-branch work\" (old-branch), 1 turn(s), this branch: The address works behind a key."), "{text}");
+        assert!(
+            text.contains(
+                "session \"old-branch work\" (old-branch), 1 turn(s), this branch\n  Ended (turn 1): The address works behind a key. Docs follow.\n  The person asked last: \"Add the public address\""
+            ),
+            "the whole outcome: what still follows is in its second sentence\n{text}"
+        );
+        assert!(
+            text.contains("session \"other work\" (other), 2 turn(s), on branch feat/history\n"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -1914,7 +2425,7 @@ mod tests {
         )
         .unwrap();
         let files = vec!["src/money.rs".to_string()];
-        let resume = resume(root, "feat/else", &files, "me", 3, now).unwrap();
+        let resume = resume(root, "feat/else", &files, "me", 3, now, &prompt_as_is).unwrap();
         assert_eq!(resume.sessions[0].session_id, "ledger");
         assert_eq!(resume.sessions[0].shared_files, 1);
         assert!(format_resume(&resume, RESUME_BUDGET_CHARS).contains("1 of the files changed now"));
@@ -1964,7 +2475,7 @@ mod tests {
             ),
         )
         .unwrap();
-        assert!(resume(root, "main", &[], "me", 3, now).is_none());
+        assert!(resume(root, "main", &[], "me", 3, now, &prompt_as_is).is_none());
 
         record_turn(
             root,
@@ -1978,7 +2489,7 @@ mod tests {
             ),
         )
         .unwrap();
-        let resume = resume(root, "main", &[], "me", 3, now).unwrap();
+        let resume = resume(root, "main", &[], "me", 3, now, &prompt_as_is).unwrap();
         let ids: Vec<&str> = resume
             .sessions
             .iter()
@@ -2055,7 +2566,7 @@ mod tests {
             "AX Admin UI conventions",
         )
         .unwrap();
-        let resume = resume(root, "main", &[], "me", 3, 100 * DAY).unwrap();
+        let resume = resume(root, "main", &[], "me", 3, 100 * DAY, &prompt_as_is).unwrap();
         assert!(resume.sessions.is_empty());
         let text = format_resume(&resume, RESUME_BUDGET_CHARS);
         assert_eq!(
@@ -2064,5 +2575,347 @@ mod tests {
         );
         // The block never grows past its budget.
         assert!(format_resume(&resume, 40).chars().count() <= 40);
+    }
+
+    #[test]
+    fn a_new_chat_gets_the_request_a_session_stopped_at_and_what_it_did() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let now = 100 * DAY;
+        record_turn(
+            root,
+            TurnEnd {
+                files: vec!["Cargo.lock".into(), "crates/ax-plugins/Cargo.toml".into()],
+                commits: vec!["a1b2c3d4e Bump the parser with its exact pin".into()],
+                ..worked(
+                    "deps",
+                    "7",
+                    "Merge the dependency updates",
+                    "PR 12 is not merged: the lockfile clashes with the pin.\n\n**Open:** PR 14 waits for the weekly check.",
+                    "fix/parser",
+                    now - 2000,
+                )
+            },
+        )
+        .unwrap();
+        record_turn(
+            root,
+            TurnEnd {
+                speaker: "Coordinator".into(),
+                ..worked(
+                    "deps",
+                    "8",
+                    "Wait for the check on Thursday, then merge PR 14 and close PR 12.",
+                    "",
+                    "fix/parser",
+                    now - 1000,
+                )
+            },
+        )
+        .unwrap();
+
+        let resume = resume(root, "main", &[], "me", 3, now, &prompt_as_is).unwrap();
+        let s = &resume.sessions[0];
+        assert_eq!(s.open.as_ref().unwrap().turn_id, "8");
+        assert_eq!(s.ended_turn, "7");
+        assert_eq!(
+            s.asked,
+            ["Merge the dependency updates"],
+            "a coordinator's note is not the person's"
+        );
+        assert_eq!((s.file_count, s.commit_count), (2, 1));
+        let text = format_resume(&resume, RESUME_BUDGET_CHARS);
+        let expected = "- 1970-04-11 session \"deps work\" (deps), 2 turn(s), on branch fix/parser\n  \
+            Stopped at (turn 8, from Coordinator, no outcome kept): \"Wait for the check on Thursday, then merge PR 14 and close PR 12.\"\n  \
+            Before that it ended (turn 7): PR 12 is not merged: the lockfile clashes with the pin. **Open:** PR 14 waits for the weekly check.\n  \
+            The person asked last: \"Merge the dependency updates\"\n  \
+            Commits: a1b2c3d4 Bump the parser with its exact pin\n  \
+            Changed 2 file(s): Cargo.lock, crates/ax-plugins/Cargo.toml\n\
+            The last turns of one session in full: ax_intel action=resume sessionId=<id>";
+        assert!(text.contains(expected), "{text}");
+    }
+
+    #[test]
+    fn a_turn_that_started_and_never_ended_is_where_the_session_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let now = now_ms();
+        record_turn(
+            root,
+            worked(
+                "cut",
+                "4",
+                "Build the release",
+                "Built. Not installed yet.",
+                "main",
+                now - 60_000,
+            ),
+        )
+        .unwrap();
+        // What the IDE hook writes when a prompt is sent.
+        let name = &blake3::hash(b"cut").to_hex()[..16];
+        std::fs::create_dir_all(root.join(".ax/turns")).unwrap();
+        let file = root.join(".ax/turns").join(format!("{name}.json"));
+        std::fs::write(
+            &file,
+            r#"{"turn":"4","counter":4,"prompt":"Build the release","head":null,"dirty":{}}"#,
+        )
+        .unwrap();
+        let resumed = resume(root, "main", &[], "me", 3, now + 1000, &prompt_as_is).unwrap();
+        assert!(
+            resumed.sessions[0].open.is_none(),
+            "turn 4 ended: it is kept"
+        );
+
+        std::fs::write(
+            &file,
+            r#"{"turn":"5","counter":5,"prompt":"<relay>Now install it on the laptop</relay>","head":null,"dirty":{}}"#,
+        )
+        .unwrap();
+        let strip = |p: &str| {
+            (
+                p.replace("<relay>", "").replace("</relay>", ""),
+                "Coordinator".to_string(),
+            )
+        };
+        let resumed = resume(root, "main", &[], "me", 3, now + 1000, &strip).unwrap();
+        let open = resumed.sessions[0]
+            .open
+            .as_ref()
+            .expect("turn 5 never ended");
+        assert_eq!(
+            (
+                open.turn_id.as_str(),
+                open.request.as_str(),
+                open.speaker.as_str()
+            ),
+            ("5", "Now install it on the laptop", "Coordinator")
+        );
+        let text = format_resume(&resumed, RESUME_BUDGET_CHARS);
+        assert!(
+            text.contains("Stopped at (turn 5, from Coordinator, no outcome kept): \"Now install it on the laptop\"\n  Before that it ended (turn 4): Built. Not installed yet."),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn long_sessions_do_not_push_the_notes_index_out_and_the_block_keeps_its_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let now = 100 * DAY;
+        project_notes::set(
+            root,
+            "admin ui",
+            "- 2026-12-10: blades",
+            "AX Admin UI conventions",
+        )
+        .unwrap();
+        for (i, chat) in ["one", "two", "three"].iter().enumerate() {
+            record_turn(
+                root,
+                worked(
+                    chat,
+                    "1",
+                    &format!("Request of {chat} {}", "word ".repeat(200)),
+                    &format!("Outcome of {chat}. {}", "detail ".repeat(500)),
+                    "main",
+                    now - 1000 * (i as i64 + 1),
+                ),
+            )
+            .unwrap();
+        }
+        let resume = resume(root, "main", &[], "me", 3, now, &prompt_as_is).unwrap();
+        let text = format_resume(&resume, RESUME_BUDGET_CHARS);
+        assert!(
+            text.chars().count() <= RESUME_BUDGET_CHARS,
+            "{}",
+            text.chars().count()
+        );
+        for chat in ["one", "two", "three"] {
+            assert!(
+                text.contains(&format!("Ended (turn 1): Outcome of {chat}.")),
+                "{text}"
+            );
+        }
+        assert!(
+            text.ends_with("- admin-ui: AX Admin UI conventions"),
+            "{text}"
+        );
+        for line in text.lines().filter(|l| l.contains("Ended (turn")) {
+            assert!(
+                line.starts_with("  Ended"),
+                "a shortened line keeps its indent: {line}"
+            );
+        }
+        let first = text.find("Outcome of one").unwrap();
+        let second = text.find("(two)").unwrap();
+        let third = text.find("(three)").unwrap();
+        assert!(
+            second - first > text.len() - third,
+            "the first session gets the most room\n{text}"
+        );
+    }
+
+    #[test]
+    fn a_finished_background_task_is_not_what_the_person_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let now = 100 * DAY;
+        record_turn(
+            root,
+            worked(
+                "rel",
+                "1",
+                "Make a new release",
+                "Started.",
+                "main",
+                now - 3,
+            ),
+        )
+        .unwrap();
+        // Kept before turns named their speaker.
+        record_turn(
+            root,
+            worked(
+                "rel",
+                "2",
+                "Background command \"Run the release\" completed (exit code 0)",
+                "Released.",
+                "main",
+                now - 2,
+            ),
+        )
+        .unwrap();
+        record_turn(
+            root,
+            TurnEnd {
+                speaker: "Task update".into(),
+                ..worked(
+                    "rel",
+                    "3",
+                    "The site deploy finished",
+                    "Deployed.",
+                    "main",
+                    now - 1,
+                )
+            },
+        )
+        .unwrap();
+        let resume = resume(root, "main", &[], "me", 3, now, &prompt_as_is).unwrap();
+        assert_eq!(resume.sessions[0].asked, ["Make a new release"]);
+        assert_eq!(resume.sessions[0].ended, "Deployed.");
+    }
+
+    #[test]
+    fn a_long_outcome_is_shown_with_its_start_and_its_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let now = 100 * DAY;
+        let outcome = format!(
+            "Step one is done. {}Still open: the build is not installed.",
+            "Detail of the build. ".repeat(170)
+        );
+        record_turn(
+            root,
+            worked("long", "1", "Build it", &outcome, "main", now - 1),
+        )
+        .unwrap();
+        let resume = resume(root, "main", &[], "me", 3, now, &prompt_as_is).unwrap();
+        let text = format_resume(&resume, RESUME_BUDGET_CHARS);
+        let line = text.lines().find(|l| l.contains("Ended (turn 1)")).unwrap();
+        assert!(
+            line.starts_with("  Ended (turn 1): Step one is done.")
+                && line.ends_with("Still open: the build is not installed.")
+                && line.contains(" […] "),
+            "{line}"
+        );
+        assert!(line.chars().count() <= RESUME_ENDED_FIRST + 20, "{line}");
+        assert_eq!(clip_middle("short", 100), "short");
+    }
+
+    #[test]
+    fn an_outcome_keeps_its_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let outcome = format!(
+            "Installed. {}Still open: the admin waits for a click.",
+            "x".repeat(3000)
+        );
+        let kept =
+            record_turn(root, worked("s", "1", "Install it", &outcome, "main", DAY)).unwrap();
+        assert!(kept.outcome.ends_with("the admin waits for a click."));
+    }
+
+    #[test]
+    fn the_last_turns_of_one_session_come_in_full_oldest_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let now = 100 * DAY;
+        let long = format!(
+            "Released. {}The second admin still runs the old version.",
+            "check ".repeat(150)
+        );
+        for (turn, request, outcome) in [
+            ("1", "Plan the release", "Planned."),
+            ("2", "Merge it", "Merged as abc."),
+            ("3", "Release it", long.as_str()),
+        ] {
+            record_turn(
+                root,
+                worked(
+                    "c0ffee11-aaaa",
+                    turn,
+                    request,
+                    outcome,
+                    "main",
+                    now - 10_000 + turn.parse::<i64>().unwrap(),
+                ),
+            )
+            .unwrap();
+        }
+        record_turn(
+            root,
+            worked(
+                "c0ffee11-aaaa",
+                "4",
+                "Now restart the second admin",
+                "",
+                "main",
+                now,
+            ),
+        )
+        .unwrap();
+        record_turn(
+            root,
+            worked("other", "1", "Something else", "Done.", "main", now),
+        )
+        .unwrap();
+
+        let detail = resume_session(root, "c0ffee", 3, &prompt_as_is).unwrap();
+        assert_eq!(
+            (detail.session_id.as_str(), detail.turn_count),
+            ("c0ffee11-aaaa", 4)
+        );
+        let text = format_resume_session(&detail, RESUME_SESSION_BUDGET_CHARS);
+        assert!(text.starts_with("Session \"c0ffee11-aaaa work\" (c0ffee11-aaaa): the last 3 of 4 kept turn(s), oldest first.\nTurn 2 ("), "{text}");
+        assert!(!text.contains("Plan the release"), "{text}");
+        assert!(
+            text.contains("  Asked: Release it\n  Outcome: Released. check"),
+            "{text}"
+        );
+        assert!(
+            text.contains("The second admin still runs the old version."),
+            "the newest outcome whole\n{text}"
+        );
+        assert!(text.contains("Stopped at turn 4 ("), "{text}");
+        assert!(
+            text.ends_with("no outcome kept: \"Now restart the second admin\""),
+            "{text}"
+        );
+
+        assert!(resume_session(root, "nope-nope", 3, &prompt_as_is)
+            .unwrap_err()
+            .contains("no kept turn"));
+        assert!(format_resume_session(&detail, 600).chars().count() <= 900);
     }
 }

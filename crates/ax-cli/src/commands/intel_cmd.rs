@@ -137,10 +137,21 @@ pub async fn run_intel(command: IntelCommands, json: bool) -> Result<(), String>
             false,
         ),
         C::Earlier { prompt } => (json!({ "action": "earlier_work", "prompt": prompt }), true),
-        C::Resume { branch, limit } => (
-            json!({ "action": "resume", "branch": branch.unwrap_or_default(), "limit": limit.unwrap_or(5) }),
-            true,
-        ),
+        C::Resume {
+            branch,
+            limit,
+            session_id,
+        } => {
+            let mut args = json!({ "action": "resume", "branch": branch.unwrap_or_default() });
+            if let Some(id) = session_id {
+                args["sessionId"] = json!(id);
+            }
+            // Without --limit the tool takes its own default: 5 sessions, or 6 turns of one.
+            if let Some(limit) = limit {
+                args["limit"] = json!(limit);
+            }
+            (args, true)
+        }
         C::Proposals { status, origin } => (
             json!({ "action": "proposals", "status": status.unwrap_or_else(|| "pending".into()), "origin": origin.unwrap_or_default() }),
             false,

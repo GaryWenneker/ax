@@ -64,6 +64,20 @@ The owner asked whether preflight or more tools could give a new chat good memor
 
 Found already built, so not built again: memory recall in preflight already searches by words and by meaning together (`recall_scoped`), and already leaves the automatic `graph_diff`, `file_change` and turn rows out (`is_injectable`). The turns of Earlier work are still matched on shared words only.
 
+### Phase 3, second part: enough to go on (asked 2026-12-22)
+
+The owner asked on 2026-12-22 to use the session preflight as a memory as far as it goes, so that a new session has enough to go on where an earlier one stopped, with a test on his own sessions and measured figures. No separate plan was put to him first; this part is what the measurement on his turns showed missing (EVIDENCE.md).
+
+1. `where_you_left_off` gives how a session ended whole, on one line (up to 1,200 characters for the first session, 420 for a later one), not the first sentence. A longer outcome keeps its start and its end; the middle is left out.
+2. A request without an outcome is where the session stopped and is named first: the newest kept turn when it has no outcome, or a turn an IDE hook saw start and never saw end (`.ax/turns`).
+3. Each session names what the person asked last, the branches it worked on, its newest commits and files.
+4. The notes index has room of its own in the section; the section is at most 4,000 characters (was 900).
+5. `ax intel resume --session-id <id>` and `ax_intel action=resume sessionId=<id>` give the last turns of one session in full. The section points there instead of to `ax_sessions action=get`.
+6. An outcome is kept up to 4,000 characters (was 1,200).
+7. A turn that ended in an offline event (an agent without the ax tools, such as a cloud session) is kept with the project's turns, so a new chat gets it too.
+
+Not in this part: a summary by the answer model of what is still open, a turn of a session that has no kept turn at all, and the plain-text relays that are still read as the person's words.
+
 ### What Claude's own memory does differently
 
 Read on 2026-12-21 in the Help Center (https://support.claude.com/en/articles/11817273) and in how the Claude app works with memory.
