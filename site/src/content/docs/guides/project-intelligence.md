@@ -99,7 +99,7 @@ It also says what not to store: trivia, anything already in the code or git hist
 
 ## How the agent reads it: Earlier work
 
-Every `ax_preflight` looks for the prompt's topic: a project note or artifact topic whose words appear in the prompt. When it finds one, the preflight adds a section within a budget of 2400 characters:
+Every `ax_preflight` and every prompt hook looks for earlier work on the prompt: the kept turns that are about it, and the project note or artifact topic it names. When it finds some, it adds a section within a budget of 2400 characters:
 
 ![A note open](/screenshots/ax-admin-detail-project-memory-note.png)
 
@@ -116,8 +116,13 @@ Artifacts:
 </ax_section>
 ```
 
-- **Left out: notifications.** A turn whose request only reports that something finished (`Task update`, `Agent report`) names no topic.
-- **Counted once: a repeated request.** A request of 40 characters or more that is asked again word for word, as a test run does with its questions, counts once: its newest turn. A short request such as "go on" is different work every time and is kept.
+- **Rare words count.** A word weighs by how few kept turns use it. One rare word ("bridge") finds its turns; everyday words ("release", "merge", "klaar") find nothing on their own, however many of them match.
+- **Everyday words, recent work.** A prompt of everyday words only gets at most two turns of the last three days that have all of them in what was asked or in how the answer opens.
+- **Left out: test runs.** A one-turn chat whose request other chats asked too, and that changed and committed nothing, repeats a question to measure the answer. Its turn is never shown.
+- **Left out: what the chat still has.** The three newest turns of the chat that asks are in its context already.
+- **A notification is shown by what it found.** A turn whose request only reports that something finished (`Task update`, `Agent report`) is found by its answer and shown as `Result: …`.
+- **A reply names nothing.** "Ja", "ga door" or "yes, build it" has no words of its own, so no earlier work is searched for it. Rules and skills are matched on the question the chat's last answer closed with; a long answer is kept with its start and its end for that.
+- **The same request sent again** by two sessions counts once: its best turn.
 
 Each turn names its session by name and id, so the agent (or you in AX Admin) can open that chat. Later turns of the same session do not get the block again while it is unchanged: they get one line saying it is already in the context. A changed block (a new turn, artifact or decision) is shown in full again.
 
@@ -130,7 +135,7 @@ Cost: reading the topic, the turns and the artifacts takes about 0.5 ms on a sma
 
 ## How a new chat starts: where work was left
 
-A new chat knows nothing of the project's last sessions, and its first prompt is often too short to find them. So the first `ax_preflight` of a chat gets one more section, whatever the prompt says:
+A new chat knows nothing of the project's last sessions, and its first prompt is often too short to find them. So the first `ax_preflight` of a chat gets one more section, whatever the prompt says. An agent whose host runs ax's prompt hook (Claude Code) gets it with its first prompt, without calling preflight:
 
 ![ax intel resume --help](/screenshots/cli-help-intel-resume.png)
 
@@ -148,9 +153,9 @@ Project notes kept (read one with ax_project_memory action=get topic=<name>):
 
 - **Which sessions.** At most three, of the last 14 days, other than the chat itself. A session that worked on the branch that is checked out, or changed a file that is changed now, comes first; then the newest. Each line says how the session ended: the first sentence of its newest outcome.
 - **The branch of a turn.** Every kept turn names the git branch it worked on (`branch`). An IDE hook reads it in the folder its agent ran in, so a worktree counts as its own branch. Turns kept before this have none.
-- **Not work to pick up.** A one-turn chat whose request other chats asked too (a test run), and a session whose turns left no outcome.
+- **Not work to pick up.** A test run (see Earlier work), and a session whose turns left no outcome.
 - **The notes index.** Every topic of the project's notes with its one line, at most twelve, so the agent sees what is kept and opens the note it needs.
-- **Once per chat.** Later turns of the chat do not get the section again. `ax intel resume` (MCP: `ax_intel action=resume`) gives it at any time, for the branch checked out or `--branch <name>`, up to ten sessions.
+- **Once per chat.** Later turns of the chat do not get the section again, and a preflight within two minutes of the hook that sent it leaves it out. `ax intel resume` (MCP: `ax_intel action=resume`) gives it at any time, for the branch checked out or `--branch <name>`, up to ten sessions.
 - **Which topic.** A prompt of at most twelve words that fits two or more topics equally gets a `which_topic` section that names them, so the agent asks instead of guessing one.
 
 ## Artifacts

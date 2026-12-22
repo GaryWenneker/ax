@@ -97,3 +97,24 @@ New tests:
 - Whether an agent that gets `where_you_left_off` builds better with it. No measured round has run with the section yet.
 - Its cost in a preflight: two git calls and one read of the last 1 MB of `turns.jsonl`. Not timed on the owner's project.
 - No build on the owner's Mac or on Windows.
+
+## Replay of one session, 2026-12-22
+
+One session of the owner's Mac, 23 prompts he typed himself, each run against the history from before it, on a copy. `main` is the code before this change; both were debug builds of the same feature set. "About the subject" is judged by a keyword per prompt, so it is an approximation.
+
+| Measure | 2026.13.11 | main (2026.13.14) | this change |
+|---|---|---|---|
+| Earlier work: hits | 25 | 44 | 16 |
+| of them about the subject | 18 | 20 | 16 |
+| of them from test runs | 0 | 15 | 0 |
+| prompts with a hit that is about the subject | 8 | 6 | 8 |
+| prompts with a hit that is not | 4 | 8 | 0 |
+| prompt hook: characters sent, all 23 prompts | 163,545 | 163,545 | 53,900 |
+| prompt hook: largest reply | 24,462 | 24,462 | 5,107 |
+| prompt hook: prompts that got history | 0 | 0 | 6 |
+| search time, median (debug) | not measured | 642 ms | 610 ms |
+| hook time, median (debug) | not measured | 88 ms | 159 ms |
+
+A second set, 39 prompts of nine other sessions that were not used to tune the search: 68 hits with 2 from test runs (2026.13.11), 95 with 26 (2026.13.14), 20 with 0 (this change). Read by hand, 16 of the 20 are about the prompt; the other 4 came with one long pasted message.
+
+What got worse: the hook takes longer, because it now reads the history. Fewer hits is intended, but three prompts that had a useful hit in 2026.13.11 have none now (two of them replies), and three others gained one.
