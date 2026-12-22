@@ -135,8 +135,15 @@ pub async fn run() -> Result<(), String> {
         let root = project.clone().unwrap_or_else(|| cwd.clone());
         if let Ok(ax) = ax_core::Ax::open(&root).await {
             if ax.policy_exists() {
+                // "Ja" is about the question it answers.
+                let subject = ax_mcp::tools::prompt_subject(
+                    &root,
+                    &prompt,
+                    hook_session.as_deref().unwrap_or_default(),
+                )
+                .await;
                 let match_input = MatchInput {
-                    prompt: prompt.clone(),
+                    prompt: subject.clone(),
                     cwd: cwd.clone(),
                     open_files: files.clone(),
                     changed_files: vec![],
@@ -145,7 +152,7 @@ pub async fn run() -> Result<(), String> {
                     let names: Vec<String> =
                         files.iter().map(|f| f.display().to_string()).collect();
                     let text =
-                        ax_mcp::preflight_gate::hook_policy(&ax, &prompt, &names, &result).await;
+                        ax_mcp::preflight_gate::hook_policy(&ax, &subject, &names, &result).await;
                     if !text.is_empty() {
                         out.push_str(&text);
                         if !text.ends_with('\n') {
@@ -154,6 +161,13 @@ pub async fn run() -> Result<(), String> {
                     }
                 }
             }
+        }
+    }
+
+    // The project's history, for an agent that never calls preflight itself.
+    if let (Some(root), Some(session)) = (project.clone(), hook_session.as_deref()) {
+        if let Ok(ax) = ax_core::Ax::open(&root).await {
+            out.push_str(&ax_mcp::tools::hook_history(&ax, &prompt, session).await);
         }
     }
 

@@ -64,6 +64,20 @@ The owner asked whether preflight or more tools could give a new chat good memor
 
 Found already built, so not built again: memory recall in preflight already searches by words and by meaning together (`recall_scoped`), and already leaves the automatic `graph_diff`, `file_change` and turn rows out (`is_injectable`). The turns of Earlier work are still matched on shared words only.
 
+### Phase 3, second part: no noise (asked 2026-12-22, "Ik wil geen ruis en zeker alles beter")
+
+A replay of one real session of the owner's Mac (23 of his own prompts, each against the history from before it) showed that the first parts read more turns but returned more noise, and that the prompt hook, the route Claude Code takes, sent no history at all. This part:
+
+- **Search by rare words.** Earlier work weighs a word by how few kept turns use it; everyday words find nothing on their own, except the newest turns that open with all of them.
+- **Test runs never show.** A one-turn chat of a request other chats asked too is left out of Earlier work and of the new-chat block.
+- **A notification counts by its answer** and is shown as its result.
+- **A reply inherits.** "Ja" is matched to rules on the question the chat's last answer closed with, and gets no search of its own. A prompt whose words say nothing no longer counts as an empty prompt, which sent every rule.
+- **A language rule needs its language.** A rule tagged for Java, Go, C and so on is left out unless the prompt names the language or an open file is written in it.
+- **The hook sends history.** `ax prompt-hook` adds the new-chat block once per chat and Earlier work for the prompt.
+- **Rule.** `measure-on-real-sessions`: such a change is measured on a replay, the hook included, before it is merged.
+
+Not in this part: a correction is still not kept as a correction (phase 2), and a short prompt that is no reply ("Is die ook gereleased?") still finds nothing.
+
 ### What Claude's own memory does differently
 
 Read on 2026-12-21 in the Help Center (https://support.claude.com/en/articles/11817273) and in how the Claude app works with memory.
