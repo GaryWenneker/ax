@@ -3069,7 +3069,7 @@ Not for daily use — invoked by agents, installers, or upgrade helpers.
 |---|---|
 | `ax serve --mcp` | Stdio MCP server (agent-launched) |
 | `ax serve --mcp --daemon` | Background MCP daemon |
-| `ax prompt-hook` | Claude `UserPromptSubmit` hook (stdin JSON) |
+| `ax prompt-hook` | Claude `UserPromptSubmit` hook (stdin JSON): rules and skills for the prompt, where work was left (first prompt of a chat) and earlier work on the prompt |
 | `ax read-guard --ide <ide>` | Pre-tool hook that redirects whole-file reads and symbol searches to the graph (stdin JSON) |
 | `ax turn-hook start\|response\|end` | Cursor `beforeSubmitPrompt` / `afterAgentResponse` / `stop` and Claude `UserPromptSubmit` hook that writes [per-turn memories](/guides/memory/#per-turn-memories) (stdin JSON, prints nothing) |
 | `ax watchdog-child` | MCP liveness watchdog child |

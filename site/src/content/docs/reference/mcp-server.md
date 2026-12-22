@@ -156,7 +156,7 @@ Agents should **not** read `.agents/` files when these tools are available — p
 
 **Cursor:** call `ax_preflight` at turn start (MCP pull only — no prompt-hook).
 
-**Claude Code:** prompt-hook may auto-inject `<ax_policy>…</ax_policy>` before the model sees the prompt, in addition to MCP tools. A `Stop`/`SubagentStop` hook (`ax stop-hook`) also runs a lightweight post-flight check on turn end — see [Turn-end post-flight (Claude Code)](#turn-end-post-flight-claude-code) below.
+**Claude Code:** prompt-hook may auto-inject `<ax_policy>…</ax_policy>` before the model sees the prompt, in addition to MCP tools. It also adds the project's history: `where_you_left_off` with the first prompt of a chat and `earlier_work` when kept turns are about the prompt (see [Project intelligence](/guides/project-intelligence/)). A prompt that only answers the turn before it ("ja") is matched on the question that turn closed with. A `Stop`/`SubagentStop` hook (`ax stop-hook`) also runs a lightweight post-flight check on turn end — see [Turn-end post-flight (Claude Code)](#turn-end-post-flight-claude-code) below.
 
 Call `ax_guard` with the target file path before editing project files. See [Policy Engine](/guides/policy-engine/) for flow diagrams and delivery channels.
 

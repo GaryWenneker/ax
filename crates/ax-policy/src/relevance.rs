@@ -110,15 +110,25 @@ const TOPICS: &[(&str, &[&str])] = &[
             "version",
             "changelog",
             "publish",
+            "uitbrengen",
+            "winget",
+            "homebrew",
+            "tag",
+            "bump",
+        ],
+    ),
+    (
+        "install",
+        &[
             "installer",
             "install",
+            "installatie",
+            "installeer",
             "upgrade",
             "winget",
             "homebrew",
             "platform",
             "platforms",
-            "tag",
-            "bump",
         ],
     ),
     (
@@ -231,6 +241,11 @@ pub struct Query {
     pub words: BTreeSet<String>,
     pub topics: BTreeSet<&'static str>,
     pub files: Vec<String>,
+    /// There is a prompt, but none of its words says anything ("ja"): no block
+    /// is about it.
+    pub says_nothing: bool,
+    /// Every word of the prompt as written, lower case ("go", "c").
+    raw_words: BTreeSet<String>,
 }
 
 impl Query {
@@ -241,16 +256,22 @@ impl Query {
         }
         let topics = topics_of(&all);
         Self {
+            raw_words: prompt
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|w| !w.is_empty())
+                .map(str::to_lowercase)
+                .collect(),
+            says_nothing: all.is_empty() && !prompt.trim().is_empty(),
             words: all,
             topics,
             files: files.to_vec(),
         }
     }
 
-    /// True when the prompt says nothing to score against (an empty prompt):
-    /// every block counts as related then.
+    /// True when there is no prompt to score against: every block counts as
+    /// related then.
     pub fn is_empty(&self) -> bool {
-        self.words.is_empty()
+        self.words.is_empty() && !self.says_nothing
     }
 }
 
@@ -290,6 +311,44 @@ impl Score {
     }
 }
 
+/// Languages and frameworks a rule can be for (its tag), with the file endings
+/// that show one is being worked in.
+const STACKS: &[(&str, &[&str])] = &[
+    ("astro", &["astro"]),
+    ("c", &["c", "h"]),
+    ("csharp", &["cs"]),
+    ("dotnet", &["cs", "csproj"]),
+    ("go", &["go"]),
+    ("java", &["java"]),
+    ("javascript", &["js", "mjs", "cjs", "jsx"]),
+    ("kotlin", &["kt", "kts"]),
+    ("nextjs", &["tsx", "jsx"]),
+    ("python", &["py"]),
+    ("react", &["tsx", "jsx"]),
+    ("rust", &["rs"]),
+    ("typescript", &["ts", "tsx"]),
+];
+
+/// The item is for a language or framework the prompt does not name and no
+/// open file is written in: "test the bridge" is not about Java tests.
+fn other_stack(query: &Query, item: &Item<'_>) -> bool {
+    let stacks: Vec<&(&str, &[&str])> = STACKS
+        .iter()
+        .filter(|(name, _)| item.categories.iter().any(|c| c.eq_ignore_ascii_case(name)))
+        .collect();
+    if stacks.is_empty() {
+        return false;
+    }
+    !stacks.iter().any(|(name, endings)| {
+        query.raw_words.contains(*name)
+            || query.topics.contains(name)
+            || query.files.iter().any(|f| {
+                f.rsplit_once('.')
+                    .is_some_and(|(_, end)| endings.contains(&end.to_lowercase().as_str()))
+            })
+    })
+}
+
 /// Words too generic to tie a block to a prompt on their own: every rule is a
 /// rule and every skill a skill.
 const GENERIC: &[&str] = &["rule", "skill", "ax", "file", "code", "work", "change"];
@@ -308,6 +367,9 @@ pub fn score(query: &Query, item: &Item<'_>) -> Score {
             score: 1.0,
             ..Score::default()
         };
+    }
+    if query.says_nothing || other_stack(query, item) {
+        return Score::default();
     }
     let mut meta = words(item.name);
     for label in item.categories.iter().chain(item.labels.iter()) {
@@ -445,6 +507,36 @@ mod tests {
         ] {
             assert!(!score(&q, &rule(name, &labels)).related(), "{name}");
         }
+    }
+
+    #[test]
+    fn a_language_rule_needs_its_language() {
+        let java = Item {
+            name: "java-tests",
+            categories: vec!["java"],
+            labels: vec!["java", "junit", "test"],
+            ..Item::default()
+        };
+        let test = Query::new("Test of die bridge echt goed werkt", &[]);
+        assert!(!score(&test, &java).related());
+        assert!(score(&Query::new("write a Java test for the parser", &[]), &java).related());
+        let open = Query::new("add a test", &["src/Parser.java".to_string()]);
+        assert!(score(&open, &java).related());
+        let c = Item {
+            name: "c-errors",
+            categories: vec!["c"],
+            labels: vec!["c", "errno"],
+            ..Item::default()
+        };
+        assert!(!score(&Query::new("fix the errors on the page", &[]), &c).related());
+    }
+
+    #[test]
+    fn a_prompt_that_says_nothing_relates_to_no_rule() {
+        let item = rule("wcag-contrast", &["a11y"]);
+        assert!(!score(&Query::new("ja", &[]), &item).related());
+        // No prompt at all: the caller wants everything.
+        assert!(score(&Query::new("", &[]), &item).related());
     }
 
     #[test]

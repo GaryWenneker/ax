@@ -1,0 +1,32 @@
+---
+id: measure-on-real-sessions
+level: CRITICAL
+alwaysApply: false
+globs: ["crates/ax-memory/src/intel.rs","crates/ax-policy/src/relevance.rs","crates/ax-policy/src/matcher.rs","crates/ax-mcp/src/preflight_gate.rs","crates/ax-cli/src/commands/prompt_hook.rs"]
+triggers: ["preflight","earlier work","recall","relevance","ruis","noise","geheugen","history search"]
+tags: ["preflight","memory","testing"]
+priority: 85
+enabled: true
+status: approved
+scope: project
+---
+
+# Measure preflight and memory changes on real sessions
+
+A change to what ax sends an agent (preflight, the prompt hook, earlier work, recall, rule matching) is finished when a replay shows it is better.
+
+From the owner on 2026-12-22: "Ik wil geen ruis en zeker alles beter."
+
+## Required
+
+1. Replay a real session: take its prompts in order, give ax only the history from before each one, and run the released build and the new build side by side. Work on a copy of `.ax`; never write in the owner's history.
+2. Test the route agents use. Claude Code gets the prompt hook (`ax prompt-hook`) on every prompt, whether or not it calls `ax_preflight`. Measure the hook, MCP and the CLI.
+3. Include the short prompts: "ja", "ga door", "gedaan". They are common and have no words of their own.
+4. Check a second set of sessions that was not used to tune the change.
+5. Report per measure old against new: hits, hits about the subject, hits from test runs, prompts with a useful hit, characters sent, time. No measure may get worse. When one does, fix it or say so before the merge.
+
+## Forbidden
+
+- Calling a change better on a few hand-picked prompts.
+- Counting more results as an improvement without judging whether they are about the subject.
+- Putting prompts of the owner's own sessions in the repository without asking; use an invented history in tests.

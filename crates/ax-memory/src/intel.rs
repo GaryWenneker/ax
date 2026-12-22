@@ -85,6 +85,9 @@ pub struct TurnDigest {
     /// The git branch the turn worked on, when the folder was a checkout of one.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub branch: String,
+    /// `summary` is a line of the turn that a search found, not the turn's own.
+    #[serde(skip)]
+    pub excerpt: bool,
 }
 
 impl TurnDigest {
@@ -97,7 +100,53 @@ impl TurnDigest {
     /// task, another agent): the turn says nothing about a topic by itself.
     pub fn is_notification(&self) -> bool {
         matches!(self.speaker.as_str(), "Task update" | "Agent report")
+            || (self.speaker.is_empty() && is_unlabelled_notification(&self.request))
     }
+
+    /// What the turn is about: the request and the answer, or the answer only
+    /// when nobody asked in words (a background task that finished, a turn
+    /// whose request was not kept).
+    /// What the block shows of the turn by itself.
+    fn headline_summary(&self) -> String {
+        if self.is_notification() || self.request.trim().is_empty() {
+            first_sentence(&self.outcome, 240)
+        } else {
+            self.summary.clone()
+        }
+    }
+
+    /// How the turn opens: the start of the request and of the answer.
+    fn headline(&self) -> String {
+        let answer: String = self.outcome.chars().take(320).collect();
+        if self.is_notification() || self.request.trim().is_empty() {
+            answer
+        } else {
+            let asked: String = self.request.chars().take(240).collect();
+            format!("{asked}\n{answer}")
+        }
+    }
+
+    fn about(&self) -> String {
+        if self.is_notification() || self.request.trim().is_empty() {
+            self.outcome.clone()
+        } else {
+            format!("{}\n{}", self.request, self.outcome)
+        }
+    }
+}
+
+/// A notification from before turns recorded who sent them: the fixed openings
+/// a host gives a finished background command, a finished agent and an
+/// approval of one command.
+fn is_unlabelled_notification(request: &str) -> bool {
+    let r = request.trim_start();
+    r.starts_with("Background command \"")
+        || r.starts_with("[Subagent hand-back]")
+        || r.starts_with("Permission granted for this exact command")
+        || (r.starts_with("Agent \"")
+            && ["\" finished", "\" is waiting", "\" completed", "\" failed"]
+                .iter()
+                .any(|end| r.contains(end)))
 }
 
 /// What a turn end hands to [`record_turn`].
@@ -217,6 +266,23 @@ fn clip(text: &str, max: usize) -> String {
     out
 }
 
+/// `text` within `max` characters, keeping its start and its end: an answer
+/// closes with what comes next or the question it asks, and the next prompt
+/// ("yes") is about exactly that.
+fn clip_middle(text: &str, max: usize) -> String {
+    const GAP: &str = "\n…\n";
+    let text = text.trim();
+    let count = text.chars().count();
+    if count <= max {
+        return text.to_string();
+    }
+    let tail = max / 3;
+    let head = max.saturating_sub(tail + GAP.chars().count());
+    let start: String = text.chars().take(head).collect();
+    let end: String = text.chars().skip(count - tail).collect();
+    format!("{}{GAP}{}", start.trim_end(), end.trim_start())
+}
+
 fn first_line(text: &str) -> &str {
     text.lines()
         .map(str::trim)
@@ -328,7 +394,7 @@ pub fn record_turn(root: &Path, end: TurnEnd) -> Result<TurnDigest, String> {
         return Err("a turn without an id is not kept".into());
     }
     let request = crate::redact_secrets(&clip(&end.request, DIGEST_REQUEST_MAX));
-    let outcome = crate::redact_secrets(&clip(&end.outcome, DIGEST_TEXT_MAX));
+    let outcome = crate::redact_secrets(&clip_middle(&end.outcome, DIGEST_TEXT_MAX));
     let commits: Vec<DigestCommit> = end.commits.iter().filter_map(|c| parse_commit(c)).collect();
     // ax's own files are not the work of the turn.
     let mut files: Vec<String> = end
@@ -358,6 +424,7 @@ pub fn record_turn(root: &Path, end: TurnEnd) -> Result<TurnDigest, String> {
         source: end.source,
         speaker: clip(&end.speaker, 40),
         branch: clip(&end.branch, 120),
+        excerpt: false,
     };
     append_line(root, TURNS_FILE, &digest)?;
     Ok(digest)
@@ -898,18 +965,103 @@ pub fn parse_model_reply(text: &str) -> (String, Vec<Proposal>) {
 
 // ---------------------------------------------------------------- earlier work
 
+/// Words that say nothing about a topic: function words, and the verbs and
+/// adverbs every request uses ("maak", "klaar", "please"), Dutch and English.
+const STOP: &str = "the and for with that this from into what when how are was were you your can \
+will should would make add use all but not have has now then also been being does did done just \
+only more most some any its our their them they there here than too very get got let please which \
+who whom whose why where about after before again one two yes okay continue \
+een het van voor met dat die niet ook nog wat hoe dan dus als maar dit deze hier daar waar wel \
+geen naar bij uit aan zijn ben bent waren wordt worden werd heb hebt heeft hebben had kan kun kunt \
+kunnen moet moeten mag wil wilt willen zal zou zullen zouden gaan gaat doen doe doet deed gedaan \
+maken maakt maak gemaakt krijg krijgt gekregen zie ziet zien laat laten weten weet jij jou jouw \
+mij mijn hem haar ons onze zij hun wij jullie alles iets niks niets heel graag even gewoon echt \
+helemaal goed klaar totaal sinds steeds straks gelijk nieuwe nieuw wanneer eens elke alle andere \
+veel meer over door ervan eruit tot omdat zodat indien enkel vanaf zelf ding dingen zaken werkt \
+werken geef gegeven geven staat staan komt komen ging moest nodig zeker natuurlijk misschien prima \
+oke breng allebei één beide eerst ruim soort \
+merge merged mergen gemerged commit committed push pushed";
+
 fn words(text: &str) -> Vec<String> {
-    const STOP: &[&str] = &[
-        "the", "and", "for", "with", "that", "this", "from", "into", "what", "when", "how", "are",
-        "was", "were", "you", "your", "can", "will", "should", "would", "make", "add", "use",
-        "all", "but", "not", "have", "has", "now", "then", "also", "een", "het", "van", "voor",
-        "met", "dat", "die", "niet", "ook", "nog", "wat", "hoe",
-    ];
+    static SET: std::sync::OnceLock<std::collections::HashSet<&'static str>> =
+        std::sync::OnceLock::new();
+    let stop = SET.get_or_init(|| STOP.split_whitespace().collect());
     text.split(|c: char| !c.is_alphanumeric())
         .filter(|w| w.chars().count() >= 3)
         .map(str::to_lowercase)
-        .filter(|w| !STOP.contains(&w.as_str()))
+        .filter(|w| !stop.contains(w.as_str()))
         .collect()
+}
+
+/// Words a reply opens with: the prompt answers the turn before it.
+const REPLY_OPENERS: &[&str] = &[
+    "ja",
+    "jawel",
+    "yes",
+    "yep",
+    "nee",
+    "no",
+    "ok",
+    "oke",
+    "oké",
+    "okay",
+    "prima",
+    "goed",
+    "goedgekeurd",
+    "akkoord",
+    "gedaan",
+    "done",
+    "continue",
+    "approved",
+    "sure",
+];
+/// Openers of two words.
+const REPLY_PHRASES: &[&str] = &["ga door", "ga verder", "go on", "go ahead"];
+/// A reply is short; a longer prompt says itself what it is about.
+const REPLY_MAX_WORDS: usize = 8;
+
+/// Whether `prompt` only answers the turn before it ("ja", "ga door", "yes,
+/// build it"), so that its own words name no topic.
+pub fn is_reply(prompt: &str) -> bool {
+    let tokens: Vec<String> = prompt
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    if tokens.is_empty() || tokens.len() > REPLY_MAX_WORDS {
+        return false;
+    }
+    let two = tokens.iter().take(2).cloned().collect::<Vec<_>>().join(" ");
+    REPLY_OPENERS.contains(&tokens[0].as_str())
+        || REPLY_PHRASES.contains(&two.as_str())
+        || words(prompt).is_empty()
+}
+
+/// Characters of the turn before that a reply inherits.
+const INHERIT_MAX_CHARS: usize = 400;
+
+/// What a reply is about: the question the session's last turn closed with,
+/// or its last paragraph when it asked none. `None` for a prompt that is no
+/// reply, or when the session has no kept turn.
+pub fn answered_by(root: &Path, session: &str, prompt: &str) -> Option<String> {
+    if session.is_empty() || !is_reply(prompt) {
+        return None;
+    }
+    let last = recent_turns(root)
+        .into_iter()
+        .find(|d| d.session_id == session && !d.outcome.trim().is_empty())?;
+    let lines: Vec<&str> = last
+        .outcome
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && *l != "…")
+        .collect();
+    let line = lines
+        .iter()
+        .rev()
+        .find(|l| l.contains('?'))
+        .or(lines.last())?;
+    Some(clip(line, INHERIT_MAX_CHARS)).filter(|l| !words(l).is_empty())
 }
 
 /// A request as compared for repeats: its words, lower case, one space apart.
@@ -920,6 +1072,258 @@ fn request_key(request: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
 }
+
+/// The sessions that are test runs: one turn, of a request other sessions asked
+/// too, that changed and committed nothing. They repeat a question to measure
+/// the answer; nobody worked in them.
+fn test_runs(turns: &[TurnDigest]) -> std::collections::HashSet<String> {
+    let mut count: HashMap<&str, usize> = HashMap::new();
+    let mut askers: HashMap<String, std::collections::HashSet<&str>> = HashMap::new();
+    for d in turns {
+        *count.entry(d.session_id.as_str()).or_default() += 1;
+        askers
+            .entry(request_key(&d.request))
+            .or_default()
+            .insert(d.session_id.as_str());
+    }
+    turns
+        .iter()
+        .filter(|d| {
+            !d.session_id.is_empty()
+                && count[d.session_id.as_str()] == 1
+                && d.files.is_empty()
+                && d.commits.is_empty()
+                && askers[&request_key(&d.request)].len() > 1
+        })
+        .map(|d| d.session_id.clone())
+        .collect()
+}
+
+/// A text as the search compares it: its words, and the ones long enough to
+/// match an inflected form.
+struct SearchText {
+    words: std::collections::HashSet<String>,
+}
+
+impl SearchText {
+    fn new(text: &str) -> Self {
+        Self {
+            words: words(text).into_iter().collect(),
+        }
+    }
+
+    fn has(&self, word: &str) -> bool {
+        self.words.contains(word)
+            || (word.len() >= 5
+                && self
+                    .words
+                    .iter()
+                    .any(|t| t.len() >= 5 && (t.starts_with(word) || word.starts_with(t.as_str()))))
+    }
+}
+
+/// A project with fewer turns than this weighs a word as if it had this many:
+/// in a small history every word is common.
+const SEARCH_MIN_TURNS: usize = 60;
+/// One matching word carries a prompt of one word only when it is this rare
+/// (in fewer than about one turn in twelve): "bridge" does, "release" does not.
+const SEARCH_ONE_WORD: f64 = 2.5;
+/// What the matching words of a longer prompt weigh together at least.
+const SEARCH_MIN_WEIGHT: f64 = 4.0;
+/// The share of the prompt, in weight of the words ever used here, a turn covers
+/// at least. A long prompt has everyday words enough to touch any turn.
+const SEARCH_COVERS: f64 = 0.45;
+/// A turn scoring under this share of the best match is left out.
+const SEARCH_NEAR_BEST: f64 = 0.8;
+/// A turn that has the words in its headline (what was asked and how the answer
+/// opens) is about them; one that has them further down mentions them.
+const SEARCH_HEADLINE: f64 = 1.3;
+/// How recent a turn is that everyday words in its headline may find: "is the
+/// release done" is about the release of these days.
+const SEARCH_RECENT_MS: i64 = 3 * 24 * 3600 * 1000;
+/// Turns found that way at most.
+const SEARCH_RECENT_MAX: usize = 2;
+
+/// The turns `prompt` is about, best first, with whether the best one covers
+/// most of the prompt. Words count by how rare they are in the history, so two
+/// everyday words are no match. `session` is the chat that asks: its newest
+/// turns are in its context already.
+fn search_turns(
+    turns: Vec<TurnDigest>,
+    prompt: &str,
+    session: &str,
+    max: usize,
+) -> (Vec<TurnDigest>, bool) {
+    let mut query = words(prompt);
+    query.sort();
+    query.dedup();
+    // A reply says what it wants only when it names two things ("ja, merge en
+    // maak een release"); then the headlines decide.
+    let reply = is_reply(prompt);
+    if query.is_empty() || (reply && query.len() < 2) {
+        return (Vec::new(), false);
+    }
+    let now = turns.first().map_or(0, |d| d.at_ms);
+    let runs = test_runs(&turns);
+    let mut own = 0usize;
+    let docs: Vec<(TurnDigest, SearchText, SearchText)> = turns
+        .into_iter()
+        .filter(|d| !runs.contains(&d.session_id))
+        .filter(|d| {
+            if session.is_empty() || d.session_id != session {
+                return true;
+            }
+            own += 1;
+            own > IN_CONTEXT_TURNS
+        })
+        .map(|d| {
+            let (text, head) = (SearchText::new(&d.about()), SearchText::new(&d.headline()));
+            (d, text, head)
+        })
+        .collect();
+    let total = docs.len().max(SEARCH_MIN_TURNS) as f64 + 1.0;
+    let weights: Vec<(String, f64, bool)> = query
+        .into_iter()
+        .map(|w| {
+            let n = docs.iter().filter(|(_, t, _)| t.has(&w)).count();
+            (w, (total / (n as f64 + 0.5)).ln(), n > 0)
+        })
+        .collect();
+    let all: f64 = weights.iter().map(|w| w.1).sum();
+    let seen: f64 = weights.iter().filter(|w| w.2).map(|w| w.1).sum();
+    let known: Vec<&(String, f64, bool)> = weights.iter().filter(|w| w.2).collect();
+    // Everyday words: the newest turns that have all of them in the headline.
+    let recent: Vec<(f64, TurnDigest)> = docs
+        .iter()
+        .filter(|(d, _, head)| {
+            !known.is_empty()
+                && (!reply || known.len() >= 2)
+                && 2 * known.len() >= weights.len()
+                && now - d.at_ms <= SEARCH_RECENT_MS
+                && known.iter().all(|w| head.has(&w.0))
+        })
+        .take(SEARCH_RECENT_MAX)
+        .map(|(d, _, _)| (seen, d.clone()))
+        .collect();
+    let mut scored: Vec<(f64, TurnDigest)> = docs
+        .into_iter()
+        .filter(|_| !reply)
+        .filter_map(|(d, text, head)| {
+            let hits: Vec<f64> = weights
+                .iter()
+                .filter(|w| w.2 && text.has(&w.0))
+                .map(|w| w.1)
+                .collect();
+            let score: f64 = hits.iter().sum();
+            let matches = match hits.len() {
+                0 => false,
+                // The one word of the prompt, or the only one ever used here.
+                1 => {
+                    score >= SEARCH_ONE_WORD
+                        && (weights.len() == 1 || (known.len() == 1 && head.has(&known[0].0)))
+                }
+                _ => score >= SEARCH_MIN_WEIGHT && score >= SEARCH_COVERS * seen,
+            };
+            let headline = weights
+                .iter()
+                .filter(|w| w.2 && text.has(&w.0))
+                .all(|w| head.has(&w.0));
+            let score = if headline {
+                score * SEARCH_HEADLINE
+            } else {
+                score
+            };
+            matches.then_some((score, d))
+        })
+        .collect();
+    if scored.is_empty() {
+        scored = recent;
+    }
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.at_ms.cmp(&a.1.at_ms)));
+    let best = scored.first().map_or(0.0, |s| s.0);
+    let close = best > 0.0 && best >= 0.6 * all;
+    let mut asked: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let named: Vec<String> = weights.into_iter().map(|w| w.0).collect();
+    let found = scored
+        .into_iter()
+        .filter(|(score, _)| *score >= SEARCH_NEAR_BEST * best)
+        .filter(|(_, d)| {
+            // The same long request sent again is one piece of earlier work.
+            let key = request_key(&d.request);
+            key.chars().count() < REPEAT_MIN_CHARS || asked.insert(key)
+        })
+        .take(max)
+        .map(|(_, d)| with_readable_summary(d, &named))
+        .collect();
+    (found, close)
+}
+
+/// At most `max` characters of `line`, starting just before the first of
+/// `named` in it.
+fn around(line: &str, named: &[String], max: usize) -> String {
+    if line.chars().count() <= max {
+        return line.to_string();
+    }
+    let lower: Vec<String> = line.split_whitespace().map(str::to_lowercase).collect();
+    let first = lower
+        .iter()
+        .position(|w| named.iter().any(|n| w.contains(n.as_str())))
+        .unwrap_or(0)
+        .saturating_sub(6);
+    let rest = line
+        .split_whitespace()
+        .skip(first)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let start = if first > 0 { "…" } else { "" };
+    clip(&format!("{start}{rest}"), max)
+}
+
+/// The turn with a summary that says why it was found. Its own summary opens
+/// with the first sentence of the request, which for a relayed message is its
+/// envelope and for a reply is "Ja.": then the line with the most of the words
+/// asked for takes its place.
+fn with_readable_summary(mut d: TurnDigest, named: &[String]) -> TurnDigest {
+    let hits = |text: &str| {
+        let text = SearchText::new(text);
+        named.iter().filter(|w| text.has(w)).count()
+    };
+    let relayed = d.request.trim_start().starts_with('<');
+    if !d.model_summary.is_empty()
+        || (!relayed && !is_reply(&d.request) && hits(&d.headline_summary()) > 0)
+    {
+        return d;
+    }
+    let mut plain = String::new();
+    let mut tag = false;
+    for c in d.about().chars() {
+        match c {
+            '<' => tag = true,
+            '>' if tag => tag = false,
+            _ if !tag => plain.push(c),
+            _ => {}
+        }
+    }
+    // The first of the best lines: `max_by_key` alone keeps the last.
+    let best = plain
+        .lines()
+        .map(|l| l.trim().trim_start_matches(['-', '#', ' ']))
+        // A heading or a label is no sentence to show.
+        .filter(|l| l.split_whitespace().count() >= 4)
+        .map(|l| (hits(l), l))
+        .rev()
+        .max_by_key(|(n, _)| *n);
+    if let Some((n, line)) = best {
+        if n > 0 {
+            d.summary = around(&line.replace("**", ""), named, 240);
+            d.excerpt = true;
+        }
+    }
+    d
+}
+
+/// The newest turns of the asking session, which its context still holds.
+const IN_CONTEXT_TURNS: usize = 3;
 
 fn overlap(prompt: &[String], text: &str) -> usize {
     let them = word_set(text);
@@ -997,14 +1401,27 @@ pub struct EarlierWork {
     pub artifacts: Vec<artifacts::ArtifactMeta>,
     pub note: Option<String>,
     pub note_lines: Vec<String>,
+    /// The best turn covers most of what the prompt names.
+    pub close: bool,
 }
 
 /// The topic a prompt is about and what ax kept of it: the best-matching
 /// project note (or artifact topic), the turns about it, newest first, and its
 /// artifacts. `None` when nothing earlier matches.
 pub fn earlier_work(root: &Path, prompt: &str, max_turns: usize) -> Option<EarlierWork> {
+    earlier_work_for(root, prompt, "", max_turns)
+}
+
+/// [`earlier_work`] for a chat: the turns `session` still has in its context
+/// are left out.
+pub fn earlier_work_for(
+    root: &Path,
+    prompt: &str,
+    session: &str,
+    max_turns: usize,
+) -> Option<EarlierWork> {
     let prompt_words = words(prompt);
-    if prompt_words.is_empty() {
+    if prompt_words.is_empty() || (is_reply(prompt) && prompt_words.len() < 2) {
         return None;
     }
     let notes = project_notes::list(root);
@@ -1014,7 +1431,8 @@ pub fn earlier_work(root: &Path, prompt: &str, max_turns: usize) -> Option<Earli
     for n in &notes {
         let score = overlap(&prompt_words, &n.topic.replace('-', " ")) * 2
             + overlap(&prompt_words, &n.description);
-        if score > 0 {
+        // One word of a description is chance; its name, or two words, is not.
+        if score >= 2 {
             topics.push((score, n.topic.clone()));
         }
     }
@@ -1030,36 +1448,37 @@ pub fn earlier_work(root: &Path, prompt: &str, max_turns: usize) -> Option<Earli
     topics.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
     let topic = topics.first().map(|t| t.1.clone()).unwrap_or_default();
     let topic_words = words(&topic.replace('-', " "));
-    let mut query = prompt_words.clone();
-    query.extend(topic_words.iter().cloned());
-    query.sort();
-    query.dedup();
 
-    let mut asked: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut scored: Vec<(usize, TurnDigest)> = recent_turns(root)
-        .into_iter()
-        // A notification that a background task or another agent finished
-        // names no topic; the turn that asked for the work does.
-        .filter(|d| !d.is_notification())
-        // The same long request asked again (a test run that repeats its
-        // questions) is one piece of earlier work: its newest turn, which
-        // comes first here. A short one ("go on", "merge it") is a different
-        // piece of work every time and is kept.
-        .filter(|d| {
-            let key = request_key(&d.request);
-            key.chars().count() < REPEAT_MIN_CHARS || asked.insert(key)
-        })
-        .filter_map(|d| {
-            let text = format!("{} {} {}", d.request, d.summary, d.files.join(" "));
-            let score = overlap(&query, &text);
-            // One shared word is chance; two, or the topic itself, is a match.
-            let topic_hit =
-                !topic_words.is_empty() && overlap(&topic_words, &text) == topic_words.len();
-            (score >= 2 || topic_hit).then_some((score, d))
-        })
-        .collect();
-    scored.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.at_ms.cmp(&a.1.at_ms)));
-    let mut turns: Vec<TurnDigest> = scored.into_iter().take(max_turns).map(|(_, d)| d).collect();
+    let recent = recent_turns(root);
+    // Turns about the topic as a whole, for a topic the prompt names.
+    let runs = test_runs(&recent);
+    let on_topic: Vec<TurnDigest> = if topic_words.is_empty() {
+        Vec::new()
+    } else {
+        recent
+            .iter()
+            .filter(|d| !runs.contains(&d.session_id) && !d.is_notification())
+            .filter(|d| session.is_empty() || d.session_id != session)
+            .filter(|d| {
+                let text = format!("{} {} {}", d.request, d.summary, d.files.join(" "));
+                overlap(&topic_words, &text) == topic_words.len()
+            })
+            .take(max_turns)
+            .cloned()
+            .collect()
+    };
+    let (mut turns, close) = search_turns(recent, prompt, session, max_turns);
+    for d in on_topic {
+        if turns.len() >= max_turns {
+            break;
+        }
+        if !turns
+            .iter()
+            .any(|t| t.session_id == d.session_id && t.turn_id == d.turn_id)
+        {
+            turns.push(d);
+        }
+    }
     turns.sort_by_key(|t| std::cmp::Reverse(t.at_ms));
 
     let mut topic_arts: Vec<artifacts::ArtifactMeta> = if topic.is_empty() {
@@ -1102,6 +1521,7 @@ pub fn earlier_work(root: &Path, prompt: &str, max_turns: usize) -> Option<Earli
         artifacts: topic_arts,
         note: note.map(|n| n.topic.clone()),
         note_lines,
+        close,
     })
 }
 
@@ -1131,11 +1551,17 @@ pub fn format_earlier_work(work: &EarlierWork, decisions: &[BlockMemory], budget
     if !work.turns.is_empty() {
         push(&mut out, "Turns (newest first):".into());
         for d in &work.turns {
-            let summary = if d.model_summary.is_empty() {
-                &d.summary
+            // A notification names no question; what the turn found does.
+            let summary = if !d.model_summary.is_empty() {
+                d.model_summary.clone()
+            } else if d.excerpt {
+                d.summary.clone()
+            } else if d.is_notification() || d.request.trim().is_empty() {
+                format!("Result: {}", first_sentence(&d.outcome, 240))
             } else {
-                &d.model_summary
+                d.summary.clone()
             };
+            let summary = &summary;
             let session = if d.session_name.is_empty() {
                 format!("session {}", d.session_id)
             } else {
@@ -1236,6 +1662,45 @@ const RESUME_ENDED_FIRST: usize = 1_200;
 const RESUME_ENDED_LATER: usize = 420;
 /// Characters of a request a session carries.
 const RESUME_REQUEST_CHARS: usize = 400;
+
+/// Which chats got the block, so a chat gets it once.
+const RESUME_SHOWN_FILE: &str = "resume-shown.json";
+
+fn resume_shown(root: &Path) -> HashMap<String, i64> {
+    std::fs::read_to_string(intel_dir(root).join(RESUME_SHOWN_FILE))
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+/// Whether `session` is a new chat that did not get the block yet; true once,
+/// as it is noted. A chat with a kept turn is not new.
+pub fn claim_resume(root: &Path, session: &str, now_ms: i64) -> bool {
+    if session.is_empty() {
+        return false;
+    }
+    let mut shown = resume_shown(root);
+    if shown.contains_key(session) || recent_turns(root).iter().any(|d| d.session_id == session) {
+        return false;
+    }
+    shown.retain(|_, at| now_ms - *at <= RESUME_MAX_AGE_MS);
+    shown.insert(session.to_string(), now_ms);
+    let Ok(dir) = ensure_dir(root) else {
+        return false;
+    };
+    serde_json::to_string(&shown)
+        .ok()
+        .is_some_and(|raw| std::fs::write(dir.join(RESUME_SHOWN_FILE), raw).is_ok())
+}
+
+/// Whether a chat got the block within the last `within_ms`: the prompt hook
+/// sends it just before the agent's own first preflight, which knows the chat
+/// by another id.
+pub fn resume_shown_within(root: &Path, now_ms: i64, within_ms: i64) -> bool {
+    resume_shown(root)
+        .values()
+        .any(|at| (0..=within_ms).contains(&(now_ms - *at)))
+}
 
 /// Now, in milliseconds since the epoch: the time [`resume`] measures age from.
 pub fn now_ms() -> i64 {
@@ -1426,10 +1891,7 @@ pub fn resume(
         .into_iter()
         .filter(|d| now_ms - d.at_ms <= RESUME_MAX_AGE_MS)
         .collect();
-    let mut asked: HashMap<String, usize> = HashMap::new();
-    for d in &turns {
-        *asked.entry(request_key(&d.request)).or_default() += 1;
-    }
+    let runs = test_runs(&turns);
     // Newest first, so a session's first digest here is its newest turn.
     let mut order: Vec<String> = Vec::new();
     let mut by_session: HashMap<String, Vec<&TurnDigest>> = HashMap::new();
@@ -1447,11 +1909,7 @@ pub fn resume(
         .iter()
         .filter_map(|id| {
             let list = &by_session[id];
-            let repeated_run = list.len() == 1
-                && asked
-                    .get(&request_key(&list[0].request))
-                    .is_some_and(|n| *n > 1);
-            if repeated_run {
+            if runs.contains(id) {
                 return None;
             }
             let newest = list
@@ -1526,7 +1984,7 @@ fn said_by_person(d: &TurnDigest) -> bool {
 /// `text` within `max` characters, by leaving out its middle: an outcome
 /// opens with where things stand and closes with what is still open, so both
 /// ends stay. Three fifths go to the start.
-fn clip_middle(text: &str, max: usize) -> String {
+fn clip_middle_line(text: &str, max: usize) -> String {
     const GAP: &str = " […] ";
     let text = text.trim();
     let chars: Vec<char> = text.chars().collect();
@@ -1550,7 +2008,7 @@ fn clip_line(line: &str, max: usize) -> String {
     format!(
         "{}{}",
         &line[..indent],
-        clip_middle(&line[indent..], max.saturating_sub(indent))
+        clip_middle_line(&line[indent..], max.saturating_sub(indent))
     )
 }
 
@@ -1718,7 +2176,7 @@ pub fn format_resume(resume: &Resume, budget: usize) -> String {
                     "Ended"
                 },
                 s.ended_turn,
-                clip_middle(&s.ended, ended_room)
+                clip_middle_line(&s.ended, ended_room)
             ));
             let said: Vec<String> = s
                 .asked
@@ -1880,7 +2338,7 @@ pub fn format_resume_session(detail: &ResumeDetail, budget: usize) -> String {
         if !d.outcome.trim().is_empty() {
             block.push_str(&format!(
                 "  Outcome: {}\n",
-                clip_middle(&one_line(&d.outcome, DIGEST_TEXT_MAX), outcome_max)
+                clip_middle_line(&one_line(&d.outcome, DIGEST_TEXT_MAX), outcome_max)
             ));
         }
         if !d.commits.is_empty() {
@@ -2211,7 +2669,7 @@ mod tests {
     }
 
     #[test]
-    fn earlier_work_counts_a_repeated_question_once_and_skips_notifications() {
+    fn earlier_work_leaves_out_test_runs_and_notifications() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let question = "What is resilient memory in ax and in which phases was it built?";
@@ -2251,11 +2709,8 @@ mod tests {
             .collect();
         assert_eq!(
             ids,
-            vec![
-                ("run-4".to_string(), "1".to_string()),
-                ("work".to_string(), "1".to_string()),
-            ],
-            "the newest of the repeated question, the real work, no notification"
+            vec![("work".to_string(), "1".to_string())],
+            "the real work only: no test run, no notification"
         );
     }
 
@@ -2268,6 +2723,7 @@ mod tests {
                 root,
                 TurnEnd {
                     outcome: "Merged the release flow change.".into(),
+                    commits: vec![format!("abc123{i} Merge the release flow")],
                     ..asked(chat, "1", "merge the release flow", 1_000 + i as i64)
                 },
             )
@@ -2275,6 +2731,182 @@ mod tests {
         }
         let work = earlier_work(root, "release flow merge", 5).unwrap();
         assert_eq!(work.turns.len(), 2);
+    }
+
+    fn told(session: &str, turn: &str, request: &str, outcome: &str, at_ms: i64) -> TurnEnd {
+        TurnEnd {
+            outcome: outcome.into(),
+            ..asked(session, turn, request, at_ms)
+        }
+    }
+
+    /// A history like a real one: one session of work, everyday words all over
+    /// it, and forty chats that each ask one of four test questions.
+    fn busy_history(root: &Path) {
+        for i in 0..40_i64 {
+            let q = [
+                "voor de logging wil ik ook per item iets als dit",
+                "de map op architecture is nog steeds traag op de mac",
+                "kan ik ax provisionen via homebrew?",
+                "zeg alleen ok",
+            ][i as usize % 4];
+            record_turn(
+                root,
+                told(&format!("run-{i}"), "1", q, "Ik verander niets.", i),
+            )
+            .unwrap();
+        }
+        for i in 0..30_i64 {
+            record_turn(
+                root,
+                told(
+                    "daily",
+                    &format!("{i}"),
+                    &format!("merge de release op de mac, ronde {i}"),
+                    "De release staat op main en op de mac.",
+                    1_000 + i,
+                ),
+            )
+            .unwrap();
+        }
+        record_turn(
+            root,
+            told(
+                "bridge",
+                "1",
+                "los de berichten in de zip van de bridge op",
+                "De bridge leest de zip en meldt 67 berichten.",
+                2_000,
+            ),
+        )
+        .unwrap();
+        record_turn(
+            root,
+            told(
+                "bridge",
+                "2",
+                "Background command \"Wait for the CI run\" completed (exit code 0)",
+                "Alle fixes van de bridge staan op main.",
+                2_001,
+            ),
+        )
+        .unwrap();
+    }
+
+    fn found(root: &Path, prompt: &str) -> Vec<String> {
+        earlier_work(root, prompt, 4)
+            .map(|w| {
+                w.turns
+                    .iter()
+                    .map(|t| format!("{}/{}", t.session_id, t.turn_id))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_rare_word_finds_its_work_and_everyday_words_find_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        busy_history(root);
+        // One rare word is enough, also when the turn was a notification whose
+        // answer is about it.
+        assert_eq!(
+            found(root, "Is alles gedaan van de bridge?"),
+            ["bridge/2", "bridge/1"]
+        );
+        assert_eq!(
+            found(
+                root,
+                "de zip die je gekregen hebt van de bridge moet opgelost"
+            ),
+            ["bridge/1"]
+        );
+        for prompt in [
+            "laat weten wanneer de release klaar is",
+            "dus in totaal is er helemaal niks gedaan op de mac",
+            "Ik zie op de mac niets lopen?",
+            "ja",
+            "ga door",
+            "ja, merge de release",
+        ] {
+            assert_eq!(found(root, prompt), Vec::<String>::new(), "{prompt}");
+        }
+    }
+
+    #[test]
+    fn a_notification_is_shown_by_what_it_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        busy_history(root);
+        let work = earlier_work(root, "Is alles gedaan van de bridge?", 4).unwrap();
+        let text = format_earlier_work(&work, &[], EARLIER_WORK_BUDGET_CHARS);
+        assert!(
+            text.contains("Result: Alle fixes van de bridge staan op main."),
+            "{text}"
+        );
+        assert!(!text.contains("Background command"), "{text}");
+    }
+
+    #[test]
+    fn a_chat_does_not_get_back_what_it_still_has_in_its_context() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        busy_history(root);
+        assert!(earlier_work_for(root, "Is alles gedaan van de bridge?", "bridge", 4).is_none());
+        assert!(earlier_work_for(root, "Is alles gedaan van de bridge?", "new", 4).is_some());
+    }
+
+    #[test]
+    fn a_reply_is_about_the_question_it_answers() {
+        for reply in [
+            "ja",
+            "Ja, bouw het",
+            "ga door",
+            "yes",
+            "Gedaan",
+            "ok, laat weten wanneer",
+        ] {
+            assert!(is_reply(reply), "{reply}");
+        }
+        for own in [
+            "",
+            "Test of die bridge echt goed werkt",
+            "goede uitleg over de bridge graag",
+        ] {
+            assert!(!is_reply(own), "{own}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let long = format!(
+            "PR 7 is ready.\n\n{}\n\nZal ik PR 7 mergen en de release starten?",
+            "Details. ".repeat(400)
+        );
+        record_turn(root, told("s", "1", "fix it", &long, 1_000)).unwrap();
+        assert_eq!(
+            answered_by(root, "s", "ja").as_deref(),
+            Some("Zal ik PR 7 mergen en de release starten?"),
+            "the closing question of a long answer is kept"
+        );
+        assert_eq!(answered_by(root, "other", "ja"), None);
+        assert_eq!(
+            answered_by(root, "s", "Test of die bridge echt goed werkt"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_new_chat_claims_the_block_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        record_turn(root, told("old", "1", "fix it", "Done.", 1_000)).unwrap();
+        assert!(!claim_resume(root, "", 5_000));
+        assert!(!claim_resume(root, "old", 5_000), "it has turns already");
+        assert!(!resume_shown_within(root, 5_000, 1_000));
+        assert!(claim_resume(root, "new", 5_000));
+        assert!(!claim_resume(root, "new", 6_000));
+        assert!(resume_shown_within(root, 5_500, 1_000));
+        assert!(!resume_shown_within(root, 7_000, 1_000));
     }
 
     #[test]
@@ -2830,7 +3462,7 @@ mod tests {
             "{line}"
         );
         assert!(line.chars().count() <= RESUME_ENDED_FIRST + 20, "{line}");
-        assert_eq!(clip_middle("short", 100), "short");
+        assert_eq!(clip_middle_line("short", 100), "short");
     }
 
     #[test]

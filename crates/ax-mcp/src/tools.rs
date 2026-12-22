@@ -1996,8 +1996,15 @@ async fn preflight_as(
         .to_string();
     let files = string_array(params.get("files"));
     let cwd = resolve_preflight_cwd(ax, &params)?;
+    // "Yes" is about the question it answers: rules are matched on that too.
+    let subject = prompt_subject(
+        ax.project_root(),
+        &prompt,
+        &ax_usage::session_from_args(&params).unwrap_or_default(),
+    )
+    .await;
     let input = MatchInput {
-        prompt: prompt.clone(),
+        prompt: subject.clone(),
         cwd,
         open_files: files.iter().map(PathBuf::from).collect(),
         changed_files: vec![],
@@ -2188,7 +2195,7 @@ async fn preflight_as(
     } else {
         Default::default()
     };
-    let mut gate = crate::preflight_gate::Gate::new(&prompt, &files, feedback, gate_on);
+    let mut gate = crate::preflight_gate::Gate::new(&subject, &files, feedback, gate_on);
     if gate_on && policy_rows.is_none() {
         policy_rows = ax.policy_rows().await.ok();
     }
@@ -2541,6 +2548,7 @@ async fn preflight_as(
         earlier_work_section(
             ax,
             params.get("prompt").and_then(Value::as_str).unwrap_or(""),
+            &ax_usage::session_from_args(&params).unwrap_or_default(),
             gate.enabled,
             session_delivered.as_ref(),
             &mut delivered,
@@ -2553,7 +2561,15 @@ async fn preflight_as(
         // chat, where work was left, the sessions on this branch first.
         if !follow_up && !shown_once.iter().any(|n| n == "resume") {
             let current = ax_usage::session_from_args(&params).unwrap_or_default();
-            if let Some(block) = resume_block(ax.project_root(), &current).await {
+            // The prompt hook of this turn may have sent it already.
+            let hooked = ax_memory::intel::resume_shown_within(
+                ax.project_root(),
+                ax_memory::intel::now_ms(),
+                HOOK_RESUME_WINDOW_MS,
+            );
+            if hooked {
+                newly_shown.push("resume".into());
+            } else if let Some(block) = resume_block(ax.project_root(), &current).await {
                 gate.count("resume", block.len(), false);
                 if !inject.is_empty() {
                     inject.push('\n');
@@ -3855,23 +3871,27 @@ fn chat_of(params: &Value) -> String {
 async fn earlier_work_section(
     ax: &Ax,
     prompt: &str,
+    session: &str,
     gated: bool,
     session_delivered: Option<&std::collections::HashMap<String, u64>>,
     delivered: &mut Vec<(String, u64)>,
     inject: &mut String,
 ) {
     let root = ax.project_root().to_path_buf();
-    let text = prompt.to_string();
-    let work = tokio::task::spawn_blocking(move || ax_memory::intel::earlier_work(&root, &text, 4))
-        .await
-        .ok()
-        .flatten();
+    let (text, chat) = (prompt.to_string(), session.to_string());
+    let work = tokio::task::spawn_blocking(move || {
+        ax_memory::intel::earlier_work_for(&root, &text, &chat, 4)
+    })
+    .await
+    .ok()
+    .flatten();
     let Some(work) = work else {
         return;
     };
-    // Gated: only when the prompt names the topic or picks up earlier work.
-    // Matched on topic alone it went unused in every scored call (round 17).
-    if gated && !earlier_work_wanted(prompt, &work.topic) {
+    // Gated: only when the prompt names the topic, picks up earlier work, or
+    // an earlier turn covers most of what it names. Matched on topic alone it
+    // went unused in every scored call (round 17).
+    if gated && !work.close && !earlier_work_wanted(prompt, &work.topic) {
         return;
     }
     let decisions =
@@ -3904,6 +3924,50 @@ pub(crate) fn read_prompt(prompt: &str) -> (String, String) {
         ax_usage::envelope::unwrap(prompt).text,
         ax_usage::envelope::speaker(prompt),
     )
+}
+
+/// How long after the prompt hook sent the new-chat block the agent's own first
+/// preflight leaves it out.
+const HOOK_RESUME_WINDOW_MS: i64 = 120_000;
+
+/// What `prompt` is about, for matching rules and skills: its own words, and
+/// for a reply ("yes", "go on") the question the chat's last turn closed with.
+pub async fn prompt_subject(root: &Path, prompt: &str, session: &str) -> String {
+    let (at, text, chat) = (root.to_path_buf(), prompt.to_string(), session.to_string());
+    let asked =
+        tokio::task::spawn_blocking(move || ax_memory::intel::answered_by(&at, &chat, &text))
+            .await
+            .ok()
+            .flatten();
+    match asked {
+        Some(asked) => format!("{prompt}\n{asked}"),
+        None => prompt.to_string(),
+    }
+}
+
+/// The history a prompt hook adds for a chat: where work was left (the first
+/// prompt of a new chat) and the earlier work the prompt is about. Empty when
+/// there is neither; an agent that never calls preflight gets it this way.
+pub async fn hook_history(ax: &Ax, prompt: &str, session: &str) -> String {
+    let mut out = String::new();
+    let root = ax.project_root().to_path_buf();
+    let chat = session.to_string();
+    let new_chat = tokio::task::spawn_blocking(move || {
+        ax_memory::intel::claim_resume(&root, &chat, ax_memory::intel::now_ms())
+    })
+    .await
+    .unwrap_or(false);
+    if new_chat {
+        if let Some(block) = resume_block(ax.project_root(), session).await {
+            out.push_str(&ax_section("where_you_left_off", &block));
+        }
+    }
+    let mut delivered = Vec::new();
+    earlier_work_section(ax, prompt, session, true, None, &mut delivered, &mut out).await;
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    out
 }
 
 /// "Where work in this project was left", for the first preflight of a chat:
