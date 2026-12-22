@@ -1,6 +1,6 @@
 [package]
 name = "ax-core"
-version = "2026.13.13"
+version = "2026.13.14"
 license = "MIT"
 edition = "2021"
 
