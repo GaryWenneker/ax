@@ -1113,7 +1113,7 @@ impl Updater {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            command.creation_flags(0x0000_0008 | 0x0000_0200); // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+            command.creation_flags(ax_utils::process::WINDOWS_BACKGROUND_FLAGS);
         }
         command
             .spawn()
