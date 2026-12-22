@@ -67,6 +67,18 @@ const SENTENCE_START_PREFIXES: &[&str] = &[
 /// A phrase prefix right after one of these is narrative ("I never use that flag").
 const FIRST_PERSON: &[&str] = &["i", "ik"];
 
+/// A phrase prefix right after one of these is a suggestion, not a rule
+/// ("misschien moet je dat even regelen", "maybe you should always…").
+const HEDGES: &[&str] = &[
+    "misschien",
+    "wellicht",
+    "mogelijk",
+    "eventueel",
+    "maybe",
+    "perhaps",
+    "possibly",
+];
+
 const EXPLICIT_MARKERS: &[&str] = &["@rule", "#rule"];
 
 const STOP_WORDS: &[&str] = &[
@@ -413,6 +425,8 @@ fn directive_prefix(sentence: &str) -> Option<&'static str> {
             !lower[..at].chars().next_back().is_some_and(is_word)
                 && ends_word(&lower[at + wanted.len()..])
                 && !FIRST_PERSON.contains(&previous)
+                // `lower` has doubled letters collapsed ("misschien" reads "mischien").
+                && !HEDGES.iter().any(|hedge| collapse_repeats(hedge) == previous)
         });
         if hit {
             return Some(prefix);
@@ -676,6 +690,23 @@ mod tests {
         );
         assert!(propose_rule_from_prompt("Always use pnpm", &[]).detected);
         assert!(propose_rule_from_prompt("moet altijd werken", &[]).detected);
+    }
+
+    #[test]
+    fn a_hedged_suggestion_is_not_a_directive() {
+        // Both were kept as conventions in the owner's topic notes on 2026-12-20.
+        assert!(!detect_directive("misschien moet je dat even regelen."));
+        assert!(!detect_directive(
+            "dus misschien moet je even helpen om uit te leggen hoe dit werkt."
+        ));
+        assert!(!detect_directive(
+            "Maybe you must restart the server first."
+        ));
+        // The same words without the hedge still state a rule.
+        assert!(detect_directive("je moet dat altijd zelf regelen."));
+        assert!(detect_directive(
+            "indien klaar, moet je gelijk een build maken zodat ik het kan testen."
+        ));
     }
 
     #[test]

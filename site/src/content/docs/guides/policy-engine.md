@@ -83,7 +83,7 @@ Restart your agent so MCP exposes `ax_preflight`, `ax_rules`, `ax_skill`, `ax_gu
 
 ## Policy capture
 
-When a user gives a **durable directive** — phrases like `always`, `you must`, `never`, `@rule`, or Dutch equivalents — agents can turn it into a team rule without hand-authoring YAML.
+When a user gives a **durable directive** — phrases like `always`, `you must`, `never`, `@rule`, or Dutch equivalents — agents can turn it into a team rule without hand-authoring YAML. A hedged suggestion (`maybe you should…`, `misschien moet je…`) is not a directive, and neither is a directive in a message another agent sent.
 
 ![A project rule and a team repository's rule with the same id; the project's is in effect](/screenshots/ax-admin-shared-routes-conflict.png)
 

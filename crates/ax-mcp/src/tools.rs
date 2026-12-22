@@ -2549,6 +2549,47 @@ async fn preflight_as(
         .await;
         stages.lap("earlier_work");
 
+        // A new chat knows nothing of the project's last sessions: once per
+        // chat, where work was left, the sessions on this branch first.
+        if !follow_up && !shown_once.iter().any(|n| n == "resume") {
+            let current = ax_usage::session_from_args(&params).unwrap_or_default();
+            if let Some(block) = resume_block(ax.project_root(), &current).await {
+                gate.count("resume", block.len(), false);
+                if !inject.is_empty() {
+                    inject.push('\n');
+                }
+                inject.push_str(&ax_section("where_you_left_off", &block));
+                newly_shown.push("resume".into());
+            }
+            stages.lap("resume");
+        }
+
+        // A short prompt that fits two topics equally: say so, instead of guessing one.
+        {
+            let root = ax.project_root().to_path_buf();
+            let text = params
+                .get("prompt")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let tied = tokio::task::spawn_blocking(move || {
+                ax_memory::intel::ambiguous_topics(&root, &text)
+            })
+            .await
+            .unwrap_or_default();
+            if !tied.is_empty() {
+                let line = format!(
+                    "This prompt fits these topics equally: {}. Ask which one is meant before building, or read each with ax_project_memory action=get.",
+                    tied.join(", ")
+                );
+                if !inject.is_empty() {
+                    inject.push('\n');
+                }
+                inject.push_str(&ax_section("which_topic", &line));
+            }
+            stages.lap("which_topic");
+        }
+
         // One line for tracked PRs and work items the prompt names, with their age.
         if let Some(line) = ax_usage::tracker::pointer(
             ax.project_root(),
@@ -3854,6 +3895,24 @@ async fn earlier_work_section(
         inject.push('\n');
     }
     inject.push_str(&ax_section("earlier_work", &body));
+}
+
+/// "Where work in this project was left", for the first preflight of a chat:
+/// the latest sessions other than this one, with how each ended; the ones on
+/// the checked-out branch or on the files changed now come first. `None`
+/// when the project kept no other session of the last two weeks.
+async fn resume_block(root: &Path, current_session: &str) -> Option<String> {
+    let (root, current) = (root.to_path_buf(), current_session.to_string());
+    tokio::task::spawn_blocking(move || {
+        let branch = ax_memory::intel::current_branch(&root).unwrap_or_default();
+        let files = ax_memory::intel::changed_files(&root);
+        let now_ms = ax_memory::intel::now_ms();
+        ax_memory::intel::resume(&root, &branch, &files, &current, 3, now_ms)
+            .map(|r| ax_memory::intel::format_resume(&r, ax_memory::intel::RESUME_BUDGET_CHARS))
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// The prompt names the topic (`admin-ui` → "admin" and "ui" both in it) or
