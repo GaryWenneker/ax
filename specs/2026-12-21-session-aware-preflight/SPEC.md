@@ -82,13 +82,15 @@ Not in this part: a correction is still not kept as a correction (phase 2), and 
 
 The owner asked on 2026-12-22 to use the session preflight as a memory as far as it goes, so that a new session has enough to go on where an earlier one stopped, with a test on his own sessions and measured figures. No separate plan was put to him first; this part is what the measurement on his turns showed missing (EVIDENCE.md).
 
-1. `where_you_left_off` gives how a session ended whole, on one line (up to 1,200 characters for the first session, 420 for a later one), not the first sentence. A longer outcome keeps its start and its end; the middle is left out.
+1. `where_you_left_off` gives how a session ended whole, on one line (up to 2,000 characters for the first session, 420 for a later one), not the first sentence. A longer outcome keeps its start and its end; the middle is left out. The outcome is read from the turn's memory in the vault where that holds more than the turns file.
 2. A request without an outcome is where the session stopped and is named first: the newest kept turn when it has no outcome, or a turn an IDE hook saw start and never saw end (`.ax/turns`).
 3. Each session names what the person asked last, the branches it worked on, its newest commits and files.
 4. The notes index has room of its own in the section; the section is at most 4,000 characters (was 900).
 5. `ax intel resume --session-id <id>` and `ax_intel action=resume sessionId=<id>` give the last turns of one session in full. The section points there instead of to `ax_sessions action=get`.
 6. An outcome is kept up to 4,000 characters (was 1,200).
 7. A turn that ended in an offline event (an agent without the ax tools, such as a cloud session) is kept with the project's turns, so a new chat gets it too.
+8. Room goes by need: a session that needs less than its part leaves the rest to the others; what the person asked keeps its room.
+9. A new chat whose first prompt only says to go on gets the turns before the first session's last one too, in at most 2,000 characters more.
 
 Not in this part: a summary by the answer model of what is still open, a turn of a session that has no kept turn at all, and the plain-text relays that are still read as the person's words.
 

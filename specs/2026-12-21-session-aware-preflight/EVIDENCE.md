@@ -216,3 +216,75 @@ New tests:
 - A relay, a subagent hand-back or an agent report kept without a speaker is still read as the person's words; only `Background command "…` is told apart.
 - Outcomes kept before this change stay cut at 1,200 characters: what a session said after that is not in ax.
 
+# Evidence: phase 3, third part, replayed on real session starts (2026-12-22)
+
+By the rule `measure-on-real-sessions`. The figures are counts; what the sessions say is not in this file.
+
+## What changed after the first figures
+
+1. An outcome is read whole from the turn's memory in the vault where that holds more than the turns file. On the owner's data 232 kept turns were cut at 1,200 characters; for 231 of them the vault has the whole outcome.
+2. Room goes by need, and what the person asked keeps its room.
+3. A new chat whose first prompt only says to go on gets the turns before the first session's last one too.
+4. `ax intel resume --session-id` gives the newest outcomes whole.
+
+## The replay
+
+Every kept session of the owner with three or more turns that did not open the turns file: twelve new-chat starts, with "now". At each, ax got only the turns from before that session's first turn, and a new chat asked what the session really asked first, through MCP and through the prompt hook; through the CLI it asked "ja", "ga door" or "gedaan" in turn. Every call was a chat of its own. The vault's turn memories were copied in; today's turn-start files were left out, because at an earlier moment they name turns of the future. Three builds: the released 2026.13.14, the first figures' build merged with main, and this change; the last two with the release profile.
+
+Set A is the four starts whose sessions were read while building. Set B is the eight others.
+
+Through MCP, the real first prompt:
+
+| Measure | Set | 2026.13.14 | First figures | This change |
+|---|---|---|---|---|
+| New chats that got the section | A / B | 4 of 4 / 8 of 8 | 4 of 4 / 8 of 8 | 4 of 4 / 8 of 8 |
+| Sessions shown, of them test runs | A / B | 12, 0 / 19, 0 | 12, 0 / 20, 0 | 12, 0 / 20, 0 |
+| The end of a session's last outcome given | A / B | 2 of 12 / 4 of 19 | 9 of 12 / 14 of 20 | 12 of 12 / 20 of 20 |
+| Sessions whose last outcome is given whole | A / B | 2 of 12 / 4 of 19 | 7 of 12 / 9 of 20 | 8 of 12 / 9 of 20 |
+| Characters of last outcomes given, of those ax holds | A / B | 1,094 of 8,724 / 1,544 of 16,876 | 5,073 of 8,724 / 6,410 of 17,668 | 5,840 of 8,724 / 7,134 of 17,668 |
+| The request a session stopped at given | A / B | 0 of 4 / 0 of 8 | 4 of 4 / 8 of 8 | 4 of 4 / 8 of 8 |
+| The person's last request given | A / B | 0 of 12 / 2 of 18 | 11 of 12 / 19 of 19 | 12 of 12 / 19 of 19 |
+| Chats shown a session that changed a file they went on to change | A / B | 2 of 2 / 5 of 7 | 2 of 2 / 5 of 7 | 2 of 2 / 5 of 7 |
+| Words of the chat's own first two requests already in the section | A / B | 7 of 146 / 16 of 168 | 20 of 146 / 42 of 168 | 20 of 146 / 42 of 168 |
+| Note lines | A / B | 0 / 5 | 16 / 32 | 16 / 32 |
+| Characters of the section, all chats | A / B | 3,491 / 6,244 | 14,879 / 25,376 | 17,346 / 25,668 |
+| Largest section | A / B | 916 / 887 | 3,788 / 3,932 | 5,648 / 4,000 |
+| Time, median, the whole process | A / B | 682 ms / 669 ms | 675 ms / 574 ms | 610 ms / 624 ms |
+
+Through the prompt hook the section is the same as through MCP for the last two builds; 2026.13.14 sends no history through the hook (0 of 12 chats). The hook took 40 ms (2026.13.14), 139 ms and 136 ms in set A, and 41, 115 and 124 ms in set B: it reads the history since pull request 769.
+
+Through the CLI with a short prompt, this change gave 6 earlier turns in set A and 8 in set B; the sections were 19,229 and 29,103 characters in all, the largest 5,675.
+
+## What got worse
+
+- Characters sent. The section is larger: in set A 17,346 against 14,879 for the first figures (MCP, the real first prompt), and 19,229 with a short prompt. A chat that asks to go on gets up to 2,000 characters more by design; the largest section was 5,675 characters.
+- Nothing else got worse between the first figures and this change. Between the two a build existed that gave the person's last request for 10 of 12 sessions in set A where the first figures gave 11: room by need had given all of a session's room to its outcome. That is fixed (12 of 12) and tested (`a_long_outcome_is_shortened_before_what_the_person_asked_is_left_out`).
+
+## What the replay shows about the limits
+
+- A new chat's own first two requests are mostly new: 20 of 146 and 42 of 168 of their words stand in the section. What a person tells a new chat is not what the last sessions said.
+- Two of the seven new chats in set B that went on to change files were not shown a session that had changed one of them. The section picks sessions by recency and branch, and turns kept before 2026.13.14 name no branch. That is what `specs/2026-12-22-feature-handoff` is for.
+- "The end of the outcome given" says the text was delivered. Whether an agent then goes on better is not measured; the rebuild test of that spec is.
+
+## Tests
+
+Run in the cloud sandbox (linux-x64).
+
+| Command | Result |
+|---|---|
+| `cargo test -p ax-memory --lib` | 129 passed |
+| `cargo test -p ax-memory --test resume_whole_outcome` | 1 passed |
+| `cargo test -p ax-memory --test offline_import` | 14 passed |
+| `cargo test -p ax-mcp --test resume_preflight` | 1 passed |
+| `cargo test -p ax-cli --test prompt_hook_history` (headless features) | 1 passed, on the merge with main |
+| `cargo clippy -p ax-memory -p ax-mcp --all-targets -- -D warnings` | clean |
+
+New tests: `a_short_session_leaves_its_room_to_a_long_one`, `a_chat_that_asks_to_go_on_gets_the_turns_before_the_last_one_too`, `a_long_outcome_is_shortened_before_what_the_person_asked_is_left_out`, `the_end_of_an_outcome_the_turns_file_cut_comes_from_the_vault`.
+
+## Not checked
+
+- No build on macOS or Windows, and nothing installed on the owner's Mac.
+- The started-and-never-ended turn was left out of the replay; it is covered by a unit test only.
+- The sixteen facts of the first figures were not counted again: three of them stood in the middle of an outcome that is now given whole (1,867 characters from the vault), so that count no longer separates the builds.
+- The other test suites of `ax-mcp` and `ax-cli`.
+

@@ -2178,17 +2178,20 @@ struct SessionLines {
     stopped: Option<String>,
     /// How it ended: `(label, outcome)`, the outcome shortened to fit.
     ended: (String, String),
-    /// Lines that are left out when there is no room: what the person asked,
-    /// the commits, the files.
+    /// What the person asked last. It keeps its room: a long outcome is
+    /// shortened before this line is left out.
+    asked: Option<String>,
+    /// Lines that are left out when there is no room: the commits, the files.
     more: Vec<String>,
 }
 
 impl SessionLines {
-    /// Characters the session needs for where it stopped and how it ended.
+    /// Characters the session needs for where it stopped, how it ended and
+    /// what the person asked.
     fn need(&self, ended_max: usize) -> usize {
-        let stopped = self.stopped.as_ref().map_or(0, |l| l.chars().count() + 1);
+        let line = |l: &Option<String>| l.as_ref().map_or(0, |l| l.chars().count() + 1);
         let ended = self.ended.0.chars().count() + self.ended.1.chars().count().min(ended_max) + 1;
-        self.head.chars().count() + stopped + ended
+        self.head.chars().count() + line(&self.stopped) + ended + line(&self.asked)
     }
 
     /// The session within `room` characters; `more` holds the lines of
@@ -2197,6 +2200,12 @@ impl SessionLines {
         let mut out = self.head.clone();
         let mut left = room.saturating_sub(out.chars().count());
         let ended = self.ended.0.chars().count() + self.ended.1.chars().count() + 1;
+        // What the person asked keeps its room while how the session ended
+        // still gets a line of its own.
+        let asked = self.asked.as_ref().filter(|l| {
+            l.chars().count() + 1 + ended.min(self.ended.0.chars().count() + 80) <= left
+        });
+        left -= asked.map_or(0, |l| l.chars().count() + 1);
         if let Some(stopped) = &self.stopped {
             let len = stopped.chars().count() + 1;
             if len + ended <= left {
@@ -2222,6 +2231,10 @@ impl SessionLines {
         } else if left > label + 40 {
             out.push_str(&self.ended.0);
             out.push_str(&clip_middle_line(&self.ended.1, left - label - 1));
+            out.push('\n');
+        }
+        if let Some(line) = asked {
+            out.push_str(line);
             out.push('\n');
         }
         for line in more {
@@ -2305,8 +2318,8 @@ pub fn format_resume_with(resume: &Resume, budget: usize, depth: usize) -> Strin
         }
         let used: usize = given.iter().flatten().sum();
         let mut spare = room.saturating_sub(used);
-        // What is left goes to the other lines: what the person asked for
-        // every session first, then the commits, then the files.
+        // What is left goes to the other lines: the commits of every session
+        // first, then the files.
         let mut more: Vec<Vec<&String>> = vec![Vec::new(); lines.len()];
         let most = lines.iter().map(|l| l.more.len()).max().unwrap_or(0);
         for kind in 0..most {
@@ -2334,6 +2347,7 @@ pub fn format_resume_with(resume: &Resume, budget: usize, depth: usize) -> Strin
                     session.ended.0.clone(),
                     clip_middle_line(&session.ended.1, cap(i)),
                 ),
+                asked: session.asked.clone(),
                 more: Vec::new(),
             };
             out.push_str(&ended_cap.render(own, &more[i]));
@@ -2387,6 +2401,7 @@ fn session_lines(resume: &Resume, s: &ResumeSession, first: bool) -> SessionLine
         )
     });
     let mut more: Vec<String> = Vec::new();
+    let mut asked = None;
     let said: Vec<String> = s
         .asked
         .iter()
@@ -2394,7 +2409,7 @@ fn session_lines(resume: &Resume, s: &ResumeSession, first: bool) -> SessionLine
         .map(|a| format!("\"{}\"", clip(a, if first { 240 } else { 160 })))
         .collect();
     if !said.is_empty() {
-        more.push(format!(
+        asked = Some(format!(
             "  The person asked last: {}",
             said.join("; before that ")
         ));
@@ -2424,6 +2439,7 @@ fn session_lines(resume: &Resume, s: &ResumeSession, first: bool) -> SessionLine
             ),
             s.ended.clone(),
         ),
+        asked,
         more,
     }
 }
@@ -3741,6 +3757,42 @@ mod tests {
             "  Ended (turn 1): Tagged.\n  The person asked last: \"Tag it\"",
         ] {
             assert!(text.contains(line), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_long_outcome_is_shortened_before_what_the_person_asked_is_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let now = 100 * DAY;
+        for (i, chat) in ["one", "two", "three"].iter().enumerate() {
+            record_turn(
+                root,
+                worked(
+                    chat,
+                    "1",
+                    &format!("Request of {chat}"),
+                    &format!("Outcome of {chat}. {}End of {chat}.", "detail ".repeat(520)),
+                    "main",
+                    now - 1000 * (i as i64 + 1),
+                ),
+            )
+            .unwrap();
+        }
+        let resume = resume(root, "main", &[], "me", 3, now, &prompt_as_is).unwrap();
+        let text = format_resume(&resume, RESUME_BUDGET_CHARS);
+        assert!(
+            text.chars().count() <= RESUME_BUDGET_CHARS,
+            "{}",
+            text.chars().count()
+        );
+        for chat in ["one", "two", "three"] {
+            assert!(
+                text.contains(&format!(
+                    "End of {chat}.\n  The person asked last: \"Request of {chat}\""
+                )),
+                "{text}"
+            );
         }
     }
 
