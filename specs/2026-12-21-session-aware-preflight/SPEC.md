@@ -91,6 +91,8 @@ The owner asked on 2026-12-22 to use the session preflight as a memory as far as
 7. A turn that ended in an offline event (an agent without the ax tools, such as a cloud session) is kept with the project's turns, so a new chat gets it too.
 8. Room goes by need: a session that needs less than its part leaves the rest to the others; what the person asked keeps its room.
 9. A new chat whose first prompt only says to go on gets the turns before the first session's last one too, in at most 2,000 characters more.
+10. A turn a hook ended twice keeps the outcome of the first time.
+11. A session of two or more turns whose turns kept no outcome is named after the others, one line, with what it was asked last: at most two, in at most 600 characters more.
 
 Not in this part: a summary by the answer model of what is still open, a turn of a session that has no kept turn at all, and the plain-text relays that are still read as the person's words.
 

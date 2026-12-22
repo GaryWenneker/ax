@@ -288,3 +288,68 @@ New tests: `a_short_session_leaves_its_room_to_a_long_one`, `a_chat_that_asks_to
 - The sixteen facts of the first figures were not counted again: three of them stood in the middle of an outcome that is now given whole (1,867 characters from the vault), so that count no longer separates the builds.
 - The other test suites of `ax-mcp` and `ax-cli`.
 
+# Evidence: phase 3, third part, whole sessions replayed (2026-12-22)
+
+The owner asked to replay one or more of his sessions and to see whether it is better. Built and run locally (a cloud sandbox, linux-x64, release profile) before anything was pushed, by the rule `local-build-before-commit`.
+
+## The replay
+
+Every kept session with three or more turns: twelve sessions. Each was replayed as if it stopped before each of the person's own prompts: 173 moments. At every moment ax got only the turns from before it, and a new chat asked that same prompt. What the new chat needs is known from the session itself: the answer the prompt reacts to. Set A is the three sessions read while building (76 moments), set B the nine others (97).
+
+Three builds: the released 2026.13.14, this pull request as it stood before the two fixes below, and with them.
+
+Through MCP, all 173 moments:
+
+| Measure | 2026.13.14 | Before the fixes | With them |
+|---|---|---|---|
+| The stopped session is in the section | 89 | 90 | 149 |
+| It is the first session | 58 | 58 | 74 |
+| The end of its last answer is given (109 moments have one) | 23 | 89 | 100 |
+| Its last answer is given whole (of 109) | 23 | 58 | 59 |
+| What it was asked last is given | 13 | 70 | 121 |
+| The person's request before that is given (of 168) | 3 | 91 | 147 |
+| Earlier turns of the first session given | 0 | 94 | 93 |
+| Characters of the section, median | 847 | 3,918 | 4,340 |
+| Characters of the section, largest | 937 | 5,898 | 6,306 |
+| Time, median, the whole process | 735 ms | 739 ms | 745 ms |
+
+The 22 moments where the person only answered ("ja", "gedaan", "ga door"): the end of the answer they reacted to was given for 1, 20 and 20 of the 21 that have one.
+
+Through the prompt hook 2026.13.14 sends no history (0 of 173 chats got the section); the two later builds sent it to 170 of 173 chats, with the same figures as MCP within three moments. The hook took 42, 131 and 131 ms.
+
+## Two faults the replay found
+
+1. **A turn ended twice lost its outcome.** A hook ended the same turn a second time without the reply, and the later line replaced the earlier one. It happens 3 times in the owner's 987 kept turns; one session of 18 turns never came back in the section because of it (0 of 11 moments, now 10 of 11). The outcome the first line kept stays now.
+2. **A session whose turns kept no outcome was left out whole.** 209 of the 987 kept turns have no outcome, also not in the vault (2 of the 209 have one there); in four sessions of 2026-12-13 to 2026-12-18 that is nearly every turn (53 of 53, 34 of 35, 22 of 22, 28 of 36). Why those hooks kept no reply is not known; sessions of 2026-12-19 and later do not have it. At most two such sessions are now named after the others, one line each, with what they were asked last, in at most 600 characters on top of the section.
+
+A first form of the second fix gave such a session a place among the three. In the replay that pushed sessions with an outcome out: for three sessions the end of the last answer was given at fewer moments than before. They are listed apart for that reason.
+
+## What got worse
+
+- Characters sent: the median section is 4,340 characters against 3,918, the largest 6,306 against 5,898. The lines for sessions without an outcome come on top of the budget.
+- One session is the first session at 5 of its 21 moments where 2026.13.14 had 6: a session that used to be left out (the first fault) is newer at that moment and comes first now.
+
+## What it does not fix
+
+- At 24 of 173 moments the stopped session is still not in the section, and at 99 it is not the first. The section picks by recency and branch, not by what the new chat is about: `specs/2026-12-22-feature-handoff`.
+- A session without outcomes gets one line. What it did is not in ax.
+
+## Tests
+
+| Command | Result |
+|---|---|
+| `cargo test -p ax-memory --lib` | 131 passed |
+| `cargo test -p ax-memory --test resume_whole_outcome` | 1 passed |
+| `cargo test -p ax-memory --test offline_import` | 14 passed |
+| `cargo test -p ax-mcp --test resume_preflight` | 1 passed |
+| `cargo test -p ax-mcp --test earlier_work_preflight` | 1 passed |
+| `cargo clippy -p ax-memory -p ax-mcp --all-targets -- -D warnings` | clean |
+
+New tests: `a_turn_ended_twice_keeps_the_outcome_of_the_first_time`, `a_session_whose_turns_kept_no_outcome_is_shown_with_what_was_asked`.
+
+## Not checked
+
+- No build on macOS or Windows, and nothing installed on the owner's Mac.
+- The other test suites of `ax-mcp` and `ax-cli`.
+- Whether an agent goes on better with it. The replay shows what a new chat was given.
+

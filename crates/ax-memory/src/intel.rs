@@ -675,6 +675,12 @@ fn merge_digests(root: &Path, raw: Vec<TurnDigest>) -> Vec<TurnDigest> {
                 if d.branch.is_empty() {
                     d.branch = old.branch.clone();
                 }
+                // A hook can end the same turn twice, the second time without
+                // the reply: the outcome the first line kept is not lost.
+                if d.outcome.trim().is_empty() && d.request == old.request {
+                    d.outcome = old.outcome.clone();
+                    d.summary = old.summary.clone();
+                }
                 out[i] = d;
             }
             None => {
@@ -1662,6 +1668,10 @@ const RESUME_ENDED_FIRST: usize = 2_000;
 const RESUME_ENDED_LATER: usize = 420;
 /// Characters of a request a session carries.
 const RESUME_REQUEST_CHARS: usize = 400;
+/// Sessions whose turns kept no outcome the block names at most, and the
+/// characters they get on top of the block's budget.
+const RESUME_MAX_QUIET: usize = 2;
+const RESUME_QUIET_CHARS: usize = 600;
 
 /// Which chats got the block, so a chat gets it once.
 const RESUME_SHOWN_FILE: &str = "resume-shown.json";
@@ -1835,6 +1845,10 @@ pub struct ResumeSession {
 pub struct Resume {
     pub branch: String,
     pub sessions: Vec<ResumeSession>,
+    /// Sessions of two or more turns whose turns kept no outcome (their hook
+    /// passed no reply), newest first, at most two. They take no place among
+    /// `sessions`: what was asked of them is all that is known.
+    pub quiet: Vec<ResumeSession>,
     /// The index of the project's notes: every topic with its one line. A new
     /// chat sees what is kept and opens the note it needs, whatever words its
     /// prompt uses.
@@ -1927,9 +1941,15 @@ pub fn resume(
             if runs.contains(id) {
                 return None;
             }
-            let newest = list
+            let ended = list
                 .iter()
-                .find(|d| !d.outcome.trim().is_empty() && !d.outcome.starts_with("Closed by ax"))?;
+                .find(|d| !d.outcome.trim().is_empty() && !d.outcome.starts_with("Closed by ax"));
+            // A chat of one turn that left no outcome is no work to pick up.
+            // A longer one is: its hook kept no reply, but what was asked of
+            // it is known.
+            if ended.is_none() && list.len() < 2 {
+                return None;
+            }
             let (said, _) = distinct(
                 list.iter()
                     .filter(|d| said_by_person(d) && !d.request.trim().is_empty())
@@ -1956,13 +1976,13 @@ pub fn resume(
                     .to_string(),
                 at_ms: list[0].at_ms,
                 turns: list.len(),
-                last: first_sentence(&newest.outcome, 200),
-                ended: one_line(&newest.outcome, DIGEST_TEXT_MAX),
-                ended_turn: newest.turn_id.clone(),
+                last: ended.map_or_else(String::new, |d| first_sentence(&d.outcome, 200)),
+                ended: ended.map_or_else(String::new, |d| one_line(&d.outcome, DIGEST_TEXT_MAX)),
+                ended_turn: ended.map_or_else(String::new, |d| d.turn_id.clone()),
                 before: list
                     .iter()
-                    .skip_while(|d| !std::ptr::eq(**d, *newest))
-                    .skip(1)
+                    .skip_while(|d| ended.is_some_and(|e| !std::ptr::eq(**d, *e)))
+                    .skip(usize::from(ended.is_some()))
                     .filter(|d| {
                         !d.outcome.trim().is_empty() && !d.outcome.starts_with("Closed by ax")
                     })
@@ -1992,15 +2012,19 @@ pub fn resume(
         .collect();
     // Stable: within "near this work" and within "elsewhere" the newest stays first.
     sessions.sort_by_key(|s| !(s.same_branch || s.shared_files > 0));
+    let (mut sessions, mut quiet): (Vec<ResumeSession>, Vec<ResumeSession>) =
+        sessions.into_iter().partition(|s| !s.ended.is_empty());
     sessions.truncate(max);
+    quiet.truncate(RESUME_MAX_QUIET);
     let notes: Vec<(String, String)> = project_notes::list(root)
         .into_iter()
         .take(RESUME_MAX_NOTES)
         .map(|n| (n.topic, n.description))
         .collect();
-    (!sessions.is_empty() || !notes.is_empty()).then(|| Resume {
+    (!sessions.is_empty() || !quiet.is_empty() || !notes.is_empty()).then(|| Resume {
         branch: branch.to_string(),
         sessions,
+        quiet,
         notes,
     })
 }
@@ -2262,7 +2286,7 @@ pub fn format_resume_with(resume: &Resume, budget: usize, depth: usize) -> Strin
     );
     let room = budget.saturating_sub(notes.chars().count());
     let mut out = String::new();
-    if !resume.sessions.is_empty() {
+    if !resume.sessions.is_empty() || !resume.quiet.is_empty() {
         let foot = "The last turns of one session in full: ax_intel action=resume sessionId=<id> (CLI: ax intel resume --session-id <id>).\n";
         let head = if resume.branch.is_empty() {
             "Where work in this project was left (newest first):\n".to_string()
@@ -2355,10 +2379,67 @@ pub fn format_resume_with(resume: &Resume, budget: usize, depth: usize) -> Strin
                 out.push_str(&before_lines(&resume.sessions[0], depth));
             }
         }
+        out.push_str(&quiet_lines(resume));
         out.push_str(foot);
     }
     out.push_str(&notes);
     out.trim_end().to_string()
+}
+
+/// The sessions whose turns kept no outcome, one line each: what they were
+/// asked last. Within [`RESUME_QUIET_CHARS`], on top of the block's budget.
+fn quiet_lines(resume: &Resume) -> String {
+    if resume.quiet.is_empty() {
+        return String::new();
+    }
+    let head = "Sessions whose turns kept no outcome; what they were asked last:\n";
+    let mut out = head.to_string();
+    for s in &resume.quiet {
+        let name = if s.session_name.is_empty() {
+            format!("session {}", s.session_id)
+        } else {
+            format!(
+                "session \"{}\" ({})",
+                clip(&s.session_name, 40),
+                s.session_id
+            )
+        };
+        let stopped = s.open.as_ref().map_or_else(String::new, |open| {
+            format!(
+                " stopped at (turn {}{}) \"{}\"",
+                open.turn_id,
+                from_speaker(&open.speaker),
+                clip(&open.request, 140)
+            )
+        });
+        // What the person asked, when that is not the request it stopped at.
+        let asked = s
+            .asked
+            .first()
+            .filter(|a| {
+                s.open
+                    .as_ref()
+                    .is_none_or(|open| !open.request.starts_with(a.trim_end_matches('…')))
+            })
+            .map_or_else(String::new, |a| {
+                format!("; the person asked last \"{}\"", clip(a, 120))
+            });
+        let line = format!(
+            "- {} {name}, {} turn(s){}:{stopped}{asked}\n",
+            day_of(s.at_ms),
+            s.turns,
+            if s.same_branch { ", this branch" } else { "" }
+        );
+        if out.chars().count() + line.chars().count() > RESUME_QUIET_CHARS {
+            break;
+        }
+        out.push_str(&line);
+    }
+    if out == head {
+        String::new()
+    } else {
+        out
+    }
 }
 
 /// The lines of one session, each whole.
@@ -3845,6 +3926,94 @@ mod tests {
         assert!(deep.chars().count() <= RESUME_BUDGET_CHARS + 2_000);
         // No room for them: none, and never half a turn.
         assert!(!format_resume_with(&resume, RESUME_BUDGET_CHARS, 60).contains("Turn 2: asked"));
+    }
+
+    #[test]
+    fn a_turn_ended_twice_keeps_the_outcome_of_the_first_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let now = 100 * DAY;
+        record_turn(
+            root,
+            worked(
+                "twice",
+                "6",
+                "Build the release",
+                "Built and installed.",
+                "main",
+                now - 20,
+            ),
+        )
+        .unwrap();
+        // The hook fired again for the same turn, without the reply.
+        record_turn(
+            root,
+            worked("twice", "6", "Build the release", "", "main", now - 10),
+        )
+        .unwrap();
+        let turns = all_turns(root);
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0].outcome, "Built and installed.");
+        assert!(turns[0].summary.contains("Result: Built and installed."));
+        let resume = resume(root, "main", &[], "me", 3, now, &prompt_as_is).unwrap();
+        assert_eq!(resume.sessions[0].ended, "Built and installed.");
+
+        // A turn id used again for another request is another turn's line.
+        record_turn(root, worked("twice", "6", "Now deploy", "", "main", now)).unwrap();
+        assert_eq!(all_turns(root)[0].outcome, "");
+    }
+
+    #[test]
+    fn a_session_whose_turns_kept_no_outcome_is_shown_with_what_was_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let now = 100 * DAY;
+        record_turn(
+            root,
+            worked("quiet", "1", "Make the chart taller", "", "main", now - 20),
+        )
+        .unwrap();
+        record_turn(
+            root,
+            worked(
+                "quiet",
+                "2",
+                "And the scale must start at zero",
+                "",
+                "main",
+                now - 10,
+            ),
+        )
+        .unwrap();
+        // A session that did leave an outcome, older: it keeps its place.
+        record_turn(
+            root,
+            worked(
+                "spoke",
+                "1",
+                "Fix the legend",
+                "The legend is fixed.",
+                "main",
+                now - 30,
+            ),
+        )
+        .unwrap();
+        let resume = resume(root, "main", &[], "me", 3, now, &prompt_as_is).unwrap();
+        assert_eq!(resume.sessions.len(), 1);
+        assert_eq!(resume.sessions[0].session_id, "spoke");
+        let s = &resume.quiet[0];
+        assert_eq!(
+            (s.session_id.as_str(), s.ended.as_str(), s.turns),
+            ("quiet", "", 2)
+        );
+        let text = format_resume(&resume, RESUME_BUDGET_CHARS);
+        assert!(
+            text.contains(
+                "  Ended (turn 1): The legend is fixed.\n  The person asked last: \"Fix the legend\"\nSessions whose turns kept no outcome; what they were asked last:\n- 1970-04-11 session \"quiet work\" (quiet), 2 turn(s), this branch: stopped at (turn 2) \"And the scale must start at zero\"\nThe last turns of one session in full:"
+            ),
+            "{text}"
+        );
+        assert!(text.chars().count() <= RESUME_BUDGET_CHARS + RESUME_QUIET_CHARS);
     }
 
     #[test]
