@@ -255,9 +255,9 @@ const SHOTS = [
 // The help of a command, one picture each: cli-help-<command words>.png, for the guides and the
 // CLI reference (one picture per command; Gary, 2026-12-13).
 const HELP = [
-  ['admin'], ['admin', 'connections'], ['mcp', 'remote'], ['mcp', 'remote', 'serve'], ['mcp', 'remote', 'init'],
+  ['admin'], ['admin', 'connections'], ['admin', 'public'], ['mcp', 'remote'], ['mcp', 'remote', 'serve'], ['mcp', 'remote', 'init'],
   ['mcp', 'remote', 'key'], ['mcp', 'remote', 'login'], ['mcp', 'remote', 'proxy'], ['init'], ['upgrade'],
-  ['statusline'], ['sync'], ['index'], ['doctor'],
+  ['statusline'], ['sync'], ['index'], ['doctor'], ['intel', 'resume'],
 ];
 for (const words of HELP) {
   SHOTS.push({ name: `cli-help-${words.join('-')}.png`, title: `ax ${words.join(' ')} --help`, steps: [{ args: [...words, '--help'], show: 40 }] });
@@ -265,6 +265,14 @@ for (const words of HELP) {
 // Real output for the AX Admin guide.
 SHOTS.push(
   { name: 'cli-admin-version.png', title: 'ax admin version', steps: [{ args: ['admin', 'version'] }] },
+  // The key goes to a file in the temp project, so the picture shows the address and never a key.
+  {
+    name: 'cli-admin-public-status.png', title: 'ax admin public enable, ax admin public status',
+    steps: [
+      { args: ['admin', 'public', 'enable', '--origin', 'https://admin.example.com', '--key-file', 'public-key.txt'], redact: true },
+      { args: ['admin', 'public', 'status'] },
+    ],
+  },
   { name: 'cli-remote-status.png', title: 'ax mcp remote status', steps: [{ args: ['mcp', 'remote', 'status'] }] },
   // Without --config and --port: init writes .ax/remote-mcp.json, serve finds it (or says where it looked).
   { name: 'cli-remote-init-defaults.png', title: 'ax mcp remote init, without flags', steps: [{ args: ['mcp', 'remote', 'init'], redact: true }] },

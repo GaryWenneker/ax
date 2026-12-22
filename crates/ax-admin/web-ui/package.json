@@ -1,6 +1,6 @@
 {
   "name": "ax-admin-ui",
-  "version": "2026.13.12",
+  "version": "2026.13.14",
   "private": true,
   "type": "module",
   "scripts": {
@@ -26,11 +26,11 @@
     "@playwright/test": "1.66.0",
     "@types/d3-force": "3.0.10",
     "@types/node": "^26.6.12",
-    "@types/react": "^19.3.3",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react-swc": "^4.3.3",
     "typescript": "^7.0.2",
-    "vite": "^8.4.2"
+    "vite": "^8.4.3"
   },
   "overrides": {
     "esbuild": "0.25.12"

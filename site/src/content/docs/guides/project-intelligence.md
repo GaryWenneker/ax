@@ -37,9 +37,9 @@ All files are append-only JSON lines or plain Markdown. A newer line for the sam
 Asked: Fix the ledger total that was off by one cent. Result: The ledger total is right again: rounding happens once, in Money::from_cents. Changed 2 file(s): src/money.rs, src/ledger.rs. Commits: 3f2a9c1e Round money once, at the edge.
 ```
 
-**A turn is one turn of one chat.** An IDE hook numbers the turns of each chat from 1, so ax tells a turn apart by its session and its id together. The first turn of every chat is its own turn, in the list of turns, in Earlier work and for the answer model's summary.
-
-**Who asked.** A request is kept up to 4000 characters, an outcome up to 1200. When the request did not come from you, the line says who sent it in `speaker`:
+- **A turn is one turn of one chat.** An IDE hook numbers the turns of each chat from 1, so ax tells a turn apart by its session and its id together. The first turn of every chat is its own turn, in the list of turns, in Earlier work and for the answer model's summary.
+- **How much is kept.** A request up to 4000 characters, an outcome up to 1200.
+- **Who asked.** When the request did not come from you, the line says who sent it in `speaker` (the table below). A turn with a `speaker` never adds a directive to the topic notes: "from now on…" in a message another agent sent is that agent's plan, not your convention.
 
 | `speaker` | The request was |
 |---|---|
@@ -48,8 +48,6 @@ Asked: Fix the ledger total that was off by one cent. Result: The ledger total i
 | `Agent report` | another agent's message |
 | `Coordinator` | a coordinator session's own note, with no words of yours in it |
 | `Wake` | a wake message with no human message in it |
-
-A turn with a `speaker` never adds a directive to the topic notes: "from now on…" in a message another agent sent is that agent's plan, not your convention.
 
 **With the local answer model.** When an [answer model](/guides/semantic-search/) is active, ax starts `ax intel summarize` in the background after the turn. It never makes the turn wait. The model writes a better 1-3 sentence summary and proposes at most two memories. Set `AX_INTEL_MODEL_SUMMARY=0` to switch this off.
 
@@ -118,7 +116,8 @@ Artifacts:
 </ax_section>
 ```
 
-Two kinds of turns are left out of the section. A turn whose request only reports that something finished (`Task update`, `Agent report`) names no topic. A request of 40 characters or more that is asked again word for word, as a test run does with its questions, counts once: its newest turn. A short request such as "go on" is different work every time and is kept.
+- **Left out: notifications.** A turn whose request only reports that something finished (`Task update`, `Agent report`) names no topic.
+- **Counted once: a repeated request.** A request of 40 characters or more that is asked again word for word, as a test run does with its questions, counts once: its newest turn. A short request such as "go on" is different work every time and is kept.
 
 Each turn names its session by name and id, so the agent (or you in AX Admin) can open that chat. Later turns of the same session do not get the block again while it is unchanged: they get one line saying it is already in the context. A changed block (a new turn, artifact or decision) is shown in full again.
 
@@ -127,6 +126,32 @@ Each turn names its session by name and id, so the agent (or you in AX Admin) ca
 Cost: reading the topic, the turns and the artifacts takes about 0.5 ms on a small project. ax reads only the last 1 MB of `turns.jsonl`. With 5000 kept turns of 1.1 KB each, that was the newest 949 turns, and the section took 6-8 ms in a release build and 56-80 ms in a debug build.
 
 ![A topic open](/screenshots/ax-admin-page-memory-intel-open.png)
+
+
+## How a new chat starts: where work was left
+
+A new chat knows nothing of the project's last sessions, and its first prompt is often too short to find them. So the first `ax_preflight` of a chat gets one more section, whatever the prompt says:
+
+![ax intel resume --help](/screenshots/cli-help-intel-resume.png)
+
+```text
+<ax_section name="where_you_left_off">
+Where work in this project was left (you are on branch feat/public-address; sessions on it or on the files changed now first):
+- 2026-12-20 session "Public address" (axs_6f0569a1), 4 turn(s), this branch: The address works behind an access key.
+- 2026-12-19 session "Fix the ledger total" (axs_22c1b7e0), 2 turn(s), 1 of the files changed now: The ledger total is right again.
+Open one with ax_sessions action=get.
+Project notes kept (read one with ax_project_memory action=get topic=<name>):
+- ledger: How money is rounded and summed
+- release-flow: How ax is released
+</ax_section>
+```
+
+- **Which sessions.** At most three, of the last 14 days, other than the chat itself. A session that worked on the branch that is checked out, or changed a file that is changed now, comes first; then the newest. Each line says how the session ended: the first sentence of its newest outcome.
+- **The branch of a turn.** Every kept turn names the git branch it worked on (`branch`). An IDE hook reads it in the folder its agent ran in, so a worktree counts as its own branch. Turns kept before this have none.
+- **Not work to pick up.** A one-turn chat whose request other chats asked too (a test run), and a session whose turns left no outcome.
+- **The notes index.** Every topic of the project's notes with its one line, at most twelve, so the agent sees what is kept and opens the note it needs.
+- **Once per chat.** Later turns of the chat do not get the section again. `ax intel resume` (MCP: `ax_intel action=resume`) gives it at any time, for the branch checked out or `--branch <name>`, up to ten sessions.
+- **Which topic.** A prompt of at most twelve words that fits two or more topics equally gets a `which_topic` section that names them, so the agent asks instead of guessing one.
 
 ## Artifacts
 
@@ -218,6 +243,8 @@ ax intel                       # topics, counts
 ax intel topic ledger          # note, memories, artifacts, turns of one topic
 ax intel turns                 # kept turns, newest first
 ax intel earlier "why was the ledger total off?"
+ax intel resume                # where work was left: the latest sessions, this branch first
+ax intel resume --branch main --limit 10
 ax intel proposals             # pending proposals
 ax intel scan-sessions         # durable facts from the agents' own session folders, as proposals
 ax intel accept <id>           # save one as a memory (or merge it)
@@ -226,7 +253,7 @@ ax intel dedupe --apply
 ax intel promote               # add durable lines to the topic notes now (ax does this after every turn)
 ```
 
-The MCP tool `ax_intel` (not in the default tool list: AX Admin, `AX_MCP_TOOLS=all` or the CLI) has the actions `overview`, `topic`, `turns`, `earlier_work`, `proposals`, `scan_sessions`, `propose`, `accept`, `dismiss`, `edit`, `dedupe` and `promote`. On a remote server the write actions of `ax_intel` and `ax_artifact` need memory write access.
+The MCP tool `ax_intel` (not in the default tool list: AX Admin, `AX_MCP_TOOLS=all` or the CLI) has the actions `overview`, `topic`, `turns`, `earlier_work`, `resume`, `proposals`, `scan_sessions`, `propose`, `accept`, `dismiss`, `edit`, `dedupe` and `promote`. On a remote server the write actions of `ax_intel` and `ax_artifact` need memory write access.
 
 ![ax tool recall: counts from a terminal](/screenshots/cli-memory-count.png)
 

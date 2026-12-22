@@ -571,7 +571,7 @@ dependencies = [
 
 [[package]]
 name = "ax-admin"
-version = "2026.13.12"
+version = "2026.13.14"
 dependencies = [
  "async-stream",
  "ax-core",
@@ -604,7 +604,7 @@ dependencies = [
 
 [[package]]
 name = "ax-agent"
-version = "2026.13.12"
+version = "2026.13.14"
 dependencies = [
  "ax-installer",
  "ax-mcp",
@@ -623,7 +623,7 @@ dependencies = [
 
 [[package]]
 name = "ax-cli"
-version = "2026.13.12"
+version = "2026.13.14"
 dependencies = [
  "ax-admin",
  "ax-agent",
@@ -689,7 +689,7 @@ dependencies = [
 
 [[package]]
 name = "ax-context"
-version = "2026.13.12"
+version = "2026.13.14"
 dependencies = [
  "ax-db",
  "ax-graph",
@@ -705,7 +705,7 @@ dependencies = [
 
 [[package]]
 name = "ax-core"
-version = "2026.13.12"
+version = "2026.13.14"
 dependencies = [
  "ax-context",
  "ax-db",
@@ -730,7 +730,7 @@ dependencies = [
 
 [[package]]
 name = "ax-db"
-version = "2026.13.12"
+version = "2026.13.14"
 dependencies = [
  "anyhow",
  "ax-types",
@@ -770,7 +770,7 @@ dependencies = [
 
 [[package]]
 name = "ax-docs-catalog"
-version = "2026.13.12"
+version = "2026.13.14"
 dependencies = [
  "ax-core",
  "ax-extraction",
@@ -787,7 +787,7 @@ dependencies = [
 
 [[package]]
 name = "ax-extraction"
-version = "2026.13.12"
+version = "2026.13.14"
 dependencies = [
  "anyhow",
  "ax-db",
@@ -841,7 +841,7 @@ dependencies = [
 
 [[package]]
 name = "ax-git"
-version = "2026.13.12"
+version = "2026.13.14"
 dependencies = [
  "ax-db",
  "ax-types",
@@ -855,7 +855,7 @@ dependencies = [
 
 [[package]]
 name = "ax-global-db"
-version = "2026.13.12"
+version = "2026.13.14"
 dependencies = [
  "anyhow",
  "ax-db",
@@ -872,7 +872,7 @@ dependencies = [
 
 [[package]]
 name = "ax-graph"
-version = "2026.13.12"
+version = "2026.13.14"
 dependencies = [
  "ax-db",
  "ax-types",
@@ -888,7 +888,7 @@ dependencies = [
 
 [[package]]
 name = "ax-installer"
-version = "2026.13.12"
+version = "2026.13.14"
 dependencies = [
  "ax-utils",
  "dirs",
@@ -901,7 +901,7 @@ dependencies = [
 
 [[package]]
 name = "ax-lsp"
-version = "2026.13.12"
+version = "2026.13.14"
 dependencies = [
  "ax-db",
  "ax-types",
@@ -917,7 +917,7 @@ dependencies = [
 
 [[package]]
 name = "ax-mcp"
-version = "2026.13.12"
+version = "2026.13.14"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -980,7 +980,7 @@ dependencies = [
 
 [[package]]
 name = "ax-memory"
-version = "2026.13.12"
+version = "2026.13.14"
 dependencies = [
  "ax-db",
  "ax-offline",
@@ -1003,7 +1003,7 @@ dependencies = [
 
 [[package]]
 name = "ax-neural"
-version = "2026.13.12"
+version = "2026.13.14"
 dependencies = [
  "ax-db",
  "ax-memory",
@@ -1030,7 +1030,7 @@ dependencies = [
 
 [[package]]
 name = "ax-offline"
-version = "2026.13.12"
+version = "2026.13.14"
 dependencies = [
  "ax-utils",
  "blake3",
@@ -1043,7 +1043,7 @@ dependencies = [
 
 [[package]]
 name = "ax-orchestrator"
-version = "2026.13.12"
+version = "2026.13.14"
 dependencies = [
  "ax-db",
  "ax-installer",
@@ -1070,7 +1070,7 @@ dependencies = [
 
 [[package]]
 name = "ax-pi"
-version = "2026.13.12"
+version = "2026.13.14"
 dependencies = [
  "ax-usage",
  "blake3",
@@ -1085,7 +1085,7 @@ dependencies = [
 
 [[package]]
 name = "ax-plugins"
-version = "2026.13.12"
+version = "2026.13.14"
 dependencies = [
  "ax-types",
  "ax-utils",
@@ -1100,7 +1100,7 @@ dependencies = [
 
 [[package]]
 name = "ax-policy"
-version = "2026.13.12"
+version = "2026.13.14"
 dependencies = [
  "ax-db",
  "ax-memory",
@@ -1124,7 +1124,7 @@ dependencies = [
 
 [[package]]
 name = "ax-quality"
-version = "2026.13.12"
+version = "2026.13.14"
 dependencies = [
  "ax-types",
  "ax-utils",
@@ -1139,7 +1139,7 @@ dependencies = [
 
 [[package]]
 name = "ax-reasoning"
-version = "2026.13.12"
+version = "2026.13.14"
 dependencies = [
  "ax-utils",
  "dirs",
@@ -1153,7 +1153,7 @@ dependencies = [
 
 [[package]]
 name = "ax-remote"
-version = "2026.13.12"
+version = "2026.13.14"
 dependencies = [
  "async-trait",
  "ax-git",
@@ -1174,7 +1174,7 @@ dependencies = [
 
 [[package]]
 name = "ax-remote-client"
-version = "2026.13.12"
+version = "2026.13.14"
 dependencies = [
  "ax-utils",
  "axum",
@@ -1196,7 +1196,7 @@ dependencies = [
 
 [[package]]
 name = "ax-replication-setup"
-version = "2026.13.12"
+version = "2026.13.14"
 dependencies = [
  "ax-db",
  "ax-global-db",
@@ -1221,7 +1221,7 @@ dependencies = [
 
 [[package]]
 name = "ax-resolution"
-version = "2026.13.12"
+version = "2026.13.14"
 dependencies = [
  "async-trait",
  "ax-db",
@@ -1238,7 +1238,7 @@ dependencies = [
 
 [[package]]
 name = "ax-share"
-version = "2026.13.12"
+version = "2026.13.14"
 dependencies = [
  "ax-memory",
  "ax-policy",
@@ -1262,7 +1262,7 @@ dependencies = [
 
 [[package]]
 name = "ax-ship"
-version = "2026.13.12"
+version = "2026.13.14"
 dependencies = [
  "async-stream",
  "ax-core",
@@ -1291,7 +1291,7 @@ dependencies = [
 
 [[package]]
 name = "ax-skill-catalog"
-version = "2026.13.12"
+version = "2026.13.14"
 dependencies = [
  "ax-utils",
  "blake3",
@@ -1309,7 +1309,7 @@ dependencies = [
 
 [[package]]
 name = "ax-smoke-tests"
-version = "2026.13.12"
+version = "2026.13.14"
 dependencies = [
  "ax-core",
  "ax-extraction",
@@ -1319,7 +1319,7 @@ dependencies = [
 
 [[package]]
 name = "ax-sync"
-version = "2026.13.12"
+version = "2026.13.14"
 dependencies = [
  "ax-types",
  "ax-utils",
@@ -1334,7 +1334,7 @@ dependencies = [
 
 [[package]]
 name = "ax-telemetry"
-version = "2026.13.12"
+version = "2026.13.14"
 dependencies = [
  "ax-utils",
  "dirs",
@@ -1348,7 +1348,7 @@ dependencies = [
 
 [[package]]
 name = "ax-tia"
-version = "2026.13.12"
+version = "2026.13.14"
 dependencies = [
  "ax-db",
  "ax-git",
@@ -1365,7 +1365,7 @@ dependencies = [
 
 [[package]]
 name = "ax-types"
-version = "2026.13.12"
+version = "2026.13.14"
 dependencies = [
  "serde",
  "serde_json",
@@ -1373,7 +1373,7 @@ dependencies = [
 
 [[package]]
 name = "ax-usage"
-version = "2026.13.12"
+version = "2026.13.14"
 dependencies = [
  "ax-db",
  "ax-memory",
@@ -1403,7 +1403,7 @@ dependencies = [
 
 [[package]]
 name = "ax-utils"
-version = "2026.13.12"
+version = "2026.13.14"
 dependencies = [
  "anyhow",
  "ax-types",
@@ -7849,7 +7849,7 @@ dependencies = [
 
 [[package]]
 name = "ratatouille"
-version = "2026.13.12"
+version = "2026.13.14"
 dependencies = [
  "libc",
  "ratatui",
@@ -8755,8 +8755,6 @@ version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
- "foldhash 0.2.0",
- "indexmap 2.14.2",
  "itoa",
  "memchr",
  "serde",
@@ -9583,9 +9581,9 @@ dependencies = [
 
 [[package]]
 name = "tar"
-version = "0.4.46"
+version = "0.4.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f6221d9a6003c78398e3b239969f352578258df48c8eb051caadae0015bc840"
+checksum = "371538b942cd836601a670383ddda29bd103594ebfeec5b0aa66e3de8365287c"
 dependencies = [
  "filetime",
  "libc",
@@ -9605,7 +9603,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "once_cell",
  "rustix 1.1.6",
  "windows-sys 0.52.0",
@@ -9904,18 +9902,19 @@ dependencies = [
 
 [[package]]
 name = "tokio"
-version = "1.55.0"
+version = "1.54.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ecb21a858e7bdbe77dd1bc4a733743458aa1264d26f127ee7de297c57de2af1e"
+checksum = "f7702d3d4e86c25d85d951165f46c3ca888d603a63ed730268bec62f60d67312"
 dependencies = [
  "bytes",
  "libc",
  "mio",
+ "parking_lot",
  "pin-project-lite",
  "signal-hook-registry",
  "socket2",
  "tokio-macros",
- "windows-link 0.101.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -10344,13 +10343,12 @@ dependencies = [
 
 [[package]]
 name = "tree-sitter"
-version = "0.27.2"
+version = "0.27.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "37b2bed8f39a73439f3b0b7ed8f452be5d2911b5e9da69d352ef113bb7448fb8"
+checksum = "8221f172d73e6d0f86fda99359d832340b3d96fa9e7a16893dd3dba485621efc"
 dependencies = [
  "cc",
  "regex",
- "serde_json",
  "streaming-iterator",
  "tree-sitter-language",
 ]
@@ -10583,9 +10581,9 @@ dependencies = [
 
 [[package]]
 name = "tree-sitter-scala"
-version = "0.26.14"
+version = "0.26.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1221e084be69d1a111bdfbe272395fb980d94703334ef0aafb178477a0f040a3"
+checksum = "c5b7977ba9e6f0747363d02815f94b85156fce0ac60a9a66fc84b27d97e0122f"
 dependencies = [
  "cc",
  "tree-sitter-language",

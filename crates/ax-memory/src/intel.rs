@@ -81,6 +81,9 @@ pub struct TurnDigest {
     /// session's own note) or `Wake`. Empty when the person asked.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub speaker: String,
+    /// The git branch the turn worked on, when the folder was a checkout of one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub branch: String,
 }
 
 impl TurnDigest {
@@ -111,6 +114,9 @@ pub struct TurnEnd {
     pub at_ms: i64,
     /// See [`TurnDigest::speaker`]; empty when the person asked.
     pub speaker: String,
+    /// See [`TurnDigest::branch`]. Empty: an IDE hook found none; for every
+    /// other turn [`on_turn_finished`] reads the branch of the project.
+    pub branch: String,
 }
 
 /// A memory ax proposes.
@@ -350,6 +356,7 @@ pub fn record_turn(root: &Path, end: TurnEnd) -> Result<TurnDigest, String> {
         model_summary: String::new(),
         source: end.source,
         speaker: clip(&end.speaker, 40),
+        branch: clip(&end.branch, 120),
     };
     append_line(root, TURNS_FILE, &digest)?;
     Ok(digest)
@@ -399,11 +406,53 @@ fn with_subjects(root: &Path, commits: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// The branch `dir` has checked out. `None` outside a git checkout and on a
+/// detached HEAD, which names no line of work.
+pub fn current_branch(dir: &Path) -> Option<String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["rev-parse", "--abbrev-ref", "HEAD"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (out.status.success() && !name.is_empty() && name != "HEAD").then_some(name)
+}
+
+/// The tracked files `dir` has changed against its last commit, at most 200.
+/// Empty outside a git checkout.
+pub fn changed_files(dir: &Path) -> Vec<String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["diff", "--name-only", "HEAD"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output();
+    match out {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .take(200)
+            .map(str::to_string)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// The end of a turn: keeps it ([`record_turn`], commit subjects read from
 /// git) and starts the background summary of the answer model
 /// ([`spawn_summarizer`]). Never blocks on the model; errors are only logged.
 pub fn on_turn_finished(root: &Path, mut end: TurnEnd) -> Option<TurnDigest> {
     end.commits = with_subjects(root, &end.commits);
+    // An IDE hook names the branch of the folder its agent ran in (a worktree
+    // has its own); every other turn ran in the project.
+    if end.branch.is_empty() && end.source != "hook" {
+        end.branch = current_branch(root).unwrap_or_default();
+    }
     // The IDE hooks promote durable lines themselves, in the same process.
     let promote_here = end.source != "hook";
     match record_turn(root, end) {
@@ -554,6 +603,9 @@ fn merge_digests(root: &Path, raw: Vec<TurnDigest>) -> Vec<TurnDigest> {
                 }
                 if d.speaker.is_empty() {
                     d.speaker = old.speaker.clone();
+                }
+                if d.branch.is_empty() {
+                    d.branch = old.branch.clone();
                 }
                 out[i] = d;
             }
@@ -883,6 +935,50 @@ fn overlap(prompt: &[String], text: &str) -> usize {
         .count()
 }
 
+/// The topics a short prompt fits equally well, when there are two or more:
+/// the names of the project notes and artifact topics that share the most
+/// words with it. Empty when one topic fits best, or none. A prompt of more
+/// than `SHORT_PROMPT_WORDS` words says enough about what it means.
+pub fn ambiguous_topics(root: &Path, prompt: &str) -> Vec<String> {
+    const SHORT_PROMPT_WORDS: usize = 12;
+    if prompt.split_whitespace().count() > SHORT_PROMPT_WORDS {
+        return Vec::new();
+    }
+    let prompt_words = words(prompt);
+    if prompt_words.is_empty() {
+        return Vec::new();
+    }
+    let mut scored: Vec<(usize, String)> = Vec::new();
+    for n in project_notes::list(root) {
+        let score = overlap(&prompt_words, &n.topic.replace('-', " "));
+        if score > 0 {
+            scored.push((score, n.topic));
+        }
+    }
+    for a in artifacts::list(root) {
+        let score = overlap(&prompt_words, &a.topic.replace('-', " "));
+        if score > 0 && !a.topic.is_empty() {
+            scored.push((score, a.topic));
+        }
+    }
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    scored.dedup_by(|a, b| a.1 == b.1);
+    let Some(best) = scored.first().map(|s| s.0) else {
+        return Vec::new();
+    };
+    let tied: Vec<String> = scored
+        .into_iter()
+        .filter(|s| s.0 == best)
+        .map(|s| s.1)
+        .take(4)
+        .collect();
+    if tied.len() < 2 {
+        Vec::new()
+    } else {
+        tied
+    }
+}
+
 /// A decision or other memory the caller found for the block.
 #[derive(Debug, Clone, Default)]
 pub struct BlockMemory {
@@ -1121,6 +1217,196 @@ pub fn earlier_work_reminder(work: &EarlierWork) -> String {
     )
 }
 
+// ---------------------------------------------------------------- where you left off
+
+/// Characters the block for a new chat may use.
+pub const RESUME_BUDGET_CHARS: usize = 900;
+/// Topics the notes index of a new chat lists at most.
+const RESUME_MAX_NOTES: usize = 12;
+/// A session older than this is not where anyone left off.
+const RESUME_MAX_AGE_MS: i64 = 14 * 24 * 3600 * 1000;
+
+/// Now, in milliseconds since the epoch: the time [`resume`] measures age from.
+pub fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+/// One earlier session of the project, as a new chat gets it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResumeSession {
+    pub session_id: String,
+    pub session_name: String,
+    /// When its newest turn ended.
+    pub at_ms: i64,
+    pub turns: usize,
+    /// Where it ended: the first sentence of its newest outcome.
+    pub last: String,
+    /// It worked on the branch the new chat is on.
+    pub same_branch: bool,
+    /// How many of the files that are changed now it changed too.
+    pub shared_files: usize,
+}
+
+/// What a new chat gets before its prompt says anything: the sessions of this
+/// project that ended most recently, the ones on the current branch first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Resume {
+    pub branch: String,
+    pub sessions: Vec<ResumeSession>,
+    /// The index of the project's notes: every topic with its one line. A new
+    /// chat sees what is kept and opens the note it needs, whatever words its
+    /// prompt uses.
+    pub notes: Vec<(String, String)>,
+}
+
+/// Where work in this project was left: at most `max` sessions other than
+/// `current_session`: first the ones that worked on `branch` or changed one of
+/// `files` (the files that are changed now), then the newest.
+/// A session that is one turn of a request other sessions asked too (a test
+/// run that repeats its questions) is no work to pick up, nor is a session
+/// whose turns left no outcome. `now_ms` is the time to measure age from.
+pub fn resume(
+    root: &Path,
+    branch: &str,
+    files: &[String],
+    current_session: &str,
+    max: usize,
+    now_ms: i64,
+) -> Option<Resume> {
+    let turns: Vec<TurnDigest> = recent_turns(root)
+        .into_iter()
+        .filter(|d| now_ms - d.at_ms <= RESUME_MAX_AGE_MS)
+        .collect();
+    let mut asked: HashMap<String, usize> = HashMap::new();
+    for d in &turns {
+        *asked.entry(request_key(&d.request)).or_default() += 1;
+    }
+    // Newest first, so a session's first digest here is its newest turn.
+    let mut order: Vec<String> = Vec::new();
+    let mut by_session: HashMap<String, Vec<&TurnDigest>> = HashMap::new();
+    for d in &turns {
+        if d.session_id.is_empty() || d.session_id == current_session {
+            continue;
+        }
+        let list = by_session.entry(d.session_id.clone()).or_default();
+        if list.is_empty() {
+            order.push(d.session_id.clone());
+        }
+        list.push(d);
+    }
+    let mut sessions: Vec<ResumeSession> = order
+        .iter()
+        .filter_map(|id| {
+            let list = &by_session[id];
+            let repeated_run = list.len() == 1
+                && asked
+                    .get(&request_key(&list[0].request))
+                    .is_some_and(|n| *n > 1);
+            if repeated_run {
+                return None;
+            }
+            let newest = list
+                .iter()
+                .find(|d| !d.outcome.trim().is_empty() && !d.outcome.starts_with("Closed by ax"))?;
+            Some(ResumeSession {
+                session_id: id.clone(),
+                session_name: list
+                    .iter()
+                    .map(|d| d.session_name.as_str())
+                    .find(|n| !n.is_empty())
+                    .unwrap_or_default()
+                    .to_string(),
+                at_ms: list[0].at_ms,
+                turns: list.len(),
+                last: first_sentence(&newest.outcome, 200),
+                same_branch: !branch.is_empty() && list.iter().any(|d| d.branch == branch),
+                shared_files: files
+                    .iter()
+                    .filter(|f| list.iter().any(|d| d.files.contains(f)))
+                    .count(),
+            })
+        })
+        .collect();
+    // Stable: within "near this work" and within "elsewhere" the newest stays first.
+    sessions.sort_by_key(|s| !(s.same_branch || s.shared_files > 0));
+    sessions.truncate(max);
+    let notes: Vec<(String, String)> = project_notes::list(root)
+        .into_iter()
+        .take(RESUME_MAX_NOTES)
+        .map(|n| (n.topic, n.description))
+        .collect();
+    (!sessions.is_empty() || !notes.is_empty()).then(|| Resume {
+        branch: branch.to_string(),
+        sessions,
+        notes,
+    })
+}
+
+/// The text of the block, within `budget` characters.
+pub fn format_resume(resume: &Resume, budget: usize) -> String {
+    let mut out = String::new();
+    let fits = |out: &String, line: &str| out.chars().count() + line.chars().count() < budget;
+    if !resume.sessions.is_empty() {
+        out.push_str(&if resume.branch.is_empty() {
+            "Where work in this project was left (newest first):\n".to_string()
+        } else {
+            format!(
+                "Where work in this project was left (you are on branch {}; sessions on it or on the files changed now first):\n",
+                resume.branch
+            )
+        });
+        for s in &resume.sessions {
+            let name = if s.session_name.is_empty() {
+                format!("session {}", s.session_id)
+            } else {
+                format!(
+                    "session \"{}\" ({})",
+                    clip(&s.session_name, 60),
+                    s.session_id
+                )
+            };
+            let place = match (s.same_branch, s.shared_files) {
+                (true, 0) => ", this branch".to_string(),
+                (true, n) => format!(", this branch, {n} of the files changed now"),
+                (false, 0) => String::new(),
+                (false, n) => format!(", {n} of the files changed now"),
+            };
+            let line = format!(
+                "- {} {name}, {} turn(s){place}: {}\n",
+                day_of(s.at_ms),
+                s.turns,
+                s.last
+            );
+            if !fits(&out, &line) {
+                break;
+            }
+            out.push_str(&line);
+        }
+        out.push_str("Open one with ax_sessions action=get.\n");
+    }
+    if !resume.notes.is_empty() {
+        let head =
+            "Project notes kept (read one with ax_project_memory action=get topic=<name>):\n";
+        if fits(&out, head) {
+            out.push_str(head);
+            for (topic, description) in &resume.notes {
+                let line = if description.is_empty() {
+                    format!("- {topic}\n")
+                } else {
+                    format!("- {topic}: {}\n", clip(description, 110))
+                };
+                if !fits(&out, &line) {
+                    break;
+                }
+                out.push_str(&line);
+            }
+        }
+    }
+    out.trim_end().to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1137,6 +1423,7 @@ mod tests {
             source: "cli".into(),
             at_ms,
             speaker: String::new(),
+            branch: String::new(),
         }
     }
 
@@ -1508,5 +1795,274 @@ mod tests {
         let line = serde_json::to_string(&own).unwrap();
         assert!(!line.contains("speaker"), "{line}");
         assert_eq!(turn_in(root, "chat-a", "1").unwrap().speaker, "Coordinator");
+    }
+
+    const DAY: i64 = 24 * 3600 * 1000;
+
+    fn worked(
+        session: &str,
+        turn: &str,
+        request: &str,
+        outcome: &str,
+        branch: &str,
+        at_ms: i64,
+    ) -> TurnEnd {
+        TurnEnd {
+            outcome: outcome.into(),
+            branch: branch.into(),
+            session_name: format!("{session} work"),
+            ..asked(session, turn, request, at_ms)
+        }
+    }
+
+    #[test]
+    fn a_new_chat_gets_the_sessions_of_its_branch_first_then_the_newest() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let now = 100 * DAY;
+        record_turn(
+            root,
+            worked(
+                "old-branch",
+                "1",
+                "Add the public address",
+                "The address works behind a key. Docs follow.",
+                "feat/public",
+                now - 3 * DAY,
+            ),
+        )
+        .unwrap();
+        record_turn(
+            root,
+            worked(
+                "other",
+                "1",
+                "Speed up the history page",
+                "Paged it.",
+                "feat/history",
+                now - 2 * DAY,
+            ),
+        )
+        .unwrap();
+        record_turn(
+            root,
+            worked(
+                "other",
+                "2",
+                "Now page the results",
+                "Pages of 50. Tests pass.",
+                "feat/history",
+                now - DAY,
+            ),
+        )
+        .unwrap();
+        record_turn(root, worked("me", "1", "Continue", "", "feat/public", now)).unwrap();
+
+        let resume = resume(root, "feat/public", &[], "me", 3, now).unwrap();
+        let ids: Vec<&str> = resume
+            .sessions
+            .iter()
+            .map(|s| s.session_id.as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            ["old-branch", "other"],
+            "this branch first, then the newest; never the chat itself"
+        );
+        assert!(resume.sessions[0].same_branch);
+        assert_eq!(resume.sessions[1].turns, 2);
+        assert_eq!(
+            resume.sessions[1].last, "Pages of 50.",
+            "where the session ended, not where it began"
+        );
+
+        let text = format_resume(&resume, RESUME_BUDGET_CHARS);
+        assert!(text.contains("you are on branch feat/public"), "{text}");
+        assert!(text.contains("session \"old-branch work\" (old-branch), 1 turn(s), this branch: The address works behind a key."), "{text}");
+    }
+
+    #[test]
+    fn a_session_that_changed_a_file_changed_now_comes_first_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let now = 100 * DAY;
+        record_turn(
+            root,
+            TurnEnd {
+                files: vec!["src/money.rs".into()],
+                ..worked(
+                    "ledger",
+                    "1",
+                    "Fix the ledger total",
+                    "Rounding happens once.",
+                    "main",
+                    now - 4 * DAY,
+                )
+            },
+        )
+        .unwrap();
+        record_turn(
+            root,
+            worked(
+                "newer",
+                "1",
+                "Rename the report",
+                "Renamed.",
+                "main",
+                now - DAY,
+            ),
+        )
+        .unwrap();
+        let files = vec!["src/money.rs".to_string()];
+        let resume = resume(root, "feat/else", &files, "me", 3, now).unwrap();
+        assert_eq!(resume.sessions[0].session_id, "ledger");
+        assert_eq!(resume.sessions[0].shared_files, 1);
+        assert!(format_resume(&resume, RESUME_BUDGET_CHARS).contains("1 of the files changed now"));
+    }
+
+    #[test]
+    fn test_runs_old_sessions_and_sessions_without_an_outcome_are_not_where_work_was_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let now = 100 * DAY;
+        // A test run: the same question, each in its own one-turn chat.
+        for (i, chat) in ["run-1", "run-2", "run-3"].iter().enumerate() {
+            record_turn(
+                root,
+                worked(
+                    chat,
+                    "1",
+                    "What is resilient memory in ax?",
+                    "An answer.",
+                    "main",
+                    now - i as i64,
+                ),
+            )
+            .unwrap();
+        }
+        record_turn(
+            root,
+            worked(
+                "stale",
+                "1",
+                "Something long ago",
+                "Done then.",
+                "main",
+                now - 20 * DAY,
+            ),
+        )
+        .unwrap();
+        record_turn(
+            root,
+            worked(
+                "empty",
+                "1",
+                "A turn that never answered",
+                "",
+                "main",
+                now - 10,
+            ),
+        )
+        .unwrap();
+        assert!(resume(root, "main", &[], "me", 3, now).is_none());
+
+        record_turn(
+            root,
+            worked(
+                "real",
+                "1",
+                "Fix the chart",
+                "The chart draws again.",
+                "main",
+                now - 5,
+            ),
+        )
+        .unwrap();
+        let resume = resume(root, "main", &[], "me", 3, now).unwrap();
+        let ids: Vec<&str> = resume
+            .sessions
+            .iter()
+            .map(|s| s.session_id.as_str())
+            .collect();
+        assert_eq!(ids, ["real"]);
+    }
+
+    #[test]
+    fn a_turn_keeps_its_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let kept =
+            record_turn(root, worked("a", "1", "Fix it", "Fixed.", "feat/x", 1_000)).unwrap();
+        assert_eq!(kept.branch, "feat/x");
+        assert_eq!(turn_in(root, "a", "1").unwrap().branch, "feat/x");
+        // No branch (not a checkout, a detached HEAD): the line has no field.
+        let bare = record_turn(root, asked("a", "2", "Again", 2_000)).unwrap();
+        assert!(!serde_json::to_string(&bare).unwrap().contains("branch"));
+        assert_eq!(
+            current_branch(root),
+            None,
+            "a folder that is no checkout names no branch"
+        );
+    }
+
+    #[test]
+    fn a_short_prompt_that_fits_two_topics_names_both_and_a_clear_one_names_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        project_notes::set(
+            root,
+            "admin sessions",
+            "- 2026-12-10: first row open",
+            "The sessions page",
+        )
+        .unwrap();
+        project_notes::set(
+            root,
+            "admin logging",
+            "- 2026-12-11: filters",
+            "The logging page",
+        )
+        .unwrap();
+        project_notes::set(
+            root,
+            "release flow",
+            "- 2026-12-10: tag first",
+            "How ax is released",
+        )
+        .unwrap();
+        assert_eq!(
+            ambiguous_topics(root, "make the admin faster"),
+            vec!["admin-logging".to_string(), "admin-sessions".to_string()]
+        );
+        assert!(ambiguous_topics(root, "make the admin sessions page faster").is_empty());
+        assert!(ambiguous_topics(root, "fix the release flow").is_empty());
+        assert!(ambiguous_topics(root, "what time is it").is_empty());
+        let long = "make the admin faster and also tidy the code and then write the docs for all of it please";
+        assert!(
+            ambiguous_topics(root, long).is_empty(),
+            "a long prompt says what it means"
+        );
+    }
+
+    #[test]
+    fn a_new_chat_gets_the_index_of_the_project_notes_even_without_an_earlier_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        project_notes::set(
+            root,
+            "admin ui",
+            "- 2026-12-10: blades for editing",
+            "AX Admin UI conventions",
+        )
+        .unwrap();
+        let resume = resume(root, "main", &[], "me", 3, 100 * DAY).unwrap();
+        assert!(resume.sessions.is_empty());
+        let text = format_resume(&resume, RESUME_BUDGET_CHARS);
+        assert_eq!(
+            text,
+            "Project notes kept (read one with ax_project_memory action=get topic=<name>):\n- admin-ui: AX Admin UI conventions"
+        );
+        // The block never grows past its budget.
+        assert!(format_resume(&resume, 40).chars().count() <= 40);
     }
 }

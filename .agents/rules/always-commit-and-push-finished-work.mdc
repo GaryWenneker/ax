@@ -30,3 +30,12 @@ Added by the owner on 2026-12-03: "ALWAYS merge PR", and "mag enkel altijd gemer
 3. When CI does not build the changed code, the clean build is a local check build, asked for first as `slim-ax-only` requires.
 4. A merge conflict or a failing build blocks the merge: fix it and try again, or report what blocks it. Never merge over a conflict or a failed build.
 5. Report the merge commit in the reply.
+
+## Every open pull request, of every thread
+
+Added by the owner on 2026-12-22: "Moet altijd als het ok is en gemerged kan worden altijd naar main", and on 2026-12-20: "als er nog vele sessies in de chat de merge tegenhouden met een pr, dan wil ik dat alles gemerged wordt als er geen conflicten zijn."
+
+1. The merge rule above covers every open pull request in this repository, not only the one of the current task: pull requests of other sessions, release version pull requests and Dependabot pull requests included.
+2. A session that finds an open pull request that is mergeable with no failed check merges it into `main` without asking the owner, and reports the merge commit.
+3. Not merged, and reported with the reason: a merge conflict, a failed check, a draft, and a pull request from an author outside the repository (the owner decides on those).
+4. Merging is not releasing: dispatching workflows, publishing a release and deploying keep their own rules in `AGENTS.md`.

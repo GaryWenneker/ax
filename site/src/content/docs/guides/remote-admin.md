@@ -469,6 +469,8 @@ ax-admin public enable --origin https://admin.example.com --key-file ~/.ax-admin
 
 The command prints the address and writes a new access key to the file (only you can read it). Without `--key-file` it prints the key once. ax-admin keeps only the SHA-256 of the key, in `~/.ax-admin/public-access.json`. Restart ax-admin to use the address.
 
+![ax admin public --help: enable, disable and status](/screenshots/cli-help-admin-public.png)
+
 Point the tunnel at the loopback port, for Cloudflare Tunnel a public hostname with the service `http://127.0.0.1:<port>`. Then open the address:
 
 - A browser without a session gets a sign-in page. Enter the access key once; a secure, HTTP-only cookie keeps that browser signed in for 30 days, across restarts of ax-admin.
@@ -477,6 +479,8 @@ Point the tunnel at the loopback port, for Cloudflare Tunnel a public hostname w
 - `ax-admin public enable` again makes a new key and signs out every browser. `ax-admin public disable` closes the address; `ax-admin public status` shows it. `ax admin public …` does the same from headless ax.
 
 Actions that open something on the computer that runs ax-admin (a browser sign-in, a folder picker) still open there, not on the device you use.
+
+![ax admin public enable writes the key to a file; ax admin public status shows the address, never the key](/screenshots/cli-admin-public-status.png)
 
 :::caution
 The public address gives the full ax-admin, with the keys of its saved connections, to whoever has the access key. Keep the key private. You can add Cloudflare Access (or another sign-in at the tunnel) in front of the address as a second lock.

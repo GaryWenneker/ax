@@ -772,6 +772,7 @@ pub async fn turn_finish(
             source: "cli".into(),
             at_ms: now_ms(),
             speaker: crate::envelope::speaker(&snap.prompt),
+            branch: String::new(),
         },
     );
 

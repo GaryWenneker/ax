@@ -5573,6 +5573,13 @@ pub enum IntelCommands {
     },
     /// The earlier-work block a preflight with this prompt shows
     Earlier { prompt: String },
+    /// Where work in this project was left: the latest sessions, the ones on this branch or on the files changed now first
+    Resume {
+        #[arg(long, help = "A branch other than the one checked out")]
+        branch: Option<String>,
+        #[arg(long, help = "How many sessions (default 5, at most 10)")]
+        limit: Option<u64>,
+    },
     /// Memories ax proposes
     Proposals {
         #[arg(long, help = "pending (default), accepted, merged, dismissed or all")]

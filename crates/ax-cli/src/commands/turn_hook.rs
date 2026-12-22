@@ -527,6 +527,8 @@ struct TurnEnd {
     /// The request as the snapshot kept it, and the last reply it kept.
     prompt: String,
     outcome: Option<String>,
+    /// The branch of the folder the agent ran in; empty when it has none.
+    branch: String,
 }
 
 /// The end of the turn since this conversation's last snapshot. `None` when
@@ -544,6 +546,7 @@ fn turn_end(root: &Path, conversation: &str, reply: Option<&str>) -> Option<Turn
         prompt: snapshot.prompt.clone(),
         outcome: snapshot.outcome.clone(),
         commits: commits.iter().map(|commit| commit.hash.clone()).collect(),
+        branch: ax_memory::intel::current_branch(&work).unwrap_or_default(),
         record: build_record(&work, conversation, reply, snapshot, &now_dirty, &commits),
     })
 }
@@ -751,6 +754,7 @@ async fn keep_for_intel(
         source: "hook".into(),
         at_ms: 0,
         speaker: speaker.clone(),
+        branch: end.branch.clone(),
     };
     let turn = ax_mcp::topic_promote::TurnRef {
         session: conversation.to_string(),
@@ -1671,6 +1675,7 @@ mod tests {
             commits: Vec::new(),
             prompt: "Another question".into(),
             outcome: None,
+            branch: String::new(),
         };
         assert!(chat_record(root, "conv-1", &end, None).is_none());
     }
