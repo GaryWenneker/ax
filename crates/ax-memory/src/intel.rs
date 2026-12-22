@@ -1658,7 +1658,7 @@ const RESUME_MAX_NOTES: usize = 12;
 /// A session older than this is not where anyone left off.
 const RESUME_MAX_AGE_MS: i64 = 14 * 24 * 3600 * 1000;
 /// Characters of that outcome the first session of the block shows, and a later one.
-const RESUME_ENDED_FIRST: usize = 1_200;
+const RESUME_ENDED_FIRST: usize = 2_000;
 const RESUME_ENDED_LATER: usize = 420;
 /// Characters of a request a session carries.
 const RESUME_REQUEST_CHARS: usize = 400;
@@ -1767,6 +1767,18 @@ pub fn prompt_as_is(prompt: &str) -> (String, String) {
     (prompt.to_string(), String::new())
 }
 
+/// A turn of a session before the one it ended with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResumeTurn {
+    pub turn_id: String,
+    /// Who sent the request when that was not the person.
+    pub speaker: String,
+    pub asked: String,
+    pub outcome: String,
+    pub at_ms: i64,
+}
+
 /// A request a session got that has no outcome: the session stopped there.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1794,6 +1806,9 @@ pub struct ResumeSession {
     pub ended: String,
     /// The turn that outcome belongs to.
     pub ended_turn: String,
+    /// The turns before that one that left an outcome, newest first, at most
+    /// three: how the session got where it ended.
+    pub before: Vec<ResumeTurn>,
     /// What the person asked last, newest first: the session's own name is
     /// only its first prompt.
     pub asked: Vec<String>,
@@ -1944,6 +1959,22 @@ pub fn resume(
                 last: first_sentence(&newest.outcome, 200),
                 ended: one_line(&newest.outcome, DIGEST_TEXT_MAX),
                 ended_turn: newest.turn_id.clone(),
+                before: list
+                    .iter()
+                    .skip_while(|d| !std::ptr::eq(**d, *newest))
+                    .skip(1)
+                    .filter(|d| {
+                        !d.outcome.trim().is_empty() && !d.outcome.starts_with("Closed by ax")
+                    })
+                    .take(3)
+                    .map(|d| ResumeTurn {
+                        turn_id: d.turn_id.clone(),
+                        speaker: d.speaker.clone(),
+                        asked: one_line(&d.request, RESUME_REQUEST_CHARS),
+                        outcome: one_line(&d.outcome, DIGEST_TEXT_MAX),
+                        at_ms: d.at_ms,
+                    })
+                    .collect(),
                 asked: said,
                 open: open_request(root, id, list, read),
                 branches,
@@ -1972,6 +2003,64 @@ pub fn resume(
         sessions,
         notes,
     })
+}
+
+/// Characters of a whole outcome the vault gives back at most.
+const WHOLE_OUTCOME_MAX: usize = 8_000;
+
+/// The whole outcome of a kept turn, from the memory an IDE hook or the CLI
+/// writes of every turn: the turns file keeps the start of a long outcome
+/// (1,200 characters before 2026.13.15), the vault all of it. `kept` is what
+/// the turns file holds: the vault's text is taken only when it starts the
+/// same, so a turn id two chats share does not mix their outcomes.
+pub async fn whole_outcome(
+    pool: &sqlx::SqlitePool,
+    session_id: &str,
+    turn_id: &str,
+    kept: &str,
+) -> Option<String> {
+    let bodies: Vec<(String,)> = sqlx::query_as(
+        "SELECT body FROM memories WHERE session_id = ? AND turn_id = ? AND kind = 'turn'
+         ORDER BY created_at DESC LIMIT 5",
+    )
+    .bind(session_id)
+    .bind(turn_id)
+    .fetch_all(pool)
+    .await
+    .ok()?;
+    let start: String = one_line(kept.trim_end_matches('…'), usize::MAX)
+        .chars()
+        .take(160)
+        .collect();
+    let have = one_line(kept, usize::MAX).chars().count();
+    bodies.iter().find_map(|(body,)| {
+        let whole = one_line(
+            &crate::redact_secrets(crate::turns::turn_outcome(body)?),
+            WHOLE_OUTCOME_MAX,
+        );
+        (!start.is_empty() && whole.starts_with(&start) && whole.chars().count() > have)
+            .then_some(whole)
+    })
+}
+
+/// Gives every session of `resume` the whole of the outcome it ended with,
+/// where the vault holds more than the turns file.
+pub async fn with_whole_outcomes(pool: &sqlx::SqlitePool, resume: &mut Resume) {
+    for s in &mut resume.sessions {
+        if let Some(whole) = whole_outcome(pool, &s.session_id, &s.ended_turn, &s.ended).await {
+            s.ended = whole;
+        }
+    }
+}
+
+/// The same for the newest turns of one session.
+pub async fn with_whole_outcomes_of(pool: &sqlx::SqlitePool, detail: &mut ResumeDetail) {
+    let session = detail.session_id.clone();
+    for d in detail.turns.iter_mut().rev().take(2) {
+        if let Some(whole) = whole_outcome(pool, &session, &d.turn_id, &d.outcome).await {
+            d.outcome = whole;
+        }
+    }
 }
 
 /// Whether the person asked for this turn. A turn kept before turns named
@@ -2082,10 +2171,78 @@ fn format_notes(notes: &[(String, String)], budget: usize) -> String {
     }
 }
 
+/// The lines of one session of the block, before room is given out.
+struct SessionLines {
+    head: String,
+    /// Where it stopped, when a request got no outcome.
+    stopped: Option<String>,
+    /// How it ended: `(label, outcome)`, the outcome shortened to fit.
+    ended: (String, String),
+    /// Lines that are left out when there is no room: what the person asked,
+    /// the commits, the files.
+    more: Vec<String>,
+}
+
+impl SessionLines {
+    /// Characters the session needs for where it stopped and how it ended.
+    fn need(&self, ended_max: usize) -> usize {
+        let stopped = self.stopped.as_ref().map_or(0, |l| l.chars().count() + 1);
+        let ended = self.ended.0.chars().count() + self.ended.1.chars().count().min(ended_max) + 1;
+        self.head.chars().count() + stopped + ended
+    }
+
+    /// The session within `room` characters; `more` holds the lines of
+    /// [`Self::more`] that got room.
+    fn render(&self, room: usize, more: &[&String]) -> String {
+        let mut out = self.head.clone();
+        let mut left = room.saturating_sub(out.chars().count());
+        let ended = self.ended.0.chars().count() + self.ended.1.chars().count() + 1;
+        if let Some(stopped) = &self.stopped {
+            let len = stopped.chars().count() + 1;
+            if len + ended <= left {
+                out.push_str(stopped);
+                out.push('\n');
+                left -= len;
+            } else {
+                // Never more than half of what the session has: how it ended
+                // needs the rest.
+                let part = len.min(left / 2);
+                if part > 40 {
+                    out.push_str(&clip_line(stopped, part - 1));
+                    out.push('\n');
+                    left -= part;
+                }
+            }
+        }
+        let label = self.ended.0.chars().count();
+        if ended <= left {
+            out.push_str(&self.ended.0);
+            out.push_str(&self.ended.1);
+            out.push('\n');
+        } else if left > label + 40 {
+            out.push_str(&self.ended.0);
+            out.push_str(&clip_middle_line(&self.ended.1, left - label - 1));
+            out.push('\n');
+        }
+        for line in more {
+            out.push_str(line);
+            out.push('\n');
+        }
+        out
+    }
+}
+
 /// The text of the block, within `budget` characters. The first session gets
 /// the most room: it is the one a new chat most likely goes on with. The notes
 /// index keeps a part of the budget of its own.
 pub fn format_resume(resume: &Resume, budget: usize) -> String {
+    format_resume_with(resume, budget, 0)
+}
+
+/// [`format_resume`], and when `depth` is more than nothing the turns before
+/// the first session's last one in at most `depth` characters more: for a
+/// chat whose prompt asks to go on, so it needs no second call.
+pub fn format_resume_with(resume: &Resume, budget: usize, depth: usize) -> String {
     let notes = format_notes(
         &resume.notes,
         budget.min(RESUME_NOTES_CHARS.max(budget / 5)),
@@ -2094,7 +2251,6 @@ pub fn format_resume(resume: &Resume, budget: usize) -> String {
     let mut out = String::new();
     if !resume.sessions.is_empty() {
         let foot = "The last turns of one session in full: ax_intel action=resume sessionId=<id> (CLI: ax intel resume --session-id <id>).\n";
-        let room = room.saturating_sub(foot.chars().count());
         let head = if resume.branch.is_empty() {
             "Where work in this project was left (newest first):\n".to_string()
         } else {
@@ -2103,126 +2259,205 @@ pub fn format_resume(resume: &Resume, budget: usize) -> String {
                 resume.branch
             )
         };
+        let room = room.saturating_sub(foot.chars().count() + head.chars().count());
         out.push_str(&head);
-        for (i, s) in resume.sessions.iter().enumerate() {
-            // What is left is shared by the sessions still to come: the first
-            // counts for four, every later one for two. What one leaves
-            // unused goes to the next.
-            let left = room.saturating_sub(out.chars().count());
-            let later = 2 * (resume.sessions.len() - i - 1);
-            let share = if i == 0 {
-                left * 4 / (4 + later)
-            } else {
-                left * 2 / (2 + later)
-            };
-            let name = if s.session_name.is_empty() {
-                format!("session {}", s.session_id)
-            } else {
-                format!(
-                    "session \"{}\" ({})",
-                    clip(&s.session_name, 60),
-                    s.session_id
-                )
-            };
-            let place = match (s.same_branch, s.shared_files) {
-                (true, 0) => ", this branch".to_string(),
-                (true, n) => format!(", this branch, {n} of the files changed now"),
-                (false, 0) => String::new(),
-                (false, n) => format!(", {n} of the files changed now"),
-            };
-            let other: Vec<&str> = s
-                .branches
-                .iter()
-                .map(String::as_str)
-                .filter(|b| *b != resume.branch)
-                .collect();
-            let on = if other.is_empty() {
-                String::new()
-            } else {
-                format!(", on branch {}", other.join(", "))
-            };
-            let mut block = format!(
-                "- {} {name}, {} turn(s){place}{on}\n",
-                day_of(s.at_ms),
-                s.turns
-            );
-            if block.chars().count() > share && i > 0 {
-                break;
-            }
-            // In the order a reader needs them; a line that does not fit in
-            // the session's share is left out, the next may still fit.
-            let mut lines: Vec<String> = Vec::new();
-            if let Some(open) = &s.open {
-                lines.push(format!(
-                    "  Stopped at (turn {}{}, no outcome kept): \"{}\"",
-                    open.turn_id,
-                    from_speaker(&open.speaker),
-                    clip(
-                        &open.request,
-                        if i == 0 { RESUME_REQUEST_CHARS } else { 240 }
-                    )
-                ));
-            }
-            let ended_room = if i == 0 {
+        let lines: Vec<SessionLines> = resume
+            .sessions
+            .iter()
+            .enumerate()
+            .map(|(i, s)| session_lines(resume, s, i == 0))
+            .collect();
+        let cap = |i: usize| {
+            if i == 0 {
                 RESUME_ENDED_FIRST
             } else {
                 RESUME_ENDED_LATER
-            };
-            lines.push(format!(
-                "  {} (turn {}): {}",
-                if s.open.is_some() {
-                    "Before that it ended"
-                } else {
-                    "Ended"
-                },
-                s.ended_turn,
-                clip_middle_line(&s.ended, ended_room)
-            ));
-            let said: Vec<String> = s
-                .asked
+            }
+        };
+        // Room by need: the first session counts for four, a later one for
+        // two. A session that needs less than its part leaves the rest to
+        // the others, so one long outcome is not cut while room stands empty.
+        let weight = |i: usize| if i == 0 { 4 } else { 2 };
+        let mut given: Vec<Option<usize>> = vec![None; lines.len()];
+        let mut left = room;
+        loop {
+            let open: Vec<usize> = (0..lines.len()).filter(|i| given[*i].is_none()).collect();
+            let parts: usize = open.iter().map(|i| weight(*i)).sum();
+            let fits: Vec<usize> = open
                 .iter()
-                .take(if i == 0 { 2 } else { 1 })
-                .map(|a| format!("\"{}\"", clip(a, if i == 0 { 240 } else { 160 })))
+                .copied()
+                .filter(|i| lines[*i].need(cap(*i)) <= left * weight(*i) / parts.max(1))
                 .collect();
-            if !said.is_empty() {
-                lines.push(format!(
-                    "  The person asked last: {}",
-                    said.join("; before that ")
-                ));
+            if fits.is_empty() {
+                for i in open {
+                    given[i] = Some(left * weight(i) / parts.max(1));
+                }
+                break;
             }
-            if s.commit_count > 0 {
-                lines.push(format!("  {}", commits_line(&s.commits, s.commit_count)));
+            for i in fits {
+                let need = lines[i].need(cap(i));
+                given[i] = Some(need);
+                left = left.saturating_sub(need);
             }
-            if s.file_count > 0 {
-                lines.push(format!("  {}", files_line(&s.files, s.file_count)));
+            if given.iter().all(Option::is_some) {
+                break;
             }
-            // Where it stopped and how it ended are never dropped whole: they
-            // share what the session has, the other lines take what is left.
-            let must = 1 + usize::from(s.open.is_some());
-            for (n, line) in lines.iter().enumerate() {
-                let used = block.chars().count();
-                let len = line.chars().count() + 1;
-                let room = share.saturating_sub(used);
-                if n < must {
-                    let part = room / (must - n);
-                    if len <= part {
-                        block.push_str(line);
-                        block.push('\n');
-                    } else if part > 40 {
-                        block.push_str(&clip_line(line, part - 1));
-                        block.push('\n');
+        }
+        let used: usize = given.iter().flatten().sum();
+        let mut spare = room.saturating_sub(used);
+        // What is left goes to the other lines: what the person asked for
+        // every session first, then the commits, then the files.
+        let mut more: Vec<Vec<&String>> = vec![Vec::new(); lines.len()];
+        let most = lines.iter().map(|l| l.more.len()).max().unwrap_or(0);
+        for kind in 0..most {
+            for (i, session) in lines.iter().enumerate() {
+                if let Some(line) = session.more.get(kind) {
+                    let len = line.chars().count() + 1;
+                    if len <= spare {
+                        spare -= len;
+                        more[i].push(line);
                     }
-                } else if len <= room {
-                    block.push_str(line);
-                    block.push('\n');
                 }
             }
-            out.push_str(&block);
+        }
+        for (i, session) in lines.iter().enumerate() {
+            let own = given[i].unwrap_or(0);
+            // A later session that got too little room to say how it ended
+            // is left out, and so are the ones after it.
+            if i > 0 && own < session.need(cap(i)) && own < session.head.chars().count() + 60 {
+                break;
+            }
+            let ended_cap = SessionLines {
+                head: session.head.clone(),
+                stopped: session.stopped.clone(),
+                ended: (
+                    session.ended.0.clone(),
+                    clip_middle_line(&session.ended.1, cap(i)),
+                ),
+                more: Vec::new(),
+            };
+            out.push_str(&ended_cap.render(own, &more[i]));
+            if i == 0 && depth > 0 {
+                out.push_str(&before_lines(&resume.sessions[0], depth));
+            }
         }
         out.push_str(foot);
     }
     out.push_str(&notes);
     out.trim_end().to_string()
+}
+
+/// The lines of one session, each whole.
+fn session_lines(resume: &Resume, s: &ResumeSession, first: bool) -> SessionLines {
+    let name = if s.session_name.is_empty() {
+        format!("session {}", s.session_id)
+    } else {
+        format!(
+            "session \"{}\" ({})",
+            clip(&s.session_name, 60),
+            s.session_id
+        )
+    };
+    let place = match (s.same_branch, s.shared_files) {
+        (true, 0) => ", this branch".to_string(),
+        (true, n) => format!(", this branch, {n} of the files changed now"),
+        (false, 0) => String::new(),
+        (false, n) => format!(", {n} of the files changed now"),
+    };
+    let other: Vec<&str> = s
+        .branches
+        .iter()
+        .map(String::as_str)
+        .filter(|b| *b != resume.branch)
+        .collect();
+    let on = if other.is_empty() {
+        String::new()
+    } else {
+        format!(", on branch {}", other.join(", "))
+    };
+    let stopped = s.open.as_ref().map(|open| {
+        format!(
+            "  Stopped at (turn {}{}, no outcome kept): \"{}\"",
+            open.turn_id,
+            from_speaker(&open.speaker),
+            clip(
+                &open.request,
+                if first { RESUME_REQUEST_CHARS } else { 240 }
+            )
+        )
+    });
+    let mut more: Vec<String> = Vec::new();
+    let said: Vec<String> = s
+        .asked
+        .iter()
+        .take(if first { 2 } else { 1 })
+        .map(|a| format!("\"{}\"", clip(a, if first { 240 } else { 160 })))
+        .collect();
+    if !said.is_empty() {
+        more.push(format!(
+            "  The person asked last: {}",
+            said.join("; before that ")
+        ));
+    }
+    if s.commit_count > 0 {
+        more.push(format!("  {}", commits_line(&s.commits, s.commit_count)));
+    }
+    if s.file_count > 0 {
+        more.push(format!("  {}", files_line(&s.files, s.file_count)));
+    }
+    SessionLines {
+        head: format!(
+            "- {} {name}, {} turn(s){place}{on}\n",
+            day_of(s.at_ms),
+            s.turns
+        ),
+        stopped,
+        ended: (
+            format!(
+                "  {} (turn {}): ",
+                if s.open.is_some() {
+                    "Before that it ended"
+                } else {
+                    "Ended"
+                },
+                s.ended_turn
+            ),
+            s.ended.clone(),
+        ),
+        more,
+    }
+}
+
+/// The turns before the one a session ended with, oldest first, within
+/// `budget` characters: the newest of them gets the most.
+fn before_lines(s: &ResumeSession, budget: usize) -> String {
+    if s.before.is_empty() {
+        return String::new();
+    }
+    let head = "  The turns before that, oldest first:\n";
+    let mut blocks: Vec<String> = Vec::new();
+    let mut used = head.chars().count();
+    for (back, turn) in s.before.iter().enumerate() {
+        let room = if back == 0 { 700 } else { 400 };
+        let block = format!(
+            "    Turn {}{}: asked \"{}\"; outcome: {}\n",
+            turn.turn_id,
+            from_speaker(&turn.speaker),
+            clip_middle_line(&turn.asked, 200),
+            clip_middle_line(&turn.outcome, room)
+        );
+        let len = block.chars().count();
+        if used + len > budget {
+            break;
+        }
+        used += len;
+        blocks.push(block);
+    }
+    if blocks.is_empty() {
+        return String::new();
+    }
+    blocks.reverse();
+    format!("{head}{}", blocks.concat())
 }
 
 /// The last turns of one session, as a chat that goes on with it gets them.
@@ -2338,7 +2573,7 @@ pub fn format_resume_session(detail: &ResumeDetail, budget: usize) -> String {
         if !d.outcome.trim().is_empty() {
             block.push_str(&format!(
                 "  Outcome: {}\n",
-                clip_middle_line(&one_line(&d.outcome, DIGEST_TEXT_MAX), outcome_max)
+                clip_middle_line(&one_line(&d.outcome, WHOLE_OUTCOME_MAX), outcome_max)
             ));
         }
         if !d.commits.is_empty() {
@@ -3463,6 +3698,101 @@ mod tests {
         );
         assert!(line.chars().count() <= RESUME_ENDED_FIRST + 20, "{line}");
         assert_eq!(clip_middle_line("short", 100), "short");
+    }
+
+    #[test]
+    fn a_short_session_leaves_its_room_to_a_long_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let now = 100 * DAY;
+        // 1,900 characters: more than the first session's part of the room
+        // when three sessions share it by weight alone.
+        let long = format!(
+            "Installed. {}Still open: the admin waits for a click.",
+            "One more check passed. ".repeat(80)
+        );
+        record_turn(
+            root,
+            worked("first", "9", "Install it", &long, "main", now - 1),
+        )
+        .unwrap();
+        record_turn(
+            root,
+            worked("second", "1", "Merge it", "Merged.", "other", now - 2),
+        )
+        .unwrap();
+        record_turn(
+            root,
+            worked("third", "1", "Tag it", "Tagged.", "other", now - 3),
+        )
+        .unwrap();
+        let resume = resume(root, "main", &[], "me", 3, now, &prompt_as_is).unwrap();
+        let text = format_resume(&resume, RESUME_BUDGET_CHARS);
+        assert!(text.chars().count() <= RESUME_BUDGET_CHARS);
+        assert!(
+            text.contains(&format!(
+                "  Ended (turn 9): {}\n",
+                one_line(&long, usize::MAX)
+            )),
+            "whole: nothing left out of the middle\n{text}"
+        );
+        for line in [
+            "  Ended (turn 1): Merged.\n  The person asked last: \"Merge it\"",
+            "  Ended (turn 1): Tagged.\n  The person asked last: \"Tag it\"",
+        ] {
+            assert!(text.contains(line), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_chat_that_asks_to_go_on_gets_the_turns_before_the_last_one_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let now = 100 * DAY;
+        for (turn, request, outcome) in [
+            ("1", "Plan the release", "Planned: tag, build, publish."),
+            ("2", "Build it", "Built for six platforms."),
+            (
+                "3",
+                "Publish it",
+                "Published. The site is not deployed yet.",
+            ),
+        ] {
+            record_turn(
+                root,
+                worked(
+                    "rel",
+                    turn,
+                    request,
+                    outcome,
+                    "main",
+                    now - 10 + turn.parse::<i64>().unwrap(),
+                ),
+            )
+            .unwrap();
+        }
+        let resume = resume(root, "main", &[], "me", 3, now, &prompt_as_is).unwrap();
+        assert_eq!(
+            resume.sessions[0]
+                .before
+                .iter()
+                .map(|t| t.turn_id.as_str())
+                .collect::<Vec<_>>(),
+            ["2", "1"],
+            "newest first"
+        );
+        let plain = format_resume(&resume, RESUME_BUDGET_CHARS);
+        assert!(!plain.contains("The turns before that"), "{plain}");
+        let deep = format_resume_with(&resume, RESUME_BUDGET_CHARS, 2_000);
+        assert!(
+            deep.contains(
+                "  Ended (turn 3): Published. The site is not deployed yet.\n  The person asked last: \"Publish it\"; before that \"Build it\"\n  The turns before that, oldest first:\n    Turn 1: asked \"Plan the release\"; outcome: Planned: tag, build, publish.\n    Turn 2: asked \"Build it\"; outcome: Built for six platforms.\n"
+            ),
+            "{deep}"
+        );
+        assert!(deep.chars().count() <= RESUME_BUDGET_CHARS + 2_000);
+        // No room for them: none, and never half a turn.
+        assert!(!format_resume_with(&resume, RESUME_BUDGET_CHARS, 60).contains("Turn 2: asked"));
     }
 
     #[test]

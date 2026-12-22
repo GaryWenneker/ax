@@ -2569,7 +2569,13 @@ async fn preflight_as(
             );
             if hooked {
                 newly_shown.push("resume".into());
-            } else if let Some(block) = resume_block(ax.project_root(), &current).await {
+            } else if let Some(block) = resume_block(
+                ax,
+                &current,
+                params.get("prompt").and_then(Value::as_str).unwrap_or(""),
+            )
+            .await
+            {
                 gate.count("resume", block.len(), false);
                 if !inject.is_empty() {
                     inject.push('\n');
@@ -3958,7 +3964,7 @@ pub async fn hook_history(ax: &Ax, prompt: &str, session: &str) -> String {
     .await
     .unwrap_or(false);
     if new_chat {
-        if let Some(block) = resume_block(ax.project_root(), session).await {
+        if let Some(block) = resume_block(ax, session, prompt).await {
             out.push_str(&ax_section("where_you_left_off", &block));
         }
     }
@@ -3970,22 +3976,44 @@ pub async fn hook_history(ax: &Ax, prompt: &str, session: &str) -> String {
     out
 }
 
+/// Characters more a new chat gets when its prompt asks to go on: the turns
+/// before the first session's last one.
+const RESUME_DEPTH_CHARS: usize = 2_000;
+
+/// Whether a new chat's first prompt asks to go on with earlier work ("ga
+/// verder", "continue", a bare "ja"): it then gets the turns before the last
+/// one of the first session too, and needs no second call for them.
+fn asks_to_go_on(prompt: &str) -> bool {
+    ax_memory::intel::is_reply(prompt) || earlier_work_wanted(prompt, "")
+}
+
 /// "Where work in this project was left", for the first preflight of a chat:
 /// the latest sessions other than this one, with how each ended; the ones on
 /// the checked-out branch or on the files changed now come first. `None`
-/// when the project kept no other session of the last two weeks.
-async fn resume_block(root: &Path, current_session: &str) -> Option<String> {
-    let (root, current) = (root.to_path_buf(), current_session.to_string());
-    tokio::task::spawn_blocking(move || {
+/// when the project kept no other session of the last two weeks. An outcome
+/// is given whole where the vault holds more of it than the turns file.
+async fn resume_block(ax: &Ax, current_session: &str, prompt: &str) -> Option<String> {
+    let (root, current) = (ax.project_root().to_path_buf(), current_session.to_string());
+    let mut resume = tokio::task::spawn_blocking(move || {
         let branch = ax_memory::intel::current_branch(&root).unwrap_or_default();
         let files = ax_memory::intel::changed_files(&root);
         let now_ms = ax_memory::intel::now_ms();
         ax_memory::intel::resume(&root, &branch, &files, &current, 3, now_ms, &read_prompt)
-            .map(|r| ax_memory::intel::format_resume(&r, ax_memory::intel::RESUME_BUDGET_CHARS))
     })
     .await
     .ok()
-    .flatten()
+    .flatten()?;
+    ax_memory::intel::with_whole_outcomes(ax.db_pool(), &mut resume).await;
+    let depth = if asks_to_go_on(prompt) {
+        RESUME_DEPTH_CHARS
+    } else {
+        0
+    };
+    Some(ax_memory::intel::format_resume_with(
+        &resume,
+        ax_memory::intel::RESUME_BUDGET_CHARS,
+        depth,
+    ))
 }
 
 /// The prompt names the topic (`admin-ui` → "admin" and "ui" both in it) or
