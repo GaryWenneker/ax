@@ -384,7 +384,7 @@ enum Commands {
         dry_run: bool,
         #[arg(
             long,
-            help = "Only entries from this date (YYYY-MM-DD) or period (\"last week\", \"gisteren\", \"last 3 days\")"
+            help = "Only entries from this date (YYYY-MM-DD) or period (\"last week\", \"gisteren\", \"a month ago\", \"in oktober\", \"27 november\", \"last 3 days\")"
         )]
         since: Option<String>,
         #[arg(long, help = "Only entries up to this date (YYYY-MM-DD) or period")]
@@ -5608,6 +5608,13 @@ pub enum IntelCommands {
     Feature {
         #[arg(help = "A branch, a pull request number or a part of a branch name")]
         name: String,
+    },
+    /// What every kept turn and recorded chat holds on the subject a prompt names: the sessions that worked on it
+    Subject {
+        #[arg(help = "The prompt (or --stdin)")]
+        prompt: Option<String>,
+        #[arg(long, help = "Read the prompt from stdin")]
+        stdin: bool,
     },
     /// What the features most like a plan took: counts, no forecast
     Estimate {

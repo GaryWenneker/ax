@@ -919,6 +919,48 @@ pub async fn intel_call(
             let block = block.trim_end().to_string();
             Ok(json!({ "text": block, "block": block, "feature": handoff, "memories": decisions }))
         }
+        "subject" => {
+            // What every kept turn and recorded chat holds on the subject a
+            // prompt names.
+            let prompt = text(params, "prompt");
+            if prompt.trim().is_empty() {
+                return Err("give prompt: the text that names the subject".into());
+            }
+            let Some(pool) = pool else {
+                return Err("subject needs the project's memory database".into());
+            };
+            let (subject, chats, _) = crate::tools::subject_and_chats(
+                pool,
+                root,
+                &prompt,
+                "",
+                ax_memory::intel::now_ms(),
+            )
+            .await
+            .ok_or("the kept turns could not be read")?;
+            if subject.is_empty() {
+                return Ok(json!({
+                    "text": "This prompt names no subject the kept turns or the recorded chats know: no name that few turns hold, that is written as a path or a file name, and that a session worked on in three turns or more.",
+                    "subject": [],
+                }));
+            }
+            let history = ax_memory::subject::history_with(pool, &subject, &[], chats)
+                .await
+                .map_err(|e| e.to_string())?;
+            let block = history
+                .as_ref()
+                .and_then(|h| {
+                    ax_memory::subject::format_page(
+                        h,
+                        &Default::default(),
+                        &|_| false,
+                        ax_memory::subject::SUBJECT_BUDGET_CHARS,
+                    )
+                })
+                .map(|(text, _)| text)
+                .unwrap_or_default();
+            Ok(json!({ "text": block, "block": block, "subject": subject, "history": history }))
+        }
         "estimate" => {
             // What the features most like a plan took. Counts, not a forecast.
             let plan = text(params, "prompt");

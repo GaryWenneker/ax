@@ -157,7 +157,7 @@ impl TurnDigest {
 /// A notification from before turns recorded who sent them: the fixed openings
 /// a host gives a finished background command, a finished agent and an
 /// approval of one command.
-fn is_unlabelled_notification(request: &str) -> bool {
+pub fn is_unlabelled_notification(request: &str) -> bool {
     let r = request.trim_start();
     r.starts_with("Background command \"")
         || r.starts_with("[Subagent hand-back]")

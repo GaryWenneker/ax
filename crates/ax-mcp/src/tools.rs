@@ -2600,6 +2600,28 @@ async fn preflight_as(
             stages.lap("resume");
         }
 
+        // What every kept turn holds on the subject the prompt names: the
+        // sessions that worked on it, however long ago. The sections above look
+        // two weeks back; a task on something older got nothing (recall lab).
+        {
+            let chat = ax_usage::session_from_args(&params).unwrap_or_default();
+            if let Some(block) = subject_history_block(
+                ax,
+                params.get("prompt").and_then(Value::as_str).unwrap_or(""),
+                &chat,
+                &inject,
+            )
+            .await
+            {
+                gate.count("subject_history", block.len(), false);
+                if !inject.is_empty() {
+                    inject.push('\n');
+                }
+                inject.push_str(&ax_section("subject_history", &block));
+            }
+            stages.lap("subject_history");
+        }
+
         // A short prompt that fits two topics equally: say so, instead of guessing one.
         {
             let root = ax.project_root().to_path_buf();
@@ -3413,23 +3435,17 @@ pub async fn period_answer(ax: &Ax, spoken: &str, now: i64) -> Option<String> {
             }
         }
         if ax_memory::is_period_only(&rest) {
-            if let Ok(text) = ax_usage::work_overview::overview_text(
+            // Every request when that fits; a longer period as its digest, so the
+            // whole of it is there: cut at the budget, "last month" showed two days
+            // of its twelve (recall lab, 2026-12-23).
+            if let Ok(text) = ax_usage::work_overview::overview_within(
                 Some(ax.project_root()),
                 since,
                 until,
-                300,
-                false,
+                OVERVIEW_CHARS,
             )
             .await
             {
-                let mut text: String = text.chars().take(OVERVIEW_CHARS).collect();
-                if text.chars().count() == OVERVIEW_CHARS {
-                    // Whole lines only; ax_history has the rest.
-                    if let Some(end) = text.rfind('\n') {
-                        text.truncate(end);
-                    }
-                    text.push_str("\n…");
-                }
                 return Some(format!(
                     "<ax_period_history>The work of the period this prompt names, from every chat and folder (ax_history gives it in full):\n{text}</ax_period_history>"
                 ));
@@ -4083,10 +4099,114 @@ pub async fn hook_history(ax: &Ax, prompt: &str, session: &str, folder: Option<&
     }
     let mut delivered = Vec::new();
     earlier_work_section(ax, prompt, session, true, None, &mut delivered, &mut out).await;
+    if let Some(block) = subject_history_block(ax, prompt, session, &out).await {
+        out.push_str(&ax_section("subject_history", &block));
+    }
     if !out.is_empty() {
         out.push('\n');
     }
     out
+}
+
+/// "Earlier work on <subject>, from every kept turn and recorded chat": the
+/// next page of what the whole history holds on the subject the prompt names
+/// (see [`ax_memory::subject`]): the kept turns, and the chats of the session
+/// registry that ax kept no turn of ([`ax_usage::subject_chats`]). Only for
+/// what the person wrote: a host's notification names no subject. `shown` is
+/// the history this preflight already holds; a session it names is not given
+/// twice.
+async fn subject_history_block(
+    ax: &Ax,
+    prompt: &str,
+    session: &str,
+    shown: &str,
+) -> Option<String> {
+    let (asked, speaker) = read_prompt(prompt);
+    let asked = ax_usage::spoken_text(&asked);
+    if !speaker.is_empty() || ax_memory::intel::is_unlabelled_notification(&asked) {
+        return None;
+    }
+    let (pool, root) = (ax.db_pool(), ax.project_root());
+    let now = ax_memory::intel::now_ms();
+    let (named, chats, aliases) = subject_and_chats(pool, root, &asked, session, now).await?;
+    ax_memory::subject::subject_block_with(
+        pool, root, &asked, session, shown, now, named, chats, aliases,
+    )
+    .await
+}
+
+/// The subject `asked` names, in the kept turns or else in the registry's
+/// chats; the registry's chats on the subject the block is about (that one,
+/// or the one chat `session` named just before); and the other ids the
+/// registry has for the chat that asks. The registry is opened only when
+/// there is something to look up in it.
+pub(crate) async fn subject_and_chats(
+    pool: &sqlx::SqlitePool,
+    root: &Path,
+    asked: &str,
+    session: &str,
+    now: i64,
+) -> Option<(
+    Vec<String>,
+    Vec<ax_memory::subject::SubjectSession>,
+    Vec<String>,
+)> {
+    use ax_usage::subject_chats::ChatSubjects;
+    let mut named = ax_memory::subject::subject_of(pool, asked).await.ok()?;
+    let mut registry: Option<ChatSubjects> = None;
+    if named.is_empty() {
+        // A name written as one that the kept turns do not hold. One they
+        // hold and did not take (most turns hold it, or it is no name there)
+        // is no subject in the chats either: "ax-admin" was one, as few chat
+        // entries hold it (real-prompt replay, 2026-12-23).
+        let mut names = Vec::new();
+        for name in ax_memory::subject::name_candidates(asked) {
+            if name.compound
+                && ax_memory::subject::kept_turns_with(pool, &name.phrase)
+                    .await
+                    .unwrap_or(i64::MAX)
+                    < 2
+            {
+                names.push(name);
+            }
+        }
+        if !names.is_empty() {
+            registry = ChatSubjects::open(root).await;
+            if let Some(chats) = &registry {
+                named = chats.subject_of(&names).await;
+            }
+        }
+    }
+    let about = if named.is_empty() {
+        ax_memory::subject::carried_subject(root, session, asked, now)
+    } else {
+        Some(named.clone())
+    };
+    let Some(about) = about else {
+        return Some((named, Vec::new(), Vec::new()));
+    };
+    if registry.is_none() {
+        registry = ChatSubjects::open(root).await;
+    }
+    let Some(registry) = &registry else {
+        return Some((named, Vec::new(), Vec::new()));
+    };
+    // The chat that asks, under each id it has: the one it gave, the ones an
+    // earlier prompt of it showed, and the sessions that just recorded this
+    // very prompt (the host's hook, an importer).
+    let aliases: Vec<String> = registry
+        .same_chat(asked, now)
+        .await
+        .into_iter()
+        .filter(|id| id != session)
+        .collect();
+    let mut own = ax_memory::subject::known_aliases(root, session);
+    own.extend(aliases.iter().cloned());
+    if !session.is_empty() {
+        own.push(session.to_string());
+    }
+    let chats = registry.sessions_on(&about, &own).await;
+    Some((named, chats, aliases))
 }
 
 /// Characters more a new chat gets when its prompt asks to go on: the turns

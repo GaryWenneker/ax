@@ -647,9 +647,17 @@ A period can be English or Dutch. Put it in `--since` or `--until`, or inside th
 - a date, `YYYY-MM-DD` (`2026-12-09`);
 - `today` / `vandaag`, `yesterday` / `gisteren`, `eergisteren` (the day before yesterday);
 - `this week` / `deze week`, `last week` / `vorige week` (Monday to Sunday);
-- `this month`, `last month` / `vorige maand`;
-- `last 3 days` / `laatste 3 dagen`;
-- `3 days ago` / `3 dagen geleden`: that one day.
+- `this month`, `last month` / `vorige maand`, `this year` / `dit jaar`, `last year` / `vorig jaar`;
+- a month: `in oktober`, `October 2025`, `begin november`, `eind november` (the first ten days, the days from the 21st);
+- a date in words: `27 november`, `November 27th`, `3 december 2025`; without a year the newest such day;
+- a weekday: `last Monday` / `afgelopen maandag`, `last weekend`;
+- `last 3 days` / `laatste 3 dagen`, `afgelopen twee weken`, `the last 2 months`: until now;
+- `since Monday` / `sinds maandag`, `sinds 1 december`: from there until now;
+- `3 days ago` / `3 dagen geleden`: that one day; `two weeks ago` / `twee weken geleden`: that calendar week; `a month ago` / `een maand geleden`: that calendar month; `a year ago`: that year. A count may be a number or a word up to twelve;
+- a week: `week 49` (the ISO week, of this year when it has begun), `week 2 2025`, `the week before last`;
+- a quarter: `last quarter` / `vorig kwartaal`, `this quarter`, `Q3`, `Q3 2025`, `derde kwartaal`;
+- a day of the month said alone: `the 12th` / `de 12e` is that day of this month, or of last month when it is still to come. In a question it is read when the question asks about nothing else;
+- inside a question a month, a week, a quarter or a date that names no year is one of the last half year, and a day still to come is no period: "merge het op 24 december" is a plan. In `--since` it is the newest one.
 
 ![ax history for the day three days back, asked in Dutch and in English](/screenshots/cli-history-days-ago.png)
 

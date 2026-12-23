@@ -180,6 +180,66 @@ Project notes kept (read one with ax_project_memory action=get topic=<name>):
 - **Which topic.** A prompt of at most twelve words that fits two or more topics equally gets a `which_topic` section that names them, so the agent asks instead of guessing one.
 - **The spec of the turn.** When the prompt names a spec by its path, the files the turn has are a spec's files, or the turns before it on its branch were bound to one, preflight adds a `turn_spec` section of one line: `This turn is bound to specs/<folder>, phase 2: your prompt names it.` A spec the branch only carries is said to a new chat, not again on every later turn. See [What a turn is bound to](#what-a-turn-is-bound-to).
 
+## What the whole history holds
+
+The two sections above look two weeks back. A chat that gets a task on something older, or a question about a month ago, needs what every kept turn and every recorded request holds.
+
+![ax intel subject --help](/screenshots/cli-help-intel-subject.png)
+
+### A task on something older: the subject
+
+When a prompt names a subject the history knows, `ax_preflight` and the prompt hook add the sessions that worked on it, however long ago. The history is the turns ax kept and the chats the session registry recorded: the chats of every agent, also the ones ax imported and kept no turn of.
+
+```text
+<ax_section name="subject_history">
+Earlier work on "csv export", from every kept turn and recorded chat: 13 turn(s) in 3 session(s) that worked on it, 2026-09-12 – 2026-11-29; 3 more turn(s) mention it in passing.
+- 2026-11-28 – 2026-11-29, session axs_22c1b7e0, 3 turn(s) on it. Asked: "The export must also write the totals per month". It ended: "…The totals are in the export. Not done: the header of the month column, and the docs.". Turn: turn-c29d4a30e85cbba6.
+- 2026-09-26 – 2026-09-27, session axs_6f0569a1, 6 turn(s) on it. Asked: "Make a plan for an export of the ledger to CSV". It ended: "…The export writes one row per entry. Run it with ledger export.". Turn: turn-ec910202ef526760.
+- 2026-09-12, chat cur_4d1e77a0, 4 turn(s) on it. Asked: "Which columns does the accountant need in a CSV export?". It ended: "…Date, account, amount and VAT code. The VAT code is not in the ledger yet.".
+- Kept decision: Round money once, at the edge (e9cd7025-...)
+All of it: ax_history query="csv export". A turn in full: ax_recall id=<turn>. A session or a chat: ax_history fromSession=<id>.
+</ax_section>
+```
+
+- **What a subject is.** A name, not an everyday word: a word or a run of words of the prompt that few kept turns hold (at most 3 in 100, at least two), that the history writes as a folder, a file name or an identifier (`obsidian/…`, `GraphView.tsx`, `spec_hierarchy`), and that one session worked on in three turns or more. Counting words is not enough: in a history with Dutch requests and English answers "sneller" is as rare as a feature's name.
+- **A name only the chats know.** When the kept turns know no name of the prompt, a name written as one (`label_printer`, `stock-sync`, `GraphView.tsx`) that fewer than two kept turns hold is looked up in the recorded chats by the same rule: few entries hold it, one chat has three or more of them, and a person asked about it. One joined by `-` or `.` must also be written there as a folder or a file name and have no part of one or two letters, because a hyphenated word ("follow-up", "in-progress") is no name. A name the kept turns hold and did not take as a subject is none in the chats either, and plain words are judged by the kept turns alone.
+- **How it may be written.** As the folder or file is (`headless-replication`, `spec_hierarchy`), or as words with a space (`headless replication`). A version or a date is no name.
+- **Which sessions.** The ones that worked on it: two turns or more hold it, or the person's request names it. First the session it was last worked on in (one that asked for it or spent three turns on it), then the one that worked on it most, then the others by how much. A turn that only lists one of its files is counted (`mention it in passing`) and not given.
+- **Recorded chats.** A chat of the registry that ax kept no turn of is a line `chat <id>`. The first page names one chat while kept sessions can fill the rest of it: a kept session says what was changed, a chat what was said. Its turns are its requests that hold the subject and the requests whose answer does, each with the end of the last answer before the next request. A chat the kept turns have too is given once, from the kept turns: by its id (the registry writes an imported chat as `cur_<id>`, `vsc_<id>` and so on), and turn by turn by the request both hold. A chat two importers read is one chat. Up to twelve chats are read for a subject, the ones with the most on it.
+- **What a session line says.** Its days, its id, how many of its turns are on the subject, the first request that names it, and the end of its last outcome: what is open is usually said there. `Turn:` is the id of that turn; a chat has none and is read by its own id. A session whose requests do not name the subject ("yes, rebuild") says what it began with instead: the first request it kept.
+- **Kept decisions.** Up to three decisions, fixes or notes of the Vault whose title or tags hold the subject.
+- **More with every prompt.** A chat gets every session and turn once. The first page names three sessions. The next page gives the turns of the sessions the chat has, newest first, five on a page, each with what was asked, how it ended and its files; the page after that names up to six more sessions in shorter lines, and so on. A follow-up that names nothing ("welke bestanden hadden we daarvoor aangepast?") is about the subject the chat named before, for three prompts and two hours; a prompt of thirty words or more stands on its own.
+- **Four pages, then a pointer.** A chat gets at most four pages of one subject by itself. After that one line says how many turns are left and that `ax_history query=…` lists them.
+- **Not the chat's own turns.** The turns of the chat that asks are in its context already. A subject only that chat worked on gives nothing. One chat has more than one id: the host's, under which its hooks record it, ax's, under which the agent asks, and an importer's (`cur_<id>`). The session that recorded this very prompt in the last half hour is the chat that asks (a prompt of a few words: the same words in the last three minutes), and the chat remembers that id for its later prompts.
+- **Not twice.** A session the section `where_you_left_off` or `earlier_work` of the same preflight already names is left out. The prompt hook and the agent's own preflight within two minutes get the same page.
+- **Only the person's words.** A message from another agent or a finished background task names no subject.
+- **Room.** A page is at most 1,800 characters.
+- **By hand.** `ax intel subject "<prompt>"` (MCP: `ax_intel action=subject prompt=…`) gives the first page for a prompt, from the kept turns and the recorded chats, and says so when the prompt names no subject.
+
+### A question about a period
+
+A prompt that only asks about a period ("wat heb ik een maand geleden gedaan?", "what did I work on in October?") gets the work of that period in a `<ax_period_history>` block of at most 4,000 characters, in a new chat too:
+
+![ax history --help](/screenshots/cli-help-history.png)
+
+```text
+<ax_period_history>The work of the period this prompt names, from every chat and folder (ax_history gives it in full):
+Work from 2026-11-01 – 2026-11-30: 212 request(s) in 31 chat(s) on 14 day(s), 96 commit(s). In short; the chats that asked most come first.
+Merged: csv-export; ledger-rounding; month-totals (+4 more)
+
+## 2026-11-16 Mon: 24 request(s) in 5 chat(s), 9 commit(s)
+- 14×, chat axs_6f0569a1 (cursor): "Make a plan for an export of the ledger to CSV"
+- (+4 chat(s), 10 request(s))
+
+A day in full: ax_history since=<YYYY-MM-DD> until=<YYYY-MM-DD>. A chat: ax_history fromSession=<session>.
+</ax_period_history>
+```
+
+- **Every request when that fits.** A day or a quiet week is listed request by request, as `ax history` does.
+- **A longer period in short.** When that listing does not fit, every day with work is named with its counts and the chats that asked most, with their ids and what they were called. What does not fit on a day is counted (`+4 chat(s), 10 request(s)`), never dropped in silence. The branches merged in the period come first.
+- **By week or month.** A period with more days than fit is grouped by week (`week of 2026-11-16`), a longer one by month.
+- **Which periods.** Every period `ax history` reads: see [Memory](/guides/memory/#history) for the list. "Een maand geleden" is the calendar month before this one, "twee weken geleden" the calendar week two back, "3 dagen geleden" that one day.
+
 ## What a feature took
 
 `ax intel features` counts the kept turns per feature: how many turns it took, how many of them the person asked for in their own words and how many of those were a correction, in how many sessions, with how many commits and files, over which days, and which spec it is bound to.

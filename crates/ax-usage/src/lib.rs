@@ -240,6 +240,7 @@ pub use spec_registry::{
 pub use store::{open_pool, usage_db_path};
 pub mod chat_import;
 pub mod chat_sources;
+pub mod subject_chats;
 pub mod system_ask;
 pub mod topic_search;
 pub mod tracker;

@@ -171,6 +171,14 @@ pub async fn run_intel(command: IntelCommands, json: bool) -> Result<(), String>
             false,
         ),
         C::Feature { name } => (json!({ "action": "feature", "name": name }), true),
+        C::Subject { prompt, stdin } => {
+            let prompt = if stdin {
+                stdin_text()?
+            } else {
+                prompt.unwrap_or_default()
+            };
+            (json!({ "action": "subject", "prompt": prompt }), true)
+        }
         C::Estimate { plan, stdin, limit } => {
             let plan = if stdin {
                 stdin_text()?

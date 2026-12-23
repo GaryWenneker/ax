@@ -707,6 +707,12 @@ const PERIODS: &[(&str, &str)] = &[
     ("gistermorgen", "-1d@m"),
     ("gistermiddag", "-1d@a"),
     ("gisteravond", "-1d@e"),
+    ("gisterenochtend", "-1d@m"),
+    ("gisterenmorgen", "-1d@m"),
+    ("gisterenmiddag", "-1d@a"),
+    ("gisterenavond", "-1d@e"),
+    ("gisternacht", "-1d@e"),
+    ("last night", "-1d@e"),
     ("this morning", "0d@m"),
     ("this afternoon", "0d@a"),
     ("this evening", "0d@e"),
@@ -734,32 +740,584 @@ const PERIODS: &[(&str, &str)] = &[
     ("afgelopen maand", "30"),
 ];
 
-/// The local period a word or phrase names: `YYYY-MM-DD`, today/yesterday,
-/// this/last week or month (also in Dutch), or "last N days" / "afgelopen N
-/// dagen". Weeks start on Monday. `now_ms` is the moment it is relative to.
+/// The local period a word or phrase names, in English or Dutch. `now_ms` is
+/// the moment it is relative to; weeks start on Monday.
+///
+/// - a date: `2026-12-10`, "27 november", "November 27th", "3 december 2025";
+/// - a day: today, yesterday, a part of either, "last Monday" / "afgelopen maandag";
+/// - a week, month or year: this / last week, month or year, "in oktober",
+///   "October 2025", "begin november", "eind november", "in 2025",
+///   "last weekend";
+/// - a count back: "3 days ago" is that day, "two weeks ago" that calendar
+///   week, "een maand geleden" that calendar month, "a year ago" that year
+///   (so one of each is yesterday, last week, last month and last year);
+/// - a stretch until now: "last 3 days", "afgelopen twee weken", "since
+///   Monday", "sinds 1 december";
+/// - a week by its number or place: "week 49", "week 2 2025", "the week
+///   before last";
+/// - a quarter: this / last quarter, "Q3", "Q3 2025", "derde kwartaal";
+/// - a day of the month said alone: "the 12th", "op de 3e" is the newest one.
 pub fn named_period(text: &str, now_ms: i64) -> Option<(i64, i64)> {
-    use chrono::{Datelike, TimeZone};
     let lower = text.trim().to_lowercase();
     if let Some(start) = parse_since(&lower) {
         return Some((start, start + DAY_MS - 1));
+    }
+    let tokens = period_tokens(&lower);
+    let words: Vec<&str> = tokens.iter().map(|t| t.2).collect();
+    phrase_period(&words, now_ms, false).or_else(|| day_alone(&words, now_ms))
+}
+
+/// The words of a phrase with their byte ranges: letters and digits, and a
+/// `-` inside a word (`2026-12-10`).
+fn period_tokens(lower: &str) -> Vec<(usize, usize, &str)> {
+    let mut out = Vec::new();
+    let mut start: Option<usize> = None;
+    let mut push = |from: usize, to: usize| {
+        let word = lower[from..to].trim_matches('-');
+        if !word.is_empty() {
+            let at = from + lower[from..to].find(word).unwrap_or(0);
+            out.push((at, at + word.len(), word));
+        }
+    };
+    for (i, c) in lower.char_indices() {
+        if c.is_alphanumeric() || c == '-' {
+            start.get_or_insert(i);
+        } else if let Some(from) = start.take() {
+            push(from, i);
+        }
+    }
+    if let Some(from) = start {
+        push(from, lower.len());
+    }
+    out
+}
+
+/// A count a person writes: digits, or a word up to twelve.
+fn count_word(word: &str) -> Option<i64> {
+    const WORDS: &[(&str, i64)] = &[
+        ("a", 1),
+        ("an", 1),
+        ("one", 1),
+        ("een", 1),
+        ("één", 1),
+        ("two", 2),
+        ("twee", 2),
+        ("three", 3),
+        ("drie", 3),
+        ("four", 4),
+        ("vier", 4),
+        ("five", 5),
+        ("vijf", 5),
+        ("six", 6),
+        ("zes", 6),
+        ("seven", 7),
+        ("zeven", 7),
+        ("eight", 8),
+        ("acht", 8),
+        ("nine", 9),
+        ("negen", 9),
+        ("ten", 10),
+        ("tien", 10),
+        ("eleven", 11),
+        ("elf", 11),
+        ("twelve", 12),
+        ("twaalf", 12),
+    ];
+    if let Ok(n) = word.parse::<i64>() {
+        return (1..=366).contains(&n).then_some(n);
+    }
+    WORDS.iter().find(|(w, _)| *w == word).map(|(_, n)| *n)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unit {
+    Day,
+    Week,
+    Month,
+    Year,
+}
+
+fn unit_word(word: &str) -> Option<Unit> {
+    match word {
+        "day" | "days" | "dag" | "dagen" => Some(Unit::Day),
+        "week" | "weeks" | "weken" => Some(Unit::Week),
+        "month" | "months" | "maand" | "maanden" => Some(Unit::Month),
+        "year" | "years" | "jaar" | "jaren" => Some(Unit::Year),
+        _ => None,
+    }
+}
+
+/// 1–12 for a month's name; an abbreviation counts only next to a day number.
+fn month_word(word: &str, short: bool) -> Option<u32> {
+    const FULL: &[(&str, u32)] = &[
+        ("january", 1),
+        ("januari", 1),
+        ("february", 2),
+        ("februari", 2),
+        ("march", 3),
+        ("maart", 3),
+        ("april", 4),
+        ("may", 5),
+        ("mei", 5),
+        ("june", 6),
+        ("juni", 6),
+        ("july", 7),
+        ("juli", 7),
+        ("august", 8),
+        ("augustus", 8),
+        ("september", 9),
+        ("october", 10),
+        ("oktober", 10),
+        ("november", 11),
+        ("december", 12),
+    ];
+    const SHORT: &[(&str, u32)] = &[
+        ("jan", 1),
+        ("feb", 2),
+        ("mar", 3),
+        ("mrt", 3),
+        ("apr", 4),
+        ("jun", 6),
+        ("jul", 7),
+        ("aug", 8),
+        ("sep", 9),
+        ("sept", 9),
+        ("oct", 10),
+        ("okt", 10),
+        ("nov", 11),
+        ("dec", 12),
+    ];
+    let short: &[(&str, u32)] = if short { SHORT } else { &[] };
+    FULL.iter()
+        .chain(short)
+        .find(|(w, _)| *w == word)
+        .map(|(_, m)| *m)
+}
+
+fn weekday_word(word: &str) -> Option<chrono::Weekday> {
+    use chrono::Weekday::*;
+    match word {
+        "monday" | "maandag" => Some(Mon),
+        "tuesday" | "dinsdag" => Some(Tue),
+        "wednesday" | "woensdag" => Some(Wed),
+        "thursday" | "donderdag" => Some(Thu),
+        "friday" | "vrijdag" => Some(Fri),
+        "saturday" | "zaterdag" => Some(Sat),
+        "sunday" | "zondag" => Some(Sun),
+        _ => None,
+    }
+}
+
+/// A day of the month: `27`, `27th`, `27e`, `3de`, `1st`.
+fn day_number(word: &str) -> Option<u32> {
+    let digits: String = word.chars().take_while(char::is_ascii_digit).collect();
+    let rest = &word[digits.len()..];
+    if digits.is_empty() || !matches!(rest, "" | "st" | "nd" | "rd" | "th" | "e" | "de" | "ste") {
+        return None;
+    }
+    digits.parse().ok().filter(|d| (1..=31).contains(d))
+}
+
+fn year_number(word: &str, today: chrono::NaiveDate) -> Option<i32> {
+    use chrono::Datelike;
+    if word.len() != 4 {
+        return None;
+    }
+    word.parse::<i32>()
+        .ok()
+        .filter(|y| (2000..=today.year()).contains(y))
+}
+
+/// 1–4 for a quarter written as a number or a place: `q3`, `3`, `third`, `3e`, `derde`.
+fn quarter_number(word: &str) -> Option<u32> {
+    match word {
+        "q1" | "1" | "1st" | "1e" | "first" | "eerste" => Some(1),
+        "q2" | "2" | "2nd" | "2e" | "second" | "tweede" => Some(2),
+        "q3" | "3" | "3rd" | "3e" | "third" | "derde" => Some(3),
+        "q4" | "4" | "4th" | "4e" | "fourth" | "vierde" => Some(4),
+        _ => None,
+    }
+}
+
+fn is_quarter(word: &str) -> bool {
+    matches!(word, "quarter" | "kwartaal")
+}
+
+/// A day of the month said alone, "on the 12th", "op de 3e": the newest such
+/// day. Its own reader, because in a sentence "the 3rd" is as often a line, a
+/// step or an item: a question gets it only when it is about nothing else.
+fn day_alone(words: &[&str], now_ms: i64) -> Option<(i64, i64)> {
+    use chrono::{Datelike, TimeZone};
+    let word = match words {
+        ["on" | "op", "the" | "de", d] | ["on" | "op", d] | ["the" | "de", d] | [d] => *d,
+        _ => return None,
+    };
+    // "12" alone is a number; "12th" and "12e" are a day.
+    if !word.chars().any(|c| c.is_ascii_alphabetic()) {
+        return None;
+    }
+    let number = day_number(word)?;
+    let today = chrono::Local
+        .timestamp_millis_opt(now_ms)
+        .single()?
+        .date_naive();
+    let month = if number <= today.day() {
+        today.with_day(1)?
+    } else {
+        today
+            .with_day(1)?
+            .checked_sub_months(chrono::Months::new(1))?
+    };
+    let date = month.with_day(number)?;
+    let start = day_start(date)?;
+    Some((
+        start,
+        (day_start(date.succ_opt()?)? - 1).min(now_ms.max(start)),
+    ))
+}
+
+const LAST_WORDS: &[&str] = &["last", "past", "previous", "afgelopen", "vorige", "vorig"];
+/// How far back a month, a week or a date without a year is read in a sentence.
+const HALF_YEAR_DAYS: i64 = 186;
+
+/// The period `words` name as a whole. `in_question` is the reading of bare
+/// words inside a sentence: a month, year or weekday alone is then no period
+/// ("may", "2025", "maandag" say too little without "in", "last" or a day next
+/// to them).
+fn phrase_period(words: &[&str], now_ms: i64, in_question: bool) -> Option<(i64, i64)> {
+    period_of(words, now_ms, in_question, in_question)
+}
+
+/// [`phrase_period`]; `sentence` stays true behind "in", "on" and "since" of
+/// a sentence, where a date still to come is no period: "merge it on 24
+/// december" is a plan, not history.
+fn period_of(words: &[&str], now_ms: i64, in_question: bool, sentence: bool) -> Option<(i64, i64)> {
+    use chrono::{Datelike, TimeZone};
+    if words.is_empty() || words.len() > 5 {
+        return None;
     }
     let today = chrono::Local
         .timestamp_millis_opt(now_ms)
         .single()?
         .date_naive();
+    let day = |d: chrono::NaiveDate| -> Option<(i64, i64)> {
+        let start = day_start(d)?;
+        Some((
+            start,
+            (day_start(d.succ_opt()?)? - 1).min(now_ms.max(start)),
+        ))
+    };
+    let span = |from: chrono::NaiveDate, to_excl: chrono::NaiveDate| -> Option<(i64, i64)> {
+        let start = day_start(from)?;
+        Some((start, (day_start(to_excl)? - 1).min(now_ms.max(start))))
+    };
+    let month_span = |year: i32, month: u32| -> Option<(chrono::NaiveDate, chrono::NaiveDate)> {
+        let first = chrono::NaiveDate::from_ymd_opt(year, month, 1)?;
+        Some((first, first.checked_add_months(chrono::Months::new(1))?))
+    };
+    // The newest such month that has begun.
+    let month_year = |month: u32| -> i32 {
+        if month <= today.month() {
+            today.year()
+        } else {
+            today.year() - 1
+        }
+    };
+    let week_start = today - chrono::Duration::days(today.weekday().num_days_from_monday() as i64);
+    // In a sentence a month, a week or a date that names no year is one of the
+    // last half year: "in januari", said in December, is as likely the one to
+    // come. As a value for `since` it is the newest one.
+    let recent = |from: chrono::NaiveDate| !sentence || (today - from).num_days() <= HALF_YEAR_DAYS;
+
+    // "in oktober", "op 27 november", "on December 10th", "during 2025".
+    if words.len() >= 2 && matches!(words[0], "in" | "op" | "on" | "during" | "tijdens" | "at") {
+        return period_of(&words[1..], now_ms, false, sentence);
+    }
+    // "since Monday", "sinds vorige week", "sinds 1 december": from there until now.
+    if words.len() >= 2 && matches!(words[0], "since" | "sinds" | "vanaf") {
+        // "Since" is about what is past: the newest such day or month.
+        let (start, _) = period_of(&words[1..], now_ms, false, false)?;
+        return (start <= now_ms).then_some((start, now_ms));
+    }
+    let joined = words.join(" ");
+    if words.len() == 1 {
+        if let Some(start) = parse_since(words[0]) {
+            return Some((start, start + DAY_MS - 1));
+        }
+    }
+    // "last 3 days", "afgelopen twee weken", "de laatste 2 maanden": until now.
+    let stretch = match words {
+        [first, n, unit] if matches!(*first, "last" | "past" | "afgelopen" | "laatste") => {
+            count_word(n).zip(unit_word(unit))
+        }
+        ["de", first, n, unit] | ["the", first, n, unit]
+            if matches!(*first, "last" | "past" | "afgelopen" | "laatste") =>
+        {
+            count_word(n).zip(unit_word(unit))
+        }
+        _ => None,
+    };
+    if let Some((n, unit)) = stretch {
+        let from = match unit {
+            Unit::Day => today - chrono::Duration::days(n - 1),
+            Unit::Week => today - chrono::Duration::days(7 * n - 1),
+            Unit::Month => today.checked_sub_months(chrono::Months::new(n as u32))?,
+            Unit::Year => today.checked_sub_months(chrono::Months::new(12 * n as u32))?,
+        };
+        return Some((day_start(from)?, now_ms));
+    }
+    // "3 days ago", "twee weken geleden", "een maand geleden", "a year ago":
+    // that day, calendar week, month or year.
+    if let [n, unit, back] = words {
+        if matches!(*back, "ago" | "geleden" | "terug" | "back") {
+            if let Some((n, unit)) = count_word(n).zip(unit_word(unit)) {
+                return match unit {
+                    Unit::Day => day(today - chrono::Duration::days(n)),
+                    Unit::Week => {
+                        let from = week_start - chrono::Duration::days(7 * n);
+                        span(from, from + chrono::Duration::days(7))
+                    }
+                    Unit::Month => {
+                        let first = today
+                            .with_day(1)?
+                            .checked_sub_months(chrono::Months::new(n as u32))?;
+                        let (from, to) = month_span(first.year(), first.month())?;
+                        span(from, to)
+                    }
+                    Unit::Year => {
+                        let year = today.year() - n as i32;
+                        span(
+                            chrono::NaiveDate::from_ymd_opt(year, 1, 1)?,
+                            chrono::NaiveDate::from_ymd_opt(year + 1, 1, 1)?,
+                        )
+                    }
+                };
+            }
+        }
+    }
+    if let Some(code) = PERIODS
+        .iter()
+        .find(|(phrase, _)| joined == *phrase)
+        .map(|p| p.1)
+    {
+        return coded_period(code, today, now_ms);
+    }
+    match words {
+        ["the", "week", "before", "last"] | ["week", "before", "last"] | ["eervorige", "week"] => {
+            let from = week_start - chrono::Duration::days(14);
+            return span(from, from + chrono::Duration::days(7));
+        }
+        // "week 49": that ISO week of this year, or of last year when this
+        // year's is still to come; "week 49 2025" names its year.
+        ["week", n] | ["week", n, _] => {
+            let week = n.parse::<u32>().ok().filter(|w| (1..=53).contains(w));
+            let year = match words.get(2) {
+                Some(y) => year_number(y, today),
+                None => Some(today.year()),
+            };
+            if let Some((week, year)) = week.zip(year) {
+                let monday = |y: i32| {
+                    chrono::NaiveDate::from_isoywd_opt(y, week, chrono::Weekday::Mon)
+                        .filter(|day| *day <= today)
+                };
+                let from = monday(year).or_else(|| {
+                    if words.len() == 2 {
+                        monday(year - 1)
+                    } else {
+                        None
+                    }
+                })?;
+                if words.len() == 2 && !recent(from) {
+                    return None;
+                }
+                return span(from, from + chrono::Duration::days(7));
+            }
+        }
+        ["this", "year"] | ["dit", "jaar"] => {
+            return Some((
+                day_start(chrono::NaiveDate::from_ymd_opt(today.year(), 1, 1)?)?,
+                now_ms,
+            ));
+        }
+        ["last", "year"] | ["previous", "year"] | ["vorig", "jaar"] | ["afgelopen", "jaar"] => {
+            return span(
+                chrono::NaiveDate::from_ymd_opt(today.year() - 1, 1, 1)?,
+                chrono::NaiveDate::from_ymd_opt(today.year(), 1, 1)?,
+            );
+        }
+        // "this quarter", "dit kwartaal": from its first day until now.
+        ["this" | "dit", unit] if is_quarter(unit) => {
+            let first =
+                chrono::NaiveDate::from_ymd_opt(today.year(), (today.month() - 1) / 3 * 3 + 1, 1)?;
+            return Some((day_start(first)?, now_ms));
+        }
+        // "last quarter", "vorig kwartaal": the calendar quarter before this one.
+        [which, unit] if is_quarter(unit) && LAST_WORDS.contains(which) => {
+            let first =
+                chrono::NaiveDate::from_ymd_opt(today.year(), (today.month() - 1) / 3 * 3 + 1, 1)?;
+            return span(first.checked_sub_months(chrono::Months::new(3))?, first);
+        }
+        // The newest Saturday and Sunday that have begun; "this weekend" on a
+        // weekday is the one before too: nothing was done in one to come.
+        [which, "weekend"]
+            if LAST_WORDS.contains(which) || matches!(*which, "this" | "dit" | "het" | "the") =>
+        {
+            let back = (today.weekday().num_days_from_monday() as i64 + 2) % 7;
+            let mut saturday = today - chrono::Duration::days(back);
+            if LAST_WORDS.contains(which) && back <= 1 {
+                saturday -= chrono::Duration::days(7);
+            }
+            return span(saturday, saturday + chrono::Duration::days(2));
+        }
+        // "last Monday", "afgelopen maandag": the newest one before today.
+        [which, weekday] if LAST_WORDS.contains(which) => {
+            if let Some(weekday) = weekday_word(weekday) {
+                let mut back = (today.weekday().num_days_from_monday() as i64
+                    - weekday.num_days_from_monday() as i64)
+                    .rem_euclid(7);
+                if back == 0 {
+                    back = 7;
+                }
+                return day(today - chrono::Duration::days(back));
+            }
+        }
+        // After "since" or "on": the newest such day, today too.
+        [weekday] if !in_question => {
+            if let Some(weekday) = weekday_word(weekday) {
+                let back = (today.weekday().num_days_from_monday() as i64
+                    - weekday.num_days_from_monday() as i64)
+                    .rem_euclid(7);
+                return day(today - chrono::Duration::days(back));
+            }
+        }
+        _ => {}
+    }
+    // A month: "oktober", "october 2025", "begin november", "last October".
+    let month_of =
+        |name: &str, year: Option<i32>| -> Option<(chrono::NaiveDate, chrono::NaiveDate)> {
+            let month = month_word(name, false)?;
+            month_span(year.unwrap_or_else(|| month_year(month)), month)
+        };
+    match words {
+        [name] if !in_question => {
+            if let Some((from, to)) = month_of(name, None).filter(|(from, _)| recent(*from)) {
+                return span(from, to);
+            }
+            if let Some(year) = year_number(name, today) {
+                return span(
+                    chrono::NaiveDate::from_ymd_opt(year, 1, 1)?,
+                    chrono::NaiveDate::from_ymd_opt(year + 1, 1, 1)?,
+                );
+            }
+        }
+        [name, year] => {
+            if let Some((from, to)) = year_number(year, today).and_then(|y| month_of(name, Some(y)))
+            {
+                return span(from, to);
+            }
+        }
+        _ => {}
+    }
+    if let [part, name] = words {
+        if let Some((from, to)) = month_of(name, None) {
+            match *part {
+                "begin" | "early" | "start" if recent(from) => {
+                    return span(from, from + chrono::Duration::days(10))
+                }
+                "half" | "mid" | "midden" if recent(from) => {
+                    return span(
+                        from + chrono::Duration::days(10),
+                        from + chrono::Duration::days(20),
+                    )
+                }
+                "eind" | "late" | "end" if recent(from) => {
+                    return span(from + chrono::Duration::days(20), to)
+                }
+                which if LAST_WORDS.contains(&which) => {
+                    // "last October" in October is the one a year back.
+                    let month = month_word(name, false)?;
+                    let year = if month < today.month() {
+                        today.year()
+                    } else {
+                        today.year() - 1
+                    };
+                    let (from, to) = month_span(year, month)?;
+                    return span(from, to);
+                }
+                _ => {}
+            }
+        }
+    }
+    // A date: "27 november", "november 27th", with a year or the newest one.
+    let dated = match words {
+        [d, m] => day_number(d)
+            .zip(month_word(m, true))
+            .or_else(|| day_number(m).zip(month_word(d, true)))
+            .map(|(d, m)| (d, m, None)),
+        [a, b, y] => year_number(y, today).and_then(|y| {
+            day_number(a)
+                .zip(month_word(b, true))
+                .or_else(|| day_number(b).zip(month_word(a, true)))
+                .map(|(d, m)| (d, m, Some(y)))
+        }),
+        _ => None,
+    };
+    if let Some((d, m, year)) = dated {
+        let date = match year {
+            Some(y) => chrono::NaiveDate::from_ymd_opt(y, m, d)?,
+            None => {
+                let this = chrono::NaiveDate::from_ymd_opt(today.year(), m, d);
+                match this {
+                    Some(date) if date <= today => date,
+                    // A day still to come: in a sentence a plan, as a value
+                    // for `since` the one of last year.
+                    Some(_) if sentence => return None,
+                    _ => chrono::NaiveDate::from_ymd_opt(today.year() - 1, m, d)?,
+                }
+            }
+        };
+        if year.is_none() && !recent(date) {
+            return None;
+        }
+        return day(date);
+    }
+    // A quarter by its number: "q3", "q3 2025", "derde kwartaal", "kwartaal 3",
+    // "third quarter 2025". Without a year the newest one that has begun.
+    let numbered = match words {
+        [q] if !in_question && q.starts_with('q') => quarter_number(q).map(|q| (q, None)),
+        [q, y] if q.starts_with('q') => quarter_number(q).zip(year_number(y, today).map(Some)),
+        [q, unit] if is_quarter(unit) => quarter_number(q).map(|q| (q, None)),
+        [unit, q] if is_quarter(unit) => quarter_number(q).map(|q| (q, None)),
+        [q, unit, y] if is_quarter(unit) => quarter_number(q).zip(year_number(y, today).map(Some)),
+        [unit, q, y] if is_quarter(unit) => quarter_number(q).zip(year_number(y, today).map(Some)),
+        _ => None,
+    };
+    if let Some((quarter, year)) = numbered {
+        let first_month = (quarter - 1) * 3 + 1;
+        let first = chrono::NaiveDate::from_ymd_opt(
+            year.unwrap_or_else(|| month_year(first_month)),
+            first_month,
+            1,
+        )?;
+        if first > today || (year.is_none() && !recent(first)) {
+            return None;
+        }
+        return span(first, first.checked_add_months(chrono::Months::new(3))?);
+    }
+    // "het afgelopen kwartaal", "the last weekend": the article says nothing.
+    if words.len() >= 2 && matches!(words[0], "de" | "het" | "the") {
+        return period_of(&words[1..], now_ms, in_question, sentence);
+    }
+    None
+}
+
+/// The period of a [`PERIODS`] code.
+fn coded_period(code: &str, today: chrono::NaiveDate, now_ms: i64) -> Option<(i64, i64)> {
+    use chrono::Datelike;
     let days = |n: i64| -> Option<(i64, i64)> {
         let start = day_start(today - chrono::Duration::days(n - 1))?;
         Some((start, now_ms))
     };
-    if let Some(n) = last_n_days(&lower) {
-        return days(n);
-    }
-    // "3 days ago": that one day, like "yesterday" for one day back.
-    if let Some(n) = n_days_ago(&lower) {
-        let start = day_start(today - chrono::Duration::days(n))?;
-        return Some((start, day_start(today - chrono::Duration::days(n - 1))? - 1));
-    }
-    let code = PERIODS.iter().find(|(phrase, _)| lower == *phrase)?.1;
     if let Some((day, part)) = code.split_once('@') {
         let back = if day == "-1d" { 1 } else { 0 };
         let start = day_start(today - chrono::Duration::days(back))?;
@@ -799,48 +1357,34 @@ pub fn named_period(text: &str, now_ms: i64) -> Option<(i64, i64)> {
     }
 }
 
-/// N from "last 3 days", "past 3 days", "afgelopen 3 dagen", "laatste 3 dagen".
-fn last_n_days(lower: &str) -> Option<i64> {
-    let words: Vec<&str> = lower.split_whitespace().collect();
-    match words.as_slice() {
-        [first, n, unit]
-            if matches!(*first, "last" | "past" | "afgelopen" | "laatste")
-                && matches!(*unit, "days" | "dagen" | "day" | "dag") =>
-        {
-            n.parse::<i64>().ok().filter(|n| (1..=366).contains(n))
-        }
-        _ => None,
-    }
-}
-
-/// N from "3 days ago" and "3 dagen geleden": the day N days back.
-fn n_days_ago(lower: &str) -> Option<i64> {
-    let words: Vec<&str> = lower.split_whitespace().collect();
-    match words.as_slice() {
-        [n, unit, back]
-            if matches!(
-                (*unit, *back),
-                ("days" | "day", "ago") | ("dagen" | "dag", "geleden")
-            ) =>
-        {
-            n.parse::<i64>().ok().filter(|n| (1..=366).contains(n))
-        }
-        _ => None,
-    }
-}
-
 /// Words that only frame a question about past work ("what did I do last
-/// week"): without other words the question is about the whole period.
+/// week", "waar was ik in oktober mee bezig"): without other words the
+/// question is about the whole period.
 const FRAME_WORDS: &[&str] = &[
     "gedaan",
     "gewerkt",
     "gemaakt",
+    "gebouwd",
     "doen",
+    "deed",
+    "deden",
+    "werkte",
+    "werkten",
+    "bouwde",
+    "bouwden",
+    "bezig",
+    "geweest",
     "worked",
+    "working",
     "work",
     "doing",
+    "built",
+    "build",
+    "building",
+    "busy",
     "happened",
     "gebeurd",
+    "gebeurde",
     "activiteit",
     "activiteiten",
     "activity",
@@ -851,55 +1395,86 @@ const FRAME_WORDS: &[&str] = &[
     "everything",
     "summary",
     "samenvatting",
+    "geef",
+    "give",
+    "toon",
+    "show",
+    "laat",
+    "zien",
+    "vertel",
+    "tell",
+    "lijst",
+    "list",
+    // "Kijk wat ik gisterenavond deed", "what did we ship earlier this month".
+    "check",
+    "controleer",
+    "kijk",
+    "bekijk",
+    "look",
+    "earlier",
+    "eerder",
+    "ship",
+    "shipped",
+    "opgeleverd",
+    "delivered",
+    "afgerond",
+    "finished",
+    // "Noem de voornaamste onderwerpen, met een datum": how the answer is wanted.
+    "noem",
+    "benoem",
+    "belangrijkste",
+    "voornaamste",
+    "onderwerp",
+    "onderwerpen",
+    "datum",
+    "datums",
+    "topics",
+    "dates",
+    "highlights",
+    "hoofdpunten",
+    // Words that only fill a question: "kijk eens wat ik gisteren deed".
+    "eens",
+    "even",
+    "zoal",
+    "precies",
+    "eigenlijk",
+    "ongeveer",
+    "alweer",
+    "exactly",
+    "roughly",
+    "actually",
 ];
 
-/// A period named inside a question, and the question's words without it.
-/// `None` when the text names no period.
+/// A period named inside a question, and the question's words without it:
+/// the first run of up to five words that [`named_period`] reads, longest
+/// first. `None` when the text names no period.
 pub fn period_in_question(text: &str, now_ms: i64) -> Option<((i64, i64), String)> {
     let lower = text.to_lowercase();
-    // "last 3 days" style first: it has a number in it.
-    let words: Vec<&str> = lower.split_whitespace().collect();
-    for i in 0..words.len().saturating_sub(2) {
-        let phrase = words[i..i + 3].join(" ");
-        if let Some(n) = last_n_days(&phrase) {
-            let rest = [&words[..i], &words[i + 3..]].concat().join(" ");
-            let start = named_period(&format!("last {n} days"), now_ms)?;
-            return Some((start, rest));
-        }
-        if let Some(n) = n_days_ago(&phrase) {
-            let rest = [&words[..i], &words[i + 3..]].concat().join(" ");
-            let period = named_period(&format!("{n} days ago"), now_ms)?;
+    let tokens = period_tokens(&lower);
+    let words: Vec<&str> = tokens.iter().map(|t| t.2).collect();
+    for i in 0..words.len() {
+        for len in (1..=5.min(words.len() - i)).rev() {
+            let Some(period) = phrase_period(&words[i..i + len], now_ms, true) else {
+                continue;
+            };
+            let (from, to) = (tokens[i].0, tokens[i + len - 1].1);
+            let rest = format!("{}{}", &lower[..from], &lower[to..]);
             return Some((period, rest));
         }
     }
-    for (phrase, _) in PERIODS {
-        if let Some(at) = find_phrase(&lower, phrase) {
-            let period = named_period(phrase, now_ms)?;
-            let rest = format!("{}{}", &lower[..at], &lower[at + phrase.len()..]);
-            return Some((period, rest));
+    // "what did I do on the 12th?": a day of the month alone, when the
+    // question is about nothing else.
+    for i in 0..words.len() {
+        for len in (2..=3.min(words.len() - i)).rev() {
+            let Some(period) = day_alone(&words[i..i + len], now_ms) else {
+                continue;
+            };
+            let (from, to) = (tokens[i].0, tokens[i + len - 1].1);
+            let rest = format!("{}{}", &lower[..from], &lower[to..]);
+            if is_period_only(&rest) {
+                return Some((period, rest));
+            }
         }
-    }
-    None
-}
-
-/// Byte offset of `phrase` in `text` as whole words.
-fn find_phrase(text: &str, phrase: &str) -> Option<usize> {
-    let mut from = 0;
-    while let Some(found) = text[from..].find(phrase) {
-        let at = from + found;
-        let end = at + phrase.len();
-        let before = text[..at]
-            .chars()
-            .next_back()
-            .is_none_or(|c| !c.is_alphanumeric());
-        let after = text[end..]
-            .chars()
-            .next()
-            .is_none_or(|c| !c.is_alphanumeric());
-        if before && after {
-            return Some(at);
-        }
-        from = end;
     }
     None
 }
@@ -1002,6 +1577,296 @@ mod period_tests {
             Some((at(2026, 12, 10, 0), at(2026, 12, 11, 0) - 1))
         );
         assert_eq!(named_period("footer", now), None);
+    }
+
+    #[test]
+    fn a_count_back_is_that_day_week_month_or_year() {
+        // Wednesday 2026-12-23, 14:00.
+        let now = at(2026, 12, 23, 14);
+        let november = Some((at(2026, 11, 1, 0), at(2026, 12, 1, 0) - 1));
+        assert_eq!(named_period("een maand geleden", now), november);
+        assert_eq!(named_period("a month ago", now), november);
+        assert_eq!(
+            named_period("1 maand geleden", now),
+            named_period("vorige maand", now)
+        );
+        assert_eq!(
+            named_period("2 maanden geleden", now),
+            Some((at(2026, 10, 1, 0), at(2026, 11, 1, 0) - 1))
+        );
+        assert_eq!(
+            named_period("a week ago", now),
+            named_period("last week", now)
+        );
+        assert_eq!(
+            named_period("twee weken geleden", now),
+            Some((at(2026, 12, 7, 0), at(2026, 12, 14, 0) - 1))
+        );
+        assert_eq!(
+            named_period("three weeks ago", now),
+            Some((at(2026, 11, 30, 0), at(2026, 12, 7, 0) - 1))
+        );
+        assert_eq!(
+            named_period("drie dagen geleden", now),
+            Some((at(2026, 12, 20, 0), at(2026, 12, 21, 0) - 1))
+        );
+        assert_eq!(
+            named_period("a year ago", now),
+            Some((at(2025, 1, 1, 0), at(2026, 1, 1, 0) - 1))
+        );
+        assert_eq!(
+            named_period("vorig jaar", now),
+            named_period("een jaar geleden", now)
+        );
+        assert_eq!(
+            named_period("dit jaar", now),
+            Some((at(2026, 1, 1, 0), now))
+        );
+        // A stretch runs until now.
+        assert_eq!(
+            named_period("afgelopen twee weken", now),
+            Some((at(2026, 12, 10, 0), now))
+        );
+        assert_eq!(
+            named_period("the last 2 months", now),
+            Some((at(2026, 10, 23, 0), now))
+        );
+    }
+
+    #[test]
+    fn a_month_a_date_and_a_weekday_are_periods() {
+        // Wednesday 2026-12-23, 14:00.
+        let now = at(2026, 12, 23, 14);
+        let october = Some((at(2026, 10, 1, 0), at(2026, 11, 1, 0) - 1));
+        assert_eq!(named_period("oktober", now), october);
+        assert_eq!(named_period("in October", now), october);
+        assert_eq!(named_period("october 2026", now), october);
+        // A month still to come this year is last year's.
+        assert_eq!(
+            named_period("in januari", now),
+            Some((at(2026, 1, 1, 0), at(2026, 2, 1, 0) - 1))
+        );
+        // The running month ends now.
+        assert_eq!(
+            named_period("december", now),
+            Some((at(2026, 12, 1, 0), now))
+        );
+        assert_eq!(
+            named_period("oktober 2025", now),
+            Some((at(2025, 10, 1, 0), at(2025, 11, 1, 0) - 1))
+        );
+        assert_eq!(
+            named_period("begin november", now),
+            Some((at(2026, 11, 1, 0), at(2026, 11, 11, 0) - 1))
+        );
+        assert_eq!(
+            named_period("eind november", now),
+            Some((at(2026, 11, 21, 0), at(2026, 12, 1, 0) - 1))
+        );
+        let the_27th = Some((at(2026, 11, 27, 0), at(2026, 11, 28, 0) - 1));
+        assert_eq!(named_period("27 november", now), the_27th);
+        assert_eq!(named_period("op 27 november", now), the_27th);
+        assert_eq!(named_period("November 27th", now), the_27th);
+        assert_eq!(named_period("27 nov 2026", now), the_27th);
+        // A date still to come this year is last year's.
+        assert_eq!(
+            named_period("31 december", now),
+            Some((at(2025, 12, 31, 0), at(2026, 1, 1, 0) - 1))
+        );
+        assert_eq!(named_period("31 februari", now), None);
+        let monday = Some((at(2026, 12, 21, 0), at(2026, 12, 22, 0) - 1));
+        assert_eq!(named_period("afgelopen maandag", now), monday);
+        assert_eq!(named_period("last Monday", now), monday);
+        // "last Wednesday" on a Wednesday is a week back.
+        assert_eq!(
+            named_period("vorige woensdag", now),
+            Some((at(2026, 12, 16, 0), at(2026, 12, 17, 0) - 1))
+        );
+        assert_eq!(
+            named_period("sinds maandag", now),
+            Some((at(2026, 12, 21, 0), now))
+        );
+        assert_eq!(
+            named_period("since 1 december", now),
+            Some((at(2026, 12, 1, 0), now))
+        );
+        assert_eq!(
+            named_period("last weekend", now),
+            Some((at(2026, 12, 19, 0), at(2026, 12, 21, 0) - 1))
+        );
+        assert_eq!(
+            named_period("in 2025", now),
+            Some((at(2025, 1, 1, 0), at(2026, 1, 1, 0) - 1))
+        );
+    }
+
+    #[test]
+    fn a_question_about_a_month_or_a_count_back_names_its_period() {
+        let now = at(2026, 12, 23, 14);
+        for (question, start) in [
+            ("wat heb ik een maand geleden gedaan?", at(2026, 11, 1, 0)),
+            ("waar was ik in oktober mee bezig?", at(2026, 10, 1, 0)),
+            ("wat deed ik op 27 november?", at(2026, 11, 27, 0)),
+            (
+                "wat hebben we twee weken geleden gebouwd?",
+                at(2026, 12, 7, 0),
+            ),
+            (
+                "what was I working on three weeks ago?",
+                at(2026, 11, 30, 0),
+            ),
+            (
+                "geef een overzicht van wat ik eergisteren heb gedaan",
+                at(2026, 12, 21, 0),
+            ),
+            ("wat heb ik afgelopen maandag gedaan?", at(2026, 12, 21, 0)),
+            ("what did we do in November?", at(2026, 11, 1, 0)),
+        ] {
+            let (period, rest) = period_in_question(question, now)
+                .unwrap_or_else(|| panic!("no period in {question:?}"));
+            assert_eq!(period.0, start, "{question}");
+            assert!(is_period_only(&rest), "{question}: {rest:?}");
+            assert!(is_history_question(question), "{question}");
+        }
+        for (question, start) in [
+            (
+                "kijk eens wat ik gisterenavond precies heb gedaan",
+                at(2026, 12, 22, 18),
+            ),
+            ("what did we ship earlier this month?", at(2026, 12, 1, 0)),
+            ("what did I do the week before last?", at(2026, 12, 7, 0)),
+            ("wat hebben we in week 49 gedaan?", at(2026, 11, 30, 0)),
+        ] {
+            let (period, rest) = period_in_question(question, now)
+                .unwrap_or_else(|| panic!("no period in {question:?}"));
+            assert_eq!(period.0, start, "{question}");
+            assert!(is_period_only(&rest), "{question}: {rest:?}");
+        }
+        assert_eq!(
+            named_period("week 49", now),
+            Some((at(2026, 11, 30, 0), at(2026, 12, 7, 0) - 1))
+        );
+        // The running week ends now; week 1 began in the year before.
+        assert_eq!(
+            named_period("week 52", now),
+            Some((at(2026, 12, 21, 0), now))
+        );
+        assert_eq!(
+            named_period("week 1", now),
+            Some((at(2025, 12, 29, 0), at(2026, 1, 5, 0) - 1))
+        );
+        assert_eq!(
+            named_period("week 2 2025", now),
+            Some((at(2025, 1, 6, 0), at(2025, 1, 13, 0) - 1))
+        );
+        // A week still to come this year is last year's, when that had one.
+        assert_eq!(named_period("week 53", now), None);
+        // A day still to come is a plan, not history: no period in a sentence,
+        // also behind "op"; as a value for `since` it is last year's.
+        for sentence in [
+            "wacht tot donderdag 24 december en merge dan de pull request",
+            "merge het op 24 december",
+            "plan de release in op 31 december",
+        ] {
+            assert!(period_in_question(sentence, now).is_none(), "{sentence}");
+        }
+        assert_eq!(
+            named_period("24 december", now),
+            Some((at(2025, 12, 24, 0), at(2025, 12, 25, 0) - 1))
+        );
+        // In a sentence, a month, a week or a date that names no year is one of
+        // the last half year: "in januari" in December is as likely next month.
+        for sentence in [
+            "wat doen we in januari?",
+            "wat deed ik op 3 maart?",
+            "we shippen in week 2",
+        ] {
+            assert!(period_in_question(sentence, now).is_none(), "{sentence}");
+        }
+        assert!(period_in_question("wat deed ik in januari 2026?", now).is_some());
+        assert!(period_in_question("wat deed ik afgelopen januari?", now).is_some());
+        assert!(named_period("januari", now).is_some());
+        // A month, a year or a weekday alone in a sentence is no period.
+        for sentence in [
+            "you may run the tests",
+            "maandag ga ik verder met de admin",
+            "the 2025 report layout",
+            "pas de mei release notes aan",
+        ] {
+            assert!(period_in_question(sentence, now).is_none(), "{sentence}");
+        }
+        // A quarter, and a day of the month said alone.
+        for (question, start, end) in [
+            (
+                "wat heb ik in het afgelopen kwartaal gedaan?",
+                at(2026, 7, 1, 0),
+                at(2026, 10, 1, 0) - 1,
+            ),
+            (
+                "what did we do last quarter?",
+                at(2026, 7, 1, 0),
+                at(2026, 10, 1, 0) - 1,
+            ),
+            (
+                "wat deden we in Q3?",
+                at(2026, 7, 1, 0),
+                at(2026, 10, 1, 0) - 1,
+            ),
+            (
+                "what did I do on the 12th?",
+                at(2026, 12, 12, 0),
+                at(2026, 12, 13, 0) - 1,
+            ),
+            // The 28th of this month is still to come: last month's.
+            (
+                "wat deed ik op de 28e?",
+                at(2026, 11, 28, 0),
+                at(2026, 11, 29, 0) - 1,
+            ),
+        ] {
+            let (period, rest) = period_in_question(question, now)
+                .unwrap_or_else(|| panic!("no period in {question:?}"));
+            assert_eq!(period, (start, end), "{question}");
+            assert!(is_period_only(&rest), "{question}: {rest:?}");
+        }
+        assert_eq!(
+            named_period("this quarter", now),
+            Some((at(2026, 10, 1, 0), now))
+        );
+        assert_eq!(
+            named_period("q1 2026", now),
+            Some((at(2026, 1, 1, 0), at(2026, 4, 1, 0) - 1))
+        );
+        assert_eq!(
+            named_period("derde kwartaal", now),
+            Some((at(2026, 7, 1, 0), at(2026, 10, 1, 0) - 1))
+        );
+        assert_eq!(
+            named_period("the 12th", now),
+            Some((at(2026, 12, 12, 0), at(2026, 12, 13, 0) - 1))
+        );
+        assert_eq!(named_period("12", now), None);
+        // "The 3rd" in a task is a line or a step, and a quarter of more than
+        // half a year back needs its year in a sentence.
+        for sentence in [
+            "fix the bug on the 3rd line of the header",
+            "de 2e stap van het plan faalt",
+            "we shippen in Q2",
+        ] {
+            assert!(period_in_question(sentence, now).is_none(), "{sentence}");
+        }
+        // How the answer is wanted is no topic.
+        let (_, rest) = period_in_question(
+            "Wat hebben we vorige week gedaan? Noem de voornaamste onderwerpen, met een datum.",
+            now,
+        )
+        .unwrap();
+        assert!(is_period_only(&rest), "{rest:?}");
+        // A task that names a period keeps its topic.
+        let (_, rest) =
+            period_in_question("fix de bug die ik in oktober maakte in de sidebar", now).unwrap();
+        assert!(!is_period_only(&rest));
+        assert!(rest.contains("sidebar"));
     }
 
     #[test]

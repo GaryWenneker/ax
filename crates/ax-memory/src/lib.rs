@@ -35,6 +35,7 @@ pub mod provenance;
 pub mod scope;
 pub mod search_text;
 pub mod store;
+pub mod subject;
 pub mod sync;
 pub mod sync_capture;
 pub mod topic_lines;

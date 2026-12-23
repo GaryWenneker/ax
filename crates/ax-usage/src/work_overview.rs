@@ -727,6 +727,214 @@ pub fn format_overview(
     out
 }
 
+/// Characters of a chat's label in a digest.
+const DIGEST_LABEL_CHARS: usize = 90;
+/// Room a day (week, month) needs in a digest before days are grouped by week.
+const DIGEST_BUCKET_CHARS: usize = 150;
+/// The fewest characters of a chat's label a digest shows.
+const DIGEST_LABEL_MIN: usize = 30;
+
+fn clip_chars(text: &str, max: usize) -> String {
+    let one: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.chars().count() <= max {
+        return one;
+    }
+    let mut out: String = one.chars().take(max).collect();
+    out.push('…');
+    out
+}
+
+/// A period's work in about `budget` characters: per day what was asked most
+/// and in which chats, so a whole month fits where [`format_overview`] lists a
+/// day or two. A long period is grouped by week, a longer one by month. Every
+/// day (week, month) with work is named, with its counts; nothing is dropped
+/// without a count of what was left out.
+pub fn format_digest(
+    chats: &[OverviewChat],
+    commits: &[OverviewCommit],
+    merged: &[MergedBranch],
+    since_ms: i64,
+    until_ms: i64,
+    budget: usize,
+) -> String {
+    let period = format!(
+        "{} – {}",
+        local(since_ms, "%Y-%m-%d"),
+        local(until_ms, "%Y-%m-%d")
+    );
+    if chats.is_empty() && commits.is_empty() {
+        return format!("No chats or commits from {period}.");
+    }
+    let days: std::collections::BTreeSet<String> = chats
+        .iter()
+        .flat_map(|c| c.turns.iter().map(|t| local(t.at_ms, "%Y-%m-%d")))
+        .chain(commits.iter().map(|c| local(c.at_ms, "%Y-%m-%d")))
+        .collect();
+    let turns: usize = chats.iter().map(|c| c.turns.len()).sum();
+    let mut out = format!(
+        "Work from {period}: {turns} request(s) in {} chat(s) on {} day(s), {} commit(s). In short; the chats that asked most come first.\n",
+        chats.len(),
+        days.len(),
+        commits.len()
+    );
+    // The branches merged in the period, the one that brought in most first.
+    if !merged.is_empty() {
+        let mut line = String::from("Merged: ");
+        let mut shown = 0;
+        for branch in merged {
+            let name = clip_chars(&branch.name, 48);
+            if line.chars().count() + name.chars().count() + 2 > 360 {
+                break;
+            }
+            if shown > 0 {
+                line.push_str("; ");
+            }
+            line.push_str(&name);
+            shown += 1;
+        }
+        if shown > 0 {
+            if merged.len() > shown {
+                line.push_str(&format!(" (+{} more)", merged.len() - shown));
+            }
+            out.push_str(&line);
+            out.push('\n');
+        }
+    }
+    const FOOT: &str = "A day in full: ax_history since=<YYYY-MM-DD> until=<YYYY-MM-DD>. A chat: ax_history fromSession=<session>.\n";
+    let room = budget.saturating_sub(out.chars().count() + FOOT.chars().count());
+    // By day; a period with more days than fit by week, then by month.
+    let weeks: std::collections::BTreeSet<String> = days
+        .iter()
+        .filter_map(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+        .map(week_key)
+        .collect();
+    let by = if days.len() * DIGEST_BUCKET_CHARS <= room {
+        0
+    } else if weeks.len() * DIGEST_BUCKET_CHARS <= room {
+        1
+    } else {
+        2
+    };
+    let key = |ms: i64| -> String {
+        match by {
+            0 => local(ms, "%Y-%m-%d %a"),
+            1 => chrono::NaiveDate::parse_from_str(&local(ms, "%Y-%m-%d"), "%Y-%m-%d")
+                .map(week_key)
+                .unwrap_or_default(),
+            _ => local(ms, "%Y-%m"),
+        }
+    };
+    // Bucket → (chat index → its turns there, commits there, days there).
+    type Bucket<'a> = (
+        BTreeMap<usize, Vec<&'a OverviewTurn>>,
+        Vec<&'a OverviewCommit>,
+        std::collections::BTreeSet<String>,
+    );
+    let mut buckets: BTreeMap<String, Bucket> = BTreeMap::new();
+    for (i, chat) in chats.iter().enumerate() {
+        for turn in &chat.turns {
+            let bucket = buckets.entry(key(turn.at_ms)).or_default();
+            bucket.0.entry(i).or_default().push(turn);
+            bucket.2.insert(local(turn.at_ms, "%Y-%m-%d"));
+        }
+    }
+    for commit in commits {
+        let bucket = buckets.entry(key(commit.at_ms)).or_default();
+        bucket.1.push(commit);
+        bucket.2.insert(local(commit.at_ms, "%Y-%m-%d"));
+    }
+    let share = room / buckets.len().max(1);
+    for (name, (per_chat, commits, days)) in &buckets {
+        let asked: usize = per_chat.values().map(Vec::len).sum();
+        let mut part = match by {
+            0 => format!(
+                "\n## {name}: {asked} request(s) in {} chat(s), {} commit(s)\n",
+                per_chat.len(),
+                commits.len()
+            ),
+            _ => format!(
+                "\n## {name}: {asked} request(s) in {} chat(s) on {} day(s), {} commit(s)\n",
+                per_chat.len(),
+                days.len(),
+                commits.len()
+            ),
+        };
+        let mut order: Vec<(&usize, &Vec<&OverviewTurn>)> = per_chat.iter().collect();
+        order.sort_by(|a, b| {
+            b.1.len()
+                .cmp(&a.1.len())
+                .then(a.1[0].at_ms.cmp(&b.1[0].at_ms))
+        });
+        let mut listed = 0;
+        let mut listed_turns = 0;
+        for (i, turns) in &order {
+            let chat = &chats[**i];
+            let label = chat
+                .title
+                .clone()
+                .filter(|t| !t.trim().is_empty())
+                .or_else(|| {
+                    turns
+                        .iter()
+                        .find(|t| !t.request.is_empty())
+                        .map(|t| t.request.clone())
+                })
+                .unwrap_or_default();
+            let lead = format!(
+                "- {}×, chat {}{}: \"",
+                turns.len(),
+                chat.session,
+                chat.agent
+                    .as_deref()
+                    .map(|a| format!(" ({a})"))
+                    .unwrap_or_default(),
+            );
+            // The label takes what the day has left, within its bounds.
+            let used = part.chars().count() + lead.chars().count() + 2;
+            let fits = share.saturating_sub(used);
+            // The first chat of a day always; the others while the day has room.
+            if listed > 0 && fits < DIGEST_LABEL_MIN + 30 {
+                break;
+            }
+            let line = format!(
+                "{lead}{}\"\n",
+                clip_chars(&label, fits.clamp(DIGEST_LABEL_MIN, DIGEST_LABEL_CHARS))
+            );
+            part.push_str(&line);
+            listed += 1;
+            listed_turns += turns.len();
+        }
+        if listed < order.len() {
+            part.push_str(&format!(
+                "- (+{} chat(s), {} request(s))\n",
+                order.len() - listed,
+                asked - listed_turns
+            ));
+        }
+        if per_chat.is_empty() {
+            // A day of commits alone: what was committed.
+            for commit in commits.iter().rev().take(2) {
+                part.push_str(&format!(
+                    "- commit {} {}\n",
+                    commit.hash,
+                    clip_chars(&commit.subject, DIGEST_LABEL_CHARS)
+                ));
+            }
+        }
+        out.push_str(&part);
+    }
+    out.push('\n');
+    out.push_str(FOOT);
+    out
+}
+
+/// "week of 2026-11-16": the Monday a day's week starts on.
+fn week_key(day: chrono::NaiveDate) -> String {
+    use chrono::Datelike;
+    let monday = day - chrono::Duration::days(day.weekday().num_days_from_monday() as i64);
+    format!("week of {}", monday.format("%Y-%m-%d"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1060,7 +1268,7 @@ pub fn plan_history(
     now_ms: i64,
 ) -> Result<HistoryPlan, String> {
     let bad = |flag: &str| {
-        format!("{flag} takes a date (YYYY-MM-DD) or a period such as \"last week\", \"gisteren\" or \"last 3 days\"")
+        format!("{flag} takes a date (YYYY-MM-DD) or a period such as \"last week\", \"gisteren\", \"a month ago\", \"in oktober\" or \"last 3 days\"")
     };
     let mut since_ms = None;
     let mut until_ms = None;
@@ -1197,6 +1405,155 @@ pub struct DeliveredFeature {
     /// (short hash, subject) of each commit, merges left out.
     pub commits: Vec<(String, String)>,
     pub last_ms: i64,
+}
+
+/// A branch merged in a period and the commits of the period it brought in.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MergedBranch {
+    pub name: String,
+    pub commits: usize,
+    pub last_ms: i64,
+}
+
+/// The branches merged in the period on any branch of `root`, the one that
+/// brought in the most commits first. A release, a deploy or a dependency
+/// bump is no feature and is left out. Empty outside git.
+///
+/// One git call. What a merge brought in is counted in memory over the commits
+/// of the period: asking git per merge took 10.7 s for a month with 231 merges
+/// (recall lab, 2026-12-23), the one call took 0.1 s.
+pub fn merged_in_period(
+    root: &Path,
+    since_ms: i64,
+    until_ms: i64,
+    limit: usize,
+) -> Vec<MergedBranch> {
+    let output = std::process::Command::new("git")
+        .current_dir(root)
+        .args([
+            "log",
+            "--all",
+            "-n",
+            &limit.max(1).to_string(),
+            "--format=%H%x1f%P%x1f%ct%x1f%s",
+            &format!("--since=@{}", since_ms.div_euclid(1000)),
+            &format!("--until=@{}", until_ms.div_euclid(1000)),
+        ])
+        .output();
+    match output {
+        Ok(o) if o.status.success() => merged_from_log(&String::from_utf8_lossy(&o.stdout)),
+        _ => Vec::new(),
+    }
+}
+
+/// [`merged_in_period`] over the lines of one `git log`: hash, parents,
+/// commit time in seconds and subject, separated by the unit separator.
+fn merged_from_log(log: &str) -> Vec<MergedBranch> {
+    struct Row<'a> {
+        parents: Vec<&'a str>,
+        at_ms: i64,
+        subject: &'a str,
+    }
+    let mut index: std::collections::HashMap<&str, usize> = Default::default();
+    let mut rows: Vec<Row> = Vec::new();
+    for line in log.lines() {
+        let mut part = line.splitn(4, '\x1f');
+        let (Some(hash), Some(parents), Some(at), Some(subject)) =
+            (part.next(), part.next(), part.next(), part.next())
+        else {
+            continue;
+        };
+        let Ok(at) = at.trim().parse::<i64>() else {
+            continue;
+        };
+        if index.contains_key(hash) {
+            continue;
+        }
+        index.insert(hash, rows.len());
+        rows.push(Row {
+            parents: parents.split_whitespace().collect(),
+            at_ms: at * 1000,
+            subject,
+        });
+    }
+    // A parent outside the period is not in the log: the walk stops there.
+    let links: Vec<Vec<usize>> = rows
+        .iter()
+        .map(|r| {
+            r.parents
+                .iter()
+                .filter_map(|p| index.get(p).copied())
+                .collect()
+        })
+        .collect();
+    // Which walk reached a commit last; no set is built per merge.
+    let mut reached = vec![0u32; rows.len()];
+    let mut walk = 0u32;
+    let mut stack: Vec<usize> = Vec::new();
+    // A commit belongs to the newest merge that brought it in, so a branch
+    // that came in through another one is counted once. The log is newest first.
+    let mut owned = vec![false; rows.len()];
+    let mut merged: Vec<MergedBranch> = Vec::new();
+    for row in rows.iter().filter(|r| r.parents.len() > 1) {
+        let Some(name) = merged_feature(row.subject) else {
+            continue;
+        };
+        // What the branch merged into already had.
+        walk += 1;
+        let had = walk;
+        stack.extend(index.get(row.parents[0]).copied());
+        while let Some(n) = stack.pop() {
+            if reached[n] != had {
+                reached[n] = had;
+                stack.extend(links[n].iter().copied());
+            }
+        }
+        // What the merged branch adds to that; a merge commit is no work of its own.
+        walk += 1;
+        let mut commits = 0;
+        stack.extend(
+            row.parents[1..]
+                .iter()
+                .filter_map(|p| index.get(p).copied()),
+        );
+        while let Some(n) = stack.pop() {
+            if reached[n] != had && reached[n] != walk {
+                reached[n] = walk;
+                if !owned[n] {
+                    owned[n] = true;
+                    if rows[n].parents.len() < 2 {
+                        commits += 1;
+                    }
+                }
+                stack.extend(links[n].iter().copied());
+            }
+        }
+        match merged
+            .iter_mut()
+            .find(|m| m.name.eq_ignore_ascii_case(&name))
+        {
+            Some(m) => {
+                m.commits += commits;
+                m.last_ms = m.last_ms.max(row.at_ms);
+            }
+            None => merged.push(MergedBranch {
+                name,
+                commits,
+                last_ms: row.at_ms,
+            }),
+        }
+    }
+    // A release, a deploy or a dependency bump is no feature; taking main
+    // into a branch is none either. They did own their commits above.
+    merged.retain(|m| {
+        let lower = m.name.to_lowercase();
+        !["release/", "deploy/", "dependabot/", "revert-"]
+            .iter()
+            .any(|p| lower.starts_with(p))
+            && !matches!(lower.as_str(), "main" | "master")
+    });
+    merged.sort_by_key(|m| (std::cmp::Reverse(m.commits), std::cmp::Reverse(m.last_ms)));
+    merged
 }
 
 /// The feature a merge subject names: `Merge feature/x: …`, `Merge branch 'x'`,
@@ -1430,17 +1787,16 @@ pub fn more_line(shown: usize, cursor: &str) -> String {
     )
 }
 
-/// As [`overview_text`], one page: the newest turns, or those before `cursor`. A period with
-/// more turns than `limit` says so: `more` and `nextCursor` in JSON, a closing
-/// line in text. Nothing is left out without that mark.
-pub async fn overview_page(
+/// The chats of a period (one page of at most `limit` turns) and the commits of
+/// the git folders those chats ran in.
+async fn load_overview(
     project_root: Option<&std::path::Path>,
     since_ms: i64,
     until_ms: i64,
     limit: usize,
-    json: bool,
     cursor: Option<&str>,
-) -> Result<String, String> {
+    commits_per_folder: usize,
+) -> Result<(Vec<OverviewChat>, Vec<OverviewCommit>, Option<String>), String> {
     let project = project_root.map(crate::context_cache::project_scope);
     let page = chats_page(project.as_deref(), since_ms, until_ms, limit, cursor).await?;
     let next_cursor = page.next_cursor;
@@ -1461,13 +1817,73 @@ pub async fn overview_page(
     let mut commits: Vec<OverviewCommit> = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     for folder in folders.iter().take(20) {
-        for commit in commits_in_period(folder, since_ms, until_ms, 200) {
+        for commit in commits_in_period(folder, since_ms, until_ms, commits_per_folder) {
             if seen.insert(commit_key(&commit.subject)) {
                 commits.push(commit);
             }
         }
     }
     commits.sort_by_key(|c| c.at_ms);
+    Ok((chats, commits, next_cursor))
+}
+
+/// Turns a digest reads at most: a year of busy days.
+const DIGEST_TURNS: usize = 20_000;
+/// Commits a digest reads per folder at most.
+const DIGEST_COMMITS: usize = 5_000;
+
+/// The work of a period in at most `budget` characters: the listing of every
+/// request when that fits, otherwise the digest ([`format_digest`]) of the
+/// whole period. `None` as `project_root` is every project and folder.
+pub async fn overview_within(
+    project_root: Option<&std::path::Path>,
+    since_ms: i64,
+    until_ms: i64,
+    budget: usize,
+) -> Result<String, String> {
+    // Every commit of the period, so each day has its own count.
+    let (chats, commits, _) = load_overview(
+        project_root,
+        since_ms,
+        until_ms,
+        DIGEST_TURNS,
+        None,
+        DIGEST_COMMITS,
+    )
+    .await?;
+    let full = format_overview(&chats, &commits, since_ms, until_ms, project_root.is_none());
+    if full.chars().count() <= budget {
+        return Ok(full);
+    }
+    let merged = match project_root {
+        Some(root) => {
+            let place = root.to_path_buf();
+            tokio::task::spawn_blocking(move || {
+                merged_in_period(&place, since_ms, until_ms, DIGEST_COMMITS)
+            })
+            .await
+            .unwrap_or_default()
+        }
+        None => Vec::new(),
+    };
+    Ok(format_digest(
+        &chats, &commits, &merged, since_ms, until_ms, budget,
+    ))
+}
+
+/// As [`overview_text`], one page: the newest turns, or those before `cursor`. A period with
+/// more turns than `limit` says so: `more` and `nextCursor` in JSON, a closing
+/// line in text. Nothing is left out without that mark.
+pub async fn overview_page(
+    project_root: Option<&std::path::Path>,
+    since_ms: i64,
+    until_ms: i64,
+    limit: usize,
+    json: bool,
+    cursor: Option<&str>,
+) -> Result<String, String> {
+    let (chats, commits, next_cursor) =
+        load_overview(project_root, since_ms, until_ms, limit, cursor, 200).await?;
     if json {
         return Ok(serde_json::json!({
             "sinceMs": since_ms,
@@ -1488,6 +1904,244 @@ pub async fn overview_page(
 }
 
 use std::path::Path;
+
+#[cfg(test)]
+mod digest_tests {
+    use super::*;
+
+    const DAY: i64 = 24 * 3600 * 1000;
+    // 2026-11-02 12:00 UTC, a Monday.
+    const START: i64 = 1_793_620_800_000;
+
+    fn chat(session: &str, title: &str, turns: &[(i64, &str)]) -> OverviewChat {
+        OverviewChat {
+            project: "/p/ax".into(),
+            session: session.into(),
+            title: (!title.is_empty()).then(|| title.to_string()),
+            agent: Some("cursor".into()),
+            source_dir: None,
+            turns: turns
+                .iter()
+                .enumerate()
+                .map(|(i, (at, request))| OverviewTurn {
+                    at_ms: *at,
+                    turn: format!("t{i}"),
+                    request: (*request).to_string(),
+                    answer: None,
+                })
+                .collect(),
+        }
+    }
+
+    /// Twenty days of work, three chats a day: the listing is far over the
+    /// budget, the digest names every day and the chat that asked most on it.
+    #[test]
+    fn a_month_fits_and_names_every_day() {
+        let mut chats = Vec::new();
+        for d in 0..20 {
+            let at = START + d * DAY;
+            let long: Vec<(i64, &str)> = (0..12)
+                .map(|i| (at + i * 60_000, "bouw de export om"))
+                .collect();
+            chats.push(chat(
+                &format!("busy-{d:02}"),
+                &format!("Export day {d}"),
+                &long,
+            ));
+            chats.push(chat(
+                &format!("small-{d:02}-a"),
+                "",
+                &[(at + 1, "kleine vraag over de sidebar")],
+            ));
+            chats.push(chat(
+                &format!("small-{d:02}-b"),
+                "",
+                &[(at + 2, "nog een kleine vraag")],
+            ));
+        }
+        let commits = vec![OverviewCommit {
+            at_ms: START + 25 * DAY,
+            hash: "abc1234".into(),
+            subject: "Fix the header of the month column".into(),
+            folder: None,
+            remote: None,
+        }];
+        let merged = [
+            MergedBranch {
+                name: "ledger".into(),
+                commits: 9,
+                last_ms: START + 6 * DAY,
+            },
+            MergedBranch {
+                name: "export".into(),
+                commits: 3,
+                last_ms: START + 7 * DAY,
+            },
+        ];
+        let until = START + 28 * DAY;
+        let full = format_overview(&chats, &commits, START, until, false);
+        assert!(full.chars().count() > 12_000, "{}", full.chars().count());
+        let digest = format_digest(&chats, &commits, &merged, START, until, 4_000);
+        assert!(
+            digest.chars().count() <= 4_300,
+            "{}",
+            digest.chars().count()
+        );
+        assert!(
+            digest.contains("280 request(s) in 60 chat(s) on 21 day(s), 1 commit(s)"),
+            "{digest}"
+        );
+        // The merged branches in the order given: the one that brought in most first.
+        assert!(digest.contains("Merged: ledger; export\n"), "{digest}");
+        for d in 0..20 {
+            let day = local(START + d * DAY, "%Y-%m-%d");
+            assert!(
+                digest.contains(&format!("## {day}")),
+                "{day} missing:\n{digest}"
+            );
+            // The chat that asked most, with its id and what it is called.
+            assert!(
+                digest.contains(&format!(
+                    "- 12×, chat busy-{d:02} (cursor): \"Export day {d}\""
+                )),
+                "{digest}"
+            );
+        }
+        // What does not fit is counted, never dropped in silence.
+        assert!(
+            digest.contains("(+2 chat(s), 2 request(s))") || digest.contains("small-00-a"),
+            "{digest}"
+        );
+        // A day of commits alone says what was committed.
+        assert!(
+            digest.contains("- commit abc1234 Fix the header of the month column"),
+            "{digest}"
+        );
+        assert!(digest.contains("ax_history since=<YYYY-MM-DD>"), "{digest}");
+    }
+
+    /// What a merge brought in is counted from one log: the commits its
+    /// branch adds to what the first parent had, a release left out.
+    #[test]
+    fn merged_branches_are_counted_from_one_log() {
+        let line = |hash: &str, parents: &str, at: i64, subject: &str| {
+            format!("{hash}\x1f{parents}\x1f{at}\x1f{subject}\n")
+        };
+        let mut log = String::new();
+        // Newest first, as git gives it. Main: m0 - m1 - M1 - M2 - R.
+        log += &line(
+            "R",
+            "M2 r1",
+            90,
+            "Merge pull request #4 from owner/release/2026.1.0",
+        );
+        log += &line("r1", "M2", 85, "Version 2026.1.0");
+        log += &line(
+            "M2",
+            "M1 b3",
+            80,
+            "Merge pull request #3 from owner/feat/ledger",
+        );
+        log += &line("b3", "b2", 70, "Ledger: totals");
+        log += &line("b2", "b1", 60, "Ledger: rows");
+        // The ledger branch took main in once: that merge is no work of its own.
+        log += &line("b1", "b0 m1", 55, "Merge branch 'main' into feat/ledger");
+        log += &line("b0", "m0", 50, "Ledger: table");
+        log += &line(
+            "M1",
+            "m1 a1",
+            40,
+            "Merge pull request #2 from owner/fix/export",
+        );
+        log += &line("a1", "m0", 30, "Export: header");
+        log += &line("m1", "m0", 20, "Readme");
+        // m0's own parent is older than the period: the walk stops there.
+        log += &line("m0", "older", 10, "Start");
+        let merged = merged_from_log(&log);
+        let got: Vec<(&str, usize, i64)> = merged
+            .iter()
+            .map(|m| (m.name.as_str(), m.commits, m.last_ms))
+            .collect();
+        assert_eq!(got, vec![("ledger", 3, 80_000), ("export", 1, 40_000)]);
+        assert!(merged_from_log("no log line\n").is_empty());
+
+        // A branch that came in through another one: its commits belong to
+        // the newest merge that brought them in, and are counted once.
+        let mut log = String::new();
+        log += &line(
+            "M",
+            "m0 p2",
+            50,
+            "Merge pull request #9 from owner/feat/parent",
+        );
+        log += &line(
+            "p2",
+            "p1 c1",
+            40,
+            "Merge branch 'feat/child' into feat/parent",
+        );
+        log += &line("c1", "m0", 30, "Child: one");
+        log += &line("p1", "m0", 20, "Parent: one");
+        log += &line("m0", "older", 10, "Start");
+        let got: Vec<(String, usize)> = merged_from_log(&log)
+            .into_iter()
+            .map(|m| (m.name, m.commits))
+            .collect();
+        assert_eq!(
+            got,
+            vec![("parent".to_string(), 2), ("child".to_string(), 0)]
+        );
+    }
+
+    /// A year of work is grouped by week or month, each with its counts.
+    #[test]
+    fn a_long_period_is_grouped() {
+        let mut chats = Vec::new();
+        for d in 0..200 {
+            let at = START + d * DAY;
+            chats.push(chat(&format!("c-{d:03}"), "", &[(at, "werk aan de admin")]));
+        }
+        let until = START + 200 * DAY;
+        let digest = format_digest(&chats, &[], &[], START, until, 4_000);
+        assert!(
+            digest.chars().count() <= 4_400,
+            "{}",
+            digest.chars().count()
+        );
+        assert!(
+            digest.contains("200 request(s) in 200 chat(s) on 200 day(s)"),
+            "{digest}"
+        );
+        assert!(
+            digest.contains("## week of 2026-11-02: 7 request(s) in 7 chat(s) on 7 day(s)")
+                || digest.contains("## 2026-11: "),
+            "{digest}"
+        );
+        // Every request is counted in some group.
+        let counted: usize = digest
+            .lines()
+            .filter(|l| l.starts_with("## "))
+            .filter_map(|l| {
+                l.split(": ")
+                    .nth(1)?
+                    .split(' ')
+                    .next()?
+                    .parse::<usize>()
+                    .ok()
+            })
+            .sum();
+        assert_eq!(counted, 200, "{digest}");
+    }
+
+    #[test]
+    fn an_empty_period_says_so() {
+        let text = format_digest(&[], &[], &[], START, START + DAY, 4_000);
+        assert!(
+            text.starts_with("No chats or commits from 2026-11-02"),
+            "{text}"
+        );
+    }
+}
 
 #[cfg(test)]
 mod plan_tests {

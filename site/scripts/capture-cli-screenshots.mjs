@@ -259,6 +259,7 @@ const HELP = [
   ['mcp', 'remote', 'key'], ['mcp', 'remote', 'login'], ['mcp', 'remote', 'proxy'], ['init'], ['upgrade'],
   ['statusline'], ['sync'], ['index'], ['doctor'], ['intel', 'resume'], ['intel', 'features'],
   ['intel', 'feature'], ['intel', 'estimate'], ['intel', 'rebuild-prepare'], ['intel', 'rebuild-score'],
+  ['intel', 'subject'],
 ];
 for (const words of HELP) {
   SHOTS.push({ name: `cli-help-${words.join('-')}.png`, title: `ax ${words.join(' ')} --help`, steps: [{ args: [...words, '--help'], show: 40 }] });
