@@ -220,6 +220,7 @@ pub fn turns_of(
                     end_ms: at,
                     prompt,
                     answer: String::new(),
+                    branch: None,
                 });
             }
             2 => {

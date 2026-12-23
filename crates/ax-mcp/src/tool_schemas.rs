@@ -40,6 +40,10 @@ pub(crate) fn preflight_tool() -> Value {
                     "type": "string",
                     "description": "Optional project root when cwd differs from the MCP --path index (monorepos). Resolves to the nearest ax root."
                 },
+                "branch": {
+                    "type": "string",
+                    "description": "The git branch you work on, when that is not the one checked out where ax runs (a worktree, a session over the remote server): a new chat then gets the handoff of that feature"
+                },
                 "known_context": {
                     "type": "string",
                     "description": "The <ax_working_context> hash you already have; when it is still current, preflight sends one unchanged line instead of the notes"
@@ -435,11 +439,13 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_intel",
-            "description": "Project intelligence of this project (.ax/intel, outside git, per person): ax keeps every finished turn with a summary it writes itself (and a better one from the local answer model when one is on) and proposes memories. overview: every topic with its note, artifacts and pending proposals. topic (topic): note, memories, artifacts, recent turns. turns (query, limit, offset): kept turns, newest first. earlier_work (prompt): the preflight block for a prompt. resume (branch, limit, session): where work in this project was left, the latest sessions with how each ended, the request a session stopped at when that got no outcome, what the person asked last, its commits and files, the ones on the branch or on the files changed now first; a new chat gets it once in preflight. resume (sessionId, limit): the last turns of that one session in full, 6 unless limit says otherwise. features (limit): every feature the kept turns worked on, the newest first, with its turns, the turns the person asked for, sessions, commits, files and days; a feature is the branch a turn names, or for a turn kept before turns named one the branch of the pull request that merged one of its commits. proposals (status, origin): proposed memories. scan_sessions (vendor, dryRun, force, importTurns): durable facts from every agent's session-state folders (checkpoints, plans, notes, memories, Codex's memory database; read only) become pending proposals, deduplicated; ax runs it itself every 6 h. propose (kind, title, body, trigger, topic): add one; a duplicate (same trigger, title or nearly the same words) is not added. accept (id): save it as a memory with its trigger, or merge it into the vault memory it repeats. dismiss (id), edit (id, title, body, trigger, topic). dedupe (apply): merge duplicate vault memories, keeping the newest and linking the others. promote (turn): add durable lines (a directive the user stated, approved specs and rules, vault decisions with a trigger) to the topic notes, each with its source; ax runs this itself after every turn. import_host (from vscode-copilot, dir, dryRun): the VS Code Copilot memory tool's files become pending proposals; the files are only read. CLI: ax intel",
+            "description": "Project intelligence of this project (.ax/intel, outside git, per person): ax keeps every finished turn with a summary it writes itself (and a better one from the local answer model when one is on) and proposes memories. overview: every topic with its note, artifacts and pending proposals. topic (topic): note, memories, artifacts, recent turns. turns (query, limit, offset): kept turns, newest first. earlier_work (prompt): the preflight block for a prompt. resume (branch, limit, session, prompt): where work in this project was left, the feature the chat starts on first when its branch or its prompt (a branch, a pull request or a spec it names) tells one, then the latest sessions with how each ended, the request a session stopped at when that got no outcome, what the person asked last, its commits and files, the ones on the branch or on the files changed now first, then the ones about what the prompt asks; a new chat gets it once in preflight. resume (sessionId, limit): the last turns of that one session in full, 6 unless limit says otherwise. features (limit): every feature the kept turns worked on, the newest first, with its turns, the turns the person asked for, corrections, sessions, commits, files, days and the spec it is bound to; a feature is the branch a turn names, or for a turn kept before turns named one the branch of the pull request that merged one of its commits. feature (name): one feature in full, where it stands (the request it stopped at, how its last turn ended, what the person asked, commits, files, sessions) and what it took. estimate (prompt, limit): the features most like a plan by their words and what they took, counts and no forecast. rebuild_prepare (name, dir, worktrees) and rebuild_score (dir): the rebuild test, a merged feature is built again from the commit before it in two checkouts (old/ with the released ax, new/ with the new one) that a person runs by hand, and the score counts what each took. proposals (status, origin): proposed memories. scan_sessions (vendor, dryRun, force, importTurns): durable facts from every agent's session-state folders (checkpoints, plans, notes, memories, Codex's memory database; read only) become pending proposals, deduplicated; ax runs it itself every 6 h. propose (kind, title, body, trigger, topic): add one; a duplicate (same trigger, title or nearly the same words) is not added. accept (id): save it as a memory with its trigger, or merge it into the vault memory it repeats. dismiss (id), edit (id, title, body, trigger, topic). dedupe (apply): merge duplicate vault memories, keeping the newest and linking the others. promote (turn): add durable lines (a directive the user stated, approved specs and rules, vault decisions with a trigger) to the topic notes, each with its source; ax runs this itself after every turn. import_host (from vscode-copilot, dir, dryRun): the VS Code Copilot memory tool's files become pending proposals; the files are only read. CLI: ax intel",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["overview", "topic", "turns", "earlier_work", "resume", "features", "proposals", "scan_sessions", "propose", "accept", "dismiss", "edit", "dedupe", "promote", "import_host"] },
+                    "action": { "type": "string", "enum": ["overview", "topic", "turns", "earlier_work", "resume", "features", "feature", "estimate", "rebuild_prepare", "rebuild_score", "proposals", "scan_sessions", "propose", "accept", "dismiss", "edit", "dedupe", "promote", "import_host"] },
+                    "name": { "type": "string", "description": "feature, rebuild_prepare: a branch, a pull request number or a part of a branch name" },
+                    "worktrees": { "type": "boolean", "description": "rebuild_prepare: make a checkout per arm (default true)" },
                     "origin": { "type": "string", "description": "proposals: model, agent or session-state" },
                     "vendor": { "type": "string", "description": "scan_sessions: one vendor (default all)" },
                     "dryRun": { "type": "boolean" },
@@ -447,9 +453,9 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                     "importTurns": { "type": "boolean", "description": "scan_sessions: import new chat turns first" },
                     "turn": { "type": "string", "description": "promote: the kept turn whose directive to add" },
                     "from": { "type": "string", "enum": ["vscode-copilot"] },
-                    "dir": { "type": "string", "description": "import_host: read this folder instead" },
+                    "dir": { "type": "string", "description": "import_host: read this folder instead. rebuild_prepare, rebuild_score: the folder of the rebuild" },
                     "topic": { "type": "string" },
-                    "prompt": { "type": "string", "description": "earlier_work: the prompt" },
+                    "prompt": { "type": "string", "description": "earlier_work: the prompt. resume: the chat's first prompt. estimate: the text of the plan" },
                     "branch": { "type": "string", "description": "resume: a branch other than the one checked out" },
                     "sessionId": { "type": "string", "description": "resume: one session (its id or the start of it); gives its last turns in full" },
                     "id": { "type": "string", "description": "accept/dismiss/edit: the proposal id" },
@@ -657,11 +663,19 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_session",
-            "description": "This chat's working context: objective, facts, files, symbols, decisions, open questions. Chat facts stay here, not in the vault. Preflight shows it every turn, or one line when you pass its hash as known_context. CLI: ax session.",
+            "description": "This chat's working context: objective, facts, files, symbols, decisions, open questions. Chat facts stay here, not in the vault. Preflight shows it every turn, or one line when you pass its hash as known_context. CLI: ax session. turn (prompt, outcome): keeps one finished turn of this chat when no IDE hook and no ax turn does (a session over the remote server); pass branch, files and commits of your own work, and spec, plan and step when you know them. CLI: ax turn begin and ax turn finish.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["get", "add", "update", "compact", "clear", "fork", "handoff", "end", "resume"], "description": "Default get. add appends; update replaces the sections sent; compact replaces all and needs every section; clear drops the notes. fork copies them to a new session; handoff starts one from your note. end completes the session, keeping everything; resume reopens it." },
+                    "action": { "type": "string", "enum": ["get", "add", "update", "compact", "clear", "fork", "handoff", "end", "resume", "turn"], "description": "Default get. add appends; update replaces the sections sent; compact replaces all and needs every section; clear drops the notes. fork copies them to a new session; handoff starts one from your note. end completes the session, keeping everything; resume reopens it. turn keeps a finished turn." },
+                    "prompt": { "type": "string", "description": "turn: what was asked" },
+                    "outcome": { "type": "string", "description": "turn: how the turn ended" },
+                    "branch": { "type": "string", "description": "turn: the git branch you worked on" },
+                    "commits": { "type": "array", "items": { "type": "string" }, "description": "turn: the commits the turn made, <hash> <subject> each" },
+                    "spec": { "type": "string", "description": "turn: the spec it worked on (specs/<folder>)" },
+                    "plan": { "type": "string" },
+                    "step": { "type": "string", "description": "turn: the step of the spec or plan (phase 2)" },
+                    "elsewhere": { "type": "boolean", "description": "turn: you did not work in the checkout ax runs in; always so over the remote server" },
                     "objective": { "type": "string" },
                     "facts": { "type": "array", "items": { "type": "string" } },
                     "files": { "type": "array", "items": { "type": "string" } },

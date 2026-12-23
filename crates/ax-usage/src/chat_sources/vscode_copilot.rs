@@ -304,6 +304,7 @@ pub fn turns_of(state: &Value) -> Vec<ChatTurn> {
             end_ms: end,
             prompt,
             answer: response_text(request.get("response").unwrap_or(&Value::Null)),
+            branch: None,
         });
     }
     out

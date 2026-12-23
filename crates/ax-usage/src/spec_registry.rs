@@ -376,16 +376,28 @@ pub async fn spec_context_block(pool: &SqlitePool, root: &Path, session_id: &str
         return "none".into();
     };
     let _ = import_workspace_plans(pool, root, "local").await;
-    let spec_id = match bound_spec(pool, session_id).await {
-        Ok(Some(spec_id)) => spec_id,
+    // How the chat came to this spec. Nothing the chat did names it when the
+    // binding came from a scanned plan file or from another live session.
+    let (spec_id, how) = match bound_spec(pool, session_id).await {
+        Ok(Some(spec_id)) => {
+            let how = if is_implicit_binding(pool, session_id).await {
+                Some(IMPLICIT_BINDING)
+            } else {
+                None
+            };
+            (spec_id, how)
+        }
         Ok(None) => match live_bound_spec(pool, root).await {
-            Some(spec_id) => spec_id,
+            Some(spec_id) => (spec_id, Some(LIVE_BINDING)),
             None => return "none".into(),
         },
         Err(_) => return "none".into(),
     };
+    let binding = how.map(|h| format!("\nbinding: {h}")).unwrap_or_default();
     let Ok(Some(approved)) = approved_revision(pool, spec_id.as_str()).await else {
-        return format!("spec: {spec_id}\napproved: none\npointer: ax spec show {spec_id}");
+        return format!(
+            "spec: {spec_id}\napproved: none\npointer: ax spec show {spec_id}{binding}"
+        );
     };
     let conflict = sync_markdown(pool, root, &spec_id).await.ok().flatten();
     // A failed check is not evidence that nothing drifted.
@@ -407,7 +419,30 @@ pub async fn spec_context_block(pool: &SqlitePool, root: &Path, session_id: &str
         lines.push(format!("approvedHash: {approved_hash}"));
         lines.push(format!("fileHash: {file_hash}"));
     }
+    if let Some(how) = how {
+        lines.push(format!("binding: {how}"));
+    }
     lines.join("\n")
+}
+
+/// What the spec block says when the session was bound by a scanned plan file.
+const IMPLICIT_BINDING: &str = "implicit (the newest plan file; nothing this chat did names this spec, so check that your turn is about it)";
+/// And when the chat has no binding and another live session's is shown.
+const LIVE_BINDING: &str =
+    "another live session's (this chat is bound to no spec, so check that your turn is about it)";
+
+/// Whether the session's binding came from a scanned plan file and not from a
+/// capture or an edit in that session.
+async fn is_implicit_binding(pool: &SqlitePool, session_id: &str) -> bool {
+    sqlx::query_scalar::<_, String>(
+        "SELECT session_id FROM spec_implicit_bindings WHERE session_id = ?1",
+    )
+    .bind(session_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+    .is_some()
 }
 
 pub async fn record_delivery(
@@ -2364,6 +2399,31 @@ pub(crate) mod tests {
         .unwrap();
         let context = spec_context_block(pool, dir.path(), "axs_live").await;
         assert!(context.starts_with("spec: second-plan\n"), "{context}");
+        // Nothing the chat did names that spec, and the block says so.
+        assert!(
+            context.contains("\nbinding: implicit (the newest plan file;"),
+            "{context}"
+        );
+        // A spec the session captured itself is its own: no such line.
+        capture_finished_plan(
+            pool,
+            "ax",
+            "own-plan",
+            "Own",
+            "make a plan",
+            "body",
+            "axs_live",
+            "t9",
+            "turn",
+            true,
+        )
+        .await
+        .unwrap();
+        let own = spec_context_block(pool, dir.path(), "axs_live").await;
+        assert!(
+            own.starts_with("spec: own-plan\n") && !own.contains("binding:"),
+            "{own}"
+        );
     }
 
     #[tokio::test]

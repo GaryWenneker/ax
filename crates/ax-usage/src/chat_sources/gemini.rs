@@ -207,6 +207,7 @@ fn finish(meta: &Value, messages: &[Value]) -> SessionData {
                     end_ms: at,
                     prompt,
                     answer: String::new(),
+                    branch: None,
                 });
             }
             Some("gemini") => {

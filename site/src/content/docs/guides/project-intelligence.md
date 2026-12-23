@@ -17,7 +17,8 @@ Everything lives in the project's `.ax/` folder. It is per person and never goes
 |---|---|---|
 | `.ax/memory/` | [Project memory](/guides/project-memory/): `MEMORY.md` (the index) and one Markdown note per topic | the agent (`ax_project_memory`), you (`ax notes`, AX Admin) |
 | `.ax/artifacts/<slug>/` | One versioned document: `v1.md`, `v2.md`, ... and `meta.json` (title, kind, topic, session, created, updated, versions with their note) | the agent (`ax_artifact`), you (`ax artifact`, AX Admin) |
-| `.ax/intel/turns.jsonl` | One line per finished turn: request, outcome, changed files, commits, session, a summary, and who sent the request when it was not you | ax itself, when a turn finishes |
+| `.ax/intel/turns.jsonl` | One line per finished turn: request, outcome, changed files, commits, session, branch, the spec and step it is bound to, a summary, and who sent the request when it was not you | ax itself, when a turn finishes |
+| `.ax/intel/features/` | One record per feature (a branch other than the default one): where it stands and what it took | ax itself, when a turn is kept |
 | `.ax/intel/summaries.jsonl` | The local answer model's 1-3 sentence summary of a turn | ax, in the background |
 | `.ax/intel/promoted.jsonl` | What ax added to the topic notes by itself, one line per source, so it is added once | ax itself, when a turn finishes |
 | `.ax/intel/proposals.jsonl` | Memories proposed after a turn, with their status (pending, accepted, merged, dismissed) | the answer model or the agent (`ax_intel action=propose`) |
@@ -158,7 +159,11 @@ Project notes kept (read one with ax_project_memory action=get topic=<name>):
 </ax_section>
 ```
 
-- **Which sessions.** At most three, of the last 14 days, other than the chat itself. A session that worked on the branch that is checked out, or changed a file that is changed now, comes first; then the newest.
+- **Which sessions.** At most three, of the last 14 days, other than the chat itself. A session that worked on the branch that is checked out, or changed a file that is changed now, comes first; then the sessions about what the prompt asks; then the newest.
+- **Sessions about the prompt.** A session is about the prompt when it has at least three of the prompt's own words and half of them by weight, a word counting for more the fewer sessions use it. Its requests, outcomes, branch and file names of its newest eight turns count. It goes before the newest session only when the newest has at most half of its share: the newest session is where a new chat most often goes on. Both then get the room of a first session. A reply ("ja", "go on"), a host's own message (a finished background task, an approved command) and a prompt of fewer than three words of its own name nothing, so there the newest session stays first.
+- **The feature the chat starts on.** When the chat's branch is a feature other chats worked on, or its prompt names one (the branch, the number of its merged pull request, or the spec it is bound to), the section opens with `This feature: <branch>`, and the sessions that worked on it come first. A feature of one session that stopped where the feature stopped gets one line (its pull request, what it took, its spec), and that session leads the list. A feature of several sessions, or one whose session went on to something else, gets its own block of up to 45% of the room: the request it stopped at, how its last turn ended, what the person asked last, its commits, files and sessions; the session it stopped in is then not said a second time below. A chat is not handed its own turns. See [What a feature took](#what-a-feature-took).
+- **The chat's own branch.** An IDE hook reads the branch in the folder the chat runs in, so a chat in a worktree gets the feature of that worktree. An agent that does not work in the checkout ax runs in names its branch: `ax_preflight` `branch`, `ax preflight --branch <name>`.
+- **Other features under way.** Up to four features that had a turn in the last 14 days and no merge commit, one line each: its turns, its last day and how it ended. A feature whose last turn is one of the sessions above is not listed again.
 - **How a session ended.** Its newest outcome, on one line: up to 2,000 characters for the first session and 420 for a later one. What is still open or not checked is usually said after the first sentence, so the section does not stop there. A longer outcome is shown with its start and its end and ` […] ` where the middle was left out: an outcome opens with where things stand and closes with what is still open.
 - **Where a session stopped.** A request that got no outcome is named first (`Stopped at`): the newest kept turn when it has no outcome, or a turn an IDE hook saw start and never saw end (the prompt it wrote to `.ax/turns`). A message from another agent or a background task says who sent it.
 - **What the person asked.** The last one or two requests in the person's own words. The name of a session is only its first prompt. A finished background task and a message from another agent are not the person's request.
@@ -173,25 +178,121 @@ Project notes kept (read one with ax_project_memory action=get topic=<name>):
 - **The notes index.** Every topic of the project's notes with its one line, at most twelve, so the agent sees what is kept and opens the note it needs.
 - **Once per chat.** Later turns of the chat do not get the section again, and a preflight within two minutes of the hook that sent it leaves it out. `ax intel resume` (MCP: `ax_intel action=resume`) gives it at any time, for the branch checked out or `--branch <name>`, up to ten sessions.
 - **Which topic.** A prompt of at most twelve words that fits two or more topics equally gets a `which_topic` section that names them, so the agent asks instead of guessing one.
+- **The spec of the turn.** When the prompt names a spec by its path, the files the turn has are a spec's files, or the turns before it on its branch were bound to one, preflight adds a `turn_spec` section of one line: `This turn is bound to specs/<folder>, phase 2: your prompt names it.` A spec the branch only carries is said to a new chat, not again on every later turn. See [What a turn is bound to](#what-a-turn-is-bound-to).
 
 ## What a feature took
 
-`ax intel features` counts the kept turns per feature: how many turns it took, how many of them the person asked for in their own words, in how many sessions, with how many commits and files, and over which days.
+`ax intel features` counts the kept turns per feature: how many turns it took, how many of them the person asked for in their own words and how many of those were a correction, in how many sessions, with how many commits and files, over which days, and which spec it is bound to.
 
 ![ax intel features --help](/screenshots/cli-help-intel-features.png)
 
 ```text
-9 of 14 kept turn(s) belong to a feature: 6 name their branch, 3 got it from a commit a pull request merged. 1 more made a commit that no merge commit brought in.
-- feat/ledger (pull request 7): 6 turn(s), 3 asked by the person, 2 session(s), 4 commit(s), 5 file(s), 2026-12-19 to 2026-12-21; 3 turn(s) placed by their commits
-- fix/legend: 3 turn(s), 1 asked by the person, 1 session(s), 1 commit(s), 2 file(s), 2026-12-22
+9 of 14 kept turn(s) belong to a feature (64.3%): 6 name their branch, 3 got it from a commit a pull request merged. 1 more made a commit that no merge commit brought in.
+7 turn(s) are bound to a spec (50.0%), 2 spec(s) in all; 0 of them were kept before turns were bound and are told now. 3 of 4 session(s) have a bound turn, 1 of them on more than one spec.
+1 of 2 feature(s) are counted over their whole course (50.0%): every turn of theirs named its branch.
+- feat/ledger (pull request 7): 6 turn(s), 3 asked by the person, 1 correction(s), 2 session(s), 4 commit(s), 5 file(s), 2026-12-19 to 2026-12-21; spec specs/2026-12-19-ledger, phase 2; 3 turn(s) placed by their commits
+- fix/legend: 3 turn(s), 1 asked by the person, 0 correction(s), 1 session(s), 1 commit(s), 2 file(s), 2026-12-22
 ```
 
-- **A feature is a branch.** A turn belongs to the branch it names (see "The branch of a turn" above). The pull request is the one that merged that branch with a merge commit, read from the default branch's history of the last 120 days.
+- **A feature is a branch.** A turn belongs to the branch it names (see "The branch of a turn" above). The default branch is no feature: work on it is not one line of work. The pull request is the one that merged the branch with a merge commit, read from the default branch's history of the last 120 days.
 - **Turns from before turns named their branch** are placed by their commits: a turn that made a commit a pull request merged belongs to that pull request's branch. The list says how many turns of a feature were placed so. A turn that named no branch and made no commit is not placed: nothing in it says what it worked on.
 - **A squashed pull request** leaves no merge commit, so its commits cannot be traced to a branch. The first line counts the turns that made such a commit.
 - **Asked by the person** leaves out a finished background task and a message from another agent.
-- **Nothing is kept for it.** The list is counted when it is asked for, from the turns file and two calls of git.
-- An agent without the ax tools names its branch in an offline event (`payload.branch` of `turn.completed`); the branch that is checked out where ax runs is never taken for it.
+- **A correction** is a request of the person that rejects or redoes the answer before it: it opens with "no", "nee", "wrong" or "fout", or says that something does not work, is not right or has to be done again. The count is a lower bound: a correction in other words is not seen.
+- **Whole course.** A feature whose every turn named its branch is counted from its first turn to its last. A feature with turns placed by their commits is counted for those turns only.
+- An agent without the ax tools names its branch in an offline event (`payload.branch` of `turn.completed`), and the commits of the turn in `payload.commits`; the branch that is checked out where ax runs is never taken for it.
+
+### The record of a feature
+
+ax keeps one record per feature in `.ax/intel/features/`, and takes a turn into it the moment the turn is kept: where the feature stands, the request it stopped at, how its last turn ended, the three turns before that, the last six requests of the person, its commits, files and sessions. `ax intel feature <name>` shows it in full; the name is the branch, the number of its pull request or a part of the branch name that only one feature has.
+
+![ax intel feature --help](/screenshots/cli-help-intel-feature.png)
+
+```text
+feat/ledger (merged as pull request 7). 6 turn(s) in 2 session(s), 2026-12-19 to 2026-12-21; 3 asked by the person, 1 of them a correction.
+Spec: specs/2026-12-19-ledger, phase 2 (named by a request)
+Ended (2026-12-21 16:02, "Ledger rounding" (axs_6f0569a1), turn 4): Refunds round down now. Not checked: the yearly report.
+What the person asked, newest first:
+- 2026-12-21 15:40 (a correction): "No, refunds round down"
+- 2026-12-19 10:12: "The total is off by a cent"
+Commits: 6f1e2d3c Round refunds down; a1b2c3d4 Round the total half-up
+Changed 5 file(s): src/ledger.rs, src/refunds.rs, tests/ledger.rs, docs/ledger.md, specs/2026-12-19-ledger/SPEC.md
+```
+
+- **Kept turn by turn.** A turn that is kept twice (a hook and `ax turn finish` both) is counted once; its second line fills in the outcome the first lacked. The record is ordered by when each turn was kept, not by when it arrived, so a turn that comes late (an offline event, an imported chat) lands where it belongs. The records are built from the turns file when there are none yet, and again each time `ax intel features` runs: a turn that named no branch is then placed by a commit a pull request merged since.
+- **The whole outcome** of the last turn is read from the vault where it holds more than the turns file, as for a session.
+- **Memories its turns left.** With the project database open, the decisions, fixes, lessons and conventions that were written in one of the feature's turns are listed under it.
+- **A new chat** on that branch gets the same record as the start of its first preflight (see [How a new chat starts](#how-a-new-chat-starts-where-work-was-left)).
+
+### What a turn is bound to
+
+A kept turn says which spec it worked on and which step of it (`spec`, `step`, `boundBy` in the turns file). A spec is a folder under `specs/` or `docs/specs/`, or a file under `docs/plans/`. The turn is bound by what it says itself, never by the spec its session happens to hang on:
+
+![ax specs --help](/screenshots/cli-help-specs.png)
+
+| `boundBy` | The turn is bound because |
+|---|---|
+| `named` | the agent named the spec: `spec`, `plan` and `step` in `ax turn finish --input-stdin`, in `ax_session action=turn`, or `references` of an offline event |
+| `request` | the request names exactly one spec by its path, and that path exists |
+| `files` | the turn changed files of exactly one spec |
+| `feature` | the newest earlier turn on the same branch was bound to it; the default branch carries nothing |
+
+- **The step** is the one the request names (`phase 2`, `fase 2`, `step B.1`), when it names exactly one and the spec's own text has that step. Else the step of the turns before it on the branch stays.
+- **A session moves between specs.** Two turns of one session can be bound to two specs; `ax intel features` counts the sessions that are.
+- **Turns kept before this** have no binding in the file. `ax intel features` tells theirs by the same rule when it counts, and says how many it told so.
+- **The session's binding** is still in the `spec` section of preflight. When it came from a scanned plan file, or is another live session's, that section now says so (`binding: implicit …`), so the agent checks that its turn is about that spec.
+
+### What comparable work took
+
+`ax intel estimate "<plan>"` finds the features built before that are most like a plan by their words, and says what they took: turns, the person's requests, corrections, sessions and days, and the middle of those. It counts earlier work; it forecasts nothing.
+
+![ax intel estimate --help](/screenshots/cli-help-intel-estimate.png)
+
+```text
+2 of 31 feature(s) are like this plan by their words. What they took:
+- feat/ledger (pull request 7): 6 turn(s), 3 asked by the person, 1 correction(s), 2 session(s), 3 day(s); shares 62% of the plan's words; only its turns that committed are counted
+- feat/refunds: 9 turn(s), 4 asked by the person, 2 correction(s), 3 session(s), 2 day(s); shares 41% of the plan's words
+In the middle: 9 turn(s) (6 to 9), 4 of them asked by the person. These are counts of earlier work, not a forecast.
+```
+
+- **Like the plan.** A feature shares at least three of the plan's words and a quarter of them by weight; a word counts for more the fewer features use it. The feature's branch name, spec, the person's requests, commit subjects and file names count.
+- **On request only.** Preflight never adds an estimate. `--stdin` reads a long plan; `--limit` takes up to 20 features.
+
+### The rebuild test
+
+The rebuild test shows what an agent does with what ax gives it: a feature that was built before is built again from the commit before it, once with the released ax and once with a new one, and what each run took is counted. ax prepares and counts; a person starts each run by hand.
+
+![ax intel rebuild-prepare --help](/screenshots/cli-help-intel-rebuild-prepare.png)
+
+```bash
+ax intel rebuild-prepare 7 ../rebuild-ledger   # task.json, README.md and a checkout per arm: old/ and new/
+# in old/: an agent with the released ax; in new/: an agent with the new ax; the prompts of README.md, in order
+ax intel rebuild-score ../rebuild-ledger
+```
+
+![ax intel rebuild-score --help](/screenshots/cli-help-intel-rebuild-score.png)
+
+```text
+Rebuild of feat/ledger (pull request 7) from commit 4c1d2e3f9. When it was built: 6 turn(s), 3 asked by the person, 1 correction(s).
+- old: 8 turn(s), 4 asked by the person, 2 correction(s), 3 commit(s), 6 file(s) changed, 4 of the 5 files the feature changed (80.0%)
+- new: 5 turn(s), 3 asked by the person, 0 correction(s), 2 commit(s), 5 file(s) changed, 5 of the 5 files the feature changed (100.0%)
+These count what a run took, not whether what it built works: run the feature's tests in each arm.
+```
+
+- **Only a merged feature.** The commit before a feature is where its branch left the default branch, found from the merge commit of its pull request. A feature without one cannot be prepared.
+- **What the person asked then** is in `task.json` and `README.md`, oldest first. For a feature with turns placed by their commits, the turns that only talked are not among them, and both files say so.
+- **Each arm** is a git worktree at that commit. Its kept turns are read from its own `.ax/intel/turns.jsonl`, its files and commits from its checkout against that commit.
+- **Never for a remote caller.** The folders are on the machine that has the project.
+
+### A turn the agent keeps itself
+
+An agent without an IDE hook and without a shell for `ax turn` (a session over the remote server) keeps its own turns with `ax_session action=turn`: `prompt` and `outcome`, the `branch`, `files` and `commits` of its own work, and `spec`, `plan` and `step` when it knows them.
+
+![ax turn begin --help](/screenshots/cli-help-turn-begin.png)
+
+- **Nothing is read from the checkout** ax runs in when the agent says `elsewhere: true`; over the remote server that is always so, and the call needs memory write access.
+- **Without a branch** such a turn belongs to no feature, and the reply says so.
+- **Chats of other agents** that no hook saw are read when a new chat starts (at most once in five minutes and for at most 0.4 seconds; `AX_CHAT_IMPORT_ON_PREFLIGHT=0` turns it off). An imported turn that has its answer is a kept turn of the project; a Claude Code turn names the branch its transcript has (`gitBranch`). `AX_INTEL_KEEP_IMPORTED=0` keeps imported turns out of the turns file.
 
 ## Artifacts
 
@@ -285,7 +386,12 @@ ax intel turns                 # kept turns, newest first
 ax intel earlier "why was the ledger total off?"
 ax intel resume                # where work was left: the latest sessions, this branch first
 ax intel resume --branch main --limit 10
-ax intel features              # what each feature took: turns, the person's requests, sessions, commits, days
+ax intel resume --prompt "go on with the ledger"   # the sessions about it first, and the feature it names
+ax intel features              # what each feature took: turns, the person's requests, corrections, sessions, commits, days, spec
+ax intel feature feat/ledger   # one feature in full: where it stands and what it took
+ax intel estimate "round the invoice totals per customer"   # what the features most like this plan took
+ax intel rebuild-prepare 7 ../rebuild-ledger   # the rebuild test: task and a checkout per arm
+ax intel rebuild-score ../rebuild-ledger       # what each arm took
 ax intel proposals             # pending proposals
 ax intel scan-sessions         # durable facts from the agents' own session folders, as proposals
 ax intel accept <id>           # save one as a memory (or merge it)
@@ -294,7 +400,7 @@ ax intel dedupe --apply
 ax intel promote               # add durable lines to the topic notes now (ax does this after every turn)
 ```
 
-The MCP tool `ax_intel` (not in the default tool list: AX Admin, `AX_MCP_TOOLS=all` or the CLI) has the actions `overview`, `topic`, `turns`, `earlier_work`, `resume`, `features`, `proposals`, `scan_sessions`, `propose`, `accept`, `dismiss`, `edit`, `dedupe` and `promote`. On a remote server the write actions of `ax_intel` and `ax_artifact` need memory write access.
+The MCP tool `ax_intel` (not in the default tool list: AX Admin, `AX_MCP_TOOLS=all` or the CLI) has the actions `overview`, `topic`, `turns`, `earlier_work`, `resume`, `features`, `feature`, `estimate`, `rebuild_prepare`, `rebuild_score`, `proposals`, `scan_sessions`, `propose`, `accept`, `dismiss`, `edit`, `dedupe` and `promote`. On a remote server the write actions of `ax_intel` and `ax_artifact` need memory write access.
 
 ![ax tool recall: counts from a terminal](/screenshots/cli-memory-count.png)
 

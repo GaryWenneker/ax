@@ -255,7 +255,7 @@ pub use transcript_import::{
     IMPORT_FORCED_WAIT, IMPORT_MAX_AGE, IMPORT_READ_WAIT,
 };
 pub use turn_lifecycle::{
-    turn_begin, turn_checkpoint, turn_event, turn_fail, turn_finish, turn_status,
+    turn_begin, turn_checkpoint, turn_event, turn_fail, turn_finish, turn_status, ReportedWork,
     SemanticMemoryInput, TurnEventInput, TurnFinishInput, TurnFinishReceipt, TurnSnapshot,
     TurnState, TURN_SOURCE_CLI,
 };

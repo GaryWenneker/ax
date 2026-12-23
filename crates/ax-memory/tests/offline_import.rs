@@ -584,11 +584,52 @@ async fn an_offline_turn_keeps_the_branch_it_names() {
     assert_eq!(turns.len(), 1);
     assert_eq!(turns[0].branch, "feat/ledger");
 
+    // Its commits, and the spec, plan and step it refers to, are kept with it.
+    let mut labelled = event(
+        &project,
+        EventType::TurnCompleted,
+        1,
+        json!({
+            "prompt": "Now refunds",
+            "outcome": "Refunds round down.",
+            "branch": "feat/ledger",
+            "commits": ["abc1234 Round refunds down"],
+        }),
+    );
+    labelled.session_id = Some("offline:cloud-2".into());
+    labelled.turn_id = Some("offline:turn-11".into());
+    // The id of a spec folder of the project is that folder.
+    std::fs::create_dir_all(tmp.path().join("specs/2026-01-02-ledger")).unwrap();
+    labelled.references = Some(ax_offline::model::References {
+        spec_id: Some("2026-01-02-ledger".into()),
+        plan_id: None,
+        step_id: Some("phase-2".into()),
+        work_item_id: None,
+    });
+    spool.publish(&labelled).unwrap();
+    assert_eq!(sync(tmp.path(), &db).await.accepted, 1);
+    let turns = ax_memory::intel::all_turns(tmp.path());
+    let kept = turns.iter().find(|t| t.request == "Now refunds").unwrap();
+    assert_eq!(
+        (
+            kept.spec.as_str(),
+            kept.step.as_str(),
+            kept.bound_by.as_str()
+        ),
+        ("specs/2026-01-02-ledger", "phase 2", "named")
+    );
+    assert_eq!(kept.commits.len(), 1);
+    assert_eq!(kept.commits[0].subject, "Round refunds down");
+    // Both turns are the feature's: its record follows the events.
+    let feature = ax_memory::intel::handoff::find_handoff(tmp.path(), "feat/ledger").unwrap();
+    assert_eq!((feature.turns, feature.commit_count), (2, 1));
+    assert_eq!(feature.spec, "specs/2026-01-02-ledger");
+
     // A branch that is no text is no event.
     let mut wrong = event(
         &project,
         EventType::TurnCompleted,
-        1,
+        2,
         json!({"outcome": "x", "branch": 7}),
     );
     wrong.session_id = Some("offline:cloud-2".into());

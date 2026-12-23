@@ -240,6 +240,12 @@ impl ToolHandler {
                         json!({ "text": text, "session": child, "parentSession": conversation }),
                     );
                 }
+                // A finished turn of this chat, kept by the agent itself: for one
+                // without hooks and without a shell for `ax turn` (a session over
+                // the remote server).
+                if action == "turn" {
+                    return keep_session_turn(ax, &conversation, &params).await;
+                }
                 // Lifecycle: ending keeps notes, turns and memories; `clear` is the
                 // separate, explicit way to drop the notes.
                 if matches!(action, "end" | "resume") {
@@ -2573,6 +2579,14 @@ async fn preflight_as(
                 ax,
                 &current,
                 params.get("prompt").and_then(Value::as_str).unwrap_or(""),
+                None,
+                // An agent that does not work in this checkout (a worktree, a
+                // session over the remote server) names its own branch.
+                params
+                    .get("branch")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|b| !b.is_empty()),
             )
             .await
             {
@@ -2663,6 +2677,25 @@ async fn preflight_as(
                 inject.push('\n');
             }
             inject.push_str(&ax_section("spec", &spec_text));
+        }
+
+        // What this turn itself is bound to: the spec its prompt or its files
+        // name, or the one the turns before it on its branch were bound to.
+        // The session's binding above says nothing of that.
+        if let Some(text) = turn_spec_block(
+            ax.project_root(),
+            params.get("prompt").and_then(Value::as_str).unwrap_or(""),
+            &string_list(params.get("files")),
+            params.get("branch").and_then(Value::as_str),
+            None,
+            newly_shown.iter().any(|n| n == "resume"),
+        )
+        .await
+        {
+            if !inject.is_empty() {
+                inject.push('\n');
+            }
+            inject.push_str(&ax_section("turn_spec", &text));
         }
 
         // Approved specs (docs/specs/<id>/SPEC.md) this prompt touches: the
@@ -3817,6 +3850,80 @@ fn push_once(
 
 /// Private args key: the chat the server resolved for this call.
 pub(crate) const CHAT_ARG: &str = "__axChat";
+/// Private args key the remote server sets: the caller does not work in this
+/// checkout, so nothing of its turn is read from it.
+pub const REMOTE_ARG: &str = "__axRemote";
+
+/// `ax_session action=turn`: keeps one finished turn of `conversation` (the
+/// same record `ax turn begin` and `ax turn finish` make). `prompt` and
+/// `outcome` are needed; `branch`, `files` and `commits` are the agent's own
+/// when it did not work in this checkout (`elsewhere`, always so over the
+/// remote server), and `spec`, `plan` and `step` say what the turn worked on.
+async fn keep_session_turn(ax: &Ax, conversation: &str, params: &Value) -> Result<Value, String> {
+    let text = |key: &str| {
+        params
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_string()
+    };
+    let (prompt, outcome) = (text("prompt"), text("outcome"));
+    if prompt.is_empty() || outcome.is_empty() {
+        return Err("give prompt (what was asked) and outcome (how the turn ended)".into());
+    }
+    let remote = params.get(REMOTE_ARG).and_then(Value::as_bool) == Some(true);
+    let mut reported = ax_usage::ReportedWork::from_json(params).unwrap_or_default();
+    reported.elsewhere |= remote;
+    let root = ax.project_root();
+    register_chat_session(root, params).await;
+    let agent = params.get("agent").and_then(Value::as_str);
+    let snap = ax_usage::turn_begin(root, conversation, &prompt, agent).await?;
+    let decisions: Vec<String> = params
+        .get("decisions")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let receipt = ax_usage::turn_finish(
+        root,
+        ax.db_pool(),
+        conversation,
+        &snap.turn_id,
+        ax_usage::TurnFinishInput {
+            outcome,
+            decisions,
+            reported: Some(reported.clone()),
+            ..Default::default()
+        },
+    )
+    .await?;
+    let kept = ax_memory::intel::turn_in(root, conversation, &snap.turn_id);
+    let branch = kept.as_ref().map(|d| d.branch.as_str()).unwrap_or_default();
+    let spec = kept.as_ref().map(|d| d.spec.as_str()).unwrap_or_default();
+    let mut text = format!("Turn {} of session {conversation} is kept", snap.turn_id);
+    if !branch.is_empty() {
+        text.push_str(&format!(", on branch {branch}"));
+    }
+    if !spec.is_empty() {
+        text.push_str(&format!(", bound to {spec}"));
+    }
+    text.push_str(&format!(
+        ": {} file(s), {} commit(s).",
+        receipt.files.len(),
+        receipt.commits.len()
+    ));
+    if reported.elsewhere && reported.branch.is_empty() {
+        text.push_str(" It names no branch, so it belongs to no feature: pass branch.");
+    }
+    Ok(json!({ "text": text, "session": conversation, "turn": snap.turn_id, "receipt": receipt }))
+}
+
 /// Private args key: preflight calls in this chat since its last `ax_session` write.
 pub(crate) const TURNS_ARG: &str = "__axTurns";
 
@@ -3954,7 +4061,7 @@ pub async fn prompt_subject(root: &Path, prompt: &str, session: &str) -> String 
 /// The history a prompt hook adds for a chat: where work was left (the first
 /// prompt of a new chat) and the earlier work the prompt is about. Empty when
 /// there is neither; an agent that never calls preflight gets it this way.
-pub async fn hook_history(ax: &Ax, prompt: &str, session: &str) -> String {
+pub async fn hook_history(ax: &Ax, prompt: &str, session: &str, folder: Option<&Path>) -> String {
     let mut out = String::new();
     let root = ax.project_root().to_path_buf();
     let chat = session.to_string();
@@ -3964,9 +4071,15 @@ pub async fn hook_history(ax: &Ax, prompt: &str, session: &str) -> String {
     .await
     .unwrap_or(false);
     if new_chat {
-        if let Some(block) = resume_block(ax, session, prompt).await {
+        if let Some(block) = resume_block(ax, session, prompt, folder, None).await {
             out.push_str(&ax_section("where_you_left_off", &block));
         }
+    }
+    // An agent that never calls preflight is told its turn's spec here.
+    if let Some(text) =
+        turn_spec_block(ax.project_root(), prompt, &[], None, folder, new_chat).await
+    {
+        out.push_str(&ax_section("turn_spec", &text));
     }
     let mut delivered = Vec::new();
     earlier_work_section(ax, prompt, session, true, None, &mut delivered, &mut out).await;
@@ -3987,18 +4100,118 @@ fn asks_to_go_on(prompt: &str) -> bool {
     ax_memory::intel::is_reply(prompt) || earlier_work_wanted(prompt, "")
 }
 
+fn string_list(value: Option<&Value>) -> Vec<String> {
+    match value {
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect(),
+        Some(Value::String(one)) if !one.trim().is_empty() => vec![one.clone()],
+        _ => Vec::new(),
+    }
+}
+
+/// The line that says which spec and step this turn is bound to, when its
+/// prompt, its files or its branch tell one ([`ax_memory::intel::handoff::bind_turn`]).
+/// The branch is the one the agent names, else the one of `folder` (the chat's
+/// own folder), else the project's. A spec the branch only carries is said
+/// to a new chat (`new_chat`) and not again on every later turn; one the
+/// turn names itself is said whenever it does.
+async fn turn_spec_block(
+    root: &Path,
+    prompt: &str,
+    files: &[String],
+    named_branch: Option<&str>,
+    folder: Option<&Path>,
+    new_chat: bool,
+) -> Option<String> {
+    let (root, asked, files) = (root.to_path_buf(), read_prompt(prompt).0, files.to_vec());
+    let named = named_branch
+        .map(str::trim)
+        .filter(|b| !b.is_empty())
+        .map(str::to_string);
+    let at = folder.map(Path::to_path_buf);
+    tokio::task::spawn_blocking(move || {
+        let branch = named
+            .or_else(|| ax_memory::intel::current_branch(at.as_deref().unwrap_or(&root)))
+            .unwrap_or_default();
+        ax_memory::intel::handoff::binding_for(&root, &asked, &files, &branch)
+            .filter(|binding| new_chat || binding.by != "feature")
+            .map(|binding| ax_memory::intel::handoff::format_binding(&binding, &branch))
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// How long the first preflight of a chat waits for the chats of other
+/// agents to be read (`AX_CHAT_IMPORT_ON_PREFLIGHT=0` turns the read off).
+const NEW_CHAT_IMPORT_MS: u64 = 400;
+
+/// Reads the chats no hook saw before a new chat gets where work was left: at
+/// most once in five minutes over all ax processes, and never longer than
+/// [`NEW_CHAT_IMPORT_MS`]; what is not read by then is read the next time.
+async fn import_chats_for_new_chat() {
+    if cfg!(test) || std::env::var("AX_CHAT_IMPORT_ON_PREFLIGHT").is_ok_and(|v| v == "0") {
+        return;
+    }
+    let budget = std::time::Duration::from_millis(NEW_CHAT_IMPORT_MS);
+    let deadline = std::time::Instant::now() + budget;
+    let _ = tokio::time::timeout(
+        budget + std::time::Duration::from_millis(100),
+        ax_usage::chat_sources::import_new_chats(
+            &ax_context::directory::chat_place,
+            Some(deadline),
+        ),
+    )
+    .await;
+}
+
 /// "Where work in this project was left", for the first preflight of a chat:
-/// the latest sessions other than this one, with how each ended; the ones on
-/// the checked-out branch or on the files changed now come first. `None`
-/// when the project kept no other session of the last two weeks. An outcome
-/// is given whole where the vault holds more of it than the turns file.
-async fn resume_block(ax: &Ax, current_session: &str, prompt: &str) -> Option<String> {
+/// the feature the chat starts on when its branch or its prompt tells one,
+/// then the latest sessions other than this one, with how each ended; the
+/// ones on the chat's branch or on the files changed now come first, then the
+/// ones about what the prompt asks. `folder` is where the chat runs when that
+/// is not the project root (a worktree has its own branch); `named_branch` is
+/// the branch an agent names itself. `None` when the
+/// project kept no other session of the last two weeks. An outcome is given
+/// whole where the vault holds more of it than the turns file.
+async fn resume_block(
+    ax: &Ax,
+    current_session: &str,
+    prompt: &str,
+    folder: Option<&Path>,
+    named_branch: Option<&str>,
+) -> Option<String> {
+    import_chats_for_new_chat().await;
     let (root, current) = (ax.project_root().to_path_buf(), current_session.to_string());
+    let (asked, at) = (
+        read_prompt(prompt).0,
+        folder.map_or_else(|| root.clone(), Path::to_path_buf),
+    );
+    let named = named_branch.map(str::to_string);
     let mut resume = tokio::task::spawn_blocking(move || {
-        let branch = ax_memory::intel::current_branch(&root).unwrap_or_default();
-        let files = ax_memory::intel::changed_files(&root);
+        // A branch the agent names is not this checkout's: the files changed
+        // here are then not its files.
+        let (branch, files) = match named {
+            Some(branch) => (branch, Vec::new()),
+            None => (
+                ax_memory::intel::current_branch(&at).unwrap_or_default(),
+                ax_memory::intel::changed_files(&at),
+            ),
+        };
         let now_ms = ax_memory::intel::now_ms();
-        ax_memory::intel::resume(&root, &branch, &files, &current, 3, now_ms, &read_prompt)
+        ax_memory::intel::resume_for(
+            &root,
+            &branch,
+            &files,
+            &current,
+            3,
+            now_ms,
+            &read_prompt,
+            &asked,
+        )
     })
     .await
     .ok()

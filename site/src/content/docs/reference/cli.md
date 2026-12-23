@@ -1142,9 +1142,13 @@ ax bridge pull --remote https://ax.example.com/projects/billing/mcp --key-env AX
 | `ax intel topic <topic>` | One topic: note, memories, artifacts and recent turns |
 | `ax intel turns` | Kept turns with their summaries, newest first |
 | `ax intel earlier "<prompt>"` | The Earlier work section `ax_preflight` adds for this prompt |
-| `ax intel resume [--branch b] [--limit n]` | Where work in this project was left: the latest sessions with the request each stopped at when that got no outcome, how each ended, what the person asked last, its commits and files; the ones on the branch (the one checked out, or `--branch`) or on the files changed now first, and the index of the project notes. The first `ax_preflight` of a chat gets the same section once |
+| `ax intel resume [--branch b] [--prompt p] [--limit n]` | Where work in this project was left: the feature the chat starts on first when its branch or its prompt (`--prompt`: a branch, a pull request or a spec it names) tells one, then the latest sessions with the request each stopped at when that got no outcome, how each ended, what the person asked last, its commits and files; the ones on the branch (the one checked out, or `--branch`) or on the files changed now first, then the ones about what the prompt asks, and the index of the project notes. The first `ax_preflight` of a chat gets the same section once |
 | `ax intel resume --session-id <id> [--limit n]` | The last turns of one session in full, oldest first: what was asked, the outcome, commits and files per turn. Six turns unless `--limit` says otherwise (at most 20); the start of the id is enough |
-| `ax intel features [--limit n]` | What each feature took, the newest first: its turns, the turns the person asked for, sessions, commits, files and days. A feature is the branch a turn names; a turn kept before turns named one is placed by the pull request that merged one of its commits. 20 features unless `--limit` says otherwise (at most 200) |
+| `ax intel features [--limit n]` | What each feature took, the newest first: its turns, the turns the person asked for, corrections, sessions, commits, files, days and the spec it is bound to, and the share of kept turns with a feature and with a spec. A feature is the branch a turn names; a turn kept before turns named one is placed by the pull request that merged one of its commits. 20 features unless `--limit` says otherwise (at most 200) |
+| `ax intel feature <name>` | One feature in full: where it stands (the request it stopped at, how its last turn ended, what the person asked, commits, files, sessions) and what it took. The name is a branch, a pull request number or a part of a branch name that one feature has |
+| `ax intel estimate "<plan>" [--stdin] [--limit n]` | The features built before that are most like a plan by their words, and what they took. Counts of earlier work, no forecast |
+| `ax intel rebuild-prepare <name> <dir> [--no-worktrees]` | The rebuild test: write `task.json` and `README.md` for a merged feature into `<dir>`, and check out the commit before it in `<dir>/old` and `<dir>/new`. ax starts no agent |
+| `ax intel rebuild-score <dir>` | Count what each arm of a rebuild took: kept turns, the person's requests, corrections, commits, files, and how many of the feature's files it changed. Writes `score.json` |
 | `ax intel proposals [--status s] [--origin o]` | Proposed memories (pending by default); `--origin session-state` shows only the ones the session-state scan found |
 | `ax intel scan-sessions [--vendor v] [--dry-run] [--force] [--import-turns]` | Read durable facts (checkpoints, plans, notes, memory files, Codex's memory database) from every agent's own session-state folders and propose them as memories. Read only; never confirmed by itself; a fact already proposed (also dismissed), in the vault or in a rule or skill is skipped. ax runs it itself at most every 6 hours (`AX_STATE_SCAN_HOURS`, `0` turns it off) |
 | `ax intel accept <id>` / `dismiss <id>` | Save a proposal as a memory (merged into the memory it repeats) or dismiss it |
@@ -1163,6 +1167,10 @@ ax intel resume
 ax intel resume --branch main --limit 10
 ax intel resume --session-id axs_6f0569a1
 ax intel features --limit 50
+ax intel feature feat/ledger
+ax intel estimate "round the invoice totals per customer"
+ax intel rebuild-prepare 7 ../rebuild-ledger
+ax intel rebuild-score ../rebuild-ledger
 ```
 
 ```bash
@@ -1349,6 +1357,7 @@ Run the same policy/memory/working-context inject as MCP `ax_preflight`.
 ```bash
 ax preflight --prompt "How does auth refresh work?"
 printf '%s' "$PROMPT" | ax preflight --prompt-stdin --json
+ax preflight --prompt "go on" --branch feat/ledger   # the branch you work on, when it is not the one checked out here
 ```
 
 Outside every ax project (a folder without `.ax`, the home folder, a chat without a workspace) `ax preflight` does not fail. It answers with your company rules and skills (`~/.ax/global_policy`) and your personal ones (`~/.ax/private_policy`) that match the prompt, plus the memories of your default project when one is set (`ax history default-project <folder>`). The answer starts with `<ax_no_project>` and `--json` has `"noProject": true`; no project folder is made. MCP `ax_preflight` does the same when the server has no project.
@@ -1517,6 +1526,13 @@ ax turn status --session "$SESSION" --turn "$TURN"
 
 ```bash
 ax turn finish --session "$SESSION" --turn "$TURN" --used rule:english-only,skill:old-coder
+```
+
+The JSON that `ax turn finish --input-stdin` reads may also say what the turn worked on: `spec`, `plan` and `step`, kept with the turn (`boundBy: named`), and for an agent that did not work in this checkout `elsewhere: true` with its own `branch`, `files` and `commits`. Without them ax reads the branch, files and commits from the checkout and tells the spec from the request, the files and the branch (see [What a turn is bound to](/guides/project-intelligence/#what-a-turn-is-bound-to)).
+
+```bash
+printf '%s' '{"outcome":"Rounded half-up.","spec":"specs/2026-12-19-ledger","step":"phase 2"}' \
+  | ax turn finish --session "$SESSION" --turn "$TURN" --input-stdin
 ```
 
 ### `ax cache`

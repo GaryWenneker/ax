@@ -167,7 +167,10 @@ pub async fn run() -> Result<(), String> {
     // The project's history, for an agent that never calls preflight itself.
     if let (Some(root), Some(session)) = (project.clone(), hook_session.as_deref()) {
         if let Ok(ax) = ax_core::Ax::open(&root).await {
-            out.push_str(&ax_mcp::tools::hook_history(&ax, &prompt, session).await);
+            // The chat's own folder: a worktree has its own branch.
+            out.push_str(
+                &ax_mcp::tools::hook_history(&ax, &prompt, session, Some(cwd.as_path())).await,
+            );
         }
     }
 

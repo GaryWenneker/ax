@@ -77,7 +77,7 @@ optional. Unknown top-level fields make the event invalid.
 | `memory.updated` | `memory_id` and `body` or `title` |
 | `memory.deleted` | `memory_id` (held for a person to confirm) |
 | `session.started`, `session.updated`, `session.completed` | optional `objective`, `summary` |
-| `turn.started`, `turn.completed`, `turn.failed` | optional `prompt`, `outcome`, `error`, `files`, `branch` (the git branch you worked on) |
+| `turn.started`, `turn.completed`, `turn.failed` | optional `prompt`, `outcome`, `error`, `files`, `branch` (the git branch you worked on), `commits` (the commits the turn made: `<hash> <subject>` each). The spec, plan and step in `references` are kept with the turn: for a spec folder of the project give its folder name as `spec_id` (`2026-12-19-ledger` for `specs/2026-12-19-ledger`), and a step as `phase-2` |
 | `spec.created` | `title`, `body` |
 | `spec.updated` | `body`, `based_on_revision`; `references.spec_id` |
 | `plan.created` | `title`, `body`; `references.spec_id` |

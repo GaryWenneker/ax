@@ -571,6 +571,9 @@ enum Commands {
         known_context: Option<String>,
         #[arg(long = "context-reset", action = clap::ArgAction::SetTrue)]
         context_reset: bool,
+        /// The git branch you work on, when that is not the one checked out here (a worktree)
+        #[arg(long, value_name = "BRANCH")]
+        branch: Option<String>,
         #[arg(long)]
         json: bool,
         /// Follow up an <ax_model_pending> reply: the job id it named.
@@ -3682,6 +3685,7 @@ async fn async_main() {
             context_mode,
             known_context,
             context_reset,
+            branch,
             json,
             model_job,
             wait: _,
@@ -3704,6 +3708,7 @@ async fn async_main() {
                 context_mode,
                 known_context,
                 context_reset,
+                branch,
                 json,
                 model_job,
                 skip,
@@ -5579,6 +5584,11 @@ pub enum IntelCommands {
         branch: Option<String>,
         #[arg(
             long,
+            help = "The first prompt of the chat: the sessions about it first, and the feature it names"
+        )]
+        prompt: Option<String>,
+        #[arg(
+            long,
             help = "How many sessions (default 5, at most 10); with --session-id how many turns (default 6, at most 20)"
         )]
         limit: Option<u64>,
@@ -5593,6 +5603,36 @@ pub enum IntelCommands {
     Features {
         #[arg(long, help = "How many features (default 20, at most 200)")]
         limit: Option<u64>,
+    },
+    /// One feature in full: where it stands and what it took
+    Feature {
+        #[arg(help = "A branch, a pull request number or a part of a branch name")]
+        name: String,
+    },
+    /// What the features most like a plan took: counts, no forecast
+    Estimate {
+        #[arg(help = "The text of the plan (or --stdin)")]
+        plan: Option<String>,
+        #[arg(long, help = "Read the plan from stdin")]
+        stdin: bool,
+        #[arg(long, help = "How many features (default 5, at most 20)")]
+        limit: Option<u64>,
+    },
+    /// The rebuild test: prepare a merged feature to be built again from the commit before it
+    #[command(name = "rebuild-prepare")]
+    RebuildPrepare {
+        #[arg(help = "A branch, a pull request number or a part of a branch name")]
+        name: String,
+        #[arg(help = "A new folder for the rebuild")]
+        dir: std::path::PathBuf,
+        #[arg(long, help = "Write only task.json and README.md, no checkout per arm")]
+        no_worktrees: bool,
+    },
+    /// The rebuild test: count what each arm took
+    #[command(name = "rebuild-score")]
+    RebuildScore {
+        #[arg(help = "The folder ax intel rebuild-prepare made")]
+        dir: std::path::PathBuf,
     },
     /// Memories ax proposes
     Proposals {

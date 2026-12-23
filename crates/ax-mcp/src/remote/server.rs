@@ -2201,6 +2201,10 @@ fn client_tool_permitted(
         "ax_answer" if crate::answer_backends::writes(args) => "admin:nodes",
         "ax_recall" | "ax_history" | "ax_answer" => "memory:read",
         "ax_remember" => "memory:write",
+        // A turn the agent keeps itself is a kept turn and its memory.
+        "ax_session" if args.get("action").and_then(Value::as_str) == Some("turn") => {
+            "memory:write"
+        }
         "ax_offline" => "memory:write",
         "ax_memory_manage" if memory_manage_writes(args) => "memory:write",
         "ax_project_memory" if project_memory_writes(args) => "memory:write",
@@ -2987,6 +2991,19 @@ async fn post_request(
             return error(
                 StatusCode::FORBIDDEN,
                 "Importing a host's memory needs the admin grant and reads the default folders only",
+            );
+        }
+        // The rebuild test makes checkouts in a folder of the caller's choosing
+        // on this machine: it is run there with the CLI, never for a remote caller.
+        if name == "ax_intel"
+            && matches!(
+                args.get("action").and_then(Value::as_str),
+                Some("rebuild_prepare" | "rebuild_score")
+            )
+        {
+            return error(
+                StatusCode::FORBIDDEN,
+                "The rebuild test runs on the machine that has the project: use ax intel rebuild-prepare there",
             );
         }
         if name == "ax_policy_manage" {
