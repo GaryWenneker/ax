@@ -540,7 +540,10 @@ async fn a_turn_that_ended_offline_is_where_work_was_left() {
     assert_eq!(kept.source, "offline");
     assert_eq!(kept.request, "Give a new chat enough to go on");
     assert_eq!(kept.files, ["crates/ax-memory/src/intel.rs"]);
-    assert_eq!(kept.branch, "", "the agent did not work in this checkout");
+    assert_eq!(
+        kept.branch, "",
+        "the event names no branch, and the one checked out here is not the agent's"
+    );
 
     let resume = ax_memory::intel::resume(
         tmp.path(),
@@ -559,4 +562,36 @@ async fn a_turn_that_ended_offline_is_where_work_was_left() {
             && text.contains("): The block names where a session stopped. Not installed yet.\n  The person asked last: \"Give a new chat enough to go on\"\n  Changed 1 file(s): crates/ax-memory/src/intel.rs"),
         "{text}"
     );
+}
+
+/// An agent without ax names the branch it worked on, so its turn counts for
+/// that feature.
+#[tokio::test]
+async fn an_offline_turn_keeps_the_branch_it_names() {
+    let (tmp, db, spool, project) = open().await;
+    let mut done = event(
+        &project,
+        EventType::TurnCompleted,
+        0,
+        json!({"prompt": "Round the total", "outcome": "Rounded.", "branch": "feat/ledger"}),
+    );
+    done.session_id = Some("offline:cloud-2".into());
+    done.turn_id = Some("offline:turn-9".into());
+    spool.publish(&done).unwrap();
+    let report = sync(tmp.path(), &db).await;
+    assert_eq!(report.accepted, 1, "{report:?}");
+    let turns = ax_memory::intel::all_turns(tmp.path());
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].branch, "feat/ledger");
+
+    // A branch that is no text is no event.
+    let mut wrong = event(
+        &project,
+        EventType::TurnCompleted,
+        1,
+        json!({"outcome": "x", "branch": 7}),
+    );
+    wrong.session_id = Some("offline:cloud-2".into());
+    wrong.turn_id = Some("offline:turn-10".into());
+    assert!(spool.publish(&wrong).is_err() || sync(tmp.path(), &db).await.accepted == 0);
 }

@@ -174,6 +174,25 @@ Project notes kept (read one with ax_project_memory action=get topic=<name>):
 - **Once per chat.** Later turns of the chat do not get the section again, and a preflight within two minutes of the hook that sent it leaves it out. `ax intel resume` (MCP: `ax_intel action=resume`) gives it at any time, for the branch checked out or `--branch <name>`, up to ten sessions.
 - **Which topic.** A prompt of at most twelve words that fits two or more topics equally gets a `which_topic` section that names them, so the agent asks instead of guessing one.
 
+## What a feature took
+
+`ax intel features` counts the kept turns per feature: how many turns it took, how many of them the person asked for in their own words, in how many sessions, with how many commits and files, and over which days.
+
+![ax intel features --help](/screenshots/cli-help-intel-features.png)
+
+```text
+9 of 14 kept turn(s) belong to a feature: 6 name their branch, 3 got it from a commit a pull request merged. 1 more made a commit that no merge commit brought in.
+- feat/ledger (pull request 7): 6 turn(s), 3 asked by the person, 2 session(s), 4 commit(s), 5 file(s), 2026-12-19 to 2026-12-21; 3 turn(s) placed by their commits
+- fix/legend: 3 turn(s), 1 asked by the person, 1 session(s), 1 commit(s), 2 file(s), 2026-12-22
+```
+
+- **A feature is a branch.** A turn belongs to the branch it names (see "The branch of a turn" above). The pull request is the one that merged that branch with a merge commit, read from the default branch's history of the last 120 days.
+- **Turns from before turns named their branch** are placed by their commits: a turn that made a commit a pull request merged belongs to that pull request's branch. The list says how many turns of a feature were placed so. A turn that named no branch and made no commit is not placed: nothing in it says what it worked on.
+- **A squashed pull request** leaves no merge commit, so its commits cannot be traced to a branch. The first line counts the turns that made such a commit.
+- **Asked by the person** leaves out a finished background task and a message from another agent.
+- **Nothing is kept for it.** The list is counted when it is asked for, from the turns file and two calls of git.
+- An agent without the ax tools names its branch in an offline event (`payload.branch` of `turn.completed`); the branch that is checked out where ax runs is never taken for it.
+
 ## Artifacts
 
 An artifact is a document that outlives the turn: a plan, report, overview, spec, review, notes or a plain document. Every change is a new version; nothing is overwritten.
@@ -266,6 +285,7 @@ ax intel turns                 # kept turns, newest first
 ax intel earlier "why was the ledger total off?"
 ax intel resume                # where work was left: the latest sessions, this branch first
 ax intel resume --branch main --limit 10
+ax intel features              # what each feature took: turns, the person's requests, sessions, commits, days
 ax intel proposals             # pending proposals
 ax intel scan-sessions         # durable facts from the agents' own session folders, as proposals
 ax intel accept <id>           # save one as a memory (or merge it)
@@ -274,7 +294,7 @@ ax intel dedupe --apply
 ax intel promote               # add durable lines to the topic notes now (ax does this after every turn)
 ```
 
-The MCP tool `ax_intel` (not in the default tool list: AX Admin, `AX_MCP_TOOLS=all` or the CLI) has the actions `overview`, `topic`, `turns`, `earlier_work`, `resume`, `proposals`, `scan_sessions`, `propose`, `accept`, `dismiss`, `edit`, `dedupe` and `promote`. On a remote server the write actions of `ax_intel` and `ax_artifact` need memory write access.
+The MCP tool `ax_intel` (not in the default tool list: AX Admin, `AX_MCP_TOOLS=all` or the CLI) has the actions `overview`, `topic`, `turns`, `earlier_work`, `resume`, `features`, `proposals`, `scan_sessions`, `propose`, `accept`, `dismiss`, `edit`, `dedupe` and `promote`. On a remote server the write actions of `ax_intel` and `ax_artifact` need memory write access.
 
 ![ax tool recall: counts from a terminal](/screenshots/cli-memory-count.png)
 

@@ -989,6 +989,7 @@
               "turns",
               "earlier_work",
               "resume",
+              "features",
               "proposals",
               "scan_sessions",
               "propose",

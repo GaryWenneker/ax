@@ -765,8 +765,9 @@ async fn update_tx(
 
 /// Keeps a turn that ended in an offline event as a turn of the project
 /// (`.ax/intel/turns.jsonl`): what was asked, the outcome and the files, at
-/// the time the agent wrote the event. It names no branch: the agent did not
-/// work in this checkout. Errors are only logged; the event is applied either way.
+/// the time the agent wrote the event. Its branch is the one the event names
+/// (`payload.branch`), never the one checked out here: the agent did not work
+/// in this checkout. Errors are only logged; the event is applied either way.
 async fn keep_offline_turn(
     pool: &SqlitePool,
     root: &Path,
@@ -800,7 +801,8 @@ async fn keep_offline_turn(
         source: "offline".into(),
         at_ms,
         speaker: String::new(),
-        branch: String::new(),
+        // The branch the agent says it worked on; never the one checked out here.
+        branch: text(&event.event.payload, "branch").unwrap_or_default(),
     };
     if let Err(error) = crate::intel::record_turn(root, end) {
         tracing::debug!("offline turn not kept for project intelligence: {error}");
