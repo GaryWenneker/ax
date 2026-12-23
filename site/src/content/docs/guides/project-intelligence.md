@@ -142,18 +142,34 @@ A new chat knows nothing of the project's last sessions, and its first prompt is
 ```text
 <ax_section name="where_you_left_off">
 Where work in this project was left (you are on branch feat/public-address; sessions on it or on the files changed now first):
-- 2026-12-20 session "Public address" (axs_6f0569a1), 4 turn(s), this branch: The address works behind an access key.
-- 2026-12-19 session "Fix the ledger total" (axs_22c1b7e0), 2 turn(s), 1 of the files changed now: The ledger total is right again.
-Open one with ax_sessions action=get.
+- 2026-12-20 session "Public address" (axs_6f0569a1), 4 turn(s), this branch
+  Stopped at (turn 5, no outcome kept): "Now add the pictures to the docs page"
+  Before that it ended (turn 4): The address works behind an access key. Not checked: the sign-in page on a phone. The docs still need pictures.
+  The person asked last: "Put the admin behind an access key"; before that "Open the admin at a public address"
+  Commits: 6f1e2d3c Admin: sign in with an access key at the public address
+  Changed 3 file(s): crates/ax-admin/src/public.rs, crates/ax-admin/src/server.rs, crates/ax-admin/tests/public_address.rs
+- 2026-12-19 session "Fix the ledger total" (axs_22c1b7e0), 2 turn(s), 1 of the files changed now, on branch fix/ledger
+  Ended (turn 2): The ledger total is right again. Tests pass.
+  The person asked last: "The total is off by a cent"
+The last turns of one session in full: ax_intel action=resume sessionId=<id> (CLI: ax intel resume --session-id <id>).
 Project notes kept (read one with ax_project_memory action=get topic=<name>):
 - ledger: How money is rounded and summed
 - release-flow: How ax is released
 </ax_section>
 ```
 
-- **Which sessions.** At most three, of the last 14 days, other than the chat itself. A session that worked on the branch that is checked out, or changed a file that is changed now, comes first; then the newest. Each line says how the session ended: the first sentence of its newest outcome.
+- **Which sessions.** At most three, of the last 14 days, other than the chat itself. A session that worked on the branch that is checked out, or changed a file that is changed now, comes first; then the newest.
+- **How a session ended.** Its newest outcome, on one line: up to 2,000 characters for the first session and 420 for a later one. What is still open or not checked is usually said after the first sentence, so the section does not stop there. A longer outcome is shown with its start and its end and ` […] ` where the middle was left out: an outcome opens with where things stand and closes with what is still open.
+- **Where a session stopped.** A request that got no outcome is named first (`Stopped at`): the newest kept turn when it has no outcome, or a turn an IDE hook saw start and never saw end (the prompt it wrote to `.ax/turns`). A message from another agent or a background task says who sent it.
+- **What the person asked.** The last one or two requests in the person's own words. The name of a session is only its first prompt. A finished background task and a message from another agent are not the person's request.
+- **What it changed.** The branches it worked on when they are not the one checked out, its newest commits and files with how many there are in all.
+- **Room.** The section is at most 4,000 characters. Room goes by need: the first session counts for four parts, a later one for two, and a session that needs less than its part leaves the rest to the others. Where a session stopped, how it ended and what the person asked come first; a long outcome is shortened before what the person asked is left out. What is left goes to the commits, then the files. The notes index keeps 800 characters of its own, so long sessions do not push it out.
+- **One session in full.** `ax intel resume --session-id <id>` (MCP: `ax_intel action=resume sessionId=<id>`) gives the last six kept turns of that session, oldest first, each with what was asked, the outcome, its commits and files: the newest outcome whole, older ones shorter. `--limit` takes up to 20 turns; the start of an id is enough when one session starts so. It reads every kept turn, not only the last 1 MB.
+- **The whole outcome.** The turns file keeps an outcome up to 4,000 characters (it was 1,200). The memory of the turn in the vault keeps up to 20,000, also for turns from before this change, so the section and `--session-id` read the outcome there when the vault holds more. It is taken only when it starts like the outcome the turns file kept: two chats can both have a turn 3.
+- **A chat that asks to go on.** When the first prompt of a new chat only says to go on ("ga verder", "continue", "hervat", a bare "ja"), the first session also gets the turns before its last one, oldest first, each with what was asked and its outcome: at most three turns and 2,000 characters more. The chat then needs no second call to see how the session got where it stopped.
 - **The branch of a turn.** Every kept turn names the git branch it worked on (`branch`). An IDE hook reads it in the folder its agent ran in, so a worktree counts as its own branch. Turns kept before this have none.
-- **Not work to pick up.** A test run (see Earlier work), and a session whose turns left no outcome.
+- **Not work to pick up.** A test run (see Earlier work), and a chat of one turn that left no outcome. A longer session whose turns kept no outcome (its hook passed no reply) takes no place among the three: at most two of them are named after the others, one line each, with the request they stopped at and what the person asked last, in at most 600 characters on top of the section.
+- **A turn ended twice.** When a hook ends the same turn a second time without the reply, the outcome the first time kept stays.
 - **The notes index.** Every topic of the project's notes with its one line, at most twelve, so the agent sees what is kept and opens the note it needs.
 - **Once per chat.** Later turns of the chat do not get the section again, and a preflight within two minutes of the hook that sent it leaves it out. `ax intel resume` (MCP: `ax_intel action=resume`) gives it at any time, for the branch checked out or `--branch <name>`, up to ten sessions.
 - **Which topic.** A prompt of at most twelve words that fits two or more topics equally gets a `which_topic` section that names them, so the agent asks instead of guessing one.

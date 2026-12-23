@@ -1064,6 +1064,10 @@
           "query": {
             "type": "string"
           },
+          "sessionId": {
+            "description": "resume: one session (its id or the start of it); gives its last turns in full",
+            "type": "string"
+          },
           "status": {
             "enum": [
               "pending",

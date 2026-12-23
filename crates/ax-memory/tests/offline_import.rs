@@ -505,3 +505,58 @@ async fn a_spool_an_agent_started_with_only_pending_is_completed_and_imported() 
         Some(project.as_str())
     );
 }
+
+/// An agent without ax (a cloud session) writes its turn as events. A new chat
+/// in the project gets that turn where work was left, like a turn of an IDE.
+#[tokio::test]
+async fn a_turn_that_ended_offline_is_where_work_was_left() {
+    let (tmp, db, spool, project) = open().await;
+    let mut started = event(
+        &project,
+        EventType::TurnStarted,
+        0,
+        json!({"prompt": "Give a new chat enough to go on"}),
+    );
+    let mut done = event(
+        &project,
+        EventType::TurnCompleted,
+        1,
+        json!({
+            "outcome": "The block names where a session stopped. Not installed yet.",
+            "files": ["crates/ax-memory/src/intel.rs"]
+        }),
+    );
+    for e in [&mut started, &mut done] {
+        e.session_id = Some("offline:cloud-1".into());
+        e.turn_id = Some("offline:turn-1".into());
+        spool.publish(e).unwrap();
+    }
+    let report = sync(tmp.path(), &db).await;
+    assert_eq!(report.accepted, 2, "{report:?}");
+
+    let turns = ax_memory::intel::all_turns(tmp.path());
+    assert_eq!(turns.len(), 1, "kept once, at its end: {turns:?}");
+    let kept = &turns[0];
+    assert_eq!(kept.source, "offline");
+    assert_eq!(kept.request, "Give a new chat enough to go on");
+    assert_eq!(kept.files, ["crates/ax-memory/src/intel.rs"]);
+    assert_eq!(kept.branch, "", "the agent did not work in this checkout");
+
+    let resume = ax_memory::intel::resume(
+        tmp.path(),
+        "main",
+        &[],
+        "axs-new-chat",
+        3,
+        ax_memory::intel::now_ms(),
+        &ax_memory::intel::prompt_as_is,
+    )
+    .unwrap();
+    let text = ax_memory::intel::format_resume(&resume, ax_memory::intel::RESUME_BUDGET_CHARS);
+    // ax gives an id that starts with `offline:` one of its own.
+    assert!(
+        text.contains("session \"test-agent (kept from offline events)\"")
+            && text.contains("): The block names where a session stopped. Not installed yet.\n  The person asked last: \"Give a new chat enough to go on\"\n  Changed 1 file(s): crates/ax-memory/src/intel.rs"),
+        "{text}"
+    );
+}

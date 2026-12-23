@@ -763,6 +763,50 @@ async fn update_tx(
     Ok(TxOutcome::Applied)
 }
 
+/// Keeps a turn that ended in an offline event as a turn of the project
+/// (`.ax/intel/turns.jsonl`): what was asked, the outcome and the files, at
+/// the time the agent wrote the event. It names no branch: the agent did not
+/// work in this checkout. Errors are only logged; the event is applied either way.
+async fn keep_offline_turn(
+    pool: &SqlitePool,
+    root: &Path,
+    event: &Validated,
+    turn: &str,
+    session: Option<&String>,
+) {
+    let row: Option<(String, Option<String>, String)> =
+        sqlx::query_as("SELECT prompt, outcome, files FROM agent_turns WHERE id = ?")
+            .bind(turn)
+            .fetch_optional(pool)
+            .await
+            .unwrap_or_default();
+    let Some((prompt, outcome, files)) = row else {
+        return;
+    };
+    let at_ms = event
+        .event
+        .created_at
+        .as_deref()
+        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+        .map_or(0, |t| t.timestamp_millis());
+    let end = crate::intel::TurnEnd {
+        turn_id: turn.to_string(),
+        session_id: session.cloned().unwrap_or_default(),
+        session_name: format!("{} (kept from offline events)", event.event.source.agent),
+        request: prompt,
+        outcome: outcome.unwrap_or_default(),
+        files: serde_json::from_str(&files).unwrap_or_default(),
+        commits: Vec::new(),
+        source: "offline".into(),
+        at_ms,
+        speaker: String::new(),
+        branch: String::new(),
+    };
+    if let Err(error) = crate::intel::record_turn(root, end) {
+        tracing::debug!("offline turn not kept for project intelligence: {error}");
+    }
+}
+
 fn decide(outcome: TxOutcome, event: &Validated, ids: BTreeMap<String, String>) -> Decision {
     match outcome {
         TxOutcome::Applied => Decision::Accepted { canonical_ids: ids },
@@ -901,6 +945,20 @@ impl Importer for DbImporter<'_> {
                         let _ = crate::brain::stamp_memory(pool, &new.row.id, &new.row.kind, model)
                             .await;
                         let _ = crate::brain::register_cues(pool, &new.row, &[]).await;
+                    }
+                }
+                // A turn that ended outside ax is work a new chat goes on with
+                // too: keep it with the turns of the IDE hooks and the CLI.
+                if matches!(outcome, TxOutcome::Applied)
+                    && matches!(
+                        event.event_type,
+                        EventType::TurnCompleted | EventType::TurnFailed
+                    )
+                {
+                    if let (Some(root), Some(turn)) =
+                        (self.project_root.as_deref(), ids.get("turn_id"))
+                    {
+                        keep_offline_turn(pool, root, event, turn, ids.get("session_id")).await;
                     }
                 }
                 Ok(decide(outcome, event, ids))

@@ -79,7 +79,13 @@ async fn a_new_chat_gets_where_work_was_left_once() {
         "{first}"
     );
     assert!(
-        first.contains("session \"Public address\" (axs-yesterday), 1 turn(s): The address works behind an access key."),
+        first.contains(
+            "session \"Public address\" (axs-yesterday), 1 turn(s)\n  Ended (turn 1): The address works behind an access key. The docs still need pictures.\n  The person asked last: \"Open the admin at a public address\""
+        ),
+        "how it ended, whole: what is still to do is its second sentence\n{first}"
+    );
+    assert!(
+        first.contains("ax_intel action=resume sessionId=<id>"),
         "{first}"
     );
     assert!(
@@ -91,6 +97,23 @@ async fn a_new_chat_gets_where_work_was_left_once() {
     let ctx = ctx.expect("preflight hands out a context marker");
     let (second, _) = preflight(&mut engine, "axs-today", "en nu de plaatjes", Some(&ctx)).await;
     assert!(!second.contains("where_you_left_off"), "{second}");
+
+    // Going on with that session: its last turns in full.
+    let out = handle_request(
+        &mut engine,
+        "tools/call",
+        json!({"name":"ax_intel", "arguments": { "session": "axs-today", "action": "resume", "sessionId": "axs-yesterday" }}),
+    )
+    .await
+    .result
+    .unwrap();
+    assert_eq!(out["isError"], false, "{out}");
+    let detail = out["content"][0]["text"].as_str().unwrap();
+    assert!(
+        detail.contains("the last 1 of 1 kept turn(s)")
+            && detail.contains("  Asked: Open the admin at a public address\n  Outcome: The address works behind an access key. The docs still need pictures."),
+        "{detail}"
+    );
 
     // The session that did the work does not get itself.
     let (own, _) = preflight(&mut engine, "axs-yesterday", "ga verder", None).await;

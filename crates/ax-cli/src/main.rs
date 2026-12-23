@@ -5577,8 +5577,17 @@ pub enum IntelCommands {
     Resume {
         #[arg(long, help = "A branch other than the one checked out")]
         branch: Option<String>,
-        #[arg(long, help = "How many sessions (default 5, at most 10)")]
+        #[arg(
+            long,
+            help = "How many sessions (default 5, at most 10); with --session-id how many turns (default 6, at most 20)"
+        )]
         limit: Option<u64>,
+        #[arg(
+            long,
+            value_name = "ID",
+            help = "One session (its id or the start of it): its last turns in full"
+        )]
+        session_id: Option<String>,
     },
     /// Memories ax proposes
     Proposals {
