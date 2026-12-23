@@ -4,6 +4,23 @@
 //! a caller must check that a listener is ax before it stops it (see
 //! `stop_previous_ax_web` in ax-web).
 
+/// Windows process creation flags for a server that keeps running in the
+/// background after the program that started it stops:
+/// `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP`.
+///
+/// `CREATE_NO_WINDOW` gives the server a console without a window, and the
+/// console programs it starts (`git`, a language server, `ax watchdog-child`)
+/// share that console. Do not use `DETACHED_PROCESS` (`0x0000_0008`) for such a
+/// server: it leaves the server without any console, and Windows then opens a
+/// new visible console window for every console program the server starts, so
+/// windows flash on the screen for as long as it runs. The two cannot be
+/// combined either: next to `DETACHED_PROCESS`, `CREATE_NO_WINDOW` is ignored.
+///
+/// The console is the server's own, so closing the starter's terminal does not
+/// stop the server, and `CREATE_NEW_PROCESS_GROUP` keeps Ctrl+C there away
+/// from it.
+pub const WINDOWS_BACKGROUND_FLAGS: u32 = 0x0800_0000 | 0x0000_0200;
+
 /// PIDs with a TCP listener on `port`.
 pub fn pids_listening_on_port(port: u16) -> Result<Vec<u32>, String> {
     #[cfg(windows)]
@@ -589,6 +606,123 @@ mod tests {
         assert_eq!(
             with_holders("database is locked", &[]),
             "database is locked"
+        );
+    }
+}
+
+#[cfg(test)]
+mod background_flag_tests {
+    use super::WINDOWS_BACKGROUND_FLAGS;
+
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    #[test]
+    fn a_background_server_gets_a_hidden_console_and_is_never_detached() {
+        assert_eq!(
+            WINDOWS_BACKGROUND_FLAGS,
+            CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+        );
+        assert_eq!(
+            WINDOWS_BACKGROUND_FLAGS & DETACHED_PROCESS,
+            0,
+            "a detached server makes every console program it starts open a window"
+        );
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::WINDOWS_BACKGROUND_FLAGS;
+    use std::os::windows::process::CommandExt;
+    use std::path::Path;
+    use std::process::{Command, Stdio};
+    use windows_sys::Win32::System::Console::{GetConsoleCP, GetConsoleWindow};
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn IsWindowVisible(window: *mut core::ffi::c_void) -> i32;
+    }
+
+    const STAND_IN: &str = "process::windows_tests::background_stand_in";
+    /// Where the stand-in writes what it sees.
+    const REPORT: &str = "AX_BACKGROUND_STAND_IN";
+    /// Where the console program started by the stand-in writes what it sees.
+    const CHILD_REPORT: &str = "AX_BACKGROUND_STAND_IN_CHILD";
+
+    fn stand_in() -> Command {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args([STAND_IN, "--exact"])
+            .env_remove(CHILD_REPORT)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        command
+    }
+
+    /// Not a test on its own: stands in for a background server, and for a
+    /// console program that server starts (as it starts `git`).
+    #[test]
+    fn background_stand_in() {
+        let Some(report) = std::env::var_os(REPORT) else {
+            return;
+        };
+        // SAFETY: these calls only read the console state of this process.
+        let console = unsafe { GetConsoleCP() } != 0;
+        let window = unsafe { GetConsoleWindow() };
+        let visible = !window.is_null() && unsafe { IsWindowVisible(window) } != 0;
+        std::fs::write(report, format!("console={console} visible={visible}")).unwrap();
+        if let Some(child_report) = std::env::var_os(CHILD_REPORT) {
+            // No creation flags, as almost every program ax starts.
+            let status = stand_in().env(REPORT, child_report).status().unwrap();
+            assert!(status.success());
+        }
+    }
+
+    fn run(flags: u32, report: &Path, child_report: &Path) {
+        let status = stand_in()
+            .env(REPORT, report)
+            .env(CHILD_REPORT, child_report)
+            .creation_flags(flags)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    #[test]
+    fn a_background_server_and_what_it_starts_share_a_console_without_a_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let (server, child) = (dir.path().join("server"), dir.path().join("child"));
+        run(WINDOWS_BACKGROUND_FLAGS, &server, &child);
+        assert_eq!(
+            std::fs::read_to_string(&server).unwrap(),
+            "console=true visible=false"
+        );
+        // The program the server started uses the server's console: no new window.
+        assert_eq!(
+            std::fs::read_to_string(&child).unwrap(),
+            "console=true visible=false"
+        );
+    }
+
+    #[test]
+    fn a_detached_server_has_no_console_to_share() {
+        // Why DETACHED_PROCESS is not used: without a console to inherit, each
+        // console program the server starts is given a new one by Windows.
+        let dir = tempfile::tempdir().unwrap();
+        let (server, child) = (dir.path().join("server"), dir.path().join("child"));
+        run(0x0000_0008 | 0x0000_0200, &server, &child);
+        assert_eq!(
+            std::fs::read_to_string(&server).unwrap(),
+            "console=false visible=false"
+        );
+        assert!(
+            std::fs::read_to_string(&child)
+                .unwrap()
+                .starts_with("console=true"),
+            "the started program has a console of its own"
         );
     }
 }
