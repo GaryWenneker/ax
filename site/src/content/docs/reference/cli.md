@@ -1144,6 +1144,7 @@ ax bridge pull --remote https://ax.example.com/projects/billing/mcp --key-env AX
 | `ax intel earlier "<prompt>"` | The Earlier work section `ax_preflight` adds for this prompt |
 | `ax intel resume [--branch b] [--limit n]` | Where work in this project was left: the latest sessions with the request each stopped at when that got no outcome, how each ended, what the person asked last, its commits and files; the ones on the branch (the one checked out, or `--branch`) or on the files changed now first, and the index of the project notes. The first `ax_preflight` of a chat gets the same section once |
 | `ax intel resume --session-id <id> [--limit n]` | The last turns of one session in full, oldest first: what was asked, the outcome, commits and files per turn. Six turns unless `--limit` says otherwise (at most 20); the start of the id is enough |
+| `ax intel features [--limit n]` | What each feature took, the newest first: its turns, the turns the person asked for, sessions, commits, files and days. A feature is the branch a turn names; a turn kept before turns named one is placed by the pull request that merged one of its commits. 20 features unless `--limit` says otherwise (at most 200) |
 | `ax intel proposals [--status s] [--origin o]` | Proposed memories (pending by default); `--origin session-state` shows only the ones the session-state scan found |
 | `ax intel scan-sessions [--vendor v] [--dry-run] [--force] [--import-turns]` | Read durable facts (checkpoints, plans, notes, memory files, Codex's memory database) from every agent's own session-state folders and propose them as memories. Read only; never confirmed by itself; a fact already proposed (also dismissed), in the vault or in a rule or skill is skipped. ax runs it itself at most every 6 hours (`AX_STATE_SCAN_HOURS`, `0` turns it off) |
 | `ax intel accept <id>` / `dismiss <id>` | Save a proposal as a memory (merged into the memory it repeats) or dismiss it |
@@ -1161,6 +1162,7 @@ ax intel proposals
 ax intel resume
 ax intel resume --branch main --limit 10
 ax intel resume --session-id axs_6f0569a1
+ax intel features --limit 50
 ```
 
 ```bash

@@ -5589,6 +5589,11 @@ pub enum IntelCommands {
         )]
         session_id: Option<String>,
     },
+    /// What each feature took: its turns, the turns the person asked for, sessions, commits and days
+    Features {
+        #[arg(long, help = "How many features (default 20, at most 200)")]
+        limit: Option<u64>,
+    },
     /// Memories ax proposes
     Proposals {
         #[arg(long, help = "pending (default), accepted, merged, dismissed or all")]

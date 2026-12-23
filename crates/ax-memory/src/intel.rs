@@ -15,7 +15,7 @@
 //! not overwrite each other. [`earlier_work_block`] reads them for the
 //! preflight block "Earlier work on <topic>".
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -2699,6 +2699,346 @@ pub fn format_resume_session(detail: &ResumeDetail, budget: usize) -> String {
     head.trim_end().to_string()
 }
 
+// ---------------------------------------------------------------- features
+
+/// Merge commits older than this are not looked up.
+const MERGED_SINCE: &str = "--since=120.days";
+
+/// A pull request that was merged with a merge commit: its number, its branch
+/// and the commits it brought in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergedPull {
+    /// The merge commit.
+    pub merge: String,
+    pub number: u64,
+    pub branch: String,
+    pub commits: Vec<String>,
+    pub at_ms: i64,
+}
+
+fn git_lines(root: &Path, args: &[&str]) -> Option<Vec<String>> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    out.status.success().then(|| {
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(str::to_string)
+            .collect()
+    })
+}
+
+/// `Merge pull request #12 from owner/feat/x` → `(12, "feat/x")`.
+fn merge_subject(subject: &str) -> Option<(u64, String)> {
+    let rest = subject.strip_prefix("Merge pull request #")?;
+    let (number, rest) = rest.split_once(' ')?;
+    let from = rest.strip_prefix("from ")?;
+    let (_owner, branch) = from.split_once('/')?;
+    let branch = branch.split_whitespace().next()?;
+    Some((number.parse().ok()?, branch.to_string()))
+}
+
+/// The pull requests merged into the default branch in the last 120 days,
+/// newest first, read from its merge commits. A pull request that was squashed
+/// leaves no merge commit and is not among them.
+///
+/// Two calls of git, whatever the number of merges: the history with every
+/// commit's parents, and the merge commits on the first-parent line. What a
+/// merge brought in is walked here: from its second parent back to a commit
+/// the default branch already had.
+pub fn merged_pulls(root: &Path) -> Vec<MergedPull> {
+    let Some(base) = [
+        "origin/HEAD",
+        "origin/main",
+        "origin/master",
+        "main",
+        "master",
+    ]
+    .into_iter()
+    .find(|r| git_lines(root, &["rev-parse", "--verify", "-q", r]).is_some_and(|l| !l.is_empty())) else {
+        return Vec::new();
+    };
+    let (Some(history), Some(line)) = (
+        git_lines(root, &["log", MERGED_SINCE, "--format=%H %P", base]),
+        git_lines(
+            root,
+            &[
+                "log",
+                "--first-parent",
+                MERGED_SINCE,
+                "--format=%H%x09%ct%x09%s",
+                base,
+            ],
+        ),
+    ) else {
+        return Vec::new();
+    };
+    let parents: HashMap<&str, Vec<&str>> = history
+        .iter()
+        .filter_map(|l| {
+            let mut parts = l.split_whitespace();
+            Some((parts.next()?, parts.collect()))
+        })
+        .collect();
+    // What the default branch had: its own line first, then every commit an
+    // earlier merge brought in. Oldest merge first, so a branch that was
+    // built on another one gets only its own commits.
+    let mut had: HashSet<&str> = line.iter().filter_map(|l| l.split('\t').next()).collect();
+    let mut pulls: Vec<MergedPull> = Vec::new();
+    for l in line.iter().rev() {
+        let mut parts = l.splitn(3, '\t');
+        let (Some(merge), Some(at), Some(subject)) = (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        let Some(second) = parents.get(merge).and_then(|p| p.get(1)) else {
+            continue;
+        };
+        let mut commits: Vec<String> = Vec::new();
+        let mut walk = vec![*second];
+        while let Some(commit) = walk.pop() {
+            if !had.insert(commit) {
+                continue;
+            }
+            commits.push(commit.to_string());
+            walk.extend(parents.get(commit).into_iter().flatten().copied());
+        }
+        if let Some((number, branch)) = merge_subject(subject) {
+            pulls.push(MergedPull {
+                merge: merge.to_string(),
+                number,
+                branch,
+                commits,
+                at_ms: at.parse::<i64>().unwrap_or(0) * 1000,
+            });
+        }
+    }
+    pulls.reverse();
+    pulls
+}
+
+/// The feature a turn worked on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnFeature {
+    /// The branch.
+    pub feature: String,
+    /// The turn named no branch itself: the branch is that of the pull
+    /// request that merged one of its commits.
+    pub derived: bool,
+}
+
+/// Which merged pull request brought a commit in, by the start of its hash.
+pub struct PullIndex {
+    pulls: Vec<MergedPull>,
+    by_start: HashMap<String, Vec<(usize, usize)>>,
+}
+
+/// Characters of a hash the index is keyed on: a turn keeps at least seven.
+const HASH_KEY: usize = 7;
+
+impl PullIndex {
+    pub fn new(pulls: Vec<MergedPull>) -> Self {
+        let mut by_start: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
+        for (p, pull) in pulls.iter().enumerate() {
+            for (c, commit) in pull.commits.iter().enumerate() {
+                if let Some(start) = commit.get(..HASH_KEY) {
+                    by_start.entry(start.to_string()).or_default().push((p, c));
+                }
+            }
+        }
+        Self { pulls, by_start }
+    }
+
+    /// The pull request that merged the commit a turn names by `hash`.
+    pub fn pull_of(&self, hash: &str) -> Option<&MergedPull> {
+        let start = hash.get(..HASH_KEY)?;
+        self.by_start.get(start)?.iter().find_map(|(p, c)| {
+            let pull = &self.pulls[*p];
+            pull.commits[*c].starts_with(hash).then_some(pull)
+        })
+    }
+
+    /// The pull request of a branch, the newest when it was merged twice.
+    pub fn pull_of_branch(&self, branch: &str) -> Option<&MergedPull> {
+        self.pulls.iter().find(|p| p.branch == branch)
+    }
+}
+
+/// The feature of a kept turn: the branch it names, or for a turn kept before
+/// turns named one the branch of the pull request that merged one of its
+/// commits. `None` when it names no branch and none of its commits was merged
+/// with a merge commit.
+pub fn feature_of(d: &TurnDigest, pulls: &PullIndex) -> Option<TurnFeature> {
+    if !d.branch.is_empty() {
+        return Some(TurnFeature {
+            feature: d.branch.clone(),
+            derived: false,
+        });
+    }
+    d.commits
+        .iter()
+        .find_map(|c| pulls.pull_of(&c.hash))
+        .map(|pull| TurnFeature {
+            feature: pull.branch.clone(),
+            derived: true,
+        })
+}
+
+/// What one feature took, counted from the kept turns.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FeatureCount {
+    /// The branch.
+    pub feature: String,
+    /// The pull request that merged it, when it was merged with a merge commit.
+    pub pull: Option<u64>,
+    pub turns: usize,
+    /// Turns the person asked for in their own words.
+    pub asked: usize,
+    pub sessions: usize,
+    pub commits: usize,
+    pub files: usize,
+    pub first_ms: i64,
+    pub last_ms: i64,
+    /// Turns whose feature was derived from their commits.
+    pub derived: usize,
+}
+
+/// How many kept turns name a feature.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FeatureCoverage {
+    pub turns: usize,
+    /// Turns that name their branch themselves.
+    pub named: usize,
+    /// Turns whose feature was derived from their commits.
+    pub derived: usize,
+    /// Turns with a commit of their own and no feature: the commit was not
+    /// merged with a merge commit (a squash, or not merged yet).
+    pub unplaced_with_commits: usize,
+}
+
+/// Every feature the kept turns worked on, the newest first, and how many
+/// turns could be placed. Only turns that name a branch or made a commit that
+/// was merged count for a feature: a turn kept before turns named their branch
+/// that only talked is not placed.
+pub fn features(root: &Path) -> (Vec<FeatureCount>, FeatureCoverage) {
+    let turns = all_turns(root);
+    let index = PullIndex::new(merged_pulls(root));
+    let mut coverage = FeatureCoverage {
+        turns: turns.len(),
+        ..Default::default()
+    };
+    struct Acc {
+        count: FeatureCount,
+        sessions: HashSet<String>,
+        commits: HashSet<String>,
+        files: HashSet<String>,
+    }
+    let mut order: Vec<String> = Vec::new();
+    let mut by_feature: HashMap<String, Acc> = HashMap::new();
+    // Newest first: a feature's place in the list is that of its newest turn.
+    for d in &turns {
+        let Some(placed) = feature_of(d, &index) else {
+            if !d.commits.is_empty() {
+                coverage.unplaced_with_commits += 1;
+            }
+            continue;
+        };
+        if placed.derived {
+            coverage.derived += 1;
+        } else {
+            coverage.named += 1;
+        }
+        let acc = by_feature.entry(placed.feature.clone()).or_insert_with(|| {
+            order.push(placed.feature.clone());
+            Acc {
+                count: FeatureCount {
+                    pull: index.pull_of_branch(&placed.feature).map(|p| p.number),
+                    feature: placed.feature.clone(),
+                    turns: 0,
+                    asked: 0,
+                    sessions: 0,
+                    commits: 0,
+                    files: 0,
+                    first_ms: d.at_ms,
+                    last_ms: d.at_ms,
+                    derived: 0,
+                },
+                sessions: HashSet::new(),
+                commits: HashSet::new(),
+                files: HashSet::new(),
+            }
+        });
+        acc.count.turns += 1;
+        acc.count.asked += usize::from(said_by_person(d));
+        acc.count.derived += usize::from(placed.derived);
+        acc.count.first_ms = acc.count.first_ms.min(d.at_ms);
+        acc.count.last_ms = acc.count.last_ms.max(d.at_ms);
+        acc.sessions.insert(d.session_id.clone());
+        acc.commits.extend(d.commits.iter().map(|c| c.hash.clone()));
+        acc.files.extend(d.files.iter().cloned());
+    }
+    let list = order
+        .iter()
+        .filter_map(|name| by_feature.remove(name))
+        .map(|acc| FeatureCount {
+            sessions: acc.sessions.len(),
+            commits: acc.commits.len(),
+            files: acc.files.len(),
+            ..acc.count
+        })
+        .collect();
+    (list, coverage)
+}
+
+/// The list as text: one line per feature, at most `max`.
+pub fn format_features(list: &[FeatureCount], coverage: &FeatureCoverage, max: usize) -> String {
+    let mut out = format!(
+        "{} of {} kept turn(s) belong to a feature: {} name their branch, {} got it from a commit a pull request merged. {} more made a commit that no merge commit brought in.\n",
+        coverage.named + coverage.derived,
+        coverage.turns,
+        coverage.named,
+        coverage.derived,
+        coverage.unplaced_with_commits
+    );
+    for f in list.iter().take(max) {
+        let days = if day_of(f.first_ms) == day_of(f.last_ms) {
+            day_of(f.last_ms)
+        } else {
+            format!("{} to {}", day_of(f.first_ms), day_of(f.last_ms))
+        };
+        out.push_str(&format!(
+            "- {}{}: {} turn(s), {} asked by the person, {} session(s), {} commit(s), {} file(s), {days}{}\n",
+            f.feature,
+            f.pull.map(|n| format!(" (pull request {n})")).unwrap_or_default(),
+            f.turns,
+            f.asked,
+            f.sessions,
+            f.commits,
+            f.files,
+            if f.derived > 0 {
+                format!("; {} turn(s) placed by their commits", f.derived)
+            } else {
+                String::new()
+            }
+        ));
+    }
+    if list.len() > max {
+        out.push_str(&format!(
+            "{} more feature(s): pass a higher limit.\n",
+            list.len() - max
+        ));
+    }
+    out.trim_end().to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4100,5 +4440,229 @@ mod tests {
             .unwrap_err()
             .contains("no kept turn"));
         assert!(format_resume_session(&detail, 600).chars().count() <= 900);
+    }
+
+    fn git(root: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// A repository whose `main` merged pull request 7 from `feat/ledger`
+    /// with a merge commit. Returns the hash of the commit on the branch.
+    fn repo_with_a_merged_pull(root: &Path) -> String {
+        git(root, &["init", "-q", "-b", "main"]);
+        std::fs::write(root.join("a.txt"), "a").unwrap();
+        git(root, &["add", "a.txt"]);
+        git(root, &["commit", "-q", "-m", "Start"]);
+        git(root, &["checkout", "-q", "-b", "feat/ledger"]);
+        std::fs::write(root.join("b.txt"), "b").unwrap();
+        git(root, &["add", "b.txt"]);
+        git(root, &["commit", "-q", "-m", "Round the ledger total"]);
+        let on_branch = git(root, &["rev-parse", "HEAD"]);
+        git(root, &["checkout", "-q", "main"]);
+        git(
+            root,
+            &[
+                "merge",
+                "-q",
+                "--no-ff",
+                "-m",
+                "Merge pull request #7 from owner/feat/ledger",
+                "feat/ledger",
+            ],
+        );
+        on_branch
+    }
+
+    #[test]
+    fn a_merge_commit_names_the_pull_request_and_its_branch() {
+        assert_eq!(
+            merge_subject("Merge pull request #769 from GaryWenneker/fix/earlier-work-no-noise"),
+            Some((769, "fix/earlier-work-no-noise".to_string()))
+        );
+        assert_eq!(
+            merge_subject("Bump tokio (#753)"),
+            None,
+            "a squash has no branch"
+        );
+        assert_eq!(merge_subject("Merge branch 'main' into feat/x"), None);
+    }
+
+    #[test]
+    fn a_turn_belongs_to_the_feature_it_names_or_the_one_that_merged_its_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let hash = repo_with_a_merged_pull(root);
+        let pulls = merged_pulls(root);
+        assert_eq!(pulls.len(), 1, "{pulls:?}");
+        assert_eq!(
+            (
+                pulls[0].number,
+                pulls[0].branch.as_str(),
+                pulls[0].commits.as_slice()
+            ),
+            (7, "feat/ledger", [hash.clone()].as_slice())
+        );
+
+        let now = 100 * DAY;
+        // Kept before turns named their branch: placed by the commit it made.
+        record_turn(
+            root,
+            TurnEnd {
+                commits: vec![format!("{} Round the ledger total", &hash[..9])],
+                files: vec!["b.txt".into()],
+                ..worked(
+                    "old",
+                    "1",
+                    "The total is off by a cent",
+                    "Rounded.",
+                    "",
+                    now - 3 * DAY,
+                )
+            },
+        )
+        .unwrap();
+        // Kept before, and it only talked: no feature.
+        record_turn(
+            root,
+            worked(
+                "old",
+                "2",
+                "Why a cent?",
+                "Half-up rounding.",
+                "",
+                now - 3 * DAY + 1,
+            ),
+        )
+        .unwrap();
+        // Names its branch itself; a background task's report is not the person's.
+        record_turn(
+            root,
+            worked(
+                "new",
+                "1",
+                "Now the same for refunds",
+                "Done for refunds.",
+                "feat/ledger",
+                now - DAY,
+            ),
+        )
+        .unwrap();
+        record_turn(
+            root,
+            TurnEnd {
+                speaker: "Task update".into(),
+                ..worked(
+                    "new",
+                    "2",
+                    "The tests finished",
+                    "All green.",
+                    "feat/ledger",
+                    now - DAY + 1,
+                )
+            },
+        )
+        .unwrap();
+        // A commit no merge commit brought in.
+        record_turn(
+            root,
+            TurnEnd {
+                commits: vec!["0123456789ab Something squashed".into()],
+                ..worked("other", "1", "Fix the typo", "Fixed.", "", now - 2 * DAY)
+            },
+        )
+        .unwrap();
+
+        let (list, coverage) = features(root);
+        assert_eq!(
+            coverage,
+            FeatureCoverage {
+                turns: 5,
+                named: 2,
+                derived: 1,
+                unplaced_with_commits: 1
+            }
+        );
+        assert_eq!(list.len(), 1, "{list:?}");
+        let f = &list[0];
+        assert_eq!((f.feature.as_str(), f.pull), ("feat/ledger", Some(7)));
+        assert_eq!(
+            (f.turns, f.asked, f.sessions, f.commits, f.files, f.derived),
+            (3, 2, 2, 1, 1, 1)
+        );
+        let text = format_features(&list, &coverage, 20);
+        assert!(
+            text.starts_with("3 of 5 kept turn(s) belong to a feature: 2 name their branch, 1 got it from a commit a pull request merged. 1 more made a commit that no merge commit brought in.\n- feat/ledger (pull request 7): 3 turn(s), 2 asked by the person, 2 session(s), 1 commit(s), 1 file(s), 1970-04-08 to 1970-04-10; 1 turn(s) placed by their commits"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_branch_built_on_another_gets_only_its_own_commits() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let ledger = repo_with_a_merged_pull(root);
+        // A second branch starts from the first one's tip, not from main.
+        git(
+            root,
+            &["checkout", "-q", "-b", "feat/refunds", "feat/ledger"],
+        );
+        std::fs::write(root.join("c.txt"), "c").unwrap();
+        git(root, &["add", "c.txt"]);
+        git(root, &["commit", "-q", "-m", "Round refunds too"]);
+        let refunds = git(root, &["rev-parse", "HEAD"]);
+        git(root, &["checkout", "-q", "main"]);
+        git(
+            root,
+            &[
+                "merge",
+                "-q",
+                "--no-ff",
+                "-m",
+                "Merge pull request #8 from owner/feat/refunds",
+                "feat/refunds",
+            ],
+        );
+        let pulls = merged_pulls(root);
+        assert_eq!(
+            pulls
+                .iter()
+                .map(|p| (p.number, p.commits.clone()))
+                .collect::<Vec<_>>(),
+            [(8, vec![refunds]), (7, vec![ledger])],
+            "newest first, each with its own commit"
+        );
+    }
+
+    #[test]
+    fn a_project_without_git_has_turns_and_no_derived_feature() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert!(merged_pulls(root).is_empty());
+        record_turn(root, worked("s", "1", "Do it", "Done.", "", DAY)).unwrap();
+        let (list, coverage) = features(root);
+        assert!(list.is_empty());
+        assert_eq!(
+            (coverage.turns, coverage.named, coverage.derived),
+            (1, 0, 0)
+        );
     }
 }

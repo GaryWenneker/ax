@@ -77,7 +77,7 @@ optional. Unknown top-level fields make the event invalid.
 | `memory.updated` | `memory_id` and `body` or `title` |
 | `memory.deleted` | `memory_id` (held for a person to confirm) |
 | `session.started`, `session.updated`, `session.completed` | optional `objective`, `summary` |
-| `turn.started`, `turn.completed`, `turn.failed` | optional `prompt`, `outcome`, `error`, `files` |
+| `turn.started`, `turn.completed`, `turn.failed` | optional `prompt`, `outcome`, `error`, `files`, `branch` (the git branch you worked on) |
 | `spec.created` | `title`, `body` |
 | `spec.updated` | `body`, `based_on_revision`; `references.spec_id` |
 | `plan.created` | `title`, `body`; `references.spec_id` |

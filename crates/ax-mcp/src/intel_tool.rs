@@ -842,6 +842,17 @@ pub async fn intel_call(
             let block = intel::format_resume(&resume, intel::RESUME_BUDGET_CHARS * 2);
             Ok(json!({ "text": block, "block": block, "resume": resume }))
         }
+        "features" => {
+            // What each feature took, counted from the kept turns.
+            let limit = params.get("limit").and_then(Value::as_u64).unwrap_or(20).clamp(1, 200) as usize;
+            let at = root.to_path_buf();
+            let (list, coverage) = tokio::task::spawn_blocking(move || intel::features(&at))
+                .await
+                .map_err(|e| e.to_string())?;
+            let block = intel::format_features(&list, &coverage, limit);
+            let shown: Vec<&intel::FeatureCount> = list.iter().take(limit).collect();
+            Ok(json!({ "text": block, "features": shown, "coverage": coverage, "total": list.len() }))
+        }
         "proposals" => {
             let status = text(params, "status");
             let origin = text(params, "origin");

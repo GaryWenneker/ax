@@ -152,6 +152,10 @@ pub async fn run_intel(command: IntelCommands, json: bool) -> Result<(), String>
             }
             (args, true)
         }
+        C::Features { limit } => (
+            json!({ "action": "features", "limit": limit.unwrap_or(20) }),
+            false,
+        ),
         C::Proposals { status, origin } => (
             json!({ "action": "proposals", "status": status.unwrap_or_else(|| "pending".into()), "origin": origin.unwrap_or_default() }),
             false,
