@@ -49,7 +49,14 @@ async function shot(page: Page, name: string) {
 }
 
 async function fillConnection(page: Page, url: string, key: string, name = '') {
-  await page.getByLabel('Address').fill(url);
+  // The form fills in a server it finds on this computer while the field is empty. When that answer
+  // lands between the two steps of a fill (select, then insert), the field holds both addresses: fill
+  // until it holds this one. Seen in 1 of 10 runs on a Mac under load.
+  const address = page.getByLabel('Address');
+  await expect(async () => {
+    await address.fill(url);
+    await expect(address).toHaveValue(url, { timeout: 500 });
+  }).toPass();
   await page.getByRole('textbox', { name: 'API key' }).fill(key);
   await page.getByLabel(/^Name/).fill(name);
 }
@@ -333,7 +340,9 @@ test('F1-F3, modes: rules and skills are lists with details, switches and palett
   // The palette finds a skill by name and opens it.
   await page.keyboard.press('ControlOrMeta+k');
   const find = page.getByRole('combobox', { name: 'Search commands' }).or(page.getByLabel('Search commands'));
-  await find.fill(firstSkill);
+  // With the word "skill": a page can carry the name of a skill (the page Capture, the skill capture),
+  // and the palette lists the page first.
+  await find.fill(`${firstSkill} skill`);
   // Enter on the search field itself: in 3 of about 15 runs the key reached another element while the
   // palette stayed open with the skill selected (evidence/12/fix-batch.md, Part 2, FB-P5).
   await find.press('Enter');
