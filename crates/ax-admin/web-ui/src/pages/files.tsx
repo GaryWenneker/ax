@@ -7,7 +7,7 @@ import {
   FILES_TABLE_ARGS, ancestors, buildTree, fileIcon, fileSymbolsFrom, filesFrom, filterFiles, languageCounts, languageSlot, listRows, rowWindow, visibleRows,
   type FileListSort, type IndexedFile, type TreeRow,
 } from '../filesModel';
-import { bytes } from '../statsModel';
+import { bytes, indexAge, indexStatsFrom, type IndexAge } from '../statsModel';
 import { useModeAllows, useNavigation, usePersistentState, useQuery } from '../store/hooks';
 import CountUp from '../ui/CountUp';
 import Icon from '../ui/Icon';
@@ -28,6 +28,18 @@ const slotClass = (language: string) => {
   return slot < 0 ? 'env-c-none' : `env-c${slot}`;
 };
 
+const NO_ARGS = {};
+
+/** The times behind the index age on the strip: the check, and the newest file indexed. */
+function indexAgeTitle(age: IndexAge | null, newestFile: number | null): string | undefined {
+  const at = (ms: number) => new Date(ms).toLocaleString(UI_LOCALE);
+  const lines = [
+    age ? `${age.checked ? 'Last checked against the files' : 'Last change in the index'}: ${at(age.at)}` : null,
+    newestFile ? `Newest file indexed: ${at(newestFile)}` : null,
+  ].filter(Boolean);
+  return lines.length > 0 ? lines.join('\n') : undefined;
+}
+
 function LanguageDot({ language }: { language: string }) {
   return <span className={`env-lang-dot ${slotClass(language)}`} title={language} aria-hidden="true" />;
 }
@@ -37,6 +49,14 @@ export function FilesPage() {
   const showRaw = useModeAllows('hardcore');
   const query = useQuery('ax_files', FILES_TABLE_ARGS as Record<string, unknown>, { maxAgeMs: 15_000, refreshMs: 60_000 });
   const files = useMemo(() => (query.result ? filesFrom(query.result.structuredContent) : null), [query.result]);
+  // Same arguments as the Stats page, so both share one cached answer.
+  const status = useQuery('ax_status', NO_ARGS, { maxAgeMs: 10_000, refreshMs: 30_000 });
+  // When a sync last confirmed the index. The newest file's own index time stands
+  // still while nobody edits a file, and reads as a stale index.
+  const checked = useMemo(() => {
+    const index = status.result ? indexStatsFrom(status.result.structuredContent) : null;
+    return index ? indexAge(index) : null;
+  }, [status.result]);
   const [filter, setFilter] = useState('');
   const [language, setLanguage] = useState('');
   const [openList, setOpenList] = usePersistentState<string[]>('files:open', []);
@@ -186,7 +206,11 @@ export function FilesPage() {
         <span className="stat"><span className="stat-value num">{compact(totals.symbols)}</span><span className="stat-label">symbols</span></span>
         <span className="stat"><span className="stat-value num">{bytes(totals.size)}</span><span className="stat-label">source</span></span>
         <span className={`stat${totals.issues ? ' stat--danger' : ''}`}><span className="stat-value num">{totals.issues}</span><span className="stat-label">with problems</span></span>
-        {totals.newest && <span className="stat"><span className="stat-label">indexed {ago(totals.newest)}</span></span>}
+        {(checked || totals.newest) && (
+          <span className="stat" data-testid="files-index-age" title={indexAgeTitle(checked, totals.newest)}>
+            <span className="stat-label">{checked ? `${checked.checked ? 'checked' : 'updated'} ${ago(checked.at)}` : `indexed ${ago(totals.newest)}`}</span>
+          </span>
+        )}
         {query.refreshing && <span className="stat-refresh"><span className="spinner" /> refreshing</span>}
       </div>
 

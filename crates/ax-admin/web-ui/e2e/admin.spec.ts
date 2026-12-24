@@ -2191,6 +2191,14 @@ test('index stats: Refresh now syncs, the pill says when the index was checked, 
   }
   await shot(page, 'index-stats-refresh');
   expect(await callCount(page, 'ax_sync')).toBe(syncsBefore + 1);
+  // Files and the Overview give that same check as the age of the index, not the
+  // time the newest file was indexed: that one stands still while nobody edits.
+  await page.goto('/#/code/files');
+  const age = visible(page).getByTestId('files-index-age');
+  await expect(age).toHaveText(/^checked (just now|\d+ min ago)$/i);
+  await expect(age).toHaveAttribute('title', /Last checked against the files: .+\nNewest file indexed: /);
+  await page.goto('/#/overview');
+  await expect(visible(page).getByText(/Index checked (just now|\d+ min ago)\./)).toBeVisible();
 });
 
 test('A7: removing connections deletes them, another one becomes active, and the last removal returns to the connect screen', async ({ page }) => {

@@ -9,7 +9,7 @@ The Overview is the page AX Admin opens on. It shows the health of every pillar 
 
 ## What the cards show
 
-Policy, specs, orchestration, code, memory, activity and the environment each get a card. A number links to the page behind it, so a red count of failed runs opens Runs, filtered.
+Policy, specs, orchestration, code, memory, activity and the environment each get a card. A number links to the page behind it, so a red count of failed runs opens Runs, filtered. The line under the title says when the index was last checked against the files on disk ("Index checked 2 min ago."), the same time the pill on [Stats](/admin/activity-stats/) gives. A sync that finds nothing to change still counts as a check. It says "Index updated" when a change was written after the last check.
 
 ![The Overview page with one card per pillar](/screenshots/ax-admin-page-overview.png)
 

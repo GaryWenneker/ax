@@ -9,7 +9,7 @@ Activity > Stats (Pro mode) shows the index on one screen. It needs `ax_status` 
 
 ## The index
 
-Files, symbols, lines, database size and unresolved references; languages, symbols by kind, links by kind, coverage and caches. **Refresh now** syncs the index.
+Files, symbols, lines, database size and unresolved references; languages, symbols by kind, links by kind, coverage and caches. **Refresh now** syncs the index. The pill next to it says when the index was last checked against the files on disk, also when that check changed nothing; [Files](/admin/code-files/) and the [Overview](/admin/overview/) give the same time.
 
 ![The Stats page](/screenshots/ax-admin-page-activity-stats.png)
 

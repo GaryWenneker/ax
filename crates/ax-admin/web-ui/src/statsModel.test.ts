@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { bytes, cacheStatusFrom, freshness, indexStatsFrom, lastKnownCurrent, outcomeLine, rowsFrom, runOutcomeFrom, toMillis, topRows } from './statsModel.ts';
+import { bytes, cacheStatusFrom, freshness, indexAge, indexStatsFrom, lastKnownCurrent, outcomeLine, rowsFrom, runOutcomeFrom, toMillis, topRows } from './statsModel.ts';
 
 test('ax_status reads the nested stats, pending files, policy and integrity', () => {
   const s = indexStatsFrom({
@@ -94,4 +94,22 @@ test('an index a sync just confirmed is fresh, however old its last change', () 
   const old = indexStatsFrom({ stats: { nodeCount: 1, edgeCount: 1, fileCount: 1, lastUpdated: twoDaysAgo } });
   assert.equal(old?.lastChecked, null);
   assert.equal(freshness(old ? lastKnownCurrent(old) : null, now), 'stale');
+});
+
+test('the index age a page shows is the last check, not the last file indexed', () => {
+  const now = 1_800_000_000_000;
+  const threeDaysAgo = now - 3 * 86_400_000;
+  // ax_status of a checkout nobody edited: the newest file was indexed days ago,
+  // a document was rewritten two hours ago, and a sync confirmed it a minute ago.
+  const s = indexStatsFrom({ lastIndexedAt: threeDaysAgo, stats: { nodeCount: 1, edgeCount: 1, fileCount: 1, lastUpdated: now - 7_200_000, lastChecked: now - 60_000 } });
+  assert.deepEqual(s ? indexAge(s) : null, { at: now - 60_000, checked: true });
+  // A change written after the last check is the newer fact: "updated", not "checked".
+  const written = indexStatsFrom({ stats: { nodeCount: 1, edgeCount: 1, fileCount: 1, lastUpdated: now - 30_000, lastChecked: now - 60_000 } });
+  assert.deepEqual(written ? indexAge(written) : null, { at: now - 30_000, checked: false });
+  // A server too old to report the check: the last change, or the newest file when that is all it gives.
+  const old = indexStatsFrom({ lastIndexedAt: threeDaysAgo, stats: { nodeCount: 1, edgeCount: 1, fileCount: 1 } });
+  assert.deepEqual(old ? indexAge(old) : null, { at: threeDaysAgo, checked: false });
+  // Never indexed: no age at all.
+  assert.equal(indexAge({ lastUpdated: null, lastChecked: null }), null);
+  assert.equal(indexAge({ lastUpdated: 0, lastChecked: 0 }), null);
 });
