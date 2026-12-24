@@ -10340,7 +10340,9 @@ async fn node(ax: &mut Ax, params: Value) -> Result<Value, String> {
     let text = if signature_only {
         format_node_signatures(&result)
     } else {
-        format_explore_text(&result).replacen("# Explore:", "# Node:", 1)
+        let mut text = format_explore_text(&result).replacen("# Explore:", "# Node:", 1);
+        text.push_str(&symbol_histories(ax.project_root(), &result));
+        text
     };
     let nodes: Vec<&ax_types::Node> = result.entries.iter().map(|e| &e.node).collect();
     Ok(json!({
@@ -10351,6 +10353,42 @@ async fn node(ax: &mut Ax, params: Value) -> Result<Value, String> {
         "entries": result.entries,
         "nodes": nodes,
     }))
+}
+
+/// For a project that keeps edits (`history.actions` is `edits`): under each
+/// symbol, the turns whose edits wrote lines it still holds. The symbol's
+/// lines are read from the file as it is now.
+fn symbol_histories(root: &Path, result: &ax_types::ExploreResult) -> String {
+    use ax_memory::intel::actions;
+    if actions::mode(root) != actions::Mode::Edits {
+        return String::new();
+    }
+    let mut out = String::new();
+    for entry in result.entries.iter().take(3) {
+        let node = &entry.node;
+        let from = usize::try_from(node.start_line.max(1)).unwrap_or(1) - 1;
+        let to = usize::try_from(node.end_line).unwrap_or(0).max(from + 1);
+        let source = std::fs::read_to_string(root.join(&node.file_path))
+            .ok()
+            .map(|file| {
+                file.lines()
+                    .skip(from)
+                    .take(to - from)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .or_else(|| entry.source.clone());
+        let Some(source) = source else {
+            continue;
+        };
+        if let Some(history) = actions::symbol_history(root, &node.file_path, &source, 5) {
+            out.push_str(&format!(
+                "\n\n## Changed by: {}\n{history}",
+                node.qualified_name
+            ));
+        }
+    }
+    out
 }
 
 /// A fully qualified name or node id asks for one symbol; drop the fuzzy neighbours.

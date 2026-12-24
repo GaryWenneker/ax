@@ -1123,6 +1123,18 @@ async fn import_session(
             return Ok(None);
         }
     }
+    // A project that keeps what turns did (`history.actions`) also gets the
+    // commands and edits of its Claude Code transcripts; each call once.
+    if let (Vendor::Claude, Placement::Project(root, _), false) =
+        (vendor, &placement, options.dry_run)
+    {
+        use ax_memory::intel::actions;
+        if actions::mode(root) != actions::Mode::Off {
+            if let Ok(text) = std::fs::read_to_string(&session.path) {
+                let _ = actions::record_claude_transcript(root, &text);
+            }
+        }
+    }
     let default_session = format!("{}{}", vendor.session_prefix(), session.external_id);
     let (new, known) = match &placement {
         Placement::Project(root, source_dir) => {

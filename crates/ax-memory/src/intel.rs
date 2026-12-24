@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 use crate::artifacts;
 use crate::project_notes;
 
+pub mod actions;
 pub(crate) mod checkout;
 pub mod handoff;
 pub mod rebuild;

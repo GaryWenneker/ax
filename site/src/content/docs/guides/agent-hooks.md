@@ -51,7 +51,7 @@ The hook subcommands are hidden: `ax --help` does not list them, because only an
 
 ![A turn recorded by the agent hooks](/screenshots/cli-chat-turn.png)
 
-**`ax turn-hook end`** (Copilot CLI `agentStop`, Cursor `stop`) and **`ax stop-hook`** (Claude Code `Stop`, `SubagentStop`). Closes the turn. When the turn changed files or made a commit, ax writes one `turn` memory with the request, the outcome and the files. The turn is kept for [project intelligence](/guides/project-intelligence/) (`.ax/intel/turns.jsonl`), and a rule you stated in the prompt is added to the topic notes with its source. In Claude Code the stop hook then does two more things:
+**`ax turn-hook end`** (Copilot CLI `agentStop`, Cursor `stop`) and **`ax stop-hook`** (Claude Code `Stop`, `SubagentStop`). Closes the turn. When the turn changed files or made a commit, ax writes one `turn` memory with the request, the outcome and the files. The turn is kept for [project intelligence](/guides/project-intelligence/) (`.ax/intel/turns.jsonl`), and a rule you stated in the prompt is added to the topic notes with its source. In a project whose setting `history.actions` is `commands` or `edits` (off by default), the Claude Code stop hook also reads the end of the transcript the hook names and keeps what the turn did: its build, test and version-control commands with their exit status, and with `edits` the text each edit replaced. In Claude Code the stop hook then does two more things:
 
 ![Everything stays in .ax/ in the project](/screenshots/cli-init-files.png)
 

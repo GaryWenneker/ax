@@ -1040,3 +1040,83 @@ fn a_hook_turn_matches_the_transcript_by_line_or_prefix_in_time() {
         "an empty summary is never judged"
     );
 }
+
+/// Two lines of a Claude Code transcript: a shell call and its result.
+fn shell_call(root: &Path, id: &str, command: &str, result: serde_json::Value) -> String {
+    let line = |kind: &str, content: serde_json::Value| {
+        serde_json::json!({
+            "type": kind, "sessionId": "s-1", "timestamp": "2026-12-01T10:30:00.000Z",
+            "cwd": root.display().to_string(), "gitBranch": "feature/ledger",
+            "message": { "content": content },
+        })
+        .to_string()
+    };
+    let mut result = result;
+    result["type"] = "tool_result".into();
+    result["tool_use_id"] = id.into();
+    format!(
+        "\n{}\n{}",
+        line(
+            "assistant",
+            serde_json::json!([{"type":"tool_use","id":id,"name":"Bash","input":{"command":command}}])
+        ),
+        line("user", serde_json::json!([result]))
+    )
+}
+
+#[tokio::test]
+async fn a_project_that_keeps_actions_gets_the_commands_of_its_claude_chats() {
+    use ax_memory::intel::actions;
+    let w = world().await;
+    let file = w.home.claude_projects.join("-work-app/s-1.jsonl");
+    let mut text = std::fs::read_to_string(&file).unwrap();
+    text.push_str(&shell_call(
+        &w.root,
+        "toolu_a",
+        "cargo test -p ledger",
+        serde_json::json!({"is_error": true, "content": "Exit code 101\nerror: test failed"}),
+    ));
+    text.push_str(&shell_call(
+        &w.root,
+        "toolu_b",
+        "git status --short",
+        serde_json::json!({"is_error": false, "content": ""}),
+    ));
+    write(&file, &text);
+    write(
+        &w.root.join("ax.json"),
+        r#"{"history":{"actions":"commands"}}"#,
+    );
+
+    // A dry run keeps nothing.
+    w.import(true).await;
+    assert!(actions::commands(&w.root).is_empty());
+
+    w.import(false).await;
+    let kept = actions::commands(&w.root);
+    assert_eq!(kept.len(), 2, "{kept:?}");
+    assert_eq!(kept[0].line, "cargo test -p ledger");
+    assert_eq!(
+        (kept[0].status, kept[0].exit),
+        (actions::Status::Failed, Some(101))
+    );
+    assert_eq!(kept[1].status, actions::Status::Passed);
+}
+
+#[tokio::test]
+async fn an_import_reads_no_tool_call_unless_the_project_asks() {
+    use ax_memory::intel::actions;
+    let w = world().await;
+    let file = w.home.claude_projects.join("-work-app/s-1.jsonl");
+    let mut text = std::fs::read_to_string(&file).unwrap();
+    text.push_str(&shell_call(
+        &w.root,
+        "toolu_a",
+        "cargo test -p ledger",
+        serde_json::json!({"is_error": false, "content": "ok"}),
+    ));
+    write(&file, &text);
+    w.import(false).await;
+    assert!(actions::commands(&w.root).is_empty());
+    assert!(!w.root.join(".ax/intel/commands.jsonl").exists());
+}
