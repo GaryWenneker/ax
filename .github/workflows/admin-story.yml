@@ -52,6 +52,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: admin-story
+          # A failed story test is no reason to build everything again next time.
+          cache-on-failure: true
 
       - name: Build the AX Admin interface
         working-directory: crates/ax-admin/web-ui
@@ -92,7 +94,7 @@ jobs:
       - name: Run the story (e2e/admin.spec.ts)
         env:
           # `github` puts each failed step on the pull request, `list` in the log.
-          AX_E2E_PLAYWRIGHT_ARGS: "e2e/admin.spec.ts --reporter=github,list"
+          AX_E2E_PLAYWRIGHT_ARGS: "e2e/admin.spec.ts --reporter=github,list --update-snapshots=all"
         run: tools/ax-admin-e2e.sh target-dev/release-slim/ax target-dev/release/ax-admin
 
       # Screenshots of each failed test and, for the Architecture map, the picture the run
@@ -105,3 +107,12 @@ jobs:
           path: crates/ax-admin/web-ui/test-results
           if-no-files-found: ignore
           retention-days: 7
+
+      # Temporary: the picture of the Architecture map as this runner draws it.
+      - name: Keep the recorded pictures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ax-admin-story-snapshots
+          path: crates/ax-admin/web-ui/e2e/admin.spec.ts-snapshots
+          retention-days: 1

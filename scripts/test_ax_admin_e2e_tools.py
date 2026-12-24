@@ -22,7 +22,7 @@ SYSTEM_PATH = "/usr/local/bin:/usr/bin:/bin"
 
 FAKE_AX = """#!/bin/sh
 case "$1" in
-  init) mkdir -p .ax && : > .ax/ax.db ;;
+  init) mkdir -p .ax && : > .ax/ax.db; echo "${AX_INIT_IDES-unset}" >> "$CAPTURE.ides" ;;
   index) ;;
   spec-*) echo '{"ok":true}' ;;
   mcp) cp "$5" "$CAPTURE"; echo "listening on http://127.0.0.1:1" ;;
@@ -68,6 +68,8 @@ class MinimalImageTest(unittest.TestCase):
             self.assertEqual(hashes["admin"], sha(keys["alpha (admin)"]))
             self.assertEqual(hashes["beta"], sha(keys["beta (context)"]))
             self.assertEqual(len(set(keys.values())), 3)
+            # Both projects are initialized with a named IDE, not with the IDEs of this computer.
+            self.assertEqual(Path(f"{capture}.ides").read_text().split(), ["claude", "claude"])
 
 
 if __name__ == "__main__":
