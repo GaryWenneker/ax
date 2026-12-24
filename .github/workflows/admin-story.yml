@@ -1,0 +1,112 @@
+# Runs the AX Admin browser story (tools/ax-admin-e2e.sh) on every pull request that changes
+# AX Admin, the remote server or the headless ax: a real headless ax serves two throwaway
+# projects, a real ax-admin connects to it, and Chrome walks through e2e/admin.spec.ts.
+# The run on main keeps the build cache that pull requests start from.
+name: AX Admin story
+
+on:
+  pull_request:
+    paths:
+      - "crates/ax-admin/**"
+      - "crates/ax-mcp/**"
+      - "crates/ax-cli/**"
+      - "tools/ax-admin-e2e.sh"
+      - ".github/workflows/admin-story.yml"
+  push:
+    branches: [main]
+    paths:
+      - "crates/ax-admin/**"
+      - "crates/ax-mcp/**"
+      - "crates/ax-cli/**"
+      - "tools/ax-admin-e2e.sh"
+      - ".github/workflows/admin-story.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: admin-story-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  story:
+    name: ax-admin-story
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: crates/ax-admin/web-ui/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: admin-story
+          # .cargo/config.toml builds into target-dev; without this the cache keeps the
+          # empty `target` and every run compiles each dependency again.
+          workspaces: ". -> target-dev"
+          # A failed story test is no reason to build everything again next time.
+          cache-on-failure: true
+
+      - name: Build the AX Admin interface
+        working-directory: crates/ax-admin/web-ui
+        run: |
+          npm ci
+          npm run build
+
+      # The features and the profile of the released headless ax (slim/build.sh). Only the
+      # whole-program optimisation is left out: it takes most of the build time, cannot be
+      # cached, and changes nothing the story looks at.
+      - name: Build the headless ax
+        env:
+          CARGO_PROFILE_RELEASE_SLIM_LTO: "off"
+          CARGO_PROFILE_RELEASE_SLIM_CODEGEN_UNITS: "16"
+        run: |
+          cargo build --locked -p ax-cli --no-default-features \
+            --features "minimal-grammars mimalloc replication orchestration admin semantic answer" \
+            --profile release-slim
+          # .cargo/config.toml builds into target-dev.
+          target-dev/release-slim/ax version | tee version.txt
+          grep -q "(headless)$" version.txt
+
+      - name: Build ax-admin with the interface built above
+        env:
+          AX_SKIP_WEB_BUILD: "1"
+        run: |
+          cargo build --locked --release -p ax-admin --features embed-ui
+          target-dev/release/ax-admin --version
+
+      # The story drives Google Chrome (the `chrome` channel in playwright.config.ts). The
+      # runner image has it; Playwright installs it where it is missing.
+      - name: Google Chrome for Playwright
+        working-directory: crates/ax-admin/web-ui
+        run: |
+          command -v google-chrome >/dev/null || npx playwright install --with-deps chrome
+          google-chrome --version
+
+      - name: Run the story (e2e/admin.spec.ts)
+        env:
+          # `github` puts each failed step on the pull request, `list` in the log.
+          AX_E2E_PLAYWRIGHT_ARGS: "e2e/admin.spec.ts --reporter=github,list"
+        run: tools/ax-admin-e2e.sh target-dev/release-slim/ax target-dev/release/ax-admin
+
+      # Screenshots of each failed test and, for the Architecture map, the picture the run
+      # made beside the recorded one.
+      - name: Keep the test results of a failed run
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ax-admin-story-test-results
+          path: crates/ax-admin/web-ui/test-results
+          if-no-files-found: ignore
+          retention-days: 7
