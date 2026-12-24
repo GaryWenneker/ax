@@ -1,23 +1,37 @@
 # Runs the AX Admin browser story (tools/ax-admin-e2e.sh) on every pull request that changes
-# AX Admin, the remote server or the headless ax: a real headless ax serves two throwaway
-# projects, a real ax-admin connects to it, and Chrome walks through e2e/admin.spec.ts.
+# what the story runs: a real headless ax serves two throwaway projects, a real ax-admin
+# connects to it, and Chrome walks through e2e/admin.spec.ts.
+# The paths are every crate the two programs are built from (`cargo tree` of the headless ax
+# and of ax-admin: 36 of the 40 crates), not only the three the story talks to. The first run
+# on Linux found its fault in ax-sync, which a list of three left out. A new crate is in by
+# default; the four left out below are in neither program.
 # The run on main keeps the build cache that pull requests start from.
 name: AX Admin story
 
 on:
   pull_request:
     paths:
-      - "crates/ax-admin/**"
-      - "crates/ax-mcp/**"
-      - "crates/ax-cli/**"
+      - "crates/**"
+      - "!crates/ax-web/**"
+      - "!crates/ax-desktop-client/**"
+      - "!crates/ax-smoke-tests/**"
+      - "!crates/ratatouille/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".cargo/**"
       - "tools/ax-admin-e2e.sh"
       - ".github/workflows/admin-story.yml"
   push:
     branches: [main]
     paths:
-      - "crates/ax-admin/**"
-      - "crates/ax-mcp/**"
-      - "crates/ax-cli/**"
+      - "crates/**"
+      - "!crates/ax-web/**"
+      - "!crates/ax-desktop-client/**"
+      - "!crates/ax-smoke-tests/**"
+      - "!crates/ratatouille/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".cargo/**"
       - "tools/ax-admin-e2e.sh"
       - ".github/workflows/admin-story.yml"
   workflow_dispatch:
