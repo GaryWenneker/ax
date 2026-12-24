@@ -4558,14 +4558,17 @@ mod tests {
         );
         assert_eq!((s.file_count, s.commit_count), (2, 1));
         let text = format_resume(&resume, RESUME_BUDGET_CHARS);
-        let expected = "- 1970-04-11 session \"deps work\" (deps), 2 turn(s), on branch fix/parser\n  \
+        let expected = format!(
+            "- {} session \"deps work\" (deps), 2 turn(s), on branch fix/parser\n  \
             Stopped at (turn 8, from Coordinator, no outcome kept): \"Wait for the check on Thursday, then merge PR 14 and close PR 12.\"\n  \
             Before that it ended (turn 7): PR 12 is not merged: the lockfile clashes with the pin. **Open:** PR 14 waits for the weekly check.\n  \
             The person asked last: \"Merge the dependency updates\"\n  \
             Commits: a1b2c3d4 Bump the parser with its exact pin\n  \
             Changed 2 file(s): Cargo.lock, crates/ax-plugins/Cargo.toml\n\
-            The last turns of one session in full: ax_intel action=resume sessionId=<id>";
-        assert!(text.contains(expected), "{text}");
+            The last turns of one session in full: ax_intel action=resume sessionId=<id>",
+            day_of(now - 1000)
+        );
+        assert!(text.contains(&expected), "{text}");
     }
 
     #[test]
@@ -4977,9 +4980,10 @@ mod tests {
         );
         let text = format_resume(&resume, RESUME_BUDGET_CHARS);
         assert!(
-            text.contains(
-                "  Ended (turn 1): The legend is fixed.\n  The person asked last: \"Fix the legend\"\nSessions whose turns kept no outcome; what they were asked last:\n- 1970-04-11 session \"quiet work\" (quiet), 2 turn(s), this branch: stopped at (turn 2) \"And the scale must start at zero\"\nThe last turns of one session in full:"
-            ),
+            text.contains(&format!(
+                "  Ended (turn 1): The legend is fixed.\n  The person asked last: \"Fix the legend\"\nSessions whose turns kept no outcome; what they were asked last:\n- {} session \"quiet work\" (quiet), 2 turn(s), this branch: stopped at (turn 2) \"And the scale must start at zero\"\nThe last turns of one session in full:",
+                day_of(now - 10)
+            )),
             "{text}"
         );
         assert!(text.chars().count() <= RESUME_BUDGET_CHARS + RESUME_QUIET_CHARS);
@@ -5243,7 +5247,7 @@ mod tests {
         );
         let text = format_features(&list, &coverage, 20);
         assert!(
-            text.starts_with("3 of 5 kept turn(s) belong to a feature (60.0%): 2 name their branch, 1 got it from a commit a pull request merged. 1 more made a commit that no merge commit brought in.\n0 turn(s) are bound to a spec (0.0%), 0 spec(s) in all; 0 of them were kept before turns were bound and are told now. 0 of 3 session(s) have a bound turn, 0 of them on more than one spec.\n0 of 1 feature(s) are counted over their whole course (0.0%): every turn of theirs named its branch.\n- feat/ledger (pull request 7): 3 turn(s), 2 asked by the person, 0 correction(s), 2 session(s), 1 commit(s), 1 file(s), 1970-04-08 to 1970-04-10; 1 turn(s) placed by their commits"),
+            text.starts_with(&format!("3 of 5 kept turn(s) belong to a feature (60.0%): 2 name their branch, 1 got it from a commit a pull request merged. 1 more made a commit that no merge commit brought in.\n0 turn(s) are bound to a spec (0.0%), 0 spec(s) in all; 0 of them were kept before turns were bound and are told now. 0 of 3 session(s) have a bound turn, 0 of them on more than one spec.\n0 of 1 feature(s) are counted over their whole course (0.0%): every turn of theirs named its branch.\n- feat/ledger (pull request 7): 3 turn(s), 2 asked by the person, 0 correction(s), 2 session(s), 1 commit(s), 1 file(s), {} to {}; 1 turn(s) placed by their commits", day_of(now - 3 * DAY), day_of(now - DAY + 1))),
             "{text}"
         );
     }
