@@ -35,9 +35,13 @@ use crate::subject::{
 };
 
 /// Characters the block may use.
-pub const ASKED_BUDGET_CHARS: usize = 1_100;
-/// Requests the block gives at most, one per chat.
+pub const ASKED_BUDGET_CHARS: usize = 1_500;
+/// Requests the block gives in full at most, one per chat.
 pub const ASKED_ITEMS: usize = 3;
+/// Requests it names beside those as possibly alike: the request only.
+pub const MAYBE_ITEMS: usize = 3;
+/// Characters of a request that is named as possibly alike.
+const MAYBE_CHARS: usize = 110;
 /// How alike a request is at least: the geometric mean of the share of the
 /// prompt its words carry and the share of the request they are. Words tell
 /// little below this: on the owner's own first prompts a third of the
@@ -45,6 +49,18 @@ pub const ASKED_ITEMS: usize = 3;
 /// (14 of 26) and nine in ten at 0.5 (9 of 10; on the other set 2 of 3).
 /// Recall lab, 2026-12-23.
 const LIKE: f64 = 0.5;
+/// From here a request is named as possibly alike, in one short line with
+/// the request only: between 0.4 and 0.5 one in four was about the same thing
+/// on first prompts of real chats (6 of 25), half on later prompts (15 of 31).
+/// Too few to spend an answer on and enough to name, as the agent that reads
+/// the line can tell and read the one that fits (recall lab, 2026-12-24).
+const LIKE_MAYBE: f64 = 0.4;
+/// The lowest likeness any reader uses: from here a request counts for a
+/// session that also worked on the subject the prompt names
+/// ([`crate::subject::rank_alike`]). The two together told related work in 12
+/// of 15 judged cases (4 of 10 on older prompts no rule was built on); alone,
+/// whatever its session, such a request did in one of five (2026-12-24).
+pub const LIKE_SUBJECT: f64 = 0.25;
 /// Words of a request that are read, function words not counted.
 const HEAD_WORDS: usize = 60;
 /// Words a request shares with the prompt at least.
@@ -234,6 +250,14 @@ pub struct Asked {
     pub shared: Vec<String>,
 }
 
+impl Asked {
+    /// Alike enough to give with how it ended; below that it is named as
+    /// possibly alike ([`LIKE`], [`LIKE_MAYBE`]).
+    pub fn sure(&self) -> bool {
+        self.like >= LIKE
+    }
+}
+
 /// A prompt as its words, each with what it weighs in the kept turns.
 #[derive(Debug, Clone)]
 pub struct Question {
@@ -244,6 +268,9 @@ pub struct Question {
     rows: HashMap<String, Vec<i64>>,
     /// A word weighs this or more when at most [`RARE_SHARE`] of the turns hold it.
     rare: f64,
+    /// The fixed sentences of the prompt, each as the words it starts with: a
+    /// request that holds one is weighed without it.
+    fixed: Vec<String>,
 }
 
 async fn kept_turns(pool: &SqlitePool) -> Result<i64, AxError> {
@@ -285,14 +312,86 @@ async fn asked_with(pool: &SqlitePool, stem: &str) -> Result<i64, AxError> {
     .map_err(db_err)
 }
 
+/// Words a sentence has at least to be looked up as a fixed text.
+const FIXED_WORDS: usize = 5;
+/// Words of a sentence that are looked up, from its start.
+const FIXED_PHRASE_WORDS: usize = 12;
+/// Other chats that hold a sentence word for word and make it a fixed text.
+const FIXED_CHATS: i64 = 3;
+/// Sentences of a prompt that are looked up at most.
+const FIXED_SENTENCES: usize = 8;
+
+/// The words a sentence starts with, as they are looked up; `None` for a
+/// sentence too short to be a fixed text.
+fn phrase_of(sentence: &str) -> Option<String> {
+    let tokens: Vec<String> = sentence
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    (tokens.len() >= FIXED_WORDS).then(|| {
+        tokens
+            .iter()
+            .take(FIXED_PHRASE_WORDS)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" ")
+    })
+}
+
+/// `text` without the sentences that start with one of `fixed`.
+fn without_sentences(text: &str, fixed: &[String]) -> String {
+    spoken(text)
+        .split_inclusive(['.', '!', '?', '\n'])
+        .filter(|sentence| phrase_of(sentence).is_none_or(|p| !fixed.contains(&p)))
+        .collect()
+}
+
+/// The prompt without its fixed sentences, and those sentences as the words
+/// they start with. A sentence of five words or more that three chats hold
+/// word for word is a fixed text: what a host puts around a plan
+/// ("Implement the plan as specified, …"), a standing instruction. Two
+/// requests that share it are not alike for it: four of the fourteen
+/// unrelated requests the section gave for later prompts of real sessions
+/// shared only such sentences, each held by seven or eight earlier chats
+/// (recall lab, 2026-12-24).
+async fn without_fixed_sentences(pool: &SqlitePool, prompt: &str) -> (String, Vec<String>) {
+    let text = spoken(prompt);
+    let mut out = String::with_capacity(text.len());
+    let mut fixed = Vec::new();
+    let mut looked = 0;
+    for sentence in text.split_inclusive(['.', '!', '?', '\n']) {
+        if let Some(phrase) = phrase_of(sentence).filter(|_| looked < FIXED_SENTENCES) {
+            looked += 1;
+            let chats: i64 = sqlx::query_scalar(
+                "SELECT count(DISTINCT COALESCE(NULLIF(m.session_id, ''), m.id)) FROM memories m
+                 WHERE m.kind = 'turn' AND COALESCE(m.enabled, 1) = 1
+                   AND m.rowid IN (SELECT rowid FROM memories_turns_fts WHERE memories_turns_fts MATCH ?1)",
+            )
+            .bind(format!("{{title body}} : \"{phrase}\""))
+            .fetch_one(pool)
+            .await
+            .unwrap_or(0);
+            if chats >= FIXED_CHATS {
+                fixed.push(phrase);
+                continue;
+            }
+        }
+        out.push_str(sentence);
+    }
+    (out, fixed)
+}
+
 /// `prompt` as a question to the history. `None` when there is nothing to go
-/// on: a reply ("ja, doe maar"), fewer than three words the kept turns hold,
-/// or a history too short for a word's rarity to mean anything.
+/// on: a reply ("ja, doe maar"), fewer than three words the kept turns hold
+/// once its fixed sentences are left out, or a history too short for a word's
+/// rarity to mean anything.
 pub async fn question(pool: &SqlitePool, prompt: &str) -> Result<Option<Question>, AxError> {
     if crate::intel::is_reply(prompt) {
         return Ok(None);
     }
-    let asked = words(prompt);
+    let (prompt, fixed) = without_fixed_sentences(pool, prompt).await;
+    let asked = words(&prompt);
     if asked.len() < MIN_PROMPT_WORDS {
         return Ok(None);
     }
@@ -307,6 +406,7 @@ pub async fn question(pool: &SqlitePool, prompt: &str) -> Result<Option<Question
         total: 0.0,
         rows: HashMap::new(),
         rare: weight((turns as f64 * RARE_SHARE).max(1.0)),
+        fixed,
     };
     for word in asked {
         // A word no request line holds cannot be weighed; one most hold says nothing.
@@ -330,7 +430,11 @@ impl Question {
     /// How alike `request` is to the prompt and the words they share. `None`
     /// when it is not alike enough (see the module text).
     pub fn like(&self, request: &str) -> Option<(f64, Vec<String>)> {
-        let theirs = words(request);
+        let theirs = if self.fixed.is_empty() {
+            words(request)
+        } else {
+            words(&without_sentences(request, &self.fixed))
+        };
         if theirs.len() < MIN_REQUEST_WORDS {
             return None;
         }
@@ -345,7 +449,7 @@ impl Question {
         let carried: f64 = shared.iter().map(|(_, w)| w).sum::<f64>() / self.total;
         let part = shared.len() as f64 / theirs.len() as f64;
         let like = (carried * part).sqrt();
-        (like >= LIKE).then(|| (like, shared.iter().map(|(w, _)| w.clone()).collect()))
+        (like >= LIKE_SUBJECT).then(|| (like, shared.iter().map(|(w, _)| w.clone()).collect()))
     }
 
     /// The words to look up in another store: the rarest ones, as they are
@@ -453,13 +557,17 @@ pub fn pick(
         let key = request_key(&a.request);
         key.is_empty() || !kept_requests.contains(&key)
     }));
+    // Less alike than this counts only with a subject ([`LIKE_SUBJECT`]).
+    all.retain(|a| a.like >= LIKE_MAYBE);
     all.sort_by(|a, b| b.like.total_cmp(&a.like).then(b.at_ms.cmp(&a.at_ms)));
     let mut seen: HashSet<String> = HashSet::new();
     let mut asked: HashSet<String> = HashSet::new();
-    let mut out = Vec::new();
+    let mut out: Vec<Asked> = Vec::new();
+    let mut maybe = 0;
     for item in all {
-        if out.len() == limit {
-            break;
+        // The most alike in full, then up to [`MAYBE_ITEMS`] as possibly alike.
+        if (item.sure() && out.len() == limit) || (!item.sure() && maybe == MAYBE_ITEMS) {
+            continue;
         }
         // The same request sent to three chats is one thing asked before.
         let request = request_key(&item.request);
@@ -473,6 +581,7 @@ pub fn pick(
         if !request.is_empty() {
             asked.insert(request);
         }
+        maybe += usize::from(!item.sure());
         out.push(item);
     }
     out
@@ -495,7 +604,22 @@ pub fn format_asked(items: &[Asked], budget: usize) -> String {
     if items.is_empty() {
         return String::new();
     }
-    let head = "Asked before in other chats (the requests most like this prompt, from every kept turn and recorded chat):\n";
+    // The ones that are possibly alike: a line each, the request only.
+    let mut pointers = String::new();
+    for item in items.iter().filter(|i| !i.sure()) {
+        let mut line = format!(
+            "- {}, {}: \"{}\".",
+            day_of(item.at_ms),
+            name_of(item),
+            clip(&item.request, MAYBE_CHARS)
+        );
+        if !item.chat {
+            line.push_str(&format!(" Turn: {}.", item.id));
+        }
+        pointers.push_str(&line);
+        pointers.push('\n');
+    }
+    let sure: Vec<&Asked> = items.iter().filter(|i| i.sure()).collect();
     let chats = items.iter().any(|i| i.chat);
     let foot = format!(
         "A turn in full: ax_recall id=<turn>.{}",
@@ -505,6 +629,18 @@ pub fn format_asked(items: &[Asked], budget: usize) -> String {
             " A session: ax_history fromSession=<session>."
         }
     );
+    if sure.is_empty() {
+        return format!(
+            "Possibly asked before in other chats (requests that read somewhat like this prompt, from every kept turn and recorded chat; the request only):\n{pointers}{foot}"
+        );
+    }
+    if !pointers.is_empty() {
+        pointers = format!("Possibly alike too (the request only):\n{pointers}");
+    }
+    let budget = budget.saturating_sub(pointers.chars().count());
+    let items: Vec<Asked> = sure.into_iter().cloned().collect();
+    let items = items.as_slice();
+    let head = "Asked before in other chats (the requests most like this prompt, from every kept turn and recorded chat):\n";
     let room = budget.saturating_sub(head.chars().count() + foot.chars().count());
     let share = room / items.len();
     let mut out = String::from(head);
@@ -531,6 +667,7 @@ pub fn format_asked(items: &[Asked], budget: usize) -> String {
         out.push_str(&line);
         out.push('\n');
     }
+    out.push_str(&pointers);
     out.push_str(&foot);
     out
 }
@@ -601,6 +738,18 @@ pub enum Begin {
         shown: BTreeSet<String>,
         aliases: Vec<String>,
     },
+}
+
+/// The other ids chat `session` is known by, as far as an earlier prompt of
+/// it showed them.
+pub fn known_aliases(root: &Path, session: &str) -> Vec<String> {
+    if session.is_empty() {
+        return Vec::new();
+    }
+    load_state(root)
+        .remove(session)
+        .map(|state| state.aliases.into_iter().collect())
+        .unwrap_or_default()
 }
 
 /// Where chat `session` stands for `prompt` (see [`Begin`]).
@@ -721,6 +870,7 @@ mod tests {
             total: weights.iter().map(|(_, n)| n).sum(),
             rows: HashMap::new(),
             rare: 3.0,
+            fixed: Vec::new(),
         }
     }
 
@@ -836,6 +986,107 @@ mod tests {
         assert!(text.contains("ax_history fromSession=<id>"));
         assert!(text.chars().count() <= ASKED_BUDGET_CHARS);
         assert_eq!(format_asked(&[], ASKED_BUDGET_CHARS), "");
+    }
+
+    #[test]
+    fn a_request_less_alike_is_named_with_its_request_only() {
+        let mut one = asked(
+            "s1",
+            "turn-a",
+            "de label printer drukt dubbele etiketten af",
+            0.6,
+            false,
+        );
+        one.outcome = "De wachtrij stuurde elke opdracht twee keer. Dat is hersteld.".into();
+        let mut two = asked(
+            "s2",
+            "turn-b",
+            "label printer wachtrij loopt vast na tien stuks",
+            0.45,
+            false,
+        );
+        two.outcome = "De wachtrij is geleegd.".into();
+        let three = asked(
+            "cur_s7",
+            "cur_s7#2",
+            "label printer geeft een foutmelding bij opstarten",
+            0.41,
+            true,
+        );
+        let text = format_asked(
+            &[one.clone(), two.clone(), three.clone()],
+            ASKED_BUDGET_CHARS,
+        );
+        // The most alike with how it ended; the less alike under it.
+        let (full, maybe) = text
+            .split_once("Possibly alike too (the request only):\n")
+            .unwrap_or_else(|| panic!("{text}"));
+        assert!(
+            full.contains("It ended: \"De wachtrij stuurde elke opdracht twee keer."),
+            "{full}"
+        );
+        assert!(
+            maybe.contains(
+                "session s2: \"label printer wachtrij loopt vast na tien stuks\". Turn: turn-b."
+            ),
+            "{maybe}"
+        );
+        assert!(
+            maybe.contains("chat cur_s7: \"label printer geeft een foutmelding bij opstarten\"."),
+            "{maybe}"
+        );
+        assert!(!text.contains("De wachtrij is geleegd."), "{text}");
+        assert!(text.chars().count() <= ASKED_BUDGET_CHARS);
+        // Nothing alike enough to give in full: the first line says so.
+        let text = format_asked(&[two, three], ASKED_BUDGET_CHARS);
+        assert!(
+            text.starts_with("Possibly asked before in other chats"),
+            "{text}"
+        );
+        assert!(!text.contains("It ended"), "{text}");
+    }
+
+    #[test]
+    fn the_less_alike_are_named_beside_the_most_alike_and_the_least_are_not() {
+        let likes = [0.7, 0.6, 0.55, 0.52, 0.48, 0.44, 0.42, 0.41, 0.3];
+        let kept: Vec<Asked> = likes
+            .iter()
+            .enumerate()
+            .map(|(i, like)| {
+                asked(
+                    &format!("s{i}"),
+                    &format!("turn-{i}"),
+                    &format!("label printer vraag nummer {i} over de wachtrij"),
+                    *like,
+                    false,
+                )
+            })
+            .collect();
+        let picked = pick(kept, Vec::new(), ASKED_ITEMS, &|_| false);
+        let ids: Vec<&str> = picked.iter().map(|a| a.id.as_str()).collect();
+        // Three in full, three named; the fourth of each is left, and a
+        // request this little alike counts only with a subject.
+        assert_eq!(
+            ids,
+            ["turn-0", "turn-1", "turn-2", "turn-4", "turn-5", "turn-6"]
+        );
+        assert_eq!(picked.iter().filter(|a| a.sure()).count(), 3);
+    }
+
+    #[test]
+    fn a_request_is_weighed_without_the_fixed_sentences_of_the_prompt() {
+        let fixed = "Voer het plan uit zoals het beschreven is.";
+        let mut q = question_of(&[("export", 5.0), ("factuur", 5.0), ("spreadsheet", 4.0)]);
+        q.fixed = vec![phrase_of(fixed).unwrap()];
+        let request = format!("{fixed} Maak de export van elke factuur naar een spreadsheet.");
+        let (like, _) = q.like(&request).expect("alike");
+        // The same request without the sentence is as alike.
+        let (bare, _) = q
+            .like("Maak de export van elke factuur naar een spreadsheet.")
+            .expect("alike");
+        assert!((like - bare).abs() < 1e-9, "{like} {bare}");
+        // A sentence of fewer than five words is never a fixed text.
+        assert!(phrase_of("Voer het plan uit.").is_none());
     }
 
     #[test]

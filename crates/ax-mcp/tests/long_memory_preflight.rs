@@ -129,18 +129,24 @@ async fn a_task_on_an_old_subject_gets_the_sessions_that_worked_on_it() {
     .await;
     let block = section(&text, "subject_history").unwrap_or_else(|| panic!("no section:\n{text}"));
     assert!(block.contains("Earlier work on \"obsidian\", from every kept turn: 7 turn(s) in 2 session(s) that worked on it"), "{block}");
+    // Where it was last worked on, with how it ended; the other session is
+    // named with what it asked, as nothing says it worked on what this prompt
+    // asks.
     assert!(
         block.contains("session sess-vault, 3 turn(s) on it"),
-        "{block}"
-    );
-    assert!(
-        block.contains("session sess-plan, 4 turn(s) on it"),
         "{block}"
     );
     assert!(
         block.contains("Open: the empty folder still shows a spinner."),
         "{block}"
     );
+    assert!(
+        block.contains(
+            "session sess-plan, 4 turn(s) on it: \"make a plan for a plugin that shows the notes in obsidian\"."
+        ),
+        "{block}"
+    );
+    assert_eq!(block.matches("It ended: ").count(), 1, "{block}");
 
     // A follow-up in the same chat names nothing and gets the next part.
     let text = preflight(
@@ -227,6 +233,142 @@ async fn a_task_like_an_earlier_request_gets_that_request_and_how_it_ended() {
     // Words that most requests hold tell nothing.
     let text = preflight(&mut engine, "chat-other", "change the page of the footer").await;
     assert!(section(&text, "asked_before").is_none(), "{text}");
+}
+
+/// Of the sessions that worked on the subject, the one that asked something
+/// like the task comes first, with that request and how it ended, and no
+/// section says it again; the one the subject was last worked on is named
+/// with what it asked.
+#[tokio::test]
+async fn a_session_that_asked_something_like_the_task_comes_first() {
+    isolate();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("lib.rs"), "pub fn plugin() {}\n").unwrap();
+    let ax = Ax::init(dir.path()).await.unwrap();
+    old_work(&ax, chrono::Utc::now().timestamp_millis()).await;
+    drop(ax);
+    let mut engine = McpEngine::with_project_root(dir.path().to_path_buf());
+
+    let text = preflight(
+        &mut engine,
+        "chat-new",
+        "make a new plan for the obsidian plugin",
+    )
+    .await;
+    let block = section(&text, "subject_history").unwrap_or_else(|| panic!("no section:\n{text}"));
+    let lines: Vec<&str> = block.lines().filter(|l| l.starts_with("- 20")).collect();
+    assert!(
+        lines[0].contains("session sess-plan, 4 turn(s) on it. Asked there, like this prompt: \"make a plan for a plugin that shows the notes in obsidian\". It ended: \"Step 3 of the plugin is done."),
+        "{block}"
+    );
+    assert!(lines[0].ends_with("Turn: turn-plan-3."), "{block}");
+    // The session the subject was last worked on asked nothing alike: it is
+    // named with what it asked and no more.
+    assert!(
+        lines[1].contains(
+            "session sess-vault, 3 turn(s) on it: \"show the notes of a folder in one list\"."
+        ),
+        "{block}"
+    );
+    assert_eq!(block.matches("It ended: ").count(), 1, "{block}");
+    assert!(
+        section(&text, "asked_before").is_none_or(|b| !b.contains("sess-plan")),
+        "{text}"
+    );
+}
+
+/// The prompt hook gives that page first, under the id the host gives the
+/// chat; the agent's own preflight of the same prompt then says neither the
+/// page nor one of its sessions again.
+#[tokio::test]
+async fn the_hook_gives_the_alike_session_and_the_preflight_does_not_repeat_it() {
+    isolate();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("lib.rs"), "pub fn plugin() {}\n").unwrap();
+    let ax = Ax::init(dir.path()).await.unwrap();
+    old_work(&ax, chrono::Utc::now().timestamp_millis()).await;
+    let prompt = "make a new plan for the obsidian plugin";
+    let hooked = ax_mcp::tools::hook_history(&ax, prompt, "host-chat", None).await;
+    let block = section(&hooked, "subject_history").unwrap_or_else(|| panic!("{hooked}"));
+    assert!(
+        block.contains("session sess-plan, 4 turn(s) on it. Asked there, like this prompt:"),
+        "{block}"
+    );
+    assert!(section(&hooked, "asked_before").is_none(), "{hooked}");
+    drop(ax);
+    let mut engine = McpEngine::with_project_root(dir.path().to_path_buf());
+    let text = preflight(&mut engine, "chat-new", prompt).await;
+    assert!(section(&text, "subject_history").is_none(), "{text}");
+    assert!(section(&text, "asked_before").is_none(), "{text}");
+}
+
+/// A question about a period in words ax does not know as a question about
+/// work gets the work of that period, without the chat that asks: its own
+/// question is no work of today, under whichever id the host recorded it.
+#[tokio::test]
+async fn an_open_question_about_a_period_gets_it_without_the_chat_that_asks() {
+    isolate();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("lib.rs"), "pub fn work() {}\n").unwrap();
+    let ax = Ax::init(dir.path()).await.unwrap();
+    let now = chrono::Utc::now().timestamp_millis();
+    let question = "wat heb ik vandaag allemaal uitgespookt?";
+    for (session, prompt, ago) in [
+        (
+            "axs-one",
+            "zet de export van de notities om naar een lijst per dag",
+            3_000,
+        ),
+        (
+            "axs-two",
+            "de zoekbalk van de notities moet ook op labels zoeken",
+            2_000,
+        ),
+        // The host's hook recorded the question a moment ago under its own id.
+        ("host-77", question, 500),
+    ] {
+        ax_usage::record_turn_start(
+            dir.path(),
+            ax_usage::TurnStart {
+                session_id: session.into(),
+                turn_id: format!("trn_{session}"),
+                prompt: prompt.into(),
+                source: "hook".into(),
+                started_at_ms: now - ago,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    }
+    drop(ax);
+    let mut engine = McpEngine::with_project_root(dir.path().to_path_buf());
+    let text = preflight(&mut engine, "chat-ask", question).await;
+    let block = text
+        .split("<ax_period_history>")
+        .nth(1)
+        .and_then(|rest| rest.split("</ax_period_history>").next())
+        .unwrap_or_else(|| panic!("no period block:\n{text}"));
+    assert!(
+        block.contains("zet de export van de notities om naar een lijst per dag"),
+        "{block}"
+    );
+    assert!(
+        block.contains("de zoekbalk van de notities moet ook op labels zoeken"),
+        "{block}"
+    );
+    assert!(block.contains("2 request(s) in 2 chat(s)"), "{block}");
+    assert!(!block.contains("uitgespookt"), "{block}");
+    assert!(!block.contains("host-77"), "{block}");
+
+    // A task that names a period is no question about it.
+    let text = preflight(
+        &mut engine,
+        "chat-task",
+        "maak de lijst van vandaag korter dan die van gisteren",
+    )
+    .await;
+    assert!(!text.contains("<ax_period_history>"), "{text}");
 }
 
 /// An agent that never calls preflight gets the subject through the prompt hook.

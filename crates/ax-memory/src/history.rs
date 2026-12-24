@@ -1486,6 +1486,34 @@ pub fn is_period_only(rest: &str) -> bool {
         .all(|w| FRAME_WORDS.contains(&w.as_str()))
 }
 
+/// Words a question about a period may hold beyond its frame words and still
+/// ask what happened in it.
+const OPEN_QUESTION_WORDS: usize = 2;
+
+/// Whether `text` asks what happened in the period it names, in words that
+/// are no frame words: "wat heb ik vorige week uitgespookt?", "welke dingen
+/// heb ik in november opgepakt?". It opens with what, which or where and
+/// says little else (`rest` is the text without its period). The list of
+/// frame words cannot hold every verb a person uses for work, and such a
+/// question got nothing. A task that names a period ("fix the bug of last
+/// week") and a question that asks why or when are none.
+pub fn is_open_period_question(text: &str, rest: &str) -> bool {
+    const OPENERS: &[&str] = &[
+        "wat", "welke", "welk", "waar", "waarmee", "waaraan", "what", "which", "where",
+    ];
+    let lower = text.trim_start().to_lowercase();
+    let first = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .find(|w| !w.is_empty())
+        .unwrap_or("");
+    OPENERS.contains(&first)
+        && significant_words(rest)
+            .iter()
+            .filter(|w| !FRAME_WORDS.contains(&w.as_str()))
+            .count()
+            <= OPEN_QUESTION_WORDS
+}
+
 #[cfg(test)]
 mod period_tests {
     use super::*;
@@ -1882,5 +1910,44 @@ mod period_tests {
         assert!(period_in_question("when did I add the footer", now).is_none());
         // "weekly" is no week.
         assert!(period_in_question("the weekly report", now).is_none());
+    }
+
+    #[test]
+    fn an_open_question_about_a_period_asks_for_all_of_it_in_any_words() {
+        let now = at(2026, 12, 11, 9);
+        let open = |text: &str| {
+            let (_, rest) = period_in_question(text, now).expect(text);
+            is_open_period_question(text, &rest)
+        };
+        // Verbs the frame words do not hold: these got no answer.
+        for question in [
+            "wat heb ik vorige week uitgespookt?",
+            "waar ben ik vorige week mee aan de slag geweest?",
+            "welke dingen heb ik in november opgepakt?",
+            "wat stond er vorige week op de planning?",
+            "what was I up to last month?",
+        ] {
+            assert!(open(question), "{question}");
+        }
+        // A task that names a period is no question about it.
+        for task in [
+            "fix de bug die we vorige week in de parser hebben gemaakt",
+            "zoals gisteren besproken: bouw de export",
+            "maak de lijst sneller dan vorige maand",
+        ] {
+            assert!(!open(task), "{task}");
+        }
+        // Why, when and how ask for something else than what was done.
+        for question in [
+            "waarom is de test van gisteren rood?",
+            "wanneer hebben we vorige week de release gedaan?",
+            "how did the import go last week?",
+        ] {
+            assert!(!open(question), "{question}");
+        }
+        // A question with a topic of its own is about that topic.
+        assert!(!open(
+            "wat hebben we vorige week aan de parser van de import voor facturen veranderd?"
+        ));
     }
 }

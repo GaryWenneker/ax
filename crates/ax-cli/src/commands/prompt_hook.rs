@@ -123,7 +123,14 @@ pub async fn run() -> Result<(), String> {
             .map_or(0, |d| d.as_millis() as i64);
         if ax_memory::period_in_question(&prompt, now).is_some() {
             if let Ok(ax) = ax_core::Ax::open(&root).await {
-                if let Some(period) = ax_mcp::tools::period_answer(&ax, &prompt, now).await {
+                if let Some(period) = ax_mcp::tools::period_answer(
+                    &ax,
+                    &prompt,
+                    hook_session.as_deref().unwrap_or_default(),
+                    now,
+                )
+                .await
+                {
                     out.push_str(&period);
                     out.push('\n');
                 }

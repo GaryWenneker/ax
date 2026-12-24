@@ -73,8 +73,8 @@ pub use fusion::{fuse_scores, should_abstain, why_from_hits, WhyRecalled, ABSTAI
 pub use history::{
     chat_of_body, continuation_turns, format_history, format_turn_history_block,
     format_turn_history_block_with_chats, format_when, history, history_entry, is_history_question,
-    is_period_only, named_period, parse_since, parse_until, period_in_question, period_since,
-    period_until, related_turns, HistoryEntry, HistoryQuery,
+    is_open_period_question, is_period_only, named_period, parse_since, parse_until,
+    period_in_question, period_since, period_until, related_turns, HistoryEntry, HistoryQuery,
 };
 pub use instruction_like::is_instruction_like;
 pub use lexicon::expand_token;

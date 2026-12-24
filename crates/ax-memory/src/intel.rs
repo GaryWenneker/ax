@@ -161,6 +161,8 @@ pub fn is_unlabelled_notification(request: &str) -> bool {
     let r = request.trim_start();
     r.starts_with("Background command \"")
         || r.starts_with("Briefly inform the user about the task result")
+        // What ax itself writes as the request of a turn it got no prompt of.
+        || (r.starts_with("Agent turn changed ") && r.trim_end().ends_with("file(s)"))
         || r.starts_with("[Subagent hand-back]")
         || r.starts_with("Permission granted for this exact command")
         || (r.starts_with("Agent \"")
@@ -3998,6 +4000,18 @@ mod tests {
         assert!(!relayed.is_notification());
         let own = record_turn(root, asked("chat-a", "2", "Fix the chart", 2_000)).unwrap();
         assert!(own.asked_by_person());
+        assert!(!own.is_notification());
+        // What ax writes as the request of a turn it got no prompt of is no
+        // request of the person; a request that only starts like it is.
+        let changed = record_turn(
+            root,
+            asked("chat-a", "3", "Agent turn changed 2 file(s)", 3_000),
+        )
+        .unwrap();
+        assert!(changed.is_notification());
+        assert!(!is_unlabelled_notification(
+            "Agent turn changed the header, check the file"
+        ));
         // A turn the person asked writes no speaker at all.
         let line = serde_json::to_string(&own).unwrap();
         assert!(!line.contains("speaker"), "{line}");

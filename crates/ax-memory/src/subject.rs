@@ -54,10 +54,17 @@ const WORKED_TURNS: usize = 3;
 /// handoff, a log), not a request: the longest request of the owner's first
 /// prompts said 55, the shortest document 327 (recall lab, 2026-12-23).
 const DOCUMENT_WORDS: usize = 120;
-/// Sessions the first page gives, each with what was asked and how it ended;
-/// a later page names up to twice as many in shorter lines. And the turns a
-/// page gives once the sessions are given.
+/// Sessions the first page names: in full, each with what was asked and how
+/// it ended, the ones that asked something like the prompt, or else the one
+/// the subject was last worked on; the others in one short line each, with
+/// what they asked. The first page gave three sessions in full whatever they
+/// asked: 16 of those 66 lines were about what the prompt asks, against 13
+/// of the 25 that are in full now (recall lab, 2026-12-24). A later page
+/// names up to twice as many in shorter lines. And the turns a page gives
+/// once the sessions are given.
 const SESSIONS_PER_PAGE: usize = 3;
+/// Characters of a line that names a session with what it asked.
+const POINTER_CHARS: usize = 170;
 const MORE_SESSIONS_PER_PAGE: usize = 6;
 const TURNS_PER_PAGE: usize = 5;
 /// A subject the chat named stays its subject for this many later prompts …
@@ -368,6 +375,22 @@ pub struct SubjectTurn {
     pub asked: bool,
 }
 
+/// A request of a session that reads like the prompt (see [`crate::asked`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlikeRequest {
+    /// How alike it is to the prompt, in thousandths.
+    pub like: u16,
+    /// The turn memory, or `<chat>#<entry>` for a request of a recorded chat.
+    pub id: String,
+    pub at_ms: i64,
+    pub request: String,
+    /// How that turn ended; empty when none is kept.
+    pub outcome: String,
+    /// A request of a recorded chat: no turn memory holds it.
+    pub chat: bool,
+}
+
 /// The turns of one chat on the subject, oldest first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -385,6 +408,10 @@ pub struct SubjectSession {
     /// the requests and answers that hold the subject, `ax_history
     /// fromSession=<key>` gives the chat.
     pub chat: bool,
+    /// The request of this session that reads most like the prompt, when one
+    /// does ([`rank_alike`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alike: Option<AlikeRequest>,
 }
 
 impl SubjectSession {
@@ -834,6 +861,7 @@ pub async fn history_with(
                 began: String::new(),
                 turns: Vec::new(),
                 chat: false,
+                alike: None,
             })
             .turns
             .push(turn);
@@ -970,6 +998,72 @@ pub async fn history_with(
     }))
 }
 
+/// Puts the sessions first that asked something like the prompt: `alike` are
+/// the requests of other chats that read like it ([`crate::asked`], from
+/// [`crate::asked::LIKE_SUBJECT`] on). Of 15 such requests on the first
+/// prompts of real chats, 12 were about what the prompt asks; the session
+/// the subject was last worked on, which came first whatever it asked,
+/// was in 6 of 16 cases (recall lab, 2026-12-24). The others keep their
+/// order.
+pub fn rank_alike(h: &mut SubjectHistory, alike: &[crate::asked::Asked]) {
+    use crate::asked::Asked;
+    let of_session = |s: &SubjectSession, a: &Asked| {
+        let key = a.key.strip_prefix("conv:").unwrap_or(&a.key);
+        let own = s.key.strip_prefix("conv:").unwrap_or(&s.key);
+        s.turns.iter().any(|t| t.id == a.id)
+            || a.key == s.key
+            || (!a.key.starts_with("day:") && bare_id(key) == bare_id(own))
+    };
+    // The requests of each session that read like the prompt, the most alike first.
+    let per: Vec<Vec<&Asked>> = h
+        .sessions
+        .iter()
+        .map(|s| {
+            let mut of: Vec<&Asked> = alike
+                .iter()
+                .filter(|a| a.like >= crate::asked::LIKE_SUBJECT && of_session(s, a))
+                .collect();
+            of.sort_by(|a, b| b.like.total_cmp(&a.like).then(b.at_ms.cmp(&a.at_ms)));
+            of
+        })
+        .collect();
+    // One request is one thing asked: the kept turn of a request and the
+    // recorded chat that holds the same request gave it twice (first prompts,
+    // 2026-12-24). The session with the most alike request takes it, a kept
+    // one before a chat; the other gives its next request, if it has one.
+    let mut order: Vec<usize> = (0..per.len()).filter(|i| !per[*i].is_empty()).collect();
+    order.sort_by(|a, b| {
+        per[*b][0]
+            .like
+            .total_cmp(&per[*a][0].like)
+            .then(h.sessions[*a].chat.cmp(&h.sessions[*b].chat))
+    });
+    let mut said: BTreeSet<String> = BTreeSet::new();
+    for s in &mut h.sessions {
+        s.alike = None;
+    }
+    for i in order {
+        let Some(a) = per[i].iter().find(|a| {
+            let key = request_key(&a.request);
+            key.is_empty() || !said.contains(&key)
+        }) else {
+            continue;
+        };
+        said.insert(request_key(&a.request));
+        h.sessions[i].alike = Some(AlikeRequest {
+            like: (a.like * 1000.0).round() as u16,
+            id: a.id.clone(),
+            at_ms: a.at_ms,
+            request: a.request.clone(),
+            outcome: a.outcome.clone(),
+            chat: a.chat,
+        });
+    }
+    // Stable: the sessions that asked nothing alike stay as they were.
+    h.sessions
+        .sort_by_key(|s| std::cmp::Reverse(s.alike.as_ref().map_or(0, |a| a.like)));
+}
+
 /// [`subject_of`] and [`history_of`] in one: what the history holds on what
 /// `prompt` names.
 pub async fn subject_history(
@@ -1032,7 +1126,76 @@ fn ended(s: &SubjectSession) -> Option<&SubjectTurn> {
     s.turns.iter().rev().find(|t| !t.outcome.trim().is_empty())
 }
 
+/// The line of a session that asked something like the prompt: that request
+/// and how its turn ended.
+fn alike_line(s: &SubjectSession, alike: &AlikeRequest, room: usize) -> String {
+    let head = format!(
+        "- {}, {}, {} turn(s) on it. ",
+        day_of(alike.at_ms),
+        name_of(s),
+        s.turns.len()
+    );
+    // A kept turn is read in full by its id; a chat's request by the id of
+    // its chat, in the line.
+    let tail = if alike.chat {
+        String::new()
+    } else {
+        format!(" Turn: {}.", alike.id)
+    };
+    let left = room.saturating_sub(head.chars().count() + tail.chars().count());
+    let ask_room = (left / 2).clamp(60, 220);
+    // 52: the words and marks around the two quotes.
+    let end_room = left.saturating_sub(ask_room + 52).clamp(80, 420);
+    let mut line = format!(
+        "{head}Asked there, like this prompt: \"{}\"",
+        clip(&alike.request, ask_room)
+    );
+    if !alike.outcome.trim().is_empty() {
+        line.push_str(&format!(
+            ". It ended: \"{}\"",
+            clip_end(&alike.outcome, end_room)
+        ));
+    }
+    line.push('.');
+    line.push_str(&tail);
+    line
+}
+
+/// A session named with what it asked and no more: `ax_history
+/// fromSession=<id>` or the turn gives the rest.
+fn pointer_line(s: &SubjectSession) -> String {
+    let (Some(first), Some(last)) = (s.turns.first(), s.turns.last()) else {
+        return String::new();
+    };
+    let when = if day_of(first.at_ms) == day_of(last.at_ms) {
+        day_of(first.at_ms)
+    } else {
+        format!("{} – {}", day_of(first.at_ms), day_of(last.at_ms))
+    };
+    let head = format!("- {when}, {}, {} turn(s) on it", name_of(s), s.turns.len());
+    // A day of turns that name no chat has no id of its own: its turn has.
+    let tail = if s.key.starts_with("day:") {
+        format!(" Turn: {}.", ended(s).unwrap_or(last).id)
+    } else {
+        String::new()
+    };
+    let named = s.turns.iter().find(|t| t.asked);
+    let ask = named
+        .or_else(|| s.turns.iter().find(|t| is_person(&t.request)))
+        .map(|t| t.request.as_str())
+        .or_else(|| (!s.began.trim().is_empty()).then_some(s.began.as_str()));
+    // 5: the colon, the quotes and the full stop.
+    let room = POINTER_CHARS.saturating_sub(head.chars().count() + tail.chars().count() + 5);
+    match ask {
+        Some(ask) => format!("{head}: \"{}\".{tail}", clip(ask, room.max(40))),
+        None => format!("{head}.{tail}"),
+    }
+}
+
 fn session_line(s: &SubjectSession, room: usize) -> String {
+    if let Some(alike) = &s.alike {
+        return alike_line(s, alike, room);
+    }
     let (Some(first), Some(last)) = (s.turns.first(), s.turns.last()) else {
         return String::new();
     };
@@ -1078,6 +1241,18 @@ fn session_line(s: &SubjectSession, room: usize) -> String {
         None if is_person(&last.request) && ask.is_none_or(|a| a.id != last.id) => line.push_str(
             &format!(". Last asked: \"{}\"", clip(&last.request, end_room)),
         ),
+        // Nothing a person asked and no ending is kept: the line said the
+        // session's id and no more. The files of its last turn that changed
+        // any say what part it worked on.
+        None if ask.is_none() && s.began.trim().is_empty() => {
+            if let Some(turn) = s.turns.iter().rev().find(|t| !t.files.is_empty()) {
+                let shown: Vec<&str> = turn.files.iter().take(3).map(String::as_str).collect();
+                line.push_str(&format!(". Files of its last turn: {}", shown.join(", ")));
+                if turn.files.len() > shown.len() {
+                    line.push_str(&format!(" (+{})", turn.files.len() - shown.len()));
+                }
+            }
+        }
         None => {}
     }
     line.push('.');
@@ -1185,24 +1360,40 @@ pub fn format_page_at(
         .iter()
         .filter(|s| !shown.contains(&format!("s:{}", s.key)))
         .collect();
-    let per_page = if fresh {
-        SESSIONS_PER_PAGE
+    let said_here = |s: &SubjectSession| s.session.is_empty() || !elsewhere(&s.session);
+    // The first page gives in full the sessions that asked something like the
+    // prompt (the first ones, see [`rank_alike`]), or else the one the
+    // subject was last worked on, and names the next ones up to three in all
+    // with what each asked. A later page gives its sessions in shorter lines.
+    let (full, per_page) = if fresh {
+        let alike = pending
+            .iter()
+            .filter(|s| s.alike.is_some() && said_here(s))
+            .count();
+        (alike.clamp(1, SESSIONS_PER_PAGE), SESSIONS_PER_PAGE)
     } else {
-        MORE_SESSIONS_PER_PAGE
+        (MORE_SESSIONS_PER_PAGE, MORE_SESSIONS_PER_PAGE)
     };
+    let to_say = pending.iter().filter(|s| said_here(s)).count();
+    let pointers = per_page.min(to_say).saturating_sub(full);
+    // 72: the line that says how many more sessions there are.
+    let share = room.saturating_sub(72 + pointers * POINTER_CHARS) / full.min(to_say).max(1);
     let mut sessions = 0;
     for s in &pending {
         if sessions == per_page || turns_first {
             break;
         }
         // A session another section of this preflight gives is not said twice.
-        if !s.session.is_empty() && elsewhere(&s.session) {
+        if !said_here(s) {
             given.push(format!("s:{}", s.key));
             continue;
         }
-        // 72: the line that says how many more sessions there are.
-        let share = room.saturating_sub(72) / per_page.min(pending.len()).max(1);
-        let line = session_line(s, share);
+        let in_full = sessions < full;
+        let line = if in_full {
+            session_line(s, share)
+        } else {
+            pointer_line(s)
+        };
         if sessions > 0 && used + line.chars().count() + 1 > room {
             break;
         }
@@ -1211,8 +1402,14 @@ pub fn format_page_at(
         out.push('\n');
         given.push(format!("s:{}", s.key));
         // The turn whose end the line says.
-        if let Some(turn) = ended(s).or(s.turns.last()) {
-            given.push(format!("t:{}", turn.id));
+        if in_full {
+            let turn = match &s.alike {
+                Some(alike) => s.turns.iter().find(|t| t.id == alike.id),
+                None => ended(s).or(s.turns.last()),
+            };
+            if let Some(turn) = turn {
+                given.push(format!("t:{}", turn.id));
+            }
         }
         sessions += 1;
     }
@@ -1382,8 +1579,29 @@ pub async fn subject_block(
         named,
         Vec::new(),
         Vec::new(),
+        &[],
     )
     .await
+}
+
+/// The page a chat of the project got for this very prompt a moment ago (the
+/// prompt hook asked, or the same call again): [`subject_block_with`] then
+/// gives that page or nothing, so a caller need not look anything up for it,
+/// and what the page names is in the chat already.
+pub fn given_page(root: &Path, session: &str, prompt: &str, now_ms: i64) -> Option<String> {
+    let asked = one_line(prompt);
+    if session.is_empty() || asked.is_empty() {
+        return None;
+    }
+    load_state(root)
+        .into_values()
+        .filter(|s| {
+            !s.page.is_empty()
+                && s.prompt == asked
+                && (0..=SAME_PROMPT_MS).contains(&(now_ms - s.at_ms))
+        })
+        .max_by_key(|s| s.at_ms)
+        .map(|s| s.page)
 }
 
 /// The other ids chat `session` is known by, as far as an earlier prompt of
@@ -1441,6 +1659,7 @@ pub async fn subject_block_with(
     named: Vec<String>,
     chats: Vec<SubjectSession>,
     aliases: Vec<String>,
+    alike: &[crate::asked::Asked],
 ) -> Option<String> {
     let asked = one_line(prompt);
     if asked.is_empty() {
@@ -1512,7 +1731,8 @@ pub async fn subject_block_with(
     } else {
         state.carried = 0;
     }
-    let history = history_with(pool, &subject, &own, chats).await.ok()??;
+    let mut history = history_with(pool, &subject, &own, chats).await.ok()??;
+    rank_alike(&mut history, alike);
     let named = |id: &str| !id.is_empty() && elsewhere.contains(id);
     let page = if state.pages < MAX_PAGES {
         format_page_at(

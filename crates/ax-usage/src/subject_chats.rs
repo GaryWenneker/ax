@@ -561,6 +561,7 @@ impl ChatSubjects {
                 began,
                 turns,
                 chat: true,
+                alike: None,
             });
         }
         out

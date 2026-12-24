@@ -471,14 +471,194 @@ The four failures:
 - `folder_sync::s7_unreadable_files_and_folders_keep_their_memories` (`ax-memory`), `spool::a_read_only_spool_reports_an_error` (`ax-offline`) and `uninit_confirm::a_hook_that_cannot_be_cleaned_keeps_the_ax_directory` (`ax-cli`) make a file unreadable or read-only and expect an error. The sandbox runs as root, which may read and write them. Run as a user without root rights, the three test binaries pass: 10, 19 and 3 tests.
 - `test_env::tests::tests_never_see_the_real_home_or_usage_database` (`ax-mcp`) failed in 2 of 4 runs of the whole unit suite and passes alone (3 of 3). It finds another test's home folder in the environment. The test and the guards it relies on are not changed by this work.
 
+# Third round (2026-12-24): what the second round left open
+
+The owner's request after the second round: what was listed as not solved must be solved after all. Each of the six items was measured first, on the judged first prompts, before anything was built. Four are solved by a rule; where a rule was found on prompts that had been looked at, it was then run on questions or prompts no rule was built on. For the two largest items the figures moved and part of the gap is still there: they are listed again at the end, with what was tried against them.
+
+The figures of this part are of one binary, built as it ships from the tree of this commit: 72,211,800 bytes, sha256 `024abc7357cadb12f208a89051279f923a7481c3f9a51dd8f70b7c05bbacd9ab` ("now"). "Before" is the binary of the second round (`3c0443d8…`), "main" the branch before this spec. Every prompt was asked on the copy of the owner's stores, at its own moment, by a new chat. Related or unrelated is judged by reading, by the agent that built this, with the rule of section 13: a line is related when the session, chat or turn it shows worked on what the prompt asks.
+
+## 19. A question about a period, in any words
+
+A question about a period was known by its words for work ("gedaan", "worked on", "bezig"). In other words it got nothing, or what `ax_history` found on its verb. Now a question that opens with what, which or where and says at most two more words of its own is one too (`is_open_period_question`). Seven such questions and three tasks were tried while building; eight questions and four tasks or other questions were written down before the rule was built and asked once on the last build, on the day they were written for.
+
+| | Before | Now |
+|---|---|---|
+| Questions in other words, tried while building: get the period's work | 1 of 7 | 6 of 7 |
+| Tasks that name a period, tried while building: get a period block | 0 of 3 | 0 of 3 |
+| Questions in other words, written down beforehand | 2 of 8 | 8 of 8 |
+| Tasks and other questions that name a period, written down beforehand | 0 of 4 | 0 of 4 |
+| The owner's real prompts that hold a time word: get a period block | 2 of 13 | 2 of 13 |
+| The 40 period questions of sections 1 and 11: period read | 40 of 40 | 40 of 40 |
+| The same: days with work that are named | 282 of 282 | 282 of 282 |
+
+The prompt hook gives the same for all 22. The one question that still gets nothing asks how ("hoe ging het vorige week?"): the rule leaves out how, why and when, as "hoe werkt de export van vorige week?" asks for something else.
+
+The chat that asks is left out of its own period, under each id it has. The test asks about today from a chat whose question a host's hook recorded a moment before under another id, beside two other chats: the block counts two requests in two chats and holds neither the question nor that id.
+
+## 20. The subject section: the session that asked something like the prompt
+
+Measured first, on the 24 first prompts of set FP that name a subject. The requests of other chats that the finder of section 14 weighs at 0.25 or more and that sit in a session that worked on the subject: 15, of which 12 are about what the prompt asks. Where that request is itself a turn that names the subject: 9 of 10. Where it is another request of such a session: 3 of 5. A request that alike in any session, of the 80 judged on the held-out prompts: 15. So the two together say what neither says alone, and half the bar is enough.
+
+`rank_alike` puts those sessions first, with the request that reads like the prompt and how its turn ended. The first page as it was tried, each on the 99 first prompts of set FP with every line judged:
+
+| First page of a subject | Before: three sessions in full | Tried: one in full, four more in one line | Tried: one session and no other | Now: three sessions, the others in one line |
+|---|---|---|---|---|
+| First prompts with a related line, any section | 20 | 27 | 23 | 27 |
+| Lines of the section given in full: related | 16 of 66 | 13 of 25 | 13 of 25 | 13 of 25 |
+| … of a session that asked something alike | – | 7 of 9 | 7 of 9 | 7 of 9 |
+| … of the session it was last worked on | – | 6 of 16 | 6 of 16 | 6 of 16 |
+| Sessions named in one line: related | – | 9 of 73 | – | 5 of 41 |
+| Characters of the topical sections in unrelated lines | 22,019 | 21,836 | 11,442 | 17,587 |
+| Real prompts (section 4): got a session of 14 days or more before | 13 of 134 | not measured | 9 of 134 | 12 of 134 |
+| … one that changed a file the session went on to change | 7 | not measured | 6 | 9 |
+| Task on an old topic, set A: got the session that worked on it most | 12 of 12 | not measured | 9 of 12 | 12 of 12 |
+| … sessions with three turns or more on the topic that are given | 20 of 23 | not measured | 12 of 23 | 20 of 23 |
+
+One session and no other gave the least unrelated text and named too little: the sets of sections 2 and 4, which count sessions and files and need no judging, went down. Four more sessions in one line each named mostly unrelated ones. Three sessions as before, the others in one line, keeps what those sets count.
+
+The subject section alone, on the 24 prompts that have it:
+
+| | Before | Now |
+|---|---|---|
+| Lines given in full that are related | 16 of 66 (24%) | 13 of 25 (52%) |
+| Every line of the section that is related | 18 of 74 (24%) | 21 of 77 (27%) |
+| Characters of the section | 37,755 | 33,062 |
+| … in related lines | 7,548 | 9,582 |
+| … in unrelated lines | 20,953 | 13,750 |
+
+A session with nothing a person asked and no outcome kept said its id and no more. It now names the files of its last turn that changed any.
+
+## 21. A set no rule was built on
+
+The first prompts of set FP were all read while the rules of this round were found. The first prompts of the owner's chats before 2026-10-15 were not: 49, of which 32 have thirty kept turns or more before them. They were asked the same way on the binary of the second round and on the last one, and every line of both was judged once, after the last build.
+
+| Set FO: 49 older first prompts | Before | Now |
+|---|---|---|
+| Prompts with a topical section | 10 | 12 |
+| Prompts with a related line | 3 | 3 |
+| Prompts with only unrelated lines | 7 | 9 |
+| Lines, related | 9 of 29 | 7 of 29 |
+| Subject lines in full, related | 5 of 23 | 5 of 13 |
+| … of a session that asked something alike | – | 4 of 10 |
+| Sessions named in one line, related | – | 1 of 10 |
+| `asked_before` in full, related | 4 of 6 | 1 of 3 |
+| `asked_before` named, related | – | 0 of 2 |
+| Characters in related lines | 3,952 | 2,906 |
+| Characters in unrelated lines | 8,315 | 6,956 |
+
+On this set nothing more is related than before; there is less unrelated text. A session that asked something alike was about the prompt in 4 of 10 lines, against 7 of 9 on the set the rule was found on: the rule is right less often than set FP says. Three of the related requests `asked_before` gave before are now lines of the subject section.
+
+## 22. `asked_before`: a second bar, fixed sentences, ax's own notice
+
+- **Named, not given.** A request between 0.4 and 0.5 is named with the request only (`Possibly alike too`), up to three beside the three given in full.
+- **A fixed sentence is not weighed.** A sentence of five words or more that three chats hold word for word. Of the sentences of the 99 first prompts, 213 are held by no earlier chat, 8 by one and 1 by 32 (a path): none by two to nine, so a task a person asks again is not taken for one. The sentences a host puts around a plan are held by seven or eight earlier chats at the moments of the real prompts that hold them.
+- **"Agent turn changed N file(s)"** is what ax writes as the request of a turn it got no prompt of. It was read as a person's request.
+
+| | Before | Now |
+|---|---|---|
+| First prompts (99): requests given in full, related | 8 of 10 | 7 of 9 |
+| First prompts: requests named, related | – | 6 of 25 |
+| First prompts whose only related line is a named request | – | 5 |
+| Real prompts (134): prompts with the section | 26 | 34 |
+| … that name only the replayed session itself (see section 14) | 14 | 11 |
+| Real prompts: requests of other chats given in full, related | 8 of 22 | 8 of 15 |
+| Real prompts: requests named, related | – | 15 of 31 |
+| Real prompts with a related request of another chat | 4 | 12 |
+
+The seven unrelated full lines that are gone on the real prompts: four shared only a host's sentences around a plan, three answered a prompt that was ax's own notice. One of the eight related requests of the first prompts is now a line of the subject section, as its session worked on the subject.
+
+## 23. What a new chat gets on its first prompt
+
+| The 99 first prompts of set FP | Before | Now |
+|---|---|---|
+| With a topical section | 31 | 44 |
+| With a related line | 20 (20%) | 27 (27%) |
+| … of the 42 for which related earlier work exists by the judging | 48% | 64% |
+| … on the held-out part (67) | 16 | 21 |
+| … on the part looked at while the second round was built (32) | 4 | 6 |
+| With a related line that is given in full | 20 | 18 |
+| With only unrelated lines | 11 | 17 |
+| Lines, related | 27 of 85 | 35 of 112 |
+| Characters of the topical sections | 44,942 | 47,418 |
+| … in related lines | 11,079 | 13,696 |
+| … in unrelated lines | 22,019 | 17,587 |
+
+Seven prompts gained a related line and none lost one: one through the session that asked something alike, five through a named request, one through a turn of a session. The prompt hook gives the same topical sections as `ax_preflight` on all 99. Eight prompts that had no topical section now get one with only unrelated lines, one or two named requests each; two that had only unrelated lines now have a related one.
+
+Of the 42 prompts with related earlier work, 15 still get none of it. For 10 the best related request reads too little like the prompt (0.21 to 0.36, where one request in five is related). For 4 the finder has nothing to weigh: the prompt holds fewer than three words that the first line of an earlier request holds, or the related request shares fewer than two with it. For 1 the related session worked on the subject and is not among the three the page names.
+
+## 24. The later prompts of real sessions
+
+The 134 real prompts of section 4, each asked by a new chat at its own moment:
+
+| | Before | Now |
+|---|---|---|
+| Got a session of before the moment | 62 (46%) | 66 (49%) |
+| … one that changed a file the session went on to change | 43 | 46 |
+| Got a session of 14 days or more before | 13 (10%) | 12 (9%) |
+| … one that changed a file the session went on to change | 7 | 9 |
+| Subject sections that name a session that changed such a file | 4 of 11 | 4 of 11 |
+| Preflight characters, median | 5,620 | 5,684 |
+
+A task on an old topic (section 2), sets A and B: the session that worked on it most 12 of 12 and 11 of 12, before and now; sessions with three turns or more on the topic that are given 20 of 23 and 18 of 25, before and now. Old turns on the topic that are given went from 29 to 25 of 221 and from 29 to 22 of 272: a session named in one line does not show how its turn ended. Four prompts in one new chat (section 3): every later prompt still adds an old turn (12 of 12 in both sets), and by the fourth prompt 49 of 120 and 53 of 103 old turns are given, against 53 and 55.
+
+## 25. What it costs
+
+Median of the whole process, the two binaries taking turns on the same state, four rounds:
+
+| | Before → now, `ax_preflight` | Before → now, prompt hook | Main → now, `ax_preflight` | Main → now, prompt hook |
+|---|---|---|---|---|
+| A prompt that names a subject | 876 → 884 ms | 343 → 358 ms | 834 → 864 ms | 304 → 351 ms |
+| A question about a period | 956 → 964 ms | 505 → 504 ms | 855 → 931 ms | 412 → 505 ms |
+| A prompt that names neither | 877 → 884 ms | 341 → 349 ms | 858 → 871 ms | 305 → 348 ms |
+
+The requests that read like a prompt are looked up once for a prompt and shared by the subject section and `asked_before`.
+
+## 26. No regression
+
+- The session replays of the feature-handoff spec: T3 equal on every measure at 346 of 346 calls, also in size; T4 16 of 16.
+- The 40 period questions: equal on every measure (table of section 19); requests whose chat is named 9,272 of 14,358, before and now.
+- The sets of sections 2 and 3: see section 24.
+
+## 27. Tried and not built
+
+- **One session on the first page of a subject, and four more in one line each.** See the table of section 20.
+- **A line only for sessions that asked for the subject by name.** With four sessions named in one line each, 4 of the 19 that asked for it were related and 5 of the 56 that did not: both too few to tell them apart.
+- **Words and meaning together.** Of the requests between 0.4 and 0.5 on the held-out prompts, those whose text is also close by meaning (cosine 0.88 or more, the model ax ships for search by meaning): 2 related of 6.
+- **Meaning for the lines of a subject.** Between the prompt and the request a line shows: 8 related of the 12 lines at 0.88 or more (related median 0.878, unrelated 0.835). It needs the model, which takes about 0.8 s to load in a new process (`ax recall` 1,044 ms with it, 225 ms without): the prompt hook is a new process for every prompt, so only a server that stays up could use it. Not built.
+- **A shared term of two words**, two words that stand next to each other in both. Between 0.25 and 0.4: 10 related of 30 requests with one, 18 of 74 without. Product names are shared terms too.
+- **Other weights.** How rare a word is read from every text instead of from requests, and the share of a request by weight instead of by count: the ordering of the 206 judged pairs is as good (area under the curve 0.70 to 0.72, against 0.68 as built), with no more related requests at the top.
+- **How rare a word is, read from whole requests.** It is read from the first line ax keeps of a request, eighty characters. Read from whole requests, 916 of the 1,405 words of the first prompts are weighed instead of 654. Of the judged requests at 0.4 or more, 19 are then related and 11 not, against 18 and 16; at 0.5 or more 11 and 6, against 11 and 2. It needs every request read for each prompt or a count kept beside them. Not built.
+
+## 28. Tests on the tree of this build
+
+Every test binary of the crates this work touches was run to its end (`--no-fail-fast`), on the tree the binary was built from:
+
+| | Result |
+|---|---|
+| `cargo fmt --all --check` | clean |
+| `ax-memory`, all targets | 408 pass, 1 fails, 4 ignored |
+| `ax-offline`, all targets | 92 pass, 1 fails |
+| `ax-usage`, all targets | 925 pass, 5 ignored |
+| `ax-mcp`, all targets | 877 pass, 3 ignored |
+| `ax-cli` with the headless features, all targets | 500 pass, 1 fails |
+| `cargo clippy -D warnings`, the four libraries and `ax-cli`, all targets | clean |
+| Site tests | 163 pass, 0 fail, 2 skipped |
+
+The three failures are the three of section 18 that make a file unreadable or read-only and expect an error, in a sandbox that runs as root. Run as a user without root rights, the three test binaries pass: 10, 19 and 3 tests. The `ax-mcp` test that failed in some runs of the second round passed in this one.
+
+New in this round: `an_open_question_about_a_period_asks_for_all_of_it_in_any_words`, `a_request_less_alike_is_named_with_its_request_only`, `the_less_alike_are_named_beside_the_most_alike_and_the_least_are_not`, `a_request_is_weighed_without_the_fixed_sentences_of_the_prompt` and `a_chat_is_the_same_chat_behind_an_importers_prefix` (unit tests); `a_sentence_three_chats_hold_word_for_word_is_not_weighed` (`crates/ax-memory/tests/asked.rs`; run once with the rule switched off, it fails); `the_sessions_that_asked_something_like_the_prompt_come_first` and `a_session_with_nothing_asked_names_the_files_of_its_last_turn` (`crates/ax-memory/tests/subject.rs`); `a_session_that_asked_something_like_the_task_comes_first`, `the_hook_gives_the_alike_session_and_the_preflight_does_not_repeat_it` and `an_open_question_about_a_period_gets_it_without_the_chat_that_asks` (`crates/ax-mcp/tests/long_memory_preflight.rs`). The tests of the first page of a subject follow the page as it is now.
+
+Four comments were set to the last figures after the measured build and that test run, each in the number of lines it had. The tree was built again and gives the same file, byte for byte, and the tests of `ax-memory` and clippy were run again on it: 408 pass, the same one fails, clean. An earlier wording of those comments, a line longer or shorter, gave a file of the same size with another hash: the line numbers a build carries had moved.
+
 ## What is not solved
 
-- **Most first prompts get nothing related.** 20 of 99 do. By the judging, related earlier work exists for 42.
-- **Three in four lines of the subject section are unrelated** on real first prompts (56 of 74). A name that is an everyday word in the prompt and a file name in the history is taken as a subject, and a session that names it twice counts as work on it. The rules tried against it cost related lines (section 17).
-- **`asked_before` on a later prompt of a session** gives more that is unrelated than on a first prompt (8 related of 22 lines in the real-prompt replay): the sentences an IDE puts around a plan and plain commands read alike and are about other work. It is given on every prompt of the person.
-- **"Agent turn changed N file(s)"**, the request ax itself writes for a turn it got no prompt of, is still read as a person's request: it stands in one judged line as what was asked.
-- **A question with a word the reader does not know as a frame word** is read as a period with a topic, and gets what `ax_history` finds on that topic.
-- **The chat that asks appears in its own period**: a question about this week lists itself as a request of today.
+- **Most first prompts still get nothing related.** 27 of 99 do (20 before), and on the older prompts no rule was built on 3 of 49, before and now. By the judging, related earlier work exists for 42 of the 99; 15 of those get none (section 23). Words, names, shared terms, other weights and meaning were tried against it (section 27); none tells a related request from an unrelated one where they read this little alike.
+- **Most lines of the subject section are still unrelated**: 21 of 77 are related (18 of 74 before). What changed is which lines are long: of the lines given in full 13 of 25 are related (16 of 66 before), and the unrelated text of the section is a third less. A name that is an everyday word in the prompt and a file name in the history is still taken as a subject.
+- **The rule for a session that asked something alike is right less often than the set it was found on says**: 4 of 10 lines on the older prompts, 7 of 9 on set FP.
+- **A request named with `Possibly alike too` is about the same thing in one case of four on a first prompt** (6 of 25), and six more first prompts get a section with only such unrelated lines.
+- **A plain command** ("commit and push") still reads like the same command in another chat: three of the seven unrelated requests still given in full for the real prompts.
+- **A question that asks how a period went** gets no period block.
 
 ## Not checked
 
@@ -486,4 +666,6 @@ The four failures:
 - The owner's real database of 2.3 GB and his real registry, through ax. The lab holds the vault's memories without the graph changes, file changes, git and episode kinds, and the registry of this one project. By hand in SQLite on the copies of the real ones: the count of kept turns takes 0.9 ms, a subject's count 0.01 to 0.05 ms, reading its turns 0.05 to 0.34 ms, the requests of a month 1.3 ms.
 - Whether an agent works better with any of this. No agent was run.
 - The released 2026.13.14 on the real prompts and the first prompts: it cannot be run with a set clock.
-- The judging of related and unrelated by a second reader.
+- The judging of related and unrelated by a second reader. The lines of the last build were judged by the agent that built it, and the rules of this round were found on prompts whose judging it knew.
+- The prompt hook on the older first prompts of section 21: they were asked through `ax_preflight` only.
+- A server that stays up (the MCP server of an IDE): every figure is of a new process per prompt, as the prompt hook and `ax tool` are.

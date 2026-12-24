@@ -4,9 +4,10 @@
 
 use std::path::Path;
 
+use ax_memory::asked::Asked;
 use ax_memory::subject::{
-    carried_subject, format_page, history_of, history_with, subject_block, subject_block_with,
-    subject_of, SubjectSession, SubjectTurn, SUBJECT_BUDGET_CHARS,
+    carried_subject, format_page, history_of, history_with, rank_alike, subject_block,
+    subject_block_with, subject_of, SubjectSession, SubjectTurn, SUBJECT_BUDGET_CHARS,
 };
 use ax_memory::{save_turn, TurnRecord, OUTCOME_MARKER};
 
@@ -212,20 +213,9 @@ async fn a_new_chat_gets_the_sessions_that_worked_on_the_subject() {
         page.contains("1 more turn(s) mention it in passing"),
         "{page}"
     );
-    assert!(
-        page.contains("session sess-vault, 3 turn(s) on it"),
-        "{page}"
-    );
-    assert!(
-        page.contains("session sess-plan, 4 turn(s) on it"),
-        "{page}"
-    );
-    // What was asked, and the end of how it ended: what is open stands there.
-    assert!(
-        page.contains("Asked: \"make a plan for a plugin that shows the notes in obsidian\""),
-        "{page}"
-    );
-    // A session whose requests do not name it says what it began with.
+    // Where it was last worked on in full: what was asked, and the end of how
+    // it ended, as what is open stands there. A session whose requests do not
+    // name it says what it began with.
     assert!(
         page.contains(
             "session sess-vault, 3 turn(s) on it. It began with: \"show the notes of a folder in one list\""
@@ -237,6 +227,15 @@ async fn a_new_chat_gets_the_sessions_that_worked_on_the_subject() {
         "{page}"
     );
     assert!(page.contains("Turn: turn-vault-2."), "{page}");
+    // The other session is named with what it asked and no more: nothing
+    // says it worked on what this prompt asks.
+    assert!(
+        page.contains(
+            "session sess-plan, 4 turn(s) on it: \"make a plan for a plugin that shows the notes in obsidian\"."
+        ),
+        "{page}"
+    );
+    assert_eq!(page.matches("It ended: ").count(), 1, "{page}");
     // Two sessions leave room: their turns follow, with their files.
     assert!(
         page.contains("Turns of session sess-vault on it, newest first:"),
@@ -315,20 +314,21 @@ async fn a_chat_gets_each_part_once_and_a_follow_up_gets_the_next() {
         );
     }
     // Until all of it is given; then nothing.
+    // (The same prompt again within two minutes gets the same page: each
+    // follow-up here is another one.)
     let mut pages = 2;
-    while subject_block(
+    while let Some(page) = subject_block(
         pool,
         root,
-        "en verder?",
+        &format!("en verder? ({pages})"),
         "chat-1",
         "",
         now + 120_000 + pages * 1_000,
     )
     .await
-    .is_some()
     {
         pages += 1;
-        assert!(pages < 10, "the pages never end");
+        assert!(pages < 10, "the pages never end:\n{page}");
     }
     // Four pages at most by itself, then one line that says where the rest is.
     assert!(pages <= 5, "{pages} pages");
@@ -547,7 +547,185 @@ fn recorded_chat(id: &str, at: i64, turns: &[(&str, &str, bool)]) -> SubjectSess
             })
             .collect(),
         chat: true,
+        alike: None,
     }
+}
+
+/// A session ax got no prompt of and no ending for says which files its last
+/// turn changed: the line named its id and no more.
+#[tokio::test]
+async fn a_session_with_nothing_asked_names_the_files_of_its_last_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open_db(dir.path()).await;
+    history(&db).await;
+    for i in 0..3 {
+        turn(
+            &db,
+            &format!("turn-agent-{i}"),
+            "sess-agent",
+            START + 100 * DAY + i * 60_000,
+            "Agent turn changed 2 file(s)",
+            &["obsidian/getax/sync.ts", "obsidian/getax/sync.test.ts"],
+            "",
+        )
+        .await;
+    }
+    let h = history_of(db.pool(), &["obsidian".to_string()], "")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(h.sessions[0].key, "sess-agent");
+    let (page, _) = format_page(&h, &Default::default(), &|_| false, SUBJECT_BUDGET_CHARS).unwrap();
+    let line = page
+        .lines()
+        .find(|l| l.contains("session sess-agent"))
+        .unwrap_or_else(|| panic!("{page}"));
+    assert_eq!(
+        line.split_once(", session ").map(|(_, rest)| rest),
+        Some("sess-agent, 3 turn(s) on it. Files of its last turn: obsidian/getax/sync.ts, obsidian/getax/sync.test.ts. Turn: turn-agent-2."),
+        "{page}"
+    );
+    assert!(!page.contains("Agent turn changed"), "{page}");
+}
+
+fn alike(key: &str, id: &str, request: &str, outcome: &str, like: f64, chat: bool) -> Asked {
+    Asked {
+        key: key.into(),
+        id: id.into(),
+        at_ms: START,
+        request: request.into(),
+        outcome: outcome.into(),
+        chat,
+        like,
+        shared: Vec::new(),
+    }
+}
+
+/// A session that worked on the subject and asked something like the prompt
+/// comes first, with that request and how it ended; the sessions that asked
+/// nothing alike are named with what they asked.
+#[tokio::test]
+async fn the_sessions_that_asked_something_like_the_prompt_come_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open_db(dir.path()).await;
+    history(&db).await;
+    let subject = vec!["obsidian".to_string()];
+    let mut h = history_of(db.pool(), &subject, "").await.unwrap().unwrap();
+    let keys: Vec<&str> = h.sessions.iter().map(|s| s.key.as_str()).collect();
+    assert_eq!(keys, ["sess-vault", "sess-plan"]);
+
+    // A request less alike than the bar says nothing, whatever its session.
+    rank_alike(
+        &mut h,
+        &[alike(
+            "sess-plan",
+            "turn-plan-0",
+            "make a plan for a plugin that shows the notes in obsidian",
+            "Step 0 of the plugin is done.",
+            0.2,
+            false,
+        )],
+    );
+    assert!(h.sessions.iter().all(|s| s.alike.is_none()));
+    assert_eq!(h.sessions[0].key, "sess-vault");
+
+    // One of the turns on the subject reads like the prompt: its session is first.
+    rank_alike(
+        &mut h,
+        &[
+            alike(
+                "sess-plan",
+                "turn-plan-0",
+                "make a plan for a plugin that shows the notes in obsidian",
+                "Step 0 of the plugin is done. Reload Obsidian and open the list again.",
+                0.31,
+                false,
+            ),
+            // A request of a session that did not work on the subject.
+            alike(
+                "sess-fast",
+                "turn-fast-0",
+                "maak de lijst sneller",
+                "Sneller.",
+                0.9,
+                false,
+            ),
+        ],
+    );
+    let keys: Vec<&str> = h.sessions.iter().map(|s| s.key.as_str()).collect();
+    assert_eq!(keys, ["sess-plan", "sess-vault"]);
+    assert_eq!(h.sessions[0].alike.as_ref().map(|a| a.like), Some(310));
+    let (page, given) =
+        format_page(&h, &Default::default(), &|_| false, SUBJECT_BUDGET_CHARS).unwrap();
+    assert!(
+        page.contains(
+            "session sess-plan, 4 turn(s) on it. Asked there, like this prompt: \"make a plan for a plugin that shows the notes in obsidian\". It ended: \"Step 0 of the plugin is done. Reload Obsidian and open the list again.\". Turn: turn-plan-0."
+        ),
+        "{page}"
+    );
+    // The session that asked nothing alike is named with what it asked and
+    // no more, though the subject was last worked on there.
+    assert!(
+        page.contains(
+            "session sess-vault, 3 turn(s) on it: \"show the notes of a folder in one list\"."
+        ),
+        "{page}"
+    );
+    assert_eq!(page.matches("It ended: ").count(), 1, "{page}");
+    assert!(given.contains(&"t:turn-plan-0".to_string()), "{given:?}");
+    assert!(page.chars().count() <= SUBJECT_BUDGET_CHARS);
+
+    // Another request of a session that worked on it counts too, also when a
+    // recorded chat holds it under an importer's prefix; it has no turn memory.
+    let mut h = history_of(db.pool(), &subject, "").await.unwrap().unwrap();
+    rank_alike(
+        &mut h,
+        &[alike(
+            "cur_sess-plan",
+            "cur_sess-plan#7",
+            "the notes plugin should also list the tags",
+            "The tags are listed.",
+            0.4,
+            true,
+        )],
+    );
+    assert_eq!(h.sessions[0].key, "sess-plan");
+    let (page, _) = format_page(&h, &Default::default(), &|_| false, SUBJECT_BUDGET_CHARS).unwrap();
+    let line = page
+        .lines()
+        .find(|l| l.contains("session sess-plan"))
+        .unwrap_or_else(|| panic!("{page}"));
+    assert!(
+        line.contains("Asked there, like this prompt: \"the notes plugin should also list the tags\". It ended: \"The tags are listed.\"."),
+        "{line}"
+    );
+    assert!(!line.contains("Turn:"), "{line}");
+
+    // One request is one thing asked: two sessions that hold the same request
+    // (a kept turn, and the recorded chat of it) do not both give it.
+    let mut h = history_of(db.pool(), &subject, "").await.unwrap().unwrap();
+    let request = "list the notes of the obsidian vault by folder";
+    rank_alike(
+        &mut h,
+        &[
+            alike(
+                "sess-vault",
+                "turn-vault-1",
+                request,
+                "Listed.",
+                0.45,
+                false,
+            ),
+            alike("cur_sess-plan", "cur_sess-plan#9", request, "", 0.45, true),
+        ],
+    );
+    let with: Vec<&str> = h
+        .sessions
+        .iter()
+        .filter(|s| s.alike.is_some())
+        .map(|s| s.key.as_str())
+        .collect();
+    assert_eq!(with, ["sess-vault"]);
 }
 
 /// The registry holds chats ax kept no turn of: they are given with the kept
@@ -647,6 +825,20 @@ async fn the_chats_of_another_store_are_given_with_the_kept_turns() {
         page.starts_with("Earlier work on \"obsidian\", from every kept turn and recorded chat: 11 turn(s) in 4 session(s) that worked on it"),
         "{page}"
     );
+    // Three sessions are named: where it was last worked on in full, the next
+    // two with what they asked. The fourth is counted.
+    assert_eq!(
+        page.lines().filter(|l| l.contains("turn(s) on it")).count(),
+        3,
+        "{page}"
+    );
+    assert_eq!(page.matches("It ended: ").count(), 1, "{page}");
+    assert!(
+        page.contains(
+            "session sess-plan, 4 turn(s) on it: \"make a plan for a plugin that shows the notes in obsidian\"."
+        ),
+        "{page}"
+    );
     assert!(
         page.contains("(1 more session(s) worked on it: later prompts on this give them.)"),
         "{page}"
@@ -667,10 +859,6 @@ async fn the_chats_of_another_store_are_given_with_the_kept_turns() {
         "{line}"
     );
     assert!(!line.contains("Turn:"), "{line}");
-    assert!(
-        page.contains("session sess-plan, 4 turn(s) on it"),
-        "{page}"
-    );
     assert!(
         page.ends_with("A session or a chat: ax_history fromSession=<id>."),
         "{page}"
@@ -784,6 +972,7 @@ async fn the_chats_of_another_store_are_given_with_the_kept_turns() {
             &[("make sync_job retry once", "It retries once.", true)],
         )],
         Vec::new(),
+        &[],
     )
     .await
     .unwrap();
@@ -831,6 +1020,7 @@ async fn the_chat_that_asks_is_left_out_under_every_id_it_has() {
         subject.clone(),
         Vec::new(),
         vec!["sess-vault".to_string()],
+        &[],
     )
     .await
     .unwrap();
@@ -853,6 +1043,7 @@ async fn the_chat_that_asks_is_left_out_under_every_id_it_has() {
         Vec::new(),
         Vec::new(),
         Vec::new(),
+        &[],
     )
     .await
     {
@@ -873,6 +1064,7 @@ async fn the_chat_that_asks_is_left_out_under_every_id_it_has() {
             &[("sync the obsidian notes every hour", "It syncs.", true)],
         )],
         vec!["host-chat-0001".to_string()],
+        &[],
     )
     .await
     .unwrap();

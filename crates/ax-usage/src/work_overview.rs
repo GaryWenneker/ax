@@ -2035,14 +2035,23 @@ const DIGEST_COMMITS: usize = 5_000;
 
 /// The work of a period in at most `budget` characters: the listing of every
 /// request when that fits, otherwise the digest ([`format_digest`]) of the
-/// whole period. `None` as `project_root` is every project and folder.
+/// whole period. `None` as `project_root` is every project and folder. `own`
+/// are the ids of the chat that asks: its requests are in its own context,
+/// and a question about this week listed itself as work of today.
 pub async fn overview_within(
     project_root: Option<&std::path::Path>,
     since_ms: i64,
     until_ms: i64,
     budget: usize,
+    own: &[String],
 ) -> Result<String, String> {
     let project = project_root.map(crate::context_cache::project_scope);
+    let others = |chats: Vec<OverviewChat>| -> Vec<OverviewChat> {
+        chats
+            .into_iter()
+            .filter(|c| !own.iter().any(|id| same_chat_id(id, &c.session)))
+            .collect()
+    };
     let merged_of = |root: Option<&std::path::Path>| {
         let place = root.map(Path::to_path_buf);
         tokio::task::spawn_blocking(move || match place {
@@ -2052,9 +2061,11 @@ pub async fn overview_within(
     };
     // The requests first, without their answers: when the listing cannot fit
     // whatever they say, the digest needs no answer and nothing more is read.
-    let light = chats_page_light(project.as_deref(), since_ms, until_ms, DIGEST_TURNS)
-        .await?
-        .chats;
+    let light = others(
+        chats_page_light(project.as_deref(), since_ms, until_ms, DIGEST_TURNS)
+            .await?
+            .chats,
+    );
     let turns: usize = light.iter().map(|c| c.turns.len()).sum();
     // The least the listing takes: a line per chat and per request, each with
     // its time. One in twenty off, as a few turns may be read differently
@@ -2070,9 +2081,11 @@ pub async fn overview_within(
             &light, &commits, &merged, since_ms, until_ms, budget,
         ));
     }
-    let chats = chats_page(project.as_deref(), since_ms, until_ms, DIGEST_TURNS, None)
-        .await?
-        .chats;
+    let chats = others(
+        chats_page(project.as_deref(), since_ms, until_ms, DIGEST_TURNS, None)
+            .await?
+            .chats,
+    );
     let commits = load_commits(project_root, &chats, since_ms, until_ms, DIGEST_COMMITS).await;
     let full = format_overview(&chats, &commits, since_ms, until_ms, project_root.is_none());
     if full.chars().count() <= budget {
@@ -2082,6 +2095,22 @@ pub async fn overview_within(
     Ok(format_digest(
         &chats, &commits, &merged, since_ms, until_ms, budget,
     ))
+}
+
+/// Whether two ids name one chat: the same id, or the same id behind the
+/// prefix the registry gives an imported chat (`cur_<id>`, `vsc_<id>`).
+fn same_chat_id(a: &str, b: &str) -> bool {
+    fn bare(id: &str) -> &str {
+        match id.split_once('_') {
+            Some((prefix, rest))
+                if rest.len() >= 8 && prefix.chars().all(|c| c.is_ascii_lowercase()) =>
+            {
+                rest
+            }
+            _ => id,
+        }
+    }
+    !a.is_empty() && !b.is_empty() && (a == b || bare(a) == bare(b))
 }
 
 /// As [`overview_text`], one page: the newest turns, or those before `cursor`. A period with
@@ -2655,6 +2684,18 @@ mod topic_tests {
 #[cfg(test)]
 mod request_tests {
     use super::*;
+
+    #[test]
+    fn a_chat_is_the_same_chat_behind_an_importers_prefix() {
+        let id = "7d1f0c52-1a2b-4c3d-9e8f-0a1b2c3d4e5f";
+        assert!(same_chat_id(id, id));
+        assert!(same_chat_id(id, &format!("cur_{id}")));
+        assert!(same_chat_id(&format!("curide_{id}"), &format!("vsc_{id}")));
+        assert!(!same_chat_id(id, "8e2a1d63-1a2b-4c3d-9e8f-0a1b2c3d4e5f"));
+        // An id with an underscore of its own is no prefixed id.
+        assert!(!same_chat_id("axs_one", "one"));
+        assert!(!same_chat_id("", ""));
+    }
 
     #[test]
     fn a_wrapped_request_shows_what_the_person_wrote() {

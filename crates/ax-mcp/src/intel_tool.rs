@@ -944,9 +944,19 @@ pub async fn intel_call(
                     "subject": [],
                 }));
             }
-            let history = ax_memory::subject::history_with(pool, &subject, &[], chats)
+            let now = ax_memory::intel::now_ms();
+            let like = match crate::tools::alike_requests(pool, root, &prompt, "", now).await {
+                Some(found) => found.for_subject(&chats).await,
+                None => Vec::new(),
+            };
+            let mut history = ax_memory::subject::history_with(pool, &subject, &[], chats)
                 .await
                 .map_err(|e| e.to_string())?;
+            if let Some(history) = history.as_mut() {
+                // As the preflight gives it: the sessions that asked something
+                // like this prompt first.
+                ax_memory::subject::rank_alike(history, &like);
+            }
             let block = history
                 .as_ref()
                 .and_then(|h| {
@@ -970,23 +980,21 @@ pub async fn intel_call(
             let Some(pool) = pool else {
                 return Err("asked needs the project's memory database".into());
             };
-            let found = crate::tools::asked_before(
+            let found = crate::tools::alike_requests(
                 pool,
                 root,
                 &prompt,
                 "",
                 ax_memory::intel::now_ms(),
-                &[],
-                &Default::default(),
-                "",
             )
             .await;
-            let Some((items, _)) = found else {
+            let Some(found) = found else {
                 return Ok(json!({
                     "text": "This prompt gives nothing to look for: it is a reply, or fewer than three of its words are in the kept turns (function words and words most turns hold are not counted).",
                     "asked": [],
                 }));
             };
+            let items = found.most_alike(&Default::default(), "").await;
             if items.is_empty() {
                 return Ok(json!({
                     "text": "No request of another chat reads like this prompt: none shares two words with it that are enough of both.",
