@@ -146,10 +146,13 @@ test('A2, A4, A5: an address and accepted credentials are required', async ({ pa
   await connect.click();
   await expect(page.getByRole('alert')).toHaveText('Enter the address of the Ax environment.');
   await expect(page.getByLabel('Address')).toHaveAttribute('aria-invalid', 'true');
-  await page.getByLabel('Address').fill(ALPHA);
+  // An address AX Admin cannot make a key for. For an Ax on this computer that it can
+  // restart, such as ALPHA here, Connect without a key makes the key (init.spec.ts).
+  await page.getByLabel('Address').fill('https://ax.example.test/projects/alpha/mcp');
   await connect.click();
   await expect(page.getByRole('alert')).toHaveText('Enter the API key for this environment.');
   await expect(page.getByRole('textbox', { name: 'API key' })).toHaveAttribute('aria-invalid', 'true');
+  await page.getByLabel('Address').fill(ALPHA);
   await page.getByRole('textbox', { name: 'API key' }).fill('not-the-key');
   await connect.click();
   await expect(page.getByRole('alert')).toHaveText('The server rejected these credentials.');
