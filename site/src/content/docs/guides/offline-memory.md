@@ -65,6 +65,27 @@ those bytes.
 
 ![ax offline resolve --help](/screenshots/cli-help-offline-resolve.png)
 
+### What a session and its turns become
+
+A session that an agent wrote as offline events is a session of the project
+like one a hook or the CLI registered. `ax sessions list` and `ax_sessions`,
+which AX Admin reads, show it with `source: offline`, named by what was asked
+first, and `ax sessions get` lists its turns: what was asked, whether the
+turn finished or failed, and when it began and ended.
+
+- **The times are the agent's.** The start of the session and each turn
+  carry the time of their event (`created_at`), not the time ax imported
+  it. Its `origin` is `recovered`, as for every session ax wrote after the
+  fact. Working notes the events brought are dated at the import, so the
+  list shows the import as the session's last activity.
+- **A turn that ended is kept for the next chat.** It goes into the turns of
+  [project intelligence](/guides/project-intelligence/), with the branch and
+  the commits the event names, so a new chat is told where that one stopped.
+- **A chat ax knows already keeps what it is.** An offline turn that names a
+  registered session joins that session; its source, title and agent stay.
+- **A deleted session stays deleted.** Events of a session someone removed
+  with `ax sessions delete` are imported, and the session is not listed again.
+
 ## Integrations
 
 | How the agent reaches ax | What to use |
@@ -164,6 +185,15 @@ redacted diagnostics from the ax-admin page when you report a problem.
 - **Events written before an upgrade.** They are imported by the new ax in
   their original order. Events of a type the old ax did not know wait in
   `rejected/` and are imported after `ax offline retry`.
+- **Sessions imported by an earlier ax.** That ax kept an imported session
+  in the project database only, so the session lists showed it as an
+  unregistered session without turns, and its turns were not kept for
+  project intelligence. The first preflight or `ax offline sync` of the new
+  ax registers those sessions with their turns and keeps their finished
+  turns, once per project (`.ax/offline/sessions-registered.json` says what
+  it did). It takes the time of each event from its file in
+  `synced/` (kept for 30 days); for an event whose file is gone, the session
+  is registered with the time of the import and its turn is not kept.
 
 ## Compatibility
 

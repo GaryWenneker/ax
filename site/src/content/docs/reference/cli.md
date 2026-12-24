@@ -1425,13 +1425,13 @@ ax session resume --session "$SESSION" --turn trn_1a2b3c4d5e6f7a8b
 
 Every session of this project, by last activity, with its status, source, title or objective, agent, model and counts (`list`), or one session with its working context, its turns in order, the memories it left behind, its recent activity and what ax put into its context per part and tool (`get`). Same engine as MCP `ax_sessions`, which a remote MCP server offers to admin credentials only; the CLI works on the local project.
 
-Every session is kept in a registry in the project's `.ax/history.db` (in `~/.ax/usage.db` for a folder without `.ax`; see [Where ax keeps your data](/getting-started/configuration/#where-ax-keeps-your-data)): sessions started with `ax session start`, by an agent's first ax MCP call, or by `ax turn begin`. A registered session is never pruned, also after it is completed. Its status is `active`, `completed`, `interrupted` (a turn has been open for more than 6 hours) or `abandoned` (no activity for 7 days while still active). Each turn has a sequence number in its session; a retried `ax turn begin` with the same turn id adds nothing.
+Every session is kept in a registry in the project's `.ax/history.db` (in `~/.ax/usage.db` for a folder without `.ax`; see [Where ax keeps your data](/getting-started/configuration/#where-ax-keeps-your-data)): sessions started with `ax session start`, by an agent's first ax MCP call, or by `ax turn begin`, and sessions an agent wrote as [offline events](/guides/offline-memory/#what-a-session-and-its-turns-become), from the moment ax imports them. A registered session is never pruned, also after it is completed. Its status is `active`, `completed`, `interrupted` (a turn has been open for more than 6 hours) or `abandoned` (no activity for 7 days while still active). Each turn has a sequence number in its session; a retried `ax turn begin` with the same turn id adds nothing.
 
 `get` lists the turns newest first, 50 on a page. A session with more turns ends its text with a line that names the next call: `--offset` skips that many turns from the newest and `--limit` sets the page size (maximum 500), so every turn can be read. A turn that was never finished while the session went on with a later turn is listed as `interrupted`; only the newest turn of a session can be `open`.
 
 ![ax sessions get with a page of three turns and the line that names the next page](/screenshots/cli-sessions-get-pages.png)
 
-`list` filters: `--status`, `--agent`, `--source` (`cli`, `mcp`, `hook`, `replica`, or `recovered` when repair could not tell), `--spec`, `--plan`, `--since` (last activity on or after) and `--until` (started on or before). Times are `YYYY-MM-DD` or Unix milliseconds.
+`list` filters: `--status`, `--agent`, `--source` (`cli`, `mcp`, `hook`, `replica`, `offline`, or `recovered` when repair could not tell), `--spec`, `--plan`, `--since` (last activity on or after) and `--until` (started on or before). Times are `YYYY-MM-DD` or Unix milliseconds.
 
 `doctor` compares the registry with the older records (working-context notes, the activity log, the MCP call index, durable transcripts, turn snapshots under `.ax/cli-turns/` and turn memories) and lists what is missing or does not agree. It writes nothing. `repair --dry-run` lists the changes `repair` would make. `repair` first copies this project's registry rows to `backups/sessions-<hash>-<run>.db` beside the usage store (`~/.ax/backups/` by default), then registers the missing sessions and turns with their original times (`origin: recovered`), records the run, and runs the check again. A second `repair` adds nothing. Conflicts it cannot settle (a snapshot in the wrong folder, a turn memory that no longer exists) are reported and left alone.
 
@@ -1442,7 +1442,7 @@ Two clean-ups run only when you ask for them, and both work with `--dry-run`:
 | `--close-stale` | `interrupted-turn` | Marks a CLI turn that has been open for more than 6 hours `failed`, in its snapshot and in the registry, as `ax turn fail` would. |
 | `--drop-dangling` | `turn-memory-missing` | Clears a finished turn's reference to a memory that is no longer in the vault, in its snapshot and in the registry. The turn stays. |
 
-A session that `repair` rebuilt has `origin` `recovered`. `get` and `list` then add `notRecorded`, which names what the older records never held: `agent`, `externalChatId` or `turns`. An absent value with its name in `notRecorded` was never stored; ax does not guess it.
+A session that `repair` rebuilt, or that ax imported from offline events, has `origin` `recovered`. `get` and `list` then add `notRecorded`, which names what the older records never held: `agent`, `externalChatId` or `turns`. An absent value with its name in `notRecorded` was never stored; ax does not guess it.
 
 ```bash
 ax sessions list --limit 20

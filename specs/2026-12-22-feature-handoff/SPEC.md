@@ -100,6 +100,7 @@ Status of this section: **DRAFT**, written by the agent on 2026-12-23. The plan 
 4. An imported chat turn that has its answer is a kept turn; a Claude Code turn names the branch its transcript has.
 5. The chats no hook saw are read when a new chat starts, for at most 0.4 seconds.
 6. Not built: turns imported before this are not taken into the turns file.
+7. A session that came in as offline events is a session of the session register (`source: offline`), with its turns and the times of its events; the sessions an earlier build imported are registered once per project, before the next import, and their finished turns are kept (added 2026-12-24 on the owner's word that a cloud chat must be seen in his session list).
 
 ### Phase 6: count and estimate
 
