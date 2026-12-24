@@ -28,7 +28,7 @@ Read on `main` at `377fc1592` and, read-only, in a copy of the owner's project s
 
 ## Phases
 
-Each phase is its own pull request.
+Each phase was planned as its own pull request. The owner changed that on 2026-12-23 (see "The owner's change of 2026-12-23"): phases 2 to 7 are built in one go and tested locally, and nothing is merged until he says so.
 
 | Phase | Delivers | Measured by |
 |---|---|---|
@@ -51,6 +51,68 @@ Phase 1 carries 2, 3, 4 and 6. Part of phase 5 is done: a turn that ended in an 
 4. `ax intel features` and `ax_intel action=features` list every feature with its turns, the turns the person asked for, sessions, commits, files and days, and say how many turns were placed by their commits.
 5. Not in this phase: the spec or plan of a turn. The binding is per session today and all sessions hang on one spec; a label taken from it would be wrong on nearly every turn. That is phase 2.
 6. No `follows` field: the turns of one feature are its thread.
+
+## The owner's change of 2026-12-23
+
+The owner, on 2026-12-23, after phase 1 was put up as pull request 783: "Nee je moet doorgaan met aanpassen en ik wil een percentages hebben in de overzicht hoe goed het gaat. ook wil ik niet steeds meer mergen naar main op github, maar ik wil dat je gewoon behoorlijk wat turns maakt om in ieder geval alles lokaal te testen. en ik wil dat je alle fases bouwt in één keer."
+
+So:
+
+1. Phases 2 to 7 are built in one go, on the branch of phase 1.
+2. Everything is tested locally over many turns before anything goes to GitHub.
+3. Nothing is merged into `main` until the owner says so.
+4. A report says how well it goes in percentages.
+
+## Draft: phases 2 to 7 as built
+
+Status of this section: **DRAFT**, written by the agent on 2026-12-23. The plan above is approved; how each phase was built is not reviewed yet. The figures are in `EVIDENCE.md`.
+
+### Phase 2: binding per turn
+
+1. A kept turn names its spec, plan and step and how it was bound (`spec`, `plan`, `step`, `boundBy`). A spec is a folder under `specs/` or `docs/specs/`, or a file under `docs/plans/`.
+2. A turn is bound by what it says itself: the agent names the spec (`named`), the request names exactly one spec by a path that exists (`request`), the turn changed files of exactly one spec (`files`), or the newest earlier turn on its branch was bound (`feature`). The default branch carries nothing.
+3. The step is the one the request names when it names exactly one and the spec's text has it; else the step before stays.
+4. Preflight says the binding of the turn before it starts (section `turn_spec`), from the prompt, the files and the branch.
+5. The session's binding is still delivered. When it came from a scanned plan file or is another live session's, the `spec` section says so. Taking it away changes what a bound chat is given and is left to the owner.
+6. A turn kept before is bound by the same rule when the features are counted, and the count says how many.
+
+### Phase 3: a handoff per feature
+
+1. One record per feature in `.ax/intel/features/`: turns, the person's requests, corrections, sessions, days, spec and step, the newest turn with an outcome, a newer request without one, the three turns before, the last six requests of the person, commits and files.
+2. A turn is taken into the record when it is kept, on every route (`record_turn` is the one place a turn is written). A turn kept twice is counted once.
+3. The records are built from the turns file when there are none, and again when the features are listed; a record built so equals the one kept turn by turn.
+4. The default branch has no record.
+5. Decisions are not in the record: the memories a feature's turns left are read from the vault when the feature is shown.
+
+### Phase 4: preflight by feature
+
+1. The feature a new chat starts on: the one its prompt names (the branch, the number of its merged pull request, or a spec one feature is bound to), else the branch of the chat's folder, else the branch the agent names (`branch`).
+2. Its handoff leads the new-chat section, in at most 45% of the room. The session it ended with is not said twice. A chat is not handed its own turns.
+3. Other features under way get one line each, at most four.
+4. Sessions that are about what the prompt asks come before the newest.
+5. The section per session is not replaced: the feature leads it. The decision "replaces the section per session once phase 4 is no worse" is therefore still open.
+
+### Phase 5: every route
+
+1. An offline turn keeps its commits (`payload.commits`) and the spec, plan and step its event refers to.
+2. An agent without hooks and without a shell keeps a turn with `ax_session action=turn`; over the remote server nothing is read from the server's checkout and the call needs memory write access.
+3. `ax turn finish --input-stdin` takes the same fields.
+4. An imported chat turn that has its answer is a kept turn; a Claude Code turn names the branch its transcript has.
+5. The chats no hook saw are read when a new chat starts, for at most 0.4 seconds.
+6. Not built: turns imported before this are not taken into the turns file.
+
+### Phase 6: count and estimate
+
+1. `ax intel feature <name>` shows one feature in full.
+2. `ax intel features` counts corrections, the spec per feature, the share of turns with a feature and with a spec, and the features counted over their whole course.
+3. `ax intel estimate "<plan>"` lists the features most like a plan by their words and what they took. On request only.
+4. A correction is a request of the person that opens with a rejection or says that something does not work or has to be done again. It is a lower bound.
+
+### Phase 7: rebuild test
+
+1. `ax intel rebuild-prepare <feature> <dir>` writes the task (the commit before the feature, what the person asked then, what it took then) and a checkout of that commit per arm.
+2. `ax intel rebuild-score <dir>` counts each arm: kept turns, the person's requests, corrections, commits, files, and how many of the feature's files it changed.
+3. ax starts no agent. No run was done yet: the first one is the baseline.
 
 ## Tests
 

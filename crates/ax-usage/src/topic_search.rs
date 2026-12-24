@@ -1047,7 +1047,7 @@ const ASK_MAX_CHARS: usize = 1_500;
 
 /// A user entry that only carries context, not an ask of the person: a
 /// summary, a relay or message between agents, a notification, a long brief.
-fn is_context_entry(text: &str) -> bool {
+pub(crate) fn is_context_entry(text: &str) -> bool {
     let t = text.trim_start();
     t.chars().count() > ASK_MAX_CHARS
         || t.starts_with('<')
@@ -1060,6 +1060,7 @@ fn is_context_entry(text: &str) -> bool {
         || t.starts_with("<system-reminder>")
         || t.starts_with("Caveat:")
         || t.starts_with("[auto-continue]")
+        || ax_memory::intel::is_unlabelled_notification(t)
 }
 
 // ---------- Long messages: one item at a time ----------

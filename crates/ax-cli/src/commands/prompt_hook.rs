@@ -123,7 +123,14 @@ pub async fn run() -> Result<(), String> {
             .map_or(0, |d| d.as_millis() as i64);
         if ax_memory::period_in_question(&prompt, now).is_some() {
             if let Ok(ax) = ax_core::Ax::open(&root).await {
-                if let Some(period) = ax_mcp::tools::period_answer(&ax, &prompt, now).await {
+                if let Some(period) = ax_mcp::tools::period_answer(
+                    &ax,
+                    &prompt,
+                    hook_session.as_deref().unwrap_or_default(),
+                    now,
+                )
+                .await
+                {
                     out.push_str(&period);
                     out.push('\n');
                 }
@@ -167,7 +174,10 @@ pub async fn run() -> Result<(), String> {
     // The project's history, for an agent that never calls preflight itself.
     if let (Some(root), Some(session)) = (project.clone(), hook_session.as_deref()) {
         if let Ok(ax) = ax_core::Ax::open(&root).await {
-            out.push_str(&ax_mcp::tools::hook_history(&ax, &prompt, session).await);
+            // The chat's own folder: a worktree has its own branch.
+            out.push_str(
+                &ax_mcp::tools::hook_history(&ax, &prompt, session, Some(cwd.as_path())).await,
+            );
         }
     }
 

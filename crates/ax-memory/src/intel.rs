@@ -9,6 +9,8 @@
 //!                             written later in the background, by turn id
 //! .ax/intel/proposals.jsonl   memories ax proposes; accept, merge or dismiss
 //!                             add a line, the newest line of an id wins
+//! .ax/intel/features/         one record per feature (a branch): where it
+//!                             stands, updated when a turn is kept ([`handoff`])
 //! ```
 //!
 //! The files only grow by appended lines, so two agents that finish at once do
@@ -23,6 +25,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::artifacts;
 use crate::project_notes;
+
+pub mod handoff;
+pub mod rebuild;
 
 /// The folder, relative to the project.
 pub const INTEL_DIR: &str = ".ax/intel";
@@ -85,6 +90,20 @@ pub struct TurnDigest {
     /// The git branch the turn worked on, when the folder was a checkout of one.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub branch: String,
+    /// The spec the turn was bound to (`specs/<folder>`), when its request,
+    /// its files or the turns before it on its branch named one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub spec: String,
+    /// The plan under that spec, when the agent named one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub plan: String,
+    /// The step of the spec or plan: `phase 2`, `step B.1`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub step: String,
+    /// How the turn was bound: `named`, `request`, `files` or `feature`
+    /// (see [`handoff::TurnBinding::by`]).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub bound_by: String,
     /// `summary` is a line of the turn that a search found, not the turn's own.
     #[serde(skip)]
     pub excerpt: bool,
@@ -136,11 +155,14 @@ impl TurnDigest {
 }
 
 /// A notification from before turns recorded who sent them: the fixed openings
-/// a host gives a finished background command, a finished agent and an
-/// approval of one command.
-fn is_unlabelled_notification(request: &str) -> bool {
+/// a host gives a finished background command or task, a finished agent and
+/// an approval of one command.
+pub fn is_unlabelled_notification(request: &str) -> bool {
     let r = request.trim_start();
     r.starts_with("Background command \"")
+        || r.starts_with("Briefly inform the user about the task result")
+        // What ax itself writes as the request of a turn it got no prompt of.
+        || (r.starts_with("Agent turn changed ") && r.trim_end().ends_with("file(s)"))
         || r.starts_with("[Subagent hand-back]")
         || r.starts_with("Permission granted for this exact command")
         || (r.starts_with("Agent \"")
@@ -167,6 +189,15 @@ pub struct TurnEnd {
     /// See [`TurnDigest::branch`]. Empty: an IDE hook found none; for every
     /// other turn [`on_turn_finished`] reads the branch of the project.
     pub branch: String,
+    /// The agent's own turn names no branch and the project's checkout is not
+    /// where it worked (a session over the remote server, an imported chat):
+    /// the branch checked out here is not taken for it.
+    pub elsewhere: bool,
+    /// The spec, plan and step the agent itself named for the turn. Empty:
+    /// [`record_turn`] tells them from the request, the files and the branch.
+    pub spec: String,
+    pub plan: String,
+    pub step: String,
 }
 
 /// A memory ax proposes.
@@ -410,6 +441,18 @@ pub fn record_turn(root: &Path, end: TurnEnd) -> Result<TurnDigest, String> {
     } else {
         chrono::Utc::now().timestamp_millis()
     };
+    let branch = clip(&end.branch, 120);
+    let binding = if end.spec.trim().is_empty() {
+        handoff::binding_for(root, &request, &files, &branch)
+    } else {
+        Some(handoff::TurnBinding {
+            spec: clip(&end.spec, 200),
+            plan: clip(&end.plan, 200),
+            step: clip(&end.step, 60),
+            by: "named".into(),
+        })
+    }
+    .unwrap_or_default();
     let digest = TurnDigest {
         turn_id: end.turn_id,
         session_id: end.session_id,
@@ -423,10 +466,15 @@ pub fn record_turn(root: &Path, end: TurnEnd) -> Result<TurnDigest, String> {
         model_summary: String::new(),
         source: end.source,
         speaker: clip(&end.speaker, 40),
-        branch: clip(&end.branch, 120),
+        branch,
+        spec: binding.spec,
+        plan: binding.plan,
+        step: binding.step,
+        bound_by: binding.by,
         excerpt: false,
     };
     append_line(root, TURNS_FILE, &digest)?;
+    handoff::keep_in_record(root, &digest);
     Ok(digest)
 }
 
@@ -518,7 +566,7 @@ pub fn on_turn_finished(root: &Path, mut end: TurnEnd) -> Option<TurnDigest> {
     end.commits = with_subjects(root, &end.commits);
     // An IDE hook names the branch of the folder its agent ran in (a worktree
     // has its own); every other turn ran in the project.
-    if end.branch.is_empty() && end.source != "hook" {
+    if end.branch.is_empty() && end.source != "hook" && !end.elsewhere {
         end.branch = current_branch(root).unwrap_or_default();
     }
     // The IDE hooks promote durable lines themselves, in the same process.
@@ -674,6 +722,12 @@ fn merge_digests(root: &Path, raw: Vec<TurnDigest>) -> Vec<TurnDigest> {
                 }
                 if d.branch.is_empty() {
                     d.branch = old.branch.clone();
+                }
+                if d.spec.is_empty() {
+                    d.spec = old.spec.clone();
+                    d.plan = old.plan.clone();
+                    d.step = old.step.clone();
+                    d.bound_by = old.bound_by.clone();
                 }
                 // A hook can end the same turn twice, the second time without
                 // the reply: the outcome the first line kept is not lost.
@@ -1391,7 +1445,7 @@ pub fn ambiguous_topics(root: &Path, prompt: &str) -> Vec<String> {
 }
 
 /// A decision or other memory the caller found for the block.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct BlockMemory {
     pub id: String,
     pub kind: String,
@@ -1853,6 +1907,16 @@ pub struct Resume {
     /// chat sees what is kept and opens the note it needs, whatever words its
     /// prompt uses.
     pub notes: Vec<(String, String)>,
+    /// The feature the chat starts on, when its branch or its prompt tells
+    /// one: its handoff leads the block.
+    pub feature: Option<handoff::ChatFeature>,
+    /// The other features under way, one line each.
+    pub open_features: Vec<handoff::FeatureHandoff>,
+    /// The sessions among `sessions` that are about what the prompt asks.
+    pub about_prompt: usize,
+    /// How many sessions at the top get the room of a first one: two when a
+    /// session about the prompt stands before the newest.
+    pub lead: usize,
 }
 
 /// Each value once, in the order given, at most `max`; and how many there are.
@@ -1915,6 +1979,89 @@ pub fn resume(
     max: usize,
     now_ms: i64,
     read: ReadPrompt,
+) -> Option<Resume> {
+    resume_for(root, branch, files, current_session, max, now_ms, read, "")
+}
+
+/// A session is about a prompt when it has this share of the prompt's words,
+/// weighted by how rare each is among the sessions, and at least
+/// [`ABOUT_WORDS`] of them.
+const ABOUT_SHARE: f64 = 0.5;
+const ABOUT_WORDS: usize = 3;
+/// A session about the prompt goes before the newest one only when the
+/// newest has at most this part of its share: the newest session is where a
+/// new chat most often goes on, so it keeps its place against a near match.
+const ABOUT_OVER_NEWEST: f64 = 0.5;
+/// The newest turns of a session whose words count for what it is about.
+const ABOUT_TURNS: usize = 8;
+
+/// How much of what `prompt` asks each session is about: the share of the
+/// prompt's words it has, weighted by how rare each is among the sessions,
+/// and how many of them. Empty for a reply ("yes", "go on"), for a host's own
+/// message (a finished background task, an approved command) and for a prompt
+/// of fewer than three words of its own: those name nothing.
+fn about_prompt(
+    prompt: &str,
+    by_session: &HashMap<String, Vec<&TurnDigest>>,
+) -> HashMap<String, (f64, usize)> {
+    let wanted: HashSet<String> = words(prompt).into_iter().collect();
+    // What a host says when a background task finished or a command was
+    // approved is not what the chat is about: its words are the host's.
+    if is_reply(prompt) || is_unlabelled_notification(prompt) || wanted.len() < ABOUT_WORDS {
+        return HashMap::new();
+    }
+    let texts: HashMap<&String, HashSet<String>> = by_session
+        .iter()
+        .map(|(id, list)| {
+            let mut text = String::new();
+            for d in list.iter().take(ABOUT_TURNS) {
+                text.push_str(&d.request);
+                text.push(' ');
+                text.push_str(&d.outcome);
+                text.push(' ');
+                text.push_str(&d.branch.replace(['/', '-', '_'], " "));
+                text.push(' ');
+                for f in &d.files {
+                    text.push_str(&f.replace(['/', '-', '_', '.'], " "));
+                    text.push(' ');
+                }
+            }
+            (id, words(&text).into_iter().collect())
+        })
+        .collect();
+    let n = texts.len().max(1) as f64;
+    let weight = |w: &String| {
+        let df = texts.values().filter(|set| set.contains(w)).count() as f64;
+        (1.0 + n / (1.0 + df)).ln()
+    };
+    let all: f64 = wanted.iter().map(weight).sum();
+    if all <= 0.0 {
+        return HashMap::new();
+    }
+    texts
+        .iter()
+        .map(|(id, set)| {
+            let shared: Vec<&String> = wanted.iter().filter(|w| set.contains(*w)).collect();
+            let share = shared.iter().map(|w| weight(w)).sum::<f64>() / all;
+            ((*id).clone(), (share, shared.len()))
+        })
+        .collect()
+}
+
+/// [`resume`] for a chat whose first prompt is `prompt`: the sessions near
+/// this work first, then the ones that are about what the prompt asks, then
+/// the newest. When the chat's branch or its prompt tells the feature it
+/// starts on, that feature's handoff leads ([`handoff::chat_feature`]).
+#[allow(clippy::too_many_arguments)]
+pub fn resume_for(
+    root: &Path,
+    branch: &str,
+    files: &[String],
+    current_session: &str,
+    max: usize,
+    now_ms: i64,
+    read: ReadPrompt,
+    prompt: &str,
 ) -> Option<Resume> {
     let turns: Vec<TurnDigest> = recent_turns(root)
         .into_iter()
@@ -2010,22 +2157,106 @@ pub fn resume(
             })
         })
         .collect();
-    // Stable: within "near this work" and within "elsewhere" the newest stays first.
-    sessions.sort_by_key(|s| !(s.same_branch || s.shared_files > 0));
+    let records = handoff::handoffs(root);
+    // Git is only asked for the default branch when there is a feature to tell.
+    let default = if records.is_empty() || branch.is_empty() {
+        None
+    } else {
+        handoff::default_branch(root)
+    };
+    // What this chat did itself is nothing to hand over to it.
+    let feature = handoff::chat_feature(default.as_deref(), branch, prompt, &records)
+        .map(|f| handoff::ChatFeature {
+            handoff: f.handoff.without(current_session),
+            by: f.by,
+        })
+        .filter(|f| f.handoff.last.is_some() || f.handoff.open.is_some());
+    // A session that worked on the feature the chat starts on is near this
+    // work, as one on the chat's branch is.
+    let on_feature: HashSet<&str> = feature
+        .iter()
+        .flat_map(|f| f.handoff.sessions.iter().map(|s| s.session_id.as_str()))
+        .collect();
+    let near = |s: &ResumeSession| {
+        s.same_branch || s.shared_files > 0 || on_feature.contains(s.session_id.as_str())
+    };
+    // The sessions about what the prompt asks, when the newest session that
+    // is not near this work is clearly less about it: they go before it.
+    let shares = about_prompt(prompt, &by_session);
+    let share_of = |id: &str| shares.get(id).copied().unwrap_or((0.0, 0));
+    let newest_share = sessions
+        .iter()
+        .find(|s| !near(s) && !s.ended.is_empty())
+        .map_or(0.0, |s| share_of(&s.session_id).0);
+    let about: HashSet<String> = sessions
+        .iter()
+        .filter(|s| !near(s) && !s.ended.is_empty())
+        .skip(1)
+        .filter(|s| {
+            let (share, shared) = share_of(&s.session_id);
+            share >= ABOUT_SHARE
+                && shared >= ABOUT_WORDS
+                && newest_share <= ABOUT_OVER_NEWEST * share
+        })
+        .map(|s| s.session_id.clone())
+        .collect();
+    // Stable: within "near this work", "about the prompt" and "elsewhere" the
+    // newest stays first.
+    sessions.sort_by_key(|s| (!near(s), !about.contains(&s.session_id)));
     let (mut sessions, mut quiet): (Vec<ResumeSession>, Vec<ResumeSession>) =
         sessions.into_iter().partition(|s| !s.ended.is_empty());
     sessions.truncate(max);
     quiet.truncate(RESUME_MAX_QUIET);
+    let about_prompt = sessions
+        .iter()
+        .filter(|s| about.contains(&s.session_id))
+        .count();
+    // The newest session keeps the room of a first one when a session about
+    // the prompt was put before it: either can be the one the chat goes on.
+    let lead = if sessions
+        .first()
+        .is_some_and(|s| about.contains(&s.session_id))
+    {
+        2
+    } else {
+        1
+    };
+    // A feature whose last turn is a session of the list is said there.
+    let said = |h: &handoff::FeatureHandoff| {
+        h.sessions.iter().all(|s| s.session_id == current_session)
+            || h.last.as_ref().is_some_and(|l| {
+                sessions
+                    .iter()
+                    .any(|s| s.session_id == l.session_id && s.ended_turn == l.turn_id)
+            })
+    };
+    let open_features: Vec<handoff::FeatureHandoff> = handoff::open_features(
+        &records,
+        feature.as_ref().map(|f| f.handoff.feature.as_str()),
+        now_ms,
+    )
+    .into_iter()
+    .filter(|h| !said(h))
+    .collect();
     let notes: Vec<(String, String)> = project_notes::list(root)
         .into_iter()
         .take(RESUME_MAX_NOTES)
         .map(|n| (n.topic, n.description))
         .collect();
-    (!sessions.is_empty() || !quiet.is_empty() || !notes.is_empty()).then(|| Resume {
+    (!sessions.is_empty()
+        || !quiet.is_empty()
+        || !notes.is_empty()
+        || feature.is_some()
+        || !open_features.is_empty())
+    .then(|| Resume {
         branch: branch.to_string(),
         sessions,
         quiet,
         notes,
+        feature,
+        open_features,
+        about_prompt,
+        lead,
     })
 }
 
@@ -2073,6 +2304,23 @@ pub async fn with_whole_outcomes(pool: &sqlx::SqlitePool, resume: &mut Resume) {
     for s in &mut resume.sessions {
         if let Some(whole) = whole_outcome(pool, &s.session_id, &s.ended_turn, &s.ended).await {
             s.ended = whole;
+        }
+    }
+    if let Some(feature) = resume.feature.as_mut() {
+        with_whole_outcome_of_feature(pool, &mut feature.handoff).await;
+    }
+}
+
+/// The same for the turn a feature ended with.
+pub async fn with_whole_outcome_of_feature(
+    pool: &sqlx::SqlitePool,
+    handoff: &mut handoff::FeatureHandoff,
+) {
+    if let Some(last) = handoff.last.as_mut() {
+        if let Some(whole) =
+            whole_outcome(pool, &last.session_id, &last.turn_id, &last.outcome).await
+        {
+            last.outcome = whole;
         }
     }
 }
@@ -2286,9 +2534,54 @@ pub fn format_resume_with(resume: &Resume, budget: usize, depth: usize) -> Strin
     );
     let room = budget.saturating_sub(notes.chars().count());
     let mut out = String::new();
-    if !resume.sessions.is_empty() || !resume.quiet.is_empty() {
+    let open = handoff::format_open_features(&resume.open_features, 400.min(room / 8));
+    let mut room = room.saturating_sub(open.chars().count());
+    // The feature the chat starts on leads. A feature of several sessions
+    // gets its own block, and the session it stopped in is not said twice
+    // below it. A feature of one session that stopped where the feature
+    // stopped gets a line: that session, first in the list, says the rest.
+    let stopped_in = |h: &handoff::FeatureHandoff, s: &ResumeSession| {
+        let same = |t: &Option<handoff::HandoffTurn>, turn: &str| {
+            t.as_ref()
+                .is_some_and(|t| t.session_id == s.session_id && t.turn_id == turn)
+        };
+        same(&h.last, &s.ended_turn) || s.open.as_ref().is_some_and(|o| same(&h.open, &o.turn_id))
+    };
+    // A session that went on to something else after the feature does not
+    // say where the feature stopped: the feature then gets its own block too.
+    let own_block = resume.feature.as_ref().filter(|f| {
+        f.handoff.sessions.len() > 1 || !resume.sessions.iter().any(|s| stopped_in(&f.handoff, s))
+    });
+    if let Some(chat) = &resume.feature {
+        if own_block.is_some() {
+            let cap = room * 45 / 100;
+            let own = handoff::format_chat_feature(chat, cap, 0);
+            room = room.saturating_sub(own.chars().count());
+            if depth > 0 {
+                out.push_str(&handoff::format_chat_feature(chat, cap, depth));
+            } else {
+                out.push_str(&own);
+            }
+        } else {
+            let line = handoff::format_chat_feature_line(chat);
+            room = room.saturating_sub(line.chars().count());
+            out.push_str(&line);
+        }
+    }
+    // The turns before go with the feature when it has its own block.
+    let depth = if own_block.is_some() { 0 } else { depth };
+    let sessions: Vec<&ResumeSession> = resume
+        .sessions
+        .iter()
+        .filter(|s| !own_block.is_some_and(|f| stopped_in(&f.handoff, s)))
+        .collect();
+    if !sessions.is_empty() || !resume.quiet.is_empty() {
         let foot = "The last turns of one session in full: ax_intel action=resume sessionId=<id> (CLI: ax intel resume --session-id <id>).\n";
-        let head = if resume.branch.is_empty() {
+        let head = if own_block.is_some() {
+            "The other sessions of this project (newest first):\n".to_string()
+        } else if resume.feature.is_some() {
+            "Where work in this project was left (the session of this feature first):\n".to_string()
+        } else if resume.branch.is_empty() {
             "Where work in this project was left (newest first):\n".to_string()
         } else {
             format!(
@@ -2298,14 +2591,14 @@ pub fn format_resume_with(resume: &Resume, budget: usize, depth: usize) -> Strin
         };
         let room = room.saturating_sub(foot.chars().count() + head.chars().count());
         out.push_str(&head);
-        let lines: Vec<SessionLines> = resume
-            .sessions
+        let lines: Vec<SessionLines> = sessions
             .iter()
             .enumerate()
             .map(|(i, s)| session_lines(resume, s, i == 0))
             .collect();
+        let lead = resume.lead.max(1);
         let cap = |i: usize| {
-            if i == 0 {
+            if i < lead {
                 RESUME_ENDED_FIRST
             } else {
                 RESUME_ENDED_LATER
@@ -2314,7 +2607,7 @@ pub fn format_resume_with(resume: &Resume, budget: usize, depth: usize) -> Strin
         // Room by need: the first session counts for four, a later one for
         // two. A session that needs less than its part leaves the rest to
         // the others, so one long outcome is not cut while room stands empty.
-        let weight = |i: usize| if i == 0 { 4 } else { 2 };
+        let weight = |i: usize| if i < lead { 4 } else { 2 };
         let mut given: Vec<Option<usize>> = vec![None; lines.len()];
         let mut left = room;
         loop {
@@ -2376,12 +2669,13 @@ pub fn format_resume_with(resume: &Resume, budget: usize, depth: usize) -> Strin
             };
             out.push_str(&ended_cap.render(own, &more[i]));
             if i == 0 && depth > 0 {
-                out.push_str(&before_lines(&resume.sessions[0], depth));
+                out.push_str(&before_lines(sessions[0], depth));
             }
         }
         out.push_str(&quiet_lines(resume));
         out.push_str(foot);
     }
+    out.push_str(&open);
     out.push_str(&notes);
     out.trim_end().to_string()
 }
@@ -2901,6 +3195,9 @@ pub struct FeatureCount {
     pub turns: usize,
     /// Turns the person asked for in their own words.
     pub asked: usize,
+    /// Of those, the ones that reject or redo the answer before them
+    /// ([`handoff::is_correction`]).
+    pub corrections: usize,
     pub sessions: usize,
     pub commits: usize,
     pub files: usize,
@@ -2908,9 +3205,12 @@ pub struct FeatureCount {
     pub last_ms: i64,
     /// Turns whose feature was derived from their commits.
     pub derived: usize,
+    /// The spec its newest turn that names one was bound to, and the step.
+    pub spec: String,
+    pub step: String,
 }
 
-/// How many kept turns name a feature.
+/// How many kept turns name a feature, and how many a spec.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FeatureCoverage {
@@ -2922,15 +3222,34 @@ pub struct FeatureCoverage {
     /// Turns with a commit of their own and no feature: the commit was not
     /// merged with a merge commit (a squash, or not merged yet).
     pub unplaced_with_commits: usize,
+    /// Turns bound to a spec: by their request, their files or their branch.
+    pub bound: usize,
+    /// Of those, the turns kept before turns were bound: told now.
+    pub bound_now: usize,
+    /// The specs those turns are bound to.
+    pub specs: usize,
+    /// Sessions with a kept turn, and the ones whose turns are bound to more
+    /// than one spec: a session moves between specs.
+    pub sessions: usize,
+    pub sessions_bound: usize,
+    pub sessions_on_more_specs: usize,
+    /// Features whose every turn named its branch itself: their whole course
+    /// is counted, not only the turns that committed.
+    pub whole_course: usize,
 }
 
 /// Every feature the kept turns worked on, the newest first, and how many
 /// turns could be placed. Only turns that name a branch or made a commit that
 /// was merged count for a feature: a turn kept before turns named their branch
-/// that only talked is not placed.
+/// that only talked is not placed. A turn kept before turns were bound to a
+/// spec is bound here, by the same rule ([`handoff::bind_turn`]).
 pub fn features(root: &Path) -> (Vec<FeatureCount>, FeatureCoverage) {
     let turns = all_turns(root);
     let index = PullIndex::new(merged_pulls(root));
+    let default = handoff::default_branch(root);
+    // The records follow: a turn that named no branch is placed by a commit
+    // a pull request merged since, and a merged feature gets its number.
+    handoff::rebuild_from(root, &turns, &index, default.as_deref());
     let mut coverage = FeatureCoverage {
         turns: turns.len(),
         ..Default::default()
@@ -2943,9 +3262,43 @@ pub fn features(root: &Path) -> (Vec<FeatureCount>, FeatureCoverage) {
     }
     let mut order: Vec<String> = Vec::new();
     let mut by_feature: HashMap<String, Acc> = HashMap::new();
-    // Newest first: a feature's place in the list is that of its newest turn.
-    for d in &turns {
-        let Some(placed) = feature_of(d, &index) else {
+    let mut carried: HashMap<String, handoff::TurnBinding> = HashMap::new();
+    let mut specs: HashSet<String> = HashSet::new();
+    let mut session_specs: HashMap<&str, HashSet<String>> = HashMap::new();
+    // Oldest first: a turn is bound by the turns before it on its branch.
+    for d in turns.iter().rev() {
+        let placed = feature_of(d, &index);
+        let branch = placed
+            .as_ref()
+            .map(|p| p.feature.as_str())
+            .filter(|b| handoff::is_feature_branch(default.as_deref(), b));
+        let binding = if d.spec.is_empty() {
+            let told = handoff::bind_turn(
+                root,
+                &d.request,
+                &d.files,
+                branch.and_then(|b| carried.get(b)),
+            );
+            coverage.bound_now += usize::from(told.is_some());
+            told
+        } else {
+            Some(handoff::TurnBinding {
+                spec: d.spec.clone(),
+                plan: d.plan.clone(),
+                step: d.step.clone(),
+                by: d.bound_by.clone(),
+            })
+        };
+        let in_session = session_specs.entry(d.session_id.as_str()).or_default();
+        if let Some(binding) = &binding {
+            coverage.bound += 1;
+            specs.insert(binding.spec.clone());
+            in_session.insert(binding.spec.clone());
+            if let Some(b) = branch {
+                carried.insert(b.to_string(), binding.clone());
+            }
+        }
+        let Some(placed) = placed else {
             if !d.commits.is_empty() {
                 coverage.unplaced_with_commits += 1;
             }
@@ -2956,37 +3309,52 @@ pub fn features(root: &Path) -> (Vec<FeatureCount>, FeatureCoverage) {
         } else {
             coverage.named += 1;
         }
-        let acc = by_feature.entry(placed.feature.clone()).or_insert_with(|| {
-            order.push(placed.feature.clone());
-            Acc {
+        let acc = by_feature
+            .entry(placed.feature.clone())
+            .or_insert_with(|| Acc {
                 count: FeatureCount {
                     pull: index.pull_of_branch(&placed.feature).map(|p| p.number),
                     feature: placed.feature.clone(),
                     turns: 0,
                     asked: 0,
+                    corrections: 0,
                     sessions: 0,
                     commits: 0,
                     files: 0,
                     first_ms: d.at_ms,
                     last_ms: d.at_ms,
                     derived: 0,
+                    spec: String::new(),
+                    step: String::new(),
                 },
                 sessions: HashSet::new(),
                 commits: HashSet::new(),
                 files: HashSet::new(),
-            }
-        });
+            });
+        // A feature's place in the list is that of its newest turn.
+        order.retain(|name| name != &placed.feature);
+        order.push(placed.feature.clone());
         acc.count.turns += 1;
         acc.count.asked += usize::from(said_by_person(d));
+        acc.count.corrections += usize::from(handoff::is_correction(d));
         acc.count.derived += usize::from(placed.derived);
         acc.count.first_ms = acc.count.first_ms.min(d.at_ms);
         acc.count.last_ms = acc.count.last_ms.max(d.at_ms);
+        if let Some(binding) = binding {
+            acc.count.spec = binding.spec;
+            acc.count.step = binding.step;
+        }
         acc.sessions.insert(d.session_id.clone());
         acc.commits.extend(d.commits.iter().map(|c| c.hash.clone()));
         acc.files.extend(d.files.iter().cloned());
     }
-    let list = order
+    coverage.specs = specs.len();
+    coverage.sessions = session_specs.len();
+    coverage.sessions_bound = session_specs.values().filter(|s| !s.is_empty()).count();
+    coverage.sessions_on_more_specs = session_specs.values().filter(|s| s.len() > 1).count();
+    let list: Vec<FeatureCount> = order
         .iter()
+        .rev()
         .filter_map(|name| by_feature.remove(name))
         .map(|acc| FeatureCount {
             sessions: acc.sessions.len(),
@@ -2995,31 +3363,65 @@ pub fn features(root: &Path) -> (Vec<FeatureCount>, FeatureCoverage) {
             ..acc.count
         })
         .collect();
+    coverage.whole_course = list.iter().filter(|f| f.derived == 0).count();
     (list, coverage)
+}
+
+fn percent(part: usize, whole: usize) -> String {
+    if whole == 0 {
+        "0%".to_string()
+    } else {
+        format!("{:.1}%", part as f64 * 100.0 / whole as f64)
+    }
 }
 
 /// The list as text: one line per feature, at most `max`.
 pub fn format_features(list: &[FeatureCount], coverage: &FeatureCoverage, max: usize) -> String {
     let mut out = format!(
-        "{} of {} kept turn(s) belong to a feature: {} name their branch, {} got it from a commit a pull request merged. {} more made a commit that no merge commit brought in.\n",
+        "{} of {} kept turn(s) belong to a feature ({}): {} name their branch, {} got it from a commit a pull request merged. {} more made a commit that no merge commit brought in.\n",
         coverage.named + coverage.derived,
         coverage.turns,
+        percent(coverage.named + coverage.derived, coverage.turns),
         coverage.named,
         coverage.derived,
         coverage.unplaced_with_commits
     );
+    out.push_str(&format!(
+        "{} turn(s) are bound to a spec ({}), {} spec(s) in all; {} of them were kept before turns were bound and are told now. {} of {} session(s) have a bound turn, {} of them on more than one spec.\n",
+        coverage.bound,
+        percent(coverage.bound, coverage.turns),
+        coverage.specs,
+        coverage.bound_now,
+        coverage.sessions_bound,
+        coverage.sessions,
+        coverage.sessions_on_more_specs
+    ));
+    out.push_str(&format!(
+        "{} of {} feature(s) are counted over their whole course ({}): every turn of theirs named its branch.\n",
+        coverage.whole_course,
+        list.len(),
+        percent(coverage.whole_course, list.len())
+    ));
     for f in list.iter().take(max) {
         let days = if day_of(f.first_ms) == day_of(f.last_ms) {
             day_of(f.last_ms)
         } else {
             format!("{} to {}", day_of(f.first_ms), day_of(f.last_ms))
         };
+        let spec = if f.spec.is_empty() {
+            String::new()
+        } else if f.step.is_empty() {
+            format!("; spec {}", f.spec)
+        } else {
+            format!("; spec {}, {}", f.spec, f.step)
+        };
         out.push_str(&format!(
-            "- {}{}: {} turn(s), {} asked by the person, {} session(s), {} commit(s), {} file(s), {days}{}\n",
+            "- {}{}: {} turn(s), {} asked by the person, {} correction(s), {} session(s), {} commit(s), {} file(s), {days}{spec}{}\n",
             f.feature,
             f.pull.map(|n| format!(" (pull request {n})")).unwrap_or_default(),
             f.turns,
             f.asked,
+            f.corrections,
             f.sessions,
             f.commits,
             f.files,
@@ -3056,6 +3458,7 @@ mod tests {
             at_ms,
             speaker: String::new(),
             branch: String::new(),
+            ..Default::default()
         }
     }
 
@@ -3597,6 +4000,18 @@ mod tests {
         assert!(!relayed.is_notification());
         let own = record_turn(root, asked("chat-a", "2", "Fix the chart", 2_000)).unwrap();
         assert!(own.asked_by_person());
+        assert!(!own.is_notification());
+        // What ax writes as the request of a turn it got no prompt of is no
+        // request of the person; a request that only starts like it is.
+        let changed = record_turn(
+            root,
+            asked("chat-a", "3", "Agent turn changed 2 file(s)", 3_000),
+        )
+        .unwrap();
+        assert!(changed.is_notification());
+        assert!(!is_unlabelled_notification(
+            "Agent turn changed the header, check the file"
+        ));
         // A turn the person asked writes no speaker at all.
         let line = serde_json::to_string(&own).unwrap();
         assert!(!line.contains("speaker"), "{line}");
@@ -3683,16 +4098,230 @@ mod tests {
         );
 
         let text = format_resume(&resume, RESUME_BUDGET_CHARS);
-        assert!(text.contains("you are on branch feat/public"), "{text}");
         assert!(
-            text.contains(
-                "session \"old-branch work\" (old-branch), 1 turn(s), this branch\n  Ended (turn 1): The address works behind a key. Docs follow.\n  The person asked last: \"Add the public address\""
-            ),
-            "the whole outcome: what still follows is in its second sentence\n{text}"
+            text.starts_with(&format!(
+                "This feature: feat/public (no merge commit found; you are on its branch). 2 turn(s) in 1 session(s), {} to {}; 2 asked by the person. Its session is the first below.\nWhere work in this project was left (the session of this feature first):\n- {} session \"old-branch work\" (old-branch), 1 turn(s), this branch\n  Ended (turn 1): The address works behind a key. Docs follow.\n  The person asked last: \"Add the public address\"\n",
+                day_of(now - 3 * DAY),
+                day_of(now),
+                day_of(now - 3 * DAY)
+            )),
+            "a feature of one session gets a line, and that session leads the list with the whole outcome; what this chat asked itself is not handed over\n{text}"
+        );
+        assert!(
+            !text.contains("Other features under way"),
+            "feat/history is the session the list shows\n{text}"
         );
         assert!(
             text.contains("session \"other work\" (other), 2 turn(s), on branch feat/history\n"),
             "{text}"
+        );
+    }
+
+    #[test]
+    fn a_feature_of_several_sessions_leads_with_its_own_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let now = 100 * DAY;
+        record_turn(
+            root,
+            worked(
+                "one",
+                "1",
+                "Start the ledger",
+                "Totals are summed.",
+                "feat/ledger",
+                now - 4 * DAY,
+            ),
+        )
+        .unwrap();
+        record_turn(
+            root,
+            worked(
+                "two",
+                "1",
+                "Round the ledger totals",
+                "Rounded half-up. Open: refunds still round up.",
+                "feat/ledger",
+                now - 3 * DAY,
+            ),
+        )
+        .unwrap();
+        record_turn(
+            root,
+            worked(
+                "other",
+                "1",
+                "Fix the legend",
+                "The legend is fixed.",
+                "main",
+                now - DAY,
+            ),
+        )
+        .unwrap();
+        // The chat is on no branch; its prompt names the feature.
+        let resume = resume_for(
+            root,
+            "",
+            &[],
+            "me",
+            3,
+            now,
+            &prompt_as_is,
+            "Go on with feat/ledger",
+        )
+        .unwrap();
+        assert_eq!(
+            resume.sessions[0].session_id, "two",
+            "the sessions of the feature the prompt names first"
+        );
+        let text = format_resume_with(&resume, RESUME_BUDGET_CHARS, RESUME_BUDGET_CHARS);
+        assert!(
+            text.starts_with("This feature: feat/ledger (no merge commit found; your prompt names it). 2 turn(s) in 2 session(s)"),
+            "{text}"
+        );
+        assert!(
+            text.contains("\"two work\" (two), turn 1): Rounded half-up. Open: refunds still round up.\n  The person asked last: \"Round the ledger totals\"\n  and before that: \"Start the ledger\"\n    Turn 1 ("),
+            "how it ended, what was asked, and for a chat that goes on the turn before\n{text}"
+        );
+        assert!(
+            text.contains(
+                "Sessions on it: \"two work\" (two), 1 turn(s); \"one work\" (one), 1 turn(s)"
+            ),
+            "{text}"
+        );
+        let below = &text[text
+            .find("The other sessions of this project")
+            .expect(&text)..];
+        assert!(
+            !below.contains("(two), 1 turn(s)")
+                && below.contains("(one), 1 turn(s)")
+                && below.contains("(other), 1 turn(s)"),
+            "the session the feature stopped in is not said twice\n{text}"
+        );
+    }
+
+    #[test]
+    fn a_feature_whose_session_went_on_to_another_keeps_its_own_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let now = 100 * DAY;
+        record_turn(
+            root,
+            worked(
+                "one",
+                "1",
+                "Round the ledger totals",
+                "Rounded. Shall I merge the pull request?",
+                "feat/ledger",
+                now - 2 * DAY,
+            ),
+        )
+        .unwrap();
+        record_turn(
+            root,
+            worked(
+                "one",
+                "2",
+                "Now the legend",
+                "The legend is fixed.",
+                "fix/legend",
+                now - DAY,
+            ),
+        )
+        .unwrap();
+        let resume = resume_for(
+            root,
+            "feat/ledger",
+            &[],
+            "me",
+            3,
+            now,
+            &prompt_as_is,
+            "ga door",
+        )
+        .unwrap();
+        let text = format_resume(&resume, RESUME_BUDGET_CHARS);
+        assert!(
+            text.starts_with("This feature: feat/ledger (no merge commit found; you are on its branch). 1 turn(s) in 1 session(s)")
+                && text.contains("turn 1): Rounded. Shall I merge the pull request?\n  The person asked last: \"Round the ledger totals\""),
+            "where the feature stopped, not where its session went afterwards\n{text}"
+        );
+        assert!(
+            text.contains("The other sessions of this project (newest first):")
+                && text.contains("Ended (turn 2): The legend is fixed."),
+            "and the session with what it did last\n{text}"
+        );
+    }
+
+    #[test]
+    fn a_session_about_the_prompt_comes_before_the_newest_on_a_clear_match_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let now = 100 * DAY;
+        record_turn(
+            root,
+            worked(
+                "ledger",
+                "1",
+                "Round the ledger totals for invoices half-up",
+                "Invoices round half-up now. Open: the yearly ledger report still truncates.",
+                "",
+                now - 3 * DAY,
+            ),
+        )
+        .unwrap();
+        record_turn(
+            root,
+            worked(
+                "legend",
+                "1",
+                "Fix the chart legend",
+                "The legend is fixed.",
+                "",
+                now - DAY,
+            ),
+        )
+        .unwrap();
+        let first = |prompt: &str| {
+            let resume = resume_for(root, "", &[], "me", 3, now, &prompt_as_is, prompt).unwrap();
+            (resume.sessions[0].session_id.clone(), resume.lead)
+        };
+        assert_eq!(
+            first("Go on with the yearly ledger report for invoices"),
+            ("ledger".to_string(), 2),
+            "the session about the prompt first, and the newest keeps the room of a first one"
+        );
+        assert_eq!(
+            first("ga door"),
+            ("legend".to_string(), 1),
+            "a reply names nothing"
+        );
+        assert_eq!(
+            first("Deploy the website"),
+            ("legend".to_string(), 1),
+            "no session is about it: the newest"
+        );
+        assert_eq!(
+            first("Background command \"round ledger invoices totals yearly\" completed (exit code 0)"),
+            ("legend".to_string(), 1),
+            "a host's own message is not what the chat is about"
+        );
+        // The newest session is about it too: it keeps its place.
+        record_turn(
+            root,
+            worked(
+                "legend",
+                "2",
+                "And the yearly ledger report for invoices?",
+                "The yearly ledger report for invoices sums right.",
+                "",
+                now - DAY + 5,
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            first("Go on with the yearly ledger report for invoices"),
+            ("legend".to_string(), 1)
         );
     }
 
@@ -4598,7 +5227,11 @@ mod tests {
                 turns: 5,
                 named: 2,
                 derived: 1,
-                unplaced_with_commits: 1
+                unplaced_with_commits: 1,
+                sessions: 3,
+                // One feature, and one of its turns was placed by its commit.
+                whole_course: 0,
+                ..Default::default()
             }
         );
         assert_eq!(list.len(), 1, "{list:?}");
@@ -4610,7 +5243,7 @@ mod tests {
         );
         let text = format_features(&list, &coverage, 20);
         assert!(
-            text.starts_with("3 of 5 kept turn(s) belong to a feature: 2 name their branch, 1 got it from a commit a pull request merged. 1 more made a commit that no merge commit brought in.\n- feat/ledger (pull request 7): 3 turn(s), 2 asked by the person, 2 session(s), 1 commit(s), 1 file(s), 1970-04-08 to 1970-04-10; 1 turn(s) placed by their commits"),
+            text.starts_with("3 of 5 kept turn(s) belong to a feature (60.0%): 2 name their branch, 1 got it from a commit a pull request merged. 1 more made a commit that no merge commit brought in.\n0 turn(s) are bound to a spec (0.0%), 0 spec(s) in all; 0 of them were kept before turns were bound and are told now. 0 of 3 session(s) have a bound turn, 0 of them on more than one spec.\n0 of 1 feature(s) are counted over their whole course (0.0%): every turn of theirs named its branch.\n- feat/ledger (pull request 7): 3 turn(s), 2 asked by the person, 0 correction(s), 2 session(s), 1 commit(s), 1 file(s), 1970-04-08 to 1970-04-10; 1 turn(s) placed by their commits"),
             "{text}"
         );
     }

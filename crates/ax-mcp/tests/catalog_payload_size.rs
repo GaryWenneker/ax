@@ -84,7 +84,13 @@ async fn catalog_payload_is_recorded_and_bounded() {
     // in the default tools, ax_history's search filters.
     // Back to 24_500 at that merge: repeated projectPath/session/fresh
     // descriptions and long texts trimmed instead of raising the ceiling.
-    const MAX_CHARS: usize = 24_500;
+    // 24_950 on 2026-12-23 (specs/2026-12-22-feature-handoff): ax_preflight
+    // takes the branch of a chat that works in another checkout, and
+    // ax_session keeps a turn for a session no hook sees. Their first texts
+    // took 1,302 characters; they were cut to 454 (the turn's optional
+    // arguments are named in its description, not listed) before the ceiling
+    // was raised by that much.
+    const MAX_CHARS: usize = 24_950;
     assert!(
         default_chars <= MAX_CHARS,
         "default tools/list payload is {default_chars} chars (~{} tokens), over the \

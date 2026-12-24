@@ -165,6 +165,7 @@ pub fn parse_transcript(text: &str, fallback_ms: i64) -> Vec<ChatTurn> {
                     end_ms: at,
                     prompt,
                     answer: String::new(),
+                    branch: None,
                 });
             }
             Some("assistant") => {

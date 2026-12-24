@@ -95,3 +95,169 @@ New tests: `a_merge_commit_names_the_pull_request_and_its_branch`, `a_turn_belon
 - The other test suites of `ax-mcp` and `ax-cli`.
 - The work a feature took before its first commit: a turn kept before 2026.13.14 that only talked is not placed, so the counts of older features are the turns that committed.
 - A squashed pull request is not found.
+
+# Evidence: phases 2 to 7 (2026-12-23)
+
+Built in one go on the branch of phase 1 and run locally before anything was pushed, as the owner asked on 2026-12-23. A cloud sandbox, linux-x64: the headless feature set with `--profile release-slim`. Every figure below is from that one build unless it says otherwise. `main` is the build of `main` with pull request 781.
+
+The data is a copy of the owner's turns file (975 kept turns in 626 sessions) next to a checkout with the repository's history. During the replays the checkout is on no branch: the earlier replays ran on the branch the copy happened to have checked out, and with a record per feature that branch would have led every moment.
+
+## How well it goes
+
+| Phase | Measure | `main` | Now |
+|---|---|---|---|
+| 1 | Kept turns that belong to a feature, turns kept before | 58 of 975 (5.9%) | 58 of 975 (5.9%) |
+| 1 | The same, turns the new build keeps itself | no such turns | 56 of 56 (100%) through the CLI, 57 of 57 through offline events, 7 of 7 through the session tool |
+| 2 | Session bindings that hang on one spec | 276 of 322 (85.7%); 229 of them implicit | the same bindings; the 229 are now marked in preflight |
+| 2 | Kept turns bound to a spec by what the turn itself says | 0 | 3 of 975 (0.3%) of the turns kept before; 7 of 7 (100%) of a session kept with the new build |
+| 3 | Facts of a feature's turns that its record holds | no record | 100% on every fact (table below) |
+| 3 | Records kept turn by turn that equal a rebuild | no record | 35 of 35 (100%) |
+| 4 | New chat at a stopped session: that session in the section | 149 of 173 (86.1%) | 150 of 173 (86.7%) |
+| 4 | That session first | 74 of 173 (42.8%) | 79 of 173 (45.7%) |
+| 4 | The end of its last answer given | 100 of 109 (91.7%) | 101 of 109 (92.7%) |
+| 4 | New chat on a feature's branch: the feature named first | 0 of 8 (0%) | 8 of 8 (100%) |
+| 4 | The end of that feature's last answer given | 2 of 6 (33.3%) | 6 of 6 (100%) |
+| 5 | Real turns written again through the offline route that are kept | not run | 967 of 975 (99.2%) |
+| 6 | Features counted over their whole course | 1 of 35 (2.9%) | 35 of 35 (100%) when every turn names its branch |
+| 7 | Rebuild runs done | 0 | 0 (the commands exist; a run is started by hand) |
+
+## Phase 2: binding per turn
+
+From a read-only copy of the owner's project database:
+
+| | Count |
+|---|---|
+| Session bindings | 322 |
+| On one spec | 276 (85.7%) |
+| Implicit (a scanned plan file bound the session) | 229 (71.1%) |
+| Spec revisions and plan revisions | 66 and 36 |
+| Of those, written in a kept turn | 0 |
+
+So the registry holds no evidence of which turn worked on which spec. With the rule of this phase, on the turns kept before: 3 of 975 are bound (by their request or their files), to 1 spec, in 1 of 626 sessions. That is low because those turns rarely name a spec's path or change its files, and named no branch to carry one.
+
+A session kept with the new build (test T2 below): 7 of 7 turns are bound, to 2 specs; 2 by the files they changed, 5 carried by their branch; the session is counted on both specs.
+
+## Phase 3: the record of a feature
+
+Test T1: every kept turn written again through the build's own write path as an offline event (validate, import, keep, bind, take into the record). A turn names the branch it kept; a turn that kept none names the branch of the pull request that merged its commit, as a build that names branches would have.
+
+| | Count |
+|---|---|
+| Events sent | 975 |
+| Turns kept | 967 (99.2%) |
+| Refused by the offline path's credential check | 8 (5 in the outcome, 3 in the request) |
+| Kept turns that name a branch | 57 |
+| Feature records | 35 |
+| Records that equal a rebuild from the turns file, apart from the pull request number | 35 (100%) |
+| Time for all events | 15 s |
+
+The events arrive per session, not in order of time. The first form of the record depended on that order: 28 of 35 records equalled a rebuild, then 31, then 33. The record is now ordered by when a turn was kept, and all 35 are equal.
+
+Facts of a feature's turns that its record holds, same data:
+
+| Fact | In the record |
+|---|---|
+| The feature has a record | 35 of 35 (100%) |
+| Its turn count | 35 of 35 (100%) |
+| How its last turn ended, whole | 18 of 18 (100%) |
+| The turns before that one, at most three | 4 of 4 (100%) |
+| The request it stopped at, or that there is none | 35 of 35 (100%) |
+| The person's last requests, at most six | 25 of 25 (100%) |
+| Its commits | 297 of 297 (100%) |
+| Its files | 1,340 of 1,340 (100%) |
+| Its sessions | 43 of 43 (100%) |
+
+## Phase 4: preflight by feature
+
+Test T3: the twelve sessions of three or more turns, replayed as if each stopped before each of the person's own prompts: 173 moments. ax gets only the turns from before the moment, and a new chat asks what the session asked next. Set A are the 3 sessions read while phase 3 of the earlier spec was built (76 moments), set B the 9 others (97).
+
+| Measure, through MCP | `main` | Now | Set A | Set B |
+|---|---|---|---|---|
+| The stopped session is in the section | 149 of 173 (86.1%) | 150 (86.7%) | 92.1% → 93.4% | 81.4% → 81.4% |
+| It is the first session | 74 of 173 (42.8%) | 79 (45.7%) | 60.5% → 65.8% | 28.9% → 29.9% |
+| The end of its last answer is given | 100 of 109 (91.7%) | 101 (92.7%) | 93.2% → 94.6% | 88.6% → 88.6% |
+| Its last answer is given whole | 61 of 109 (56.0%) | 63 (57.8%) | 71.6% → 74.3% | 22.9% → 22.9% |
+| Its last request is given | 121 of 173 (69.9%) | 122 (70.5%) | 59.2% → 60.5% | 78.4% → 78.4% |
+| What the person asked last is given | 147 of 168 (87.5%) | 149 (88.7%) | 93.3% → 94.7% | 82.8% → 83.9% |
+| Characters of the section, the middle | 4,343 | 4,343 | | |
+| The largest section | 6,309 | 6,309 | | |
+
+- No moment got worse on any of the six measures, through MCP or the prompt hook (346 calls).
+- Through the prompt hook the figures move the same way: in the section 84.4% → 85.0%, first 41.0% → 43.9%.
+- Where the first prompt of the chat is a reply ("ja", "ga door"; 22 moments) nothing changed: 17 of 22 first (77.3%).
+- A first form put every session with half of the prompt's words before the newest. It made 5 moments worse (a host's "Permission granted for this exact command" message matched the same message in an old session). Now a host's own message names nothing, and a session goes before the newest only when the newest has at most half of its share; both then get the room of a first session.
+- In 64 of the 173 moments the stopped session has no turn with an outcome in the last 14 days, so it cannot be first among the sessions; it is named in the line of sessions without an outcome.
+- Time on one and the same project copy, both builds taking turns, 36 calls each: MCP 715 ms on `main`, 704 ms now; the prompt hook 119 ms on `main`, 126 ms now (7 ms more).
+
+Test T4: a new chat starts on a feature other sessions worked on. The turns are the real ones, each naming the branch a build that names branches would have kept. At the first turn a session spends on a feature, ax gets the turns from before it and a new chat asks what that turn asked. The copy has 8 such moments in 5 features.
+
+| Measure | `main` | Now, the prompt only | Now, the chat names its branch |
+|---|---|---|---|
+| The feature is named first | 0 of 8 (0%) | 2 of 8 (25.0%) | 8 of 8 (100%) |
+| The session that last worked on it is shown | 4 of 6 (66.7%) | 4 of 6 (66.7%) | 6 of 6 (100%) |
+| The end of the feature's last answer is given | 2 of 6 (33.3%) | 2 of 6 (33.3%) | 6 of 6 (100%) |
+| That answer is given whole | 2 of 6 (33.3%) | 2 of 6 (33.3%) | 4 of 6 (66.7%) |
+
+Eight moments is few. The prompt alone tells the feature only when it names the branch, a merged pull request's number or a spec.
+
+## Phase 5: every route
+
+| Route | Test | Kept, with what the turn says of itself |
+|---|---|---|
+| Offline events | T1: 975 real turns | 967 kept (99.2%); branch and commits as the event names them |
+| `ax turn begin` and `ax turn finish` | T5: the 58 feature turns, each in a checkout of its feature's branch | 56 made, 56 kept naming the branch of the checkout (100%); 343 of their 343 commits; 34 of 34 features with the expected turn count. 2 turns skipped: the tip of a branch that was never merged is not in the copy |
+| `ax_session action=turn` | T2: 7 turns of the cloud session that built this, with its own branch, files and commits | 7 kept, 7 name their branch, 7 bound to a spec |
+| The prompt hook | T3 reads through it | turns are not written through the hook in these tests: that needs a host's own transcript |
+| Imported chats | a unit test with a transcript line that names its branch | not run on a real transcript: the sandbox has none that names a branch |
+
+In T2 three new chats were then started and checked for 14 facts known from the session itself (the feature leads, how its last turn ended, what the person asked last, its commit, the spec it is bound to, the turn's own binding, a correction marked, the session listed, the other branch named): 14 of 14 given. The outcomes in T2 are the start and the end of each reply as the session still had them; the middle is left out.
+
+The owner's session registry holds 2,788 turns of the project, 2,027 of them imported from agents' chats; 369 (13.2%) are in the turns file. This phase keeps imported turns from now on. The ones imported before are not taken into the turns file.
+
+Days with commits and no kept turn: not measured again. On the copy it is 1 day (2026-12-21), a day of cloud sessions whose offline events are in the owner's spool and not in the copy.
+
+## Phase 6: count and estimate
+
+| | Count |
+|---|---|
+| Features on the owner's turns | 35, of which 34 with a pull request |
+| Counted over their whole course, turns kept before | 1 of 35 (2.9%) |
+| The same when every turn names its branch (T1) | 35 of 35 (100%) |
+| Requests of the person in those features | 28 |
+| Of those, a correction by the rule | 1 |
+| Features like the plan of this spec by their words (`ax intel estimate`) | 0 of 35 |
+
+The estimate answers "none" for this plan: no earlier feature shares three of its words and a quarter of them by weight. With 35 features of mostly one turn each, that is what the data holds.
+
+## Phase 7: rebuild test
+
+`ax intel rebuild-prepare 726 <dir>` on the copy: the task of pull request 726 from the commit before it, 3 requests of the person, and what it took then (3 turns, 3 asked by the person, 0 corrections, 1 commit, 4 files; all three turns placed by their commits, so at least that). Both arms are a checkout of that commit. `ax intel rebuild-score <dir>`: both arms "not run".
+
+No rebuild was run. A run needs an agent started by hand in each arm, one with the released ax and one with the new build.
+
+## Tests
+
+| Command | Result |
+|---|---|
+| `cargo test -p ax-memory --lib` | 148 passed |
+| `cargo test -p ax-memory --test offline_import`, `--test resume_whole_outcome` | 15 and 1 passed |
+| `cargo test -p ax-offline --lib` | 74 passed |
+| `cargo test -p ax-usage --lib chat_sources`, `spec_registry`, `turn_lifecycle` | 34, 31 and 15 passed |
+| `cargo test -p ax-mcp --test features_intel`, `--test resume_preflight`, `--test earlier_work_preflight` | 2, 1 and 1 passed |
+| `cargo test -p ax-mcp --lib tool_catalog`, `remote::server`, `intel_tool` | 3, 15 and 5 passed |
+| `cargo test -p ax-cli --test prompt_hook_history`, `--test cli_parity_turn` (headless features) | 1 and 1 passed |
+| `cargo clippy -p ax-memory -p ax-mcp -p ax-offline -p ax-usage --all-targets -- -D warnings` | clean |
+| `cargo clippy -p ax-cli` (headless features) `--all-targets -- -D warnings` | clean |
+| `cargo fmt --all --check` | clean |
+| `npm test` in `site/` | 163 passed, 0 failed, 2 skipped |
+
+New tests: `a_text_names_specs_by_their_path_and_one_step`, `a_turn_is_bound_by_its_request_its_files_or_the_turns_before_it_on_its_branch`, `a_session_that_moves_between_specs_is_counted_on_both`, `the_record_of_a_feature_follows_its_turns`, `a_record_does_not_depend_on_the_order_its_turns_arrive_in`, `the_feature_of_a_new_chat_is_told_by_its_prompt_or_its_branch`, `a_chat_does_not_get_its_own_turns_handed_over`, `what_comparable_features_took_is_counted_not_forecast`, `a_correction_rejects_or_redoes_the_answer_before_it`, `a_merged_feature_is_prepared_from_the_commit_before_it_and_each_arm_is_counted`, `a_feature_of_several_sessions_leads_with_its_own_block`, `a_feature_whose_session_went_on_to_another_keeps_its_own_block`, `a_session_about_the_prompt_comes_before_the_newest_on_a_clear_match_only`, `a_turn_names_the_branch_its_request_was_sent_on`, `an_agent_keeps_its_turns_and_a_new_chat_gets_the_handoff_of_its_feature`.
+
+## Not checked
+
+- No build on macOS or Windows, and nothing installed on the owner's Mac.
+- The other test suites of `ax-mcp`, `ax-cli` and `ax-usage`.
+- The remote server's two new rules (memory write access for `ax_session action=turn`, the rebuild test refused) have no test of their own and were not run against a remote server.
+- Reading other agents' chats when a new chat starts: what it costs on a machine with many chats. In the replays it was off.
+- A Claude Code transcript that names a real branch.
+- Whether an agent works better with any of this: that is the rebuild test, and no run was done.

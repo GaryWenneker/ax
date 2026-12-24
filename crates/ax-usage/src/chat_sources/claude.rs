@@ -17,6 +17,9 @@ pub struct ImportedTurn {
     pub end_ms: i64,
     pub prompt: String,
     pub answer: String,
+    /// The branch the request's line names (`gitBranch`); `None` when it
+    /// names none or a detached `HEAD`.
+    pub branch: Option<String>,
 }
 
 /// One session of a transcript file.
@@ -83,12 +86,19 @@ pub fn parse_claude_transcript(text: &str) -> Vec<ImportedSession> {
                 .get("uuid")
                 .and_then(Value::as_str)
                 .map_or_else(|| format!("import-{at_ms}"), |u| format!("import-{u}"));
+            let branch = line
+                .get("gitBranch")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|b| !b.is_empty() && *b != "HEAD")
+                .map(str::to_string);
             entry.turns.push(ImportedTurn {
                 id,
                 at_ms,
                 end_ms: at_ms,
                 prompt: text,
                 answer: String::new(),
+                branch,
             });
         } else if let Some(turn) = entry.turns.last_mut() {
             if !turn.answer.is_empty() {
@@ -183,6 +193,7 @@ pub fn turns_of(text: &str) -> Vec<ChatTurn> {
                 end_ms: turn.end_ms,
                 prompt: turn.prompt,
                 answer: turn.answer,
+                branch: turn.branch,
             });
         }
     }
@@ -195,4 +206,51 @@ pub fn cwd_of(text: &str) -> Option<String> {
     parse_claude_transcript(text)
         .into_iter()
         .find_map(|s| s.cwd)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_turn_names_the_branch_its_request_was_sent_on() {
+        let line = |kind: &str, at: &str, branch: &str, text: &str| {
+            serde_json::json!({
+                "type": kind,
+                "sessionId": "s-1",
+                "timestamp": at,
+                "uuid": at,
+                "cwd": "/p/app",
+                "gitBranch": branch,
+                "message": { "content": text },
+            })
+            .to_string()
+        };
+        let text = [
+            line(
+                "user",
+                "2026-01-02T10:00:00Z",
+                "feat/ledger",
+                "Round the total",
+            ),
+            line(
+                "assistant",
+                "2026-01-02T10:01:00Z",
+                "feat/ledger",
+                "Rounded.",
+            ),
+            line("user", "2026-01-02T10:02:00Z", "HEAD", "And now?"),
+            line("assistant", "2026-01-02T10:03:00Z", "HEAD", "Nothing left."),
+        ]
+        .join("\n");
+        let turns = turns_of(&text);
+        assert_eq!(
+            turns
+                .iter()
+                .map(|t| t.branch.as_deref())
+                .collect::<Vec<_>>(),
+            [Some("feat/ledger"), None],
+            "a detached HEAD names no line of work"
+        );
+    }
 }

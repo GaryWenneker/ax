@@ -294,7 +294,27 @@ async fn importing_twice_adds_nothing_the_second_time() {
     assert_eq!(first.new_turns, 14);
     assert_eq!(w.count("SELECT COUNT(*) FROM ax_session_turn").await, 14);
 
+    // An imported turn that has its answer is a kept turn of the project too,
+    // so a chat no hook saw counts for where work was left.
+    let kept = ax_memory::intel::all_turns(&w.root);
+    assert!(
+        !kept.is_empty(),
+        "imported turns are kept for project intelligence"
+    );
+    assert!(
+        kept.iter().all(|t| t.source.starts_with("import")
+            && !t.outcome.trim().is_empty()
+            && !t.request.trim().is_empty()),
+        "{kept:?}"
+    );
+    let kept_before = kept.len();
+
     let again = w.import(false).await;
+    assert_eq!(
+        ax_memory::intel::all_turns(&w.root).len(),
+        kept_before,
+        "a second import keeps nothing twice"
+    );
     assert_eq!(again.new_turns, 0, "{again:?}");
     assert_eq!(again.already_indexed, 14, "{again:?}");
     assert_eq!(w.count("SELECT COUNT(*) FROM ax_session_turn").await, 14);

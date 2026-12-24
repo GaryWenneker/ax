@@ -11,6 +11,19 @@ fn stdin_text() -> Result<String, String> {
     Ok(text)
 }
 
+/// `dir` as given when it is absolute, else under the folder ax was called from.
+fn absolute(dir: &std::path::Path) -> String {
+    if dir.is_absolute() {
+        dir.to_string_lossy().to_string()
+    } else {
+        std::env::current_dir()
+            .unwrap_or_default()
+            .join(dir)
+            .to_string_lossy()
+            .to_string()
+    }
+}
+
 fn print(value: &Value, json: bool) {
     if json {
         println!("{value}");
@@ -139,10 +152,11 @@ pub async fn run_intel(command: IntelCommands, json: bool) -> Result<(), String>
         C::Earlier { prompt } => (json!({ "action": "earlier_work", "prompt": prompt }), true),
         C::Resume {
             branch,
+            prompt,
             limit,
             session_id,
         } => {
-            let mut args = json!({ "action": "resume", "branch": branch.unwrap_or_default() });
+            let mut args = json!({ "action": "resume", "branch": branch.unwrap_or_default(), "prompt": prompt.unwrap_or_default() });
             if let Some(id) = session_id {
                 args["sessionId"] = json!(id);
             }
@@ -154,6 +168,46 @@ pub async fn run_intel(command: IntelCommands, json: bool) -> Result<(), String>
         }
         C::Features { limit } => (
             json!({ "action": "features", "limit": limit.unwrap_or(20) }),
+            false,
+        ),
+        C::Feature { name } => (json!({ "action": "feature", "name": name }), true),
+        C::Subject { prompt, stdin } => {
+            let prompt = if stdin {
+                stdin_text()?
+            } else {
+                prompt.unwrap_or_default()
+            };
+            (json!({ "action": "subject", "prompt": prompt }), true)
+        }
+        C::Asked { prompt, stdin } => {
+            let prompt = if stdin {
+                stdin_text()?
+            } else {
+                prompt.unwrap_or_default()
+            };
+            (json!({ "action": "asked", "prompt": prompt }), true)
+        }
+        C::Estimate { plan, stdin, limit } => {
+            let plan = if stdin {
+                stdin_text()?
+            } else {
+                plan.unwrap_or_default()
+            };
+            (
+                json!({ "action": "estimate", "prompt": plan, "limit": limit.unwrap_or(5) }),
+                false,
+            )
+        }
+        C::RebuildPrepare {
+            name,
+            dir,
+            no_worktrees,
+        } => (
+            json!({ "action": "rebuild_prepare", "name": name, "dir": absolute(&dir), "worktrees": !no_worktrees }),
+            false,
+        ),
+        C::RebuildScore { dir } => (
+            json!({ "action": "rebuild_score", "dir": absolute(&dir) }),
             false,
         ),
         C::Proposals { status, origin } => (

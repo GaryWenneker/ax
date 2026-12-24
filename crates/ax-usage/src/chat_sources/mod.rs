@@ -257,6 +257,9 @@ pub struct ChatTurn {
     pub end_ms: i64,
     pub prompt: String,
     pub answer: String,
+    /// The git branch the agent says the turn ran on, when its own record
+    /// says so (Claude Code: `gitBranch`).
+    pub branch: Option<String>,
 }
 
 /// The folders a vendor's chats are read from, for display.
@@ -1442,8 +1445,48 @@ pub(crate) async fn write_turns(
         if !turn.answer.trim().is_empty() {
             append_text(pool, &conversation, "assistant", &turn.answer, turn.end_ms).await?;
         }
+        keep_imported_turn(root, vendor, session, &id, title, turn);
     }
     Ok((new, known))
+}
+
+/// Keeps an imported turn as a turn of the project (`.ax/intel/turns.jsonl`),
+/// so a chat no hook saw counts for where work was left and for its feature.
+/// Only a turn that has its answer: one still being answered is read again.
+/// Its branch is the one the agent's own record names, never the one checked
+/// out here now.
+fn keep_imported_turn(
+    root: &Path,
+    vendor: Vendor,
+    session: &str,
+    turn_id: &str,
+    title: Option<&str>,
+    turn: &ChatTurn,
+) {
+    if turn.answer.trim().is_empty()
+        || std::env::var("AX_INTEL_KEEP_IMPORTED").is_ok_and(|v| v == "0")
+    {
+        return;
+    }
+    let end = ax_memory::intel::TurnEnd {
+        turn_id: turn_id.to_string(),
+        session_id: session.to_string(),
+        session_name: title.map(str::trim).unwrap_or_default().to_string(),
+        request: spoken_prompt(&turn.prompt),
+        outcome: turn.answer.clone(),
+        source: vendor.source(),
+        at_ms: turn.end_ms.max(turn.at_ms),
+        speaker: crate::envelope::speaker(&turn.prompt),
+        branch: turn.branch.clone().unwrap_or_default(),
+        elsewhere: true,
+        ..Default::default()
+    };
+    if end.request.trim().is_empty() {
+        return;
+    }
+    if let Err(error) = ax_memory::intel::record_turn(root, end) {
+        tracing::debug!("imported turn not kept for project intelligence: {error}");
+    }
 }
 
 /// Vendors whose prompt hook also fires for the agent's own subagent prompts
@@ -1634,6 +1677,7 @@ pub(crate) async fn write_parked(
                         end_ms: t.get("end_ms")?.as_i64()?,
                         prompt: t.get("prompt")?.as_str()?.to_string(),
                         answer: t.get("answer")?.as_str().unwrap_or("").to_string(),
+                        branch: None,
                     })
                 })
                 .collect()

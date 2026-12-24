@@ -891,7 +891,7 @@
             "type": "string"
           },
           "since": {
-            "description": "YYYY-MM-DD or period (last week, gisteren)",
+            "description": "YYYY-MM-DD or period (last week, gisteren, a month ago)",
             "type": "string"
           },
           "until": {
@@ -990,6 +990,12 @@
               "earlier_work",
               "resume",
               "features",
+              "feature",
+              "subject",
+              "asked",
+              "estimate",
+              "rebuild_prepare",
+              "rebuild_score",
               "proposals",
               "scan_sessions",
               "propose",
@@ -1014,7 +1020,7 @@
             "type": "string"
           },
           "dir": {
-            "description": "import_host: read this folder instead",
+            "description": "import_host: read this folder instead. rebuild_prepare, rebuild_score: the folder of the rebuild",
             "type": "string"
           },
           "dryRun": {
@@ -1051,6 +1057,10 @@
           "limit": {
             "type": "number"
           },
+          "name": {
+            "description": "feature, rebuild_prepare: a branch, a pull request number or a part of a branch name",
+            "type": "string"
+          },
           "offset": {
             "type": "number"
           },
@@ -1059,7 +1069,7 @@
             "type": "string"
           },
           "prompt": {
-            "description": "earlier_work: the prompt",
+            "description": "earlier_work: the prompt. resume: the chat's first prompt. subject: the prompt that names the subject. asked: the request to find earlier requests like. estimate: the text of the plan",
             "type": "string"
           },
           "query": {
@@ -1096,6 +1106,10 @@
           "vendor": {
             "description": "scan_sessions: one vendor (default all)",
             "type": "string"
+          },
+          "worktrees": {
+            "description": "rebuild_prepare: make a checkout per arm (default true)",
+            "type": "boolean"
           }
         },
         "type": "object"

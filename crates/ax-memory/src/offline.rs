@@ -767,7 +767,11 @@ async fn update_tx(
 /// (`.ax/intel/turns.jsonl`): what was asked, the outcome and the files, at
 /// the time the agent wrote the event. Its branch is the one the event names
 /// (`payload.branch`), never the one checked out here: the agent did not work
-/// in this checkout. Errors are only logged; the event is applied either way.
+/// in this checkout. Its commits are the ones the event names
+/// (`payload.commits`), and its spec, plan and step the ones the event refers
+/// to (`references`): an id of a spec folder of this project is that folder
+/// (`specs/<id>`), and `phase-2` is `phase 2`. Errors are only logged; the
+/// event is applied either way.
 async fn keep_offline_turn(
     pool: &SqlitePool,
     root: &Path,
@@ -784,6 +788,7 @@ async fn keep_offline_turn(
     let Some((prompt, outcome, files)) = row else {
         return;
     };
+    let refs = event.event.references.as_ref();
     let at_ms = event
         .event
         .created_at
@@ -797,12 +802,24 @@ async fn keep_offline_turn(
         request: prompt,
         outcome: outcome.unwrap_or_default(),
         files: serde_json::from_str(&files).unwrap_or_default(),
-        commits: Vec::new(),
+        // The commits the agent says the turn made (`payload.commits`).
+        commits: list(&event.event.payload, "commits"),
         source: "offline".into(),
         at_ms,
         speaker: String::new(),
         // The branch the agent says it worked on; never the one checked out here.
         branch: text(&event.event.payload, "branch").unwrap_or_default(),
+        elsewhere: true,
+        // The spec, plan and step the event itself refers to.
+        spec: refs
+            .and_then(|r| r.spec_id.as_deref())
+            .map(|id| crate::intel::handoff::spec_of_id(root, id))
+            .unwrap_or_default(),
+        plan: refs.and_then(|r| r.plan_id.clone()).unwrap_or_default(),
+        step: refs
+            .and_then(|r| r.step_id.as_deref())
+            .map(crate::intel::handoff::step_of_id)
+            .unwrap_or_default(),
     };
     if let Err(error) = crate::intel::record_turn(root, end) {
         tracing::debug!("offline turn not kept for project intelligence: {error}");

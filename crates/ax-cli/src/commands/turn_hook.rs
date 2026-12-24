@@ -755,6 +755,7 @@ async fn keep_for_intel(
         at_ms: 0,
         speaker: speaker.clone(),
         branch: end.branch.clone(),
+        ..Default::default()
     };
     let turn = ax_mcp::topic_promote::TurnRef {
         session: conversation.to_string(),
