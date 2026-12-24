@@ -264,7 +264,7 @@ New tests: `a_text_names_specs_by_their_path_and_one_step`, `a_turn_is_bound_by_
 
 # Evidence: an imported chat in the session register (2026-12-24)
 
-Phase 5, the offline route. The owner asked why a cloud chat was not to be seen in his session list. It was in the list, as an unregistered session without turns, under the objective its first event gave and not under what he asked, and none of its turns was kept for a new chat.
+Phase 5, the offline route. The owner asked why a cloud chat was not to be seen in his session list. It was in the list, as an unregistered session without turns, under the objective of its working notes (its `context.updated` event) and not under what he asked, and none of its turns was kept for a new chat.
 
 In a cloud sandbox (linux-x64, the headless feature set, `--profile release-slim`), on a copy of the owner's project with the 52 offline events that cloud chat wrote: one session, five turns. "Released" is ax 2026.13.14. The figures of the new build are of one binary, built from this change on `main` at pull request 794: 72,289,944 bytes, sha256 `586a9db27d23b147391ecb78c02cce373dc69479b2afd8d25b5745f621e81db2`; `ax version` of it names the local commit `58316aa4b`. The commit that holds this text has the same files except this one, on `main` at pull request 795, which changes one end-to-end test of the admin's web UI and nothing the build or these tests read. Pull request 791 put the first commit of this change on `main`, the registering and the catch-up; what is left here is the session view, the picture and this text. Only the times are of an earlier build of it, on `main` with pull request 789 (sha256 `2386975c…`); they were not measured again, also not after pull request 792, which made the prompt hook faster.
 
