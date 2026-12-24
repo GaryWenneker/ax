@@ -102,21 +102,30 @@ impl FileWatcher {
         let (tx, mut rx) = mpsc::channel(256);
         self.debounce_ms = opts.debounce_ms;
 
-        let mut watcher = notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
-            let msg = match res {
-                Ok(event) if event.need_rescan() => {
-                    WatchMsg::Lost("the OS dropped file events; a full sync is needed".into())
-                }
-                Ok(event) => WatchMsg::Event(event),
-                Err(e) => WatchMsg::Lost(format!("file watcher error: {e}")),
-            };
-            let _ = tx.blocking_send(msg);
+        // Starting a watch waits for the operating system (on macOS for
+        // `fseventsd`, which can take seconds on a busy machine). On a blocking
+        // thread that wait holds no worker thread of the runtime.
+        let root = self.project_root.clone();
+        let watcher = tokio::task::spawn_blocking(move || {
+            let mut watcher =
+                notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
+                    let msg = match res {
+                        Ok(event) if event.need_rescan() => WatchMsg::Lost(
+                            "the OS dropped file events; a full sync is needed".into(),
+                        ),
+                        Ok(event) => WatchMsg::Event(event),
+                        Err(e) => WatchMsg::Lost(format!("file watcher error: {e}")),
+                    };
+                    let _ = tx.blocking_send(msg);
+                })?;
+            watcher.watch(&root, RecursiveMode::Recursive)?;
+            Ok::<RecommendedWatcher, notify::Error>(watcher)
         })
+        .await
+        .map_err(|_| {
+            ax_utils::errors::AxError::Other("the file watcher stopped while it started".into())
+        })?
         .map_err(|e| ax_utils::errors::AxError::Other(e.to_string()))?;
-
-        watcher
-            .watch(&self.project_root, RecursiveMode::Recursive)
-            .map_err(|e| ax_utils::errors::AxError::Other(e.to_string()))?;
 
         self.watcher = Some(watcher);
         *self.active.lock().await = true;

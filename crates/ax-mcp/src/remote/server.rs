@@ -2249,7 +2249,7 @@ async fn events(
         Ok(v) => v,
         Err(e) => return *e,
     };
-    let mut rx = match super::live::subscribe(&project.root) {
+    let mut rx = match super::live::subscribe(&project.root).await {
         Ok(rx) => rx,
         Err(e) => {
             tracing::warn!(target: "ax_mcp::live", "{e}");
