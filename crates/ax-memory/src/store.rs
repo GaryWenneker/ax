@@ -715,6 +715,28 @@ fn fts_query_from_text_mode(text: &str, archive: bool) -> Option<String> {
     tokens.sort();
     tokens.dedup();
     tokens.truncate(24);
+    if !archive {
+        // The stem of each kept word: `search_text` holds stems, and a query
+        // word matches it only in the form the stemmer gives. With "painted"
+        // alone a memory that says "painting" is no candidate. A compound
+        // (`backup-only-token`) stays the phrase it is: its parts would each
+        // match on their own.
+        let stems: Vec<String> = tokens
+            .iter()
+            .map(|quoted| quoted.trim_matches('"'))
+            .filter(|word| word.chars().all(char::is_alphanumeric))
+            .flat_map(|word| {
+                crate::search_text::normalize_search_text(word)
+                    .split_whitespace()
+                    .filter(|stem| stem.len() >= 3)
+                    .map(|stem| format!("\"{}\"", stem.replace('"', "")))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        tokens.extend(stems);
+        tokens.sort();
+        tokens.dedup();
+    }
     if tokens.is_empty() {
         None
     } else if archive && tokens.len() >= 2 {
@@ -1120,18 +1142,18 @@ async fn fts_ranking(
         )
     } else {
         // Explicit recall over every hot kind. Its hot set is large (all
-        // file changes), so it keeps starting from MATCH.
+        // file changes), so it starts from MATCH and checks each matching row
+        // in `memories`. A `memories_fts.rowid IN (hot rows)` filter here
+        // looks the same and is not: SQLite hands the rowid to FTS5 as an
+        // equality, and the MATCH then runs once per hot row (60 ms against
+        // 0.85 ms on 590 memories, same rows in the same order).
         r#"SELECT m.id
            FROM memories_fts
            JOIN memories m ON m.rowid = memories_fts.rowid
            WHERE memories_fts MATCH ?
-             AND memories_fts.rowid IN (
-                 SELECT rowid FROM memories
-                 WHERE enabled = 1
-                   AND tier IN ('t1', 't2')
-                   AND COALESCE(status, 'active') IN ('active', 'foreign')
-             )
              AND m.enabled = 1
+             AND m.tier IN ('t1', 't2')
+             AND COALESCE(m.status, 'active') IN ('active', 'foreign')
              AND m.title NOT LIKE 'Candidate:%'
            ORDER BY bm25(memories_fts, 0.0, 3.0, 1.0, 1.5, 2.0), m.id
            LIMIT ?"#
@@ -1240,6 +1262,148 @@ pub(crate) async fn recall_turns(
     recall_scoped_in(pool, query, limit, &[], false, HotSet::Turns).await
 }
 
+/// The stored stemmed text (`search_text`) of `ids`; a row that has none is
+/// left out and stemmed by the ranking.
+async fn stored_stems(
+    pool: &SqlitePool,
+    ids: &[String],
+) -> std::collections::HashMap<String, String> {
+    let ids = serde_json::to_string(ids).unwrap_or_else(|_| "[]".into());
+    sqlx::query_as::<_, (String, String)>(
+        "SELECT id, search_text FROM memories
+         WHERE search_text IS NOT NULL AND id IN (SELECT value FROM json_each(?))",
+    )
+    .bind(ids)
+    .fetch_all(pool)
+    .await
+    .map(|rows| rows.into_iter().collect())
+    .unwrap_or_default()
+}
+
+/// How many full-text candidates the text ranking reads.
+const TEXT_POOL: usize = 100;
+
+/// The text the ranking reads for one query, in bytes over all candidates. A
+/// synced document can be 256 KB, and a hundred of those would cost seconds;
+/// under this budget a query costs tens of milliseconds at most. Candidates
+/// that fit together are read whole, which is every question of LongMemEval-S
+/// (at most 0.52 MB of sessions per question); otherwise each gets an equal
+/// share.
+const TEXT_BUDGET: usize = 1_000_000;
+
+/// What a candidate is read up to when the budget is short, at least.
+const MIN_TEXT_PER_CANDIDATE: usize = 4_000;
+
+/// `text` up to `max` bytes, cut before the word that would cross it.
+fn clip(text: &str, max: usize) -> &str {
+    if text.len() <= max {
+        return text;
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    match text[..end].rfind(char::is_whitespace) {
+        Some(space) => &text[..space],
+        None => &text[..end],
+    }
+}
+
+/// What the text ranking made of the full-text candidates: their ids in the
+/// new order, the ranking's verdict per id, and the rows it read.
+type TextRanked = (
+    Vec<String>,
+    std::collections::HashMap<String, crate::text_rank::Ranked>,
+    std::collections::HashMap<String, MemoryRow>,
+);
+
+/// Order the candidates the full-text index found with [`crate::text_rank`].
+/// A candidate the ranking gives no score keeps its place behind the ones it
+/// does, in the order the index gave, so no candidate is lost. The verdicts
+/// include those candidates when they hold a word of the query.
+async fn rank_text_candidates(
+    pool: &SqlitePool,
+    query: &str,
+    candidates: Vec<String>,
+) -> Result<TextRanked, AxError> {
+    use std::collections::HashMap;
+
+    if candidates.is_empty() {
+        return Ok((candidates, HashMap::new(), HashMap::new()));
+    }
+    let rows = get_many(pool, &candidates).await?;
+    let stems = stored_stems(pool, &candidates).await;
+    // The title counts twice, as the full-text index weighs it up.
+    let wholes: Vec<(&str, &MemoryRow, String)> = candidates
+        .iter()
+        .filter_map(|id| {
+            rows.get(id).map(|memory| {
+                let whole = format!(
+                    "{0} {0} {1} {2} {3}",
+                    memory.title,
+                    memory.body,
+                    memory.tags.join(" "),
+                    memory.files.join(" ")
+                );
+                (id.as_str(), memory, whole)
+            })
+        })
+        .collect();
+    let total: usize = wholes.iter().map(|(_, _, whole)| whole.len()).sum();
+    let cap = if total <= TEXT_BUDGET {
+        usize::MAX
+    } else {
+        (TEXT_BUDGET / wholes.len().max(1)).max(MIN_TEXT_PER_CANDIDATE)
+    };
+    let texts: Vec<(&str, String, Option<String>)> = wholes
+        .into_iter()
+        .map(|(id, memory, mut whole)| {
+            let full = whole.len().max(1);
+            let kept = clip(&whole, cap).len();
+            whole.truncate(kept);
+            let stems = stems
+                .get(id)
+                .filter(|stems| !stems.is_empty())
+                .map(|stems| {
+                    // The same share of the stored stems as of the text.
+                    let share = (stems.len() as u128 * kept as u128 / full as u128) as usize;
+                    format!(
+                        "{} {}",
+                        crate::search_text::normalize_search_text(&memory.title),
+                        clip(stems, share.max(1))
+                    )
+                });
+            (id, whole, stems)
+        })
+        .collect();
+    let ranked = crate::text_rank::rerank(
+        texts
+            .iter()
+            .map(|(id, text, stems)| crate::text_rank::Candidate {
+                id,
+                text,
+                stems: stems.as_deref(),
+            }),
+        query,
+    );
+    let mut order: Vec<String> = ranked
+        .iter()
+        .filter(|hit| hit.score > 0.0)
+        .map(|hit| hit.id.clone())
+        .collect();
+    let hits: HashMap<String, crate::text_rank::Ranked> = ranked
+        .into_iter()
+        .map(|hit| (hit.id.clone(), hit))
+        .collect();
+    order.extend(
+        candidates
+            .iter()
+            .filter(|id| hits.get(*id).is_none_or(|hit| hit.score <= 0.0))
+            .cloned(),
+    );
+    Ok((order, hits, rows))
+}
+
 async fn recall_scoped_in(
     pool: &SqlitePool,
     query: &str,
@@ -1289,9 +1453,17 @@ async fn recall_scoped_in(
         (fts, Vec::new())
     } else {
         tokio::try_join!(
-            fts_ranking(pool, &expanded, overfetch, false, set),
+            fts_ranking(pool, &expanded, overfetch.max(TEXT_POOL), false, set),
             vector_ranking(pool, query, overfetch, false, set),
         )?
+    };
+    // The full-text index finds the candidates; the text ranking orders them.
+    let (fts_ranked, text_hits, prefetched) = if archive {
+        (fts_ranked, HashMap::new(), HashMap::new())
+    } else {
+        let (mut order, hits, rows) = rank_text_candidates(pool, query, fts_ranked).await?;
+        order.truncate(overfetch);
+        (order, hits, rows)
     };
     let t_rank = t1.elapsed();
     if profile {
@@ -1308,12 +1480,21 @@ async fn recall_scoped_in(
 
     let mut fused: HashMap<String, f64> = HashMap::new();
     for (rank, id) in fts_ranked.iter().enumerate() {
-        *fused.entry(id.clone()).or_default() +=
-            crate::embed::WEIGHT_FTS * crate::embed::rrf_score(rank);
+        fused.insert(
+            id.clone(),
+            crate::embed::WEIGHT_FTS * crate::embed::rrf_score(rank),
+        );
     }
+    // The vector leg is a hash of words and letter triples: it finds a typo
+    // or a word form the text leg misses, and says nothing the text ranking
+    // does not say better about a memory both found. So it adds the memories
+    // the text leg did not find, and its weight puts the best of them below
+    // the first 60 the text leg found. In the archive, where it only runs when
+    // the text leg found nothing, it is the whole order.
     for (rank, id) in vector_ranked.iter().enumerate() {
-        *fused.entry(id.clone()).or_default() +=
-            crate::embed::WEIGHT_VECTOR * crate::embed::rrf_score(rank);
+        fused
+            .entry(id.clone())
+            .or_insert(crate::embed::WEIGHT_VECTOR * crate::embed::rrf_score(rank));
     }
 
     let ids: Vec<String> = fused.keys().cloned().collect();
@@ -1357,7 +1538,13 @@ async fn recall_scoped_in(
         crate::pagerank::personalized_pagerank(&seeds, &edges, 0.85, 8)
     };
     let query_terms: Vec<String> = query_terms(query);
-    let mut rows = get_many(pool, &ids).await?;
+    let missing: Vec<String> = ids
+        .iter()
+        .filter(|id| !prefetched.contains_key(*id))
+        .cloned()
+        .collect();
+    let mut rows = prefetched;
+    rows.extend(get_many(pool, &missing).await?);
     let access_by_id = if archive {
         HashMap::new()
     } else {
@@ -1428,7 +1615,7 @@ async fn recall_scoped_in(
     // Public-set evidence benches set AX_MEMORY_BENCH_RAW so ax's FTS/BM25F
     // ranking can be compared to plain BM25 without the inject abstention floor.
     if !archive && std::env::var_os("AX_MEMORY_BENCH_RAW").is_none() {
-        drop_weak_term_matches(&mut matches, query);
+        drop_weak_matches(&mut matches, query, &text_hits);
     }
     matches.truncate(limit);
     Ok(matches)
@@ -1531,19 +1718,27 @@ pub fn holds_every_term(query: &str, memory: &MemoryRow) -> bool {
 }
 
 fn term_hit_count(terms: &[String], memory: &MemoryRow) -> usize {
+    term_hit_count_also(terms, memory, &|_| false)
+}
+
+/// As [`term_hit_count`]; `also` counts a term the text does not show.
+fn term_hit_count_also(terms: &[String], memory: &MemoryRow, also: &dyn Fn(&str) -> bool) -> usize {
     let stem = std::env::var_os("AX_MEMORY_BENCH_IDENTIFIER_STEM").is_some();
     let boundary = !stem && std::env::var_os("AX_MEMORY_BENCH_IDENTIFIER_BOUNDARY").is_some();
     let affix =
         !stem && !boundary && std::env::var_os("AX_MEMORY_BENCH_IDENTIFIER_AFFIX").is_some();
-    term_hits(terms, memory, stem, boundary, affix)
+    term_hits(terms, memory, stem, boundary, affix, also)
 }
 
+/// How many of `terms` the title or body of `memory` holds. `also` counts a
+/// term the text does not show: one the text ranking found in another form.
 fn term_hits(
     terms: &[String],
     memory: &MemoryRow,
     stem: bool,
     boundary: bool,
     affix: bool,
+    also: &dyn Fn(&str) -> bool,
 ) -> usize {
     let raw = format!("{} {}", memory.title, memory.body);
     let text = raw.to_lowercase();
@@ -1569,6 +1764,7 @@ fn term_hits(
         .iter()
         .filter(|term| {
             text.contains(term.as_str())
+                || also(term)
                 || singular(term).is_some_and(|piece| text.contains(piece))
                 || (stem && words.iter().any(|word| shares_identifier_stem(term, word)))
                 || (boundary
@@ -1675,7 +1871,7 @@ pub fn identifier_boundary_hits(query: &str, title: &str, body: &str) -> usize {
         updated_at: 0,
         tier: String::new(),
     };
-    term_hits(&terms, &memory, false, true, false)
+    term_hits(&terms, &memory, false, true, false, &|_| false)
 }
 
 fn shares_identifier_affix(query_term: &str, memory_word: &str) -> bool {
@@ -1718,7 +1914,7 @@ pub fn identifier_affix_hits(query: &str, title: &str, body: &str) -> usize {
         updated_at: 0,
         tier: String::new(),
     };
-    term_hits(&terms, &memory, false, false, true)
+    term_hits(&terms, &memory, false, false, true, &|_| false)
 }
 
 fn shares_identifier_stem(query_term: &str, memory_word: &str) -> bool {
@@ -1752,7 +1948,41 @@ pub fn identifier_stem_hits(query: &str, title: &str, body: &str) -> usize {
         updated_at: 0,
         tier: String::new(),
     };
-    term_hits(&terms, &memory, true, false, false)
+    term_hits(&terms, &memory, true, false, false, &|_| false)
+}
+
+/// A hit the text ranking scores below this share of the best hit's score is
+/// dropped. Chosen on the tune half of LongMemEval-S and LoCoMo as the value
+/// that returns no more results than the coverage floor before it did
+/// (`specs/2026-12-24-recall-ranking/EVIDENCE.md`).
+const MIN_RELATIVE_TEXT_SCORE: f64 = 0.7;
+
+/// Drop the hits that are weak next to the best one, and all of them when the
+/// query barely overlaps the vault.
+///
+/// The gates that drop everything are those of [`drop_weak_term_matches`].
+/// What is weak next to the best is read from the text ranking's score, which
+/// knows a rare word from a common one: of two hits that each miss one word of
+/// the query, the one that misses "the" stays and the one that misses the
+/// subject goes. Counting covered words alone dropped both or neither. A hit
+/// the text ranking did not score (only the vector leg found it) goes when
+/// any hit has a score. Without a text ranking the coverage rule decides.
+fn drop_weak_matches(
+    matches: &mut Vec<MemoryMatch>,
+    query: &str,
+    text_hits: &std::collections::HashMap<String, crate::text_rank::Ranked>,
+) {
+    let relative = std::env::var_os("AX_MEMORY_BENCH_SKIP_RELATIVE_COVERAGE").is_none();
+    let score = |hit: &MemoryMatch| text_hits.get(&hit.memory.id).map_or(0.0, |hit| hit.score);
+    let best = matches.iter().map(score).fold(0.0, f64::max);
+    if best <= 0.0 {
+        drop_weak_term_matches_given(matches, query, relative, text_hits);
+        return;
+    }
+    drop_weak_term_matches_given(matches, query, false, text_hits);
+    if relative {
+        matches.retain(|hit| score(hit) >= MIN_RELATIVE_TEXT_SCORE * best);
+    }
 }
 
 /// Rank fusion scores rank 2 almost like rank 1, so a hit sharing one word with the query
@@ -1760,24 +1990,63 @@ pub fn identifier_stem_hits(query: &str, title: &str, body: &str) -> usize {
 /// Coverage is substring-based, so a typo like "reinstal" still covers "reinstall"; a best
 /// coverage of zero (or below [`MIN_ABSOLUTE_COVERAGE`]) means nothing matches and the
 /// vector leg only found noise — abstain.
+#[cfg(test)]
 fn drop_weak_term_matches(matches: &mut Vec<MemoryMatch>, query: &str) {
     let relative = std::env::var_os("AX_MEMORY_BENCH_SKIP_RELATIVE_COVERAGE").is_none();
     drop_weak_term_matches_with_relative(matches, query, relative);
 }
 
+#[cfg(test)]
 fn drop_weak_term_matches_with_relative(
     matches: &mut Vec<MemoryMatch>,
     query: &str,
     relative: bool,
+) {
+    drop_weak_term_matches_given(matches, query, relative, &std::collections::HashMap::new());
+}
+
+/// As [`drop_weak_term_matches_with_relative`]. A word of the query also
+/// counts as held when the text ranking found it in the memory in another
+/// form ("paintings" in a memory that says "painted"), so a memory found by
+/// its stem is not dropped as if nothing matched. A compound
+/// (`backup-only-token`) counts only as it is written.
+fn drop_weak_term_matches_given(
+    matches: &mut Vec<MemoryMatch>,
+    query: &str,
+    relative: bool,
+    text_hits: &std::collections::HashMap<String, crate::text_rank::Ranked>,
 ) {
     let terms = coverage_terms(query);
     if terms.is_empty() {
         matches.clear();
         return;
     }
+    let stems_of: std::collections::HashMap<&str, Vec<String>> = if text_hits.is_empty() {
+        std::collections::HashMap::new()
+    } else {
+        terms
+            .iter()
+            .filter(|term| term.chars().all(char::is_alphanumeric))
+            .map(|term| {
+                let stems = crate::search_text::normalize_search_text(term)
+                    .split_whitespace()
+                    .filter(|stem| stem.len() >= 3)
+                    .map(str::to_string)
+                    .collect();
+                (term.as_str(), stems)
+            })
+            .collect()
+    };
     let hits: Vec<usize> = matches
         .iter()
-        .map(|m| term_hit_count(&terms, &m.memory))
+        .map(|m| match text_hits.get(&m.memory.id) {
+            Some(hit) if !hit.held.is_empty() => term_hit_count_also(&terms, &m.memory, &|term| {
+                stems_of
+                    .get(term)
+                    .is_some_and(|stems| stems.iter().any(|stem| hit.held.contains(stem)))
+            }),
+            _ => term_hit_count(&terms, &m.memory),
+        })
         .collect();
     let coverage: Vec<f64> = hits
         .iter()
@@ -2666,6 +2935,119 @@ mod tests {
         );
         assert!(!q.contains("\"the\""), "got {q}");
         assert!(fts_query_from_text("a of in").is_none());
+    }
+
+    #[test]
+    fn fts_query_adds_the_stem_of_a_word_and_keeps_a_compound_whole() {
+        let q = fts_query_from_text("paintings backup-only-token").unwrap();
+        assert!(q.contains("\"paintings\""), "got {q}");
+        assert!(
+            q.contains("\"paint\""),
+            "a memory that says painted holds the stem, not the plural: {q}"
+        );
+        assert!(q.contains("\"backup-only-token\""), "got {q}");
+        assert!(
+            !q.contains("\"backup\"") && !q.contains("\"token\""),
+            "the parts of a compound would each match on their own: {q}"
+        );
+        let archive = fts_query_from_text_mode("paintings researched", true).unwrap();
+        assert_eq!(
+            archive, "\"paintings\" AND \"researched\"",
+            "the archive asks for every word as it was typed"
+        );
+    }
+
+    #[test]
+    fn clip_cuts_before_the_word_that_crosses_the_limit() {
+        assert_eq!(clip("alpha beta", 64), "alpha beta");
+        assert_eq!(clip("alpha beta gamma", 12), "alpha beta");
+        assert_eq!(clip("één twee", 2), "é", "never inside a character");
+        assert_eq!(clip("abcdef", 3), "abc", "one long word is cut");
+    }
+
+    fn text_hit(id: &str, score: f64) -> (String, crate::text_rank::Ranked) {
+        (
+            id.to_string(),
+            crate::text_rank::Ranked {
+                id: id.into(),
+                score,
+                held: Vec::new(),
+            },
+        )
+    }
+
+    fn titled(id: &str, title: &str) -> MemoryMatch {
+        MemoryMatch {
+            memory: MemoryRow {
+                id: id.into(),
+                kind: "note".into(),
+                title: title.into(),
+                body: String::new(),
+                tags: vec![],
+                files: vec![],
+                confidence: 1.0,
+                source: "test".into(),
+                enabled: true,
+                created_at: 1,
+                updated_at: 1,
+                tier: "t2".into(),
+            },
+            score: 1.0,
+            why: None,
+        }
+    }
+
+    #[test]
+    fn a_hit_far_below_the_best_text_score_is_dropped_and_a_close_one_stays() {
+        let query = "alpha beta gamma delta";
+        let mut matches = vec![
+            titled("best", "alpha beta gamma delta"),
+            titled("close", "alpha beta gamma"),
+            titled("far", "alpha"),
+            titled("vector-only", "alpha beta"),
+        ];
+        let hits: std::collections::HashMap<_, _> = [
+            text_hit("best", 10.0),
+            text_hit("close", 7.5),
+            text_hit("far", 3.0),
+        ]
+        .into_iter()
+        .collect();
+        drop_weak_matches(&mut matches, query, &hits);
+        let kept: Vec<&str> = matches.iter().map(|hit| hit.memory.id.as_str()).collect();
+        assert_eq!(
+            kept,
+            ["best", "close"],
+            "0.7 of the best score is the floor; a hit without a text score goes"
+        );
+    }
+
+    #[test]
+    fn without_a_text_score_the_coverage_rule_decides() {
+        let query = "alpha beta gamma delta";
+        let mut matches = vec![
+            titled("best", "alpha beta gamma delta"),
+            titled("close", "alpha beta gamma"),
+        ];
+        drop_weak_matches(&mut matches, query, &std::collections::HashMap::new());
+        let kept: Vec<&str> = matches.iter().map(|hit| hit.memory.id.as_str()).collect();
+        assert_eq!(kept, ["best"], "3 of 4 words is under 0.85 of the best");
+    }
+
+    #[test]
+    fn a_text_score_does_not_save_a_query_that_barely_overlaps_the_vault() {
+        let mut matches = vec![titled("spotify", "callback 404")];
+        let hits: std::collections::HashMap<_, _> =
+            [text_hit("spotify", 4.0)].into_iter().collect();
+        drop_weak_matches(
+            &mut matches,
+            "medieval lute tablature for imaginary symphony 404",
+            &hits,
+        );
+        assert!(
+            matches.is_empty(),
+            "the gates that abstain stay as they were"
+        );
     }
 
     #[test]

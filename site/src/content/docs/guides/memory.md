@@ -225,33 +225,34 @@ ax-admin: Add memory ────────────────┼──�
 
 ## The recall algorithm
 
-Recall uses **hybrid search** — two independent ranking methods fused together, then weighted by time decay:
+Recall uses **hybrid search**: a text ranking that decides the order, a vector leg that adds what the words missed, and a weight for time decay:
 
 ![The changes between two versions](/screenshots/ax-admin-detail-artifact-diff.png)
 
 ### Step 1 — FTS5 full-text search (lexical leg)
 
-The query is tokenized, stop words are removed (English and Dutch), and each remaining token (minimum 3 characters) is quoted and joined with `OR`. This runs against a [FTS5](https://www.sqlite.org/fts5.html) virtual table that auto-syncs via triggers on every INSERT, UPDATE, and DELETE. Results are ranked by BM25.
+The query is tokenized, stop words are removed (English and Dutch), and each remaining token (minimum 3 characters) is quoted and joined with `OR`, together with its stem, so "paintings" also finds a memory that says "painted". A compound such as `backup-only-token` stays one phrase. This runs against a [FTS5](https://www.sqlite.org/fts5.html) virtual table that auto-syncs via triggers on every INSERT, UPDATE, and DELETE, and gives up to 100 candidates. ax then ranks those candidates itself: a BM25 score over the stemmed words and one over the words as typed, mixed, where a word counts for more the fewer candidates hold it, and a candidate that shares rare words with the best one moves up. When every word of the query is in more than half of the candidates, the FTS5 order stands. A candidate is read whole while the candidates together stay under 1 MB; above that each gets an equal share.
 
 ![Results from another period](/screenshots/ax-admin-detail-history-chat-other-period.png)
 
 ### Step 2 — Vector similarity (semantic leg)
 
-The query is embedded locally into a fixed 256-dimensional vector by feature hashing (FNV-1a tokens and character trigrams). There is no model download. Stored embeddings are compared via cosine similarity. Matches below 0.1 similarity are discarded. Legs are fused with weighted RRF (vector 0.5 / FTS 0.3 / graph 0.2 when an open file is on the memory). Hot rows stay an exact scan. Archive rows use sqlite-vec KNN. Keyword search, and a hot vector that parses as 256 floats, are not hidden by the stored model name. The archive index stores the active model, `hash-v1`. A row left on an older model stays out of that index until it is rewritten.
+The query is embedded locally into a fixed 256-dimensional vector by feature hashing (FNV-1a tokens and character trigrams). There is no model download. Stored embeddings are compared via cosine similarity. Matches below 0.1 similarity are discarded. A memory only this leg found is listed below the text matches (text 1.0 / vector 0.5 / graph 0.2 when an open file is on the memory). Hot rows stay an exact scan. Archive rows use sqlite-vec KNN. Keyword search, and a hot vector that parses as 256 floats, are not hidden by the stored model name. The archive index stores the active model, `hash-v1`. A row left on an older model stays out of that index until it is rewritten.
 
 ![An artifact open](/screenshots/ax-admin-page-memory-artifacts-open.png)
 
 ### Step 3 — Reciprocal Rank Fusion (RRF)
 
-Both ranked lists are fused using standard [Reciprocal Rank Fusion](https://plg.uwaterloo.ca/~gvcormac/cormacksigir09-rrf.pdf) with k=60:
+A rank becomes a score as in [Reciprocal Rank Fusion](https://plg.uwaterloo.ca/~gvcormac/cormacksigir09-rrf.pdf) with k=60. A memory the text ranking found takes its score from that rank alone; the vector rank counts only for a memory the text leg did not find:
 
 ![A question about a period with nothing in it](/screenshots/ax-admin-detail-history-period-fallback.png)
 
 ```
-score(memory) = 1/(k + rank_fts + 1) + 1/(k + rank_vector + 1)
+score(memory) = 1.0 / (k + rank_text + 1)      when the text leg found it
+score(memory) = 0.5 / (k + rank_vector + 1)    otherwise
 ```
 
-A memory that ranks high in both legs gets a strong combined score. A memory that only matches one leg still surfaces, but with a lower score.
+The two ranks were summed before, and a memory the hash happened to place first could then stand above the best text match. A memory that only the vector leg found still surfaces, below the first 60 text matches. After ranking, a hit whose text score is under 0.7 of the best hit is left out, and a query that barely overlaps the vault returns nothing.
 
 ![ax memory list](/screenshots/cli-run-memory-list.png)
 
@@ -1042,7 +1043,7 @@ A turn memory is a summary. The delivery is the original: when `ax turn finish` 
 
 ## Benchmark
 
-`scripts/memory-bench.sh` scores a fixed coding fixture and a plain BM25 baseline, then writes `benchmarks/memory/results/<commit>.json`. The bundled LongMemEval and LoCoMo files are shape samples, not the public datasets. A missing dataset is recorded as skipped. The harness does not open the project vault. When `AX_LONGMEMEVAL_PATH` or `AX_LOCOMO_PATH` points at a real dataset, the set gets two scores. The `text_stack` score is an in-memory copy of ax's text ranking (normalization, stemming, a BM25 mix and a sibling boost); its constants are chosen on half of the set and the result reports the other half as `held_out`. The `recall_scorer` score is `ax recall` itself over a temporary vault, with the FTS weights, fusion, the vector leg and abstention, on all of LoCoMo and on one LongMemEval-S question in ten. Both stand next to plain BM25 and are given as recall (the share of all evidence found), hit rate (at least one piece of evidence found) and MRR, per question type; `benchmarks/memory/README.md` explains each field. The shape samples use `scorer: bm25`.
+`scripts/memory-bench.sh` scores a fixed coding fixture and a plain BM25 baseline, then writes `benchmarks/memory/results/<commit>.json`. The bundled LongMemEval and LoCoMo files are shape samples, not the public datasets. A missing dataset is recorded as skipped. The harness does not open the project vault. When `AX_LONGMEMEVAL_PATH` or `AX_LOCOMO_PATH` points at a real dataset, the set gets two scores. The `text_stack` score is ax's text ranking over the whole set in memory (normalization, stemming, a BM25 mix and a sibling boost), without the candidate search and the floor of `ax recall`; its constants are chosen on half of the set and the result reports the other half as `held_out`. The `recall_scorer` score is `ax recall` itself over a temporary vault, with the candidate search, the text ranking, the vector leg and abstention, on all of LoCoMo and on one LongMemEval-S question in ten, with the share of its results that are evidence (`precision`) and the same two halves. Both stand next to plain BM25 and are given as recall (the share of all evidence found), hit rate (at least one piece of evidence found) and MRR, per question type; `benchmarks/memory/README.md` explains each field. The shape samples use `scorer: bm25`.
 
 ![ax session resume --help](/screenshots/cli-help-session-resume.png)
 
