@@ -4123,8 +4123,29 @@ pub async fn hook_history(ax: &Ax, prompt: &str, session: &str, folder: Option<&
     })
     .await
     .unwrap_or(false);
+    let alike = AlikeCell::new();
     if new_chat {
-        if let Some(block) = resume_block(ax, session, prompt, folder, None).await {
+        // The requests like the prompt, which the sections below read, are
+        // looked up while git names the changed files: neither reads what the
+        // other writes. After the chats are read in, as both read those.
+        import_chats_for_new_chat().await;
+        let (asked, speaker) = read_prompt(prompt);
+        let asked = ax_usage::spoken_text(&asked);
+        let by_person = speaker.is_empty() && !ax_memory::intel::is_unlabelled_notification(&asked);
+        let (block, ()) = tokio::join!(
+            resume_after_import(ax, session, prompt, folder, None),
+            async {
+                if by_person {
+                    let now = ax_memory::intel::now_ms();
+                    alike
+                        .get_or_init(|| {
+                            alike_requests(ax.db_pool(), ax.project_root(), &asked, session, now)
+                        })
+                        .await;
+                }
+            }
+        );
+        if let Some(block) = block {
             out.push_str(&ax_section("where_you_left_off", &block));
         }
     }
@@ -4136,7 +4157,6 @@ pub async fn hook_history(ax: &Ax, prompt: &str, session: &str, folder: Option<&
     }
     let mut delivered = Vec::new();
     earlier_work_section(ax, prompt, session, true, None, &mut delivered, &mut out).await;
-    let alike = AlikeCell::new();
     if let Some(block) = subject_history_block(ax, prompt, session, &out, &alike).await {
         out.push_str(&ax_section("subject_history", &block));
     }
@@ -4570,6 +4590,17 @@ async fn resume_block(
     named_branch: Option<&str>,
 ) -> Option<String> {
     import_chats_for_new_chat().await;
+    resume_after_import(ax, current_session, prompt, folder, named_branch).await
+}
+
+/// [`resume_block`] once the chats of other agents are read in.
+async fn resume_after_import(
+    ax: &Ax,
+    current_session: &str,
+    prompt: &str,
+    folder: Option<&Path>,
+    named_branch: Option<&str>,
+) -> Option<String> {
     let (root, current) = (ax.project_root().to_path_buf(), current_session.to_string());
     let (asked, at) = (
         read_prompt(prompt).0,

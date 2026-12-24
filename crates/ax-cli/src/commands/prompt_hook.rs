@@ -138,6 +138,8 @@ pub async fn run() -> Result<(), String> {
         }
     }
 
+    // The project as the rules opened it, for the history: one open, not two.
+    let mut opened: Option<ax_core::Ax> = None;
     if std::env::var("AX_NO_POLICY").ok().as_deref() != Some("1") {
         let root = project.clone().unwrap_or_else(|| cwd.clone());
         if let Ok(ax) = ax_core::Ax::open(&root).await {
@@ -168,12 +170,19 @@ pub async fn run() -> Result<(), String> {
                     }
                 }
             }
+            if project.as_deref() == Some(root.as_path()) {
+                opened = Some(ax);
+            }
         }
     }
 
     // The project's history, for an agent that never calls preflight itself.
     if let (Some(root), Some(session)) = (project.clone(), hook_session.as_deref()) {
-        if let Ok(ax) = ax_core::Ax::open(&root).await {
+        let ax = match opened.take() {
+            Some(ax) => Some(ax),
+            None => ax_core::Ax::open(&root).await.ok(),
+        };
+        if let Some(ax) = ax {
             // The chat's own folder: a worktree has its own branch.
             out.push_str(
                 &ax_mcp::tools::hook_history(&ax, &prompt, session, Some(cwd.as_path())).await,
