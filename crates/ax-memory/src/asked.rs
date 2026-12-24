@@ -1,6 +1,6 @@
 //! What the person asked before that reads like a prompt.
 //!
-//! A new chat that gets a task ("de animatie op de website mag sneller") is
+//! A new chat that gets a task ("zet de maandtotalen onderaan de lijst") is
 //! given the earlier requests of other chats that say the same, with how each
 //! ended. [`crate::subject`] needs a name the history writes as one; most tasks
 //! name a part of the product in everyday words, and then it is the words
@@ -1075,7 +1075,7 @@ mod tests {
 
     #[test]
     fn a_request_is_weighed_without_the_fixed_sentences_of_the_prompt() {
-        let fixed = "Voer het plan uit zoals het beschreven is.";
+        let fixed = "Werk de lijst af zoals die is opgesteld.";
         let mut q = question_of(&[("export", 5.0), ("factuur", 5.0), ("spreadsheet", 4.0)]);
         q.fixed = vec![phrase_of(fixed).unwrap()];
         let request = format!("{fixed} Maak de export van elke factuur naar een spreadsheet.");
@@ -1086,7 +1086,7 @@ mod tests {
             .expect("alike");
         assert!((like - bare).abs() < 1e-9, "{like} {bare}");
         // A sentence of fewer than five words is never a fixed text.
-        assert!(phrase_of("Voer het plan uit.").is_none());
+        assert!(phrase_of("Werk de lijst af.").is_none());
     }
 
     #[test]
