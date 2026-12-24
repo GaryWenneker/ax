@@ -1021,8 +1021,11 @@ test('focus lap: a light laps the border of every text box on every page, once p
   await page.goto('/#/code/search');
   await page.reload();
   await expect(connections(page)).toHaveCount(0);
-  // Ctrl+K is heard once the shell is up; before that the key goes nowhere.
+  // Ctrl+K is heard once the shell is up; before that the key goes nowhere. The navigation is on
+  // screen a moment before the shell listens to keys, and on a fast Linux runner the key fell in
+  // between. The footer names the access level once the environment has answered, which is later.
   await expect(nav(page)).toBeVisible();
+  await expect(page.getByTestId('access-level')).toBeVisible();
   await page.keyboard.press('ControlOrMeta+k');
   await expect(page.getByRole('dialog', { name: 'Command palette' })).toBeVisible();
   const palette = await sweepLaps(page);
