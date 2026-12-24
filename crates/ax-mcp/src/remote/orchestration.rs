@@ -1021,7 +1021,7 @@ async fn tool_as(
                         "schedules": schedules.iter().filter(|record| &record.schedule.agent == id).count(),
                         "lastRun": mine.first().map(|run| run.created_at),
                         "nextRun": schedules.iter().filter(|record| &record.schedule.agent == id).filter_map(|record| record.next_run_at).min(),
-                        "successRate": (ended > 0).then(|| done as f64 / ended as f64),
+                        "successRate": (ended > 0).then_some(done as f64 / ended as f64),
                         "knownCostUsd": known,
                         "runsWithUnknownCost": unknown,
                         // In words: unknown cost is never shown as $0.00 (SPEC-11 U4).
