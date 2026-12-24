@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 use crate::artifacts;
 use crate::project_notes;
 
+pub(crate) mod checkout;
 pub mod handoff;
 pub mod rebuild;
 
@@ -525,6 +526,12 @@ fn with_subjects(root: &Path, commits: &[String]) -> Vec<String> {
 /// The branch `dir` has checked out. `None` outside a git checkout and on a
 /// detached HEAD, which names no line of work.
 pub fn current_branch(dir: &Path) -> Option<String> {
+    // The checkout's own files say it without a git process ([`checkout`]).
+    match checkout::Checkout::of(dir).and_then(|c| c.head()) {
+        Some(checkout::Head::Branch(name)) => return Some(name),
+        Some(checkout::Head::Detached) => return None,
+        None => {}
+    }
     let out = std::process::Command::new("git")
         .arg("-C")
         .arg(dir)

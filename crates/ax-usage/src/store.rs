@@ -90,6 +90,7 @@ CREATE TABLE IF NOT EXISTS ax_durable_scope (
   conversation TEXT NOT NULL,
   PRIMARY KEY (project, session)
 );
+CREATE INDEX IF NOT EXISTS idx_ax_durable_scope_conv ON ax_durable_scope(conversation, project, session);
 
 CREATE TABLE IF NOT EXISTS ax_durable_conversation (
   id TEXT PRIMARY KEY,

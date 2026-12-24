@@ -41,6 +41,15 @@ const MAX_OPEN_LINES: usize = 4;
 /// The branch pull requests are merged into: what `origin/HEAD` points at,
 /// else `main` or `master` when the checkout has one.
 pub fn default_branch(root: &Path) -> Option<String> {
+    // The checkout's own files say it without a git process ([`checkout`]).
+    if let Some(checkout) = checkout::Checkout::of(root) {
+        return checkout.origin_head().or_else(|| {
+            ["main", "master"]
+                .into_iter()
+                .find(|b| checkout.has_ref(&format!("refs/heads/{b}")))
+                .map(str::to_string)
+        });
+    }
     if let Some(name) = git_lines(
         root,
         &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],

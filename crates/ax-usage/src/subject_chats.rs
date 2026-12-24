@@ -246,6 +246,9 @@ impl ChatSubjects {
         // hits from the newest down. With a bound LIMIT the planner otherwise
         // starts from the project's chats and sorts: 180 ms where this takes
         // 24 (the lab's registry, 8,598 entries; 2026-12-24).
+        // Each entry's chat is then found by `idx_ax_durable_scope_conv`;
+        // without that index every entry read all the project's chats (28 ms
+        // for 300 requests, 5 with it; 12,185 entries, 2026-12-24).
         let rows: Vec<EntryColumns> = sqlx::query_as(
             "SELECT e.id, s.session, e.conversation_id, e.kind, e.body, e.created_at
              FROM ax_durable_entry e

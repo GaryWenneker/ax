@@ -269,6 +269,8 @@ Measured on an Apple M4 Pro with a release build of headless ax 2026.11.0 from t
 
 For one Claude Code turn that is about 230 ms over the whole turn (prompt hook, turn start, stop hook), plus 28 ms for the status line, and 30 ms for each guarded Read, Grep or Bash call. A Cursor turn costs about 190 ms (start, response, end).
 
+On a copy of a real project's history (a 2.3 GB graph database and a 461 MB usage store; headless ax built on 2026-12-24, median of 6 runs) the prompt hook takes 20 ms for a later prompt, about 100 ms for a prompt that names a subject with earlier work, and 62 ms for the first prompt of a chat, which also gets where work was left. That first prompt waits up to 0.5 s longer while chats of other agents are still to be read in; `AX_CHAT_IMPORT_ON_PREFLIGHT=0` turns that read off.
+
 ![ax turn status --help](/screenshots/cli-help-turn-status.png)
 
 The stop hook is the largest: it closes the turn, reads the transcript tail and checks the changed files. The prompt hook matches the policy and, for a prompt that names code, explores the graph; that is time the agent would otherwise spend on its first `ax_preflight`. Turn start and end stay well below a second even with promotion of the topic notes; `tools/topic-notes-e2e.sh` prints the turn end with promotion (167 ms in this run, 9 of 9 checks passing). The agent waits for a hook up to its timeout (5 s for the read guard, 10 s for the Cursor turn hooks, 30 s for the Copilot CLI); a hook that is slower than that is stopped by the agent and the turn goes on.
