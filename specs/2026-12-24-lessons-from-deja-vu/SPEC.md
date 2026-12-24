@@ -1,6 +1,8 @@
 # What ax takes from deja-vu
 
-Status: **DRAFT**. Written on 2026-12-24 on the owner's request of that day ("kan je … een plan opstellen om ax beter te maken?"). Nothing in it is built. It is not approved: capture is not approval.
+Status: **APPROVED** by the owner on 2026-12-24 ("akkoord, begin met fase 0"). Written that day on his request ("kan je … een plan opstellen om ax beter te maken?"). Phase 0 is built, except its set from the owner's own history; EVIDENCE.md has the figures and what is open. Phases 1 to 5 are not built. The five open decisions at the end were not decided by the approval; their proposals hold until the owner decides.
+
+Spec approval: obtained (owner: "akkoord, begin met fase 0").
 
 The request (owner, 2026-12-24): compare `vshulcz/deja-vu` with ax, run the LongMemEval and LoCoMo benchmarks for ax, and draw up a plan from what deja-vu has and ax does not.
 
