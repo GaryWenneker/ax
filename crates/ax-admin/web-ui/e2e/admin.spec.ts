@@ -293,9 +293,20 @@ test('a page that still shows another environment runs nothing and says why', as
   await connections(other).getByRole('button', { name: 'Switch to this' }).click();
   await expect(connections(other).getByRole('status')).toHaveText('Switched to Alpha read-only.');
 
-  // This page still offers to rebuild "Alpha admin".
-  await page.getByRole('region', { name: 'Rebuild index' }).getByRole('button', { name: 'Rebuild' }).click();
-  await page.getByRole('dialog', { name: 'Rebuild index on Alpha admin?' }).getByRole('button', { name: 'Rebuild on Alpha admin' }).click();
+  // This page still offers to rebuild "Alpha admin". It can also hear of the switch by itself
+  // first: a live change makes it read again, that read is refused for the same reason, and the
+  // page moves to the other environment with the same notice. The dialog is then gone before the
+  // click, so the rebuild is asked only while the notice is not there yet.
+  const notice = page.getByRole('alert').filter({ hasText: 'so this page now shows that one. Nothing was run.' });
+  const rebuild = page.getByRole('region', { name: 'Rebuild index' }).getByRole('button', { name: 'Rebuild' });
+  const confirm = page.getByRole('dialog', { name: 'Rebuild index on Alpha admin?' }).getByRole('button', { name: 'Rebuild on Alpha admin' });
+  await expect(async () => {
+    if (!(await notice.isVisible())) {
+      if (!(await confirm.isVisible())) await rebuild.click({ timeout: 2_000 });
+      await confirm.click({ timeout: 2_000 });
+    }
+    await expect(notice).toBeVisible({ timeout: 2_000 });
+  }).toPass();
   await expect(page.getByRole('alert')).toContainText('so this page now shows that one. Nothing was run.');
   await expect(page.getByTestId('active-name')).toHaveText('Alpha read-only');
   await expect(nav(page).getByRole('link', { name: 'Index & sync', exact: true })).toHaveCount(0);
@@ -1029,6 +1040,10 @@ test('focus lap: a light laps the border of every text box on every page, once p
   // The Ship section finishes loading after its first field shows, and a line above it can still
   // arrive; measure once the page is quiet and the box has stopped moving.
   await page.waitForLoadState('networkidle');
+  // The click on Ship can leave the page scrolled with this field half above the edge. A browser
+  // scrolls a field it focuses into view, and here it does so smoothly, so the field would move
+  // after the focus for a reason that has nothing to do with the lap. Measure it in full view.
+  await plain.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
   let settled = await box();
   await expect.poll(async () => { const now = await box(); const same = now === settled; settled = now; return same; }).toBe(true);
   const before = settled;
@@ -2223,7 +2238,17 @@ test('A7: removing connections deletes them, another one becomes active, and the
     await expect(ask).toContainText('Its saved credential is deleted');
     await ask.getByRole('button', { name: 'Remove', exact: true }).click();
   };
-  // beta is active; removing it activates the first remaining connection.
+  // Removing the active connection activates the first remaining one. An earlier test may have
+  // left another connection active (the index stats test goes back to Alpha admin), so beta is
+  // made the active one here first.
+  await expect(page.getByTestId('active-name')).toBeVisible();
+  if ((await page.getByTestId('active-name').textContent()) !== '127.0.0.1 / beta') {
+    await page.getByRole('button', { name: 'Connections', exact: true }).click();
+    await connections(page).getByRole('option', { name: /beta/ }).click();
+    await connections(page).getByRole('button', { name: 'Switch to this' }).click();
+    await connections(page).getByRole('button', { name: 'Done' }).click();
+    await expect(page.getByTestId('active-name')).toHaveText('127.0.0.1 / beta');
+  }
   await remove(/beta/);
   await expect(connections(page).getByRole('option')).toHaveCount(2);
   // The focus is on a row that is still there, not on the page body.
