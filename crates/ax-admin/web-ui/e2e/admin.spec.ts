@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { homedir, tmpdir, userInfo } from 'node:os';
 import { createServer, type AddressInfo } from 'node:net';
 import { join } from 'node:path';
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page, type Request } from '@playwright/test';
 
 // One story, in order, against one running ax-admin and a real headless Ax:
 // first start, connecting, several environments, management, and removing
@@ -278,6 +278,74 @@ test('A6, E9: more environments are added through the Connections button and swi
   await connections(page).getByRole('button', { name: 'Done' }).click();
   await expect(page.getByTestId('active-name')).toHaveText('Alpha admin');
   await expect(page.getByTestId('access-level')).toHaveText('admin access');
+});
+
+test('a switch made in this window is not announced as one of another window', async ({ page }) => {
+  // Calls of a page can still be on their way, or wait their turn, when this window switches: ax-admin
+  // then refuses them, as it does after a switch in another window. Seen on CI in step A6. Here two
+  // reads of the Overview for "Alpha admin" are held back and let go after the switch.
+  const held: Request[] = [];
+  const go: (() => void)[] = [];
+  await page.route('**/api/remote/tools/**', async (route) => {
+    const read = /\/ax_(status|rules|skill|logs|memory_manage|specs|sessions)$/.test(route.request().url());
+    if (read && held.length < 2) {
+      held.push(route.request());
+      await new Promise<void>((letGo) => go.push(letGo));
+    }
+    await route.continue();
+  });
+  await page.goto('/');
+  await expect(page.getByTestId('active-name')).toHaveText('Alpha admin');
+  await expect.poll(() => go.length).toBe(2);
+
+  // The first read goes on when the panel loads the connections again after the switch, and that
+  // answer waits until the refused read has made the window ask a second time: the order in which
+  // the window is still loading its own change when it hears of it.
+  let armed = false;
+  let lists = 0;
+  let askedAgain!: () => void;
+  const again = new Promise<void>((done) => { askedAgain = done; });
+  await page.route('**/api/connections', async (route) => {
+    if (armed && route.request().method() === 'GET') {
+      lists += 1;
+      if (lists === 1) {
+        go[0]!();
+        await Promise.race([again, new Promise((r) => setTimeout(r, 5_000))]);
+      } else {
+        askedAgain();
+      }
+    }
+    await route.continue();
+  });
+  const notice = page.getByRole('alert').filter({ hasText: 'Another window switched' });
+  await page.getByRole('button', { name: 'Connections', exact: true }).click();
+  await connections(page).getByRole('option', { name: /Alpha read-only/ }).click();
+  armed = true;
+  await connections(page).getByRole('button', { name: 'Switch to this' }).click();
+  expect((await held[0]!.response())?.status()).toBe(409);
+  await expect(connections(page).getByRole('status')).toHaveText('Switched to Alpha read-only.');
+  expect(lists, 'the refused read made the window load the connections again').toBeGreaterThanOrEqual(2);
+  await connections(page).getByRole('button', { name: 'Done' }).click();
+  await expect(page.getByTestId('active-name')).toHaveText('Alpha read-only');
+  await expect(notice).toHaveCount(0);
+
+  // The second read goes on now that the window shows "Alpha read-only": a call of an environment
+  // the window has left.
+  const before = lists;
+  go[1]!();
+  expect((await held[1]!.response())?.status()).toBe(409);
+  await expect.poll(() => lists).toBeGreaterThan(before);
+  await expect(page.getByTestId('active-name')).toHaveText('Alpha read-only');
+  await expect(notice).toHaveCount(0);
+
+  // Back to the admin connection.
+  await page.getByRole('button', { name: 'Connections', exact: true }).click();
+  await connections(page).getByRole('option', { name: /Alpha admin/ }).click();
+  await connections(page).getByRole('button', { name: 'Switch to this' }).click();
+  await expect(connections(page).getByRole('status')).toHaveText('Switched to Alpha admin.');
+  await connections(page).getByRole('button', { name: 'Done' }).click();
+  await expect(page.getByTestId('active-name')).toHaveText('Alpha admin');
+  await expect(notice).toHaveCount(0);
 });
 
 test('a page that still shows another environment runs nothing and says why', async ({ page, context }) => {
