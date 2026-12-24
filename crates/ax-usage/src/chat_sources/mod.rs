@@ -8,18 +8,25 @@
 //! (`ax_chat_import_ledger`), so a second run reads only sessions that changed
 //! and adds only turns that are not there yet.
 
+pub mod antigravity;
 pub mod claude;
 pub mod codex;
+pub mod continue_dev;
 pub mod copilot_cli;
 pub mod cursor_cli;
 pub mod cursor_ide;
 pub mod default_project;
 pub mod gemini;
+pub mod hermes;
+pub mod jetbrains;
 mod jobs;
+pub mod kiro;
 mod ledger;
+pub mod opencode;
 pub mod safety;
 pub mod session_state;
 pub mod vscode_copilot;
+pub mod zed;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -59,10 +66,17 @@ pub enum Vendor {
     CursorIde,
     VscodeCopilot,
     Gemini,
+    Opencode,
+    Antigravity,
+    Kiro,
+    Continue,
+    Zed,
+    Hermes,
+    Jetbrains,
 }
 
 impl Vendor {
-    pub const ALL: [Vendor; 7] = [
+    pub const ALL: [Vendor; 14] = [
         Vendor::Claude,
         Vendor::Codex,
         Vendor::CursorCli,
@@ -70,6 +84,13 @@ impl Vendor {
         Vendor::CursorIde,
         Vendor::VscodeCopilot,
         Vendor::Gemini,
+        Vendor::Opencode,
+        Vendor::Antigravity,
+        Vendor::Kiro,
+        Vendor::Continue,
+        Vendor::Zed,
+        Vendor::Hermes,
+        Vendor::Jetbrains,
     ];
 
     /// The name in `--vendor`, `source = import:<name>` and the ledger.
@@ -82,6 +103,13 @@ impl Vendor {
             Vendor::CursorIde => "cursor-ide",
             Vendor::VscodeCopilot => "vscode-copilot",
             Vendor::Gemini => "gemini",
+            Vendor::Opencode => "opencode",
+            Vendor::Antigravity => "antigravity",
+            Vendor::Kiro => "kiro",
+            Vendor::Continue => "continue",
+            Vendor::Zed => "zed",
+            Vendor::Hermes => "hermes",
+            Vendor::Jetbrains => "jetbrains",
         }
     }
 
@@ -95,21 +123,19 @@ impl Vendor {
             Vendor::CursorIde => "Cursor IDE",
             Vendor::VscodeCopilot => "VS Code Copilot Chat",
             Vendor::Gemini => "Gemini CLI",
+            Vendor::Opencode => "opencode",
+            Vendor::Antigravity => "Antigravity",
+            Vendor::Kiro => "Kiro",
+            Vendor::Continue => "Continue",
+            Vendor::Zed => "Zed",
+            Vendor::Hermes => "Hermes Agent",
+            Vendor::Jetbrains => "JetBrains AI Assistant",
         }
     }
 
     /// Whether this build reads the vendor's chats.
     pub fn supported(self) -> bool {
-        matches!(
-            self,
-            Vendor::Claude
-                | Vendor::Codex
-                | Vendor::CursorCli
-                | Vendor::CopilotCli
-                | Vendor::CursorIde
-                | Vendor::VscodeCopilot
-                | Vendor::Gemini
-        )
+        true
     }
 
     /// Every vendor this build reads.
@@ -133,6 +159,13 @@ impl Vendor {
             Vendor::CursorIde => "curide_",
             Vendor::VscodeCopilot => "vsc_",
             Vendor::Gemini => "gem_",
+            Vendor::Opencode => "oc_",
+            Vendor::Antigravity => "agy_",
+            Vendor::Kiro => "kiro_",
+            Vendor::Continue => "cont_",
+            Vendor::Zed => "zed_",
+            Vendor::Hermes => "her_",
+            Vendor::Jetbrains => "jb_",
         }
     }
 
@@ -144,6 +177,13 @@ impl Vendor {
             Vendor::CursorCli | Vendor::CursorIde => "cursor",
             Vendor::CopilotCli | Vendor::VscodeCopilot => "copilot",
             Vendor::Gemini => "gemini",
+            Vendor::Opencode => "opencode",
+            Vendor::Antigravity => "antigravity",
+            Vendor::Kiro => "kiro",
+            Vendor::Continue => "continue",
+            Vendor::Zed => "zed",
+            Vendor::Hermes => "hermes",
+            Vendor::Jetbrains => "jetbrains",
         }
     }
 
@@ -185,6 +225,12 @@ pub struct SourceHome {
     /// Where desktop apps keep their data: `~/Library/Application Support` on
     /// macOS, `~/.config` elsewhere (`%APPDATA%` on Windows).
     pub app_data: PathBuf,
+    /// `~/.local/share`, or `$XDG_DATA_HOME`: where opencode keeps its data on
+    /// every system, and Zed on Linux.
+    pub xdg_data: PathBuf,
+    /// Data an app keeps for this machine only: `~/Library/Application Support`
+    /// on macOS, `%LOCALAPPDATA%` on Windows, `xdg_data` elsewhere.
+    pub local_data: PathBuf,
 }
 
 impl SourceHome {
@@ -197,10 +243,20 @@ impl SourceHome {
         } else {
             home.join(".config")
         };
+        let xdg_data = home.join(".local").join("share");
+        let local_data = if cfg!(target_os = "macos") {
+            app_data.clone()
+        } else if cfg!(windows) {
+            home.join("AppData").join("Local")
+        } else {
+            xdg_data.clone()
+        };
         SourceHome {
             home: home.to_path_buf(),
             claude_projects: home.join(".claude").join("projects"),
             app_data,
+            xdg_data,
+            local_data,
         }
     }
 
@@ -218,6 +274,14 @@ impl SourceHome {
             let dir = PathBuf::from(dir);
             if !dir.as_os_str().is_empty() && (!sandboxed || dir.starts_with(&home)) {
                 out.claude_projects = dir.join("projects");
+            }
+        }
+        if let Some(dir) = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from) {
+            if dir.is_absolute() && (!sandboxed || dir.starts_with(&home)) {
+                if !cfg!(target_os = "macos") && !cfg!(windows) {
+                    out.local_data = dir.clone();
+                }
+                out.xdg_data = dir;
             }
         }
         Some(out)
@@ -272,6 +336,13 @@ pub fn source_paths(vendor: Vendor, home: &SourceHome) -> Vec<PathBuf> {
         Vendor::CursorIde => vec![cursor_ide::db_path(home)],
         Vendor::VscodeCopilot => vscode_copilot::roots(home),
         Vendor::Gemini => vec![gemini::root(home)],
+        Vendor::Opencode => opencode::roots(home),
+        Vendor::Antigravity => antigravity::roots(home),
+        Vendor::Kiro => kiro::roots(home),
+        Vendor::Continue => vec![continue_dev::root(home)],
+        Vendor::Zed => zed::roots(home),
+        Vendor::Hermes => hermes::roots(home),
+        Vendor::Jetbrains => jetbrains::roots(home),
     }
 }
 
@@ -294,6 +365,13 @@ pub async fn scan(
         Vendor::CursorIde => cursor_ide::scan(home, since_ms).await,
         Vendor::VscodeCopilot => Ok(vscode_copilot::scan(home, since_ms)),
         Vendor::Gemini => Ok(gemini::scan(home, since_ms)),
+        Vendor::Opencode => opencode::scan(home, since_ms).await,
+        Vendor::Antigravity => Ok(antigravity::scan(home, since_ms).await),
+        Vendor::Kiro => Ok(kiro::scan(home, since_ms).await),
+        Vendor::Continue => Ok(continue_dev::scan(home, since_ms)),
+        Vendor::Zed => zed::scan(home, since_ms).await,
+        Vendor::Hermes => hermes::scan(home, since_ms).await,
+        Vendor::Jetbrains => Ok(jetbrains::scan(home, since_ms)),
     }
 }
 
@@ -328,6 +406,13 @@ pub async fn read(vendor: Vendor, session: &SessionRef) -> Result<SessionData, S
         Vendor::CursorIde => cursor_ide::read(session).await,
         Vendor::VscodeCopilot => vscode_copilot::read(session),
         Vendor::Gemini => gemini::read(session),
+        Vendor::Opencode => opencode::read(session).await,
+        Vendor::Antigravity => antigravity::read(session),
+        Vendor::Kiro => kiro::read(session).await,
+        Vendor::Continue => continue_dev::read(session),
+        Vendor::Zed => zed::read(session).await,
+        Vendor::Hermes => hermes::read(session).await,
+        Vendor::Jetbrains => jetbrains::read(session),
     }
 }
 
@@ -367,6 +452,104 @@ pub(crate) fn rfc3339_ms(stamp: &str) -> Option<i64> {
     chrono::DateTime::parse_from_rfc3339(stamp.trim())
         .ok()
         .map(|t| t.timestamp_millis())
+}
+
+/// A time since 1970 in milliseconds, from a number an agent wrote in
+/// seconds, milliseconds, microseconds or nanoseconds: the size tells which.
+pub(crate) fn epoch_ms(value: f64) -> Option<i64> {
+    if !value.is_finite() || value <= 0.0 {
+        return None;
+    }
+    let ms = if value < 1e11 {
+        value * 1000.0
+    } else if value < 1e14 {
+        value
+    } else if value < 1e17 {
+        value / 1000.0
+    } else {
+        value / 1_000_000.0
+    };
+    Some(ms as i64)
+}
+
+/// A time an agent wrote as a date (`2026-12-01T10:00:00Z`) or as a number in
+/// text (`1796119200000`).
+pub(crate) fn stamp_ms(stamp: &str) -> Option<i64> {
+    let stamp = stamp.trim();
+    rfc3339_ms(stamp).or_else(|| stamp.parse::<f64>().ok().and_then(epoch_ms))
+}
+
+/// The folder an agent wrote down as a `file://` address or as a path. Only
+/// an absolute folder counts.
+pub(crate) fn folder_of(text: &str) -> Option<String> {
+    let text = text.trim();
+    let is_uri = text
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("file://"));
+    let path = if is_uri {
+        let rest = vscode_copilot::percent_decode(&text[7..]);
+        let drive = rest.as_bytes();
+        if drive.len() > 2 && drive[0] == b'/' && drive[2] == b':' {
+            // `file:///C:/work/app` is `C:/work/app`.
+            rest[1..].to_string()
+        } else if rest.starts_with('/') {
+            rest
+        } else {
+            // `file://server/share` is a share on another machine.
+            format!("//{rest}")
+        }
+    } else {
+        text.to_string()
+    };
+    let bytes = path.as_bytes();
+    let drive = bytes.len() > 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'/' | b'\\');
+    (path.starts_with('/') || path.starts_with('\\') || drive).then_some(path)
+}
+
+/// The turns of a chat read message by message: a request opens a turn, and
+/// what the agent says after it joins that turn.
+#[derive(Debug, Default)]
+pub(crate) struct Turns {
+    turns: Vec<ChatTurn>,
+}
+
+impl Turns {
+    /// A message of the person. One that holds nothing the person wrote opens
+    /// no turn.
+    pub(crate) fn request(&mut self, key: impl Into<String>, at_ms: i64, text: &str) {
+        let prompt = spoken_prompt(text);
+        if prompt.is_empty() {
+            return;
+        }
+        self.turns.push(ChatTurn {
+            turn_key: key.into(),
+            session: None,
+            at_ms,
+            end_ms: at_ms,
+            prompt,
+            answer: String::new(),
+            branch: None,
+        });
+    }
+
+    /// Text the agent said, added to the turn that is open.
+    pub(crate) fn answer(&mut self, at_ms: i64, text: &str) {
+        let text = text.trim();
+        if let (Some(turn), false) = (self.turns.last_mut(), text.is_empty()) {
+            if !turn.answer.is_empty() {
+                turn.answer.push_str("\n\n");
+            }
+            turn.answer.push_str(text);
+            turn.end_ms = turn.end_ms.max(at_ms);
+        }
+    }
+
+    pub(crate) fn finish(self) -> Vec<ChatTurn> {
+        self.turns
+    }
 }
 
 /// The time in a `<timestamp>Mon, Dec 12, 2026, 10:12 PM (UTC+1)</timestamp>`
@@ -1725,3 +1908,6 @@ pub async fn import_new_chats(
 // project folder names are Unix paths with `-`); Windows layouts are not covered yet.
 #[cfg(all(test, unix))]
 mod tests;
+
+#[cfg(test)]
+mod tests_agents;

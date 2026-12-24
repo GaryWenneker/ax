@@ -141,3 +141,46 @@ Not run: the site's tests and build (the guide change replaces one paragraph's t
 - The text stack's lead over BM25 holds on the half it was not fitted to. It is a ranking idea that works on these sets.
 - `ax recall` does not have that lead; it is behind BM25. A later change to recall is judged on `recall_scorer`, on LoCoMo categories 1 and 3, and on the held-out half, as the spec says.
 - Whether to bring the text stack's ranking into `store::recall` is not in any phase of this spec. It is the obvious question these figures raise, and it is the owner's to decide.
+
+## Phase 1. Chats of every connected agent
+
+Built on 2026-12-24 after the owner's "ga door met fase 1". All of it is in `crates/ax-usage/src/chat_sources/`.
+
+| Agent | `--vendor` | Session prefix | Store read | Left out |
+|---|---|---|---|---|
+| opencode | `opencode` | `oc_` | `opencode.db` under `~/.local/share/opencode` or `$XDG_DATA_HOME`, the tables of opencode 1 and of opencode 2 | subagent sessions, tool parts, reasoning, compaction summaries |
+| Antigravity | `antigravity` | `agy_` | `~/.gemini/antigravity*/brain/<id>/.system_generated/logs/transcript.jsonl`, uncut text from `transcript_full.jsonl` | subagent chats, tool steps, plan approvals |
+| Kiro | `kiro` | `kiro_` | `~/.kiro/sessions` (CLI and IDE transcripts) and `kiro-cli/data.sqlite3` | subagent chats, reasoning, tool calls, the system prompt |
+| Continue | `continue` | `cont_` | `~/.continue/sessions/<id>.json` | tool messages, the conversation summary |
+| Zed | `zed` | `zed_` | `threads/threads.db`, threads packed with zstd or as JSON | subagent threads, thinking, tool use and results, mentions |
+| Hermes Agent | `hermes` | `her_` | `~/.hermes/state.db` and one per profile | subagent chats, scheduled runs, rewound rows, compaction summaries |
+| JetBrains AI Assistant | `jetbrains` | `jb_` | `JetBrains/<IDE>/workspace/*.xml`, agent chats from `aia-task-history` | chats run by Claude Code, Codex, Copilot or opencode, which ax imports from their own store |
+
+What the spec asked, and what is there:
+
+- **Read-only and immutable.** Every database goes through `safety::open_sqlite`. The stores of opencode, Zed, Hermes and Kiro are opened in place and never copied, as the Cursor store is; only Antigravity's small title database is copied with its write-ahead log.
+- **Credential files refused by name.** `safety.rs` now also refuses opencode's `auth.json`, `~/.hermes/.env` and `config.yaml`, and `~/.continue/.env`, `config.json` and `config.yaml`.
+- **Tool calls stay unread** (principle 2). No importer takes a tool call, a tool result or reasoning. A chat's folder is never taken from a tool call either.
+- **Written for ax, not ported.** The layout of each store was read from deja-vu's documentation and source; no code was copied. The parsers use ax's own turn model, ledger and placement.
+- **Windsurf is not built.** It waits for decision 2.
+
+Checks that were run, in a sandbox with no agent installed:
+
+| Check | Outcome |
+|---|---|
+| `cargo test -p ax-usage --release` | 910 passed, 0 failed (20 new tests in `chat_sources/tests_agents.rs`, the 34 existing import tests unchanged) |
+| `cargo clippy -p ax-usage --all-targets -- -D warnings`, `cargo fmt --all --check` | Clean |
+| `cargo test -p ax-mcp` `tool_catalog` and `catalog_payload_size` | Passed; the default catalog is 24,892 characters (was 24,937) |
+| `cargo test -p ax-mcp --lib` filtered on `import`, `state_scan`, `coverage`, `history_` | 20 passed |
+| `cargo check -p ax-cli -p ax-admin --release` | Compiles |
+| `cargo test -p ax-policy` | 557 passed, 1 failed: `a_policy_file_that_cannot_be_removed_is_named` expects a read-only folder to stop a delete, and this sandbox runs as root |
+| Site tests `docs-screenshots` and `evergreen-docs` | 11 of 12 passed; "every picture on the site is dark" needs the `sharp` package, which is not installed here |
+
+What is not shown:
+
+- **No real store was read.** Every test history is invented. The formats come from another tool's description of them, so each importer can still meet a store it reads wrongly or not at all. The first `ax history import --vendor <name> --dry-run` on a machine that has the agent is the real test.
+- **The order by session count was not taken.** The spec orders the importers by how many sessions the owner's machines hold; `ax history coverage` cannot run here, so all seven were built at once.
+- **The measure was not taken.** "Registry sessions with no kept turn" (134 of 166 in November) needs the owner's registry.
+- **Least certain, per agent:** opencode's folder on macOS and Windows when `XDG_DATA_HOME` is not set; Zed's folder names per release channel and the form of `folder_paths`; how JetBrains writes a line break inside an attribute; Kiro's workspace folder names; the columns of an older Hermes store.
+- **Times.** Continue, Zed and JetBrains keep no time per message. ax spreads the messages of such a chat from the time the chat began, so the order is right and the clock times are not.
+

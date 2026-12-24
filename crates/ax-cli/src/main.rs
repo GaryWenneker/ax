@@ -403,7 +403,7 @@ enum Commands {
         import_chats: bool,
         #[arg(
             long,
-            help = "With import: the agent chats of this vendor instead of a claude.ai export: all, claude, codex, cursor-cli, copilot-cli, cursor-ide, vscode-copilot, gemini (or a comma list)"
+            help = "With import: the agent chats of this vendor instead of a claude.ai export: all, claude, codex, cursor-cli, copilot-cli, cursor-ide, vscode-copilot, gemini, opencode, antigravity, kiro, continue, zed, hermes, jetbrains (or a comma list)"
         )]
         vendor: Option<String>,
         #[arg(

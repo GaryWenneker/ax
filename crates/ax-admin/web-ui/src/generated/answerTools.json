@@ -898,7 +898,7 @@
             "type": "string"
           },
           "vendor": {
-            "description": "all, claude, codex, cursor-cli, copilot-cli, cursor-ide, vscode-copilot, gemini (comma list)",
+            "description": "all, or names action=sources lists (comma list)",
             "type": "string"
           }
         },
