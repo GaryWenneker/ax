@@ -1689,107 +1689,6 @@ fn build_fts_prefix_query(text: &str) -> Option<String> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{build_fts_prefix_query, content_terms, term_coverage_score, TermFields};
-
-    fn fields<'a>(name: &'a str, doc: Option<&'a str>, is_data: bool) -> TermFields<'a> {
-        TermFields {
-            name,
-            qualified_name: name,
-            docstring: doc,
-            signature: None,
-            is_data,
-        }
-    }
-
-    #[test]
-    fn content_terms_drop_stopwords_and_stem() {
-        assert_eq!(
-            content_terms("How does token savings get logged?"),
-            vec!["token", "sav", "log"]
-        );
-    }
-
-    #[test]
-    fn fts_query_skips_stopwords_when_content_terms_exist() {
-        let q = build_fts_prefix_query("how does token savings get logged").unwrap();
-        assert!(
-            !q.contains("\"how\"") && !q.contains("\"does\"") && !q.contains("\"get\""),
-            "{q}"
-        );
-        assert!(
-            q.contains("\"token\"*") && q.contains("\"sav\"*") && q.contains("\"log\"*"),
-            "{q}"
-        );
-    }
-
-    #[test]
-    fn fts_query_keeps_a_stopword_only_query() {
-        assert!(build_fts_prefix_query("get").unwrap().contains("\"get\"*"));
-    }
-
-    #[test]
-    fn docstring_coverage_beats_single_name_term() {
-        let query = "how does token savings get logged";
-        let documented = term_coverage_score(
-            query,
-            &fields(
-                "run_and_wrap_tool",
-                Some("Logs the call with its token savings estimate."),
-                false,
-            ),
-        );
-        let one_term = term_coverage_score(query, &fields("chars_per_token", None, false));
-        assert!(
-            documented > one_term,
-            "documented={documented} one_term={one_term}"
-        );
-    }
-
-    #[test]
-    fn data_file_line_ranks_below_code_with_same_coverage() {
-        let query = "how does token savings get logged";
-        let yaml = term_coverage_score(
-            query,
-            &fields("prompt: How does token savings get logged?", None, true),
-        );
-        let code = term_coverage_score(
-            query,
-            &fields(
-                "record_call",
-                Some("Log token savings for one call."),
-                false,
-            ),
-        );
-        assert!(code > yaml, "code={code} yaml={yaml}");
-    }
-
-    #[test]
-    fn coverage_score_stays_below_prefix_tier() {
-        let s = term_coverage_score(
-            "token savings",
-            &fields("token_savings_total", Some("token savings"), false),
-        );
-        assert!(s < 5.0 && s > 1.0, "{s}");
-    }
-
-    #[test]
-    fn no_overlap_scores_baseline() {
-        assert_eq!(
-            term_coverage_score("token savings", &fields("parse_yaml", None, false)),
-            1.0
-        );
-    }
-
-    #[test]
-    fn fts_prefix_splits_rust_qualifier() {
-        let q = build_fts_prefix_query("stage_apply::run").unwrap();
-        assert!(q.contains("\"stage_apply\"*"));
-        assert!(q.contains("\"run\"*"));
-    }
-}
-
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1993,5 +1892,106 @@ impl FileRow {
             node_count: self.node_count.unwrap_or(0),
             errors: self.errors.and_then(|e| serde_json::from_str(&e).ok()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{build_fts_prefix_query, content_terms, term_coverage_score, TermFields};
+
+    fn fields<'a>(name: &'a str, doc: Option<&'a str>, is_data: bool) -> TermFields<'a> {
+        TermFields {
+            name,
+            qualified_name: name,
+            docstring: doc,
+            signature: None,
+            is_data,
+        }
+    }
+
+    #[test]
+    fn content_terms_drop_stopwords_and_stem() {
+        assert_eq!(
+            content_terms("How does token savings get logged?"),
+            vec!["token", "sav", "log"]
+        );
+    }
+
+    #[test]
+    fn fts_query_skips_stopwords_when_content_terms_exist() {
+        let q = build_fts_prefix_query("how does token savings get logged").unwrap();
+        assert!(
+            !q.contains("\"how\"") && !q.contains("\"does\"") && !q.contains("\"get\""),
+            "{q}"
+        );
+        assert!(
+            q.contains("\"token\"*") && q.contains("\"sav\"*") && q.contains("\"log\"*"),
+            "{q}"
+        );
+    }
+
+    #[test]
+    fn fts_query_keeps_a_stopword_only_query() {
+        assert!(build_fts_prefix_query("get").unwrap().contains("\"get\"*"));
+    }
+
+    #[test]
+    fn docstring_coverage_beats_single_name_term() {
+        let query = "how does token savings get logged";
+        let documented = term_coverage_score(
+            query,
+            &fields(
+                "run_and_wrap_tool",
+                Some("Logs the call with its token savings estimate."),
+                false,
+            ),
+        );
+        let one_term = term_coverage_score(query, &fields("chars_per_token", None, false));
+        assert!(
+            documented > one_term,
+            "documented={documented} one_term={one_term}"
+        );
+    }
+
+    #[test]
+    fn data_file_line_ranks_below_code_with_same_coverage() {
+        let query = "how does token savings get logged";
+        let yaml = term_coverage_score(
+            query,
+            &fields("prompt: How does token savings get logged?", None, true),
+        );
+        let code = term_coverage_score(
+            query,
+            &fields(
+                "record_call",
+                Some("Log token savings for one call."),
+                false,
+            ),
+        );
+        assert!(code > yaml, "code={code} yaml={yaml}");
+    }
+
+    #[test]
+    fn coverage_score_stays_below_prefix_tier() {
+        let s = term_coverage_score(
+            "token savings",
+            &fields("token_savings_total", Some("token savings"), false),
+        );
+        assert!(s < 5.0 && s > 1.0, "{s}");
+    }
+
+    #[test]
+    fn no_overlap_scores_baseline() {
+        assert_eq!(
+            term_coverage_score("token savings", &fields("parse_yaml", None, false)),
+            1.0
+        );
+    }
+
+    #[test]
+    fn fts_prefix_splits_rust_qualifier() {
+        let q = build_fts_prefix_query("stage_apply::run").unwrap();
+        assert!(q.contains("\"stage_apply\"*"));
+        assert!(q.contains("\"run\"*"));
     }
 }

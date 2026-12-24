@@ -238,6 +238,76 @@ fn project_root_of(path: &Path) -> Option<std::path::PathBuf> {
     }
 }
 
+fn emit_checks(reports: &[CheckReport], json: bool) {
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(reports).unwrap_or_else(|_| "[]".into())
+        );
+        return;
+    }
+    for report in reports {
+        println!("{}", report.path);
+        if !report.ok && !is_incident(&report.findings) {
+            println!("ok: true (busy, not damaged)");
+        } else {
+            println!("ok: {}", report.ok);
+        }
+        for finding in &report.findings {
+            let note = if is_transient(&finding.code) {
+                "note: "
+            } else {
+                ""
+            };
+            println!("- {note}{}: {}", finding.code, finding.detail);
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct RepairView<'a> {
+    path: &'a str,
+    ok: bool,
+    dry_run: bool,
+    backup: &'a Option<String>,
+    actions: &'a [String],
+    remaining: &'a [ax_db::integrity::Finding],
+}
+
+fn emit_repairs(reports: &[RepairReport], json: bool) {
+    if json {
+        let views: Vec<RepairView> = reports
+            .iter()
+            .map(|report| RepairView {
+                path: &report.path,
+                ok: report.ok,
+                dry_run: report.dry_run,
+                backup: &report.backup,
+                actions: &report.actions,
+                remaining: &report.remaining,
+            })
+            .collect();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&views).unwrap_or_else(|_| "[]".into())
+        );
+        return;
+    }
+    for report in reports {
+        println!("{}", report.path);
+        println!("ok: {}", report.ok);
+        if let Some(backup) = &report.backup {
+            println!("backup: {backup}");
+        }
+        for action in &report.actions {
+            println!("- {action}");
+        }
+        for finding in &report.remaining {
+            println!("- {}: {}", finding.code, finding.detail);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{check_failed, is_incident, project_root_of, settle_incident, settle_remaining};
@@ -359,75 +429,5 @@ mod tests {
             Some(Path::new("/work/app"))
         );
         assert!(project_root_of(Path::new("/tmp/ax.db")).is_none());
-    }
-}
-
-fn emit_checks(reports: &[CheckReport], json: bool) {
-    if json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(reports).unwrap_or_else(|_| "[]".into())
-        );
-        return;
-    }
-    for report in reports {
-        println!("{}", report.path);
-        if !report.ok && !is_incident(&report.findings) {
-            println!("ok: true (busy, not damaged)");
-        } else {
-            println!("ok: {}", report.ok);
-        }
-        for finding in &report.findings {
-            let note = if is_transient(&finding.code) {
-                "note: "
-            } else {
-                ""
-            };
-            println!("- {note}{}: {}", finding.code, finding.detail);
-        }
-    }
-}
-
-#[derive(Serialize)]
-struct RepairView<'a> {
-    path: &'a str,
-    ok: bool,
-    dry_run: bool,
-    backup: &'a Option<String>,
-    actions: &'a [String],
-    remaining: &'a [ax_db::integrity::Finding],
-}
-
-fn emit_repairs(reports: &[RepairReport], json: bool) {
-    if json {
-        let views: Vec<RepairView> = reports
-            .iter()
-            .map(|report| RepairView {
-                path: &report.path,
-                ok: report.ok,
-                dry_run: report.dry_run,
-                backup: &report.backup,
-                actions: &report.actions,
-                remaining: &report.remaining,
-            })
-            .collect();
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&views).unwrap_or_else(|_| "[]".into())
-        );
-        return;
-    }
-    for report in reports {
-        println!("{}", report.path);
-        println!("ok: {}", report.ok);
-        if let Some(backup) = &report.backup {
-            println!("backup: {backup}");
-        }
-        for action in &report.actions {
-            println!("- {action}");
-        }
-        for finding in &report.remaining {
-            println!("- {}: {}", finding.code, finding.detail);
-        }
     }
 }

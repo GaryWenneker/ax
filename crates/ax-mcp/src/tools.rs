@@ -4229,7 +4229,13 @@ pub(crate) async fn subject_and_chats(
     Vec<String>,
 )> {
     use ax_usage::subject_chats::ChatSubjects;
-    let mut named = ax_memory::subject::subject_of(pool, asked).await.ok()?;
+    let mut named = match ax_memory::subject::subject_of(pool, asked).await {
+        Ok(named) => named,
+        Err(error) => {
+            tracing::warn!("subject history left out: {error}");
+            return None;
+        }
+    };
     let mut registry: Option<ChatSubjects> = None;
     if named.is_empty() {
         // A name written as one that the kept turns do not hold. One they

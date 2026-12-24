@@ -286,13 +286,15 @@ async fn kept_turns(pool: &SqlitePool) -> Result<i64, AxError> {
 /// `stem`, the newest first, up to `limit`: the turns worth reading for it.
 async fn rows_with(pool: &SqlitePool, stem: &str, limit: i64) -> Result<Vec<i64>, AxError> {
     let matcher = format!("{{title body}} : \"{}\"*", stem.replace('"', ""));
-    sqlx::query_scalar(
-        "SELECT rowid FROM memories_turns_fts WHERE memories_turns_fts MATCH ?1
+    crate::store::retry_locked(|| {
+        sqlx::query_scalar(
+            "SELECT rowid FROM memories_turns_fts WHERE memories_turns_fts MATCH ?1
          ORDER BY rowid DESC LIMIT ?2",
-    )
-    .bind(matcher)
-    .bind(limit)
-    .fetch_all(pool)
+        )
+        .bind(matcher.as_str())
+        .bind(limit)
+        .fetch_all(pool)
+    })
     .await
     .map_err(db_err)
 }
@@ -301,13 +303,15 @@ async fn rows_with(pool: &SqlitePool, stem: &str, limit: i64) -> Result<Vec<i64>
 /// `stem`: how rare the word is in what was asked.
 async fn asked_with(pool: &SqlitePool, stem: &str) -> Result<i64, AxError> {
     let matcher = format!("{{title}} : \"{}\"*", stem.replace('"', ""));
-    sqlx::query_scalar(
-        "SELECT count(*) FROM memories m
+    crate::store::retry_locked(|| {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM memories m
          WHERE m.kind = 'turn' AND COALESCE(m.enabled, 1) = 1
            AND m.rowid IN (SELECT rowid FROM memories_turns_fts WHERE memories_turns_fts MATCH ?1)",
-    )
-    .bind(matcher)
-    .fetch_one(pool)
+        )
+        .bind(matcher.as_str())
+        .fetch_one(pool)
+    })
     .await
     .map_err(db_err)
 }
@@ -363,13 +367,16 @@ async fn without_fixed_sentences(pool: &SqlitePool, prompt: &str) -> (String, Ve
     for sentence in text.split_inclusive(['.', '!', '?', '\n']) {
         if let Some(phrase) = phrase_of(sentence).filter(|_| looked < FIXED_SENTENCES) {
             looked += 1;
-            let chats: i64 = sqlx::query_scalar(
+            let matcher = format!("{{title body}} : \"{phrase}\"");
+            let chats: i64 = crate::store::retry_locked(|| {
+                sqlx::query_scalar(
                 "SELECT count(DISTINCT COALESCE(NULLIF(m.session_id, ''), m.id)) FROM memories m
                  WHERE m.kind = 'turn' AND COALESCE(m.enabled, 1) = 1
                    AND m.rowid IN (SELECT rowid FROM memories_turns_fts WHERE memories_turns_fts MATCH ?1)",
-            )
-            .bind(format!("{{title body}} : \"{phrase}\""))
-            .fetch_one(pool)
+                )
+                .bind(matcher.as_str())
+                .fetch_one(pool)
+            })
             .await
             .unwrap_or(0);
             if chats >= FIXED_CHATS {

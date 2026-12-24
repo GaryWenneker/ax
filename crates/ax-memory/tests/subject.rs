@@ -1071,3 +1071,42 @@ async fn the_chat_that_asks_is_left_out_under_every_id_it_has() {
     assert!(!block.contains("cur_host-chat-0001"), "{block}");
     assert!(block.contains("session sess-vault"), "{block}");
 }
+
+/// Another process that changes the schema (the archive's vector index is
+/// made on first use, `ANALYZE` makes its tables) fails the next read of an
+/// FTS5 table on an open connection once, with SQLITE_SCHEMA. The subject is
+/// found all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_schema_change_elsewhere_does_not_lose_the_subject() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let db = open_db(dir.path()).await;
+    history(&db).await;
+    let other = open_db(dir.path()).await;
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let changes = tokio::spawn({
+        let (pool, stop) = (other.pool().clone(), stop.clone());
+        async move {
+            let mut n = 0;
+            while !stop.load(Ordering::Relaxed) {
+                sqlx::raw_sql("CREATE TABLE probe (x); DROP TABLE probe")
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                n += 1;
+                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            }
+            n
+        }
+    });
+    let mut failed = Vec::new();
+    for _ in 0..100 {
+        match subject_of(db.pool(), "er zit nog een fout in obsidian").await {
+            Ok(found) if found == ["obsidian"] => {}
+            other => failed.push(format!("{other:?}")),
+        }
+    }
+    stop.store(true, Ordering::Relaxed);
+    assert!(changes.await.unwrap() > 0);
+    assert!(failed.is_empty(), "{} of 100: {}", failed.len(), failed[0]);
+}
