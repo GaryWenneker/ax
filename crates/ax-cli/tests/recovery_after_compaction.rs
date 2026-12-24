@@ -158,7 +158,8 @@ fn a_compacted_chat_gets_its_task_back_once() {
     assert_eq!(run(repo, home, &["context-hook"], &cleared.to_string()), "");
     assert!(captures(repo).is_empty());
 
-    // Claude Code compacts: `PreCompact`, then `SessionStart` with source `compact`.
+    // Claude Code compacts: `PreCompact` first. What it printed would be
+    // compacted away, so it prints nothing.
     let compacting = serde_json::json!({
         "hook_event_name": "PreCompact", "trigger": "auto", "session_id": chat, "cwd": repo,
     });
@@ -166,10 +167,6 @@ fn a_compacted_chat_gets_its_task_back_once() {
         run(repo, home, &["context-hook"], &compacting.to_string()),
         ""
     );
-    let started = serde_json::json!({
-        "hook_event_name": "SessionStart", "source": "compact", "session_id": chat, "cwd": repo,
-    });
-    assert_eq!(run(repo, home, &["context-hook"], &started.to_string()), "");
     let noted = captures(repo);
     assert_eq!(noted.len(), 1, "one compaction, one capture: {noted:?}");
     assert_eq!(noted[0]["session"], chat);
@@ -186,8 +183,16 @@ fn a_compacted_chat_gets_its_task_back_once() {
     );
     assert_eq!(recovery(&elsewhere), None, "{elsewhere}");
 
-    let out = run(repo, home, &["prompt-hook"], &prompt(chat, "ga door"));
+    // Then `SessionStart` with source `compact`. Claude Code adds what this
+    // hook prints to the chat, so the block is there before the agent's next
+    // step: after an automatic compaction no prompt comes that could carry it.
+    let started = serde_json::json!({
+        "hook_event_name": "SessionStart", "source": "compact", "session_id": chat, "cwd": repo,
+    });
+    let out = run(repo, home, &["context-hook"], &started.to_string());
     let block = recovery(&out).unwrap_or_else(|| panic!("no recovery block: {out}"));
+    assert_eq!(out.trim(), block, "the hook prints the block and no more");
+    assert_eq!(captures(repo).len(), 1, "one compaction, one capture");
     assert!(block.starts_with(&format!(
         "<ax_recovery session=\"{chat}\" reset=\"PreCompact:auto\""
     )));
@@ -218,7 +223,7 @@ fn a_compacted_chat_gets_its_task_back_once() {
     );
     assert!(block.chars().count() <= 4_000, "{}", block.chars().count());
 
-    // Once: the next prompt gets none, and neither does the agent's own preflight.
+    // Once: the prompt after it gets none, and neither does the agent's own preflight.
     let again = run(repo, home, &["prompt-hook"], &prompt(chat, "ga door"));
     assert_eq!(recovery(&again), None, "{again}");
     let preflight = ["preflight", "--prompt-stdin", "--session", chat];
@@ -252,4 +257,19 @@ fn a_compacted_chat_gets_its_task_back_once() {
     );
     let asked = run(repo, home, &preflight, "ga door");
     assert_eq!(recovery(&asked), None, "{asked}");
+
+    // A compaction whose `SessionStart` hook did not run (an agent that has
+    // none, a hook that timed out): the chat's next prompt carries the block.
+    assert_eq!(
+        run(repo, home, &["context-hook"], &compacting.to_string()),
+        ""
+    );
+    let out = run(repo, home, &["prompt-hook"], &prompt(chat, "ga door"));
+    let block = recovery(&out).unwrap_or_else(|| panic!("no recovery block: {out}"));
+    assert!(
+        block.contains("Why does the ledger import skip the last row?"),
+        "{block}"
+    );
+    let again = run(repo, home, &["prompt-hook"], &prompt(chat, "ga door"));
+    assert_eq!(recovery(&again), None, "{again}");
 }

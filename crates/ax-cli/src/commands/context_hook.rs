@@ -9,8 +9,11 @@
 //! A compaction also takes the task out of the chat. For that event the hook
 //! notes which chat it was, its branch, the commit `HEAD` names and the turn
 //! it was in (`.ax/ctx-captures.json`); the chat's next prompt gets an
-//! `<ax_recovery>` block built from the turns ax kept of it. The hook prints
-//! nothing and never fails the agent.
+//! `<ax_recovery>` block built from the turns ax kept of it. Claude Code adds
+//! what its `SessionStart` hook prints to the chat, so there the block is
+//! printed at once: after an automatic compaction the agent goes on with the
+//! same turn, and no prompt comes that could carry it. On every other event
+//! the hook prints nothing, and it never fails the agent.
 
 use std::io::{self, IsTerminal, Read};
 use std::path::PathBuf;
@@ -56,6 +59,12 @@ pub async fn run(named: Option<String>) -> Result<(), String> {
         if let Some(session) = session_of(&input) {
             let capture = ax_usage::context_reset::capture_now(&root, &cwd, &session, &reason);
             let _ = ax_usage::context_reset::record_capture(&root, capture);
+            if event.starts_the_chat_again() {
+                // Claiming the block here keeps the next prompt from getting it again.
+                if let Some(block) = ax_mcp::recovery::block(&root, &session, "", false).await {
+                    println!("{block}");
+                }
+            }
         }
     }
     Ok(())
@@ -69,6 +78,13 @@ struct Event {
 }
 
 impl Event {
+    /// `SessionStart`: the one event whose output the agent adds to the chat.
+    /// `PreCompact` runs before the compaction, so what it printed would be
+    /// compacted away with the rest.
+    fn starts_the_chat_again(&self) -> bool {
+        self.name.eq_ignore_ascii_case("SessionStart")
+    }
+
     fn reason(&self) -> String {
         match &self.source {
             Some(source) => format!("{}:{source}", self.name),
