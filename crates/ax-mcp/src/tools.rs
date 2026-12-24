@@ -9155,10 +9155,27 @@ fn session_warnings(record: &ax_usage::SessionRecord, registered: bool) -> Vec<S
                 .to_string(),
         );
     }
-    if record.origin == "recovered" {
+    // A chat that came in as offline events is written after the fact as well,
+    // by the importer: nothing was repaired, and its source says what it is.
+    if record.origin == "recovered" && record.source != ax_usage::offline_sessions::OFFLINE_SOURCE {
         out.push("Recovered by ax sessions repair from older records.".to_string());
     }
     out
+}
+
+/// The warning for a turn that finished and names no memory. A turn that came
+/// in as an offline event has none by design: it is kept in the turns file,
+/// and the doctor has nothing to link it to.
+fn turn_memory_warning(turn: &ax_usage::TurnRecord) -> Option<String> {
+    (turn.state == "finished"
+        && turn.memory_id.is_none()
+        && turn.source != ax_usage::offline_sessions::OFFLINE_SOURCE)
+        .then(|| {
+            format!(
+                "Turn {} finished without a memory id: run ax sessions doctor.",
+                turn.turn_id
+            )
+        })
 }
 
 fn recovery_json(report: &ax_usage::RecoveryReport) -> Result<Value, String> {
@@ -9634,14 +9651,7 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 }
             }
             let mut warnings = session_warnings(record, registered.is_some());
-            for turn in &registry_turns {
-                if turn.state == "finished" && turn.memory_id.is_none() {
-                    warnings.push(format!(
-                        "Turn {} finished without a memory id: run ax sessions doctor.",
-                        turn.turn_id
-                    ));
-                }
-            }
+            warnings.extend(registry_turns.iter().filter_map(turn_memory_warning));
             session["warnings"] = json!(warnings);
             text.push_str(&format!(
                 "Status: {} (source {}{})\n",
@@ -12199,6 +12209,67 @@ mod tests {
         assert_eq!(state(3), ("interrupted".into(), "interrupted".into()));
         assert_eq!(state(2), ("finished".into(), "finished".into()));
         assert_eq!(state(61), ("open".into(), "active".into()));
+    }
+
+    /// A chat that came in as offline events was written by the importer, with
+    /// turns that have no turn memory: its view warns of neither.
+    #[test]
+    fn an_imported_chat_is_shown_without_the_warnings_of_a_repair() {
+        let session = |source: &str| ax_usage::SessionRecord {
+            session_id: "s".into(),
+            project_id: "/p".into(),
+            status: ax_usage::SessionStatus::Active,
+            stored_status: "active".into(),
+            source: source.into(),
+            agent: None,
+            external_chat_id: None,
+            title: None,
+            spec_id: None,
+            plan_id: None,
+            parent_session_id: None,
+            origin: "recovered".into(),
+            created_at_ms: 1,
+            updated_at_ms: 2,
+            completed_at_ms: None,
+            turn_count: 1,
+            open_turns: 0,
+            failed_turns: 0,
+            last_turn_at_ms: Some(2),
+        };
+        assert_eq!(
+            session_warnings(&session("offline"), true),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            session_warnings(&session("recovered"), true),
+            ["Recovered by ax sessions repair from older records."]
+        );
+        let turn = |source: &str, state: &str, memory: Option<&str>| ax_usage::TurnRecord {
+            session_id: "s".into(),
+            turn_id: "t1".into(),
+            seq: 1,
+            state: state.into(),
+            prompt_summary: String::new(),
+            agent_turn_id: None,
+            memory_id: memory.map(str::to_string),
+            source: source.into(),
+            origin: "recovered".into(),
+            started_at_ms: 1,
+            ended_at_ms: Some(2),
+        };
+        assert_eq!(
+            turn_memory_warning(&turn("offline", "finished", None)),
+            None
+        );
+        assert_eq!(
+            turn_memory_warning(&turn("hook", "finished", None)).as_deref(),
+            Some("Turn t1 finished without a memory id: run ax sessions doctor.")
+        );
+        assert_eq!(
+            turn_memory_warning(&turn("hook", "finished", Some("m1"))),
+            None
+        );
+        assert_eq!(turn_memory_warning(&turn("hook", "open", None)), None);
     }
 
     #[test]

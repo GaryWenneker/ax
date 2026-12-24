@@ -189,6 +189,19 @@ export function docShots({ path, work, project, repo }) {
         { args: ['bridge', 'thread', 'T-021'] },
       ],
     },
+    // Offline memory (guides/offline-memory.md): a chat an agent wrote as offline events is a
+    // session of the project, with its turns. `sessions get` needs the id ax gave the chat.
+    {
+      name: 'cli-offline-session.png', title: 'A chat that came in as offline events',
+      steps: [
+        { args: ['offline', 'status'], quiet: true },
+        { setup: () => offlineChat(path, project) },
+        { args: ['offline', 'sync'], quiet: true },
+        { args: ['sessions', 'list', '--source', 'offline'] },
+        { setup: () => { offlineChatGet.args[2] = offlineChatSession(path, project); } },
+        offlineChatGet,
+      ],
+    },
     // Sessions (admin/memory-sessions.md): what a clean-up would change, without changing it.
     run('cli-sessions-repair-dry-run.png', 'ax sessions repair --dry-run', ['sessions', 'repair', '--dry-run', '--close-stale', '--drop-dangling'], { show: 24 }),
     // Agents (guides/remote-admin.md): agents found in Copilot's folders, imported into ax on a dry run.
@@ -488,6 +501,41 @@ function bridgeServer(path, work, project) {
 }
 
 /** A bridge.message event in the offline spool, as an agent writes it when ax cannot be reached. */
+/** The step that opens the offline chat; its id is filled in once ax has imported the chat. */
+const offlineChatGet = { args: ['sessions', 'get', '@offline-chat'], show: 18 };
+const OFFLINE_CHAT_FIRST = '2b6d9f10-3c4a-4e7b-8a15-6f0e1d2c3b4a';
+
+/** A chat of two turns as an agent without ax writes it: five events in `.ax/offline/pending`. */
+function offlineChat(path, project) {
+  const dir = path.join(project, '.ax', 'offline');
+  let projectId = 'offline:unresolved-project';
+  try { projectId = JSON.parse(readFileSync(path.join(dir, 'manifest.json'), 'utf8')).project_id || projectId; } catch { /* unresolved */ }
+  const events = [
+    [OFFLINE_CHAT_FIRST, 'session.started', null, '2026-12-19T13:00:00Z', {}],
+    ['2b6d9f10-3c4a-4e7b-8a15-6f0e1d2c3b4b', 'turn.started', 'offline:turn-1', '2026-12-19T13:01:00Z', { prompt: 'Send a reminder three days before an invoice is due' }],
+    ['2b6d9f10-3c4a-4e7b-8a15-6f0e1d2c3b4c', 'turn.completed', 'offline:turn-1', '2026-12-19T13:24:00Z', { outcome: 'Reminders go out three days before the due date.', files: ['src/lib.rs'] }],
+    ['2b6d9f10-3c4a-4e7b-8a15-6f0e1d2c3b4d', 'turn.started', 'offline:turn-2', '2026-12-19T13:30:00Z', { prompt: 'Skip the invoices that are paid already' }],
+    ['2b6d9f10-3c4a-4e7b-8a15-6f0e1d2c3b4e', 'turn.completed', 'offline:turn-2', '2026-12-19T13:42:00Z', { outcome: 'A paid invoice gets no reminder.', files: ['src/lib.rs'] }],
+  ];
+  mkdirSync(path.join(dir, 'pending'), { recursive: true });
+  events.forEach(([id, type, turn, at, payload], sequence) => {
+    const event = {
+      protocol: 'ax.offline', schema_version: 1, event_id: id, event_type: type, publication: 'marker',
+      created_at: at, project_id: projectId, session_id: 'offline:chat-reminders', ...(turn ? { turn_id: turn } : {}),
+      stream_id: 'offline:claude-cloud-4c2e', sequence,
+      source: { agent: 'claude', transport: 'offline', reason: 'mcp_and_cli_unavailable' }, payload,
+    };
+    writeFileSync(path.join(dir, 'pending', `${id}.json`), `${JSON.stringify(event, null, 2)}\n`);
+    writeFileSync(path.join(dir, 'pending', `${id}.ready.json`), JSON.stringify({ protocol: 'ax.offline.ready', schema_version: 1, event_id: id }));
+  });
+}
+
+/** The id ax gave the offline chat, from the receipt of its first event. */
+function offlineChatSession(path, project) {
+  const receipt = JSON.parse(readFileSync(path.join(project, '.ax', 'offline', 'receipts', `${OFFLINE_CHAT_FIRST}.json`), 'utf8'));
+  return receipt.canonical_ids.session_id;
+}
+
 function offlineBridgeEvent(path, project) {
   const dir = path.join(project, '.ax', 'offline');
   let projectId = 'offline:unresolved-project';
