@@ -4,7 +4,7 @@
 
 `samples/` is a shape check for the LongMemEval and LoCoMo adapters. Those files are not the public datasets, and their scores are stored separately from a real dataset run. Set `AX_LONGMEMEVAL_PATH` or `AX_LOCOMO_PATH` to a local file to score one. The script does not download either set. A missing file is `skipped`.
 
-The script builds in release. With both public sets a debug build had not finished LongMemEval-S after 15 minutes; the release build takes about nine minutes on a cloud sandbox, most of it the `recall` scorer below.
+The script builds in release. With both public sets a debug build had not finished LongMemEval-S after 15 minutes; the release build takes six to nine minutes on a cloud sandbox, most of it the `recall` scorer below.
 
 ## What a public set is scored with
 
