@@ -6,6 +6,7 @@ import { specState, specsFrom } from '../specModel';
 import { SECTIONS, type PageId, type SectionId } from '../pages';
 import { DAY_MS, linePath, pct, qualityTrendFrom, tone } from '../preflightQualityModel';
 import '../styles/pages/preflightQuality.css';
+import { indexAge, indexStatsFrom } from '../statsModel';
 import { useNavigation, useQuery } from '../store/hooks';
 import CountUp from '../ui/CountUp';
 import { UI_LOCALE } from '../locale';
@@ -83,7 +84,12 @@ export function OverviewPage({ tools, pages }: { tools: readonly Tool[]; pages: 
 
   const stats = fields(fields(status.result?.structuredContent).stats);
   const policy = fields(fields(status.result?.structuredContent).policy);
-  const lastIndexed = num(fields(status.result?.structuredContent).lastIndexedAt);
+  // When a sync last confirmed the index, not when a file was last indexed:
+  // files nobody edited are not indexed again, and the index is still current.
+  const indexed = useMemo(() => {
+    const index = status.result ? indexStatsFrom(status.result.structuredContent) : null;
+    return index ? indexAge(index) : null;
+  }, [status.result]);
   const pending = fields(status.result?.structuredContent).pendingFiles;
   const ruleCounts = useMemo(() => countItems(rulesFrom(rules.result?.structuredContent)), [rules.result]);
   const skillItems = useMemo(() => skillsFrom(skills.result?.structuredContent), [skills.result]);
@@ -114,7 +120,7 @@ export function OverviewPage({ tools, pages }: { tools: readonly Tool[]; pages: 
       <PageHero
         eyebrow="The context layer for AI agents"
         title="Between the agent, the codebase and the organisation."
-        subtitle={`Everything this environment gives every agent, in every session.${lastIndexed ? ` Index updated ${ago(lastIndexed)}.` : ''}`}
+        subtitle={`Everything this environment gives every agent, in every session.${indexed ? ` Index ${indexed.checked ? 'checked' : 'updated'} ${ago(indexed.at)}.` : ''}`}
       />
       <div className="pillars">
         <PillarCard section="memory" index={index++} action={shows('memory-vault') ? 'Open the vault' : undefined} onAction={() => nav.go('memory-vault')}>

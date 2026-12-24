@@ -268,6 +268,7 @@ pub fn parse_events(text: &str, fallback_ms: i64) -> Vec<ChatTurn> {
                     end_ms: at,
                     prompt,
                     answer: String::new(),
+                    branch: None,
                 });
             }
             "assistant.message" | "assistant" => {
@@ -332,6 +333,7 @@ async fn scan_store(db: &Path, since_ms: Option<i64>) -> Result<Vec<SessionRef>,
                     end_ms: at,
                     prompt,
                     answer: answer.unwrap_or_default().trim().to_string(),
+                    branch: None,
                 })
             })
             .collect();

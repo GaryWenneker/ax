@@ -7,6 +7,7 @@ pub mod access;
 pub mod act_r;
 pub mod anchors;
 pub mod artifacts;
+pub mod asked;
 pub mod backfill;
 pub mod backup;
 pub mod bench;
@@ -35,6 +36,7 @@ pub mod provenance;
 pub mod scope;
 pub mod search_text;
 pub mod store;
+pub mod subject;
 pub mod sync;
 pub mod sync_capture;
 pub mod topic_lines;
@@ -71,8 +73,8 @@ pub use fusion::{fuse_scores, should_abstain, why_from_hits, WhyRecalled, ABSTAI
 pub use history::{
     chat_of_body, continuation_turns, format_history, format_turn_history_block,
     format_turn_history_block_with_chats, format_when, history, history_entry, is_history_question,
-    is_period_only, named_period, parse_since, parse_until, period_in_question, period_since,
-    period_until, related_turns, HistoryEntry, HistoryQuery,
+    is_open_period_question, is_period_only, named_period, parse_since, parse_until,
+    period_in_question, period_since, period_until, related_turns, HistoryEntry, HistoryQuery,
 };
 pub use instruction_like::is_instruction_like;
 pub use lexicon::expand_token;

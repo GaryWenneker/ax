@@ -15,6 +15,7 @@ pub struct PreflightArgs {
     pub session: Option<String>,
     pub context_mode: Option<String>,
     pub known_context: Option<String>,
+    pub branch: Option<String>,
     pub context_reset: bool,
     pub json: bool,
     /// Follow-up of an <ax_model_pending> reply.
@@ -124,6 +125,9 @@ pub async fn run(args: PreflightArgs) -> Result<(), String> {
     });
     if let Some(mode) = &args.context_mode {
         params["contextMode"] = json!(mode);
+    }
+    if let Some(branch) = &args.branch {
+        params["branch"] = json!(branch);
     }
     if let Some(known) = &args.known_context {
         params["known_context"] = json!(known);

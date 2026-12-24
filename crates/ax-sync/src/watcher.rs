@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use ax_types::PendingFile;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
-use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use tokio::sync::{mpsc, Mutex};
 
 pub const WATCH_DEBOUNCE_ENV: &str = "AX_WATCH_DEBOUNCE_MS";
@@ -102,21 +102,31 @@ impl FileWatcher {
         let (tx, mut rx) = mpsc::channel(256);
         self.debounce_ms = opts.debounce_ms;
 
-        let mut watcher = notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
-            let msg = match res {
-                Ok(event) if event.need_rescan() => {
-                    WatchMsg::Lost("the OS dropped file events; a full sync is needed".into())
-                }
-                Ok(event) => WatchMsg::Event(event),
-                Err(e) => WatchMsg::Lost(format!("file watcher error: {e}")),
-            };
-            let _ = tx.blocking_send(msg);
+        // Starting a watch waits for the operating system (on macOS for
+        // `fseventsd`, which can take seconds on a busy machine). On a blocking
+        // thread that wait holds no worker thread of the runtime.
+        let root = self.project_root.clone();
+        let watcher = tokio::task::spawn_blocking(move || {
+            let mut watcher =
+                notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
+                    let msg = match res {
+                        Ok(event) if event.need_rescan() => WatchMsg::Lost(
+                            "the OS dropped file events; a full sync is needed".into(),
+                        ),
+                        Ok(event) if !reports_change(&event.kind) => return,
+                        Ok(event) => WatchMsg::Event(event),
+                        Err(e) => WatchMsg::Lost(format!("file watcher error: {e}")),
+                    };
+                    let _ = tx.blocking_send(msg);
+                })?;
+            watcher.watch(&root, RecursiveMode::Recursive)?;
+            Ok::<RecommendedWatcher, notify::Error>(watcher)
         })
+        .await
+        .map_err(|_| {
+            ax_utils::errors::AxError::Other("the file watcher stopped while it started".into())
+        })?
         .map_err(|e| ax_utils::errors::AxError::Other(e.to_string()))?;
-
-        watcher
-            .watch(&self.project_root, RecursiveMode::Recursive)
-            .map_err(|e| ax_utils::errors::AxError::Other(e.to_string()))?;
 
         self.watcher = Some(watcher);
         *self.active.lock().await = true;
@@ -321,6 +331,14 @@ fn relative(root: &Path, path: &Path) -> Option<String> {
             path.strip_prefix(&canonical).ok().map(Path::to_path_buf)
         })?;
     Some(rel.to_string_lossy().replace('\\', "/"))
+}
+
+/// Whether an event of this kind can mean that a file changed. Opening,
+/// reading and closing a file do not change it. Linux reports each of them,
+/// also for the read the sync itself does: counted as a change, every indexed
+/// file would be indexed again after each sync, without end.
+fn reports_change(kind: &EventKind) -> bool {
+    !matches!(kind, EventKind::Access(_))
 }
 
 fn is_ignore_file(rel: &str) -> bool {
@@ -573,6 +591,58 @@ mod tests {
         }
         w.stop().await;
         assert!(found, "watcher should record the new file as pending");
+    }
+
+    #[test]
+    fn opening_reading_and_closing_a_file_is_not_a_change() {
+        use notify::event::{
+            AccessKind, AccessMode, CreateKind, DataChange, ModifyKind, RemoveKind,
+        };
+        for kind in [
+            EventKind::Access(AccessKind::Open(AccessMode::Any)),
+            EventKind::Access(AccessKind::Read),
+            EventKind::Access(AccessKind::Close(AccessMode::Read)),
+            EventKind::Access(AccessKind::Close(AccessMode::Write)),
+        ] {
+            assert!(!reports_change(&kind), "{kind:?}");
+        }
+        for kind in [
+            EventKind::Create(CreateKind::File),
+            EventKind::Modify(ModifyKind::Data(DataChange::Content)),
+            EventKind::Remove(RemoveKind::File),
+            EventKind::Any,
+        ] {
+            assert!(reports_change(&kind), "{kind:?}");
+        }
+    }
+
+    /// Linux reports every read of a watched file, and the sync reads each
+    /// file it indexes. A read that counted as a change kept every indexed
+    /// file pending, so it was indexed again after each sync.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn live_watcher_ignores_a_file_that_is_only_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("read.ts"), "export const x = 1;\n").unwrap();
+        let mut w = FileWatcher::new(root.clone());
+        w.start(WatcherOptions::default()).await.unwrap();
+
+        std::fs::read(root.join("read.ts")).unwrap();
+        // Events arrive in order: once this later write is pending, the
+        // events of the read above have been handled.
+        std::fs::write(root.join("written.ts"), "export const y = 2;\n").unwrap();
+        let mut pending = Vec::new();
+        for _ in 0..50 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            pending = w.get_pending_files().await;
+            if pending.iter().any(|p| p.path == "written.ts") {
+                break;
+            }
+        }
+        w.stop().await;
+        let paths: Vec<&str> = pending.iter().map(|p| p.path.as_str()).collect();
+        assert_eq!(paths, ["written.ts"], "only the written file is pending");
     }
 
     #[test]

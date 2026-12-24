@@ -230,6 +230,24 @@ export function lastKnownCurrent(stats: Pick<IndexStats, 'lastUpdated' | 'lastCh
   return times.length > 0 ? Math.max(...times) : null;
 }
 
+/** When the index was last known current, and whether a check said so or its last change. */
+export interface IndexAge {
+  at: number;
+  /** A sync compared the index with the files at `at`; false: `at` is the last change. */
+  checked: boolean;
+}
+
+/**
+ * The age a page gives for the index. A sync that changed nothing still
+ * confirms it, so an index of files nobody edited is not "updated 3 days ago".
+ */
+export function indexAge(stats: Pick<IndexStats, 'lastUpdated' | 'lastChecked'>): IndexAge | null {
+  const at = lastKnownCurrent(stats);
+  if (at === null) return null;
+  const checked = stats.lastChecked !== null && stats.lastChecked > 0 && stats.lastChecked >= (stats.lastUpdated ?? 0);
+  return { at, checked };
+}
+
 /** Share in percent, 0 when there is no whole. */
 export function percent(part: number, whole: number): number {
   return whole > 0 ? (part / whole) * 100 : 0;

@@ -257,7 +257,9 @@ const SHOTS = [
 const HELP = [
   ['admin'], ['admin', 'connections'], ['admin', 'public'], ['mcp', 'remote'], ['mcp', 'remote', 'serve'], ['mcp', 'remote', 'init'],
   ['mcp', 'remote', 'key'], ['mcp', 'remote', 'login'], ['mcp', 'remote', 'proxy'], ['init'], ['upgrade'],
-  ['statusline'], ['sync'], ['index'], ['doctor'], ['intel', 'resume'],
+  ['statusline'], ['sync'], ['index'], ['doctor'], ['intel', 'resume'], ['intel', 'features'],
+  ['intel', 'feature'], ['intel', 'estimate'], ['intel', 'rebuild-prepare'], ['intel', 'rebuild-score'],
+  ['intel', 'subject'], ['intel', 'asked'],
 ];
 for (const words of HELP) {
   SHOTS.push({ name: `cli-help-${words.join('-')}.png`, title: `ax ${words.join(' ')} --help`, steps: [{ args: [...words, '--help'], show: 40 }] });

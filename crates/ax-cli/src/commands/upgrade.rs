@@ -410,7 +410,7 @@ fn windows_install_root() -> PathBuf {
 }
 
 #[cfg(windows)]
-/// Detached child: wait for upgrader exit, swap staged bundle into `%LOCALAPPDATA%\\ax\\current`.
+/// Background child: wait for upgrader exit, swap staged bundle into `%LOCALAPPDATA%\\ax\\current`.
 pub fn run_upgrade_apply(parent_pid: u32, staging: PathBuf, dest: PathBuf) -> Result<(), String> {
     wait_for_process_exit(parent_pid, std::time::Duration::from_secs(90));
     std::thread::sleep(std::time::Duration::from_secs(1));
@@ -718,11 +718,9 @@ fn spawn_upgrade_apply_helper(
 ) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
 
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
-    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-
-    let flags = CREATE_NO_WINDOW | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
+    // A console without a window, shared by what the helper starts
+    // (`ax init --all`). Detached, each of those would open a window.
+    let flags = ax_utils::process::WINDOWS_BACKGROUND_FLAGS;
     let args = [
         "upgrade-apply",
         "--parent-pid",
@@ -753,9 +751,6 @@ fn spawn_upgrade_apply_helper(
 fn spawn_upgrade_cmd_batch(parent_pid: u32, staging: &Path, dest: &Path) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
 
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
-
     let bin_dir = dest.join("bin");
     let cargo_ax = ax_utils::paths::home_dir()
         .map(|h| h.join(".cargo").join("bin").join("ax.exe"))
@@ -769,7 +764,9 @@ fn spawn_upgrade_cmd_batch(parent_pid: u32, staging: &Path, dest: &Path) -> Resu
     std::process::Command::new(&comspec)
         .arg("/C")
         .arg(&batch_path)
-        .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+        // A console without a window, shared by every command of the batch
+        // (`tasklist`, `timeout`, `taskkill`). Detached, each would open a window.
+        .creation_flags(ax_utils::process::WINDOWS_BACKGROUND_FLAGS)
         .spawn()
         .map_err(|e| {
             format!(

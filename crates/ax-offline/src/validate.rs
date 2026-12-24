@@ -354,8 +354,8 @@ fn check_payload(
             opt_text(payload, &["objective", "summary"])
         }
         TurnStarted | TurnCompleted | TurnFailed => {
-            opt_text(payload, &["prompt", "outcome", "error"])?;
-            opt_text_list(payload, &["files"])
+            opt_text(payload, &["prompt", "outcome", "error", "branch"])?;
+            opt_text_list(payload, &["files", "commits"])
         }
         SpecCreated => {
             need_text(payload, "title")?;

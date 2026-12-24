@@ -1039,14 +1039,16 @@ async fn drop_common_terms(pool: &SqlitePool, fts_query: &str) -> String {
     }
     let mut counted = Vec::with_capacity(terms.len());
     for term in terms {
-        let Ok(docs) = sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM (
+        let Ok(docs) = retry_locked(|| {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM (
                  SELECT 1 FROM memories_fts WHERE memories_fts MATCH ? LIMIT ?
              )",
-        )
-        .bind(term)
-        .bind(cutoff + 1)
-        .fetch_one(pool)
+            )
+            .bind(term)
+            .bind(cutoff + 1)
+            .fetch_one(pool)
+        })
         .await
         else {
             return fts_query.to_string();
@@ -1137,12 +1139,14 @@ async fn fts_ranking(
            LIMIT ?"#
             .to_string()
     };
-    sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql))
-        .bind(&fts_query)
-        .bind(overfetch as i64)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| db_err(pool, e))
+    retry_locked(|| {
+        sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql.clone()))
+            .bind(&fts_query)
+            .bind(overfetch as i64)
+            .fetch_all(pool)
+    })
+    .await
+    .map_err(|e| db_err(pool, e))
 }
 
 async fn vector_ranking(

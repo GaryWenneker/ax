@@ -551,6 +551,74 @@ pub struct TurnFinishInput {
     pub decisions: Vec<String>,
     pub open_questions: Vec<String>,
     pub semantic_memories: Vec<SemanticMemoryInput>,
+    /// What the agent itself says of the turn. `None`: files and commits are
+    /// read from this checkout.
+    pub reported: Option<ReportedWork>,
+}
+
+impl ReportedWork {
+    /// What a JSON object says of the turn's work (`branch`, `spec`, `plan`,
+    /// `step`, `files`, `commits`, `elsewhere`); `None` when it says nothing.
+    pub fn from_json(value: &Value) -> Option<Self> {
+        let text = |key: &str| {
+            value
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or_default()
+                .to_string()
+        };
+        let list = |key: &str| -> Vec<String> {
+            value
+                .get(key)
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let work = Self {
+            elsewhere: value
+                .get("elsewhere")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            branch: text("branch"),
+            files: list("files"),
+            commits: list("commits"),
+            spec: text("spec"),
+            plan: text("plan"),
+            step: text("step"),
+        };
+        (work.elsewhere
+            || !work.branch.is_empty()
+            || !work.spec.is_empty()
+            || !work.commits.is_empty()
+            || !work.plan.is_empty()
+            || !work.step.is_empty())
+        .then_some(work)
+    }
+}
+
+/// What an agent reports of its own turn: the spec, plan and step it worked
+/// on, and, when it did not work in this checkout (a session over the remote
+/// server, an agent in its own clone), its branch, files and commits.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ReportedWork {
+    /// The agent worked somewhere else: nothing is read from this checkout.
+    pub elsewhere: bool,
+    pub branch: String,
+    pub files: Vec<String>,
+    /// `<hash> <subject>` each, or bare hashes.
+    pub commits: Vec<String>,
+    pub spec: String,
+    pub plan: String,
+    pub step: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -611,9 +679,24 @@ pub async fn turn_finish(
         return Err("turn already failed".into());
     }
 
-    let (changed, changed_total) =
-        git_changed_since(root, snap.head.as_deref(), &snap.dirty_at_begin).await;
-    let commits = git_commits_since(root, snap.head.as_deref()).await;
+    let reported = input.reported.clone().unwrap_or_default();
+    // An agent that worked somewhere else names its own files and commits;
+    // this checkout's are not its work.
+    let (changed, changed_total, commits) = if reported.elsewhere {
+        let files: Vec<String> = reported.files.iter().take(200).cloned().collect();
+        (files, reported.files.len(), reported.commits.clone())
+    } else {
+        let (changed, total) =
+            git_changed_since(root, snap.head.as_deref(), &snap.dirty_at_begin).await;
+        let mut commits = git_commits_since(root, snap.head.as_deref()).await;
+        for c in &reported.commits {
+            let hash = c.split_whitespace().next().unwrap_or("");
+            if !hash.is_empty() && !commits.iter().any(|k| k.starts_with(hash)) {
+                commits.push(c.clone());
+            }
+        }
+        (changed, total, commits)
+    };
     let mut warnings = Vec::new();
     if changed_total > changed.len() {
         warnings.push(format!(
@@ -772,7 +855,11 @@ pub async fn turn_finish(
             source: "cli".into(),
             at_ms: now_ms(),
             speaker: crate::envelope::speaker(&snap.prompt),
-            branch: String::new(),
+            branch: reported.branch.clone(),
+            elsewhere: reported.elsewhere,
+            spec: reported.spec.clone(),
+            plan: reported.plan.clone(),
+            step: reported.step.clone(),
         },
     );
 

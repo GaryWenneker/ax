@@ -9,7 +9,7 @@ Code > Files shows every file in the index as a tree. It needs `ax_files` with t
 
 ## The tree
 
-Filter by path or language; a file shows its symbols and lines. The counters show files, languages, symbols and problems.
+Filter by path or language; a file shows its symbols and lines. The counters show files, languages, symbols and problems. The last counter says when the index was last checked against the files on disk ("checked 2 min ago"). A sync that finds nothing to change still counts as a check, so a project nobody edited for days is not shown as days old. Hover it for the exact time, and for the time the newest file was indexed. It says "updated" when a change was written after the last check, and "indexed" for a server too old to report the check.
 
 ![The Files page](/screenshots/ax-admin-page-code-files.png)
 

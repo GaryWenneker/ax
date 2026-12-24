@@ -31,7 +31,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use ax_offline::{
-    AppliedRecord, Decision, EventType, ImportError, Importer, RunOptions, RunReport, Spool,
+    AppliedRecord, Decision, Event, EventType, ImportError, Importer, RunOptions, RunReport, Spool,
     SpoolDir, Validated,
 };
 use serde_json::Value;
@@ -763,6 +763,92 @@ async fn update_tx(
     Ok(TxOutcome::Applied)
 }
 
+/// Keeps a turn that ended in an offline event as a turn of the project
+/// (`.ax/intel/turns.jsonl`): what was asked, the outcome and the files, at
+/// the time the agent wrote the event. Its branch is the one the event names
+/// (`payload.branch`), never the one checked out here: the agent did not work
+/// in this checkout. Its commits are the ones the event names
+/// (`payload.commits`), and its spec, plan and step the ones the event refers
+/// to (`references`): an id of a spec folder of this project is that folder
+/// (`specs/<id>`), and `phase-2` is `phase 2`. Errors are only logged; the
+/// event is applied either way.
+async fn keep_offline_turn(
+    pool: &SqlitePool,
+    root: &Path,
+    event: &Event,
+    turn: &str,
+    session: Option<&String>,
+) {
+    let row: Option<(String, Option<String>, String)> =
+        sqlx::query_as("SELECT prompt, outcome, files FROM agent_turns WHERE id = ?")
+            .bind(turn)
+            .fetch_optional(pool)
+            .await
+            .unwrap_or_default();
+    let Some((prompt, outcome, files)) = row else {
+        return;
+    };
+    let refs = event.references.as_ref();
+    let at_ms = event
+        .created_at
+        .as_deref()
+        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+        .map_or(0, |t| t.timestamp_millis());
+    let end = crate::intel::TurnEnd {
+        turn_id: turn.to_string(),
+        session_id: session.cloned().unwrap_or_default(),
+        session_name: format!("{} (kept from offline events)", event.source.agent),
+        request: prompt,
+        outcome: outcome.unwrap_or_default(),
+        files: serde_json::from_str(&files).unwrap_or_default(),
+        // The commits the agent says the turn made (`payload.commits`).
+        commits: list(&event.payload, "commits"),
+        source: "offline".into(),
+        at_ms,
+        speaker: String::new(),
+        // The branch the agent says it worked on; never the one checked out here.
+        branch: text(&event.payload, "branch").unwrap_or_default(),
+        elsewhere: true,
+        // The spec, plan and step the event itself refers to.
+        spec: refs
+            .and_then(|r| r.spec_id.as_deref())
+            .map(|id| crate::intel::handoff::spec_of_id(root, id))
+            .unwrap_or_default(),
+        plan: refs.and_then(|r| r.plan_id.clone()).unwrap_or_default(),
+        step: refs
+            .and_then(|r| r.step_id.as_deref())
+            .map(crate::intel::handoff::step_of_id)
+            .unwrap_or_default(),
+    };
+    if let Err(error) = crate::intel::record_turn(root, end) {
+        tracing::debug!("offline turn not kept for project intelligence: {error}");
+    }
+}
+
+/// Keeps a turn that an earlier build imported without keeping it: the turn
+/// the importer keeps now, made from the event file ax still has of it.
+/// Readers take the newest line of a turn id, so a turn kept before is not
+/// kept twice; the caller asks first all the same. `false` when ax has no
+/// such turn.
+pub async fn keep_imported_turn(
+    pool: &SqlitePool,
+    root: &Path,
+    event: &Event,
+    turn: &str,
+    session: &str,
+) -> bool {
+    let known: Option<String> = sqlx::query_scalar("SELECT id FROM agent_turns WHERE id = ?")
+        .bind(turn)
+        .fetch_optional(pool)
+        .await
+        .unwrap_or_default();
+    if known.is_none() {
+        return false;
+    }
+    keep_offline_turn(pool, root, event, turn, Some(&session.to_string())).await;
+    true
+}
+
 fn decide(outcome: TxOutcome, event: &Validated, ids: BTreeMap<String, String>) -> Decision {
     match outcome {
         TxOutcome::Applied => Decision::Accepted { canonical_ids: ids },
@@ -901,6 +987,21 @@ impl Importer for DbImporter<'_> {
                         let _ = crate::brain::stamp_memory(pool, &new.row.id, &new.row.kind, model)
                             .await;
                         let _ = crate::brain::register_cues(pool, &new.row, &[]).await;
+                    }
+                }
+                // A turn that ended outside ax is work a new chat goes on with
+                // too: keep it with the turns of the IDE hooks and the CLI.
+                if matches!(outcome, TxOutcome::Applied)
+                    && matches!(
+                        event.event_type,
+                        EventType::TurnCompleted | EventType::TurnFailed
+                    )
+                {
+                    if let (Some(root), Some(turn)) =
+                        (self.project_root.as_deref(), ids.get("turn_id"))
+                    {
+                        keep_offline_turn(pool, root, &event.event, turn, ids.get("session_id"))
+                            .await;
                     }
                 }
                 Ok(decide(outcome, event, ids))

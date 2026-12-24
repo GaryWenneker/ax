@@ -505,3 +505,134 @@ async fn a_spool_an_agent_started_with_only_pending_is_completed_and_imported() 
         Some(project.as_str())
     );
 }
+
+/// An agent without ax (a cloud session) writes its turn as events. A new chat
+/// in the project gets that turn where work was left, like a turn of an IDE.
+#[tokio::test]
+async fn a_turn_that_ended_offline_is_where_work_was_left() {
+    let (tmp, db, spool, project) = open().await;
+    let mut started = event(
+        &project,
+        EventType::TurnStarted,
+        0,
+        json!({"prompt": "Give a new chat enough to go on"}),
+    );
+    let mut done = event(
+        &project,
+        EventType::TurnCompleted,
+        1,
+        json!({
+            "outcome": "The block names where a session stopped. Not installed yet.",
+            "files": ["crates/ax-memory/src/intel.rs"]
+        }),
+    );
+    for e in [&mut started, &mut done] {
+        e.session_id = Some("offline:cloud-1".into());
+        e.turn_id = Some("offline:turn-1".into());
+        spool.publish(e).unwrap();
+    }
+    let report = sync(tmp.path(), &db).await;
+    assert_eq!(report.accepted, 2, "{report:?}");
+
+    let turns = ax_memory::intel::all_turns(tmp.path());
+    assert_eq!(turns.len(), 1, "kept once, at its end: {turns:?}");
+    let kept = &turns[0];
+    assert_eq!(kept.source, "offline");
+    assert_eq!(kept.request, "Give a new chat enough to go on");
+    assert_eq!(kept.files, ["crates/ax-memory/src/intel.rs"]);
+    assert_eq!(
+        kept.branch, "",
+        "the event names no branch, and the one checked out here is not the agent's"
+    );
+
+    let resume = ax_memory::intel::resume(
+        tmp.path(),
+        "main",
+        &[],
+        "axs-new-chat",
+        3,
+        ax_memory::intel::now_ms(),
+        &ax_memory::intel::prompt_as_is,
+    )
+    .unwrap();
+    let text = ax_memory::intel::format_resume(&resume, ax_memory::intel::RESUME_BUDGET_CHARS);
+    // ax gives an id that starts with `offline:` one of its own.
+    assert!(
+        text.contains("session \"test-agent (kept from offline events)\"")
+            && text.contains("): The block names where a session stopped. Not installed yet.\n  The person asked last: \"Give a new chat enough to go on\"\n  Changed 1 file(s): crates/ax-memory/src/intel.rs"),
+        "{text}"
+    );
+}
+
+/// An agent without ax names the branch it worked on, so its turn counts for
+/// that feature.
+#[tokio::test]
+async fn an_offline_turn_keeps_the_branch_it_names() {
+    let (tmp, db, spool, project) = open().await;
+    let mut done = event(
+        &project,
+        EventType::TurnCompleted,
+        0,
+        json!({"prompt": "Round the total", "outcome": "Rounded.", "branch": "feat/ledger"}),
+    );
+    done.session_id = Some("offline:cloud-2".into());
+    done.turn_id = Some("offline:turn-9".into());
+    spool.publish(&done).unwrap();
+    let report = sync(tmp.path(), &db).await;
+    assert_eq!(report.accepted, 1, "{report:?}");
+    let turns = ax_memory::intel::all_turns(tmp.path());
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].branch, "feat/ledger");
+
+    // Its commits, and the spec, plan and step it refers to, are kept with it.
+    let mut labelled = event(
+        &project,
+        EventType::TurnCompleted,
+        1,
+        json!({
+            "prompt": "Now refunds",
+            "outcome": "Refunds round down.",
+            "branch": "feat/ledger",
+            "commits": ["abc1234 Round refunds down"],
+        }),
+    );
+    labelled.session_id = Some("offline:cloud-2".into());
+    labelled.turn_id = Some("offline:turn-11".into());
+    // The id of a spec folder of the project is that folder.
+    std::fs::create_dir_all(tmp.path().join("specs/2026-01-02-ledger")).unwrap();
+    labelled.references = Some(ax_offline::model::References {
+        spec_id: Some("2026-01-02-ledger".into()),
+        plan_id: None,
+        step_id: Some("phase-2".into()),
+        work_item_id: None,
+    });
+    spool.publish(&labelled).unwrap();
+    assert_eq!(sync(tmp.path(), &db).await.accepted, 1);
+    let turns = ax_memory::intel::all_turns(tmp.path());
+    let kept = turns.iter().find(|t| t.request == "Now refunds").unwrap();
+    assert_eq!(
+        (
+            kept.spec.as_str(),
+            kept.step.as_str(),
+            kept.bound_by.as_str()
+        ),
+        ("specs/2026-01-02-ledger", "phase 2", "named")
+    );
+    assert_eq!(kept.commits.len(), 1);
+    assert_eq!(kept.commits[0].subject, "Round refunds down");
+    // Both turns are the feature's: its record follows the events.
+    let feature = ax_memory::intel::handoff::find_handoff(tmp.path(), "feat/ledger").unwrap();
+    assert_eq!((feature.turns, feature.commit_count), (2, 1));
+    assert_eq!(feature.spec, "specs/2026-01-02-ledger");
+
+    // A branch that is no text is no event.
+    let mut wrong = event(
+        &project,
+        EventType::TurnCompleted,
+        2,
+        json!({"outcome": "x", "branch": 7}),
+    );
+    wrong.session_id = Some("offline:cloud-2".into());
+    wrong.turn_id = Some("offline:turn-10".into());
+    assert!(spool.publish(&wrong).is_err() || sync(tmp.path(), &db).await.accepted == 0);
+}

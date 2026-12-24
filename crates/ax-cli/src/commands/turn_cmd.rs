@@ -390,6 +390,9 @@ fn parse_finish_input(from_stdin: bool) -> Result<ax_usage::TurnFinishInput, Str
             decisions: string_array(v.get("decisions")),
             open_questions: string_array(v.get("openQuestions")),
             semantic_memories: semantic,
+            // The spec, plan and step the agent names, and for one that did
+            // not work in this checkout its branch, files and commits.
+            reported: ax_usage::ReportedWork::from_json(&v),
         })
     } else {
         Ok(ax_usage::TurnFinishInput {

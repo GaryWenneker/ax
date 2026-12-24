@@ -102,9 +102,29 @@ async fn an_idle_service_writes_at_most_one_statement_per_tick() {
         assert!(Instant::now() < deadline, "the service did not start");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    // The start (the lease taken, the startup schedules marked) is behind us
-    // after one tick; then four ticks of an empty queue are counted.
-    tokio::time::sleep(tick + Duration::from_millis(300)).await;
+    // The start is behind us once every component has made its first pass: the
+    // lease is taken, the startup schedules are marked, and the hourly prune,
+    // which is due on the first pass, has run. A component that looks before
+    // the lease is taken makes that pass one `component_every` later, so a
+    // fixed wait of one tick after the start left it 0.3 s: on a slow machine
+    // the prune's statements then fell inside the counted window. After the
+    // first passes, four ticks of an empty queue are counted.
+    const COMPONENTS: [&str; 4] = ["scheduler", "events", "workflows", "maintenance"];
+    loop {
+        let health = supervisor.health();
+        if COMPONENTS
+            .iter()
+            .all(|name| health.components.get(*name).is_some_and(|c| c.runs > 0))
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "a component did not make its first pass: {:#?}",
+            health.components
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     let from = Instant::now();
     let ticks = 4u32;
     tokio::time::sleep(tick * ticks).await;

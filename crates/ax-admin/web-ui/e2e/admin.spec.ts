@@ -49,7 +49,14 @@ async function shot(page: Page, name: string) {
 }
 
 async function fillConnection(page: Page, url: string, key: string, name = '') {
-  await page.getByLabel('Address').fill(url);
+  // The form fills in a server it finds on this computer while the field is empty. When that answer
+  // lands between the two steps of a fill (select, then insert), the field holds both addresses: fill
+  // until it holds this one. Seen in 1 of 10 runs on a Mac under load.
+  const address = page.getByLabel('Address');
+  await expect(async () => {
+    await address.fill(url);
+    await expect(address).toHaveValue(url, { timeout: 500 });
+  }).toPass();
   await page.getByRole('textbox', { name: 'API key' }).fill(key);
   await page.getByLabel(/^Name/).fill(name);
 }
@@ -146,10 +153,13 @@ test('A2, A4, A5: an address and accepted credentials are required', async ({ pa
   await connect.click();
   await expect(page.getByRole('alert')).toHaveText('Enter the address of the Ax environment.');
   await expect(page.getByLabel('Address')).toHaveAttribute('aria-invalid', 'true');
-  await page.getByLabel('Address').fill(ALPHA);
+  // An address AX Admin cannot make a key for. For an Ax on this computer that it can
+  // restart, such as ALPHA here, Connect without a key makes the key (init.spec.ts).
+  await page.getByLabel('Address').fill('https://ax.example.test/projects/alpha/mcp');
   await connect.click();
   await expect(page.getByRole('alert')).toHaveText('Enter the API key for this environment.');
   await expect(page.getByRole('textbox', { name: 'API key' })).toHaveAttribute('aria-invalid', 'true');
+  await page.getByLabel('Address').fill(ALPHA);
   await page.getByRole('textbox', { name: 'API key' }).fill('not-the-key');
   await connect.click();
   await expect(page.getByRole('alert')).toHaveText('The server rejected these credentials.');
@@ -283,9 +293,20 @@ test('a page that still shows another environment runs nothing and says why', as
   await connections(other).getByRole('button', { name: 'Switch to this' }).click();
   await expect(connections(other).getByRole('status')).toHaveText('Switched to Alpha read-only.');
 
-  // This page still offers to rebuild "Alpha admin".
-  await page.getByRole('region', { name: 'Rebuild index' }).getByRole('button', { name: 'Rebuild' }).click();
-  await page.getByRole('dialog', { name: 'Rebuild index on Alpha admin?' }).getByRole('button', { name: 'Rebuild on Alpha admin' }).click();
+  // This page still offers to rebuild "Alpha admin". It can also hear of the switch by itself
+  // first: a live change makes it read again, that read is refused for the same reason, and the
+  // page moves to the other environment with the same notice. The dialog is then gone before the
+  // click, so the rebuild is asked only while the notice is not there yet.
+  const notice = page.getByRole('alert').filter({ hasText: 'so this page now shows that one. Nothing was run.' });
+  const rebuild = page.getByRole('region', { name: 'Rebuild index' }).getByRole('button', { name: 'Rebuild' });
+  const confirm = page.getByRole('dialog', { name: 'Rebuild index on Alpha admin?' }).getByRole('button', { name: 'Rebuild on Alpha admin' });
+  await expect(async () => {
+    if (!(await notice.isVisible())) {
+      if (!(await confirm.isVisible())) await rebuild.click({ timeout: 2_000 });
+      await confirm.click({ timeout: 2_000 });
+    }
+    await expect(notice).toBeVisible({ timeout: 2_000 });
+  }).toPass();
   await expect(page.getByRole('alert')).toContainText('so this page now shows that one. Nothing was run.');
   await expect(page.getByTestId('active-name')).toHaveText('Alpha read-only');
   await expect(nav(page).getByRole('link', { name: 'Index & sync', exact: true })).toHaveCount(0);
@@ -330,7 +351,9 @@ test('F1-F3, modes: rules and skills are lists with details, switches and palett
   // The palette finds a skill by name and opens it.
   await page.keyboard.press('ControlOrMeta+k');
   const find = page.getByRole('combobox', { name: 'Search commands' }).or(page.getByLabel('Search commands'));
-  await find.fill(firstSkill);
+  // With the word "skill": a page can carry the name of a skill (the page Capture, the skill capture),
+  // and the palette lists the page first.
+  await find.fill(`${firstSkill} skill`);
   // Enter on the search field itself: in 3 of about 15 runs the key reached another element while the
   // palette stayed open with the skill selected (evidence/12/fix-batch.md, Part 2, FB-P5).
   await find.press('Enter');
@@ -998,8 +1021,11 @@ test('focus lap: a light laps the border of every text box on every page, once p
   await page.goto('/#/code/search');
   await page.reload();
   await expect(connections(page)).toHaveCount(0);
-  // Ctrl+K is heard once the shell is up; before that the key goes nowhere.
+  // Ctrl+K is heard once the shell is up; before that the key goes nowhere. The navigation is on
+  // screen a moment before the shell listens to keys, and on a fast Linux runner the key fell in
+  // between. The footer names the access level once the environment has answered, which is later.
   await expect(nav(page)).toBeVisible();
+  await expect(page.getByTestId('access-level')).toBeVisible();
   await page.keyboard.press('ControlOrMeta+k');
   await expect(page.getByRole('dialog', { name: 'Command palette' })).toBeVisible();
   const palette = await sweepLaps(page);
@@ -1017,6 +1043,10 @@ test('focus lap: a light laps the border of every text box on every page, once p
   // The Ship section finishes loading after its first field shows, and a line above it can still
   // arrive; measure once the page is quiet and the box has stopped moving.
   await page.waitForLoadState('networkidle');
+  // The click on Ship can leave the page scrolled with this field half above the edge. A browser
+  // scrolls a field it focuses into view, and here it does so smoothly, so the field would move
+  // after the focus for a reason that has nothing to do with the lap. Measure it in full view.
+  await plain.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
   let settled = await box();
   await expect.poll(async () => { const now = await box(); const same = now === settled; settled = now; return same; }).toBe(true);
   const before = settled;
@@ -2191,6 +2221,14 @@ test('index stats: Refresh now syncs, the pill says when the index was checked, 
   }
   await shot(page, 'index-stats-refresh');
   expect(await callCount(page, 'ax_sync')).toBe(syncsBefore + 1);
+  // Files and the Overview give that same check as the age of the index, not the
+  // time the newest file was indexed: that one stands still while nobody edits.
+  await page.goto('/#/code/files');
+  const age = visible(page).getByTestId('files-index-age');
+  await expect(age).toHaveText(/^checked (just now|\d+ min ago)$/i);
+  await expect(age).toHaveAttribute('title', /Last checked against the files: .+\nNewest file indexed: /);
+  await page.goto('/#/overview');
+  await expect(visible(page).getByText(/Index checked (just now|\d+ min ago)\./)).toBeVisible();
 });
 
 test('A7: removing connections deletes them, another one becomes active, and the last removal returns to the connect screen', async ({ page }) => {
@@ -2203,7 +2241,17 @@ test('A7: removing connections deletes them, another one becomes active, and the
     await expect(ask).toContainText('Its saved credential is deleted');
     await ask.getByRole('button', { name: 'Remove', exact: true }).click();
   };
-  // beta is active; removing it activates the first remaining connection.
+  // Removing the active connection activates the first remaining one. An earlier test may have
+  // left another connection active (the index stats test goes back to Alpha admin), so beta is
+  // made the active one here first.
+  await expect(page.getByTestId('active-name')).toBeVisible();
+  if ((await page.getByTestId('active-name').textContent()) !== '127.0.0.1 / beta') {
+    await page.getByRole('button', { name: 'Connections', exact: true }).click();
+    await connections(page).getByRole('option', { name: /beta/ }).click();
+    await connections(page).getByRole('button', { name: 'Switch to this' }).click();
+    await connections(page).getByRole('button', { name: 'Done' }).click();
+    await expect(page.getByTestId('active-name')).toHaveText('127.0.0.1 / beta');
+  }
   await remove(/beta/);
   await expect(connections(page).getByRole('option')).toHaveCount(2);
   // The focus is on a row that is still there, not on the page body.

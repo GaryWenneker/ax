@@ -40,7 +40,7 @@ apply 'let detected = if plan_count > 0 { "plan" } else { "spec" };' \
   'approved-plan-becomes-spec' 'stays_a_plan'
 
 apply '        Ok(None) => match live_bound_spec(pool, root).await {
-            Some(spec_id) => spec_id,
+            Some(spec_id) => (spec_id, Some(LIVE_BINDING)),
             None => return "none".into(),
         },' \
   '        Ok(None) => return "none".into(),' \

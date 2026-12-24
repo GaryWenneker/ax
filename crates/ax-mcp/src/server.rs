@@ -394,6 +394,11 @@ async fn dispatch(
                 // one is the server's: a remote restore stays in the project.
                 args[crate::tools::PROJECT_ONLY] = json!(true);
             }
+            if engine.is_remote() && name == "ax_session" && args.is_object() {
+                // A remote caller does not work in this checkout: a turn it
+                // keeps takes its branch, files and commits from what it says.
+                args[crate::tools::REMOTE_ARG] = json!(true);
+            }
             if let Some(root) = project_root.as_deref() {
                 if let Err(message) = crate::request_context::validate(root, &args) {
                     return RequestOutcome::invalid_params(message);

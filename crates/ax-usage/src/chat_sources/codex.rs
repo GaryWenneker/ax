@@ -166,6 +166,7 @@ pub fn parse_rollout(text: &str) -> Vec<ChatTurn> {
                     end_ms: at,
                     prompt,
                     answer: String::new(),
+                    branch: None,
                 });
             }
             Some("agent_message") => {
@@ -229,6 +230,7 @@ pub fn parse_rollout(text: &str) -> Vec<ChatTurn> {
                     end_ms: at,
                     prompt,
                     answer: String::new(),
+                    branch: None,
                 });
             }
             Some("assistant") => {

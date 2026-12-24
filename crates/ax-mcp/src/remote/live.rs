@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use notify::{RecursiveMode, Watcher};
+use notify::{PathOp, Watcher};
 use tokio::sync::broadcast;
 
 /// Writes closer together than this become one event.
@@ -83,9 +83,23 @@ struct Feed {
     _watcher: notify::RecommendedWatcher,
 }
 
-fn feeds() -> &'static Mutex<HashMap<PathBuf, Arc<Feed>>> {
-    static FEEDS: OnceLock<Mutex<HashMap<PathBuf, Arc<Feed>>>> = OnceLock::new();
+/// One project's feed: empty until its watch has started. Its own lock, so a
+/// slow start holds up only the subscribers of that project.
+type Slot = Arc<Mutex<Option<Arc<Feed>>>>;
+
+fn feeds() -> &'static Mutex<HashMap<PathBuf, Slot>> {
+    static FEEDS: OnceLock<Mutex<HashMap<PathBuf, Slot>>> = OnceLock::new();
     FEEDS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// The slot of the project at `root`. The map lock is held for the lookup only.
+fn slot_of(root: &Path) -> Slot {
+    feeds()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .entry(root.to_path_buf())
+        .or_default()
+        .clone()
 }
 
 fn stop_signal() -> &'static tokio::sync::watch::Sender<bool> {
@@ -107,20 +121,46 @@ pub async fn stopped() {
 
 /// Subscribes to the changes of the project at `root`. The first subscriber
 /// starts the watch; it runs while the server runs.
-pub fn subscribe(root: &Path) -> Result<broadcast::Receiver<Change>, String> {
-    let mut feeds = feeds()
-        .lock()
-        .map_err(|_| "live feed lock poisoned".to_string())?;
-    if let Some(feed) = feeds.get(root) {
-        return Ok(feed.sender.subscribe());
+///
+/// Starting a watch waits for the operating system: on macOS for `fseventsd`,
+/// which can take seconds on a busy machine. That wait runs on a blocking
+/// thread, never on a server worker thread: a held worker thread stops every
+/// other request of the server until the watch is there.
+pub async fn subscribe(root: &Path) -> Result<broadcast::Receiver<Change>, String> {
+    subscribe_with(root, |root| {
+        start(root, ax_utils::paths::home_dir().map(|h| h.join(".ax")))
+    })
+    .await
+}
+
+/// [`subscribe`] with the function that starts the watch, so a test can hand
+/// in a slow one.
+async fn subscribe_with<F>(root: &Path, start: F) -> Result<broadcast::Receiver<Change>, String>
+where
+    F: FnOnce(&Path) -> Result<Feed, String> + Send + 'static,
+{
+    let slot = slot_of(root);
+    // A running feed answers at once. A slot that is locked is starting.
+    if let Ok(feed) = slot.try_lock() {
+        if let Some(feed) = feed.as_ref() {
+            return Ok(feed.sender.subscribe());
+        }
     }
-    let feed = Arc::new(start(
-        root,
-        ax_utils::paths::home_dir().map(|h| h.join(".ax")),
-    )?);
-    let rx = feed.sender.subscribe();
-    feeds.insert(root.to_path_buf(), feed);
-    Ok(rx)
+    let root = root.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        // Subscribers of one project wait here for the one start.
+        let mut feed = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(feed) = feed.as_ref() {
+            return Ok(feed.sender.subscribe());
+        }
+        // A failed start leaves the slot empty: the next subscriber tries again.
+        let started = Arc::new(start(&root)?);
+        let rx = started.sender.subscribe();
+        *feed = Some(started);
+        Ok(rx)
+    })
+    .await
+    .map_err(|_| "the live feed stopped while it started".to_string())?
 }
 
 fn start(root: &Path, ax_home: Option<PathBuf>) -> Result<Feed, String> {
@@ -140,21 +180,13 @@ fn start(root: &Path, ax_home: Option<PathBuf>) -> Result<Feed, String> {
         }
     })
     .map_err(|e| format!("cannot watch {}: {e}", root.display()))?;
-    let mut watch = |path: &Path, mode: RecursiveMode| {
-        if path.exists() {
-            if let Err(e) = watcher.watch(path, mode) {
-                tracing::warn!(target: "ax_mcp::live", path = %path.display(), "cannot watch: {e}");
-            }
-        }
-    };
-    watch(&project_root.join(".ax"), RecursiveMode::NonRecursive);
-    watch(
-        &project_root.join(".ax").join("memory"),
-        RecursiveMode::Recursive,
-    );
-    watch(&project_root.join(".agents"), RecursiveMode::Recursive);
+    let mut paths: Vec<PathOp> = vec![
+        PathOp::watch_non_recursive(project_root.join(".ax")),
+        PathOp::watch_recursive(project_root.join(".ax").join("memory")),
+        PathOp::watch_recursive(project_root.join(".agents")),
+    ];
     if let Some(home) = &ax_home {
-        watch(home, RecursiveMode::NonRecursive);
+        paths.push(PathOp::watch_non_recursive(home.clone()));
         // The personal and company policy folders, agents included (T-015).
         // A folder made later shows up as a change in the home folder above;
         // the personal one is made here so its agents are watched from the start.
@@ -162,8 +194,24 @@ fn start(root: &Path, ax_home: Option<PathBuf>) -> Result<Feed, String> {
         if home.is_dir() {
             let _ = std::fs::create_dir_all(private.join("agents"));
         }
-        watch(&private, RecursiveMode::Recursive);
-        watch(&home.join("global_policy"), RecursiveMode::Recursive);
+        paths.push(PathOp::watch_recursive(private));
+        paths.push(PathOp::watch_recursive(home.join("global_policy")));
+    }
+    paths.retain(|op| op.as_path().exists());
+    // One batch: on macOS every path added by itself rebuilds the FSEvents
+    // stream, and every rebuild waits for `fseventsd` again.
+    while !paths.is_empty() {
+        let Err(problem) = watcher.update_paths(std::mem::take(&mut paths)) else {
+            break;
+        };
+        match &problem.origin {
+            Some(op) => {
+                tracing::warn!(target: "ax_mcp::live", path = %op.as_path().display(), "cannot watch: {}", problem.source)
+            }
+            None => tracing::warn!(target: "ax_mcp::live", "cannot watch: {}", problem.source),
+        }
+        // The paths after the one that failed are still to be watched.
+        paths = problem.remaining;
     }
     let out = sender.clone();
     tokio::spawn(async move {
@@ -224,6 +272,82 @@ mod tests {
             .await
             .expect("a stream still waited after stop_all")
             .unwrap();
+    }
+
+    /// A feed that watches nothing, for tests of the start itself.
+    fn idle_feed() -> Result<Feed, String> {
+        let watcher = notify::recommended_watcher(|_: notify::Result<notify::Event>| {})
+            .map_err(|e| e.to_string())?;
+        Ok(Feed {
+            sender: broadcast::channel(4).0,
+            _watcher: watcher,
+        })
+    }
+
+    // The start of a watch can take seconds (macOS waits for `fseventsd`). On
+    // this one-thread runtime a start that held the thread would stop the test.
+    #[tokio::test]
+    async fn a_slow_watch_start_holds_no_server_thread_and_runs_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let wait = Duration::from_secs(10);
+        let slow_root = PathBuf::from(format!("/live-test/{}/slow", std::process::id()));
+        let other_root = PathBuf::from(format!("/live-test/{}/other", std::process::id()));
+        let starts = Arc::new(AtomicUsize::new(0));
+        let (running_tx, running_rx) = tokio::sync::oneshot::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+
+        let (root, count) = (slow_root.clone(), starts.clone());
+        let first = tokio::spawn(async move {
+            subscribe_with(&root, move |_| {
+                count.fetch_add(1, Ordering::SeqCst);
+                let _ = running_tx.send(());
+                let _ = release_rx.recv();
+                idle_feed()
+            })
+            .await
+        });
+        tokio::time::timeout(wait, running_rx)
+            .await
+            .expect("the slow start never ran")
+            .unwrap();
+
+        // Another project gets its feed while the slow start still runs.
+        tokio::time::timeout(wait, subscribe_with(&other_root, |_| idle_feed()))
+            .await
+            .expect("another project waited for the slow start")
+            .unwrap();
+
+        // A second subscriber of the slow project waits for that same start.
+        let (root, count) = (slow_root.clone(), starts.clone());
+        let second = tokio::spawn(async move {
+            subscribe_with(&root, move |_| {
+                count.fetch_add(1, Ordering::SeqCst);
+                idle_feed()
+            })
+            .await
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!first.is_finished() && !second.is_finished());
+
+        release_tx.send(()).unwrap();
+        for subscriber in [first, second] {
+            tokio::time::timeout(wait, subscriber)
+                .await
+                .expect("a subscriber still waited after the start")
+                .unwrap()
+                .unwrap();
+        }
+        assert_eq!(
+            starts.load(Ordering::SeqCst),
+            1,
+            "one start for one project"
+        );
+        // The feed runs now: the next subscriber starts nothing.
+        subscribe_with(&slow_root, |_| {
+            Err("a running feed was started again".into())
+        })
+        .await
+        .unwrap();
     }
 
     // FSEvents sometimes delivers nothing for a fresh temp folder on a busy

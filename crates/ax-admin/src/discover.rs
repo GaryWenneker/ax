@@ -642,7 +642,7 @@ pub async fn start_in(dir: &Path, id: &str, log_dir: &Path) -> Result<(), StartE
     #[cfg(unix)]
     command.process_group(0);
     #[cfg(windows)]
-    command.creation_flags(0x0000_0008 | 0x0000_0200); // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    command.creation_flags(ax_utils::process::WINDOWS_BACKGROUND_FLAGS);
     let mut child = command
         .spawn()
         .map_err(|e| StartError::Failed(format!("Cannot start ax: {e}")))?;

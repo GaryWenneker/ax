@@ -427,6 +427,43 @@ pub async fn topic_memories(
         .collect()
 }
 
+/// Up to `limit` enabled memories that the turns of a feature left: a decision,
+/// a fix, a lesson or a convention written in one of them.
+pub async fn feature_memories(
+    pool: &SqlitePool,
+    handoff: &intel::handoff::FeatureHandoff,
+    limit: usize,
+) -> Vec<intel::BlockMemory> {
+    let keys: Vec<(&str, &str)> = handoff
+        .counted
+        .iter()
+        .map(|turn| (turn.session_id.as_str(), turn.turn_id.as_str()))
+        .take(100)
+        .collect();
+    if keys.is_empty() {
+        return Vec::new();
+    }
+    let pairs = vec!["(session_id = ? AND turn_id = ?)"; keys.len()].join(" OR ");
+    let sql = format!(
+        "SELECT id, kind, title FROM memories WHERE enabled = 1 AND kind IN {DECISION_KINDS} AND ({pairs}) ORDER BY updated_at DESC LIMIT ?"
+    );
+    let mut q = sqlx::query(sqlx::AssertSqlSafe(sql));
+    for (session, turn) in &keys {
+        q = q.bind(session.to_string()).bind(turn.to_string());
+    }
+    q.bind(limit as i64)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|r| intel::BlockMemory {
+            id: r.try_get("id").unwrap_or_default(),
+            kind: r.try_get("kind").unwrap_or_default(),
+            title: r.try_get("title").unwrap_or_default(),
+        })
+        .collect()
+}
+
 /// Enabled durable memories, newest first. The automatic records (turns, documents,
 /// file changes, graph diffs, activity, episodes) are left out: their texts come
 /// from one template, so "added doc x.json" and "removed doc x.json" would look
@@ -810,6 +847,17 @@ pub async fn intel_call(
             Ok(json!({ "text": block, "block": block, "work": work }))
         }
         "resume" => {
+            // One session: its last turns in full, to go on where it stopped.
+            let of = text(params, "sessionId");
+            if !of.trim().is_empty() {
+                let turns = params.get("limit").and_then(Value::as_u64).unwrap_or(6).clamp(1, 20) as usize;
+                let mut detail = intel::resume_session(root, &of, turns, &crate::tools::read_prompt)?;
+                if let Some(pool) = pool {
+                    intel::with_whole_outcomes_of(pool, &mut detail).await;
+                }
+                let block = intel::format_resume_session(&detail, intel::RESUME_SESSION_BUDGET_CHARS);
+                return Ok(json!({ "text": block, "block": block, "session": detail }));
+            }
             // Where work was left: for the branch named, or the one checked out.
             let named = text(params, "branch");
             let branch = if named.trim().is_empty() {
@@ -821,12 +869,185 @@ pub async fn intel_call(
             let session = text(params, "session");
             let limit = params.get("limit").and_then(Value::as_u64).unwrap_or(5).clamp(1, 10) as usize;
             let now_ms = intel::now_ms();
-            let Some(resume) = intel::resume(root, &branch, &files, &session, limit, now_ms)
+            // With a prompt: the sessions about it first, and the feature it names.
+            let prompt = text(params, "prompt");
+            let Some(mut resume) = intel::resume_for(root, &branch, &files, &session, limit, now_ms, &crate::tools::read_prompt, &prompt)
             else {
                 return Ok(json!({ "text": "No earlier session of this project in the last 14 days.", "block": "" }));
             };
+            if let Some(pool) = pool {
+                intel::with_whole_outcomes(pool, &mut resume).await;
+            }
             let block = intel::format_resume(&resume, intel::RESUME_BUDGET_CHARS * 2);
             Ok(json!({ "text": block, "block": block, "resume": resume }))
+        }
+        "features" => {
+            // What each feature took, counted from the kept turns.
+            let limit = params.get("limit").and_then(Value::as_u64).unwrap_or(20).clamp(1, 200) as usize;
+            let at = root.to_path_buf();
+            let (list, coverage) = tokio::task::spawn_blocking(move || intel::features(&at))
+                .await
+                .map_err(|e| e.to_string())?;
+            let block = intel::format_features(&list, &coverage, limit);
+            let shown: Vec<&intel::FeatureCount> = list.iter().take(limit).collect();
+            Ok(json!({ "text": block, "features": shown, "coverage": coverage, "total": list.len() }))
+        }
+        "feature" => {
+            // One feature in full: where it stands and what it took.
+            let name = text(params, "name");
+            if name.trim().is_empty() {
+                return Err("give name: a branch, a pull request number or a part of a branch name".into());
+            }
+            let at = root.to_path_buf();
+            let mut handoff = tokio::task::spawn_blocking(move || intel::handoff::find_handoff(&at, &name))
+                .await
+                .map_err(|e| e.to_string())??;
+            let decisions = match pool {
+                Some(pool) => {
+                    intel::with_whole_outcome_of_feature(pool, &mut handoff).await;
+                    feature_memories(pool, &handoff, 8).await
+                }
+                None => Vec::new(),
+            };
+            let mut block = intel::handoff::format_handoff(&handoff, intel::RESUME_SESSION_BUDGET_CHARS);
+            if !decisions.is_empty() {
+                block.push_str("\nMemories its turns left:\n");
+                for d in &decisions {
+                    block.push_str(&format!("- [{}] {} ({})\n", d.kind, d.title, d.id));
+                }
+            }
+            let block = block.trim_end().to_string();
+            Ok(json!({ "text": block, "block": block, "feature": handoff, "memories": decisions }))
+        }
+        "subject" => {
+            // What every kept turn and recorded chat holds on the subject a
+            // prompt names.
+            let prompt = text(params, "prompt");
+            if prompt.trim().is_empty() {
+                return Err("give prompt: the text that names the subject".into());
+            }
+            let Some(pool) = pool else {
+                return Err("subject needs the project's memory database".into());
+            };
+            let (subject, chats, _) = crate::tools::subject_and_chats(
+                pool,
+                root,
+                &prompt,
+                "",
+                ax_memory::intel::now_ms(),
+            )
+            .await
+            .ok_or("the kept turns could not be read")?;
+            if subject.is_empty() {
+                return Ok(json!({
+                    "text": "This prompt names no subject the kept turns or the recorded chats know: no name that few turns hold, that is written as a path or a file name, and that a session worked on in three turns or more.",
+                    "subject": [],
+                }));
+            }
+            let now = ax_memory::intel::now_ms();
+            let like = match crate::tools::alike_requests(pool, root, &prompt, "", now).await {
+                Some(found) => found.for_subject(&chats).await,
+                None => Vec::new(),
+            };
+            let mut history = ax_memory::subject::history_with(pool, &subject, &[], chats)
+                .await
+                .map_err(|e| e.to_string())?;
+            if let Some(history) = history.as_mut() {
+                // As the preflight gives it: the sessions that asked something
+                // like this prompt first.
+                ax_memory::subject::rank_alike(history, &like);
+            }
+            let block = history
+                .as_ref()
+                .and_then(|h| {
+                    ax_memory::subject::format_page(
+                        h,
+                        &Default::default(),
+                        &|_| false,
+                        ax_memory::subject::SUBJECT_BUDGET_CHARS,
+                    )
+                })
+                .map(|(text, _)| text)
+                .unwrap_or_default();
+            Ok(json!({ "text": block, "block": block, "subject": subject, "history": history }))
+        }
+        "asked" => {
+            // What the person asked before in other chats that reads like a prompt.
+            let prompt = text(params, "prompt");
+            if prompt.trim().is_empty() {
+                return Err("give prompt: the request to find earlier requests like".into());
+            }
+            let Some(pool) = pool else {
+                return Err("asked needs the project's memory database".into());
+            };
+            let found = crate::tools::alike_requests(
+                pool,
+                root,
+                &prompt,
+                "",
+                ax_memory::intel::now_ms(),
+            )
+            .await;
+            let Some(found) = found else {
+                return Ok(json!({
+                    "text": "This prompt gives nothing to look for: it is a reply, or fewer than three of its words are in the kept turns (function words and words most turns hold are not counted).",
+                    "asked": [],
+                }));
+            };
+            let items = found.most_alike(&Default::default(), "").await;
+            if items.is_empty() {
+                return Ok(json!({
+                    "text": "No request of another chat reads like this prompt: none shares two words with it that are enough of both.",
+                    "asked": [],
+                }));
+            }
+            let block =
+                ax_memory::asked::format_asked(&items, ax_memory::asked::ASKED_BUDGET_CHARS);
+            Ok(json!({ "text": block, "block": block, "asked": items }))
+        }
+        "estimate" => {
+            // What the features most like a plan took. Counts, not a forecast.
+            let plan = text(params, "prompt");
+            if plan.trim().is_empty() {
+                return Err("give prompt: the text of the plan".into());
+            }
+            let limit = params.get("limit").and_then(Value::as_u64).unwrap_or(5).clamp(1, 20) as usize;
+            let at = root.to_path_buf();
+            let estimate = tokio::task::spawn_blocking(move || {
+                let records = intel::handoff::handoffs(&at);
+                intel::handoff::estimate(&records, &plan, limit)
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+            Ok(json!({ "text": intel::handoff::format_estimate(&estimate), "estimate": estimate }))
+        }
+        "rebuild_prepare" => {
+            // The rebuild test: the task and a checkout per arm. ax starts no agent.
+            let name = text(params, "name");
+            let dir = text(params, "dir");
+            if name.trim().is_empty() || dir.trim().is_empty() {
+                return Err("give name (the feature) and dir (a new folder for the rebuild)".into());
+            }
+            let worktrees = params.get("worktrees").and_then(Value::as_bool).unwrap_or(true);
+            let (at, dir) = (root.to_path_buf(), root.join(dir.trim()));
+            let shown = dir.clone();
+            let task = tokio::task::spawn_blocking(move || {
+                intel::rebuild::rebuild_prepare(&at, &name, &dir, worktrees)
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+            Ok(json!({ "text": intel::rebuild::format_rebuild_task(&task, &shown), "task": task }))
+        }
+        "rebuild_score" => {
+            let dir = text(params, "dir");
+            if dir.trim().is_empty() {
+                return Err("give dir: the folder ax intel rebuild-prepare made".into());
+            }
+            let dir = root.join(dir.trim());
+            let score = tokio::task::spawn_blocking(move || intel::rebuild::rebuild_score(&dir))
+                .await
+                .map_err(|e| e.to_string())??;
+            Ok(json!({ "text": intel::rebuild::format_rebuild_score(&score), "score": score }))
         }
         "proposals" => {
             let status = text(params, "status");

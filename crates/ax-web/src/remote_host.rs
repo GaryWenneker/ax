@@ -168,7 +168,7 @@ async fn spawn(root: &Path, host: &Host, credentials: &Credentials) -> Result<()
     #[cfg(unix)]
     command.process_group(0);
     #[cfg(windows)]
-    command.creation_flags(0x0000_0008 | 0x0000_0200);
+    command.creation_flags(ax_utils::process::WINDOWS_BACKGROUND_FLAGS);
     drop(probe_socket);
     let mut child = command.spawn().map_err(|e| e.to_string())?;
     for _ in 0..60 {

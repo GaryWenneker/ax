@@ -27,15 +27,17 @@
 //! when the verbose log rotates to a new day.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use chrono::NaiveDate;
 use sqlx::SqlitePool;
 
 const DAY_SECS: i64 = 24 * 60 * 60;
-/// Database cleanup runs at most this often per project and kind in one
-/// process, so a busy tool loop does not sum a project's rows on every call.
+/// Database cleanup runs at most this often per project and kind, over all
+/// ax processes, so a busy tool loop does not sum a project's rows on every
+/// call. A prompt hook and a CLI call are a process each: counted per process
+/// only, each of them cleaned up, 23 ms of a 45 ms hook (2026-12-24).
 const DB_PRUNE_INTERVAL_SECS: i64 = 5 * 60;
 
 /// A retention limit for one kind of history. `None` means no limit.
@@ -194,7 +196,8 @@ pub fn read_retention_settings(project_root: &Path) -> RetentionSettings {
 }
 
 /// True when a database prune for (`kind`, `project`) has not run within
-/// [`DB_PRUNE_INTERVAL_SECS`]; records `now_secs` as the last run.
+/// [`DB_PRUNE_INTERVAL_SECS`], in this process or another; records `now_secs`
+/// as the last run.
 fn db_prune_due(kind: &str, project: &str, now_secs: i64) -> bool {
     static LAST: Mutex<Option<HashMap<(String, String), i64>>> = Mutex::new(None);
     let Ok(mut guard) = LAST.lock() else {
@@ -208,8 +211,51 @@ fn db_prune_due(kind: &str, project: &str, now_secs: i64) -> bool {
     {
         return false;
     }
+    // Unit tests share one process and no folder.
+    if !cfg!(test) {
+        let usage_db = crate::store::usage_db_path();
+        if let Some(last) = usage_db
+            .parent()
+            .and_then(|dir| claim_prune(dir, kind, project, now_secs))
+        {
+            map.insert(key, last);
+            return false;
+        }
+    }
     map.insert(key, now_secs);
     true
+}
+
+/// Where the time of the last prune of (`kind`, `project`) is kept for the
+/// other ax processes: a file of its own beside the usage database.
+fn prune_stamp(dir: &Path, kind: &str, project: &str) -> PathBuf {
+    // FNV-1a: the same name for a project in every build.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in project.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    dir.join("retention").join(format!("{kind}-{hash:016x}"))
+}
+
+/// When another process pruned (`kind`, `project`) within
+/// [`DB_PRUNE_INTERVAL_SECS`] before `now_secs`: that time, and nothing is
+/// written. Else `None`, and `now_secs` is written as the last run. A stamp
+/// that cannot be read or written makes the prune due, as it was without one.
+fn claim_prune(dir: &Path, kind: &str, project: &str, now_secs: i64) -> Option<i64> {
+    let path = prune_stamp(dir, kind, project);
+    let last = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| text.trim().parse::<i64>().ok());
+    if let Some(last) = last.filter(|last| (0..DB_PRUNE_INTERVAL_SECS).contains(&(now_secs - last)))
+    {
+        return Some(last);
+    }
+    if let Some(folder) = path.parent() {
+        let _ = std::fs::create_dir_all(folder);
+    }
+    let _ = std::fs::write(&path, now_secs.to_string());
+    None
 }
 
 /// Size of one activity row's text columns, in bytes.
@@ -467,6 +513,58 @@ mod tests {
         assert_eq!(s, RetentionSettings::default());
         let s = parse_retention_settings("not toml [[[");
         assert_eq!(s, RetentionSettings::default());
+    }
+
+    #[test]
+    fn a_prune_another_process_ran_is_not_run_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (at, project) = (1_700_000_000, "/work/shop");
+        // The first process prunes and leaves the time.
+        assert_eq!(claim_prune(dir.path(), "call_log", project, at), None);
+        // The next one, a hook a moment later, does not.
+        assert_eq!(
+            claim_prune(dir.path(), "call_log", project, at + 3),
+            Some(at)
+        );
+        assert_eq!(
+            claim_prune(
+                dir.path(),
+                "call_log",
+                project,
+                at + DB_PRUNE_INTERVAL_SECS - 1
+            ),
+            Some(at)
+        );
+        // Another kind and another project have their own time.
+        assert_eq!(claim_prune(dir.path(), "durable", project, at + 3), None);
+        assert_eq!(
+            claim_prune(dir.path(), "call_log", "/work/other", at + 3),
+            None
+        );
+        // After the interval it is due again, and the new time is kept.
+        let later = at + DB_PRUNE_INTERVAL_SECS;
+        assert_eq!(claim_prune(dir.path(), "call_log", project, later), None);
+        assert_eq!(
+            claim_prune(dir.path(), "call_log", project, later + 1),
+            Some(later)
+        );
+    }
+
+    #[test]
+    fn a_prune_time_that_cannot_be_read_makes_the_prune_due() {
+        let dir = tempfile::tempdir().unwrap();
+        let (at, project) = (1_700_000_000, "/work/shop");
+        let stamp = prune_stamp(dir.path(), "call_log", project);
+        std::fs::create_dir_all(stamp.parent().unwrap()).unwrap();
+        std::fs::write(&stamp, "not a time").unwrap();
+        assert_eq!(claim_prune(dir.path(), "call_log", project, at), None);
+        // A time after now (a clock set back) does not hold the prune off.
+        std::fs::write(&stamp, (at + 1_000).to_string()).unwrap();
+        assert_eq!(claim_prune(dir.path(), "call_log", project, at), None);
+        assert_eq!(
+            claim_prune(dir.path(), "call_log", project, at + 1),
+            Some(at)
+        );
     }
 
     #[test]

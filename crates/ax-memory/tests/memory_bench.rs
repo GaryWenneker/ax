@@ -3,8 +3,11 @@
 use std::path::PathBuf;
 
 use ax_memory::bench::{
-    baseline_json, load_coding_fixture, missing_families, score_coding, score_dataset_path,
-    score_dataset_text_stack, score_shape_text, QUESTION_FAMILIES,
+    baseline_json, corpora, in_fixed_sample, load_coding_fixture, load_public_cases,
+    missing_families, params_value, prepare_cases, score_coding, score_dataset_path,
+    score_dataset_text_stack, score_prepared, score_shape_text, tune_half, tune_text_stack,
+    EvidenceCase, PublicSummary, RecallRun, RecallScorer, QUESTION_FAMILIES, TEXT_STACK_LOCKED,
+    TUNE_START,
 };
 
 fn fixture_path() -> PathBuf {
@@ -91,6 +94,151 @@ fn shape_samples_are_not_reported_as_the_public_sets() {
     assert_eq!(skipped.status, "skipped");
 }
 
+/// A public set, or one question in `one_in` of it, through `store::recall`:
+/// one temporary vault per corpus, removed when its questions are ranked.
+async fn recall_run(kind: &str, path: Option<&std::path::Path>, one_in: u64) -> Option<RecallRun> {
+    let cases = load_public_cases(kind, path).unwrap()?;
+    let mut scorer = RecallScorer::default();
+    for corpus in corpora(&cases) {
+        let picked: Vec<&EvidenceCase> = corpus
+            .into_iter()
+            .filter(|case| in_fixed_sample(&case.id, one_in))
+            .collect();
+        if picked.is_empty() {
+            continue;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let db = open_db(dir.path()).await;
+        scorer.corpus(db.pool(), &picked).await.unwrap();
+        assert_databases_inside(db.pool(), dir.path()).await;
+        db.pool().close().await;
+    }
+    let sample = if one_in <= 1 {
+        "all".to_string()
+    } else {
+        format!("1 in {one_in} by question id")
+    };
+    scorer.finish(sample)
+}
+
+#[tokio::test]
+async fn the_shape_samples_rank_through_recall() {
+    for (kind, file) in [
+        ("longmemeval", "longmemeval-shape.json"),
+        ("locomo", "locomo-shape.json"),
+    ] {
+        let run = recall_run(kind, Some(&sample_path(file)), 1).await.unwrap();
+        assert_eq!(run.summary.questions, 1, "{kind}");
+        assert_eq!(run.corpora, 1, "{kind}");
+        assert_eq!(run.documents, 2, "{kind}");
+        assert!((run.summary.hit_at_1 - 1.0).abs() < 1e-9, "{kind}");
+    }
+}
+
+fn summary_value(summary: &PublicSummary) -> serde_json::Value {
+    serde_json::json!({
+        "questions": summary.questions,
+        "recall_at_5": summary.recall_at_5,
+        "recall_at_10": summary.recall_at_10,
+        "ndcg_at_10": summary.ndcg_at_10,
+        "hit_at_1": summary.hit_at_1,
+        "hit_at_5": summary.hit_at_5,
+        "hit_at_10": summary.hit_at_10,
+        "mrr_at_10": summary.mrr_at_10,
+    })
+}
+
+/// Chooses the constants of the text stack on the tune half of both public
+/// sets and prints what they score on the held-out half. It writes nothing
+/// into the source: `TEXT_STACK_LOCKED` is set by hand to what this prints,
+/// and the run fails when the two differ, so a locked constant that the tune
+/// half does not give is noticed.
+///
+/// Needs `AX_LONGMEMEVAL_PATH` and `AX_LOCOMO_PATH`; `AX_MEMORY_BENCH_SWEEP_OUT`
+/// names a file for the report.
+#[test]
+#[ignore]
+fn sweep_text_stack_constants() {
+    let mut loaded = Vec::new();
+    for (kind, var) in [
+        ("longmemeval", "AX_LONGMEMEVAL_PATH"),
+        ("locomo", "AX_LOCOMO_PATH"),
+    ] {
+        let path = std::env::var_os(var).map(PathBuf::from);
+        let cases = load_public_cases(kind, path.as_deref())
+            .unwrap()
+            .unwrap_or_else(|| panic!("{var} must name the {kind} file"));
+        loaded.push((kind, cases));
+    }
+
+    let mut tune_sets = Vec::new();
+    let mut held_out_sets = Vec::new();
+    for (kind, cases) in &loaded {
+        let tune = tune_half(cases);
+        let prepared = prepare_cases(cases);
+        let (in_tune, held_out): (Vec<_>, Vec<_>) = prepared
+            .into_iter()
+            .partition(|(case, _)| tune.contains(&case.corpus));
+        tune_sets.push((*kind, tune.len(), in_tune));
+        held_out_sets.push((*kind, held_out));
+    }
+
+    let slices: Vec<&[_]> = tune_sets.iter().map(|(_, _, set)| set.as_slice()).collect();
+    let outcome = tune_text_stack(&slices);
+
+    let mut sets = serde_json::Map::new();
+    for ((kind, tune_corpora, tune), (_, held_out)) in tune_sets.iter().zip(&held_out_sets) {
+        sets.insert(
+            (*kind).to_string(),
+            serde_json::json!({
+                "tune_corpora": tune_corpora,
+                "tune": {
+                    "start": summary_value(&score_prepared(tune, &TUNE_START)),
+                    "chosen": summary_value(&score_prepared(tune, &outcome.params)),
+                    "locked": summary_value(&score_prepared(tune, &TEXT_STACK_LOCKED)),
+                },
+                "held_out": {
+                    "start": summary_value(&score_prepared(held_out, &TUNE_START)),
+                    "chosen": summary_value(&score_prepared(held_out, &outcome.params)),
+                    "locked": summary_value(&score_prepared(held_out, &TEXT_STACK_LOCKED)),
+                },
+            }),
+        );
+    }
+    let steps: Vec<serde_json::Value> = outcome
+        .steps
+        .iter()
+        .map(|step| {
+            serde_json::json!({
+                "pass": step.pass,
+                "constant": step.constant,
+                "value": step.value,
+                "objective": step.objective,
+            })
+        })
+        .collect();
+    let report = serde_json::json!({
+        "objective": "recall@5 on the tune half, averaged over the two sets",
+        "start": params_value(&TUNE_START),
+        "start_objective": outcome.start_objective,
+        "chosen": params_value(&outcome.params),
+        "chosen_objective": outcome.objective,
+        "locked": params_value(&TEXT_STACK_LOCKED),
+        "evaluations": outcome.evaluations,
+        "steps": steps,
+        "sets": sets,
+    });
+    let body = format!("{}\n", serde_json::to_string_pretty(&report).unwrap());
+    println!("{body}");
+    if let Some(out) = std::env::var_os("AX_MEMORY_BENCH_SWEEP_OUT") {
+        std::fs::write(out, &body).unwrap();
+    }
+    assert_eq!(
+        outcome.params, TEXT_STACK_LOCKED,
+        "TEXT_STACK_LOCKED is not what the tune half gives"
+    );
+}
+
 #[tokio::test]
 #[ignore]
 async fn write_coding_baseline() {
@@ -107,20 +255,14 @@ async fn write_coding_baseline() {
         &std::fs::read_to_string(sample_path("locomo-shape.json")).unwrap(),
     )
     .unwrap();
-    let longmem = score_dataset_text_stack(
-        "longmemeval",
-        std::env::var_os("AX_LONGMEMEVAL_PATH")
-            .as_ref()
-            .map(std::path::Path::new),
-    )
-    .unwrap();
-    let locomo = score_dataset_text_stack(
-        "locomo",
-        std::env::var_os("AX_LOCOMO_PATH")
-            .as_ref()
-            .map(std::path::Path::new),
-    )
-    .unwrap();
+    let longmem_path = std::env::var_os("AX_LONGMEMEVAL_PATH").map(PathBuf::from);
+    let locomo_path = std::env::var_os("AX_LOCOMO_PATH").map(PathBuf::from);
+    let mut longmem = score_dataset_text_stack("longmemeval", longmem_path.as_deref()).unwrap();
+    let mut locomo = score_dataset_text_stack("locomo", locomo_path.as_deref()).unwrap();
+    // LongMemEval-S gives every question its own 48 sessions, so a tenth of it
+    // is 50 vaults; LoCoMo's ten conversations are ranked whole.
+    longmem.recall = recall_run("longmemeval", longmem_path.as_deref(), 10).await;
+    locomo.recall = recall_run("locomo", locomo_path.as_deref(), 1).await;
     let body = baseline_json(
         &report,
         &std::env::var("AX_MEMORY_BENCH_COMMIT").unwrap_or_else(|_| "unknown".into()),
