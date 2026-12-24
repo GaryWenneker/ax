@@ -203,10 +203,15 @@ export default function Shell(props: Props) {
   const pagesRef = useRef(pages);
   pagesRef.current = pages;
 
+  // One listener for as long as the shell is there; it reads the newest pages through a ref. A
+  // listener that is taken off and put back when the pages change misses the address change that
+  // is being delivered at that moment: the listener below sets state first, React then runs the
+  // waiting effects, and the browser skips a listener removed during delivery. The address then
+  // says Rules while the page still shows Skills (seen in 1 of 40 page changes right after a load).
   useEffect(() => {
     const onHash = () => {
       const next = window.location.hash;
-      const nextPage = routeFromHash(next, pages).page;
+      const nextPage = routeFromHash(next, pagesRef.current).page;
       // A page with unsaved changes keeps the address until the user has answered.
       if (nextPage !== routeRef.current.page && holdNavigation(routeRef.current.page, next)) {
         window.history.replaceState(null, '', hashFor(routeRef.current.page, routeRef.current.item));
@@ -216,8 +221,10 @@ export default function Shell(props: Props) {
       else setHash(next);
     };
     window.addEventListener('hashchange', onHash);
+    // An address that changed between the first render and this subscription.
+    setHash(window.location.hash);
     return () => window.removeEventListener('hashchange', onHash);
-  }, [pages]);
+  }, []);
 
   useEffect(() => {
     if (!routeKey) return;
