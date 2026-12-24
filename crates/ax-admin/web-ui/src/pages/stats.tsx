@@ -4,7 +4,7 @@ import { useActiveConnection } from '../activeConnection';
 import Badge from '../components/Badge';
 import { compact } from '../logModel';
 import { ago } from '../memoryModel';
-import { bytes, cacheStatusFrom, freshness, indexStatsFrom, lastKnownCurrent, outcomeLine, percent, runOutcomeFrom, topRows, type Freshness, type IndexStats, type Row } from '../statsModel';
+import { bytes, cacheStatusFrom, freshness, indexAge, indexStatsFrom, outcomeLine, percent, runOutcomeFrom, topRows, type Freshness, type IndexStats, type Row } from '../statsModel';
 import { languageSlot } from '../filesModel';
 import { useNavigation, useQuery, useToast } from '../store/hooks';
 import CountUp from '../ui/CountUp';
@@ -34,9 +34,10 @@ const FRESH_LABEL: Readonly<Record<Freshness, string>> = { fresh: 'up to date', 
  * is current, however old its newest write.
  */
 export function FreshnessPill({ stats, now }: { stats: Pick<IndexStats, 'lastUpdated' | 'lastChecked'>; now: number }) {
-  const at = lastKnownCurrent(stats);
+  const age = indexAge(stats);
+  const at = age?.at ?? null;
   const state = freshness(at, now);
-  const checked = stats.lastChecked !== null && stats.lastChecked > 0 && stats.lastChecked >= (stats.lastUpdated ?? 0);
+  const checked = age?.checked ?? false;
   const title = [
     stats.lastChecked ? `Last checked against the files: ${new Date(stats.lastChecked).toLocaleString(UI_LOCALE)}` : null,
     stats.lastUpdated ? `Last change in the index: ${new Date(stats.lastUpdated).toLocaleString(UI_LOCALE)}` : null,

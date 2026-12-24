@@ -267,9 +267,7 @@ Measured on an Apple M4 Pro with a release build of headless ax 2026.11.0 from t
 | `context-hook` | Claude Code: session start, compaction | 30 ms |
 | `statusline` | Claude Code: after each response | 28 ms |
 
-For one Claude Code turn that is about 230 ms over the whole turn (prompt hook, turn start, stop hook), plus 28 ms for the status line, and 30 ms for each guarded Read, Grep or Bash call. A Cursor turn costs about 190 ms (start, response, end).
-
-On a copy of a real project's history (a 2.3 GB graph database and a 461 MB usage store; headless ax built on 2026-12-24, median of 6 runs) the prompt hook takes 20 ms for a later prompt, about 100 ms for a prompt that names a subject with earlier work, and 62 ms for the first prompt of a chat, which also gets where work was left. That first prompt waits up to 0.5 s longer while chats of other agents are still to be read in; `AX_CHAT_IMPORT_ON_PREFLIGHT=0` turns that read off.
+For one Claude Code turn that is about 230 ms over the whole turn (prompt hook, turn start, stop hook), plus 28 ms for the status line, and 30 ms for each guarded Read, Grep or Bash call. A Cursor turn costs about 190 ms (start, response, end). On a copy of a real project's history (a 2.3 GB graph database and a 461 MB usage store; headless ax built on 2026-12-24, median of 6 runs) the prompt hook takes 20 ms for a later prompt, about 100 ms for a prompt that names a subject with earlier work, and 62 ms for the first prompt of a chat, which also gets where work was left. That first prompt waits up to 0.5 s longer while chats of other agents are still to be read in; `AX_CHAT_IMPORT_ON_PREFLIGHT=0` turns that read off.
 
 ![ax turn status --help](/screenshots/cli-help-turn-status.png)
 
