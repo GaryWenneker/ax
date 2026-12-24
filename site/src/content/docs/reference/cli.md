@@ -1160,6 +1160,7 @@ ax bridge pull --remote https://ax.example.com/projects/billing/mcp --key-env AX
 | `ax intel features [--limit n]` | What each feature took, the newest first: its turns, the turns the person asked for, corrections, sessions, commits, files, days and the spec it is bound to, and the share of kept turns with a feature and with a spec. A feature is the branch a turn names; a turn kept before turns named one is placed by the pull request that merged one of its commits. 20 features unless `--limit` says otherwise (at most 200) |
 | `ax intel feature <name>` | One feature in full: where it stands (the request it stopped at, how its last turn ended, what the person asked, commits, files, sessions) and what it took. The name is a branch, a pull request number or a part of a branch name that one feature has |
 | `ax intel subject "<prompt>" [--stdin]` | What every kept turn and every recorded chat holds on the subject a prompt names, however long ago: the sessions and chats that worked on it, when, what was asked and how each ended, the decisions the Vault keeps on it, and the ids to read in full. A subject is a name the prompt holds that few turns hold, that the history writes as a folder, a file name or an identifier, and that a session worked on in three turns or more. Says so when the prompt names none. `ax_preflight` gives the same as the section `subject_history`, page by page over the turns of a chat |
+| `ax intel asked "<prompt>" [--stdin]` | What the person asked before in other chats that reads like a prompt, from every kept turn and every recorded chat: up to three requests, each with how its turn ended and the id to read it in full. A request is like the prompt when the two share words that are enough of both, endings and function words left out. Says so when the prompt gives nothing to look for. `ax_preflight` gives the same as the section `asked_before`, each request once per chat |
 | `ax intel estimate "<plan>" [--stdin] [--limit n]` | The features built before that are most like a plan by their words, and what they took. Counts of earlier work, no forecast |
 | `ax intel rebuild-prepare <name> <dir> [--no-worktrees]` | The rebuild test: write `task.json` and `README.md` for a merged feature into `<dir>`, and check out the commit before it in `<dir>/old` and `<dir>/new`. ax starts no agent |
 | `ax intel rebuild-score <dir>` | Count what each arm of a rebuild took: kept turns, the person's requests, corrections, commits, files, and how many of the feature's files it changed. Writes `score.json` |
@@ -1183,6 +1184,7 @@ ax intel resume --session-id axs_6f0569a1
 ax intel features --limit 50
 ax intel feature feat/ledger
 ax intel subject "ga verder met de csv-export"
+ax intel asked "de korting ontbreekt weer op de kassabon"
 ax intel estimate "round the invoice totals per customer"
 ax intel rebuild-prepare 7 ../rebuild-ledger
 ax intel rebuild-score ../rebuild-ledger

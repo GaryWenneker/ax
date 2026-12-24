@@ -161,6 +161,74 @@ async fn a_task_on_an_old_subject_gets_the_sessions_that_worked_on_it() {
     assert!(section(&text, "subject_history").is_none(), "{text}");
 }
 
+/// A task that names no subject by a name gets what the person asked before
+/// in another chat when that reads like it, with how it ended; words that
+/// most requests hold say nothing.
+#[tokio::test]
+async fn a_task_like_an_earlier_request_gets_that_request_and_how_it_ended() {
+    isolate();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("lib.rs"), "pub fn receipt() {}\n").unwrap();
+    let ax = Ax::init(dir.path()).await.unwrap();
+    let now = chrono::Utc::now().timestamp_millis();
+    old_work(&ax, now).await;
+    const DAY: i64 = 86_400_000;
+    kept_turn(
+        &ax,
+        "turn-receipt-0",
+        "sess-receipt",
+        now - 50 * DAY,
+        "de korting ontbreekt op de laatste regel van de kassabon",
+        &["crates/shop/src/receipt.rs"],
+        "De korting staat nu op elke regel van de kassabon. Open: de pakbon heeft dezelfde fout.",
+    )
+    .await;
+    kept_turn(
+        &ax,
+        "turn-drawer-0",
+        "sess-drawer",
+        now - 45 * DAY,
+        "de lade van de kassa blijft dicht na een retour",
+        &["crates/shop/src/drawer.rs"],
+        "De lade gaat nu open na een retour.",
+    )
+    .await;
+    drop(ax);
+    let mut engine = McpEngine::with_project_root(dir.path().to_path_buf());
+
+    let text = preflight(
+        &mut engine,
+        "chat-new",
+        "op de kassabon ontbreekt de korting weer op de laatste regel",
+    )
+    .await;
+    let block = section(&text, "asked_before").unwrap_or_else(|| panic!("no section:\n{text}"));
+    assert!(
+        block.contains("de korting ontbreekt op de laatste regel van de kassabon"),
+        "{block}"
+    );
+    assert!(
+        block.contains("Open: de pakbon heeft dezelfde fout."),
+        "{block}"
+    );
+    assert!(block.contains("sess-receipt"), "{block}");
+    // The other request shares no more than a word: it is not given.
+    assert!(!block.contains("sess-drawer"), "{block}");
+
+    // A chat gets a request once.
+    let text = preflight(
+        &mut engine,
+        "chat-new",
+        "op de kassabon ontbreekt de korting weer op de laatste regel, kijk ernaar",
+    )
+    .await;
+    assert!(section(&text, "asked_before").is_none(), "{text}");
+
+    // Words that most requests hold tell nothing.
+    let text = preflight(&mut engine, "chat-other", "change the page of the footer").await;
+    assert!(section(&text, "asked_before").is_none(), "{text}");
+}
+
 /// An agent that never calls preflight gets the subject through the prompt hook.
 #[tokio::test]
 async fn the_prompt_hook_gives_the_subject_too() {
@@ -388,4 +456,86 @@ async fn a_month_ago_is_answered_with_every_day_of_that_month() {
         assert!(block.contains("- 6×, chat axs-00-0"), "{block}");
         assert!(block.chars().count() <= 4_600, "{}", block.chars().count());
     }
+}
+
+/// A month too busy to list by day is given by week, from the requests
+/// alone, and each week says which of its days had work: every day of the
+/// month is named.
+#[tokio::test]
+async fn a_busy_month_names_every_day_with_work() {
+    isolate();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    std::fs::write(dir.path().join("src/lib.rs"), "pub fn run() {}\n").unwrap();
+    let ax = Ax::init(dir.path()).await.unwrap();
+    let today = chrono::Local::now().date_naive();
+    let first = today
+        .with_day(1)
+        .unwrap()
+        .pred_opt()
+        .unwrap()
+        .with_day(1)
+        .unwrap();
+    // Twenty-eight days, two chats a day, seven requests each.
+    for d in 0..28u32 {
+        let day = first + chrono::Duration::days(d as i64);
+        let noon = chrono::Local
+            .from_local_datetime(&day.and_hms_opt(12, 0, 0).unwrap())
+            .earliest()
+            .unwrap()
+            .timestamp_millis();
+        for chat in 0..2 {
+            for turn in 0..7 {
+                ax_usage::record_turn_start(
+                    dir.path(),
+                    ax_usage::TurnStart {
+                        session_id: format!("axs-{d:02}-{chat}"),
+                        turn_id: format!("trn_{d:02}_{chat}_{turn}"),
+                        prompt: format!(
+                            "day {d} chat {chat}: make the stock list sort, step {turn}"
+                        ),
+                        source: "hook".into(),
+                        started_at_ms: noon + (chat * 600_000 + turn * 60_000) as i64,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            }
+        }
+    }
+    drop(ax);
+    let mut engine = McpEngine::with_project_root(dir.path().to_path_buf());
+    let text = preflight(
+        &mut engine,
+        "chat-busy",
+        "wat heb ik een maand geleden gedaan?",
+    )
+    .await;
+    let block = text
+        .split("<ax_period_history>")
+        .nth(1)
+        .and_then(|rest| rest.split("</ax_period_history>").next())
+        .unwrap_or_else(|| panic!("no period block:\n{text}"));
+    assert!(
+        block.contains("392 request(s) in 56 chat(s) on 28 day(s)"),
+        "{block}"
+    );
+    let weeks = block
+        .lines()
+        .filter(|l| l.starts_with("## week of "))
+        .count();
+    assert!((4..=5).contains(&weeks), "{block}");
+    let mut named: Vec<u32> = block
+        .lines()
+        .filter_map(|l| l.strip_prefix("Days with work: "))
+        .flat_map(|list| {
+            list.split(", ")
+                .filter_map(|n| n.parse::<u32>().ok())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    named.sort_unstable();
+    assert_eq!(named, (1..=28).collect::<Vec<u32>>(), "{block}");
+    assert!(block.chars().count() <= 4_600, "{}", block.chars().count());
 }

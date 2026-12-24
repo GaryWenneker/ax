@@ -12,11 +12,18 @@
 //! - holds it in few turns (at most [`RARE_SHARE`] of them, at least two),
 //! - writes it as a path part, a file name or an identifier (`obsidian/…`,
 //!   `GraphView.tsx`, `spec_hierarchy`), and
-//! - has a session that worked on it (three turns or more).
+//! - has a session that worked on it (three turns or more),
 //!
-//! Word counts alone do not tell a name from a verb here: in a history with
-//! Dutch requests and English answers "sneller" is as rare as "obsidian"
-//! (recall lab, 2026-12-23).
+//! and when the prompt is a request, not a document: a pasted plan, a
+//! handoff or a log ([`DOCUMENT_WORDS`]) holds names by the dozen and is about
+//! none of them, and neither is the path of a web address. Word counts alone
+//! do not tell a name from a verb here: in a history with Dutch requests and
+//! English answers "sneller" is as rare as "obsidian" (recall lab,
+//! 2026-12-23).
+//!
+//! A person asks for a subject where a request of theirs names it at its
+//! start ([`asks_for`]): the rest of a pasted plan, a host's notice and
+//! another agent's message ask for nothing.
 //!
 //! The kept turns are not the whole history: the session registry holds the
 //! chats of every agent, also the ones ax imported and kept no turn of (half
@@ -43,6 +50,10 @@ const MAX_WORDS: usize = 60;
 const MAX_TURNS: i64 = 400;
 /// Turns of one session that make it a session that worked on the subject.
 const WORKED_TURNS: usize = 3;
+/// A prompt that says more words than this is a document (a pasted plan, a
+/// handoff, a log), not a request: the longest request of the owner's first
+/// prompts said 55, the shortest document 327 (recall lab, 2026-12-23).
+const DOCUMENT_WORDS: usize = 120;
 /// Sessions the first page gives, each with what was asked and how it ended;
 /// a later page names up to twice as many in shorter lines. And the turns a
 /// page gives once the sessions are given.
@@ -146,8 +157,9 @@ fn is_number_like(part: &str) -> bool {
         && part.chars().filter(|c| c.is_alphabetic()).count() <= 1
 }
 
-/// `prompt` without its fenced blocks: pasted code, a log or a page element
-/// holds names the person did not ask about.
+/// `prompt` without its fenced blocks and web addresses: pasted code, a log,
+/// a page element or a link holds names the person did not ask about (a word
+/// of a link's path was taken as a subject).
 fn without_fences(prompt: &str) -> String {
     let mut out = String::with_capacity(prompt.len());
     let mut inside = false;
@@ -156,18 +168,41 @@ fn without_fences(prompt: &str) -> String {
             inside = !inside;
             continue;
         }
-        if !inside {
-            out.push_str(line);
-            out.push('\n');
+        if inside {
+            continue;
         }
+        for chunk in line.split_whitespace() {
+            let lower = chunk.to_lowercase();
+            if lower.contains("://") || lower.starts_with("www.") {
+                continue;
+            }
+            out.push_str(chunk);
+            out.push(' ');
+        }
+        out.push('\n');
     }
     out
 }
 
+/// Whether `words` are a document, not a request (see [`DOCUMENT_WORDS`]):
+/// the words that say something are counted, fenced blocks and web addresses
+/// apart.
+fn is_document(words: &[String]) -> bool {
+    words
+        .iter()
+        .filter(|w| w.chars().count() >= 4 && !STOP.contains(&w.as_str()) && !is_number_like(w))
+        .nth(DOCUMENT_WORDS)
+        .is_some()
+}
+
 /// The candidates of a prompt: names written as one (`spec_hierarchy`,
-/// `headless-replication`), runs of two or three plain words, and single words.
+/// `headless-replication`), runs of two or three plain words, and single
+/// words. A document has none: it is about none of the names it holds.
 fn candidates(prompt: &str) -> Vec<Candidate> {
     let (words, glue) = words_and_glue(&without_fences(prompt));
+    if is_document(&words) {
+        return Vec::new();
+    }
     let n = words.len().min(MAX_WORDS);
     let mut out = Vec::new();
     let mut in_compound = vec![false; n];
@@ -232,6 +267,26 @@ fn candidates(prompt: &str) -> Vec<Candidate> {
         }
     }
     out
+}
+
+/// Whether a person asks for `subject` (phrases, words separated by one
+/// space) in `request`: one of them stands in its first [`MAX_WORDS`] words,
+/// fenced blocks and web addresses apart. That is where a prompt is read for
+/// a subject too: what a person asks for stands at the start, and a name
+/// further down a pasted plan is one of dozens.
+pub fn asks_for(request: &str, subject: &[String]) -> bool {
+    if !is_person(request) {
+        return false;
+    }
+    let (words, _) = words_and_glue(&without_fences(request));
+    let mut opening = String::from(" ");
+    for word in words.iter().take(MAX_WORDS) {
+        opening.push_str(word);
+        opening.push(' ');
+    }
+    subject
+        .iter()
+        .any(|phrase| opening.contains(&format!(" {phrase} ")))
 }
 
 /// A name a prompt may hold, for a store that judges it by its own history
@@ -373,7 +428,7 @@ pub struct SubjectHistory {
 }
 
 /// The request of a turn memory: its body up to the first labelled paragraph.
-fn turn_request(title: &str, body: &str) -> String {
+pub(crate) fn turn_request(title: &str, body: &str) -> String {
     const LABELS: &[&str] = &[
         "Request: ",
         "Conversation: ",
@@ -399,7 +454,7 @@ fn turn_request(title: &str, body: &str) -> String {
 }
 
 /// `text` as lower-case words with one space around each, to find a phrase in.
-fn flat(text: &str) -> String {
+pub(crate) fn flat(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
     out.push(' ');
     let mut gap = true;
@@ -499,7 +554,7 @@ async fn rows_with(pool: &SqlitePool, phrase: &str) -> Result<Vec<Row>, AxError>
         .collect())
 }
 
-fn day_of(ms: i64) -> String {
+pub(crate) fn day_of(ms: i64) -> String {
     chrono::DateTime::from_timestamp_millis(ms)
         .map(|t| {
             t.with_timezone(&chrono::Local)
@@ -511,11 +566,15 @@ fn day_of(ms: i64) -> String {
 
 /// The chat a turn belongs to (see [`SubjectSession::key`]).
 fn chat_key(row: &Row) -> String {
-    if !row.session.is_empty() {
-        return row.session.clone();
+    chat_key_of(&row.session, &row.body, row.at_ms)
+}
+
+/// [`chat_key`] from a turn memory's session, body and time.
+pub(crate) fn chat_key_of(session: &str, body: &str, at_ms: i64) -> String {
+    if !session.is_empty() {
+        return session.to_string();
     }
-    let before = row
-        .body
+    let before = body
         .split(crate::turns::OUTCOME_MARKER)
         .next()
         .unwrap_or("");
@@ -530,7 +589,7 @@ fn chat_key(row: &Row) -> String {
             }
         }
     }
-    format!("day:{}", day_of(row.at_ms))
+    format!("day:{}", day_of(at_ms))
 }
 
 /// The most turns one chat has among `rows`.
@@ -698,7 +757,7 @@ pub async fn history_of(
 
 /// The agent's own id of a chat: the registry writes an imported chat as
 /// `cur_<id>`, `vsc_<id>` and so on.
-fn bare_id(session: &str) -> &str {
+pub(crate) fn bare_id(session: &str) -> &str {
     match session.split_once('_') {
         Some((prefix, rest))
             if rest.len() >= 8
@@ -713,7 +772,7 @@ fn bare_id(session: &str) -> &str {
 
 /// The start of a request as two stores write it, to know one turn in both.
 /// Empty for a request too short to tell ("ja", "ga door").
-fn request_key(request: &str) -> String {
+pub(crate) fn request_key(request: &str) -> String {
     let text = flat(request);
     let key: String = text.trim().chars().take(60).collect();
     if key.chars().count() < 20 {
@@ -752,15 +811,11 @@ pub async fn history_with(
     if rows.is_empty() && chats.is_empty() {
         return Ok(None);
     }
-    let needles: Vec<String> = subject.iter().map(|p| format!(" {p} ")).collect();
     let mut by_chat: BTreeMap<String, SubjectSession> = BTreeMap::new();
     for row in rows.into_values() {
         let key = chat_key(&row);
         let request = turn_request(&row.title, &row.body);
-        let asked = is_person(&request) && {
-            let text = flat(&request);
-            needles.iter().any(|n| text.contains(n.as_str()))
-        };
+        let asked = asks_for(&request, subject);
         let turn = SubjectTurn {
             id: row.id.clone(),
             at_ms: row.at_ms,
@@ -928,11 +983,11 @@ pub async fn subject_history(
     history_of(pool, &subject, "").await
 }
 
-fn one_line(text: &str) -> String {
+pub(crate) fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn clip(text: &str, max: usize) -> String {
+pub(crate) fn clip(text: &str, max: usize) -> String {
     let line = one_line(text);
     if line.chars().count() <= max {
         return line;
@@ -943,7 +998,7 @@ fn clip(text: &str, max: usize) -> String {
 }
 
 /// The end of `text`, where a reply says what was done and what is open.
-fn clip_end(text: &str, max: usize) -> String {
+pub(crate) fn clip_end(text: &str, max: usize) -> String {
     let line = one_line(text);
     let count = line.chars().count();
     if count <= max {
@@ -1002,27 +1057,27 @@ fn session_line(s: &SubjectSession, room: usize) -> String {
     // What was asked for: the first request that names the subject. A session
     // whose requests do not name it ("yes, rebuild") says what it began with.
     let named = s.turns.iter().find(|t| t.asked);
-    let ask = named
-        .or_else(|| s.turns.iter().find(|t| is_person(&t.request)))
-        .unwrap_or(first);
+    // Only what a person wrote: a host's notice or another agent's message
+    // was shown as what was asked (real first prompts, 2026-12-23).
+    let ask = named.or_else(|| s.turns.iter().find(|t| is_person(&t.request)));
     let ask_room = (left / 3).clamp(60, 160);
     // 40: the words and marks around the two quotes.
     let end_room = left.saturating_sub(ask_room + 40).clamp(80, 420);
-    let mut line = match named {
-        None if !s.began.trim().is_empty() => {
+    let mut line = match (named, ask) {
+        (None, _) if !s.began.trim().is_empty() => {
             format!("{head}It began with: \"{}\"", clip(&s.began, ask_room))
         }
-        _ => format!("{head}Asked: \"{}\"", clip(&ask.request, ask_room)),
+        (_, Some(ask)) => format!("{head}Asked: \"{}\"", clip(&ask.request, ask_room)),
+        (_, None) => head.trim_end().trim_end_matches('.').to_string(),
     };
     match end {
         Some(end) => line.push_str(&format!(
             ". It ended: \"{}\"",
             clip_end(&end.outcome, end_room)
         )),
-        None if last.id != ask.id => line.push_str(&format!(
-            ". Last asked: \"{}\"",
-            clip(&last.request, end_room)
-        )),
+        None if is_person(&last.request) && ask.is_none_or(|a| a.id != last.id) => line.push_str(
+            &format!(". Last asked: \"{}\"", clip(&last.request, end_room)),
+        ),
         None => {}
     }
     line.push('.');
@@ -1031,15 +1086,16 @@ fn session_line(s: &SubjectSession, room: usize) -> String {
 }
 
 fn turn_line(t: &SubjectTurn, chat: bool) -> String {
-    let mut line = if chat {
-        format!("- {}: \"{}\"", day_of(t.at_ms), clip(&t.request, 110))
+    // A turn a host's notice or another agent's message started says so.
+    let request = if is_person(&t.request) {
+        format!("\"{}\"", clip(&t.request, 110))
     } else {
-        format!(
-            "- {} {}: \"{}\"",
-            day_of(t.at_ms),
-            t.id,
-            clip(&t.request, 110)
-        )
+        "(no request of the person)".to_string()
+    };
+    let mut line = if chat {
+        format!("- {}: {request}", day_of(t.at_ms))
+    } else {
+        format!("- {} {}: {request}", day_of(t.at_ms), t.id)
     };
     if !t.outcome.trim().is_empty() {
         line.push_str(&format!(" → \"{}\"", clip_end(&t.outcome, 200)));
@@ -1548,6 +1604,64 @@ mod tests {
             !found.iter().any(|c| c.phrase == "obsidian export"),
             "{found:?}"
         );
+    }
+
+    #[test]
+    fn a_request_asks_for_a_name_at_its_start() {
+        let subject = vec!["label printer".to_string()];
+        assert!(asks_for(
+            "Make the label_printer print the price in two sizes",
+            &subject
+        ));
+        // A name further down a long request is one of many.
+        let mut long = String::from("Make a plan for the tills from this:\n");
+        for step in 0..MAX_WORDS {
+            long.push_str(&format!("Step {step}: the till opens the drawer.\n"));
+        }
+        long.push_str("Later: the label_printer gets a second size.");
+        assert!(!asks_for(&long, &subject));
+        // A notice of the host and another agent's message ask for nothing.
+        assert!(!asks_for(
+            "<task-notification>label_printer build done</task-notification>",
+            &subject
+        ));
+        assert!(!asks_for(
+            "Briefly inform the user about the task result and perform any follow-up actions (if needed). label_printer",
+            &subject
+        ));
+    }
+
+    #[test]
+    fn a_link_and_a_document_give_no_names() {
+        // The path of a web address is not what was asked.
+        let found = candidates(
+            "https://img.example.org/v2/resize:fit:900/format:webp/obsidian.png\nzet dit plaatje in de readme, zie www.example.org/profiles/someone",
+        );
+        assert!(
+            !found
+                .iter()
+                .any(|c| ["format", "obsidian", "profiles", "resize"]
+                    .iter()
+                    .any(|w| c.phrase.contains(w))),
+            "{found:?}"
+        );
+        assert!(found.iter().any(|c| c.phrase == "plaatje"), "{found:?}");
+
+        // A request names its subject; the same name in a pasted document
+        // is one of dozens.
+        let request = "ga verder met de obsidian plugin en maak de lijst sneller";
+        assert!(candidates(request).iter().any(|c| c.phrase == "obsidian"));
+        let mut document = String::from("maak hier een plan voor:\n# Obsidian plugin\n");
+        for part in 0..DOCUMENT_WORDS {
+            document.push_str(&format!(
+                "## Onderdeel {part}\nBeschrijf stapsgewijs welke bestanden veranderen.\n"
+            ));
+        }
+        assert!(candidates(&document).is_empty());
+        assert!(name_candidates(&document).is_empty());
+        // What is fenced does not make a request a document.
+        let fenced = format!("{request}\n```\n{document}\n```");
+        assert!(candidates(&fenced).iter().any(|c| c.phrase == "obsidian"));
     }
 
     #[test]

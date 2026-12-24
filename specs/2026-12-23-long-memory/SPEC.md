@@ -42,6 +42,8 @@ The same reader serves `ax history`, `ax_history`, `ax recall --since` and the p
 
 What each merge brought in is counted from one `git log` of the period (`merged_in_period`), in memory. The first build asked git per merge: a question about November, with 231 merges, took 14 seconds.
 
+A week or a month of the digest names its days with work in one line (`Days with work: 1–3, 5, 8, 9, 27`), so a quarter or a year still says on which days there was work. A period whose list of requests cannot fit the budget (twelve characters a request and thirty a chat at the least) is read from the requests alone: the answers of its chats are not read, except for a chat whose request line is an envelope or a resumed summary. The commits of each folder and the merges are read from git side by side.
+
 ### 3. The subject a prompt names
 
 New module `crates/ax-memory/src/subject.rs`. A subject is a name, not an everyday word: a word or a run of words of the prompt that
@@ -52,13 +54,17 @@ New module `crates/ax-memory/src/subject.rs`. A subject is a name, not an everyd
 
 Word counts alone do not tell a name from a verb in this history: Dutch requests and English answers make "sneller" as rare as a feature's name. Candidates are names written as one (`spec_hierarchy`, `headless-replication`), runs of two or three plain words that the history writes as one name, and single words. The rarest are the subject, at most three.
 
-Its history is every enabled turn memory that holds it, by chat. A session worked on it when two turns or more hold it or the person's request names it; a single turn that only lists one of its files is counted and not given. The order: the session it was last worked on in (one that asked for it or spent three turns on it), the one that worked on it most, the others by how much.
+A prompt that is a document names no subject: a pasted plan, a handoff or a log (more than 120 words that say something, fenced blocks and web addresses not counted) holds names by the dozen and is about none of them. The path of a web address names none either.
+
+Its history is every enabled turn memory that holds it, by chat. A session worked on it when two turns or more hold it or the person asked for it; a single turn that only lists one of its files is counted and not given. A person asks for a subject where a request of theirs names it in its first sixty words (`asks_for`), the part of a prompt that is read for a subject too: the rest of a pasted plan, a notice of the host and another agent's message ask for nothing. The order: the session it was last worked on in (one that asked for it or spent three turns on it), the one that worked on it most, the others by how much.
 
 ### 4. The chats the registry recorded
 
 New module `crates/ax-usage/src/subject_chats.rs`. The kept turns are half of a month ago and little of what is older, so the subject's history also reads the chats of the session registry (`ax_durable_entry`, the transcript of every agent's chat, also the imported ones):
 
 - a chat's turn on the subject is a request that holds it, or the request before an answer that holds it, with the end of the last answer before the next request;
+- a long message is one request. The importer stores a message of more than 8,000 bytes as entries one after the other; each was read as a request of its own, so the end of a pasted plan was what the person "asked". An entry that follows a full entry of the same kind is the rest of that message;
+- the fixed opening a host gives a finished background task ("Briefly inform the user about the task result…") is a notice, not a request;
 - a chat the kept turns have too is given once, from the kept turns: by its id (the registry writes an imported chat as `cur_<id>`, `vsc_<id>`), and turn by turn by the request both hold. A chat two importers read (`cur_<id>` and `curide_<id>`) is one chat;
 - up to twelve chats are read for a subject, the ones with the most on it;
 - the chat that asks is left out under every id it has. A host's hook records a prompt under the host's id before the agent asks ax about it under ax's own, and an importer files the chat under a third (`cur_<id>`): the session that recorded this very prompt in the last half hour is the chat that asks (a prompt too short to tell apart: the same words in the last three minutes), and the chat's state keeps that id for its later prompts. The kept turns of that id are left out too;
@@ -72,13 +78,25 @@ The registry's index is a trigram one. A name of two or three words is searched 
 `ax_preflight` and the prompt hook add it for the person's own prompt (not for a host's notification or another agent's message), in at most 1,800 characters:
 
 - a head with the counts and the days;
-- three sessions on the first page, each with its days, its id, the first request that names the subject (or, when none of its requests names it, the first request the session kept) and the end of its last outcome. A recorded chat is a line `chat <id>`;
+- three sessions on the first page, each with its days, its id, the first request that names the subject (or, when none of its requests names it, the first request the session kept) and the end of its last outcome. A recorded chat is a line `chat <id>`. Only what a person wrote is shown as asked: a turn a notice started says `(no request of the person)`;
 - up to three decisions, fixes or notes the Vault keeps on it;
 - on the next page the turns of the sessions the chat has, newest first, five on a page: what was asked, how it ended, its files. Then up to six more sessions in shorter lines, then their turns, and so on: a subject many sessions worked on would otherwise spend every page on naming them.
 
 A chat gets every session and turn once (`.ax/intel/subject-shown.json`, per chat, kept seven days), at most four pages of one subject by itself, then one line that says where the rest is. The turns of the chat that asks are left out. A follow-up that names no subject is about the subject the chat named before, for three prompts and two hours; a prompt of thirty words or more stands on its own. The same prompt twice within two minutes gets the same page, and under another chat id (the hook, then the agent's own preflight) nothing. A session another section of the same preflight names is left out.
 
 `ax intel subject "<prompt>"` and `ax_intel action=subject` give the first page for a prompt and say so when it names no subject.
+
+### 6. The section `asked_before`
+
+New module `crates/ax-memory/src/asked.rs`. Most tasks name what they are about in everyday words, not by a name, and then it is the words together that tell what the task is about. `ax_preflight` and the prompt hook add the requests the person wrote before in other chats that read like the prompt, each with how its turn ended, in at most 1,100 characters:
+
+- a request is like the prompt when the two share two words or more (endings off, function words, web addresses and pasted blocks left out) and those words are enough of both: of the prompt, each word by how rare it is in the request lines of the kept turns, and of the request itself, by count. The measure is the geometric mean of the two shares;
+- the bar is 0.5. Words tell little below it: on the first prompts of real chats a third of the requests found at 0.32 were about the same thing, half at 0.4 and nine in ten at 0.5 (see the evidence);
+- the kept turns and the registry's chats are read (`ChatSubjects::requests_with`, `answer_to`), up to three requests are given, one per chat, the most alike first;
+- a chat gets a request once (`.ax/intel/asked-shown.json`, per chat, kept seven days), the turns of the chat that asks are left out under every id it has, and a session or a turn another section of the same preflight names is not given again;
+- only for the person's own prompt, and only from what a person wrote: a notice, another agent's message and the rest of a long message are no requests.
+
+`ax intel asked "<prompt>"` and `ax_intel action=asked` give the same for a prompt.
 
 ## Measured by
 
@@ -88,14 +106,16 @@ By the rule `measure-on-real-sessions`, on a copy of the owner's stores (the rec
 - a task on a subject old sessions worked on and the last two weeks did not: does the new chat get any earlier work on it, the session that worked on it most, the session it was last worked on in;
 - four prompts in one new chat: does each later prompt add something not given before;
 - real prompts of real sessions, each asked by a new chat at its own moment with the stores cut and the clock set there: how often an old session is named, and whether it changed a file the real session went on to change;
+- the first prompt of every recorded chat since 2026-10-15 (99), asked the same way: every line the topical sections give is judged by reading, related to what the prompt asks or not;
 - no regression of the session replays T3 and T4 of the feature-handoff spec, and the time a preflight takes.
 
 Two sets each: one looked at while building, one held out.
 
 ## Not in this spec
 
-- A subject that is no name ("maak de sidebar smaller") gets nothing: an everyday word finds too much that is unrelated.
-- The recent-work sections (`where_you_left_off`, `earlier_work`) still read the kept turns alone: 2,419 of the 2,788 registered turns of the project are not in the turns file. Only the subject's history and the period's digest read the registry.
+- A subject that is no name ("maak de sidebar smaller") is no subject: an everyday word finds too much that is unrelated. Such a task gets the section `asked_before` when another chat asked something that reads like it. A rule that takes a plain word as a subject (rare, asked for twice, a session of three turns) was tried on 32 first prompts: it took a word of 12 of them, and about 2 of those were what the prompt was about. Not built.
+- The sections `where_you_left_off` and `earlier_work` read the turns file, which starts on 2026-12-12. The preflight's block `<ax_recent_work>` already gives the latest requests of the project's other chats from the registry, for the last two days. Of the 789 requests of the last 14 days of the copy, 31 (4%) are in the registry alone, all from 10 to 14 December. Nothing was built for it.
+- A stricter rule for which sessions are on a subject (only the ones in which the person asked for it, or that changed files of that name). It halved the unrelated lines and lost a related line for 5 of 16 first prompts. Not built (see the evidence).
 - A plain word that only the recorded chats know as a name.
 - A chat's files. The registry keeps what was said, not what was changed.
 - A digest for `ax_history` itself: the tool still lists every request, a page at a time.
@@ -107,3 +127,5 @@ Two sets each: one looked at while building, one held out.
 2. **How long a chat keeps its subject.** Built: three later prompts within two hours.
 3. **Room.** Built: 1,800 characters a page on top of the other sections.
 4. **Chats of other agents in the section.** Built: every recorded chat of the project counts, whichever agent it was (Cursor, Copilot, Claude). They are named by the id the registry gives them.
+5. **The bar of `asked_before`.** Built: 0.5, which gives the section to about one first prompt in twelve with nine related requests in ten. At 0.4 it is there for twice as many prompts and half of what it gives is related.
+6. **The size of the default tool catalogue.** The texts this work added to `ax_preflight`, `ax_session` and `ax_history` put it over its ceiling of 24,500 characters. They were cut to 454 characters over what main has, and the ceiling in `catalog_payload_size.rs` was raised to 24,950. The other way is to cut 454 characters elsewhere.

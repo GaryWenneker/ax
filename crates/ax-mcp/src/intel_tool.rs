@@ -961,6 +961,42 @@ pub async fn intel_call(
                 .unwrap_or_default();
             Ok(json!({ "text": block, "block": block, "subject": subject, "history": history }))
         }
+        "asked" => {
+            // What the person asked before in other chats that reads like a prompt.
+            let prompt = text(params, "prompt");
+            if prompt.trim().is_empty() {
+                return Err("give prompt: the request to find earlier requests like".into());
+            }
+            let Some(pool) = pool else {
+                return Err("asked needs the project's memory database".into());
+            };
+            let found = crate::tools::asked_before(
+                pool,
+                root,
+                &prompt,
+                "",
+                ax_memory::intel::now_ms(),
+                &[],
+                &Default::default(),
+                "",
+            )
+            .await;
+            let Some((items, _)) = found else {
+                return Ok(json!({
+                    "text": "This prompt gives nothing to look for: it is a reply, or fewer than three of its words are in the kept turns (function words and words most turns hold are not counted).",
+                    "asked": [],
+                }));
+            };
+            if items.is_empty() {
+                return Ok(json!({
+                    "text": "No request of another chat reads like this prompt: none shares two words with it that are enough of both.",
+                    "asked": [],
+                }));
+            }
+            let block =
+                ax_memory::asked::format_asked(&items, ax_memory::asked::ASKED_BUDGET_CHARS);
+            Ok(json!({ "text": block, "block": block, "asked": items }))
+        }
         "estimate" => {
             // What the features most like a plan took. Counts, not a forecast.
             let plan = text(params, "prompt");

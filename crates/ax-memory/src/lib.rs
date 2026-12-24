@@ -7,6 +7,7 @@ pub mod access;
 pub mod act_r;
 pub mod anchors;
 pub mod artifacts;
+pub mod asked;
 pub mod backfill;
 pub mod backup;
 pub mod bench;

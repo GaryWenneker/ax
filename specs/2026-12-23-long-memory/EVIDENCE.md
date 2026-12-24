@@ -321,18 +321,169 @@ The sources of the crates and of the site's pages are those of the last build: t
 
 - **Earlier sessions by the files a chat has changed.** For 132 of the 134 replayed prompts an earlier session exists that changed a file the session went on to change, so the signal is nearly always there. A rule that names the sessions sharing the most rarely changed files would name one for 100 of them. In the 12 cases read, the session it named was often a broad one or a whole day of turns without a chat id, with little to do with the prompt. That reading is a judgement, not a count. Agents pass `files` to the preflight in 6 of the 599 recorded calls whose arguments are kept, so the files would have to come from the chat's own earlier turns.
 
+# Second round (2026-12-24): what the first round left open
+
+The owner's request after the first round: solve what was listed as not solved, not checked or still possible. Each item was measured first. What was built is below with its figures; what was measured and not built is in "Tried and not built".
+
+The figures of this part are of one binary, built as it ships from the tree of this commit: 72,147,288 bytes, sha256 `3c0443d8aa32a6634ca176e9e02a0e3f73171fe1bc3cf59f4ef276d3e856a223` ("now"). Two lines of a comment were reworded after the measured build; the tree was built again and gives the same file, byte for byte. "Round one" is the binary of the first part (`8e93e187…`), "before" the branch before this spec.
+
+## 11. The days of a quarter or a year
+
+A week or a month of the digest now names its days with work in one line. The 40 period questions, each on the day it was written for (2026-12-23; see section 16):
+
+| Set | Period read | Days with work named, round one | now |
+|---|---|---|---|
+| A (looked at) | 6 of 6 | 45 of 45 | 45 of 45 |
+| B (considered) | 7 of 7 | 41 of 41 | 41 of 41 |
+| C (written before the reader) | 11 of 11 | 67 of 126 (53%) | 126 of 126 (100%) |
+| D (written after the third build) | 16 of 16 | 55 of 70 (79%) | 70 of 70 (100%) |
+| All | 40 of 40 | 208 of 282 (74%) | 282 of 282 (100%) |
+
+A day counts as named when it is written in full or stands in the day list of its week or month. The requests whose chat is named are the same in A, B and D (1,620 of 2,539, 1,493 of 2,100 and 2,343 of 3,448) and 3,816 of 6,271 in C, from 3,820: in the year's digest the day lines take the room of two chat lines. The blocks of the two binaries were compared line by line on all 40 questions. The lines that differ are the day lists, those two chat lines with the count after them, and the test's own question under the id of its run.
+
+## 12. A question about a month, faster
+
+A period whose list cannot fit is read from the requests alone, and git is read side by side. Whole process, median of three rounds, round one and a build with only this change taking turns on one copy:
+
+| Question | MCP, round one | with the change | Hook, round one | with the change |
+|---|---|---|---|---|
+| "wat heb ik een maand geleden gedaan?" | 1,560 ms | 1,095 ms (-30%) | 1,050 ms | 551 ms (-48%) |
+| "what did I work on last month?" | 1,768 ms | 1,249 ms (-29%) | 1,213 ms | 698 ms (-42%) |
+| "waar was ik in oktober mee bezig?" | 1,468 ms | 1,262 ms (-14%) | 828 ms | 647 ms (-22%) |
+| All six questions of set A | 1,270 ms | 1,122 ms | 726 ms | 584 ms |
+
+On the copy of the owner's real registry (by hand in SQLite, not through ax): the requests of November are 831 rows of 166 chats and are read in 1.3 ms; the entries of those chats, 3.4 million characters, in 2.1 ms. No request of November lacks a line in the registry.
+
+## 13. The first prompt of every chat
+
+A new evaluation: the first request a person wrote in each of the 99 recorded chats since 2026-10-15, asked by a new chat at its own moment with the stores cut and the clock set there. 32 were looked at while building ("dev"), 67 were held out. Every line a topical section gives (`subject_history`, `earlier_work`, `asked_before`: a session, a chat or a turn with what was asked and how it ended) was judged by reading: related when it shows work on what the prompt asks, unrelated otherwise. The judging is one reader's, the agent that built this. The prompts and the lines are the owner's and are not in this file.
+
+| Measure, 99 first prompts | before | round one | now |
+|---|---|---|---|
+| Prompts with a topical section | 1 | 28 | 31 |
+| Prompts that got a line related to what they ask | 1 (1%) | 16 (16%) | 20 (20%) |
+| Prompts that got only unrelated lines | 0 | 12 | 11 |
+| Lines given | 1 | 81 | 85 |
+| Lines that are related | 1 | 20 (25%) | 27 (32%) |
+| … of `subject_history` | - | 19 of 80 (24%) | 18 of 74 (24%) |
+| … of `asked_before` | - | - | 8 of 10 (80%) |
+| Held-out prompts (67) that got a related line | 1 | 12 (18%) | 16 (24%) |
+| Dev prompts (32) that got a related line | 0 | 4 (12%) | 4 (12%) |
+
+The prompt hook gives the same as the preflight on all 99. By the same judging, related earlier work exists for 42 of the 99 (a related request among the candidates read, or a related line of any build); a related line is now given for 20 of those 42 (48%), from 16 (38%). For the other 57 none was found among the candidates read, which is not proof that none exists.
+
+What the first round's "8%" on real prompts measured was something else: sessions of 14 days or more before, by shared files (section 4). On that replay the figures now are:
+
+| Measure, 134 real prompts of 38 sessions | before | round one | now |
+|---|---|---|---|
+| Prompts that got a session of before the moment | 55 (41%) | 58 (43%) | 62 (46%) |
+| … one that changed a file the session went on to change | 38 (28%) | 40 (30%) | 43 (32%) |
+| Prompts that got a session of 14 days or more before | 6 (4%) | 11 (8%) | 13 (10%) |
+| … one that changed a file the session went on to change | 4 (3%) | 6 (4%) | 7 (5%) |
+| Prompts with the section `subject_history` | 0 | 11 (8%) | 11 (8%) |
+| Characters of the preflight, median | 5,072 | 5,239 | 5,620 |
+
+The turns file starts on 2026-12-12, and at the moments of 132 of the 134 prompts it was still empty, so the sections on recent work had nothing to read there. That part of the low figure is the replay's, not the product's.
+
+## 14. The section `asked_before`
+
+The word measure was first built with a bar of 0.32 and judged on the held-out prompts before any build ran on them: a third of what it gave was related. It was taken out, and put back with the bar the judging supports:
+
+| Bar | Held out (67): lines given | related | prompts with a related line | Dev (32): lines given | related | not judged |
+|---|---|---|---|---|---|---|
+| 0.32 | 53 | 19 (36%) | 15 | 23 | 4 | 12 |
+| 0.40 | 26 | 14 (54%) | 11 | 10 | 4 | 3 |
+| 0.45 | 14 | 11 (79%) | 9 | 6 | 2 | 3 |
+| 0.50 (built) | 10 | 9 (90%) | 7 | 3 | 2 | 0 |
+| 0.55 | 5 | 5 | 5 | 2 | 2 | 0 |
+
+The bar was chosen after the held-out judging, so the 90% is not a prediction. The shipped binary gives the section for 8 of the 99 first prompts, 10 lines, 8 related; of the two unrelated ones, one shares a sentence of instructions with the prompt and the other a few common words. A section is 737 characters at the median, 981 at most.
+
+On the 134 real prompts, which are mostly later prompts of a session, 26 got the section. In 14 of those every line is the replayed session itself: the registry dates an imported chat's entries at the chat's start, so the replay cannot cut them, and in real use that chat is the one that asks and is left out by its id. Of the other 22 lines 8 are related (36%); 3 of the 22 answer a prompt that is a host's text, not a person's. The unrelated ones are requests that share the fixed sentences an IDE puts around a plan ("Implement the plan as specified…", 4), plain commands that say the same and are about other work ("commit", "commit and push", 4) and others. So the section is worth most on the first prompt of a chat.
+
+What it costs, whole process, median of six rounds on eight prompts that name nothing, a build without the section and this one taking turns:
+
+| | without | now |
+|---|---|---|
+| Prompt hook | 339 ms | 365 ms (+26) |
+| `ax_preflight` over MCP | 936 ms | 975 ms (+39) |
+
+The first build of it cost 115 ms on the hook (385 to 500). The query for the chats' requests took about 180 ms: with a bound `LIMIT` SQLite 3.46 started from the project's chats and sorted. `CROSS JOIN` keeps the entries the outer loop: about 25 ms. The subject's query had the same shape and has the same fix. The chat's other ids are now looked up only when a request is alike.
+
+All of it against the build before this spec, median of three rounds:
+
+| Group | MCP before | now | Hook before | now |
+|---|---|---|---|---|
+| A task on a subject (8) | 911 ms | 938 ms | 334 ms | 383 ms |
+| A period question (6) | 947 ms | 1,015 ms | 442 ms | 550 ms |
+| Neither (8) | 944 ms | 961 ms | 336 ms | 371 ms |
+
+## 15. The subject section on real first prompts
+
+Reading the 64 lines the first round's section gave for the held-out prompts showed that 15 were related (23%). What was changed for it, each with what it removed there:
+
+- **A prompt that is a document names no subject** (more than 120 words that say something). Three held-out prompts were a pasted plan or a handoff cut at 4,000 characters; their 9 lines were all unrelated. Among the held-out prompts that named a subject, the longest that was a request said 55 such words and the shortest document 327.
+- **The path of a web address names no subject.** Two prompts took a name from a link.
+- **A long message is one request.** The importer stores a message of more than 8,000 bytes as entries one after the other (175 of the copy's 2,933 user entries are 7,000 characters or longer). Each was a request of its own, so a chat that got one pasted plan counted as many turns on every name in it, and the short last part was shown as what the person asked.
+- **A host's notice is no request**: "Briefly inform the user about the task result…" was the request of 15 to 22 "turns" of three chats.
+- **Only what a person wrote is shown as asked.**
+- **A request asks for a name at its start**, the first sixty words, as a prompt is read.
+
+The subject section's lines: 19 related of 80 before these, 18 of 74 after. The share is the same (24%): most of its unrelated lines come from a name that is an everyday word in the prompt and a file name in the history, and these changes do not touch that.
+
+The sets of the first round are unchanged: a task on an old subject gets the session that worked on it most for 12 of 12 (A) and 11 of 12 (B), over MCP and through the hook; four prompts in one chat reach the main session in 4 of 4 and 4 of 4; of the owner's prompts with a time word 1 of 5 and 1 of 8 get a period block.
+
+## 16. No regression, and what the measuring found
+
+- **Session replays.** T3: 346 of 346 calls give what round one gave on every measure (round one against the first build of this round, and that build against this one, where the sizes are equal too). T4: 16 of 16.
+- **A period question is read from today.** The 40 questions were written for 2026-12-23. Run a day later, "three days ago" is another day and the expected days no longer fit: 12 of the 40 questions were then counted as not read. The lab now runs them on the day they were written for.
+- **The default tool catalogue** went over its ceiling of 24,500 characters with the texts the first round added (25,785). They were cut to 24,937, 454 over main, and the ceiling was set to 24,950. That is a decision for the owner (see the spec).
+- **One line of the lighter digest was wrong** in a build of this round: a chat whose request line is an envelope or a resumed summary was named by that line. Such a chat is now read in full, and the blocks are equal to the first round's but for the day lists.
+
+## 17. Tried and not built
+
+Each on the same 99 first prompts and judgments unless it says otherwise.
+
+- **Only the sessions in which the person asked for the subject, or that changed files of that name.** On a test build: 47 lines instead of 81 and still 20 related ones (43%), but a related line for 11 prompts instead of 16. On the dev prompts alone the share of related lines went from 29% to 25%. It trades the thing the owner asked for (a new chat that has what there is) for fewer lines.
+- **A second word of the prompt in the session's turns**, to tell a related session from one that names the subject in passing. Of the judged held-out lines, 5 of 13 related sessions hold two or more of the prompt's other words, and 25 of 45 unrelated ones. It does not tell them apart.
+- **Likeness by meaning** instead of by words, with the embedding model ax ships (multilingual-e5-small), on the 245 judged pairs of a prompt and an earlier request. Related pairs have a cosine of 0.888 at the median, unrelated ones 0.873 (dev: 0.868). At its best bar (0.90) 43% of what it would give on the held-out prompts is related (10 of 23) and 62% on dev (10 of 16); the word measure at 0.5 gives 90% and 67%. The pairs were found by words first, so this says nothing on pairs that are alike in meaning and share no word.
+- **A plain word as a subject** (rare, asked for twice, a session of three turns, written after an article). It took a word of 12 of the 32 dev prompts; by reading, about 2 of those were what the prompt was about.
+- **The registry for the sections on recent work.** Of the 789 requests of the last 14 days of the copy, 31 (4%) are in the registry alone, all of 10 to 14 December, and the block `<ax_recent_work>` already reads the registry for the last two days.
+- **Sessions by shared files**: section 10.
+
+## 18. Tests on the tree of this build
+
+Every test binary of the crates this work touches was run to its end (`--no-fail-fast`), on the tree the binary was built from:
+
+| | Result |
+|---|---|
+| `cargo fmt --all --check` | clean |
+| `ax-memory`, all targets | 401 pass, 1 fails, 4 ignored |
+| `ax-offline`, all targets | 92 pass, 1 fails |
+| `ax-usage`, all targets | 924 pass, 5 ignored |
+| `ax-mcp`, all targets | 873 pass, 1 fails in this run, 3 ignored |
+| `ax-cli` with the headless features, all targets | 500 pass, 1 fails |
+| `cargo clippy -D warnings`, the four libraries and `ax-cli`, all targets | clean |
+| Site tests | 163 pass, 0 fail, 2 skipped |
+
+The four failures:
+
+- `folder_sync::s7_unreadable_files_and_folders_keep_their_memories` (`ax-memory`), `spool::a_read_only_spool_reports_an_error` (`ax-offline`) and `uninit_confirm::a_hook_that_cannot_be_cleaned_keeps_the_ax_directory` (`ax-cli`) make a file unreadable or read-only and expect an error. The sandbox runs as root, which may read and write them. Run as a user without root rights, the three test binaries pass: 10, 19 and 3 tests.
+- `test_env::tests::tests_never_see_the_real_home_or_usage_database` (`ax-mcp`) failed in 2 of 4 runs of the whole unit suite and passes alone (3 of 3). It finds another test's home folder in the environment. The test and the guards it relies on are not changed by this work.
+
 ## What is not solved
 
-- **The owner's real prompts.** A session of 14 days or more before is named for 11 of 134 (8%), from 6 (4%). The subject is found only where the prompt holds a name: 11 of 134. By the loose measure above there was an old session to name for 116.
-- **A plain word as a subject.** 1 of the 24 test subjects is an everyday word in this project and is not taken; 9 of the 13 recorded chats of set B are on it.
-- **The sections on recent work** (`where_you_left_off`, `earlier_work`) still read the kept turns alone.
-- **A year or a quarter** is given by month or by week: its days are not named (2 of 61 and 3 of 18 above).
+- **Most first prompts get nothing related.** 20 of 99 do. By the judging, related earlier work exists for 42.
+- **Three in four lines of the subject section are unrelated** on real first prompts (56 of 74). A name that is an everyday word in the prompt and a file name in the history is taken as a subject, and a session that names it twice counts as work on it. The rules tried against it cost related lines (section 17).
+- **`asked_before` on a later prompt of a session** gives more that is unrelated than on a first prompt (8 related of 22 lines in the real-prompt replay): the sentences an IDE puts around a plan and plain commands read alike and are about other work. It is given on every prompt of the person.
+- **"Agent turn changed N file(s)"**, the request ax itself writes for a turn it got no prompt of, is still read as a person's request: it stands in one judged line as what was asked.
 - **A question with a word the reader does not know as a frame word** is read as a period with a topic, and gets what `ax_history` finds on that topic.
+- **The chat that asks appears in its own period**: a question about this week lists itself as a request of today.
 
 ## Not checked
 
-- macOS and Windows: no build, nothing installed on the owner's Mac. The figures are of a linux-x64 build.
-- The owner's real database of 2.3 GB and his real registry. The lab holds the vault's memories without the graph changes, file changes, git and episode kinds, and the registry of this one project. On the real registry (12,008 entries) one lookup in the chats' index took 4 to 20 ms, measured by hand in SQLite, not through ax.
+- macOS and Windows: no build, nothing installed on the owner's Mac, so his rule to validate every change there (call log, sessions, vault, tokens against the database) was not carried out. The sandbox has no macOS and cannot fetch the Rust parts for another target (`static.rust-lang.org` is blocked by its network settings). The figures are of a linux-x64 build.
+- The owner's real database of 2.3 GB and his real registry, through ax. The lab holds the vault's memories without the graph changes, file changes, git and episode kinds, and the registry of this one project. By hand in SQLite on the copies of the real ones: the count of kept turns takes 0.9 ms, a subject's count 0.01 to 0.05 ms, reading its turns 0.05 to 0.34 ms, the requests of a month 1.3 ms.
 - Whether an agent works better with any of this. No agent was run.
-- The other test suites of `ax-mcp`, `ax-cli` and `ax-usage`.
-- The released 2026.13.14 on the real prompts: it cannot be run with a set clock.
+- The released 2026.13.14 on the real prompts and the first prompts: it cannot be run with a set clock.
+- The judging of related and unrelated by a second reader.

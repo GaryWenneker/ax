@@ -5616,6 +5616,13 @@ pub enum IntelCommands {
         #[arg(long, help = "Read the prompt from stdin")]
         stdin: bool,
     },
+    /// What you asked before in other chats that reads like a prompt, from every kept turn and recorded chat
+    Asked {
+        #[arg(help = "The prompt (or --stdin)")]
+        prompt: Option<String>,
+        #[arg(long, help = "Read the prompt from stdin")]
+        stdin: bool,
+    },
     /// What the features most like a plan took: counts, no forecast
     Estimate {
         #[arg(help = "The text of the plan (or --stdin)")]

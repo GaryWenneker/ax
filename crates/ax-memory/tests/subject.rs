@@ -461,6 +461,74 @@ async fn a_session_the_preflight_already_names_is_not_given_twice() {
 
 /// A chat of the session registry on the subject, as the caller hands it in:
 /// its requests that hold the subject, each with how its answer ended.
+/// A person asks for a subject at the start of a request. A name further
+/// down a pasted plan is one of many, and a notice of the host is not what a
+/// person asked: neither is shown as what was asked.
+#[tokio::test]
+async fn a_request_asks_for_a_subject_at_its_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open_db(dir.path()).await;
+    history(&db).await;
+    // One turn that pasted a plan of many steps; Obsidian is named far down.
+    let mut plan = String::from("make a plan for the admin from this:\n");
+    for step in 0..70 {
+        plan.push_str(&format!(
+            "Step {step}: move the list one column to the left.\n"
+        ));
+    }
+    plan.push_str("Later: read the obsidian vault too.");
+    turn(
+        &db,
+        "turn-paste",
+        "sess-paste",
+        START + 70 * DAY,
+        &plan,
+        &["crates/ax-admin/src/list.rs"],
+        "The plan has seventy steps.",
+    )
+    .await;
+    // A session a notice started; the person names the plugin in its second turn.
+    turn(
+        &db,
+        "turn-sync-0",
+        "sess-sync",
+        START + 75 * DAY,
+        "<task-notification><task-id>t1</task-id><summary>obsidian build</summary></task-notification>",
+        &["obsidian/getax/src/sync.ts"],
+        "",
+    )
+    .await;
+    turn(
+        &db,
+        "turn-sync-1",
+        "sess-sync",
+        START + 75 * DAY + 60_000,
+        "sync the obsidian notes every hour",
+        &["obsidian/getax/src/sync.ts"],
+        "The sync runs every hour.",
+    )
+    .await;
+    let history = history_of(db.pool(), &["obsidian".to_string()], "")
+        .await
+        .unwrap()
+        .unwrap();
+    let keys: Vec<&str> = history.sessions.iter().map(|s| s.key.as_str()).collect();
+    // The pasted plan is a mention, with the commit that lists a file of it.
+    assert_eq!(keys, ["sess-sync", "sess-plan", "sess-vault"]);
+    assert_eq!(history.mentions, 2);
+    let sync = &history.sessions[0];
+    assert!(!sync.turns[0].asked && sync.turns[1].asked, "{sync:#?}");
+    let (page, _) = format_page(&history, &Default::default(), &|_| false, 2_400).unwrap();
+    assert!(!page.contains("sess-paste"), "{page}");
+    assert!(!page.contains("task-notification"), "{page}");
+    assert!(
+        page.contains(
+            "session sess-sync, 2 turn(s) on it. Asked: \"sync the obsidian notes every hour\""
+        ),
+        "{page}"
+    );
+}
+
 fn recorded_chat(id: &str, at: i64, turns: &[(&str, &str, bool)]) -> SubjectSession {
     SubjectSession {
         key: id.into(),

@@ -155,11 +155,12 @@ impl TurnDigest {
 }
 
 /// A notification from before turns recorded who sent them: the fixed openings
-/// a host gives a finished background command, a finished agent and an
-/// approval of one command.
+/// a host gives a finished background command or task, a finished agent and
+/// an approval of one command.
 pub fn is_unlabelled_notification(request: &str) -> bool {
     let r = request.trim_start();
     r.starts_with("Background command \"")
+        || r.starts_with("Briefly inform the user about the task result")
         || r.starts_with("[Subagent hand-back]")
         || r.starts_with("Permission granted for this exact command")
         || (r.starts_with("Agent \"")

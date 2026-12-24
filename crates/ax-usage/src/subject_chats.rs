@@ -42,10 +42,27 @@ const SAME_SHORT_MS: i64 = 3 * 60 * 1000;
 const REQUEST_CHARS: usize = 600;
 const ANSWER_CHARS: usize = 900;
 
+/// Requests that are read to find the ones like a prompt, the newest first.
+const MAX_LIKE_REQUESTS: i64 = 300;
+/// Characters of a request that are read for how alike it is.
+const LIKE_CHARS: usize = 1_200;
+
 /// The registry of one project, to read its chats on a subject.
 pub struct ChatSubjects {
     pool: SqlitePool,
     project: String,
+}
+
+/// A request a person wrote in a recorded chat ([`ChatSubjects::requests_with`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatRequest {
+    /// The chat's id in the registry.
+    pub session: String,
+    pub conversation: String,
+    /// The entry of the request.
+    pub entry: i64,
+    pub request: String,
+    pub at_ms: i64,
 }
 
 /// One chat entry that holds a subject.
@@ -117,9 +134,9 @@ fn tail(text: &str, max: usize) -> String {
     text.chars().skip(count - max).collect()
 }
 
-/// What a person asked in a user entry, and whether a person wrote it: a
-/// summary, a relay between agents or a notification is no ask.
-fn request_of(body: &str) -> (String, bool) {
+/// What a user entry says, and whether a person wrote it: a summary, a
+/// relay between agents or a notification is no ask.
+fn spoken(body: &str) -> (String, bool) {
     let unwrapped = crate::envelope::unwrap(body);
     let text = if unwrapped.text.trim().is_empty() {
         crate::work_overview::request_text(body)
@@ -129,8 +146,28 @@ fn request_of(body: &str) -> (String, bool) {
     let text = crate::session_registry::spoken_text(&text);
     let ask =
         unwrapped.human && !text.trim().is_empty() && !crate::topic_search::is_context_entry(&text);
+    (text, ask)
+}
+
+/// What a person asked in a user entry, and whether a person wrote it.
+fn request_of(body: &str) -> (String, bool) {
+    let (text, ask) = spoken(body);
     (head(&text, REQUEST_CHARS), ask)
 }
+
+/// What a person asked in a user entry, and whether they ask for `subject`
+/// there ([`ax_memory::subject::asks_for`]): an entry that holds the name
+/// further down asks for something else.
+fn request_for(body: &str, subject: &[String]) -> (String, bool) {
+    let (text, ask) = spoken(body);
+    let asks = ask && ax_memory::subject::asks_for(&text, subject);
+    (head(&text, REQUEST_CHARS), asks)
+}
+
+/// Bytes of an entry that make the entry after it its continuation: the
+/// importer cuts a message at the store's limit of 8,000 bytes, on a
+/// character, and writes the rest as the next entry of the same kind.
+const FULL_ENTRY_BYTES: i64 = 7_997;
 
 /// The start of a request as lower-case words, to know one prompt under two ids.
 fn prompt_key(text: &str) -> String {
@@ -205,10 +242,14 @@ impl ChatSubjects {
         let Some(matcher) = fts_names(phrase) else {
             return Vec::new();
         };
+        // CROSS JOIN keeps the entries the outer loop, found by the index's
+        // hits from the newest down. With a bound LIMIT the planner otherwise
+        // starts from the project's chats and sorts: 180 ms where this takes
+        // 24 (the lab's registry, 8,598 entries; 2026-12-24).
         let rows: Vec<EntryColumns> = sqlx::query_as(
             "SELECT e.id, s.session, e.conversation_id, e.kind, e.body, e.created_at
              FROM ax_durable_entry e
-             JOIN ax_durable_scope s ON s.conversation = e.conversation_id
+             CROSS JOIN ax_durable_scope s ON s.conversation = e.conversation_id
              WHERE e.kind IN ('user', 'assistant') AND s.project = ?1
                AND e.id IN (SELECT rowid FROM ax_durable_entry_fts WHERE ax_durable_entry_fts MATCH ?2)
              ORDER BY e.id DESC LIMIT ?3",
@@ -408,16 +449,31 @@ impl ChatSubjects {
             let Some(conversation) = entries.first().map(|e| e.conversation.clone()) else {
                 continue;
             };
-            // The chat's requests, to know which one an answer answered.
-            let requests: Vec<(i64, String, i64)> = sqlx::query_as(
-                "SELECT id, substr(body, 1, 6000), created_at FROM ax_durable_entry
-                 WHERE conversation_id = ?1 AND kind = 'user' ORDER BY id LIMIT ?2",
+            // The chat's requests, to know which one an answer answered. A
+            // long message is stored as entries one after the other: the
+            // first is the request, the others are the rest of it. Each of
+            // those was a request of its own, so the end of a pasted plan
+            // was what the person "asked" (first prompts, 2026-12-23).
+            let user_entries: Vec<(i64, String, i64, bool)> = sqlx::query_as(
+                "SELECT e.id, substr(e.body, 1, 6000), e.created_at,
+                        COALESCE((SELECT p.kind = 'user' AND length(CAST(p.body AS BLOB)) >= ?3
+                                  FROM ax_durable_entry p
+                                  WHERE p.conversation_id = e.conversation_id AND p.id < e.id
+                                  ORDER BY p.id DESC LIMIT 1), 0)
+                 FROM ax_durable_entry e
+                 WHERE e.conversation_id = ?1 AND e.kind = 'user' ORDER BY e.id LIMIT ?2",
             )
             .bind(&conversation)
             .bind(MAX_REQUESTS)
+            .bind(FULL_ENTRY_BYTES)
             .fetch_all(&self.pool)
             .await
             .unwrap_or_default();
+            let requests: Vec<(i64, String, i64)> = user_entries
+                .into_iter()
+                .filter(|(_, _, _, continues)| !continues)
+                .map(|(id, body, at, _)| (id, body, at))
+                .collect();
             let began = requests
                 .iter()
                 .map(|(_, body, _)| request_of(body))
@@ -429,8 +485,8 @@ impl ChatSubjects {
             // own last answer is not looked up below.
             let mut naming: HashMap<i64, String> = HashMap::new();
             for entry in &entries {
-                if entry.user {
-                    let (request, asked) = request_of(&entry.body);
+                if entry.user && requests.iter().any(|(id, _, _)| *id == entry.id) {
+                    let (request, asked) = request_for(&entry.body, subject);
                     let turn = turns.entry(entry.id).or_insert_with(|| SubjectTurn {
                         id: format!("{session}#{}", entry.id),
                         at_ms: entry.at_ms,
@@ -443,7 +499,8 @@ impl ChatSubjects {
                     turn.asked = asked;
                     continue;
                 }
-                // An answer belongs to the request before it.
+                // An answer belongs to the request before it, and so does
+                // the rest of a long message.
                 let Some((id, body, at)) = requests.iter().rev().find(|(id, _, _)| *id < entry.id)
                 else {
                     continue;
@@ -456,7 +513,9 @@ impl ChatSubjects {
                     files: Vec::new(),
                     asked: false,
                 });
-                naming.insert(*id, tail(&entry.body, ANSWER_CHARS));
+                if !entry.user {
+                    naming.insert(*id, tail(&entry.body, ANSWER_CHARS));
+                }
             }
             // How each turn ended: the last answer before the next request,
             // whether or not it names the subject (an agent says more than
@@ -505,6 +564,81 @@ impl ChatSubjects {
             });
         }
         out
+    }
+    /// The requests a person wrote in the project's chats that hold a word
+    /// starting with one of `words`, the newest first, without `own`, the chat
+    /// that asks under each of its ids. For [`ax_memory::asked`]: it weighs
+    /// how alike each is to the prompt. The index finds a word wherever it
+    /// stands in another; the caller reads the request. The rest of a long
+    /// message is no request of its own.
+    pub async fn requests_with(&self, words: &[String], own: &[String]) -> Vec<ChatRequest> {
+        let is_own = |session: &str| {
+            own.iter()
+                .any(|id| id == session || bare_id(id) == bare_id(session))
+        };
+        let matcher = words
+            .iter()
+            .map(|w| w.replace('"', ""))
+            .filter(|w| w.chars().count() >= 3)
+            .map(|w| format!("\"{w}\""))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        if matcher.is_empty() {
+            return Vec::new();
+        }
+        // CROSS JOIN: see `entries_with`.
+        let rows: Vec<(i64, String, String, String, i64)> = sqlx::query_as(
+            "SELECT e.id, s.session, e.conversation_id, substr(e.body, 1, 2000), e.created_at
+             FROM ax_durable_entry e
+             CROSS JOIN ax_durable_scope s ON s.conversation = e.conversation_id
+             WHERE e.kind = 'user' AND s.project = ?1
+               AND e.id IN (SELECT rowid FROM ax_durable_entry_fts WHERE ax_durable_entry_fts MATCH ?2)
+               AND NOT COALESCE((SELECT p.kind = 'user' AND length(CAST(p.body AS BLOB)) >= ?4
+                                 FROM ax_durable_entry p
+                                 WHERE p.conversation_id = e.conversation_id AND p.id < e.id
+                                 ORDER BY p.id DESC LIMIT 1), 0)
+             ORDER BY e.id DESC LIMIT ?3",
+        )
+        .bind(&self.project)
+        .bind(matcher)
+        .bind(MAX_LIKE_REQUESTS)
+        .bind(FULL_ENTRY_BYTES)
+        .fetch_all(&self.pool)
+        .await
+        .unwrap_or_default();
+        rows.into_iter()
+            .filter(|(_, session, _, _, _)| !is_own(session))
+            .filter_map(|(entry, session, conversation, body, at)| {
+                let (request, ask) = spoken(&body);
+                ask.then(|| ChatRequest {
+                    session,
+                    conversation,
+                    entry,
+                    request: head(&request, LIKE_CHARS),
+                    at_ms: at * 1000,
+                })
+            })
+            .collect()
+    }
+
+    /// How the turn of `request` ended: the end of the last answer before the
+    /// chat's next request. Empty when the chat holds no answer to it.
+    pub async fn answer_to(&self, request: &ChatRequest) -> String {
+        let answer: Option<String> = sqlx::query_scalar(
+            "SELECT substr(body, -?3) FROM ax_durable_entry
+             WHERE conversation_id = ?1 AND kind = 'assistant' AND id > ?2
+               AND id < COALESCE((SELECT min(id) FROM ax_durable_entry
+                                  WHERE conversation_id = ?1 AND kind = 'user' AND id > ?2),
+                                 9223372036854775807)
+             ORDER BY id DESC LIMIT 1",
+        )
+        .bind(&request.conversation)
+        .bind(request.entry)
+        .bind(ANSWER_CHARS as i64)
+        .fetch_optional(&self.pool)
+        .await
+        .unwrap_or_default();
+        answer.unwrap_or_default().trim().to_string()
     }
 }
 
@@ -559,6 +693,89 @@ mod tests {
             )
             .await;
         }
+    }
+
+    /// A long message is stored as entries one after the other, and a host
+    /// writes notices as user entries: neither is a request that asks for a
+    /// name it holds.
+    #[tokio::test]
+    async fn the_rest_of_a_long_message_and_a_notice_ask_for_nothing() {
+        let (_dir, chats) = registry().await;
+        let t0 = 1_760_000_000_000;
+        other_work(&chats, t0).await;
+        // A pasted plan of 8,300 bytes: the importer cuts it at 8,000.
+        let mut plan = String::from("Make a plan for the tills from this:\n");
+        while plan.len() < 8_000 {
+            plan.push_str("The till prints a receipt and opens the drawer.\n");
+        }
+        plan.truncate(8_000);
+        say(&chats, "plan", "user", &plan, t0 + DAY).await;
+        say(
+            &chats,
+            "plan",
+            "user",
+            "The drawer stays shut on a refund.\nLater: the label_printer gets a second size.",
+            t0 + DAY,
+        )
+        .await;
+        say(
+            &chats,
+            "plan",
+            "assistant",
+            "The plan has four steps. The first is the receipt.",
+            t0 + DAY + 60_000,
+        )
+        .await;
+        // A notice of the host that names it.
+        say(
+            &chats,
+            "plan",
+            "user",
+            "Briefly inform the user about the task result and perform any follow-up actions (if needed). Task: label_printer build",
+            t0 + DAY + 120_000,
+        )
+        .await;
+        say(
+            &chats,
+            "plan",
+            "assistant",
+            "The build of the driver passed.",
+            t0 + DAY + 180_000,
+        )
+        .await;
+        // A chat that asks for it.
+        say(
+            &chats,
+            "sizes",
+            "user",
+            "Make the label_printer print the price in two sizes",
+            t0 + 2 * DAY,
+        )
+        .await;
+        say(
+            &chats,
+            "sizes",
+            "assistant",
+            "Both sizes print.",
+            t0 + 2 * DAY + 60_000,
+        )
+        .await;
+
+        let found = chats.sessions_on(&["label printer".to_string()], &[]).await;
+        let plan = found
+            .iter()
+            .find(|c| c.key == "cur_plan")
+            .unwrap_or_else(|| panic!("{found:#?}"));
+        // The rest of the plan belongs to the request that began it; the
+        // notice is a turn the person did not ask.
+        assert_eq!(plan.turns.len(), 2, "{plan:#?}");
+        assert!(plan.turns[0]
+            .request
+            .starts_with("Make a plan for the tills from this:"));
+        assert!(plan.turns.iter().all(|t| !t.asked), "{plan:#?}");
+        assert_eq!(plan.began, "");
+        let sizes = found.iter().find(|c| c.key == "cur_sizes").unwrap();
+        assert!(sizes.worked());
     }
 
     #[tokio::test]
@@ -837,6 +1054,70 @@ mod tests {
             .is_empty());
         assert!(chats
             .subject_of(&names("ga verder met price_tags"))
+            .await
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_requests_with_a_word_are_read_with_how_their_turn_ended() {
+        let (_dir, chats) = registry().await;
+        let t0 = 1_780_000_000_000;
+        other_work(&chats, t0).await;
+        say(
+            &chats,
+            "tills",
+            "user",
+            "De kassabon mist de korting op de laatste regel",
+            t0 + DAY,
+        )
+        .await;
+        say(
+            &chats,
+            "tills",
+            "assistant",
+            "Ik kijk in de bon.",
+            t0 + DAY + 100,
+        )
+        .await;
+        say(
+            &chats,
+            "tills",
+            "assistant",
+            "De korting staat nu op elke regel van de kassabon.",
+            t0 + DAY + 200,
+        )
+        .await;
+        say(&chats, "tills", "user", "En op de pakbon?", t0 + DAY + 300).await;
+        say(
+            &chats,
+            "tills",
+            "assistant",
+            "Op de pakbon stond hij al.",
+            t0 + DAY + 400,
+        )
+        .await;
+        // A word is found at the start of its other forms too.
+        let found = chats.requests_with(&["kassabon".to_string()], &[]).await;
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].session, "cur_tills");
+        assert!(found[0].request.starts_with("De kassabon mist"));
+        // The end of the turn: the last answer before the next request.
+        assert_eq!(
+            chats.answer_to(&found[0]).await,
+            "De korting staat nu op elke regel van de kassabon."
+        );
+        let found = chats.requests_with(&["pakbon".to_string()], &[]).await;
+        assert_eq!(
+            chats.answer_to(&found[0]).await,
+            "Op de pakbon stond hij al."
+        );
+        // The chat that asks is left out; so is a word too short for the index.
+        assert!(chats
+            .requests_with(&["kassabon".to_string()], &["cur_tills".to_string()])
+            .await
+            .is_empty());
+        assert!(chats
+            .requests_with(&["de".to_string()], &[])
             .await
             .is_empty());
     }

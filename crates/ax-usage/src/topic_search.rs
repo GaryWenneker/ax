@@ -1060,6 +1060,7 @@ pub(crate) fn is_context_entry(text: &str) -> bool {
         || t.starts_with("<system-reminder>")
         || t.starts_with("Caveat:")
         || t.starts_with("[auto-continue]")
+        || ax_memory::intel::is_unlabelled_notification(t)
 }
 
 // ---------- Long messages: one item at a time ----------

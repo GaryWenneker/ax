@@ -202,11 +202,12 @@ All of it: ax_history query="csv export". A turn in full: ax_recall id=<turn>. A
 ```
 
 - **What a subject is.** A name, not an everyday word: a word or a run of words of the prompt that few kept turns hold (at most 3 in 100, at least two), that the history writes as a folder, a file name or an identifier (`obsidian/…`, `GraphView.tsx`, `spec_hierarchy`), and that one session worked on in three turns or more. Counting words is not enough: in a history with Dutch requests and English answers "sneller" is as rare as a feature's name.
+- **Not from a document or a link.** A prompt that is a pasted plan, a handoff or a log (more than 120 words that say something, fenced blocks not counted) holds names by the dozen and is about none of them: it names no subject. The path of a web address names none either.
 - **A name only the chats know.** When the kept turns know no name of the prompt, a name written as one (`label_printer`, `stock-sync`, `GraphView.tsx`) that fewer than two kept turns hold is looked up in the recorded chats by the same rule: few entries hold it, one chat has three or more of them, and a person asked about it. One joined by `-` or `.` must also be written there as a folder or a file name and have no part of one or two letters, because a hyphenated word ("follow-up", "in-progress") is no name. A name the kept turns hold and did not take as a subject is none in the chats either, and plain words are judged by the kept turns alone.
 - **How it may be written.** As the folder or file is (`headless-replication`, `spec_hierarchy`), or as words with a space (`headless replication`). A version or a date is no name.
-- **Which sessions.** The ones that worked on it: two turns or more hold it, or the person's request names it. First the session it was last worked on in (one that asked for it or spent three turns on it), then the one that worked on it most, then the others by how much. A turn that only lists one of its files is counted (`mention it in passing`) and not given.
-- **Recorded chats.** A chat of the registry that ax kept no turn of is a line `chat <id>`. The first page names one chat while kept sessions can fill the rest of it: a kept session says what was changed, a chat what was said. Its turns are its requests that hold the subject and the requests whose answer does, each with the end of the last answer before the next request. A chat the kept turns have too is given once, from the kept turns: by its id (the registry writes an imported chat as `cur_<id>`, `vsc_<id>` and so on), and turn by turn by the request both hold. A chat two importers read is one chat. Up to twelve chats are read for a subject, the ones with the most on it.
-- **What a session line says.** Its days, its id, how many of its turns are on the subject, the first request that names it, and the end of its last outcome: what is open is usually said there. `Turn:` is the id of that turn; a chat has none and is read by its own id. A session whose requests do not name the subject ("yes, rebuild") says what it began with instead: the first request it kept.
+- **Which sessions.** The ones that worked on it: two turns or more hold it, or the person asked for it. A person asks for it where a request of theirs names it in its first sixty words; the rest of a pasted plan, a notice of the host and another agent's message ask for nothing. First the session it was last worked on in (one that asked for it or spent three turns on it), then the one that worked on it most, then the others by how much. A turn that only lists one of its files is counted (`mention it in passing`) and not given.
+- **Recorded chats.** A chat of the registry that ax kept no turn of is a line `chat <id>`. The first page names one chat while kept sessions can fill the rest of it: a kept session says what was changed, a chat what was said. Its turns are its requests that hold the subject and the requests whose answer does, each with the end of the last answer before the next request. A chat the kept turns have too is given once, from the kept turns: by its id (the registry writes an imported chat as `cur_<id>`, `vsc_<id>` and so on), and turn by turn by the request both hold. A chat two importers read is one chat. Up to twelve chats are read for a subject, the ones with the most on it. A long message that an importer stored as several entries is one request, not one per entry.
+- **What a session line says.** Its days, its id, how many of its turns are on the subject, the first request that names it, and the end of its last outcome: what is open is usually said there. `Turn:` is the id of that turn; a chat has none and is read by its own id. A session whose requests do not name the subject ("yes, rebuild") says what it began with instead: the first request it kept. Only what a person wrote is shown as asked: a turn that a notice of the host started says `(no request of the person)`.
 - **Kept decisions.** Up to three decisions, fixes or notes of the Vault whose title or tags hold the subject.
 - **More with every prompt.** A chat gets every session and turn once. The first page names three sessions. The next page gives the turns of the sessions the chat has, newest first, five on a page, each with what was asked, how it ended and its files; the page after that names up to six more sessions in shorter lines, and so on. A follow-up that names nothing ("welke bestanden hadden we daarvoor aangepast?") is about the subject the chat named before, for three prompts and two hours; a prompt of thirty words or more stands on its own.
 - **Four pages, then a pointer.** A chat gets at most four pages of one subject by itself. After that one line says how many turns are left and that `ax_history query=…` lists them.
@@ -215,6 +216,28 @@ All of it: ax_history query="csv export". A turn in full: ax_recall id=<turn>. A
 - **Only the person's words.** A message from another agent or a finished background task names no subject.
 - **Room.** A page is at most 1,800 characters.
 - **By hand.** `ax intel subject "<prompt>"` (MCP: `ax_intel action=subject prompt=…`) gives the first page for a prompt, from the kept turns and the recorded chats, and says so when the prompt names no subject.
+
+### A task like an earlier request
+
+Most tasks name what they are about in everyday words ("de korting ontbreekt weer op de kassabon"), not by a name the history writes as a folder or a file. For those, `ax_preflight` and the prompt hook add the requests the person wrote before in other chats that read like the prompt, each with how its turn ended:
+
+![ax intel asked --help](/screenshots/cli-help-intel-asked.png)
+
+```text
+<ax_section name="asked_before">
+Asked before in other chats (the requests most like this prompt, from every kept turn and recorded chat):
+- 2026-10-02, session axs_6f0569a1: "De korting ontbreekt op de laatste regel van de kassabon". It ended: "…De korting staat nu op elke regel van de kassabon. Open: de pakbon heeft dezelfde fout.". Turn: turn-ec910202ef526760.
+A turn in full: ax_recall id=<turn>. A session: ax_history fromSession=<session>.
+</ax_section>
+```
+
+- **When a request is like the prompt.** The two share two words or more, endings off ("lijsten" is "lijst") and function words, web addresses and pasted blocks left out, and those words are enough of both: of the prompt, each word weighed by how rare it is in what was asked before, and of the request itself. The measure is the geometric mean of the two shares, and it must be 0.5 or more.
+- **Why the bar is that high.** Words alone tell little. Measured on the first prompts of real chats, each asked by a new chat at its own moment: a third of the requests found at 0.32 were about the same thing (19 of 53), half at 0.4 (14 of 26) and nine in ten at 0.5 (9 of 10). At 0.5 the section is there for about one first prompt in twelve.
+- **From both stores.** The kept turns and the chats of the session registry, the same as for a subject. Up to three requests, one per chat, the most alike first.
+- **Not twice.** A chat gets a request once. A session or a turn another section of the same preflight names is left out, and so are the turns of the chat that asks.
+- **Only the person's words.** A notice of the host, another agent's message and the rest of a long pasted message are no requests.
+- **Room.** At most 1,100 characters.
+- **By hand.** `ax intel asked "<prompt>"` (MCP: `ax_intel action=asked prompt=…`) gives the same for a prompt and says so when the prompt gives nothing to look for.
 
 ### A question about a period
 
@@ -237,7 +260,17 @@ A day in full: ax_history since=<YYYY-MM-DD> until=<YYYY-MM-DD>. A chat: ax_hist
 
 - **Every request when that fits.** A day or a quiet week is listed request by request, as `ax history` does.
 - **A longer period in short.** When that listing does not fit, every day with work is named with its counts and the chats that asked most, with their ids and what they were called. What does not fit on a day is counted (`+4 chat(s), 10 request(s)`), never dropped in silence. The branches merged in the period come first.
-- **By week or month.** A period with more days than fit is grouped by week (`week of 2026-11-16`), a longer one by month.
+- **By week or month.** A period with more days than fit is grouped by week (`week of 2026-11-16`), a longer one by month. Each week or month says which of its days had work, so every day of a quarter or a year is named too and can be asked for in full:
+
+  ```text
+  ## week of 2026-11-16: 61 request(s) in 9 chat(s) on 4 day(s), 22 commit(s)
+  Days with work: 16, 17, 19, 20
+
+  ## 2026-10: 190 request(s) in 28 chat(s) on 11 day(s), 71 commit(s)
+  Days with work: 1–3, 5, 8, 9, 12–14, 27, 28
+  ```
+
+- **Read from the requests alone.** A period too long to list is condensed from the requests as the session registry keeps them. The answers of its chats are not read: the short form names none, and reading them was most of what a month cost. The folders' git histories are read side by side.
 - **Which periods.** Every period `ax history` reads: see [Memory](/guides/memory/#history) for the list. "Een maand geleden" is the calendar month before this one, "twee weken geleden" the calendar week two back, "3 dagen geleden" that one day.
 
 ## What a feature took

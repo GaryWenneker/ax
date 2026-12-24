@@ -203,6 +203,23 @@ pub async fn chats_page(
     chats_page_over(&pools, project, since_ms, until_ms, limit, cursor).await
 }
 
+/// [`chats_page`] without the answers: the requests as the registry keeps
+/// them. Reading every chat's own entries for its answers is most of what a
+/// page costs (0.5 s of the 1.5 s a question about a month of 830 requests
+/// took, recall lab 2026-12-23), and a digest of the period names no answer.
+/// A chat the registry kept no readable line of a request of (the opening of
+/// an envelope, a resumed summary) is still read, so the page holds the same
+/// turns under the same words.
+async fn chats_page_light(
+    project: Option<&str>,
+    since_ms: i64,
+    until_ms: i64,
+    limit: usize,
+) -> Result<ChatPage, String> {
+    let pools = history_pools(project).await?;
+    chats_page_over_with(&pools, project, since_ms, until_ms, limit, None, false).await
+}
+
 /// [`chats_page`] over the given stores.
 async fn chats_page_over(
     pools: &[SqlitePool],
@@ -211,6 +228,19 @@ async fn chats_page_over(
     until_ms: i64,
     limit: usize,
     cursor: Option<&str>,
+) -> Result<ChatPage, String> {
+    chats_page_over_with(pools, project, since_ms, until_ms, limit, cursor, true).await
+}
+
+/// [`chats_page_over`]; without `answers` see [`chats_page_light`].
+async fn chats_page_over_with(
+    pools: &[SqlitePool],
+    project: Option<&str>,
+    since_ms: i64,
+    until_ms: i64,
+    limit: usize,
+    cursor: Option<&str>,
+    answers: bool,
 ) -> Result<ChatPage, String> {
     let limit = limit.max(1);
     let after = cursor.map(decode_cursor).transpose()?;
@@ -236,6 +266,7 @@ async fn chats_page_over(
                     limit,
                     after.as_ref(),
                     last.as_ref(),
+                    answers,
                 )
                 .await?,
             );
@@ -325,11 +356,14 @@ pub(crate) async fn chats_in_period_with(
     until_ms: i64,
     limit: usize,
 ) -> Result<Vec<OverviewChat>, String> {
-    chats_between_keys(pool, project, since_ms, until_ms, limit, None, None).await
+    chats_between_keys(pool, project, since_ms, until_ms, limit, None, None, true).await
 }
 
 /// As [`chats_in_period_with`], for the turns before `after` back to and with `last`
-/// (without both: the period's oldest `limit` turns).
+/// (without both: the period's oldest `limit` turns). Without `answers` a
+/// chat's own entries are read only where the registry kept no readable line
+/// of a request ([`chats_page_light`]).
+#[allow(clippy::too_many_arguments)]
 async fn chats_between_keys(
     pool: &SqlitePool,
     project: Option<&str>,
@@ -338,6 +372,7 @@ async fn chats_between_keys(
     limit: usize,
     after: Option<&TurnKey>,
     last: Option<&TurnKey>,
+    answers: bool,
 ) -> Result<Vec<OverviewChat>, String> {
     let rows: Vec<TurnRow> = sqlx::query_as(
         "SELECT t.project_id, t.session_id, t.turn_id, t.prompt_summary, t.started_at_ms,
@@ -368,6 +403,8 @@ async fn chats_between_keys(
     .await
     .map_err(|e| e.to_string())?;
     let mut chats: Vec<OverviewChat> = Vec::new();
+    // Per chat: the registry kept no readable line of one of its requests.
+    let mut unread: Vec<bool> = Vec::new();
     let mut index: BTreeMap<(String, String), usize> = BTreeMap::new();
     for (project, session, turn, summary, at_ms, source_dir, title, agent) in rows {
         let key = (project.clone(), session.clone());
@@ -380,21 +417,30 @@ async fn chats_between_keys(
                 source_dir: None,
                 turns: Vec::new(),
             });
+            unread.push(false);
             chats.len() - 1
         });
         let chat = &mut chats[at];
         if chat.source_dir.is_none() {
             chat.source_dir = source_dir;
         }
+        let request = request_line(&summary);
+        // Nothing of what was asked: the opening of an envelope, or the
+        // summary a resumed chat repeats. Its chat says what was asked.
+        if first_line(&summary).is_empty() || is_resume_text(&request) {
+            unread[at] = true;
+        }
         chat.turns.push(OverviewTurn {
             at_ms,
             turn,
-            request: request_line(&summary),
+            request,
             answer: None,
         });
     }
-    for chat in &mut chats {
-        fill_from_conversation(pool, chat, until_ms).await;
+    for (chat, unread) in chats.iter_mut().zip(unread) {
+        if answers || unread {
+            fill_from_conversation(pool, chat, until_ms).await;
+        }
         // A resumed chat repeats a summary as its request: that is no request.
         for turn in &mut chat.turns {
             if is_resume_text(&turn.request) {
@@ -746,9 +792,10 @@ fn clip_chars(text: &str, max: usize) -> String {
 
 /// A period's work in about `budget` characters: per day what was asked most
 /// and in which chats, so a whole month fits where [`format_overview`] lists a
-/// day or two. A long period is grouped by week, a longer one by month. Every
-/// day (week, month) with work is named, with its counts; nothing is dropped
-/// without a count of what was left out.
+/// day or two. A long period is grouped by week, a longer one by month, and
+/// each week or month says which of its days had work, so every day with
+/// work is named however long the period is. Nothing is dropped without a
+/// count of what was left out.
 pub fn format_digest(
     chats: &[OverviewChat],
     commits: &[OverviewCommit],
@@ -859,6 +906,11 @@ pub fn format_digest(
                 commits.len()
             ),
         };
+        // A week or a month says which of its days had work: "a day in
+        // full" needs the day (a year named 2 of its 61 days, recall lab).
+        if by > 0 {
+            part.push_str(&format!("Days with work: {}\n", day_list(days, by == 2)));
+        }
         let mut order: Vec<(&usize, &Vec<&OverviewTurn>)> = per_chat.iter().collect();
         order.sort_by(|a, b| {
             b.1.len()
@@ -926,6 +978,33 @@ pub fn format_digest(
     out.push('\n');
     out.push_str(FOOT);
     out
+}
+
+/// The days of one week or month (`YYYY-MM-DD`, in order) as their day
+/// numbers: "16, 17, 19"; with `runs` days that follow each other as one
+/// ("1–3, 5, 8–12"), for a month.
+fn day_list(days: &std::collections::BTreeSet<String>, runs: bool) -> String {
+    let numbers: Vec<u32> = days
+        .iter()
+        .filter_map(|d| d.rsplit('-').next()?.parse().ok())
+        .collect();
+    let mut parts: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < numbers.len() {
+        let mut j = i;
+        while runs && j + 1 < numbers.len() && numbers[j + 1] == numbers[j] + 1 {
+            j += 1;
+        }
+        parts.push(if j > i + 1 {
+            format!("{}–{}", numbers[i], numbers[j])
+        } else if j == i + 1 {
+            format!("{}, {}", numbers[i], numbers[j])
+        } else {
+            numbers[i].to_string()
+        });
+        i = j + 1;
+    }
+    parts.join(", ")
 }
 
 /// "week of 2026-11-16": the Monday a day's week starts on.
@@ -1241,6 +1320,100 @@ mod tests {
         assert!(text.contains("Put the versions in the footer"), "{text}");
         assert!(text.contains("→ Both versions show."), "{text}");
         assert!(text.contains("in /w/forms"), "{text}");
+    }
+
+    /// A digest reads the requests alone: the same turns as with the answers,
+    /// a request the registry kept no line of still read from its chat.
+    #[tokio::test]
+    async fn a_page_without_answers_holds_the_same_turns() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = crate::store::open_pool_at(&dir.path().join("u.db"))
+            .await
+            .unwrap();
+        let day = 1_796_936_400_000_i64;
+        for (session, turn, prompt, at) in [
+            ("s-1", "t1", "Sort the orders by date", day),
+            ("s-1", "t2", "", day + 60_000),
+            ("s-2", "t1", "Print the packing slip", day + 120_000),
+        ] {
+            record_turn_start_with(
+                &pool,
+                "/p/shop",
+                TurnStart {
+                    session_id: session.into(),
+                    turn_id: turn.into(),
+                    prompt: prompt.into(),
+                    started_at_ms: at,
+                    source: "hook".into(),
+                    ..TurnStart::default()
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let conversation =
+            crate::durable::project_conversation(&pool, std::path::Path::new("/p/shop"), "s-1")
+                .await
+                .unwrap();
+        for (kind, body, at) in [
+            ("assistant", "The orders sort by date now.", day + 5_000),
+            ("user", "And the returns too", day + 60_000),
+            ("assistant", "The returns sort the same way.", day + 65_000),
+        ] {
+            crate::durable::append_entry_at(&pool, &conversation, kind, body, at)
+                .await
+                .unwrap();
+        }
+        let pools = [pool];
+        let with = chats_page_over_with(&pools, None, day - 1, day + 86_400_000, 100, None, true)
+            .await
+            .unwrap()
+            .chats;
+        let without =
+            chats_page_over_with(&pools, None, day - 1, day + 86_400_000, 100, None, false)
+                .await
+                .unwrap()
+                .chats;
+        let requests = |chats: &[OverviewChat]| -> Vec<(String, String)> {
+            chats
+                .iter()
+                .flat_map(|c| {
+                    c.turns
+                        .iter()
+                        .map(|t| (c.session.clone(), t.request.clone()))
+                })
+                .collect()
+        };
+        assert_eq!(requests(&with), requests(&without));
+        assert_eq!(requests(&without).len(), 3);
+        // The request with no line in the registry came from its chat.
+        assert_eq!(without[0].turns[1].request, "And the returns too");
+        // The chat that was not read has no answers; with them it has.
+        assert!(without[1].turns[0].answer.is_none());
+        assert_eq!(
+            with[0].turns[0].answer.as_deref(),
+            Some("The orders sort by date now.")
+        );
+    }
+
+    #[test]
+    fn the_days_of_a_week_or_a_month_are_said_short() {
+        let days = |list: &[&str]| -> std::collections::BTreeSet<String> {
+            list.iter().map(|d| d.to_string()).collect()
+        };
+        let week = days(&["2026-11-30", "2026-12-01", "2026-12-03"]);
+        assert_eq!(day_list(&week, false), "30, 1, 3");
+        let month = days(&[
+            "2026-11-01",
+            "2026-11-02",
+            "2026-11-03",
+            "2026-11-05",
+            "2026-11-08",
+            "2026-11-09",
+            "2026-11-27",
+        ]);
+        assert_eq!(day_list(&month, true), "1–3, 5, 8, 9, 27");
+        assert_eq!(day_list(&days(&[]), true), "");
     }
 }
 
@@ -1801,9 +1974,23 @@ async fn load_overview(
     let page = chats_page(project.as_deref(), since_ms, until_ms, limit, cursor).await?;
     let next_cursor = page.next_cursor;
     let chats = page.chats;
+    let commits = load_commits(project_root, &chats, since_ms, until_ms, commits_per_folder).await;
+    Ok((chats, commits, next_cursor))
+}
+
+/// The commits of the period in the project's folder and in the folders the
+/// chats ran in, oldest first, a commit two folders hold once. Each folder is
+/// its own git call; they run side by side.
+async fn load_commits(
+    project_root: Option<&std::path::Path>,
+    chats: &[OverviewChat],
+    since_ms: i64,
+    until_ms: i64,
+    per_folder: usize,
+) -> Vec<OverviewCommit> {
     let mut folders: Vec<std::path::PathBuf> =
         project_root.map(Path::to_path_buf).into_iter().collect();
-    for chat in &chats {
+    for chat in chats {
         for dir in [Some(&chat.project), chat.source_dir.as_ref()]
             .into_iter()
             .flatten()
@@ -1814,19 +2001,33 @@ async fn load_overview(
             }
         }
     }
+    let reads: Vec<_> = folders
+        .into_iter()
+        .take(20)
+        .map(|folder| {
+            tokio::task::spawn_blocking(move || {
+                commits_in_period(&folder, since_ms, until_ms, per_folder)
+            })
+        })
+        .collect();
     let mut commits: Vec<OverviewCommit> = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
-    for folder in folders.iter().take(20) {
-        for commit in commits_in_period(folder, since_ms, until_ms, commits_per_folder) {
+    // In the order of the folders: the project's own copy of a commit wins.
+    for read in reads {
+        for commit in read.await.unwrap_or_default() {
             if seen.insert(commit_key(&commit.subject)) {
                 commits.push(commit);
             }
         }
     }
     commits.sort_by_key(|c| c.at_ms);
-    Ok((chats, commits, next_cursor))
+    commits
 }
 
+/// Characters a request takes in the listing at least ("  - 09:12 x" and the
+/// line end), and a chat ("- Chat \"\" 09:12–09:40 (session )" and the line end).
+const LISTED_TURN_CHARS: usize = 12;
+const LISTED_CHAT_CHARS: usize = 30;
 /// Turns a digest reads at most: a year of busy days.
 const DIGEST_TURNS: usize = 20_000;
 /// Commits a digest reads per folder at most.
@@ -1841,31 +2042,43 @@ pub async fn overview_within(
     until_ms: i64,
     budget: usize,
 ) -> Result<String, String> {
-    // Every commit of the period, so each day has its own count.
-    let (chats, commits, _) = load_overview(
-        project_root,
-        since_ms,
-        until_ms,
-        DIGEST_TURNS,
-        None,
-        DIGEST_COMMITS,
-    )
-    .await?;
+    let project = project_root.map(crate::context_cache::project_scope);
+    let merged_of = |root: Option<&std::path::Path>| {
+        let place = root.map(Path::to_path_buf);
+        tokio::task::spawn_blocking(move || match place {
+            Some(place) => merged_in_period(&place, since_ms, until_ms, DIGEST_COMMITS),
+            None => Vec::new(),
+        })
+    };
+    // The requests first, without their answers: when the listing cannot fit
+    // whatever they say, the digest needs no answer and nothing more is read.
+    let light = chats_page_light(project.as_deref(), since_ms, until_ms, DIGEST_TURNS)
+        .await?
+        .chats;
+    let turns: usize = light.iter().map(|c| c.turns.len()).sum();
+    // The least the listing takes: a line per chat and per request, each with
+    // its time. One in twenty off, as a few turns may be read differently
+    // once their chat is.
+    let least = (turns * LISTED_TURN_CHARS + light.len() * LISTED_CHAT_CHARS) * 19 / 20;
+    if least > budget {
+        // Every commit of the period, so each day has its own count; what
+        // was merged is read beside it.
+        let merged = merged_of(project_root);
+        let commits = load_commits(project_root, &light, since_ms, until_ms, DIGEST_COMMITS).await;
+        let merged = merged.await.unwrap_or_default();
+        return Ok(format_digest(
+            &light, &commits, &merged, since_ms, until_ms, budget,
+        ));
+    }
+    let chats = chats_page(project.as_deref(), since_ms, until_ms, DIGEST_TURNS, None)
+        .await?
+        .chats;
+    let commits = load_commits(project_root, &chats, since_ms, until_ms, DIGEST_COMMITS).await;
     let full = format_overview(&chats, &commits, since_ms, until_ms, project_root.is_none());
     if full.chars().count() <= budget {
         return Ok(full);
     }
-    let merged = match project_root {
-        Some(root) => {
-            let place = root.to_path_buf();
-            tokio::task::spawn_blocking(move || {
-                merged_in_period(&place, since_ms, until_ms, DIGEST_COMMITS)
-            })
-            .await
-            .unwrap_or_default()
-        }
-        None => Vec::new(),
-    };
+    let merged = merged_of(project_root).await.unwrap_or_default();
     Ok(format_digest(
         &chats, &commits, &merged, since_ms, until_ms, budget,
     ))
@@ -2115,6 +2328,18 @@ mod digest_tests {
         assert!(
             digest.contains("## week of 2026-11-02: 7 request(s) in 7 chat(s) on 7 day(s)")
                 || digest.contains("## 2026-11: "),
+            "{digest}"
+        );
+        // Each group says which of its days had work.
+        let groups = digest.lines().filter(|l| l.starts_with("## ")).count();
+        let day_lines: Vec<&str> = digest
+            .lines()
+            .filter(|l| l.starts_with("Days with work: "))
+            .collect();
+        assert_eq!(day_lines.len(), groups, "{digest}");
+        assert!(
+            day_lines.contains(&"Days with work: 2, 3, 4, 5, 6, 7, 8")
+                || day_lines.contains(&"Days with work: 2–30"),
             "{digest}"
         );
         // Every request is counted in some group.

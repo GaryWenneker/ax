@@ -2620,6 +2620,23 @@ async fn preflight_as(
                 inject.push_str(&ax_section("subject_history", &block));
             }
             stages.lap("subject_history");
+            // What the person asked before in other chats that reads like
+            // this prompt: most tasks name no subject by a name.
+            if let Some(block) = asked_before_block(
+                ax,
+                params.get("prompt").and_then(Value::as_str).unwrap_or(""),
+                &chat,
+                &inject,
+            )
+            .await
+            {
+                gate.count("asked_before", block.len(), false);
+                if !inject.is_empty() {
+                    inject.push('\n');
+                }
+                inject.push_str(&ax_section("asked_before", &block));
+            }
+            stages.lap("asked_before");
         }
 
         // A short prompt that fits two topics equally: say so, instead of guessing one.
@@ -4102,6 +4119,9 @@ pub async fn hook_history(ax: &Ax, prompt: &str, session: &str, folder: Option<&
     if let Some(block) = subject_history_block(ax, prompt, session, &out).await {
         out.push_str(&ax_section("subject_history", &block));
     }
+    if let Some(block) = asked_before_block(ax, prompt, session, &out).await {
+        out.push_str(&ax_section("asked_before", &block));
+    }
     if !out.is_empty() {
         out.push('\n');
     }
@@ -4207,6 +4227,132 @@ pub(crate) async fn subject_and_chats(
     }
     let chats = registry.sessions_on(&about, &own).await;
     Some((named, chats, aliases))
+}
+
+/// "Asked before in other chats": the earlier requests that read most like
+/// the prompt, from the kept turns and from the registry's chats, each with
+/// how it ended (see [`ax_memory::asked`]). A task names what it is about in
+/// everyday words more often than by a name; the subject section needs a
+/// name. Only for what the person wrote, once per chat and request. `shown`
+/// is the history this preflight already holds: a session or a turn it names
+/// is not given twice.
+async fn asked_before_block(ax: &Ax, prompt: &str, session: &str, shown: &str) -> Option<String> {
+    use ax_memory::asked::Begin;
+    let (asked, speaker) = read_prompt(prompt);
+    let asked = ax_usage::spoken_text(&asked);
+    if !speaker.is_empty() || ax_memory::intel::is_unlabelled_notification(&asked) {
+        return None;
+    }
+    let (pool, root) = (ax.db_pool(), ax.project_root());
+    let now = ax_memory::intel::now_ms();
+    let (already, known) = match ax_memory::asked::begin(root, session, &asked, now) {
+        Begin::Again(block) => return Some(block),
+        Begin::Given => return None,
+        Begin::Look { shown, aliases } => (shown, aliases),
+    };
+    let (items, aliases) =
+        asked_before(pool, root, &asked, session, now, &known, &already, shown).await?;
+    let block = ax_memory::asked::format_asked(&items, ax_memory::asked::ASKED_BUDGET_CHARS);
+    ax_memory::asked::finish(root, session, &asked, now, &items, &block, &aliases);
+    (!block.is_empty()).then_some(block)
+}
+
+/// The requests of other chats most like `asked`, and the other ids the
+/// registry has for the chat that asks. `known` are ids the chat is known by
+/// already, `already` the requests it got before, `elsewhere` the text it is
+/// given now. `None` when the prompt gives nothing to go on (a reply, too few
+/// words the kept turns hold).
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn asked_before(
+    pool: &sqlx::SqlitePool,
+    root: &Path,
+    asked: &str,
+    session: &str,
+    now: i64,
+    known: &[String],
+    already: &std::collections::BTreeSet<String>,
+    elsewhere: &str,
+) -> Option<(Vec<ax_memory::asked::Asked>, Vec<String>)> {
+    use ax_memory::asked::Asked;
+    use ax_usage::subject_chats::{ChatRequest, ChatSubjects};
+    let question = ax_memory::asked::question(pool, asked).await.ok()??;
+    let registry = ChatSubjects::open(root).await;
+    let mut own: Vec<String> = known.to_vec();
+    own.extend(ax_memory::subject::known_aliases(root, session));
+    if !session.is_empty() {
+        own.push(session.to_string());
+    }
+    let words = question.registry_words();
+    let mut requests: std::collections::HashMap<String, ChatRequest> =
+        std::collections::HashMap::new();
+    let mut aliases: Vec<String> = Vec::new();
+    let (kept, chats) = loop {
+        let kept = ax_memory::asked::kept_like(pool, &question, &own)
+            .await
+            .unwrap_or_default();
+        let mut chats: Vec<Asked> = Vec::new();
+        requests.clear();
+        if let (Some(registry), false) = (&registry, words.is_empty()) {
+            for request in registry.requests_with(&words, &own).await {
+                let Some((like, shared)) = question.like(&request.request) else {
+                    continue;
+                };
+                let id = format!("{}#{}", request.session, request.entry);
+                chats.push(Asked {
+                    key: request.session.clone(),
+                    id: id.clone(),
+                    at_ms: request.at_ms,
+                    request: request.request.clone(),
+                    outcome: String::new(),
+                    chat: true,
+                    like,
+                    shared,
+                });
+                requests.insert(id, request);
+            }
+        }
+        // The chat that asks, under each id it has (see `subject_and_chats`):
+        // looked up only when a request reads like the prompt, as most
+        // prompts find none. A request of one of those ids is then left out.
+        let Some(registry) = registry.as_ref().filter(|_| aliases.is_empty()) else {
+            break (kept, chats);
+        };
+        if kept.is_empty() && chats.is_empty() {
+            break (kept, chats);
+        }
+        aliases = registry
+            .same_chat(asked, now)
+            .await
+            .into_iter()
+            .filter(|id| id != session)
+            .collect();
+        if aliases.is_empty() {
+            break (kept, chats);
+        }
+        own.extend(aliases.iter().cloned());
+    };
+    let named = |id: &str| !id.is_empty() && elsewhere.contains(id);
+    let mut items = ax_memory::asked::pick(
+        kept,
+        chats,
+        ax_memory::asked::ASKED_ITEMS,
+        &|item: &Asked| {
+            already.contains(&item.id)
+                || named(&item.id)
+                // A session or a chat another section gives; a day of turns
+                // that name no chat is no session.
+                || (!item.key.starts_with("day:")
+                    && named(item.key.strip_prefix("conv:").unwrap_or(&item.key)))
+        },
+    );
+    if let Some(registry) = &registry {
+        for item in items.iter_mut().filter(|i| i.chat) {
+            if let Some(request) = requests.get(&item.id) {
+                item.outcome = registry.answer_to(request).await;
+            }
+        }
+    }
+    Some((items, aliases))
 }
 
 /// Characters more a new chat gets when its prompt asks to go on: the turns

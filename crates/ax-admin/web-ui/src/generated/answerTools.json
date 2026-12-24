@@ -891,7 +891,7 @@
             "type": "string"
           },
           "since": {
-            "description": "YYYY-MM-DD or a period in English or Dutch: last week, gisteren, a month ago, twee weken geleden, in oktober, 27 november, last Monday, since Monday, last 3 days",
+            "description": "YYYY-MM-DD or period (last week, gisteren, a month ago)",
             "type": "string"
           },
           "until": {
@@ -992,6 +992,7 @@
               "features",
               "feature",
               "subject",
+              "asked",
               "estimate",
               "rebuild_prepare",
               "rebuild_score",
@@ -1068,7 +1069,7 @@
             "type": "string"
           },
           "prompt": {
-            "description": "earlier_work: the prompt. resume: the chat's first prompt. subject: the prompt that names the subject. estimate: the text of the plan",
+            "description": "earlier_work: the prompt. resume: the chat's first prompt. subject: the prompt that names the subject. asked: the request to find earlier requests like. estimate: the text of the plan",
             "type": "string"
           },
           "query": {
