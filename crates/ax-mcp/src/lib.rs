@@ -49,6 +49,7 @@ pub mod prompt_code;
 pub mod protocol;
 pub mod proxy;
 pub mod proxy_pump;
+pub mod recovery;
 pub mod remote;
 pub mod request_context;
 pub mod server;

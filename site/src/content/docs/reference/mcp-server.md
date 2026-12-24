@@ -156,7 +156,7 @@ Agents should **not** read `.agents/` files when these tools are available — p
 
 **Cursor:** call `ax_preflight` at turn start (MCP pull only — no prompt-hook).
 
-**Claude Code:** prompt-hook may auto-inject `<ax_policy>…</ax_policy>` before the model sees the prompt, in addition to MCP tools. It also adds the project's history: `where_you_left_off` with the first prompt of a chat, `earlier_work` when kept turns of the last weeks are about the prompt, `subject_history` when the prompt names a subject older sessions worked on, `asked_before` when the person asked something in another chat that reads like the prompt, and the work of a period the prompt asks about (see [Project intelligence](/guides/project-intelligence/)). A prompt that only answers the turn before it ("ja") is matched on the question that turn closed with. A `Stop`/`SubagentStop` hook (`ax stop-hook`) also runs a lightweight post-flight check on turn end — see [Turn-end post-flight (Claude Code)](#turn-end-post-flight-claude-code) below.
+**Claude Code:** prompt-hook may auto-inject `<ax_policy>…</ax_policy>` before the model sees the prompt, in addition to MCP tools. It also adds the project's history: `<ax_recovery>` with the first prompt after the chat's context was compacted (what ax kept of the chat, once; see [Agent hooks](/guides/agent-hooks/)), `where_you_left_off` with the first prompt of a chat, `earlier_work` when kept turns of the last weeks are about the prompt, `subject_history` when the prompt names a subject older sessions worked on, `asked_before` when the person asked something in another chat that reads like the prompt, and the work of a period the prompt asks about (see [Project intelligence](/guides/project-intelligence/)). A prompt that only answers the turn before it ("ja") is matched on the question that turn closed with. A `Stop`/`SubagentStop` hook (`ax stop-hook`) also runs a lightweight post-flight check on turn end — see [Turn-end post-flight (Claude Code)](#turn-end-post-flight-claude-code) below.
 
 Call `ax_guard` with the target file path before editing project files. See [Policy Engine](/guides/policy-engine/) for flow diagrams and delivery channels.
 
@@ -993,6 +993,8 @@ fields are ignored when supplied by clients.
 The durable session and model context have separate lifetimes. Pass
 `context_reset: true` to `ax_preflight` after compaction, or change `context_epoch`.
 Required policy and working notes are resent; graph answers are retrieved afresh.
+Where the agent's hook reported the compaction, the first preflight after it also
+returns `<ax_recovery>`: the request the chat was on, what is open and its last turns.
 Reconnects are cold even if an explicit epoch is repeated. Cursor hook continuity
 requires a matching canonical project, window and recent timestamp. A legacy
 unbound marker is diagnostic only.

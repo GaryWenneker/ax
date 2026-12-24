@@ -2563,6 +2563,27 @@ async fn preflight_as(
         .await;
         stages.lap("earlier_work");
 
+        // A chat whose context was compacted gets back what ax kept of it:
+        // once per compaction, whichever of the prompt hook and this
+        // preflight comes first.
+        if let Some(block) = crate::recovery::block(
+            ax.project_root(),
+            &ax_usage::session_from_args(&params).unwrap_or_default(),
+            params.get("prompt").and_then(Value::as_str).unwrap_or(""),
+            // The notes went with this reply in full: not a "none" or an
+            // "unchanged" line.
+            inject.contains("<ax_working_context hash=") && !inject.contains(" unchanged/>"),
+        )
+        .await
+        {
+            gate.count("recovery", block.len(), true);
+            if !inject.is_empty() {
+                inject.push('\n');
+            }
+            inject.push_str(block.trim_end());
+        }
+        stages.lap("recovery");
+
         // A new chat knows nothing of the project's last sessions: once per
         // chat, where work was left, the sessions on this branch first.
         if !follow_up && !shown_once.iter().any(|n| n == "resume") {
@@ -4116,6 +4137,10 @@ pub async fn prompt_subject(root: &Path, prompt: &str, session: &str) -> String 
 /// there is neither; an agent that never calls preflight gets it this way.
 pub async fn hook_history(ax: &Ax, prompt: &str, session: &str, folder: Option<&Path>) -> String {
     let mut out = String::new();
+    // A chat whose context was compacted gets back what ax kept of it, first.
+    if let Some(block) = crate::recovery::block(ax.project_root(), session, prompt, false).await {
+        out.push_str(&block);
+    }
     let root = ax.project_root().to_path_buf();
     let chat = session.to_string();
     let new_chat = tokio::task::spawn_blocking(move || {
