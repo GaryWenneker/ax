@@ -113,7 +113,26 @@ An empty cell was not run.
 - A stem match was dropped by the gate that returns nothing ("paintings" against a memory that says "painted"): the gate counted words by substring. It now also counts a word the text ranking found in another form; `tests/recall_ranking.rs` holds the case.
 - The full-text query of explicit recall returns the same rows in the same order before and after its change: the probe gave the same figures to the last digit (28.40% and 50.21% on the three conversations) with 60 ms against 0.85 ms per query.
 
-## 6. Not measured
+## 6. The result file
+
+`scripts/memory-bench.sh` on the clean tree of commit `cb181fe` wrote `benchmarks/memory/results/cb181feab2cf4ef327987121addf98967936234b.json` (`dirty: false`, 2 min 29 s). `recall_scorer` in it, next to the same block of the Phase 0 file `2f27c6d…json`:
+
+| Measure | LoCoMo, all 1,982 questions, old | new | LongMemEval-S, 48 questions (one in ten), old | new |
+|---|---|---|---|---|
+| recall@5 | 27.44% | 45.00% | 68.09% | 80.94% |
+| recall@10 | 28.83% | 45.90% | 68.09% | 80.94% |
+| hit@1 | 22.10% | 35.02% | 81.25% | 89.58% |
+| hit@5 | 29.72% | 49.09% | 85.42% | 89.58% |
+| hit@10 | 31.28% | 50.20% | 85.42% | 89.58% |
+| MRR@10 | 0.2521 | 0.4109 | 0.8333 | 0.8958 |
+| Results per question | 3.20 | 2.80 | 1.98 | 1.75 |
+| Results that are evidence | not recorded | 18.4% | not recorded | 79.8% |
+| Questions with no result | 22 | 15 | 0 | 0 |
+| Plain BM25, recall@5 / hit@5 | 44.07% / 47.58% | same | 86.74% / 91.67% | same |
+
+The `text_stack` block and the coding fixture in the new file are equal to those of the Phase 0 file, field for field: moving the ranking into `text_rank.rs` changed no figure of the benchmark's own scorer.
+
+## 7. Not measured
 
 - A replay of real sessions through the hook, MCP and the CLI, old build against new (`measure-on-real-sessions`). The owner's sessions and vault are not in this sandbox.
 - The gates of `docs/specs/memory-delivery-EVIDENCE.md` on the live vault.
