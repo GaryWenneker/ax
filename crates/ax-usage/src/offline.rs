@@ -11,6 +11,9 @@
 //! recognised on replay by comparing the stored revision with the event
 //! (same body: already imported).
 //!
+//! A session or turn the inner importer accepts is also written into the
+//! session register ([`crate::offline_sessions`]), where the session lists read.
+//!
 //! [`sync`] is what preflight calls: it creates the spool when the project
 //! has an `.ax` folder, imports within a budget, and refreshes the snapshot
 //! at most every [`SNAPSHOT_INTERVAL`].
@@ -451,7 +454,21 @@ impl Importer for FullImporter<'_> {
             EventType::ContextUpdated => self.context_updated(event).await,
             EventType::BridgeMessage => self.bridge_message(event).await,
             EventType::BridgeReceipt => self.bridge_receipt(event).await,
-            _ => self.inner.apply(event).await,
+            _ => {
+                let decision = self.inner.apply(event).await?;
+                // A session or a turn that came in is a session of the project
+                // like any other: the session lists read the register.
+                if let Decision::Accepted { canonical_ids } = &decision {
+                    crate::offline_sessions::register_event(
+                        &self.root,
+                        self.pool,
+                        event,
+                        canonical_ids,
+                    )
+                    .await;
+                }
+                Ok(decision)
+            }
         }
     }
 }
@@ -580,6 +597,11 @@ async fn sync_inner(
             Err(e) => snapshot_error = Some(e.to_string()),
         }
     }
+    // Once per project, before anything new comes in: the sessions an earlier
+    // build imported become sessions of the register, in their own order.
+    if let Err(e) = crate::offline_sessions::catch_up(root, pool).await {
+        tracing::debug!(target: "ax::offline", "earlier offline sessions not registered: {e}");
+    }
     let mut importer = FullImporter::new(pool, root);
     let outcome = match sync_offline_with(root, pool, worker, budget, &mut importer).await {
         Ok(outcome) => outcome,
@@ -592,6 +614,12 @@ async fn sync_inner(
             return (result, Some(e.to_string()));
         }
     };
+    // What this run imported and the session register could not be told of.
+    if matches!(&outcome, SyncOutcome::Ran(report) if report.accepted > 0) {
+        if let Err(e) = crate::offline_sessions::register_imported(root, pool).await {
+            tracing::debug!(target: "ax::offline", "session register not brought up to date: {e}");
+        }
+    }
     let mut snapshot = None;
     if config.export_context_snapshots
         && snapshot_due(root)

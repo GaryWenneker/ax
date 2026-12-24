@@ -261,3 +261,62 @@ New tests: `a_text_names_specs_by_their_path_and_one_step`, `a_turn_is_bound_by_
 - Reading other agents' chats when a new chat starts: what it costs on a machine with many chats. In the replays it was off.
 - A Claude Code transcript that names a real branch.
 - Whether an agent works better with any of this: that is the rebuild test, and no run was done.
+
+# Evidence: an imported chat in the session register (2026-12-24)
+
+Phase 5, the offline route. The owner asked why a cloud chat was not to be seen in his session list. It was in the list, as an unregistered session without turns, under the objective its first event gave and not under what he asked, and none of its turns was kept for a new chat.
+
+In a cloud sandbox (linux-x64, the headless feature set, `--profile release-slim`), on a copy of the owner's project with the 52 offline events that cloud chat wrote: one session, five turns. "Released" is ax 2026.13.14. The figures of the new build are of the binary built from these crates on `main` with pull request 789: 72,282,776 bytes, sha256 `2386975ca9a8cf5609f3aed3db9c73928a4336d157df77be3398697db5835e9d`. `main` then got pull request 790 (tests of ax-memory and a script). The change was built again on top of it, as commit `b99310485` with the crates of this commit (72,282,776 bytes, sha256 `55cedc6a2007a98c916f21a192fc771a502f4c9f6c61bed6e0c2889d38cfb50d`), and the four rows below and the line a new chat is told were run again on that binary, with the same result. The times were not measured again.
+
+| What imported the events | In `ax sessions list` | Turns | Named by its first request | Turns kept for a new chat |
+|---|---|---|---|---|
+| Released, all 52 | listed, `registered: false` | 0 of 5 | no | 0 of 5 |
+| New build, all 52 | registered, `source: offline` | 5 of 5, in order | yes | 5 of 5 |
+| Released the first 20, the new build the other 32 | registered, `source: offline` | 5 of 5, in order | yes | 5 of 5, two of them by the catch-up |
+| Released all 52, then one sync of the new build | registered, `source: offline` | 5 of 5, in order | yes | 5 of 5, all by the catch-up |
+
+- **Times.** Each turn begins and ends at the time of its event, and the session begins at the time of its first one. The list shows the import as the session's last activity: the working notes the events brought are dated then.
+- **A new chat.** After the catch-up a new chat that says "ga verder" is told of the chat in one line of `where_you_left_off`, through the prompt hook. On the released build it is told nothing of it, over MCP and through the hook.
+- **Events.** Both builds accept 51 of the 52 events. Both refuse the same one: a `test.result` whose `status` is a sentence, written by the agent of that chat.
+- **The doctor.** `ax sessions doctor` of the new build has no finding about the chat, and `ax sessions list --source offline` gives it alone.
+- **The released build's own repair.** `ax sessions repair` registers the chat too, without turns, and with it every other session the doctor finds: 604 actions on the copy.
+- **When it runs.** `ax_preflight`, `ax preflight`, `ax offline sync` and a starting MCP server import and catch up. The prompt hook does not import, so a project whose chats only use the hook is caught up at the first of the others.
+
+Two forms were measured and changed:
+
+- **Earlier imports after the new events.** The turns that came in now got the first numbers and the chat was named by a later request. The catch-up runs before the import.
+- **The end of a turn without what was asked.** A turn whose start an earlier build imported got an empty request. The importer reads it from the turn.
+
+## Time
+
+Median ms, six rounds of 8, 6 and 8 prompts on the same state, the two binaries taking turns; `main` is the build of `main` with pull request 789.
+
+| | `main` | Now |
+|---|---|---|
+| Prompt hook, a prompt that names a subject | 312 | 315 |
+| Prompt hook, a period question | 464 | 462 |
+| Prompt hook, neither | 308 | 304 |
+| `ax_preflight`, a prompt that names a subject | 804 | 818 |
+| `ax_preflight`, a period question | 857 | 862 |
+| `ax_preflight`, neither | 793 | 798 |
+
+The prompt hook does not sync, so nothing of this runs in it; its figures say how much one run differs from the next: within 4 ms here, and 2 to 19 ms over `main` in two earlier runs. Those earlier runs were of a first form that asked the usage store at every sync whether the catch-up had run; its medians for `ax_preflight` were between 20 ms under and 21 ms over `main`, so whether it cost anything cannot be told from them. The catch-up now asks for a file in the spool folder, which needs no store. The figures of `ax_preflight` above are 5 to 14 ms over `main`, within that same difference between runs.
+
+## Tests
+
+On top of pull request 790.
+
+- `crates/ax-usage/tests/offline_continuity.rs`: 11 new tests (17 in the file) and 3 unit tests in `offline_sessions.rs`. With each of the four parts taken out in turn (the importer's registration, the request read from the turn, the catch-up before an import, the one after), one test fails.
+- `cargo test --no-fail-fast` in UTC, the zone CI runs in: ax-offline, ax-memory and ax-usage 1,439 pass, ax-mcp 877, ax-cli with the headless features 500. The first three were also run in Europe/Amsterdam, the sandbox's own zone: 1,439 pass.
+- Three tests fail in the sandbox because it runs as root (`folder_sync` s7, the read-only spool and `uninit_confirm`), as before this change. Run as a user without root rights those three test binaries pass (10, 19 and 3 tests).
+- The script tests CI runs first (`python -m unittest discover -s scripts`: 254 run, 22 skipped) and `scripts/check-home-dir.sh` pass.
+- `cargo fmt --all --check`, and `cargo clippy -D warnings` for ax-memory and ax-usage with all targets: clean. The site tests: 163 pass, 2 skipped.
+
+## Not checked
+
+- No build on macOS or Windows, and nothing installed on the owner's Mac: his session list was not looked at with this build.
+- AX Admin's own pages. They read `ax_sessions`; the pages were not opened.
+- An upload to a running remote server. The test imports uploaded events in-process (`import_submitted`).
+- A project with thousands of offline sessions: what the catch-up costs there.
+- `cargo clippy` for the whole workspace and the test matrix of CI on Windows and macOS: CI runs on request, and no run was asked for.
+
