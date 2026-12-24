@@ -4163,6 +4163,18 @@ pub async fn hook_history(ax: &Ax, prompt: &str, session: &str, folder: Option<&
     if let Some(block) = asked_before_block(ax, prompt, session, &out, &alike).await {
         out.push_str(&ax_section("asked_before", &block));
     }
+    // A project that keeps commands tells the chat how a check gets a status
+    // of its own: when the chat starts, and after a check that left none.
+    let (at, chat) = (ax.project_root().to_path_buf(), session.to_string());
+    let hint = tokio::task::spawn_blocking(move || {
+        ax_memory::intel::actions::chat_hint(&at, &chat, new_chat)
+    })
+    .await
+    .ok()
+    .flatten();
+    if let Some(hint) = hint {
+        out.push_str(&ax_section("checks", &hint));
+    }
     if !out.is_empty() {
         out.push('\n');
     }

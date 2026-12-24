@@ -271,6 +271,70 @@ fn a_turn_s_commands_and_edits_are_kept_only_when_the_project_asks() {
     assert!(feature.contains("- passed ("), "{feature}");
     assert!(feature.contains("`cargo test -p ledger`"), "{feature}");
 
+    // The chat's agent is told how a check gets a status of its own: when a
+    // chat starts, and after a check that left none. Not while its checks can
+    // be told apart.
+    let prompt = |session: &str, text: &str| {
+        json!({ "prompt": text, "cwd": repo, "session_id": session }).to_string()
+    };
+    let fresh = "77777777-7777-4777-8777-000000000002";
+    let first = run(
+        repo,
+        home,
+        &["prompt-hook"],
+        &prompt(fresh, "Add the totals"),
+    );
+    assert!(first.contains("<ax_section name=\"checks\">"), "{first}");
+    assert!(first.contains("set -o pipefail"), "{first}");
+    let next = run(repo, home, &["prompt-hook"], &prompt(chat, "ga door"));
+    assert!(!next.contains("name=\"checks\""), "{next}");
+    let piped = [
+        line("assistant", chat, repo, 100,
+            json!([{"type":"tool_use","id":"toolu_5","name":"Bash","input":{"command":"cargo test -p ledger 2>&1 | tail -5"}}]), Value::Null),
+        line("user", chat, repo, 99,
+            json!([{"type":"tool_result","tool_use_id":"toolu_5","is_error":false,"content":"test result: ok"}]),
+            json!({"stdout":"test result: ok","stderr":"","interrupted":false})),
+    ]
+    .join("\n");
+    let mut longer = std::fs::read_to_string(&transcript).unwrap();
+    longer.push('\n');
+    longer.push_str(&piped);
+    std::fs::write(&transcript, &longer).unwrap();
+    run(repo, home, &["stop-hook"], &stop);
+    let told = run(repo, home, &["prompt-hook"], &prompt(chat, "ga door"));
+    assert!(told.contains("<ax_section name=\"checks\">"), "{told}");
+    assert!(
+        told.contains("`cargo test -p ledger 2>&1`, left no exit status of its own"),
+        "{told}"
+    );
+    let again = run(repo, home, &["prompt-hook"], &prompt(chat, "ga door"));
+    assert!(
+        !again.contains("name=\"checks\""),
+        "once per check: {again}"
+    );
+    // After `set -o pipefail` the same check keeps its own failure.
+    let strict = [
+        line("assistant", chat, repo, 90,
+            json!([{"type":"tool_use","id":"toolu_6","name":"Bash","input":{"command":"set -o pipefail; cargo test -p ledger 2>&1 | tail -5"}}]), Value::Null),
+        line("user", chat, repo, 89,
+            json!([{"type":"tool_result","tool_use_id":"toolu_6","is_error":true,"content":"Exit code 101\ntest result: FAILED"}]),
+            json!("Error: Exit code 101")),
+    ]
+    .join("\n");
+    longer.push('\n');
+    longer.push_str(&strict);
+    std::fs::write(&transcript, &longer).unwrap();
+    run(repo, home, &["stop-hook"], &stop);
+    let quiet = run(repo, home, &["prompt-hook"], &prompt(chat, "ga door"));
+    assert!(!quiet.contains("name=\"checks\""), "{quiet}");
+    let feature = run(
+        repo,
+        home,
+        &["intel", "feature", "feature/ledger-import"],
+        "",
+    );
+    assert!(feature.contains("- failed (exit 101"), "{feature}");
+
     // Switched off again, the handoff stops naming them.
     run(repo, home, &["settings", "set", "history.actions=off"], "");
     let feature = run(

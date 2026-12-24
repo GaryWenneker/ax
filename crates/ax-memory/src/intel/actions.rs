@@ -17,7 +17,7 @@
 //!
 //! The store is two files in `.ax/intel/`: `commands.jsonl` and `edits.jsonl`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -509,6 +509,16 @@ const NEUTRAL: &[&str] = &[
     "pushd", "popd",
 ];
 
+/// Programs that pass their input on and end in 0 on any input. After `set -o
+/// pipefail` a pipeline that fails behind one of these failed before it.
+/// `grep` is not one: it ends in 1 when nothing matches.
+const QUIET_FILTERS: &[&str] = &[
+    "tail", "head", "tee", "cat", "cut", "sort", "uniq", "wc", "tr", "nl", "fold", "column",
+];
+
+/// A command killed by the closed pipe of the one after it (`128 + SIGPIPE`).
+const EXIT_SIGPIPE: i32 = 141;
+
 const CHECK_TOOLS: &[&str] = &[
     "cargo",
     "npm",
@@ -814,6 +824,8 @@ enum Class {
     },
     /// On the allowlist, and destructive: it counts for the status, and is not kept.
     Dropped,
+    /// One of [`QUIET_FILTERS`].
+    Filter,
     Other,
 }
 
@@ -835,6 +847,7 @@ fn class_of(segment: &str) -> Option<Class> {
             let kind = kind_of(&tool, &words, at);
             Class::Kept { tool, kind }
         }
+        None if QUIET_FILTERS.contains(&first.as_str()) => Class::Filter,
         None => Class::Other,
     })
 }
@@ -845,7 +858,9 @@ fn class_of(segment: &str) -> Option<Class> {
 /// - `a || b` and `a &` hide which one decided: nothing is said.
 /// - Status 0: a command passed when nothing after it could have run without
 ///   it passing, which is every command up to the end joined by `&&` only.
-///   After `set -o pipefail` that holds for a piped command too.
+///   After `set -o pipefail` that holds for a piped command too, and a
+///   pipeline that fails behind `tail`, `head` or another quiet filter failed
+///   in the command before it.
 /// - Another status: the commands after the last `;` or newline can have
 ///   failed. A command failed when it is the only one of them that is not a
 ///   scene-setter (`cd`, `export`), and the output does not say the `cd` failed.
@@ -883,8 +898,22 @@ fn statuses(
         }
         return out;
     }
+    // Without `pipefail` the status is that of each pipeline's last command.
+    // With it, any command of the pipeline can have set it, except a filter
+    // that never fails. A command the next one hung up on says nothing.
+    let piped = segments[last_list..].iter().any(|s| s.after == Op::Pipe);
+    if pipefail && piped && exit == EXIT_SIGPIPE {
+        return out;
+    }
     let can_fail: Vec<usize> = (last_list..segments.len())
-        .filter(|i| ends_pipeline(*i) && classes[*i] != Class::Neutral)
+        .filter(|i| classes[*i] != Class::Neutral)
+        .filter(|i| {
+            if pipefail {
+                classes[*i] != Class::Filter
+            } else {
+                ends_pipeline(*i)
+            }
+        })
         .collect();
     let cd_failed = output
         .lines()
@@ -1729,6 +1758,66 @@ pub fn feature_checks(root: &Path, branch: &str, each: usize) -> Option<String> 
     format_checks(&checks_of(&commands(root), branch), each)
 }
 
+/// What the agent of a chat is told when the project keeps commands.
+const OWN_STATUS: &str = "ax keeps the exit status of this chat's build, test and lint commands \
+(`history.actions`), so a handoff can say which checks passed without taking anyone's word. A \
+check has a status of its own only when it ends its shell call: not piped into another command, \
+not in the background, not before a `;`. Run a check alone, or after `set -o pipefail` when you \
+cut its output: `set -o pipefail; cargo test 2>&1 | tail -20`.";
+
+const HINTS_FILE: &str = "check-hints.json";
+/// Chats whose last reminder is remembered.
+const MAX_HINT_CHATS: usize = 200;
+/// The end of the commands file a prompt reads: the chat's last turn is in it.
+const HINT_TAIL_BYTES: u64 = 256 * 1024;
+
+/// The newest check `session` ran, when it left no status of its own.
+pub fn unsure_check<'a>(all: &'a [Command], session: &str) -> Option<&'a Command> {
+    all.iter()
+        .filter(|c| c.kind == Kind::Check && c.session == session)
+        .max_by(|a, b| a.at_ms.cmp(&b.at_ms).then_with(|| a.id.cmp(&b.id)))
+        .filter(|c| c.status == Status::Unknown)
+}
+
+/// The line about exit status for the prompt of `session`, when the project
+/// keeps commands: once when the chat starts, and once after each check of it
+/// that left no status of its own. `None` otherwise, so a chat whose checks
+/// can be told apart hears nothing more.
+pub fn chat_hint(root: &Path, session: &str, new_chat: bool) -> Option<String> {
+    if session.is_empty() || mode(root) == Mode::Off {
+        return None;
+    }
+    if new_chat {
+        return Some(OWN_STATUS.to_string());
+    }
+    let recent: Vec<Command> = read_lines(&file(root, COMMANDS_FILE), Some(HINT_TAIL_BYTES));
+    let check = unsure_check(&recent, session)?;
+    if stored_destructive(check) {
+        return None;
+    }
+    let path = file(root, HINTS_FILE);
+    let mut told: BTreeMap<String, String> = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    if told.get(session) == Some(&check.id) {
+        return None;
+    }
+    told.insert(session.to_string(), check.id.clone());
+    while told.len() > MAX_HINT_CHATS {
+        told.pop_first();
+    }
+    // Said once: a reminder that cannot be remembered is not given.
+    let raw = serde_json::to_string(&told).ok()?;
+    std::fs::write(&path, raw).ok()?;
+    Some(format!(
+        "The last check of this chat, `{}`, left no exit status of its own, so ax cannot say \
+whether it passed. Run a check alone, or after `set -o pipefail` when you cut its output: `set \
+-o pipefail; cargo test 2>&1 | tail -20`.",
+        clip(&check.line, 160)
+    ))
+}
+
 fn rel_path(root: &Path, path: &str) -> String {
     let p = Path::new(path);
     let rel = if p.is_absolute() {
@@ -1985,6 +2074,36 @@ mod tests {
         assert_eq!(
             kept("cat list.txt | git hash-object --stdin", 1),
             vec![("git hash-object --stdin".to_string(), Status::Failed)]
+        );
+    }
+
+    #[test]
+    fn after_pipefail_a_check_behind_a_quiet_filter_keeps_its_failure() {
+        assert_eq!(
+            kept("set -o pipefail; cargo test 2>&1 | tail -20", 101),
+            vec![("cargo test 2>&1".to_string(), Status::Failed)]
+        );
+        assert_eq!(
+            kept(
+                "set -o pipefail && cargo test 2>&1 | tee out.log | tail -5",
+                101
+            ),
+            vec![("cargo test 2>&1".to_string(), Status::Failed)]
+        );
+        // `grep` ends in 1 when nothing matches: it can be the one that failed.
+        assert_eq!(
+            kept("set -o pipefail; cargo test 2>&1 | grep FAILED", 1),
+            vec![("cargo test 2>&1".to_string(), Status::Unknown)]
+        );
+        // `head` hung up on it: the status is the signal's, not the check's.
+        assert_eq!(
+            kept("set -o pipefail; cargo test 2>&1 | head -5", 141),
+            vec![("cargo test 2>&1".to_string(), Status::Unknown)]
+        );
+        // Without `pipefail` the status is the filter's.
+        assert_eq!(
+            kept("cargo test 2>&1 | tail -20", 1),
+            vec![("cargo test 2>&1".to_string(), Status::Unknown)]
         );
     }
 
@@ -2314,6 +2433,48 @@ mod tests {
             status,
             errors: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_chat_is_told_about_exit_status_at_its_start_and_after_a_check_without_one() {
+        let keep = |root: &Path, c: Command| {
+            let found = Found {
+                commands: vec![c],
+                edits: Vec::new(),
+            };
+            record(root, found).unwrap();
+        };
+        // A project that keeps nothing says nothing, also to a new chat.
+        let off = project("off");
+        assert_eq!(chat_hint(off.path(), "s1", true), None);
+
+        let dir = project("commands");
+        let root = dir.path();
+        let first = chat_hint(root, "s1", true).unwrap();
+        assert!(first.contains("set -o pipefail"), "{first}");
+        // Nothing more while its checks can be told apart.
+        assert_eq!(chat_hint(root, "s1", false), None);
+        keep(root, command("a#0", 1_000, "cargo test", Status::Passed));
+        assert_eq!(chat_hint(root, "s1", false), None);
+
+        // A check that left no status of its own: one reminder, to its chat.
+        keep(
+            root,
+            command("b#0", 2_000, "cargo test -p ledger", Status::Unknown),
+        );
+        assert_eq!(chat_hint(root, "s2", false), None);
+        let told = chat_hint(root, "s1", false).unwrap();
+        assert!(told.contains("`cargo test -p ledger`"), "{told}");
+        assert!(told.contains("set -o pipefail"), "{told}");
+        assert_eq!(chat_hint(root, "s1", false), None, "once per check");
+
+        // Version control is no check, and a check with a status ends it.
+        keep(root, command("c#0", 3_000, "git status", Status::Unknown));
+        assert_eq!(chat_hint(root, "s1", false), None);
+        keep(root, command("d#0", 4_000, "cargo test", Status::Passed));
+        assert_eq!(chat_hint(root, "s1", false), None);
+        keep(root, command("e#0", 5_000, "cargo build", Status::Unknown));
+        assert!(chat_hint(root, "s1", false).is_some());
     }
 
     #[test]

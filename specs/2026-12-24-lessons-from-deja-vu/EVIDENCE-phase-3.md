@@ -2,7 +2,7 @@
 
 Built on 2026-12-24 after the owner's "Continue", in a cloud sandbox. This note says what the spec asked, what is there, what was measured and what is not shown.
 
-The phase needs decision 1 of the spec ("May ax keep commands and edit spans from an agent's transcript?"). The owner has not decided it. The phase is built to its proposal, which the spec says holds until he decides: opt-in per project, off by default, commands before edits.
+The phase needs decision 1 of the spec ("May ax keep commands and edit spans from an agent's transcript?"). Asked for it, the owner answered "jij neemt mijn beslissingen." (you take my decisions) on 2026-12-24. The assistant then took the spec's proposal as the decision: opt-in per project, off by default, commands before edits. The section "Decisions taken for the owner" below lists what else was decided that way.
 
 ## What the spec asked and what is there
 
@@ -36,8 +36,25 @@ The reader was run on the Claude Code transcript of the cloud session that built
 
 Two things follow, and both are limits of the idea and not of the code:
 
-- **18% of the checks have an exit status of their own.** That session piped almost every check through `grep` or `tail`, and the shell then reports the last command's status. The session had failing tests; none shows as a sure failure. A handoff built from exit status alone says little for a session that works this way. What would raise the share is not in the spec: a rule that tells agents to run a check unpiped or after `set -o pipefail` (which this reader honours), or reading the test runner's own summary line as a second, weaker source.
+- **18% of the checks have an exit status of their own.** That session piped almost every check through `grep` or `tail`, and the shell then reports the last command's status. The session had failing tests; none shows as a sure failure. A handoff built from exit status alone says little for a session that works this way. See "Decisions taken for the owner" for what was built against it.
 - **Edits made through the shell are not seen.** That session changed files with scripts run in the shell; only its 13 `Write` calls are edits to the reader.
+
+## Decisions taken for the owner
+
+The owner left these to the assistant ("jij neemt mijn beslissingen.", 2026-12-24). Each is his to reverse.
+
+| Question | Decision | Why |
+|---|---|---|
+| Decision 1: may ax keep commands and edit spans from a transcript? | Yes, as proposed: per project, off by default. | With the setting off ax reads no tool call, so no project gets this without asking. |
+| `ax fix` needs the error text of a failed command. Is keeping it within "commands"? | Yes: up to three lines of a failed command's output, 200 characters each, secrets masked. | `ax fix <error text>` is in the approved spec and cannot match an error it never kept. Output of a command that passed is not kept. |
+| Most checks are piped and have no status of their own. A rule for agents, or read the test runner's summary line? | The rule. | An exit status is a fact; a summary line is output a program chose to print. The spec says "from the exit status". |
+
+What the rule is, in code:
+
+- **`set -o pipefail` gives a piped check its own failure.** `set -o pipefail; cargo test 2>&1 | tail -20` that ends in 101 is kept as failed: every other command of the pipeline is a filter that ends in 0 on any input (`tail`, `head`, `tee`, `cat`, `cut`, `sort`, `uniq`, `wc`, `tr`, `nl`, `fold`, `column`). A pipeline with `grep` in it stays undecided, and so does one that ended in 141, where the filter hung up on the check.
+- **The agent is told.** With the setting on, the Claude Code prompt hook adds one `checks` section when a chat starts (about 90 words), and one more after each check of the chat that left no status of its own, naming that check. A chat whose checks can be told apart gets nothing after the first.
+
+Not shown: that an agent follows the line. That needs real sessions with the setting on.
 
 ## Checks that were run
 
@@ -54,6 +71,8 @@ Two things follow, and both are limits of the idea and not of the code:
 The full suites ran before three style fixes clippy asked for in `actions.rs`; after them the `intel` tests of `ax-memory` (75), the library tests of `ax-mcp`, the importer tests of `ax-usage` (36), the stop hook's tests (10) and the end-to-end test were run again and pass.
 
 Not run: the site build, the AX Admin UI tests, other crates' tests.
+
+After the decisions above were built: format and clippy on `ax-memory`, `ax-mcp` and `ax-cli` are clean; the `intel::actions` tests (19, two new), the library tests of `ax-mcp` (607), the prompt hook's tests (3) and the end-to-end test pass. The end-to-end test now also replays a piped check (one reminder, once), the same check after `set -o pipefail` ending in 101 (kept as failed, no reminder) and a new chat (told once at its start).
 
 ## What is not shown or not built
 

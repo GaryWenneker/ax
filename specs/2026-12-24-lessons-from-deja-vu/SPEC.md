@@ -119,6 +119,8 @@ The audit of 2026-08-19 found that hiding graph tools pushed agents into filesys
 
 Each has a proposal that holds until the owner decides.
 
+Decided 2026-12-24: asked for these, the owner answered "jij neemt mijn beslissingen." (you take my decisions). The assistant took each proposal below as the decision. Each stays the owner's to reverse.
+
 1. May ax keep commands and edit spans from an agent's transcript? Proposal: yes, opt-in per project, off by default, commands before edits.
 2. May ax unseal Windsurf's conversation store? Proposal: no, until Windsurf writes a readable transcript.
 3. Does the lean catalog become the default? Proposal: opt-in first; default only after the replay shows no fall in graph calls.
