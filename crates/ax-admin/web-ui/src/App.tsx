@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { lookOf, nextDelay, reaction, WATCH_BASE_MS, type Look } from './healthWatch';
+import { newestOnly } from './newestCall';
 import Icon from './ui/Icon';
 import { ErrorBoundary } from './ui/ErrorBoundary';
 import { PageCard, PageLoading } from './ui/Layout';
@@ -44,13 +45,13 @@ export default function App() {
   // The environment chosen on the connect screen: Ax on this computer follows it.
   const [chosen, setChosen] = useState<Connection | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const latest = useRef(0);
+  const [reloads] = useState(newestOnly);
 
   // Loads the saved connections and the active environment. Only the newest
-  // call may change what is shown: an older, slower answer is dropped.
-  const reload = useCallback(async () => {
-    const ticket = ++latest.current;
-    const current = () => ticket === latest.current;
+  // call may change what is shown: an older, slower answer is dropped. A call
+  // that is overtaken ends when the newest one does (newestCall.ts), so
+  // whoever waits for a reload finds its own change in what is shown.
+  const reload = useCallback(() => reloads.run(async (current) => {
     try {
       const list = await listConnections();
       if (!current()) return;
@@ -72,12 +73,12 @@ export default function App() {
     } catch (e) {
       if (current()) setStartupError(describe(e));
     }
-  }, []);
+  }), [reloads]);
 
   useEffect(() => {
     void reload();
-    return () => { latest.current += 1; };
-  }, [reload]);
+    return () => reloads.drop();
+  }, [reload, reloads]);
 
   const reloadSoon = useCallback(() => { void reload(); }, [reload]);
   // The health watch: a light look at the active environment while the tab is
