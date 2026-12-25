@@ -236,6 +236,34 @@ jobs:
         run: |
           cargo build --locked -p ax-cli --no-default-features --features "minimal-grammars mimalloc replication"
           bash docs/specs/agent-orchestration-overhaul/evidence/12/feature-smoke.sh target-dev/debug/ax
+      # The gate action of this repository (action.yml), run as a job of another
+      # repository runs it, on a pull request made for it, with the ax built above.
+      - name: Make a pull request for the gate action to check
+        if: matrix.orchestration == 'without'
+        run: bash packaging/github-action/selftest-fixture.sh "$RUNNER_TEMP/gate-selftest"
+      - name: The gate action passes a change whose test passes
+        id: gate
+        if: matrix.orchestration == 'without'
+        uses: ./
+        with:
+          path: ${{ runner.temp }}/gate-selftest/calc
+          base: main
+          ax-bin: target-dev/debug/ax
+          affected-command: ls -l
+      - name: The action reported what it found
+        if: matrix.orchestration == 'without'
+        env:
+          PASSED: ${{ steps.gate.outputs.passed }}
+          COUNT: ${{ steps.gate.outputs.affected-count }}
+          AFFECTED: ${{ steps.gate.outputs.affected-tests }}
+          AFFECTED_PASSED: ${{ steps.gate.outputs.affected-passed }}
+          COMPARED_WITH: ${{ steps.gate.outputs.base }}
+        run: |
+          test "$PASSED" = true
+          test "$COUNT" = 1
+          test "$AFFECTED" = src/price_test.rs
+          test "$AFFECTED_PASSED" = true
+          test "$COMPARED_WITH" = origin/main
 
   admin-ui:
     name: ax-admin-interface

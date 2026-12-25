@@ -361,7 +361,8 @@ try {
         const result = spawnSync(step.sh[0], step.sh.slice(1), { cwd: step.dir ? path.join(work, step.dir) : project, env, encoding: 'utf8', timeout: 60_000 });
         const out = `${result.stdout}${result.stderr}`.replaceAll(realpathSync(home), '~').replaceAll(home, '~').replaceAll(realpathSync(work), '~').replaceAll(work, '~').replaceAll(os.homedir(), '~').trimEnd();
         if (step.quiet) continue;
-        blocks.push({ command: step.shown, output: out });
+        // `cwd` names the folder in the prompt when the command does not run in the sample project.
+        blocks.push({ command: step.shown, output: out, cwd: step.cwd });
         continue;
       }
       if (step.file) {

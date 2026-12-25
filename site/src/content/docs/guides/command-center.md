@@ -608,11 +608,11 @@ Headless evaluation for pipelines: prints the quality-gate JSON on stdout, the t
 ![Index summary and language distribution](/screenshots/cc-stats-dark.png)
 
 ```bash
-ax sync
+ax init . --non-interactive --no-hooks --mode cli   # a fresh checkout has no index yet
 ax ship --ci
 ```
 
-Workflow snippets: [GitHub](https://github.com/GaryWenneker/ax/blob/main/docs/examples/github-actions-ship.yml) · [GitLab](https://github.com/GaryWenneker/ax/blob/main/docs/examples/gitlab-ci-ship.yml) · [Azure Pipelines](https://github.com/GaryWenneker/ax/blob/main/docs/examples/azure-pipelines-ship.yml).
+On GitHub the [action](/guides/affected-tests/#github-action) does both. Workflow snippets: [GitHub](https://github.com/GaryWenneker/ax/blob/main/docs/examples/github-actions-ship.yml) · [GitLab](https://github.com/GaryWenneker/ax/blob/main/docs/examples/gitlab-ci-ship.yml) · [Azure Pipelines](https://github.com/GaryWenneker/ax/blob/main/docs/examples/azure-pipelines-ship.yml).
 
 ![Review](/screenshots/ax-admin-page-system-settings-section-review.png)
 

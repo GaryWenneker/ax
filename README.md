@@ -98,6 +98,13 @@ cd your-project && ax init # required in each directory where you want to use ax
 
 After `ax install`, run `ax init` in each directory where you want to use ax. `ax init --all` only refreshes directories that already contain `.ax/ax.db`. It does not set up a new directory. Every release ships headless ax and `ax-admin` for Windows, macOS and Linux, each on x64 and arm64 (`ax-slim-…` and `ax-admin-…` archives on [GitHub Releases](https://github.com/GaryWenneker/ax/releases/latest)).
 
+On GitHub, this repository is an action that gates a pull request: it runs `ax ship --ci` against the base branch and the tests the change impacts. See [Affected tests in CI](https://getax.wenneker.io/guides/affected-tests/#github-action).
+
+```yaml
+- uses: actions/checkout@v4
+- uses: GaryWenneker/ax@main
+```
+
 Next: [Quickstart](https://getax.wenneker.io/getting-started/quickstart/) · [Installation](https://getax.wenneker.io/getting-started/installation/) · [Your first graph](https://getax.wenneker.io/getting-started/your-first-graph/).
 
 ### In the terminal
