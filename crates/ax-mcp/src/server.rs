@@ -2321,6 +2321,18 @@ mod reuse_integration {
         body[start..start + end].to_string()
     }
 
+    /// The `session` section of a preflight answer: the chat's notes, or the
+    /// line that says they are unchanged.
+    fn session_section(body: &str) -> &str {
+        let start = body
+            .find("<ax_section name=\"session\">")
+            .unwrap_or_else(|| panic!("no session section:\n{body}"));
+        let end = body[start..]
+            .find("</ax_section>")
+            .unwrap_or_else(|| panic!("unclosed session section:\n{body}"));
+        &body[start..start + end]
+    }
+
     fn hash_of(block: &str) -> String {
         block
             .split("hash=")
@@ -2528,7 +2540,14 @@ mod reuse_integration {
             "{short}"
         );
         assert!(!short.contains("note one"), "{short}");
-        assert!(ax_usage::count_tokens(&short) < ax_usage::count_tokens(&full));
+        // The section with the notes is compared, not the whole answers: each
+        // answer names a random context id of its own three times, and that
+        // id's tokens vary by more than the notes save.
+        assert!(
+            ax_usage::count_tokens(session_section(&short))
+                < ax_usage::count_tokens(session_section(&full)),
+            "{short}\n---\n{full}"
+        );
 
         call(
             &mut engine,
