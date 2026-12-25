@@ -3,6 +3,9 @@
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
+import io
 import tempfile
 import unittest
 from pathlib import Path
@@ -13,7 +16,9 @@ from winget_prepare import (
     MAX_NOTES,
     PACKAGE_ID,
     TEMPLATES,
+    archive_checksums,
     build_manifest,
+    main,
     manifest_dir,
     release_notes_block,
     required_checksums,
@@ -84,6 +89,62 @@ class WingetPrepareTests(unittest.TestCase):
                 f"  InstallerSha256: {sha}\n",
                 text,
             )
+
+    def test_the_archives_can_be_served_from_another_address(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = build_manifest("2026.3.0", SUMS, Path(tmp), NOTES, download_base="http://127.0.0.1:8765/")
+            text = read(dest / FILES["installer"]).replace("\r\n", "\n")
+            other = read(dest / FILES["defaultLocale"])
+        for arch in ("x64", "arm64"):
+            self.assertIn(f"  InstallerUrl: http://127.0.0.1:8765/{ASSETS[arch]}\n", text)
+        self.assertNotIn("releases/download", text)
+        # Only the download address changes: the pages of the release stay those of the release.
+        self.assertIn("ReleaseNotesUrl: https://github.com/GaryWenneker/ax/releases/tag/v2026.3.0\r\n", other)
+
+    def test_an_address_that_is_no_plain_web_address_is_refused(self) -> None:
+        for base in ("ftp://example.org/x", "file:///tmp/x", "http://host/x?y=1", "http://host/a b", "http://ho st", "127.0.0.1:8765", "http://host/x\nInstallerSha256: 0", "http://host/x\n"):
+            with self.subTest(base=base), tempfile.TemporaryDirectory() as tmp, self.assertRaises(ValueError):
+                build_manifest("2026.3.0", SUMS, Path(tmp), NOTES, download_base=base)
+
+    def test_checksums_can_come_from_the_archives_themselves(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            served = Path(tmp) / "served"
+            served.mkdir()
+            for arch, name in ASSETS.items():
+                (served / name).write_bytes(f"archive for {arch}".encode())
+            (served / "ax-admin-win32-x64.zip").write_bytes(b"another package")
+            sums = archive_checksums(served)
+            self.assertEqual(sorted(sums), sorted(ASSETS.values()))
+            self.assertEqual(sums[ASSETS["x64"]], hashlib.sha256(b"archive for x64").hexdigest())
+            notes = Path(tmp) / "notes.md"
+            notes.write_text("A test of the packaging.\n", encoding="utf-8")
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = main([
+                    "--tag", "v2026.3.0", "--out", str(Path(tmp) / "out"), "--archives", str(served),
+                    "--notes-file", str(notes), "--download-base", "http://127.0.0.1:8765",
+                ])
+            self.assertEqual((code, err.getvalue()), (0, ""))
+            dest = manifest_dir(Path(tmp) / "out", "2026.3.0")
+            self.assertEqual(Path(out.getvalue().strip()), dest)
+            text = read(dest / FILES["installer"]).replace("\r\n", "\n")
+            for arch, name in ASSETS.items():
+                sha = hashlib.sha256(f"archive for {arch}".encode()).hexdigest().upper()
+                self.assertIn(f"  InstallerUrl: http://127.0.0.1:8765/{name}\n  InstallerSha256: {sha}\n", text)
+
+    def test_a_folder_without_both_archives_ends_with_one(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            served = Path(tmp) / "served"
+            served.mkdir()
+            (served / ASSETS["x64"]).write_bytes(b"only one")
+            notes = Path(tmp) / "notes.md"
+            notes.write_text("A test of the packaging.\n", encoding="utf-8")
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = main(["--tag", "v2026.3.0", "--out", str(Path(tmp) / "out"), "--archives", str(served), "--notes-file", str(notes)])
+            self.assertEqual(code, 1)
+            self.assertIn(ASSETS["arm64"], err.getvalue())
+            self.assertEqual(out.getvalue(), "")
 
     def test_the_locale_file_carries_the_changelog(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

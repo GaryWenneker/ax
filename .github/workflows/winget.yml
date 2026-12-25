@@ -7,8 +7,11 @@ run-name: winget ${{ inputs.tag || 'latest release' }} (submit=${{ inputs.submit
 # to, sends it to microsoft/winget-pkgs as a pull request.
 #
 # The Release workflow calls this after it publishes; run it by hand to send an
-# existing release. A pull request that changes the manifest templates runs it
-# against the latest release and sends nothing.
+# existing release. A pull request that changes the manifest templates or the
+# packing of the Windows archives sends nothing. It has no release of its own to
+# install, so it packs the programs of the latest release with its own packer,
+# serves them from the runner and installs those: that shows the packer writes
+# an archive winget accepts before a release has to.
 #
 # Sending needs the repository secret WINGET_TOKEN: a classic personal access
 # token with the public_repo scope. wingetcreate forks winget-pkgs into that
@@ -46,6 +49,12 @@ on:
       - packaging/winget/**
       - scripts/winget_prepare.py
       - scripts/test_winget_prepare.py
+      - scripts/winget-local-release.sh
+      - scripts/package-slim-release.sh
+      - scripts/zip_folder.py
+      - scripts/test_zip_folder.py
+      - scripts/serve_folder.py
+      - scripts/test_serve_folder.py
       - .github/workflows/winget.yml
 
 permissions:
@@ -95,6 +104,11 @@ jobs:
           }
           python -m unittest discover -s scripts -p 'test_winget_prepare.py'
           if ($LASTEXITCODE -ne 0) { throw 'winget_prepare tests failed' }
+          # On Windows as well: what packs the archives of a release and what serves them here.
+          python -m unittest discover -s scripts -p 'test_zip_folder.py'
+          if ($LASTEXITCODE -ne 0) { throw 'zip_folder tests failed' }
+          python -m unittest discover -s scripts -p 'test_serve_folder.py'
+          if ($LASTEXITCODE -ne 0) { throw 'serve_folder tests failed' }
           # The manifest carries this version's changelog, as the Chocolatey packages do.
           python scripts/release_notes.py --tag $tag --out out/RELEASE_NOTES.md
           if ($LASTEXITCODE -ne 0) { throw "release_notes.py failed ($LASTEXITCODE)" }
@@ -125,16 +139,40 @@ jobs:
   install-test:
     needs: manifest
     runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ needs.manifest.outputs.version }}
+      MANIFEST_DIR: ${{ needs.manifest.outputs.dir }}
+      # Set on a pull request: the folder the programs of the release are packed again
+      # in, and the address on this runner they are served from.
+      LOCAL_RELEASE: ${{ github.event_name == 'pull_request' && 'local-release' || '' }}
+      LOCAL_ADDRESS: http://127.0.0.1:8765
     steps:
+      # The commit the run was started for: the steps below run its scripts.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: winget-manifest
           path: manifests
+      - name: Take the Windows archives of the release
+        # Git Bash, as the Release workflow packs them in.
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "v${VERSION}" --repo "${GITHUB_REPOSITORY}" --dir release \
+            --pattern ax-slim-win32-x64.zip --pattern ax-slim-win32-arm64.zip
+          if [ -n "${LOCAL_RELEASE}" ]; then
+            bash scripts/winget-local-release.sh release "${LOCAL_RELEASE}" "${VERSION}" "${LOCAL_ADDRESS}"
+          elif ! python scripts/zip_folder.py --check release/ax-slim-win32-x64.zip release/ax-slim-win32-arm64.zip; then
+            echo "::error::winget refuses the Windows archives of v${VERSION}: an entry is named with a backslash. A release whose archives scripts/zip_folder.py packed installs."
+            exit 1
+          fi
       - name: Install, run and uninstall the package
         shell: pwsh
-        env:
-          VERSION: ${{ needs.manifest.outputs.version }}
-          MANIFEST_DIR: ${{ needs.manifest.outputs.dir }}
         run: |
           if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
             Write-Host 'winget is not on this runner; installing it with Microsoft.WinGet.Client'
@@ -145,22 +183,58 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'winget does not run on this runner' }
           winget settings --enable LocalManifestFiles
           if ($LASTEXITCODE -ne 0) { throw 'winget refused to enable local manifest files' }
-          winget install --manifest $env:MANIFEST_DIR --accept-package-agreements --accept-source-agreements --disable-interactivity
-          if ($LASTEXITCODE -ne 0) { throw "winget install failed ($LASTEXITCODE)" }
-          # winget links the program in its Links folder, or puts the package folder on PATH.
-          $roots = @(
-            (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links'),
-            (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages')
-          )
-          $exe = Get-ChildItem -Path $roots -Filter ax.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $exe) { throw "winget installed no ax.exe under $($roots -join ' or ')" }
-          $out = (& $exe.FullName version 2>&1 | Out-String).Trim()
-          Write-Host "ax version: $out"
-          if ($LASTEXITCODE -ne 0 -or $out -notmatch [regex]::Escape($env:VERSION)) { throw "ax version check failed: $out" }
-          winget uninstall --manifest $env:MANIFEST_DIR --disable-interactivity
-          if ($LASTEXITCODE -ne 0) { throw "winget uninstall failed ($LASTEXITCODE)" }
-          $left = Get-ChildItem -Path $roots -Filter ax.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-          if ($left) { throw "ax.exe left after uninstall: $($left.FullName)" }
+          $manifest = $env:MANIFEST_DIR
+          $server = $null
+          try {
+            if ($env:LOCAL_RELEASE) {
+              $manifest = Join-Path $env:LOCAL_RELEASE "winget/$env:MANIFEST_DIR"
+              # winget downloads through Delivery Optimization unless its settings name
+              # another downloader. For an address on this runner the plain one is asked
+              # for; where the settings cannot be written, winget falls back to it itself.
+              try {
+                $settings = (winget settings export | ConvertFrom-Json).userSettingsFile
+                if ($settings) {
+                  New-Item -ItemType Directory -Force -Path (Split-Path -Parent $settings) | Out-Null
+                  Set-Content -LiteralPath $settings -Value '{ "network": { "downloader": "wininet" } }' -Encoding utf8
+                  Write-Host "winget downloads with WinINet: $settings"
+                } else { Write-Host 'winget names no settings file; its settings are left as they are' }
+              } catch { Write-Host "winget settings left as they are: $_" }
+              $port = ([uri]$env:LOCAL_ADDRESS).Port
+              $server = Start-Process -FilePath python -PassThru -NoNewWindow -RedirectStandardError served.log `
+                -ArgumentList @('scripts/serve_folder.py', "$env:LOCAL_RELEASE/served", "$port")
+              $ready = $false
+              foreach ($attempt in 1..40) {
+                try {
+                  Invoke-WebRequest -Uri "$env:LOCAL_ADDRESS/ax-slim-win32-x64.zip" -Method Head | Out-Null
+                  $ready = $true
+                  break
+                } catch { Start-Sleep -Milliseconds 250 }
+              }
+              if (-not $ready) { throw "nothing answers on $env:LOCAL_ADDRESS" }
+            }
+            winget install --manifest $manifest --accept-package-agreements --accept-source-agreements --disable-interactivity
+            if ($LASTEXITCODE -ne 0) { throw "winget install failed ($LASTEXITCODE)" }
+            # winget links the program in its Links folder, or puts the package folder on PATH.
+            $roots = @(
+              (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links'),
+              (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages')
+            )
+            $exe = Get-ChildItem -Path $roots -Filter ax.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $exe) { throw "winget installed no ax.exe under $($roots -join ' or ')" }
+            $out = (& $exe.FullName version 2>&1 | Out-String).Trim()
+            Write-Host "ax version: $out"
+            if ($LASTEXITCODE -ne 0 -or $out -notmatch [regex]::Escape($env:VERSION)) { throw "ax version check failed: $out" }
+            winget uninstall --manifest $manifest --disable-interactivity
+            if ($LASTEXITCODE -ne 0) { throw "winget uninstall failed ($LASTEXITCODE)" }
+            $left = Get-ChildItem -Path $roots -Filter ax.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($left) { throw "ax.exe left after uninstall: $($left.FullName)" }
+          } finally {
+            if ($server) {
+              Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
+              Write-Host 'What was asked of the address on this runner:'
+              Get-Content served.log -ErrorAction SilentlyContinue
+            }
+          }
 
   submit:
     needs: [manifest, install-test]

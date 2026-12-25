@@ -93,6 +93,10 @@ jobs:
         run: python -m unittest discover -s scripts -p 'test_winget_prepare.py'
       - name: Verify the Windows archives are zips every reader accepts
         run: python -m unittest discover -s scripts -p 'test_zip_folder.py'
+      - name: Verify the winget install test of a pull request (its packing and its file server)
+        run: |
+          python -m unittest discover -s scripts -p 'test_winget_local_release.py'
+          python -m unittest discover -s scripts -p 'test_serve_folder.py'
       - name: Verify the agent plugin manifests
         run: python -m unittest discover -s scripts -p 'test_agent_plugins.py'
       - name: Verify the Cloudflare tunnel script (skips without pwsh)

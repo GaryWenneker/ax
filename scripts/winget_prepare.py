@@ -11,11 +11,16 @@ files in the folder the winget-pkgs repository keeps them in:
 
 It prints that folder. `winget validate --manifest <folder>` checks it and
 `wingetcreate submit <folder>` sends it to winget-pkgs.
+
+A test of the packaging has no release to point at. `--archives <folder>` takes
+the checksums from the two archives in a folder, and `--download-base <address>`
+names where that folder is served (scripts/winget-local-release.sh uses both).
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import re
 import shutil
 import sys
@@ -40,6 +45,13 @@ MAX_NOTES = 10_000
 # What a YAML file may not hold as text: C0 controls other than tab and newline,
 # DEL and the C1 controls.
 CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+# Where the archives are downloaded from: a plain http(s) address without a query.
+DOWNLOAD_BASE = re.compile(r"https?://[A-Za-z0-9.\-]+(:\d+)?(/[A-Za-z0-9._~/\-]*)?")
+
+
+def release_download_base(version: str, repo: str = DEFAULT_REPO) -> str:
+    """The folder of a GitHub release's assets."""
+    return f"https://github.com/{repo}/releases/download/v{version}"
 
 
 def manifest_dir(out_dir: Path, version: str) -> Path:
@@ -53,6 +65,16 @@ def required_checksums(sums: dict[str, str]) -> dict[str, str]:
     if missing:
         raise KeyError(f"SHA256SUMS is missing {missing} for {PACKAGE_ID}")
     return {arch: sums[name].upper() for arch, name in ASSETS.items()}
+
+
+def archive_checksums(folder: Path) -> dict[str, str]:
+    """The SHA-256 of each Windows archive in `folder`, by file name."""
+    sums = {}
+    for name in ASSETS.values():
+        path = folder / name
+        if path.is_file():
+            sums[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return sums
 
 
 def release_notes_block(notes: str | None, version: str, repo: str = DEFAULT_REPO) -> str:
@@ -71,13 +93,26 @@ def release_notes_block(notes: str | None, version: str, repo: str = DEFAULT_REP
 
 
 def build_manifest(
-    version: str, sums: dict[str, str], out_dir: Path, notes: str, repo: str = DEFAULT_REPO
+    version: str,
+    sums: dict[str, str],
+    out_dir: Path,
+    notes: str,
+    repo: str = DEFAULT_REPO,
+    download_base: str | None = None,
 ) -> Path:
-    """Write the stamped manifest of `version` under out_dir. Returns its folder."""
+    """Write the stamped manifest of `version` under out_dir. Returns its folder.
+
+    `download_base` is the address the two archives are served from. Without it
+    that is the GitHub release of `version`; a test serves them from its own machine.
+    """
     checksums = required_checksums(sums)
+    base = (download_base or release_download_base(version, repo)).rstrip("/")
+    if not DOWNLOAD_BASE.fullmatch(base):
+        raise ValueError(f"not an address to download the archives from: {base}")
     values = {
         "__AX_VERSION__": version,
         "__AX_REPO__": repo,
+        "__AX_DOWNLOAD_BASE__": base,
         "__AX_SHA256_X64__": checksums["x64"],
         "__AX_SHA256_ARM64__": checksums["arm64"],
         "__AX_RELEASE_NOTES__": release_notes_block(notes, version, repo),
@@ -98,7 +133,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tag", required=True, help="Release tag, e.g. v2026.14.0")
     parser.add_argument("--out", type=Path, required=True, help="Folder to write manifests/... in")
     parser.add_argument("--repo", default=DEFAULT_REPO)
-    parser.add_argument("--sums-file", type=Path, help="Local SHA256SUMS instead of downloading")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--sums-file", type=Path, help="Local SHA256SUMS instead of downloading")
+    source.add_argument("--archives", type=Path, help="Folder with the two archives, to take the checksums from")
+    parser.add_argument(
+        "--download-base",
+        help="Address the two archives are served from (default: the GitHub release of the tag)",
+    )
     parser.add_argument(
         "--notes-file",
         type=Path,
@@ -107,8 +148,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     tag, version = normalize_tag(args.tag)
-    raw = args.sums_file.read_text(encoding="utf-8") if args.sums_file else fetch_sums(tag, args.repo)
-    sums = parse_sha256sums(raw)
+    if args.archives:
+        sums = archive_checksums(args.archives)
+    else:
+        raw = args.sums_file.read_text(encoding="utf-8") if args.sums_file else fetch_sums(tag, args.repo)
+        sums = parse_sha256sums(raw)
     if args.notes_file:
         notes = args.notes_file.read_text(encoding="utf-8")
     else:
@@ -116,7 +160,11 @@ def main(argv: list[str] | None = None) -> int:
 
         notes = notes_for(tag, repo=args.repo)
     args.out.mkdir(parents=True, exist_ok=True)
-    print(build_manifest(version, sums, args.out, notes, args.repo))
+    try:
+        print(build_manifest(version, sums, args.out, notes, args.repo, args.download_base))
+    except (KeyError, ValueError) as err:
+        print(f"winget_prepare: {err.args[0] if err.args else err}", file=sys.stderr)
+        return 1
     return 0
 
 
