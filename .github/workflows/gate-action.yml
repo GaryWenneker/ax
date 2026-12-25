@@ -18,11 +18,6 @@ on:
       tag:
         type: string
         required: true
-      ref:
-        description: "Commit whose action.yml is run"
-        type: string
-        required: false
-        default: ""
   workflow_dispatch:
     inputs:
       tag:
@@ -53,9 +48,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     steps:
+      # The commit the run was started for, and no ref a caller names: the steps
+      # below run this checkout's script and its action.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.ref }}
       # The pull request is a Rust crate: the gate runs its test with cargo.
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - name: Make a pull request for the action to check
