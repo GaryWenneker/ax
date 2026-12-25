@@ -73,9 +73,7 @@ impl Project {
         let project = Self { dir, root }.initialized();
         let settings = project.root.join(".ax/ship.toml");
         let seeded = std::fs::read_to_string(&settings).expect("ax init seeds .ax/ship.toml");
-        assert!(seeded.contains("[ship]\n"), "{seeded}");
-        let named = seeded.replacen("[ship]\n", "[ship]\ngit_roots = [\"services/calc\"]\n", 1);
-        std::fs::write(&settings, named).unwrap();
+        std::fs::write(&settings, naming_the_repository(&seeded)).unwrap();
         project
     }
 
@@ -119,6 +117,35 @@ impl Project {
             report,
             stderr,
         }
+    }
+}
+
+/// The seeded ship settings with `services/calc` named as the repository.
+fn naming_the_repository(seeded: &str) -> String {
+    let named = seeded.replacen("[ship]", "[ship]\ngit_roots = [\"services/calc\"]", 1);
+    assert_ne!(named, seeded, "no [ship] table in:\n{seeded}");
+    named
+}
+
+#[test]
+fn the_repository_is_named_whatever_ends_the_lines_of_the_settings() {
+    // `ax init` seeds the file with the line ends of the checkout ax was built
+    // from. On Windows that is CRLF.
+    for end in ["\n", "\r\n"] {
+        let seeded = format!("# settings{end}{end}[ship]{end}target_branch = \"main\"{end}");
+        let named = naming_the_repository(&seeded);
+        let lines: Vec<&str> = named.lines().collect();
+        assert_eq!(
+            lines,
+            [
+                "# settings",
+                "",
+                "[ship]",
+                "git_roots = [\"services/calc\"]",
+                "target_branch = \"main\"",
+            ],
+            "{end:?}"
+        );
     }
 }
 
