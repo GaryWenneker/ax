@@ -31,7 +31,7 @@ def classify(paths):
         (('/' not in p) and p.startswith('install') and p.endswith(('.sh', '.ps1')))
         or p.startswith('site/public/install')
         or p.startswith('scripts/test-install')
-        or p in {'scripts/package-slim-release.sh', 'scripts/package-admin-release.sh'}
+        or p in {'scripts/package-slim-release.sh', 'scripts/package-admin-release.sh', 'scripts/zip_folder.py'}
         or p in CI_CONFIG
         for p in paths
     )
