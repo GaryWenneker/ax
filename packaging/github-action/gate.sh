@@ -19,7 +19,7 @@
 #   AX_GATE_AFFECTED_COMMAND  input `affected-command`: gets the affected test files as arguments
 #   AX_GATE_BIN             input `ax-bin`: an ax program to use as it is
 #   AX_GATE_INSTALLER       the installer script (install-slim.sh of this repository)
-#   GH_TOKEN                input `github-token`, for the installer
+#   AX_GATE_GITHUB_TOKEN    input `github-token`, handed to the installer and to nothing else
 set -euo pipefail
 
 # The last release whose gate selects no tests in a project that is one git
@@ -184,6 +184,11 @@ command -v git >/dev/null 2>&1 || fail "git is not on PATH."
 [ -z "$(git rev-parse --show-prefix)" ] ||
     fail "The gate runs in the root of a repository; this folder is inside one. Point the input 'path' at the root."
 
+# The token is for the installer alone. The gate runs the project's tests,
+# which is code of the pull request: they do not inherit it.
+installer_token="${AX_GATE_GITHUB_TOKEN:-}"
+unset AX_GATE_GITHUB_TOKEN
+
 work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/ax-gate.XXXXXX")
 initialized_here=false
 ship_toml=""
@@ -221,6 +226,7 @@ else
     # A home of its own: the installer then finds no ax of the runner's to
     # replace and writes nothing outside this step's folder.
     HOME="$work/installer-home" AX_VERSION="$version" AX_VERIFY="${AX_GATE_VERIFY:-auto}" \
+        GH_TOKEN="$installer_token" GITHUB_TOKEN="$installer_token" \
         sh "$installer" --bin-dir "$work/bin" >&2 ||
         fail "ax could not be installed. The installer's own message is above."
     ax="$work/bin/ax"
@@ -236,12 +242,13 @@ export AX_HOME_DIR="$work/ax-home"
 export AX_NO_UPDATE_CHECK=1 AX_NO_WATCHDOG=1 AX_NO_IDE_PANEL=1 AX_TELEMETRY=0 NO_COLOR=1
 mkdir -p "$AX_HOME_DIR"
 
-ax_version=$("$ax" version 2>/dev/null | sed -n '1s/^ax \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p')
-[ -n "$ax_version" ] || fail "'ax version' did not name a version."
+ax_version=$("$ax" version 2>/dev/null | sed -n '1s/^ax \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p') || true
+[ -n "$ax_version" ] || fail "The ax program did not run on this runner: 'ax version' named no version."
+# Reported before the check below, so a job can tell which release was refused.
+set_output ax-version "$ax_version"
 if [ -z "${AX_GATE_BIN:-}" ] && ! is_newer "$ax_version" "$LAST_RELEASE_WITHOUT_THE_FIX"; then
     fail "ax $ax_version selects no tests in a project that is one git repository, so its gate would pass without running any. Use a release newer than $LAST_RELEASE_WITHOUT_THE_FIX."
 fi
-set_output ax-version "$ax_version"
 
 # The base has to be in this checkout, with the history it shares with HEAD.
 compare=""

@@ -88,5 +88,5 @@ runs:
         AX_GATE_AFFECTED_COMMAND: ${{ inputs.affected-command }}
         AX_GATE_BIN: ${{ inputs.ax-bin }}
         AX_GATE_INSTALLER: ${{ github.action_path }}/install-slim.sh
-        GH_TOKEN: ${{ inputs.github-token }}
+        AX_GATE_GITHUB_TOKEN: ${{ inputs.github-token }}
       run: bash "$GITHUB_ACTION_PATH/packaging/github-action/gate.sh"

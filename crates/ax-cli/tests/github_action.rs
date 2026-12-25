@@ -71,6 +71,9 @@ impl Job {
             .env("GITHUB_STEP_SUMMARY", self.file("summary.md"))
             .env("GITHUB_PATH", self.file("path.txt"))
             .env("AX_GATE_PR_BASE", "main")
+            // The job sets no token of its own.
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN")
             // The crate builds outside the checkout and asks the network for nothing.
             .env("CARGO_TARGET_DIR", self.file("cargo-target"))
             .env("CARGO_NET_OFFLINE", "true");
@@ -144,8 +147,9 @@ impl Job {
 }
 
 /// Write an installer that stands in for `install-slim.sh`. It records how it
-/// was called in `install.log` and puts `ax_script` in the folder it is told
-/// to install in.
+/// was called in `install.log`, the token it was given in
+/// `installer-token.txt`, and puts `ax_script` in the folder it is told to
+/// install in.
 fn installer(job: &Job, ax_script: &str) -> PathBuf {
     let path = job.file("installer.sh");
     let text = format!(
@@ -154,12 +158,14 @@ fn installer(job: &Job, ax_script: &str) -> PathBuf {
            case \"$1\" in --bin-dir) bin=\"$2\"; shift 2 ;; *) shift ;; esac\n\
          done\n\
          printf 'version=%s verify=%s home=%s\\n' \"$AX_VERSION\" \"$AX_VERIFY\" \"$HOME\" >'{log}'\n\
+         printf '%s\\n' \"${{GH_TOKEN:-none}}\" >'{token}'\n\
          cat >\"$bin/ax\" <<'AX'\n\
          #!/bin/sh\n\
          {ax_script}\n\
          AX\n\
          chmod +x \"$bin/ax\"\n",
         log = job.file("install.log").display(),
+        token = job.file("installer-token.txt").display(),
     );
     std::fs::write(&path, text).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -319,6 +325,12 @@ fn a_release_from_before_the_fix_is_refused() {
         "{}",
         step.stderr
     );
+    assert!(
+        job.read("output.txt")
+            .lines()
+            .any(|line| line == "ax-version=2026.13.14"),
+        "a job can tell which release was refused"
+    );
     assert!(!job.checkout.join(".ax").exists());
 }
 
@@ -461,6 +473,39 @@ fn the_affected_test_files_go_to_the_command_of_the_project() {
         job.read("summary.md")
     );
     assert_eq!(job.empty_folders(), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn the_token_reaches_the_installer_and_not_what_the_project_runs() {
+    let job = Job::pull_request("cents / 5 + cents", |_| {});
+    let seen = job.file("seen-by-the-project.txt");
+    // A release that is new enough: it answers `version` itself and is this
+    // build of ax for everything else.
+    let ax = format!(
+        "if [ \"$1\" = version ]; then echo 'ax 2026.99.0'; else exec '{ax}' \"$@\"; fi",
+        ax = ax_bin().display()
+    );
+    let installer = installer(&job, &ax);
+
+    let step = job.run(&[
+        ("AX_GATE_INSTALLER", installer.to_str().unwrap()),
+        ("AX_GATE_GITHUB_TOKEN", "token-of-the-job"),
+        // The step starts this command as it starts the project's tests:
+        // after the installer, with the environment it has by then.
+        (
+            "AX_GATE_AFFECTED_COMMAND",
+            "printf '%s %s %s\\n' \"${AX_GATE_GITHUB_TOKEN:-none}\" \"${GH_TOKEN:-none}\" \"${GITHUB_TOKEN:-none}\" >\"$SEEN\"; true",
+        ),
+        ("SEEN", seen.to_str().unwrap()),
+    ]);
+
+    assert_eq!(step.code, 0, "{}\n{}", step.stdout, step.stderr);
+    assert_eq!(job.read("installer-token.txt"), "token-of-the-job\n");
+    assert_eq!(
+        std::fs::read_to_string(&seen).unwrap(),
+        "none none none\n",
+        "the project's commands do not inherit the token"
+    );
 }
 
 #[test]

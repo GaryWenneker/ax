@@ -1,0 +1,88 @@
+name: gate-action
+
+run-name: gate action with ${{ inputs.tag || 'the latest release' }}
+
+# Runs the GitHub Action of this repository (action.yml) as a job of another
+# repository has it: on a pull request, with the ax the action installs itself.
+#
+# The Release workflow calls this after it publishes, so a release the action
+# cannot gate with is seen that day. A pull request that changes the action's
+# files runs it against the latest release.
+#
+# The action refuses a release from before the gate fixes. Until a newer one
+# exists, that refusal is the expected end here; any later release has to pass.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+      ref:
+        description: "Commit whose action.yml is run"
+        type: string
+        required: false
+        default: ""
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Published GitHub release tag, e.g. v2026.14.0 (empty: the latest release)"
+        required: false
+        type: string
+        default: ""
+  pull_request:
+    paths:
+      - action.yml
+      - packaging/github-action/**
+      - install-slim.sh
+      - .github/workflows/gate-action.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gate-action-${{ inputs.tag || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    name: gate-action-${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Make a pull request for the action to check
+        run: bash packaging/github-action/selftest-fixture.sh "$RUNNER_TEMP/gate-selftest"
+      - name: The action installs ax and gates the pull request
+        id: gate
+        continue-on-error: true
+        uses: ./
+        with:
+          path: ${{ runner.temp }}/gate-selftest/calc
+          base: main
+          version: ${{ inputs.tag }}
+      - name: The release was installed and ran, and passed or was refused for the known reason
+        env:
+          OUTCOME: ${{ steps.gate.outcome }}
+          INSTALLED: ${{ steps.gate.outputs.ax-version }}
+          PASSED: ${{ steps.gate.outputs.passed }}
+          COUNT: ${{ steps.gate.outputs.affected-count }}
+        run: |
+          if [ -z "$INSTALLED" ]; then
+            echo "::error::The action installed no ax, or the installed ax did not run. Its own message is in the step above."
+            exit 1
+          fi
+          if grep -qx "LAST_RELEASE_WITHOUT_THE_FIX=\"$INSTALLED\"" packaging/github-action/gate.sh; then
+            echo "ax $INSTALLED is from before the gate fixes; the action has to refuse it."
+            test "$OUTCOME" = failure
+          else
+            echo "ax $INSTALLED has to gate the pull request: outcome $OUTCOME, passed '$PASSED', affected test files '$COUNT'."
+            test "$OUTCOME" = success
+            test "$PASSED" = true
+            test "$COUNT" = 1
+          fi
