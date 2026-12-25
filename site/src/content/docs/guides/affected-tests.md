@@ -89,7 +89,7 @@ The gate runs the tests it can tie to a changed function, so set up the toolchai
 | `base` | The ref the checked-out commit was compared with |
 | `ax-version` | The version of ax that ran |
 
-The step runs on Linux and macOS runners. It fetches the base branch and the history it shares with the checked-out commit itself, so the default `actions/checkout` is enough. Pin `@main` to a release tag or a commit when the action must not change under you.
+The step runs on Linux and macOS runners. It installs the latest release of ax and needs one newer than 2026.13.14: an older release selects no tests in a project that is one repository, and the step refuses it. It fetches the base branch and the history it shares with the checked-out commit itself, so the default `actions/checkout` is enough. Pin `@main` to a release tag or a commit when the action must not change under you.
 
 ![The outputs of the step](/screenshots/cli-action-outputs.png)
 
