@@ -3726,6 +3726,11 @@ mod any_tool_integration {
     /// (tool, session) of every call log row of this project, oldest first.
     async fn call_log(root: &std::path::Path) -> Vec<(String, String)> {
         let db = std::env::var("AX_USAGE_DB").expect("isolated usage db");
+        // The first row creates the database. A test that runs in a process of
+        // its own, as under nextest, and records nothing has no file to open.
+        if !std::path::Path::new(&db).is_file() {
+            return Vec::new();
+        }
         let pool =
             sqlx::SqlitePool::connect_with(sqlx::sqlite::SqliteConnectOptions::new().filename(&db))
                 .await
