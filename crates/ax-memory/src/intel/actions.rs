@@ -1061,9 +1061,7 @@ fn project_path(roots: &[PathBuf], cwd: Option<&str>, path: &str) -> Option<Stri
     } else {
         Path::new(cwd?).join(path)
     };
-    let rel = roots
-        .iter()
-        .find_map(|root| whole.strip_prefix(root).ok())?;
+    let rel = below_a_root(roots, &whole)?;
     let mut parts = Vec::new();
     for part in rel.components() {
         match part {
@@ -1074,6 +1072,33 @@ fn project_path(roots: &[PathBuf], cwd: Option<&str>, path: &str) -> Option<Stri
     }
     let first = parts.first()?;
     (first != ".git" && first != ".ax").then(|| parts.join("/"))
+}
+
+/// `whole` below one of `roots`. The agent names a file as it opened it and
+/// ax knows the project by its real path, so a path with no root in front of
+/// it is resolved first: a project behind a link, and every path on Windows,
+/// where a real path starts with `\\?\`.
+fn below_a_root(roots: &[PathBuf], whole: &Path) -> Option<PathBuf> {
+    let below = |path: &Path| {
+        roots
+            .iter()
+            .find_map(|root| path.strip_prefix(root).ok().map(Path::to_path_buf))
+    };
+    below(whole).or_else(|| below(&real_path(whole)?))
+}
+
+/// The real path of `path`: that of its nearest folder that exists, with the
+/// rest behind it. The file an edit names can be gone again.
+fn real_path(path: &Path) -> Option<PathBuf> {
+    let mut rest = Vec::new();
+    let mut at = path;
+    loop {
+        if let Ok(real) = std::fs::canonicalize(at) {
+            return Some(rest.iter().rev().fold(real, |whole, part| whole.join(part)));
+        }
+        rest.push(at.file_name()?);
+        at = at.parent()?;
+    }
 }
 
 fn kept_replaced(text: &str) -> (String, bool) {
@@ -2317,6 +2342,55 @@ mod tests {
         );
     }
 
+    /// A transcript with one edit of `file`.
+    fn edit_of(file: &Path) -> String {
+        let file = file.to_string_lossy();
+        [
+            line("assistant", "s1", "2026-12-24T10:01:00.000Z",
+                json!([{"type":"tool_use","id":"t1","name":"Edit","input":{
+                    "file_path": file, "old_string":"let rows = read(path);",
+                    "new_string":"let rows = read_all_rows(path)?;"}}]), json!({})),
+            line("user", "s1", "2026-12-24T10:01:01.000Z",
+                json!([{"type":"tool_result","tool_use_id":"t1","content":"The file was updated."}]),
+                json!({"toolUseResult":{"filePath": file}})),
+        ]
+        .join("\n")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_edit_named_through_a_link_to_the_project_is_kept() {
+        // ax knows the project by its real path; the agent names a file as it
+        // opened it. macOS hands out its temporary folders behind a link.
+        let real = tempfile::tempdir().unwrap();
+        let root = real.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/import.rs"), "fn import() {}\n").unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let link = elsewhere.path().join("app");
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        let paths = |file: &Path| -> Vec<String> {
+            from_claude_transcript(&edit_of(file), Mode::Edits, &root)
+                .edits
+                .into_iter()
+                .map(|e| e.path)
+                .collect()
+        };
+
+        assert_eq!(paths(&link.join("src/import.rs")), ["src/import.rs"]);
+        // A file that is gone again, in a folder that is gone too.
+        assert_eq!(paths(&link.join("src/old/gone.rs")), ["src/old/gone.rs"]);
+        // A link to another folder gives no edit of this project.
+        let other = elsewhere.path().join("other");
+        std::fs::create_dir_all(other.join("src")).unwrap();
+        std::fs::write(other.join("src/import.rs"), "fn import() {}\n").unwrap();
+        let away = elsewhere.path().join("away");
+        std::os::unix::fs::symlink(&other, &away).unwrap();
+        assert!(paths(&away.join("src/import.rs")).is_empty());
+        // Nor does a path that leaves the project behind the link.
+        assert!(paths(&link.join("../other/src/import.rs")).is_empty());
+    }
+
     fn project(mode: &str) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join(".ax")).unwrap();
@@ -2334,10 +2408,27 @@ mod tests {
         text.replace("2026-12-24", &today)
     }
 
+    /// `transcript()` of today, in the project at `root`.
+    fn transcript_in(root: &Path) -> String {
+        // The path goes into JSON text: the backslashes of a Windows path are
+        // doubled there.
+        let path = serde_json::to_string(&root.to_string_lossy()).unwrap();
+        recent(&transcript()).replace("/work/app", path.trim_matches('"'))
+    }
+
+    #[test]
+    fn a_transcript_in_a_windows_folder_is_still_json() {
+        let folder = r"C:\Users\RUNNER~1\AppData\Local\Temp\.tmpab12";
+        for line in transcript_in(Path::new(folder)).lines() {
+            let read: Value = serde_json::from_str(line).expect(line);
+            assert_eq!(read["cwd"], folder);
+        }
+    }
+
     #[test]
     fn nothing_is_kept_unless_the_project_turned_it_on() {
         let dir = project("off");
-        let text = recent(&transcript()).replace("/work/app", &dir.path().to_string_lossy());
+        let text = transcript_in(dir.path());
         assert_eq!(
             record_claude_transcript(dir.path(), &text),
             Recorded::default()
@@ -2358,7 +2449,7 @@ mod tests {
     #[test]
     fn a_transcript_read_twice_is_kept_once() {
         let dir = project("edits");
-        let text = recent(&transcript()).replace("/work/app", &dir.path().to_string_lossy());
+        let text = transcript_in(dir.path());
         assert_eq!(
             record_claude_transcript(dir.path(), &text),
             Recorded {
@@ -2374,8 +2465,7 @@ mod tests {
         assert_eq!(edits(dir.path()).len(), 1);
 
         let commands_only = project("commands");
-        let text =
-            recent(&transcript()).replace("/work/app", &commands_only.path().to_string_lossy());
+        let text = transcript_in(commands_only.path());
         assert_eq!(
             record_claude_transcript(commands_only.path(), &text),
             Recorded {
