@@ -172,7 +172,12 @@ impl ShipPipeline {
         if git_roots.len() > 1 {
             logger.line(format!("Diff across {} git repositories", git_roots.len()));
         }
-        let multi = match diff_all_repos(&git_roots, &base, &self.config.ship.target_branches) {
+        let multi = match diff_all_repos(
+            &self.project_root,
+            &git_roots,
+            &base,
+            &self.config.ship.target_branches,
+        ) {
             Ok(d) => d,
             Err(e) if e.contains("base ref") => {
                 let detail = "base ref not found — skipping".to_string();

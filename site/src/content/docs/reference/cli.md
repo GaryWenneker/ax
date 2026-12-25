@@ -1747,7 +1747,7 @@ Git-aware quality gate and draft PRs. The MCP tool `ax_ship` runs the same evalu
 | `path` | optional | cwd | Project root |
 | `--watch` | flag | — | Full ax only. Watch git events and open dashboard |
 | `--evaluate` | flag | — | Run one quality-gate evaluation |
-| `--ci` | flag | — | Headless CI: evaluate, print JSON on stdout, summary on stderr, **exit 1** if the gate failed |
+| `--ci` | flag | — | Headless CI: evaluate, print JSON on stdout, the test runner's output and a summary on stderr, **exit 1** if the gate failed |
 | `--draft` | flag | — | Create draft PR after quality gate |
 | `--title` | string | — | PR title |
 | `--port` | number | `7070` | Full ax only. Dashboard port for `--watch` |
