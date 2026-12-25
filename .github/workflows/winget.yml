@@ -224,7 +224,8 @@ jobs:
             $out = (& $exe.FullName version 2>&1 | Out-String).Trim()
             Write-Host "ax version: $out"
             if ($LASTEXITCODE -ne 0 -or $out -notmatch [regex]::Escape($env:VERSION)) { throw "ax version check failed: $out" }
-            winget uninstall --manifest $manifest --disable-interactivity
+            # Uninstall looks the package up in the sources too, and they ask for their agreements.
+            winget uninstall --manifest $manifest --accept-source-agreements --disable-interactivity
             if ($LASTEXITCODE -ne 0) { throw "winget uninstall failed ($LASTEXITCODE)" }
             $left = Get-ChildItem -Path $roots -Filter ax.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
             if ($left) { throw "ax.exe left after uninstall: $($left.FullName)" }

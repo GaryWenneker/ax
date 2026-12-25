@@ -126,6 +126,12 @@ class FolderServer(ThreadingHTTPServer):
     # in use; there a port that is taken has to be an error.
     allow_reuse_address = os.name != "nt"
 
+    def handle_error(self, request: object, client_address: object) -> None:
+        # A program that drops its connection once it has the file is no error.
+        if isinstance(sys.exc_info()[1], ConnectionError):
+            return
+        super().handle_error(request, client_address)
+
 
 def make_server(folder: Path, port: int, quiet: bool = False) -> FolderServer:
     """A server for `folder` on 127.0.0.1. Port 0 takes a free one (see `server_address`)."""

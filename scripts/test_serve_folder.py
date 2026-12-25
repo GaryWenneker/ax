@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import io
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -163,6 +164,36 @@ class Logging(unittest.TestCase):
                 server.server_close()
             self.assertNotIn("Traceback", err.getvalue())
             self.assertIn(" 400, whole file, by -", err.getvalue())
+
+
+    def test_a_connection_dropped_after_the_file_leaves_no_traceback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "file.zip").write_bytes(b"small")
+            server = make_server(Path(tmp), 0)
+            thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+            thread.start()
+            err = io.StringIO()
+            try:
+                with contextlib.redirect_stderr(err):
+                    raw = socket.create_connection(server.server_address, timeout=10)
+                    raw.sendall(b"GET /file.zip HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+                    answer = b""
+                    while not answer.endswith(b"small"):
+                        answer += raw.recv(4096)
+                    # Reset the connection instead of closing it, as winget's downloader does
+                    # while the server waits for a next request on it.
+                    raw.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                    raw.close()
+                    # The next request is served, by which time the reset has been handled.
+                    for _ in range(3):
+                        with urllib.request.urlopen(f"http://127.0.0.1:{server.server_address[1]}/file.zip", timeout=10) as response:
+                            self.assertEqual(response.read(), b"small")
+            finally:
+                server.shutdown()
+                thread.join(5)
+                server.server_close()
+            self.assertNotIn("Traceback", err.getvalue())
+            self.assertNotIn("Exception occurred", err.getvalue())
 
 
 class CommandLine(unittest.TestCase):
