@@ -97,13 +97,37 @@ Gemini CLI has no such option. With `--ref` it clones. Without one it takes the 
 
 ## winget
 
-The manifest is one package, `GaryWenneker.ax`: the release zip for x64 and arm64 with `ax.exe` as a portable program. The Windows zip stores its entry as `ax-slim-win32-x64\ax.exe`, with a backslash; the manifest names it that way.
+The manifest is one package, `GaryWenneker.ax`: the release zip for x64 and arm64 with `ax.exe` as a portable program. `RelativeFilePath` names the program in the unpacked folder, `ax-slim-win32-x64\ax.exe`.
 
 The workflow stamps the manifest for a published release, runs `winget validate`, installs the package on a Windows runner, runs `ax version`, uninstalls it, and only then sends it to `microsoft/winget-pkgs` with `wingetcreate`. Without the secret `WINGET_TOKEN` it skips the last step with a warning, so a release is not held up.
 
 The manifest declares schema 1.10.0, the newest one the winget of GitHub's Windows runners (1.11.510) knows. It uses no later field.
 
 The install line is not on the website or in the README: `winget install GaryWenneker.ax` fails until Microsoft has accepted a first manifest.
+
+### winget refused the archive of the release
+
+The first install test on a Windows runner got as far as the archive. winget 1.11.510 downloaded `ax-slim-win32-x64.zip` of release 2026.13.14, verified its hash, and stopped with "Archive scan detected malware" (`APPINSTALLER_CLI_ERROR_ARCHIVE_SCAN_FAILED`).
+
+That scan is no virus scan. It is a check of the zip's structure, done by a library in winget's own source (`pure`), and winget reports any failure of it with that sentence. Compiled from the source of winget 1.11.510 and called as winget calls it, it gives the reason:
+
+| Archive | winget's scan | On the runner |
+|---|---|---|
+| `ax-slim-win32-x64.zip` of release 2026.13.14 | Refused, code 102: "file name contains backslash". | Not installed. |
+| `ax-slim-win32-arm64.zip` of release 2026.13.14 | Refused, code 102. | Not tried: the runner is x64. |
+| The same two programs, packed by this branch | Accepted. | The x64 archive was downloaded, extracted and installed by winget, and `ax version` printed 2026.13.14. |
+
+The entry of the published archive is named `ax-slim-win32-x64\ax.exe`. The ZIP format asks for forward slashes. `scripts/package-slim-release.sh` packed the Windows archives on the Windows runner with Windows PowerShell's `Compress-Archive`, because Git Bash there has no `zip`, and `Compress-Archive` writes the backslash. Nothing else differs: the archive packed by this branch has the same size to the byte.
+
+What changed:
+
+- `scripts/zip_folder.py` packs a folder with forward-slash names on every host. Both packers, of headless ax and of ax-admin, use it for the Windows archives.
+- `scripts/verify-release-assets.sh` refuses a Windows archive that has a backslash in an entry name, so a release cannot be published with one.
+- The install test of a pull request no longer installs the newest release, which no commit can change. It takes that release's programs, packs them with the commit's own packer in Git Bash, as the Release workflow does, serves them on the runner and installs that through winget. For a published release the test installs the release's own archives, and names the cause first when one has a backslash.
+
+The other readers of these archives unpack them with a general zip reader: `install-slim.ps1` and `install-admin.ps1` with `Expand-Archive`, the Chocolatey packages with `Get-ChocolateyUnzip`, and `ax upgrade` with the `zip` crate. That is read from their code. The tests of the PowerShell installers pack their archives with the same packer and run in CI; they need PowerShell and did not run in the sandbox.
+
+Release 2026.13.14 cannot be installed through winget, and nobody tried: no manifest has been sent. The next release is the first that can be.
 
 ## Measured
 
@@ -114,6 +138,7 @@ The install line is not on the website or in the README: `winget install GaryWen
 | A failing gate that prints its report | 7 of 12 before, 20 of 20 after. Table above. |
 | The archive a job downloads for the action | GitHub's own archive: 136,596,241 bytes for `main`, 36,557,028 bytes for the branch. Made locally with `git archive`: 136.7 MB before, 36.6 MB after. |
 | What adding a package from GitHub downloads | Claude Code 329 MB, with the documented `--sparse` 1.9 MB. Codex 636 MB, with `--sparse` 8.9 MB. Gemini CLI at a branch 329 MB. Table above. |
+| winget installs the Windows archive | Release 2026.13.14: refused by winget's archive scan. The same program packed by this branch: installed on the runner, and `ax version` ran. Table above. |
 
 Every channel downloads the same release assets: the installer the agent packages and the action run, and the winget manifest, all point at the zip or tarball of the GitHub release. The download count of a release asset is therefore the sum of all channels and cannot tell them apart. A figure per channel has to come from each store.
 
@@ -140,6 +165,9 @@ The spec's principle that a phase is measured on real session starts has no figu
 | The reference in the docs. | `GaryWenneker/ax@main`. | No release tag holds `action.yml` yet. |
 | Tell the channels apart with an identifier in the download? | No. | It would be telemetry. |
 | Which schema does the winget manifest declare? | 1.10.0, not the newest. | The runner's `winget validate` warns on a later one and ends with a non-zero status. The manifest needs nothing newer. |
+| winget refuses the release's archive: change the packing, or have the test pass winget's override? | The packing changed. | The archive breaks the ZIP format. The override needs an administrator setting on each machine and is no option for a package in winget's own source. |
+| Change the release's packers in this phase? | Yes, with the release's own check refusing a backslash archive, and the packer run on a Windows runner by the install test. | Without it no release can be installed through winget. The Windows archives are otherwise the same, byte for byte in size. |
+| What does the install test of a pull request install? | The programs of the newest release, packed again by the commit's packer and served from the runner. | A pull request has no release, and cannot change a published one. A test against the published one would stay red until the next release whatever the commit does. |
 | The secret scanner's finding on a test line. | The line is reworded in the commit that added it, and the branch pushed again with rewritten commits. | A later commit leaves the line in the pull request's history, and the check red. No secret is involved, and nobody else had pushed to the branch. |
 
 ## Checks that were run
@@ -151,33 +179,43 @@ The spec's principle that a phase is measured on real session starts has no figu
 - The other test programs that exercise the gate pass: `hooks_without_ax` (3) and `git_hook_safety` (3) of `ax-cli`, and `leaks` (1) of `ax-mcp`.
 - The token test was seen failing with the protection removed, and passing with it back.
 - The action's install path, once, against the published release: the installer downloaded 2026.13.14 for linux-x64 into the step's folder and checked its checksum; the step then refused the release, as it should. With that check bypassed, the second check refused it from its report.
-- All 38 test files in `scripts/` pass, among them the new `test_agent_plugins.py` (18 tests) and `test_winget_prepare.py` (9), and the workflow contract test.
+- All 41 test files in `scripts/` pass under Python 3.12, the version the workflows use. New are `test_agent_plugins.py` (18 tests), `test_winget_prepare.py` (13), `test_zip_folder.py` (16), `test_serve_folder.py` (14) and `test_winget_local_release.py` (4); the workflow contract test and the change classification of CI are extended.
+- winget's archive scan, compiled from the source of winget 1.11.510: it refuses both Windows archives of release 2026.13.14 and accepts the same programs packed by this branch. Table under winget.
+- `scripts/test-release-scripts.sh` passes. It now also shows that the release's check refuses a Windows archive with a backslash in an entry name.
+- `scripts/test-install-slim.sh`, `test-install-signature.sh`, `test-install-latest.sh` and `test-install-admin.sh` pass with archives from the changed packers. The PowerShell installers were not covered here: the sandbox has no PowerShell.
+- `scripts/winget-local-release.sh` on the two published Windows archives: it wrote two archives winget's scan accepts and a manifest whose checksums equal those of the files it serves.
 - The site's test suite: 165 tests, 163 pass, 2 skipped, none fail. The five new terminal pictures were made with the capture script and each was looked at.
 - Each package with its agent's own tool, in a throwaway home, on the committed files: `claude plugin validate --strict --profile directory` (Claude Code 2.1.358) passes for the plugin and the marketplace file; `gemini extensions validate` (0.74.1) passes; `codex plugin marketplace add` and `codex plugin add ax@getax` (0.180.0) install the plugin.
 - The stamped winget manifest of v2026.13.14 validates against Microsoft's 1.10.0 schemas, and the header of each file equals the `$id` of its schema, which is what the runner's client compares.
 - Each package from GitHub at the pushed branch, with its agent's own tool in a throwaway home: the marketplace was added and the plugin installed for Claude Code and Codex, and the extension was installed and enabled for Gemini CLI.
 - `scripts/set-version.py` stamped a version on the three manifests and back.
 
-Not run here: the whole test suites of `ax-cli`, `ax-mcp` and the workspace, and the site build. The CI workflow runs the suites on Linux, Windows and macOS, and it starts only by hand: a pull request does not start it.
+Not run in the sandbox: the whole test suites of `ax-cli`, `ax-mcp` and the workspace, and the site build. The CI workflow runs the suites on Linux, Windows and macOS. It starts only by hand, not on a pull request; it was started for this branch, and the next section has what it showed.
 
-## The first run on GitHub's runners
+## The runs on GitHub's runners
 
-The pull request's own checks ran once before this section was written.
+The workflows of this pull request ran on GitHub's runners, and CI was started by hand for the branch.
 
 | Check | What it showed | What followed |
 |---|---|---|
-| `gate-action` on Linux (Ubuntu 26.04) and macOS (arm64) | Passed. The action installed release 2026.13.14 into the step's folder, the installer checked the GitHub attestation of the release with the job's token, and the step refused the release with its message. That is the expected end until a newer release exists. | Nothing. |
-| `winget`, job `manifest`, on Windows | Failed. The stamping ran. The runner's `winget validate` (1.11.510) answered "succeeded with warnings" and a non-zero status: the manifest declared schema 1.28.0, and that client knows schemas up to 1.10.0 and compares the header of a file with the schema it loads for it. | The manifest declares 1.10.0. The install test had not run yet. |
-| CodeQL | Two alerts on `gate-action.yml`: it checked out a commit that a caller names and ran that checkout's script and action. | The input is gone. The workflow checks out the commit its run was started for. |
+| `gate-action` on Linux (Ubuntu 26.04) and macOS (arm64) | Passed on each run. The action installed release 2026.13.14 into the step's folder, the installer checked the GitHub attestation of the release with the job's token, and the step refused the release with its message. That is the expected end until a newer release exists. | Nothing. |
+| `winget`, job `manifest`, on Windows | First run: failed. The runner's `winget validate` (1.11.510) answered "succeeded with warnings" and a non-zero status: the manifest declared schema 1.28.0, and that client knows schemas up to 1.10.0. | The manifest declares 1.10.0. `winget validate` now answers "Manifest validation succeeded." |
+| The same job, later | Failed once more on one of the new tests of the file server: it expected a status line that Python 3.13 sends and Python 3.12, the runner's, does not. | The test reads the whole answer. The new tests were run under 3.11, 3.12 and 3.13 after that. |
+| `winget`, job `install-test`, on Windows Server 2025 | First run: winget refused the release's archive, "Archive scan detected malware". Cause and change are under winget above. | The Windows archives are packed with forward-slash names. |
+| The same job, with the archive this branch packs | winget downloaded the archive from the runner in one request, verified its hash, extracted it and installed ax; `ax version` printed 2026.13.14. The uninstall then stopped at "One or more of the source agreements were not agreed to". | The uninstall accepts the source agreements, as the install did. |
+| The same job, after that | Passed: download, hash, extract, install, `ax version`, uninstall, and no `ax.exe` left behind. | Nothing. |
+| CodeQL | Two alerts on `gate-action.yml`: it checked out a commit that a caller names and ran that checkout's script and action. | The input is gone. The workflow checks out the commit its run was started for. No alert since. |
 | GitGuardian | One finding, "Authentication Tuple", on a line of `scripts/test_agent_plugins.py` that compared the Codex field `authentication` with its two allowed values, `ON_INSTALL` and `ON_USE`. No secret is involved. | The line is reworded in the commit that added it. The incident stays in the GitGuardian dashboard for the owner to close as a false positive. |
-
-CI did not run, because it starts only by hand. The steps added to it, which run the action (`uses: ./`) with the ax the branch builds, and the gate's tests on Windows and macOS run when CI is started for the branch. The pull request has the results of the runs after these fixes.
+| CI, started by hand for the branch | Passed: clippy, the headless checks on Linux, Windows and macOS, the installer tests, AX Admin's interface, and the test suites on Linux and macOS. In the headless job the action ran through `uses: ./` with the ax the branch built, on a pull request made for it, and passed a change whose test passes. Failed: one test on Windows, `a_repository_two_folders_deep_gets_its_test_run`, in its own set-up. It looked for `[ship]` and a line feed in the settings `ax init` seeds; a Windows build seeds that file with CRLF. The gate's other three end-to-end tests passed on Windows. | The set-up names the repository whatever ends the lines. CI was started again for the head that holds this and the packing change; the pull request has its result. |
 
 ## Not built or not shown
 
 - A gate that passes through the action's own install. Until a release holds the gate fixes, `gate-action` can only show the install and the refusal.
-- The action through `uses: ./` with the ax the branch builds, and the gate's end-to-end tests on Windows and macOS, until CI has been started for the branch.
-- A `winget validate` without warnings and the install test, until the pull request's checks have run again.
+- The gate on Windows for a repository two folders deep, until CI has run again: that test's set-up failed there before the gate ran. The other three end-to-end tests passed on Windows, and all four on Linux and macOS.
+- An install through winget of a published release. No release is packed the new way yet; the install test of this pull request installs the newest release's programs, packed by the branch.
+- winget on arm64. The runner is x64, so only the x64 archive was installed; the arm64 archive passed winget's scan.
+- The submission to `microsoft/winget-pkgs`, and the checks Microsoft runs on it.
+- A release cut with the changed packers. The Release workflow was not run. Its packing step for Windows runs in Git Bash on a Windows runner. The install test ran the packer of headless ax there; the packer of ax-admin has the same lines and did not run on Windows. The release's own checks ran in the sandbox with stand-in programs.
 - The review of any store, and the safety scan and policy review of Claude Code's plugin directory.
 - A project in a folder of a larger repository: `ax ship --ci` stops there with a message, and the action refuses it. A repository outside the workspace keeps its folder name as prefix; the index does not hold its files.
 - A `--base` option, a Windows runner for the action, AX Admin on winget, a per-platform release asset for the Gemini extension (it would cut that download to a few kilobytes).
@@ -190,8 +228,8 @@ CI did not run, because it starts only by hand. The steps added to it, which run
 
 ## What the owner has to do
 
-1. Cut the next release from a commit that holds this phase. From that release the action installs a gate that runs tests, and `gemini extensions install` finds the manifest. A release cut before this is merged has the defect: raise `LAST_RELEASE_WITHOUT_THE_FIX` in `packaging/github-action/gate.sh` to it.
-2. winget: save a classic personal access token with the `public_repo` scope as the repository secret `WINGET_TOKEN`. The first release after that opens a pull request on `microsoft/winget-pkgs` from the token's account; Microsoft's CLA is signed on that pull request, and its moderators review it.
+1. Cut the next release from a commit that holds this phase. From that release the action installs a gate that runs tests, `gemini extensions install` finds the manifest, and winget accepts the Windows archives. A release cut before this is merged has the defect: raise `LAST_RELEASE_WITHOUT_THE_FIX` in `packaging/github-action/gate.sh` to it.
+2. winget: save a classic personal access token with the `public_repo` scope as the repository secret `WINGET_TOKEN`. The first release after that opens a pull request on `microsoft/winget-pkgs` from the token's account; Microsoft's CLA is signed on that pull request, and its moderators review it. Release 2026.13.14 cannot be sent: winget refuses its archives.
 3. GitHub Marketplace: draft a release with "Publish this Action to the GitHub Marketplace" ticked. It asks for two-factor authentication and the Marketplace Developer Agreement, and shows whether the name "ax quality gate" is free.
 4. Claude Code and Codex: both install from the repository as it is. A listing in either directory is a submission of the owner's.
 5. Gemini CLI: the topic `gemini-cli-extension` on the repository lists the extension in its gallery.
