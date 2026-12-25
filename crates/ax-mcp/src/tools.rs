@@ -46,6 +46,17 @@ async fn run_write_window(
 
 impl ToolHandler {
     pub async fn list_tools(project_has_policy: bool) -> Value {
+        Self::list_tools_for(
+            project_has_policy,
+            crate::tool_filter::resolve_tool_allowlist(),
+        )
+    }
+
+    /// `tools/list` for one value of `AX_MCP_TOOLS` (see `tool_filter`).
+    pub(crate) fn list_tools_for(
+        project_has_policy: bool,
+        allowlist: Option<std::collections::HashSet<String>>,
+    ) -> Value {
         let mut tools = vec![explore_tool()];
         // ax_preflight + ax_policy_capture are ALWAYS advertised, even when the
         // project has no policy yet. Otherwise directive capture can never
@@ -62,9 +73,15 @@ impl ToolHandler {
         }
         tools.extend(extra_tools());
         advertise_fresh(&mut tools);
-        // Lean default: core tools only. Extras via AX_MCP_TOOLS=all|name,name.
+        // Reaches every tool the list leaves out; it takes none of the shared arguments.
+        tools.push(crate::any_tool::definition());
+        // Default: core tools only. Extras via AX_MCP_TOOLS=all|name,name.
         // Unlisted tools remain callable (call_tool is not filtered).
-        crate::tool_filter::filter_tools_list(&mut tools);
+        let lean = crate::tool_filter::is_lean(&allowlist);
+        crate::tool_filter::filter_tools_list_with(&mut tools, allowlist);
+        if lean {
+            crate::lean_catalog::shorten(&mut tools);
+        }
         json!({ "tools": tools })
     }
 
@@ -590,6 +607,10 @@ impl ToolHandler {
             "ax_expand" => expand_tool(ax, params).await,
             "ax_stash" => stash_tool(ax, params).await,
             "ax_cache_status" => cache_status_tool(params).await,
+            crate::any_tool::NAME => {
+                let has_policy = ax_policy::policy_tools_enabled(ax.project_root());
+                crate::any_tool::answer(has_policy, &params)
+            }
             "ax_insights" => insights(ax, params).await,
             "ax_graph" => crate::graph_view::tool(ax, params).await,
             "ax_report" => report(ax, params).await,
@@ -5494,7 +5515,7 @@ async fn system_answer(
             let status = status(ax).await?;
             value["status"] = status.clone();
             format!(
-                "{} For cache and token numbers, see ax_cache_status and ax_tool_economics.",
+                "{} For cache and token numbers, see ax_cache_status and ax_tool_economics (through ax_tool when they are not listed).",
                 program
             )
         }
@@ -10459,10 +10480,10 @@ pub fn server_instructions(has_policy: bool) -> String {
          Whole-graph understanding: call ax_insights for Leiden communities (subsystems), god nodes (most-connected concepts), and surprising cross-community connections. Call ax_report for a full Markdown architecture report. Edges carry a confidence tag (extracted / inferred / ambiguous) and Markdown docs are indexed as Doc nodes linked to the code they reference.\n\n\
          Memory vault: when you make a durable decision, fix a tricky bug, or establish a convention, store it with ax_remember. Use ax_recall to search past decisions before re-deriving them. Relevant memories are auto-injected via ax_preflight.\n\n\
          Project intelligence: preflight's earlier_work section shows what earlier turns did on the prompt's topic (turns, commits, decisions, the note, artifacts). At the end of a turn store what matters in the right layer (skill capture): a decision, fix or convention with ax_remember and a trigger; topic knowledge or a user preference in a project note (ax_project_memory); a phase outcome as a dated line in that note; a plan or report as a versioned artifact (ax_artifact). Never store trivia or secrets. `ax intel proposals` lists the memories ax proposes.\n\n\
-         Context cache: an oversized graph reply keeps its head inline and ends with a footer id; other oversized replies become a short stub with an id. Call ax_expand with that id to read the rest. ax_stash stores a chat slice or another tool result the same way. Call ax_cache_status at any time for context-cache and file-token-cache counts (no bodies). Preflight lists recent ids and memory titles, not bodies. This is not a dump of the memory vault.\n\n\
+         Context cache: an oversized graph reply keeps its head inline and ends with a footer id; other oversized replies become a short stub with an id. Call ax_expand with that id to read the rest. ax_stash stores a chat slice or another tool result the same way. ax_cache_status (through ax_tool) reports context-cache and file-token-cache counts (no bodies). Preflight lists recent ids and memory titles, not bodies. This is not a dump of the memory vault.\n\n\
          Conversation cache: A repeated graph call in this conversation returns a short `[ax cache hit]` reference; the answer is already in your context or in ax_expand with its id. Read <ax_session_context> in preflight before searching again; pass fresh: true to force a new query. Editing a cited file invalidates the entry.\n\n\
          Working context: Record a durable fact, file, symbol, decision, or open question with `ax_session` (actions add, update, compact, clear). Preflight shows `<ax_working_context>`; pass its hash as known_context and an unchanged snapshot comes back as one line. Pass the `session` id from `<ax_chat>` to every ax call in this chat; a preflight without it starts a new chat. A changed index marks it stale; compact confirms the notes against the current index.\n\n\
-         Ops (prefer MCP — do NOT shell ax CLI when MCP is connected):\n\
+         Ops (prefer MCP — do NOT shell ax CLI when MCP is connected). A tool that is not in tools/list runs through ax_tool {\"name\": \"<tool>\", \"arguments\": {...}}:\n\
          - ax_sync after local edits that should refresh the graph\n\
          - ax_index with force=true for a full rebuild\n\
          - ax_lsp action=status|enrich for language-server Exact edges\n\
@@ -10829,6 +10850,7 @@ mod tests {
             guard_tool(),
         ];
         tools.extend(extra_tools());
+        tools.push(crate::any_tool::definition());
         tools
     }
 
@@ -10983,6 +11005,90 @@ mod tests {
                 catalog.contains(&name.to_string()),
                 "GATED_BY_DESIGN names {name}, which is not a real tool (typo?)"
             );
+        }
+        for name in crate::tool_filter::ON_REQUEST_TOOLS {
+            assert!(
+                catalog.contains(&name.to_string()),
+                "ON_REQUEST_TOOLS names {name}, which is not a real tool (typo?)"
+            );
+        }
+        // `AX_MCP_TOOLS` reads these two words as a catalog, never as a tool.
+        for word in ["ax_lean", "ax_all"] {
+            assert!(!catalog.contains(&word.to_string()), "{word} is a tool");
+        }
+    }
+
+    #[test]
+    fn the_lean_catalog_lists_the_default_tools_with_eight_in_a_short_form() {
+        use crate::tool_filter::resolve_tool_allowlist_from as allow;
+        let default = ToolHandler::list_tools_for(true, allow(None));
+        let lean = ToolHandler::list_tools_for(true, allow(Some("lean")));
+        assert_eq!(tool_names(&lean), tool_names(&default));
+
+        let mut short = Vec::new();
+        for (lean, default) in lean["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(default["tools"].as_array().unwrap())
+        {
+            if lean == default {
+                continue;
+            }
+            let name = lean["name"].as_str().unwrap();
+            assert_eq!(
+                Some(lean.clone()),
+                crate::lean_catalog::short_form(name),
+                "{name} differs from the default and is not its short form"
+            );
+            short.push(name);
+        }
+        short.sort_unstable();
+        let mut expected = crate::lean_catalog::SHORT_FORMS.to_vec();
+        expected.sort_unstable();
+        assert_eq!(short, expected);
+
+        // A tool named next to `lean` is listed in full, as it is by default.
+        let with_ship = ToolHandler::list_tools_for(true, allow(Some("lean,ship")));
+        let ship = with_ship["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == "ax_ship");
+        assert_eq!(
+            ship,
+            ToolHandler::list_tools_for(true, allow(Some("ship")))["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|tool| tool["name"] == "ax_ship")
+        );
+        assert!(ship.is_some());
+    }
+
+    #[test]
+    fn ax_tool_is_listed_last_in_every_catalog_and_takes_no_shared_argument() {
+        use crate::tool_filter::resolve_tool_allowlist_from as allow;
+        for raw in [None, Some("lean"), Some("all"), Some("ship")] {
+            for has_policy in [false, true] {
+                let listed = ToolHandler::list_tools_for(has_policy, allow(raw));
+                assert_eq!(
+                    listed["tools"].as_array().unwrap().last(),
+                    Some(&crate::any_tool::definition()),
+                    "{raw:?}"
+                );
+            }
+        }
+        let default = tool_names(&ToolHandler::list_tools_for(true, allow(None)));
+        for name in crate::tool_filter::ON_REQUEST_TOOLS {
+            assert!(
+                !default.contains(&name.to_string()),
+                "{name} is listed by default"
+            );
+        }
+        let all = tool_names(&ToolHandler::list_tools_for(true, allow(Some("all"))));
+        for name in crate::tool_filter::ON_REQUEST_TOOLS {
+            assert!(all.contains(&name.to_string()), "all does not list {name}");
         }
     }
 

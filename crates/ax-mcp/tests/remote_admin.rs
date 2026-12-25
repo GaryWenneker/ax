@@ -299,6 +299,56 @@ async fn e1_non_admin_credentials_see_the_recorded_list_and_cannot_call_admin_to
     }
 }
 
+/// Phase 4 of specs/2026-12-24-lessons-from-deja-vu: `ax_tool` runs any tool by
+/// name on the local server. Here the name of a tool decides what a caller may
+/// run, so the remote server neither lists `ax_tool` nor accepts it: wrapped in
+/// it, an admin tool would pass the checks on the name unseen.
+#[tokio::test]
+async fn ax_tool_is_not_listed_and_runs_nothing_remotely() {
+    let (_dir, app) = fixture().await;
+    for secret in [CONTEXT_KEY, WRITE_KEY, ADMIN_KEY] {
+        let listed = tool_names(&app, "alpha", secret).await;
+        assert!(
+            !listed.contains(&"ax_tool".to_string()),
+            "ax_tool is listed for the {}",
+            grant(secret)
+        );
+        // It left the local default list; remotely it is a context tool as before.
+        assert!(
+            listed.contains(&"ax_cache_status".to_string()),
+            "ax_cache_status is not listed for the {}",
+            grant(secret)
+        );
+        let session = open(&app, "alpha", secret).await;
+        for arguments in [
+            json!({}),
+            json!({"name": "ax_cost", "schema": true}),
+            // A tool the caller may call by its own name.
+            json!({"name": "ax_search", "arguments": {"query": "lib"}}),
+            // Admin tools, one of them changing the project.
+            json!({"name": "ax_files", "arguments": {}}),
+            json!({"name": "ax_index", "arguments": {"force": true}}),
+        ] {
+            let (status, body) = call(
+                &app,
+                "alpha",
+                secret,
+                &session,
+                "ax_tool",
+                arguments.clone(),
+            )
+            .await;
+            assert_eq!(
+                status,
+                StatusCode::FORBIDDEN,
+                "ax_tool {arguments} with the {}: {body}",
+                grant(secret)
+            );
+            assert_eq!(body["error"], "Tool is unavailable remotely", "{arguments}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn e2_admin_key_lists_and_calls_admin_tools_on_its_own_project_only() {
     let (_dir, app) = fixture().await;

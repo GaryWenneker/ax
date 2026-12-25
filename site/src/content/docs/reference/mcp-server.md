@@ -26,14 +26,21 @@ When `.agents/` is indexed, policy tools are listed automatically. See [Policy E
 
 ![ax neural export --help](/screenshots/cli-help-neural-export.png)
 
-By default the server lists the **turn contract** plus the **whole graph read surface**:
+By default the server lists the **turn contract**, the **whole graph read surface**, the memory tools and `ax_tool`, which reaches every tool that is not listed:
 
 | Group | Tools |
 |---|---|
 | Turn contract | `ax_preflight`, `ax_policy_capture`, and (when policy exists) `ax_rules` / `ax_skill` / `ax_guard` |
-| Graph reads | `ax_explore`, `ax_search`, `ax_node`, `ax_callers`, `ax_callees`, `ax_impact`, `ax_path`, `ax_cycles`, `ax_api`, `ax_context`, `ax_session`, `ax_affected`, `ax_insights`, `ax_report`, `ax_status`, `ax_sync`, `ax_remember`, `ax_recall`, `ax_history`, `ax_expand`, `ax_stash`, `ax_cache_status` |
+| Graph reads | `ax_explore`, `ax_search`, `ax_node`, `ax_callers`, `ax_callees`, `ax_impact`, `ax_path`, `ax_cycles`, `ax_api`, `ax_context`, `ax_affected`, `ax_insights`, `ax_report`, `ax_status`, `ax_sync`, `ax_expand`, `ax_stash` |
+| Memory and this chat | `ax_session`, `ax_durable`, `ax_remember`, `ax_recall`, `ax_history`, `ax_project_memory`, `ax_artifact` |
+| Every other tool | `ax_tool`: any tool that is not listed, by name (see [`ax_tool`](#any-tool-by-name-ax_tool)) |
+
+The tools below are not in `tools/list`. Each runs by its own name, and through `ax_tool` for a client that only calls listed tools. `AX_MCP_TOOLS` lists them (see [Opt-in tools](#opt-in-tools)):
+
+| Group | Tools |
+|---|---|
 | Specifications | `ax_spec_create`, `ax_spec_plan`, `ax_spec_revise`, `ax_spec_amend`, `ax_spec_link`, `ax_spec_select`, `ax_spec_compare`, `ax_spec_tree`, `ax_spec_provenance`, `ax_spec_approve`, `ax_spec_flag`, `ax_spec_review`, `ax_spec_policy`, `ax_spec_compatibility` |
-| Model use and advice | `ax_tool_economics` and `ax_cost` (`usage`: this month's model calls, tokens and cost per model from the agent sessions recorded on this machine; `import`: the transcript folders that use was read from; `savings`: what graph answers saved this project this month; `report`: one session of the Pi adapter; `action: "limits"`: plan limits according to Claude, recorded by `ax statusline`), `ax_optimization_advice` (stored read-guard and runtime advice plus call-log advice). All figures are estimates |
+| Model use and advice | `ax_cache_status` (context-cache and file-token-cache counts, no bodies), `ax_tool_economics` and `ax_cost` (`usage`: this month's model calls, tokens and cost per model from the agent sessions recorded on this machine; `import`: the transcript folders that use was read from; `savings`: what graph answers saved this project this month; `report`: one session of the Pi adapter; `action: "limits"`: plan limits according to Claude, recorded by `ax statusline`), `ax_optimization_advice` (stored read-guard and runtime advice plus call-log advice). All figures are estimates |
 | Neural (required) | `ax_neural_status`, `ax_neural_search`, `ax_neural_rank`, `ax_neural_predict`, `ax_neural_explain`, `ax_neural_model_list`, `ax_neural_model_status`, `ax_neural_benchmark`. CLI twins are `ax neural …`. Memory embeddings stay `hash-v1`. `ax_neural_search` ranks stored vectors only with a semantic embedding backend; the built-in `cpu-blake3` backend is a text hash, so search answers with the `hash-v1` fallback and a `reason`. Context ranking, prediction, and graph suggestions run in process and do not call a language model. `neural.enabled: false` does not turn the layer off. Every preflight is ranked; `contextBudget.neural` lists the duplicates dropped and their tokens, and the budget counts it. With `neural.prediction.enabled`, preflight adds an optional `neural:predicted` block. |
 
 `ax_explore` remains the one call that usually answers a whole question: give it a natural-language question or a bag of symbol and file names and it returns the **verbatim, line-numbered source** of the relevant symbols grouped by file, plus call paths and a blast-radius summary. Reach for the narrower tools when you already know exactly what you want.
@@ -56,27 +63,46 @@ The cost is a larger `tools/list` payload on every turn, which we accepted delib
 
 ![ax node --help](/screenshots/cli-help-node.png)
 
-These mutate the index, spawn language servers, or run the quality gate, so they stay out of the default catalog. They remain fully functional via `tools/call` — the allowlist controls discovery, not access.
+These mutate the index, spawn language servers, or run the quality gate, so they stay out of the default catalog. They remain fully functional via `tools/call` — the allowlist controls discovery, not access — and `ax_tool` runs each of them for a client that only calls listed tools.
 
-Enable with the `AX_MCP_TOOLS` environment variable: a comma-separated allowlist of short names (or full `ax_*` names), or `all` for everything.
+List them with the `AX_MCP_TOOLS` environment variable: a comma-separated allowlist of short names (or full `ax_*` names), `all` for everything, or `lean` for the default list in a shorter form. `lean` combines with names. The setting is each client's own: set it in the `env` of that client's ax MCP server entry. One daemon serves every MCP client of a project, and each client gets the catalog its own entry asks for, whichever client started the daemon.
 
 ```bash
 AX_MCP_TOOLS=ship,lsp
 # or
 AX_MCP_TOOLS=all
+# or the default list in fewer characters
+AX_MCP_TOOLS=lean
+AX_MCP_TOOLS=lean,ship
 ```
 
-:::caution[Known gap]
-The `prefer-mcp-ops` rule tells agents to use `ax_index`, `ax_lsp`, `ax_ship`, and `ax_policy_index` instead of shelling out to the CLI, but an agent reading only `tools/list` will not see them. If your agents rely on that rule, set `AX_MCP_TOOLS=all`. This is tracked as a deliberate trade-off, not an oversight — `GATED_BY_DESIGN` in `tool_filter.rs` records it.
+`lean` lists the same tools as the default. Eight of them (`ax_preflight`, `ax_guard`, `ax_session`, `ax_durable`, `ax_remember`, `ax_recall`, `ax_history`, `ax_artifact`) get a shorter description and only the arguments of their ordinary use; each ends with `More arguments: ax_tool.` The tools take every argument as before, and `ax_tool` with `schema: true` or `ax tool <name> --schema` returns the full definition. The default list is 21,233 characters and the lean list 13,967, counted by `crates/ax-mcp/tests/catalog_payload_size.rs`. It is opt-in: whether agents make as many graph calls with it has not been measured on real sessions. A remote MCP server always lists the full definitions.
+
+:::note[The rule and the list agree]
+The `prefer-mcp-ops` rule tells agents to use `ax_index`, `ax_lsp`, `ax_ship`, and `ax_policy_index` instead of shelling out to the CLI. They stay out of `tools/list` (`GATED_BY_DESIGN` in `tool_filter.rs`), and an agent that only calls listed tools runs them through `ax_tool`, for example `ax_tool({ "name": "ax_index", "arguments": { "force": true } })`.
 :::
 
 Each read tool also has a CLI equivalent (`ax node` / `query` / `callers` / `callees` / `impact` / `files` / `status`) for scripts and non-MCP harnesses.
+
+### Any tool by name (`ax_tool`)
+
+![ax_tool lists the tools that are not in tools/list and returns the arguments of one](/screenshots/cli-tool-by-name.png)
+
+`ax_tool` is in every catalog and takes three forms. Without `name` it lists the tools that `tools/list` leaves out, one line each. With `name` and `schema: true` it returns that tool's description and every argument, the text `ax tool <name> --schema` prints. With `name` and `arguments` it runs the tool. A short name works as in the CLI (`cost`, `neural-status`), and `session` or `projectPath` sent next to `name` reach the tool.
+
+```json
+ax_tool({})
+ax_tool({ "name": "ax_cost", "schema": true })
+ax_tool({ "name": "ax_cost", "arguments": { "action": "limits" } })
+```
+
+A tool run this way is that tool's own call: the same checks, the same reply, and its own name in the call log. `ax_tool` does not run itself and knows only tools ax has. A remote MCP server neither lists nor accepts it, because there a caller's rights are decided by the name of the tool it calls; call the tool by its own name.
 
 ## Operational tools (v4+)
 
 ![ax offline resolve --help](/screenshots/cli-help-offline-resolve.png)
 
-Opt-in per the section above (e.g. `AX_MCP_TOOLS=all` or `lsp,ship`). Mirror high-value CLI session ops — agents never need to shell out for these:
+Opt-in per the section above (e.g. `AX_MCP_TOOLS=all` or `lsp,ship`), and run through `ax_tool` without it. Mirror high-value CLI session ops — agents never need to shell out for these:
 
 | Tool | Purpose |
 |---|---|

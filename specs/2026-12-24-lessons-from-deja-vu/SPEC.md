@@ -6,6 +6,8 @@ Spec approval: obtained (owner: "akkoord, begin met fase 0").
 
 The request (owner, 2026-12-24): compare `vshulcz/deja-vu` with ax, run the LongMemEval and LoCoMo benchmarks for ax, and draw up a plan from what deja-vu has and ax does not.
 
+Phase 4 is built as an opt-in catalog. The lean list is 13,967 characters against the aim of 12,000, and its replay figure (graph calls per turn) is not measured. `EVIDENCE-phase-4.md` has the figures, the decisions taken and what is not shown.
+
 Goal: ax keeps what it has that deja-vu lacks (the code graph, policy, specs, orchestration, AX Admin) and closes the five gaps where deja-vu is ahead on the one thing both do: giving an agent what earlier sessions already worked out.
 
 This spec follows `specs/2026-12-21-session-aware-preflight`, `specs/2026-12-22-feature-handoff` and `specs/2026-12-23-long-memory`. Where a phase below needs something those specs build, it says so and adds nothing beside it.
@@ -118,6 +120,8 @@ The audit of 2026-08-19 found that hiding graph tools pushed agents into filesys
 ## Open decisions
 
 Each has a proposal that holds until the owner decides.
+
+Decided 2026-12-24: asked for these, the owner answered "jij neemt mijn beslissingen." (you take my decisions). The assistant took each proposal below as the decision. Each stays the owner's to reverse.
 
 1. May ax keep commands and edit spans from an agent's transcript? Proposal: yes, opt-in per project, off by default, commands before edits.
 2. May ax unseal Windsurf's conversation store? Proposal: no, until Windsurf writes a readable transcript.
