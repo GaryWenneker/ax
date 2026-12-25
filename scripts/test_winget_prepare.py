@@ -24,6 +24,10 @@ SUMS = {
     "ax-slim-win32-arm64.zip": "b" * 64,
 }
 NOTES = "## ax 2026.3.0\n\n### Fixes\n\n- Index lock on Windows\n"
+# The newest manifest schema the winget of GitHub's Windows runners knows. With a
+# later one, `winget validate` warns that the schema header is not the expected
+# one and ends with a non-zero status.
+SCHEMA = "1.10.0"
 FILES = {
     "version": f"{PACKAGE_ID}.yaml",
     "installer": f"{PACKAGE_ID}.installer.yaml",
@@ -53,7 +57,7 @@ class WingetPrepareTests(unittest.TestCase):
             for kind, name in FILES.items():
                 with self.subTest(file=name):
                     text = read(dest / name)
-                    header = f"# yaml-language-server: $schema=https://aka.ms/winget-manifest.{kind}.1.28.0.schema.json\r\n"
+                    header = f"# yaml-language-server: $schema=https://aka.ms/winget-manifest.{kind}.{SCHEMA}.schema.json\r\n"
                     self.assertTrue(text.startswith(header), text[:120])
                     self.assertEqual(PLACEHOLDER.findall(text), [])
                     # CRLF line ends only, and no tab: YAML indents with spaces.
@@ -63,7 +67,7 @@ class WingetPrepareTests(unittest.TestCase):
                     self.assertIn(f"PackageIdentifier: {PACKAGE_ID}\r\n", text)
                     self.assertIn("PackageVersion: 2026.3.0\r\n", text)
                     self.assertIn(f"ManifestType: {kind}\r\n", text)
-                    self.assertTrue(text.endswith("ManifestVersion: 1.28.0\r\n"), text[-60:])
+                    self.assertTrue(text.endswith(f"ManifestVersion: {SCHEMA}\r\n"), text[-60:])
 
     def test_the_installer_names_both_archives_of_the_release(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

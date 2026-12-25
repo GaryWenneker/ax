@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
 
 PackageIdentifier: GaryWenneker.ax
 PackageVersion: __AX_VERSION__
@@ -20,4 +20,4 @@ Installers:
   InstallerUrl: https://github.com/__AX_REPO__/releases/download/v__AX_VERSION__/ax-slim-win32-arm64.zip
   InstallerSha256: __AX_SHA256_ARM64__
 ManifestType: installer
-ManifestVersion: 1.28.0
+ManifestVersion: 1.10.0

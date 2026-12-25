@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
 
 PackageIdentifier: GaryWenneker.ax
 PackageVersion: __AX_VERSION__
@@ -34,4 +34,4 @@ Documentations:
 - DocumentLabel: Installation
   DocumentUrl: https://getax.wenneker.io/getting-started/installation/
 ManifestType: defaultLocale
-ManifestVersion: 1.28.0
+ManifestVersion: 1.10.0
