@@ -150,8 +150,11 @@ class Logging(unittest.TestCase):
                 with contextlib.redirect_stderr(err):
                     with socket.create_connection(server.server_address, timeout=10) as raw:
                         raw.sendall(b"NOT A REQUEST LINE AT ALL\r\n\r\n")
-                        answer = raw.recv(200)
-                    self.assertTrue(answer.startswith(b"HTTP/1.1 400") or answer.startswith(b"HTTP/1.0 400"), answer[:40])
+                        answer = b""
+                        # Until the server closes: what it sends first depends on the Python version.
+                        while chunk := raw.recv(4096):
+                            answer += chunk
+                    self.assertIn(b"400", answer)
                     with urllib.request.urlopen(f"http://127.0.0.1:{server.server_address[1]}/file.zip", timeout=10) as response:
                         self.assertEqual(response.read(), BODY)
             finally:
