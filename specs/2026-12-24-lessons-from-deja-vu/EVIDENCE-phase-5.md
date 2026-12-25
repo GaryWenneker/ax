@@ -93,7 +93,7 @@ Measured after the push, at the branch, each agent's own tool in a throwaway hom
 
 The first measurement was of the commands the docs gave at that moment, which cloned the whole repository. The docs now give the `--sparse` commands, and `scripts/test_agent_plugins.py` holds every page to them and checks that the folders they name hold the marketplace file and its plugin. After the sparse add, `claude plugin install ax@getax` and `codex plugin add ax@getax` each installed the plugin with its setup skill.
 
-Gemini CLI has no such option. With `--ref` it clones; without one it takes the latest release, and what it downloads then is not shown, because no release holds the manifest. The extension installed from the branch was enabled, and `gemini extensions list` names one context file, `packaging/gemini-extension/CONTEXT.md`. GitHub's own source archive of the branch is 36.6 MB, against 136.6 MB for `main`: it honours the `export-ignore` line and holds none of the 797 pictures.
+Gemini CLI has no such option. With `--ref` it clones. Without one it takes the latest release: its code picks a release asset only when a name starts with the platform, which none of the 40 assets of v2026.13.14 does, so it takes the source archive. Run against that release it downloaded and stopped at `Configuration file not found`, because the release has no manifest. An install from a release that holds one is not shown. The extension installed from the branch was enabled, and `gemini extensions list` names one context file, `packaging/gemini-extension/CONTEXT.md`. GitHub's own source archive of the branch is 36.6 MB, against 136.6 MB for `main`: it honours the `export-ignore` line and holds none of the 797 pictures.
 
 ## winget
 
