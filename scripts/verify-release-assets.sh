@@ -59,6 +59,17 @@ if ((${#missing[@]} > 0)); then
   exit 1
 fi
 
+# A zip entry named with a backslash (`folder\file`, as Windows PowerShell's
+# Compress-Archive writes it) breaks the ZIP format, and winget refuses the archive.
+zips=()
+for name in "${REQUIRED[@]}" "${MIGRATION[@]}"; do
+  case "$name" in *.zip) zips+=("${DIST}/${name}") ;; esac
+done
+if ! python3 "${ROOT}/scripts/zip_folder.py" --check "${zips[@]}"; then
+  echo "ax: a Windows archive is not a zip every reader accepts; pack it with scripts/zip_folder.py" >&2
+  exit 1
+fi
+
 # List entries and print the sha256 of one member, for tar.gz and zip alike.
 archive_check() {
   python3 - "$@" <<'PY2'
@@ -66,10 +77,8 @@ import hashlib, sys, tarfile, zipfile
 mode, path = sys.argv[1], sys.argv[2]
 if path.endswith(".zip"):
     z = zipfile.ZipFile(path)
-    # Compress-Archive on Windows writes backslashes; compare with forward slashes.
-    members = {n.replace("\\", "/"): n for n in z.namelist() if not n.endswith(("/", "\\"))}
-    names = list(members)
-    read = lambda n: z.read(members[n])
+    names = [n for n in z.namelist() if not n.endswith("/")]
+    read = z.read
 else:
     t = tarfile.open(path, "r:gz")
     names = [m.name for m in t.getmembers() if m.isfile()]
