@@ -195,6 +195,22 @@ Ids are case-insensitive and the flag can be repeated. `ax install --all` config
 
 ![ax install --yes --all](/screenshots/cli-install-all.png)
 
+### From the agent's own plugin command
+
+Claude Code, Codex and Gemini CLI can add ax with their own plugin command. The package holds no program, no MCP server entry and no hook: it carries one setup step, which installs the release with the installer of step 1 and then runs `ax install` for that agent.
+
+![The three packages: a manifest and a setup text each](/screenshots/cli-plugin-files.png)
+
+| Agent | Add ax | Then |
+|---|---|---|
+| Claude Code | `/plugin install ax --marketplace GaryWenneker/ax` | run `/ax:setup` |
+| Codex | `codex plugin marketplace add GaryWenneker/ax`, then `codex plugin add ax@getax` | ask Codex to set up ax |
+| Gemini CLI | `gemini extensions install https://github.com/GaryWenneker/ax` | run `/ax:setup` |
+
+The setup step says what it is about to do and asks before it changes the machine. What it runs for Claude Code is the command you can also type yourself; restart the agent when it has finished.
+
+![What the setup step of the Claude Code plugin runs](/screenshots/cli-install-target-claude.png)
+
 ### Non-interactive (scripting / CI)
 
 ```bash

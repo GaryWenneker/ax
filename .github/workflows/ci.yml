@@ -89,6 +89,8 @@ jobs:
         run: python -m unittest discover -s scripts -p 'test_changed_coverage.py'
       - name: Verify the Chocolatey package preparation
         run: python -m unittest discover -s scripts -p 'test_chocolatey_prepare.py'
+      - name: Verify the agent plugin manifests
+        run: python -m unittest discover -s scripts -p 'test_agent_plugins.py'
       - name: Verify the Cloudflare tunnel script (skips without pwsh)
         run: python -m unittest discover -s scripts -p 'test_cloudflare_tunnel.py'
       - name: Verify the GitHub Pages status check

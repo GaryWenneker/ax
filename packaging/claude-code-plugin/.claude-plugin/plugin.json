@@ -1,0 +1,18 @@
+{
+  "name": "ax",
+  "version": "2026.13.14",
+  "description": "Code intelligence and long-term memory for coding agents. This plugin installs the ax program and connects it to Claude Code.",
+  "author": {
+    "name": "Gary Wenneker",
+    "url": "https://getax.wenneker.io/"
+  },
+  "homepage": "https://getax.wenneker.io/",
+  "repository": "https://github.com/GaryWenneker/ax",
+  "license": "MIT",
+  "keywords": [
+    "code-intelligence",
+    "code-graph",
+    "mcp",
+    "memory"
+  ]
+}

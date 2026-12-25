@@ -1,0 +1,19 @@
+{
+  "name": "getax",
+  "owner": {
+    "name": "Gary Wenneker",
+    "url": "https://getax.wenneker.io/"
+  },
+  "metadata": {
+    "description": "ax for Claude Code: the plugin that installs the ax program and connects it."
+  },
+  "plugins": [
+    {
+      "name": "ax",
+      "source": "./packaging/claude-code-plugin",
+      "description": "Code intelligence and long-term memory for coding agents. Installs the ax program and connects it to Claude Code.",
+      "homepage": "https://getax.wenneker.io/",
+      "license": "MIT"
+    }
+  ]
+}

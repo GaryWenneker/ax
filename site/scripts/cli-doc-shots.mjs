@@ -6,7 +6,7 @@
  * A step is { args } (an ax command), { file, write? } (a file shown as `cat`), { setup } or
  * { args, dir } (an ax command in another folder under the temp work folder).
  */
-import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import os from 'node:os';
@@ -28,6 +28,7 @@ export function docShots({ path, work, project, repo }) {
   const installer = path.join(repo, 'install-slim.sh');
   const rel = 'https://github.com/GaryWenneker/ax/releases/latest/download';
   const GUIDE_HAVE = new Set();
+  const newHome = path.join(work, 'new-home');
   return [
     // The terminal side of an AX Admin page, for the docs page of that page.
     help(['agent']), help(['schedule']), help(['run']), help(['workflow']), help(['budget']), help(['audit']),
@@ -472,6 +473,15 @@ export function docShots({ path, work, project, repo }) {
     run('cli-run-bridge-inbox.png', 'ax bridge inbox', ['bridge', 'inbox'], { check: false, show: 30 }),
     run('cli-run-agent-templates.png', 'ax agent templates', ['agent', 'templates'], { check: false, show: 30 }),
     run('cli-run-model-check.png', 'ax model check', ['model', 'check'], { check: false, show: 30 }),
+    // The packages that install ax from inside an agent, and the command their setup step runs.
+    sh('cli-plugin-files.png', 'The packages for Claude Code, Codex and Gemini CLI',
+      'find packaging/claude-code-plugin packaging/codex-plugin packaging/gemini-extension commands gemini-extension.json -type f | sort',
+      ['sh', '-c', `cd '${repo}' && find packaging/claude-code-plugin packaging/codex-plugin packaging/gemini-extension commands gemini-extension.json -type f | LC_ALL=C sort`],
+      { cwd: '~/ax' }),
+    // In a home of its own, so the picture shows a first install whatever the pictures above wrote.
+    sh('cli-install-target-claude.png', 'ax install --yes --target claude', 'ax install --yes --target claude --no-statusline',
+      ['sh', '-c', `mkdir -p '${newHome}' && HOME='${newHome}' ax install --yes --target claude --no-statusline 2>&1 | sed -e 's|${realpathSync(work)}/new-home|~|g' -e 's|${newHome}|~|g'`],
+      { dir: 'shop', cwd: '~/shop' }),
     // The GitHub Action (action.yml): its script, run as a job runs it, on a pull request of a
     // small crate. The step's log, the job summary and the outputs are three pictures of one run.
     {
