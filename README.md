@@ -100,10 +100,17 @@ After `ax install`, run `ax init` in each directory where you want to use ax. `a
 
 Claude Code, Codex and Gemini CLI can also add ax with their own plugin command. The package holds no program: its setup step installs the release above and runs `ax install` for that agent, after asking.
 
-```text
-/plugin install ax --marketplace GaryWenneker/ax                             # Claude Code, then /ax:setup
-codex plugin marketplace add GaryWenneker/ax && codex plugin add ax@getax    # Codex, then ask it to set up ax
-gemini extensions install https://github.com/GaryWenneker/ax                 # Gemini CLI, then /ax:setup
+```bash
+# Claude Code, then /ax:setup
+claude plugin marketplace add GaryWenneker/ax --sparse .claude-plugin packaging/claude-code-plugin
+claude plugin install ax@getax
+
+# Codex, then ask it to set up ax
+codex plugin marketplace add GaryWenneker/ax --sparse .agents/plugins --sparse packaging/codex-plugin
+codex plugin add ax@getax
+
+# Gemini CLI, then /ax:setup
+gemini extensions install https://github.com/GaryWenneker/ax
 ```
 
 On GitHub, this repository is an action that gates a pull request: it runs `ax ship --ci` against the base branch and the tests the change impacts. See [Affected tests in CI](https://getax.wenneker.io/guides/affected-tests/#github-action).

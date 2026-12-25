@@ -6,11 +6,12 @@ This plugin holds no program. It adds one skill, `/ax:setup`, which installs the
 
 ## Install
 
-```text
-/plugin install ax --marketplace GaryWenneker/ax
+```bash
+claude plugin marketplace add GaryWenneker/ax --sparse .claude-plugin packaging/claude-code-plugin
+claude plugin install ax@getax
 ```
 
-Then run `/ax:setup` and restart Claude Code when it has finished.
+`--sparse` keeps the download to the folders of this plugin and the files in the root of the repository, a few megabytes; without it Claude Code clones the whole ax repository, hundreds of megabytes. Then run `/ax:setup` and restart Claude Code when it has finished.
 
 ## What the setup does
 

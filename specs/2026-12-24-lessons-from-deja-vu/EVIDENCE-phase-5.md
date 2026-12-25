@@ -10,8 +10,8 @@ Nothing is published. No package was sent to a store, the action is not listed i
 
 | The spec | What is there |
 |---|---|
-| A plugin manifest for Claude Code's plugin store, which installs the released binary and runs `ax install` for that agent. | `packaging/claude-code-plugin/` (manifest, icon, one skill, README), listed by `.claude-plugin/marketplace.json` as marketplace `getax`. `/plugin install ax --marketplace GaryWenneker/ax`, then `/ax:setup`. |
-| A Codex plugin, the same. | `packaging/codex-plugin/`, listed by `.agents/plugins/marketplace.json`. `codex plugin marketplace add GaryWenneker/ax`, then `codex plugin add ax@getax`. |
+| A plugin manifest for Claude Code's plugin store, which installs the released binary and runs `ax install` for that agent. | `packaging/claude-code-plugin/` (manifest, icon, one skill, README), listed by `.claude-plugin/marketplace.json` as marketplace `getax`. `claude plugin marketplace add GaryWenneker/ax --sparse .claude-plugin packaging/claude-code-plugin`, `claude plugin install ax@getax`, then `/ax:setup`. |
+| A Codex plugin, the same. | `packaging/codex-plugin/`, listed by `.agents/plugins/marketplace.json`. `codex plugin marketplace add GaryWenneker/ax --sparse .agents/plugins --sparse packaging/codex-plugin`, then `codex plugin add ax@getax`. |
 | A Gemini CLI extension, the same. | `gemini-extension.json` and `commands/ax/setup.toml` in the root of the repository, where Gemini CLI reads them, with `packaging/gemini-extension/CONTEXT.md`. `gemini extensions install https://github.com/GaryWenneker/ax`, then `/ax:setup`. |
 | A winget package beside Chocolatey. | The manifest of `GaryWenneker.ax` as templates in `packaging/winget/`, `scripts/winget_prepare.py`, and `.github/workflows/winget.yml`, which the Release workflow calls after it publishes. |
 | A GitHub Action that runs `ax ship --ci` and the affected tests. | `action.yml` in the root (`uses: GaryWenneker/ax@main`) and the script it runs, `packaging/github-action/gate.sh`. |
@@ -79,6 +79,22 @@ Each package holds no program, no MCP server entry and no hook: `ax install` wri
 
 Gemini CLI installs a GitHub repository from its latest release. The manifest is in no release yet, so `gemini extensions install` works from the first release whose tag holds it. Gemini CLI loads the context file a manifest names; this one names a short file of its own, so the `GEMINI.md` of this repository is not loaded into a user's sessions.
 
+### What an install from GitHub downloads
+
+Measured after the push, at the branch, each agent's own tool in a throwaway home. The times include starting the tool.
+
+| Agent | Command | On disk | Time |
+|---|---|---|---|
+| Claude Code 2.1.358 | `claude plugin marketplace add` of the repository | 329 MB: a clone of the whole repository, without history | 10.8 s |
+| | the same with `--sparse .claude-plugin packaging/claude-code-plugin` | 1.9 MB, 32 files | 1.3 s |
+| Codex 0.180.0 | `codex plugin marketplace add` of the repository | 636 MB: a clone with all history | 3 min 3 s |
+| | the same with `--sparse .agents/plugins --sparse packaging/codex-plugin` | 8.9 MB, 32 files | 9.5 s |
+| Gemini CLI 0.74.1 | `gemini extensions install` with `--ref` | 329 MB: a clone of the whole repository, without history | 20.7 s |
+
+The first measurement was of the commands the docs gave at that moment, which cloned the whole repository. The docs now give the `--sparse` commands, and `scripts/test_agent_plugins.py` holds every page to them and checks that the folders they name hold the marketplace file and its plugin. After the sparse add, `claude plugin install ax@getax` and `codex plugin add ax@getax` each installed the plugin with its setup skill.
+
+Gemini CLI has no such option. With `--ref` it clones; without one it takes the latest release, and what it downloads then is not shown, because no release holds the manifest. The extension installed from the branch was enabled, and `gemini extensions list` names one context file, `packaging/gemini-extension/CONTEXT.md`. GitHub's own source archive of the branch is 36.6 MB, against 136.6 MB for `main`: it honours the `export-ignore` line and holds none of the 797 pictures.
+
 ## winget
 
 The manifest is one package, `GaryWenneker.ax`: the release zip for x64 and arm64 with `ax.exe` as a portable program. The Windows zip stores its entry as `ax-slim-win32-x64\ax.exe`, with a backslash; the manifest names it that way.
@@ -94,7 +110,8 @@ The install line is not on the website or in the README: `winget install GaryWen
 | Installs per channel (the spec's measure) | None. Before: no such channel existed. After: none is published. |
 | The gate on a pull request that breaks a covered function | Release 2026.13.14 passes it and runs no test; this branch fails it. Table above. |
 | A failing gate that prints its report | 7 of 12 before, 20 of 20 after. Table above. |
-| The archive a job downloads for the action | 136.7 MB before, 36.6 MB after, made locally with `git archive`. GitHub's own archive of the branch: see the pull request. |
+| The archive a job downloads for the action | GitHub's own archive: 136,596,241 bytes for `main`, 36,557,028 bytes for the branch. Made locally with `git archive`: 136.7 MB before, 36.6 MB after. |
+| What adding a package from GitHub downloads | Claude Code 329 MB, with the documented `--sparse` 1.9 MB. Codex 636 MB, with `--sparse` 8.9 MB. Gemini CLI at a branch 329 MB. Table above. |
 
 Every channel downloads the same release assets: the installer the agent packages and the action run, and the winget manifest, all point at the zip or tarball of the GitHub release. The download count of a release asset is therefore the sum of all channels and cannot tell them apart. A figure per channel has to come from each store.
 
@@ -134,6 +151,7 @@ The spec's principle that a phase is measured on real session starts has no figu
 - The site's test suite: 165 tests, 163 pass, 2 skipped, none fail. The five new terminal pictures were made with the capture script and each was looked at.
 - Each package with its agent's own tool, in a throwaway home, on the committed files: `claude plugin validate --strict --profile directory` (Claude Code 2.1.358) passes for the plugin and the marketplace file; `gemini extensions validate` (0.74.1) passes; `codex plugin marketplace add` and `codex plugin add ax@getax` (0.180.0) install the plugin.
 - The stamped winget manifest of v2026.13.14 validates against Microsoft's 1.28.0 schemas.
+- Each package from GitHub at the pushed branch, with its agent's own tool in a throwaway home: the marketplace was added and the plugin installed for Claude Code and Codex, and the extension was installed and enabled for Gemini CLI.
 - `scripts/set-version.py` stamped a version on the three manifests and back.
 
 Not run here: the whole test suites of `ax-cli`, `ax-mcp` and the workspace, and the site build. CI runs the suites on Linux, Windows and macOS.

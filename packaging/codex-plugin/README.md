@@ -7,11 +7,11 @@ This plugin holds no program, no MCP server entry and no hook. It adds one skill
 ## Install
 
 ```bash
-codex plugin marketplace add GaryWenneker/ax
+codex plugin marketplace add GaryWenneker/ax --sparse .agents/plugins --sparse packaging/codex-plugin
 codex plugin add ax@getax
 ```
 
-Start a new Codex session and ask it to set up ax.
+`--sparse` keeps the download to the folders of this plugin and the files in the root of the repository, a few megabytes; without it Codex clones the whole ax repository, hundreds of megabytes. Start a new Codex session and ask it to set up ax.
 
 ## What the setup does
 

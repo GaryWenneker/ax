@@ -54,6 +54,54 @@ def setup_texts() -> dict[str, str]:
     }
 
 
+class DocumentedCommands(unittest.TestCase):
+    """The commands the docs give fetch only the folders named after `--sparse`.
+
+    Without `--sparse` an agent clones the whole repository, so the docs name
+    the folders, and those have to hold the marketplace file and the plugin it
+    points at.
+    """
+
+    DOCS = (
+        "README.md",
+        "site/src/content/docs/getting-started/installation.md",
+    )
+    COMMANDS = {
+        "packaging/claude-code-plugin/README.md": (
+            "claude plugin marketplace add GaryWenneker/ax --sparse .claude-plugin packaging/claude-code-plugin",
+            "claude plugin install ax@getax",
+        ),
+        "packaging/codex-plugin/README.md": (
+            "codex plugin marketplace add GaryWenneker/ax --sparse .agents/plugins --sparse packaging/codex-plugin",
+            "codex plugin add ax@getax",
+        ),
+    }
+
+    def test_every_page_gives_the_same_commands(self) -> None:
+        for readme, commands in self.COMMANDS.items():
+            for page in (readme, *self.DOCS):
+                text = (ROOT / page).read_text(encoding="utf-8")
+                for command in commands:
+                    self.assertIn(command, text, page)
+
+    def test_the_sparse_folders_hold_the_marketplace_file_and_its_plugin(self) -> None:
+        cases = (
+            (".claude-plugin/marketplace.json", (".claude-plugin", "packaging/claude-code-plugin")),
+            (".agents/plugins/marketplace.json", (".agents/plugins", "packaging/codex-plugin")),
+        )
+        for marketplace, folders in cases:
+            command = next(
+                add for add, _ in self.COMMANDS.values() if all(f" {folder}" in add for folder in folders)
+            )
+            named = [part for part in command.split(" --sparse ", 1)[1].replace("--sparse ", "").split()]
+            self.assertEqual(tuple(named), folders, command)
+            self.assertIn(str(Path(marketplace).parent.as_posix()), folders, marketplace)
+            source = load(ROOT / marketplace)["plugins"][0]["source"]
+            path = source["path"] if isinstance(source, dict) else source
+            self.assertIn(Path(path).as_posix().removeprefix("./"), folders, marketplace)
+            self.assertEqual(load(ROOT / marketplace)["name"], "getax", marketplace)
+
+
 class Versions(unittest.TestCase):
     MANIFESTS = (
         "packaging/claude-code-plugin/.claude-plugin/plugin.json",
