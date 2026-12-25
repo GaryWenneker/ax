@@ -132,7 +132,11 @@ for project in alpha beta; do
   printf 'pub fn remote_fixture() -> u32 { 1 }\n' > "$WORK/$project/lib.rs"
   # No terminal input: from an interactive shell `ax init` would wait, unseen, on its agent installer.
   # `--profile full`: a new project starts clean since main's seeding change; the suites need the bundled rules and skills.
-  (cd "$WORK/$project" && "$AX_BIN" init . --profile full </dev/null >/dev/null 2>&1 && "$AX_BIN" index . </dev/null >/dev/null 2>&1)
+  # AX_INIT_IDES=claude: without an answer `ax init` connects every IDE it finds on this computer, and
+  # each one adds its own files to the project (GEMINI.md for Gemini, for example). The indexed nodes,
+  # and with them the picture of the Architecture map, would then differ per computer. The stand-in
+  # `claude` above is the one agent every sandbox has, so that is the one connected.
+  (cd "$WORK/$project" && AX_INIT_IDES=claude "$AX_BIN" init . --profile full </dev/null >/dev/null 2>&1 && "$AX_BIN" index . </dev/null >/dev/null 2>&1)
   [[ -f "$WORK/$project/.ax/ax.db" ]] || { echo "ax init failed for $project" >&2; exit 1; }
 done
 

@@ -341,13 +341,16 @@ fn fts_phrase(phrase: &str) -> String {
 
 /// How many kept turns hold `phrase`.
 async fn turns_with(pool: &SqlitePool, phrase: &str) -> Result<i64, AxError> {
-    sqlx::query_scalar(
-        "SELECT count(*) FROM memories m
+    let matcher = fts_phrase(phrase);
+    crate::store::retry_locked(|| {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM memories m
          WHERE m.kind = 'turn' AND COALESCE(m.enabled, 1) = 1
            AND m.rowid IN (SELECT rowid FROM memories_turns_fts WHERE memories_turns_fts MATCH ?1)",
-    )
-    .bind(fts_phrase(phrase))
-    .fetch_one(pool)
+        )
+        .bind(matcher.as_str())
+        .fetch_one(pool)
+    })
     .await
     .map_err(db_err)
 }
@@ -555,15 +558,18 @@ struct Row {
 }
 
 async fn rows_with(pool: &SqlitePool, phrase: &str) -> Result<Vec<Row>, AxError> {
-    let rows: Vec<TurnColumns> = sqlx::query_as(
-        "SELECT m.id, m.session_id, m.title, m.body, m.files, m.created_at FROM memories m
+    let matcher = fts_phrase(phrase);
+    let rows: Vec<TurnColumns> = crate::store::retry_locked(|| {
+        sqlx::query_as(
+            "SELECT m.id, m.session_id, m.title, m.body, m.files, m.created_at FROM memories m
          WHERE m.kind = 'turn' AND COALESCE(m.enabled, 1) = 1
            AND m.rowid IN (SELECT rowid FROM memories_turns_fts WHERE memories_turns_fts MATCH ?1)
          ORDER BY m.created_at DESC LIMIT ?2",
-    )
-    .bind(fts_phrase(phrase))
-    .bind(MAX_TURNS)
-    .fetch_all(pool)
+        )
+        .bind(matcher.as_str())
+        .bind(MAX_TURNS)
+        .fetch_all(pool)
+    })
     .await
     .map_err(db_err)?;
     Ok(rows

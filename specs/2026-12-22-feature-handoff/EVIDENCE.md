@@ -264,9 +264,9 @@ New tests: `a_text_names_specs_by_their_path_and_one_step`, `a_turn_is_bound_by_
 
 # Evidence: an imported chat in the session register (2026-12-24)
 
-Phase 5, the offline route. The owner asked why a cloud chat was not to be seen in his session list. It was in the list, as an unregistered session without turns, under the objective its first event gave and not under what he asked, and none of its turns was kept for a new chat.
+Phase 5, the offline route. The owner asked why a cloud chat was not to be seen in his session list. It was in the list, as an unregistered session without turns, under the objective of its working notes (its `context.updated` event) and not under what he asked, and none of its turns was kept for a new chat.
 
-In a cloud sandbox (linux-x64, the headless feature set, `--profile release-slim`), on a copy of the owner's project with the 52 offline events that cloud chat wrote: one session, five turns. "Released" is ax 2026.13.14. The figures of the new build are of the binary built from these crates on `main` with pull request 789: 72,282,776 bytes, sha256 `2386975ca9a8cf5609f3aed3db9c73928a4336d157df77be3398697db5835e9d`. `main` then got pull request 790 (tests of ax-memory and a script). The change was built again on top of it, as commit `b99310485` with the crates of this commit (72,282,776 bytes, sha256 `55cedc6a2007a98c916f21a192fc771a502f4c9f6c61bed6e0c2889d38cfb50d`), and the four rows below and the line a new chat is told were run again on that binary, with the same result. The times were not measured again.
+In a cloud sandbox (linux-x64, the headless feature set, `--profile release-slim`), on a copy of the owner's project with the 52 offline events that cloud chat wrote: one session, five turns. "Released" is ax 2026.13.14. The figures of the new build are of one binary, built from this change on `main` at pull request 794: 72,289,944 bytes, sha256 `586a9db27d23b147391ecb78c02cce373dc69479b2afd8d25b5745f621e81db2`; `ax version` of it names the local commit `58316aa4b`. The commit that holds this text has the same files except this one, on `main` at pull request 795, which changes one end-to-end test of the admin's web UI and nothing the build or these tests read. Pull request 791 put the first commit of this change on `main`, the registering and the catch-up; what is left here is the session view, the picture and this text. Only the times are of an earlier build of it, on `main` with pull request 789 (sha256 `2386975c…`); they were not measured again, also not after pull request 792, which made the prompt hook faster.
 
 | What imported the events | In `ax sessions list` | Turns | Named by its first request | Turns kept for a new chat |
 |---|---|---|---|---|
@@ -277,15 +277,19 @@ In a cloud sandbox (linux-x64, the headless feature set, `--profile release-slim
 
 - **Times.** Each turn begins and ends at the time of its event, and the session begins at the time of its first one. The list shows the import as the session's last activity: the working notes the events brought are dated then.
 - **A new chat.** After the catch-up a new chat that says "ga verder" is told of the chat in one line of `where_you_left_off`, through the prompt hook. On the released build it is told nothing of it, over MCP and through the hook.
+- **A repeated request and a period.** A new chat that asks what the chat first asked is told of it in `earlier_work` and in `where_you_left_off`, one line each. A question about a day of the chat gets the chat's two requests of that day, with the chat named.
+- **The session view.** `ax sessions get` shows the chat with no warning, in text and in JSON, and its five turns each with what was asked.
 - **Events.** Both builds accept 51 of the 52 events. Both refuse the same one: a `test.result` whose `status` is a sentence, written by the agent of that chat.
 - **The doctor.** `ax sessions doctor` of the new build has no finding about the chat, and `ax sessions list --source offline` gives it alone.
 - **The released build's own repair.** `ax sessions repair` registers the chat too, without turns, and with it every other session the doctor finds: 604 actions on the copy.
-- **When it runs.** `ax_preflight`, `ax preflight`, `ax offline sync` and a starting MCP server import and catch up. The prompt hook does not import, so a project whose chats only use the hook is caught up at the first of the others.
+- **When it runs.** `ax_preflight`, `ax preflight` and `ax offline sync` import and catch up, also when no event is waiting. A local MCP server imports when it starts and every 30 seconds only while events are waiting, and catches up then (read in the code, not run). The prompt hook does not import, so a project whose chats only use the hook is caught up at the first of the others. Replayed on a copy where the released build had imported all 52: a prompt through the hook of the new build leaves the chat unregistered, and the first `ax_preflight` after it, or the first `ax preflight`, registers the chat with its five turns and keeps them.
+- **The owner's own import history.** Replayed too: the released build imported events 0 to 39, the build of `main` at pull request 789 the other 12 and the 21 events of a sixth turn, and that build kept two of the six turns. After the first `ax_preflight` of the new build the chat is registered with 6 of 6 turns in order, the catch-up kept the other four, no turn is kept twice, and the session view has no warning.
 
 Two forms were measured and changed:
 
 - **Earlier imports after the new events.** The turns that came in now got the first numbers and the chat was named by a later request. The catch-up runs before the import.
 - **The end of a turn without what was asked.** A turn whose start an earlier build imported got an empty request. The importer reads it from the turn.
+- **Warnings of a repair.** The session view said "Recovered by ax sessions repair" of the chat and told the reader to run the doctor for each of its five turns, since an imported turn has no turn memory. It says neither of a session or a turn whose source is `offline`. The picture taken for the docs showed it; the JSON the lab read did not.
 
 ## Time
 
@@ -304,18 +308,21 @@ The prompt hook does not sync, so nothing of this runs in it; its figures say ho
 
 ## Tests
 
-On top of pull request 790.
+The Rust tests of all five crates ran on this change merged with `main` at pull request 792 (local commit `3165592c5`); pull request 793 after it changes the admin's web UI and docs and no Rust source or Cargo file. Pull request 794 changes the benchmark module of ax-memory. On top of it the shipping binary was built again and these ran again, in UTC: all of ax-memory (425 pass; `folder_sync` s7 fails as root), `offline_continuity` (17), the unit tests of `offline_sessions` (3) and of ax-mcp (606), clippy for ax-memory, ax-usage and ax-mcp, the format check, the script tests, the home-dir check and the site tests. The other suites were not run again after pull request 794.
 
-- `crates/ax-usage/tests/offline_continuity.rs`: 11 new tests (17 in the file) and 3 unit tests in `offline_sessions.rs`. With each of the four parts taken out in turn (the importer's registration, the request read from the turn, the catch-up before an import, the one after), one test fails.
-- `cargo test --no-fail-fast` in UTC, the zone CI runs in: ax-offline, ax-memory and ax-usage 1,439 pass, ax-mcp 877, ax-cli with the headless features 500. The first three were also run in Europe/Amsterdam, the sandbox's own zone: 1,439 pass.
+- `crates/ax-usage/tests/offline_continuity.rs`: 11 new tests (17 in the file), 3 unit tests in `offline_sessions.rs` and 1 in `ax-mcp` for the session view. With each of the four parts of the importer's change taken out in turn (the importer's registration, the request read from the turn, the catch-up before an import, the one after), one test fails.
+- `cargo test --no-fail-fast` in UTC, the zone CI runs in, before pull request 794: ax-offline, ax-memory and ax-usage 1,448 pass, ax-mcp 878, ax-cli with the headless features 500. The first three were also run in Europe/Amsterdam, the sandbox's own zone: 1,448 pass.
 - Three tests fail in the sandbox because it runs as root (`folder_sync` s7, the read-only spool and `uninit_confirm`), as before this change. Run as a user without root rights those three test binaries pass (10, 19 and 3 tests).
+- In one of four runs of the ax-cli suite two unit tests this change does not touch failed (`ui::progress` and `version_check`). They pass alone, three times, and in two more runs of the whole unit suite.
 - The script tests CI runs first (`python -m unittest discover -s scripts`: 254 run, 22 skipped) and `scripts/check-home-dir.sh` pass.
-- `cargo fmt --all --check`, and `cargo clippy -D warnings` for ax-memory and ax-usage with all targets: clean. The site tests: 163 pass, 2 skipped.
+- `cargo fmt --all --check`, and `cargo clippy -D warnings` for ax-memory, ax-usage and ax-mcp with all targets: clean. The site tests: 163 pass, 2 skipped.
+- The docs show an imported chat listed and opened (`cli-offline-session.png`), taken from the sample project with this build.
 
 ## Not checked
 
 - No build on macOS or Windows, and nothing installed on the owner's Mac: his session list was not looked at with this build.
 - AX Admin's own pages. They read `ax_sessions`; the pages were not opened.
+- The native window (`ax desktop`). Its Agent page asks the embedded server for `/api/agent/sessions`, a route `ax-web` does not have, so it lists no chat of any kind; this change does not touch it.
 - An upload to a running remote server. The test imports uploaded events in-process (`import_submitted`).
 - A project with thousands of offline sessions: what the catch-up costs there.
 - `cargo clippy` for the whole workspace and the test matrix of CI on Windows and macOS: CI runs on request, and no run was asked for.

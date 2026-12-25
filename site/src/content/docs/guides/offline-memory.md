@@ -70,8 +70,11 @@ those bytes.
 A session that an agent wrote as offline events is a session of the project
 like one a hook or the CLI registered. `ax sessions list` and `ax_sessions`,
 which AX Admin reads, show it with `source: offline`, named by what was asked
-first, and `ax sessions get` lists its turns: what was asked, whether the
-turn finished or failed, and when it began and ended.
+first, with the number of its turns. `ax sessions get <id> --json` gives each
+turn: what was asked, whether it finished or failed, and when it began and
+ended.
+
+![A chat an agent wrote as offline events, listed and opened as a session of the project](/screenshots/cli-offline-session.png)
 
 - **The times are the agent's.** The start of the session and each turn
   carry the time of their event (`created_at`), not the time ax imported
@@ -85,6 +88,12 @@ turn finished or failed, and when it began and ended.
   registered session joins that session; its source, title and agent stay.
 - **A deleted session stays deleted.** Events of a session someone removed
   with `ax sessions delete` are imported, and the session is not listed again.
+- **A question about a period counts it.** The requests of the chat are
+  among the work of their day in `ax history` and in a new chat's answer to
+  "what did I do last week?".
+- **No turn memory.** An imported turn is not a memory in the vault, so
+  `ax recall` does not find how it ended; the decisions and lessons the agent
+  wrote as events are memories, as before.
 
 ## Integrations
 
