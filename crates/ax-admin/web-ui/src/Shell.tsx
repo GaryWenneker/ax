@@ -75,7 +75,8 @@ interface Props {
   onDisconnect: () => void;
   disconnecting: boolean;
   onRetry: () => void;
-  onChanged: (message: string) => void;
+  /** A call of a page was refused: `environment`, which the call was for, is not the active one any more. */
+  onChanged: (message: string, environment: string) => void;
   notice: string | null;
   onDismissNotice: () => void;
   /** The connections panel, rendered by App when open. */
@@ -108,7 +109,12 @@ export default function Shell(props: Props) {
   const updateBadge = footerBadge(update, serverVersion);
 
   // ---------- Data store per environment ----------
-  const changed = props.onChanged;
+  // What a page or the store reports is about the environment the call was
+  // for, whichever one is shown by the time the answer comes.
+  const { onChanged } = props;
+  const changed = useCallback((message: string) => {
+    if (connectionId) onChanged(message, connectionId);
+  }, [onChanged, connectionId]);
   const store = useMemo(() => {
     if (!connectionId) return null;
     return new QueryStore(async (tool, args) => {
