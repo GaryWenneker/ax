@@ -1,0 +1,194 @@
+name: winget
+
+run-name: winget ${{ inputs.tag || 'latest release' }} (submit=${{ inputs.submit || false }})
+
+# Writes the winget manifest of headless ax (GaryWenneker.ax) for a published
+# GitHub release, validates it, installs it on a Windows runner and, when asked
+# to, sends it to microsoft/winget-pkgs as a pull request.
+#
+# The Release workflow calls this after it publishes; run it by hand to send an
+# existing release. A pull request that changes the manifest templates runs it
+# against the latest release and sends nothing.
+#
+# Sending needs the repository secret WINGET_TOKEN: a classic personal access
+# token with the public_repo scope. wingetcreate forks winget-pkgs into that
+# account and opens the pull request from there. Without the secret the submit
+# step is skipped with a warning.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+      ref:
+        description: "Commit whose packaging/winget templates are used"
+        type: string
+        required: false
+        default: ""
+      submit:
+        type: boolean
+        required: false
+        default: false
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Published GitHub release tag, e.g. v2026.14.0"
+        required: true
+        type: string
+      submit:
+        description: "Send the manifest to microsoft/winget-pkgs as a pull request"
+        required: false
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - packaging/winget/**
+      - scripts/winget_prepare.py
+      - scripts/test_winget_prepare.py
+      - .github/workflows/winget.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: winget-${{ inputs.tag || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  manifest:
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      dir: ${{ steps.meta.outputs.dir }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          # The changelog is built from the commits since the previous release tag.
+          fetch-depth: 0
+          fetch-tags: true
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Check the release and stamp the manifest
+        id: meta
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_INPUT: ${{ inputs.tag }}
+        run: |
+          $tag = "$env:TAG_INPUT".Trim()
+          if (-not $tag) {
+            # A pull request names no release: the newest published one stands in.
+            $tag = (gh release view --repo $env:GITHUB_REPOSITORY --json tagName --jq .tagName)
+            if ($LASTEXITCODE -ne 0 -or -not $tag) { throw 'No published release to stamp the manifest for' }
+          }
+          if ($tag -notmatch '^v?\d+\.\d+\.\d+$') { throw "Invalid tag: $tag" }
+          $version = $tag.TrimStart('v')
+          $tag = "v$version"
+          $info = gh release view $tag --repo $env:GITHUB_REPOSITORY --json isDraft,assets | ConvertFrom-Json
+          if ($info.isDraft) { throw "Release $tag is still a draft; its assets cannot be downloaded" }
+          $names = $info.assets | ForEach-Object { $_.name }
+          foreach ($asset in @('ax-slim-win32-x64.zip','ax-slim-win32-arm64.zip','SHA256SUMS')) {
+            if ($asset -notin $names) { throw "Release $tag has no asset $asset" }
+          }
+          python -m unittest discover -s scripts -p 'test_winget_prepare.py'
+          if ($LASTEXITCODE -ne 0) { throw 'winget_prepare tests failed' }
+          # The manifest carries this version's changelog, as the Chocolatey packages do.
+          python scripts/release_notes.py --tag $tag --out out/RELEASE_NOTES.md
+          if ($LASTEXITCODE -ne 0) { throw "release_notes.py failed ($LASTEXITCODE)" }
+          python scripts/winget_prepare.py --tag $tag --out out/winget --notes-file out/RELEASE_NOTES.md
+          if ($LASTEXITCODE -ne 0) { throw "winget_prepare.py failed ($LASTEXITCODE)" }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "dir=manifests/g/GaryWenneker/ax/$version" >> $env:GITHUB_OUTPUT
+      - name: winget validate
+        shell: pwsh
+        env:
+          MANIFEST_DIR: out/winget/${{ steps.meta.outputs.dir }}
+        run: |
+          if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
+            Write-Host 'winget is not on this runner; installing it with Microsoft.WinGet.Client'
+            Install-Module -Name Microsoft.WinGet.Client -Force -Scope CurrentUser -Repository PSGallery
+            Repair-WinGetPackageManager -Latest -Force
+          }
+          winget --version
+          if ($LASTEXITCODE -ne 0) { throw 'winget does not run on this runner' }
+          winget validate --manifest $env:MANIFEST_DIR
+          if ($LASTEXITCODE -ne 0) { throw "winget validate failed ($LASTEXITCODE)" }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: winget-manifest
+          path: out/winget/manifests
+          if-no-files-found: error
+
+  install-test:
+    needs: manifest
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: winget-manifest
+          path: manifests
+      - name: Install, run and uninstall the package
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.manifest.outputs.version }}
+          MANIFEST_DIR: ${{ needs.manifest.outputs.dir }}
+        run: |
+          if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
+            Write-Host 'winget is not on this runner; installing it with Microsoft.WinGet.Client'
+            Install-Module -Name Microsoft.WinGet.Client -Force -Scope CurrentUser -Repository PSGallery
+            Repair-WinGetPackageManager -Latest -Force
+          }
+          winget --version
+          if ($LASTEXITCODE -ne 0) { throw 'winget does not run on this runner' }
+          winget settings --enable LocalManifestFiles
+          if ($LASTEXITCODE -ne 0) { throw 'winget refused to enable local manifest files' }
+          winget install --manifest $env:MANIFEST_DIR --accept-package-agreements --accept-source-agreements --disable-interactivity
+          if ($LASTEXITCODE -ne 0) { throw "winget install failed ($LASTEXITCODE)" }
+          # winget links the program in its Links folder, or puts the package folder on PATH.
+          $roots = @(
+            (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links'),
+            (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages')
+          )
+          $exe = Get-ChildItem -Path $roots -Filter ax.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $exe) { throw "winget installed no ax.exe under $($roots -join ' or ')" }
+          $out = (& $exe.FullName version 2>&1 | Out-String).Trim()
+          Write-Host "ax version: $out"
+          if ($LASTEXITCODE -ne 0 -or $out -notmatch [regex]::Escape($env:VERSION)) { throw "ax version check failed: $out" }
+          winget uninstall --manifest $env:MANIFEST_DIR --disable-interactivity
+          if ($LASTEXITCODE -ne 0) { throw "winget uninstall failed ($LASTEXITCODE)" }
+          $left = Get-ChildItem -Path $roots -Filter ax.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($left) { throw "ax.exe left after uninstall: $($left.FullName)" }
+
+  submit:
+    needs: [manifest, install-test]
+    if: ${{ inputs.submit }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: winget-manifest
+          path: manifests
+      - name: Send the manifest to microsoft/winget-pkgs
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WINGET_CREATE_GITHUB_TOKEN: ${{ secrets.WINGET_TOKEN }}
+          VERSION: ${{ needs.manifest.outputs.version }}
+          MANIFEST_DIR: ${{ needs.manifest.outputs.dir }}
+        run: |
+          if (-not $env:WINGET_CREATE_GITHUB_TOKEN) {
+            Write-Host "::warning::WINGET_TOKEN is not set; the manifest of $env:VERSION was not sent to microsoft/winget-pkgs"
+            exit 0
+          }
+          # Each version is sent once. The first one is a new package.
+          $package = 'manifests/g/GaryWenneker/ax'
+          gh api "repos/microsoft/winget-pkgs/contents/$package/$env:VERSION" --silent 2>$null
+          if ($LASTEXITCODE -eq 0) { Write-Host "GaryWenneker.ax $env:VERSION is already in winget-pkgs; skipped"; exit 0 }
+          gh api "repos/microsoft/winget-pkgs/contents/$package" --silent 2>$null
+          $kind = if ($LASTEXITCODE -eq 0) { 'New version' } else { 'New package' }
+          Invoke-WebRequest -Uri https://aka.ms/wingetcreate/latest -OutFile wingetcreate.exe
+          .\wingetcreate.exe submit --prtitle "${kind}: GaryWenneker.ax version $env:VERSION" $env:MANIFEST_DIR
+          if ($LASTEXITCODE -ne 0) { throw "wingetcreate submit failed ($LASTEXITCODE)" }
