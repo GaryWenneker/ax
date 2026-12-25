@@ -155,11 +155,23 @@ pub fn write_file(root: &Path, rel: &str, text: &str) {
 /// `with_tax` computing `tax`. The crate's one test, `tax_is_a_fifth`, sits
 /// in a module of its own, so its full path is `price_test::tax_is_a_fifth`.
 pub fn price_crate_with_a_changed_tax(root: &Path, tax: &str) {
+    price_crate(root, tax, "\n[workspace]\n");
+}
+
+/// The same repository, with a crate that is a member of the Cargo workspace
+/// of a folder above it.
+pub fn member_price_crate_with_a_changed_tax(root: &Path, tax: &str) {
+    price_crate(root, tax, "");
+}
+
+fn price_crate(root: &Path, tax: &str, manifest_end: &str) {
     let price = |tax: &str| format!("pub fn with_tax(cents: i64) -> i64 {{\n    {tax}\n}}\n");
     write_file(
         root,
         "Cargo.toml",
-        "[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+        &format!(
+            "[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n{manifest_end}"
+        ),
     );
     write_file(
         root,

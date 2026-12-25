@@ -1,12 +1,16 @@
-//! `ax ship --ci` in a project that is one git repository: the gate has to
-//! find the test that covers a changed function, run it, fail when it fails,
-//! and print nothing but its report on stdout.
+//! `ax ship --ci` has to find the test that covers a changed function, run
+//! it, fail when it fails, and print nothing but its report on stdout: in a
+//! project that is one git repository, and in a workspace whose repository
+//! lies folders deep.
 
 mod common;
 
 use std::ffi::OsStr;
+use std::path::PathBuf;
 
-use common::{price_crate_with_a_changed_tax, run_ax_env};
+use common::{
+    member_price_crate_with_a_changed_tax, price_crate_with_a_changed_tax, run_ax_env, write_file,
+};
 use serde_json::Value;
 
 /// The outcome of one gate run: exit code, the report and stderr.
@@ -41,6 +45,8 @@ impl Gate {
 /// (`price_test::tax_is_a_fifth`) that its bare name is not.
 struct Project {
     dir: tempfile::TempDir,
+    /// The folder ax runs in.
+    root: PathBuf,
 }
 
 impl Project {
@@ -48,8 +54,34 @@ impl Project {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("calc");
         price_crate_with_a_changed_tax(&root, tax);
-        let (code, out, err) = run_ax_env(
+        Self { dir, root }.initialized()
+    }
+
+    /// A workspace that is no repository itself. Its one repository is the
+    /// crate in `services/calc`, a member of the workspace's Cargo manifest
+    /// and named in `ship.git_roots`. The index stores its files as
+    /// `services/calc/...`.
+    fn with_the_repository_two_folders_deep(tax: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("shop");
+        member_price_crate_with_a_changed_tax(&root.join("services/calc"), tax);
+        write_file(
             &root,
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"services/calc\"]\nresolver = \"2\"\n",
+        );
+        let project = Self { dir, root }.initialized();
+        let settings = project.root.join(".ax/ship.toml");
+        let seeded = std::fs::read_to_string(&settings).expect("ax init seeds .ax/ship.toml");
+        assert!(seeded.contains("[ship]\n"), "{seeded}");
+        let named = seeded.replacen("[ship]\n", "[ship]\ngit_roots = [\"services/calc\"]\n", 1);
+        std::fs::write(&settings, named).unwrap();
+        project
+    }
+
+    fn initialized(self) -> Self {
+        let (code, out, err) = run_ax_env(
+            &self.root,
             &[
                 "init",
                 ".",
@@ -62,7 +94,7 @@ impl Project {
             &[],
         );
         assert_eq!(code, 0, "ax init failed:\n{out}\n{err}");
-        Self { dir }
+        self
     }
 
     /// Run `ax ship --ci` with stdout in a pipe, as a pipeline reads it.
@@ -71,7 +103,7 @@ impl Project {
         // own target directory, and never asks the network for anything.
         let target = self.dir.path().join("cargo-target");
         let (code, out, stderr) = run_ax_env(
-            &self.dir.path().join("calc"),
+            &self.root,
             &["ship", "--ci"],
             None,
             &[
@@ -128,6 +160,26 @@ fn a_change_that_keeps_a_covered_function_right_passes_after_running_its_test() 
         gate.stderr
             .contains("test price_test::tax_is_a_fifth ... ok"),
         "the impacted test was run:\n{}",
+        gate.stderr
+    );
+}
+
+#[test]
+fn a_repository_two_folders_deep_gets_its_test_run() {
+    let gate = Project::with_the_repository_two_folders_deep("cents + cents / 4").gate();
+
+    assert_eq!(
+        gate.report["changed_files"],
+        serde_json::json!(["services/calc/src/price.rs"]),
+        "the changed path carries the whole folder path of its repository"
+    );
+    assert_eq!(gate.impacted_tests(), ["tax_is_a_fifth"]);
+    assert_eq!(gate.step("tests")["status"], "failed", "{}", gate.report);
+    assert_eq!(gate.code, 1, "{}", gate.stderr);
+    assert!(
+        gate.stderr
+            .contains("test price_test::tax_is_a_fifth ... FAILED"),
+        "the impacted test ran and failed:\n{}",
         gate.stderr
     );
 }

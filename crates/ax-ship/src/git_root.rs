@@ -259,14 +259,39 @@ fn detect_integration_branch(repo_path: &Path) -> Option<String> {
 
 /// What a path inside the repository `root` starts with once it is written
 /// relative to `workspace`, the way the index stores it: nothing for the
-/// workspace's own repository, `{repo_name}/` for a repository in a folder
-/// of the workspace.
+/// workspace's own repository, the folder's path below the workspace for a
+/// repository inside it (`api/`, `services/api/`), and `{repo_name}/` for a
+/// repository elsewhere.
 fn workspace_prefix(workspace: &Path, root: &Path, repo_name: &str) -> String {
     if is_same_dir(workspace, root) {
-        String::new()
-    } else {
-        format!("{repo_name}/")
+        return String::new();
     }
+    match path_below(workspace, root) {
+        Some(below) => format!("{below}/"),
+        None => format!("{repo_name}/"),
+    }
+}
+
+/// `dir` as it is written from `base`, with forward slashes, when it lies
+/// below `base`. Both are followed through links and `..` when they exist.
+fn path_below(base: &Path, dir: &Path) -> Option<String> {
+    let followed = base
+        .canonicalize()
+        .ok()
+        .zip(dir.canonicalize().ok())
+        .and_then(|(base, dir)| dir.strip_prefix(&base).ok().map(Path::to_path_buf));
+    let relative = match followed {
+        Some(relative) => relative,
+        None => dir.strip_prefix(base).ok()?.to_path_buf(),
+    };
+    let parts: Vec<&str> = relative
+        .components()
+        .map(|part| match part {
+            std::path::Component::Normal(name) => name.to_str(),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    (!parts.is_empty()).then(|| parts.join("/"))
 }
 
 /// Whether two paths name one directory, also when one of them is written
@@ -277,7 +302,8 @@ fn is_same_dir(a: &Path, b: &Path) -> bool {
 
 /// Run `git diff` against each repo's resolved base branch and merge the
 /// changed paths, each relative to `workspace`: `{file}` for the workspace's
-/// own repository, `{repo_name}/{file}` for a repository in a folder of it.
+/// own repository, `{folder}/{file}` for a repository in a folder of it,
+/// however deep that folder lies.
 pub fn diff_all_repos(
     workspace: &Path,
     git_roots: &[PathBuf],
@@ -479,6 +505,44 @@ mod tests {
         let (files, hunks) = changed_paths(&diff);
         assert_eq!(files, ["api/src/a.rs"]);
         assert_eq!(hunks, ["api/src/a.rs"]);
+    }
+
+    #[test]
+    fn a_repository_two_folders_deep_keeps_its_whole_path() {
+        let dir = temp_workspace();
+        let ws = dir.path();
+        repo_with_a_change(&ws.join("services/api"));
+        let config = ShipConfig {
+            ship: ax_remote::ShipSection {
+                git_roots: vec!["services/api".into()],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let roots = resolve_git_roots(ws, &config).unwrap();
+        let diff = diff_all_repos(ws, &roots, "main", &BTreeMap::new()).unwrap();
+        let (files, hunks) = changed_paths(&diff);
+        assert_eq!(files, ["services/api/src/a.rs"]);
+        assert_eq!(hunks, ["services/api/src/a.rs"]);
+    }
+
+    #[test]
+    fn a_repository_outside_the_workspace_keeps_its_folder_name() {
+        let dir = temp_workspace();
+        let ws = dir.path().join("workspace");
+        fs::create_dir_all(&ws).unwrap();
+        repo_with_a_change(&dir.path().join("elsewhere"));
+        let config = ShipConfig {
+            ship: ax_remote::ShipSection {
+                git_roots: vec!["../elsewhere".into()],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let roots = resolve_git_roots(&ws, &config).unwrap();
+        let diff = diff_all_repos(&ws, &roots, "main", &BTreeMap::new()).unwrap();
+        let (files, _) = changed_paths(&diff);
+        assert_eq!(files, ["elsewhere/src/a.rs"]);
     }
 
     #[test]
