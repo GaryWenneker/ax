@@ -101,6 +101,8 @@ The manifest is one package, `GaryWenneker.ax`: the release zip for x64 and arm6
 
 The workflow stamps the manifest for a published release, runs `winget validate`, installs the package on a Windows runner, runs `ax version`, uninstalls it, and only then sends it to `microsoft/winget-pkgs` with `wingetcreate`. Without the secret `WINGET_TOKEN` it skips the last step with a warning, so a release is not held up.
 
+The manifest declares schema 1.10.0, the newest one the winget of GitHub's Windows runners (1.11.510) knows. It uses no later field.
+
 The install line is not on the website or in the README: `winget install GaryWenneker.ax` fails until Microsoft has accepted a first manifest.
 
 ## Measured
@@ -128,7 +130,7 @@ The spec's principle that a phase is measured on real session starts has no figu
 | "Runs `ax ship --ci` and the affected tests": which tests? | The gate runs the tests it ties to a changed function. `affected-command` runs the affected test files with the project's own runner; without it they are an output. | `ax affected` names files; only the project knows how to run them. |
 | A `--base` option for `ax ship`? | Not added. The action writes the base into the project's ship settings for the run and takes it out again. | The setting exists. A new option needs its MCP twin and its docs. |
 | Windows runners? | Refused with a message. | It needs the PowerShell installer and a second script. |
-| Where do the packages live? | In this repository. | One release stamps them. The cost: adding the marketplace clones the repository. A small repository of its own is the alternative. |
+| Where do the packages live? | In this repository. | One release stamps them. The cost: without `--sparse`, adding the marketplace clones the repository, so the docs give the sparse commands. A small repository of its own is the alternative. |
 | Do the packages carry hooks or an MCP entry? | No. | `ax install` writes them; two copies would differ. |
 | The Gemini extension in the root of the repository? | Yes. | Gemini CLI reads the root of what it installs. |
 | One winget package or two? | One, headless ax. | The spec asks for one. AX Admin can follow the same way once the first is accepted. |
@@ -137,6 +139,8 @@ The spec's principle that a phase is measured on real session starts has no figu
 | Leave the website's pictures out of GitHub's archives? | Yes. | 100 MB in every download of the action. A clone is not affected. |
 | The reference in the docs. | `GaryWenneker/ax@main`. | No release tag holds `action.yml` yet. |
 | Tell the channels apart with an identifier in the download? | No. | It would be telemetry. |
+| Which schema does the winget manifest declare? | 1.10.0, not the newest. | The runner's `winget validate` warns on a later one and ends with a non-zero status. The manifest needs nothing newer. |
+| The secret scanner's finding on a test line. | The line is reworded in the commit that added it, and the branch pushed again with rewritten commits. | A later commit leaves the line in the pull request's history, and the check red. No secret is involved, and nobody else had pushed to the branch. |
 
 ## Checks that were run
 
@@ -147,21 +151,33 @@ The spec's principle that a phase is measured on real session starts has no figu
 - The other test programs that exercise the gate pass: `hooks_without_ax` (3) and `git_hook_safety` (3) of `ax-cli`, and `leaks` (1) of `ax-mcp`.
 - The token test was seen failing with the protection removed, and passing with it back.
 - The action's install path, once, against the published release: the installer downloaded 2026.13.14 for linux-x64 into the step's folder and checked its checksum; the step then refused the release, as it should. With that check bypassed, the second check refused it from its report.
-- All 38 test files in `scripts/` pass, among them the new `test_agent_plugins.py` (16 tests) and `test_winget_prepare.py` (9), and the workflow contract test.
+- All 38 test files in `scripts/` pass, among them the new `test_agent_plugins.py` (18 tests) and `test_winget_prepare.py` (9), and the workflow contract test.
 - The site's test suite: 165 tests, 163 pass, 2 skipped, none fail. The five new terminal pictures were made with the capture script and each was looked at.
 - Each package with its agent's own tool, in a throwaway home, on the committed files: `claude plugin validate --strict --profile directory` (Claude Code 2.1.358) passes for the plugin and the marketplace file; `gemini extensions validate` (0.74.1) passes; `codex plugin marketplace add` and `codex plugin add ax@getax` (0.180.0) install the plugin.
-- The stamped winget manifest of v2026.13.14 validates against Microsoft's 1.28.0 schemas.
+- The stamped winget manifest of v2026.13.14 validates against Microsoft's 1.10.0 schemas, and the header of each file equals the `$id` of its schema, which is what the runner's client compares.
 - Each package from GitHub at the pushed branch, with its agent's own tool in a throwaway home: the marketplace was added and the plugin installed for Claude Code and Codex, and the extension was installed and enabled for Gemini CLI.
 - `scripts/set-version.py` stamped a version on the three manifests and back.
 
-Not run here: the whole test suites of `ax-cli`, `ax-mcp` and the workspace, and the site build. CI runs the suites on Linux, Windows and macOS.
+Not run here: the whole test suites of `ax-cli`, `ax-mcp` and the workspace, and the site build. The CI workflow runs the suites on Linux, Windows and macOS, and it starts only by hand: a pull request does not start it.
+
+## The first run on GitHub's runners
+
+The pull request's own checks ran once before this section was written.
+
+| Check | What it showed | What followed |
+|---|---|---|
+| `gate-action` on Linux (Ubuntu 26.04) and macOS (arm64) | Passed. The action installed release 2026.13.14 into the step's folder, the installer checked the GitHub attestation of the release with the job's token, and the step refused the release with its message. That is the expected end until a newer release exists. | Nothing. |
+| `winget`, job `manifest`, on Windows | Failed. The stamping ran. The runner's `winget validate` (1.11.510) answered "succeeded with warnings" and a non-zero status: the manifest declared schema 1.28.0, and that client knows schemas up to 1.10.0 and compares the header of a file with the schema it loads for it. | The manifest declares 1.10.0. The install test had not run yet. |
+| CodeQL | Two alerts on `gate-action.yml`: it checked out a commit that a caller names and ran that checkout's script and action. | The input is gone. The workflow checks out the commit its run was started for. |
+| GitGuardian | One finding, "Authentication Tuple", on a line of `scripts/test_agent_plugins.py` that compared the Codex field `authentication` with its two allowed values, `ON_INSTALL` and `ON_USE`. No secret is involved. | The line is reworded in the commit that added it. The incident stays in the GitGuardian dashboard for the owner to close as a false positive. |
+
+CI did not run, because it starts only by hand. The steps added to it, which run the action (`uses: ./`) with the ax the branch builds, and the gate's tests on Windows and macOS run when CI is started for the branch. The pull request has the results of the runs after these fixes.
 
 ## Not built or not shown
 
-- No run on a GitHub runner at the time of writing. The pull request's own checks are the first: CI runs the action itself (`uses: ./`) with the ax it builds, the workflow `gate-action` runs it with its own install on a Linux and a macOS runner, and `winget` runs on a Windows runner. Until a release holds the gate fixes, `gate-action` can only show the install and the refusal.
-- The signature check of the installer inside the action, with a job's token.
-- The gate's end-to-end tests on Windows and macOS: they run there in CI for the first time with the pull request.
-- `winget validate` and the install test: the manifest was checked against the schemas only.
+- A gate that passes through the action's own install. Until a release holds the gate fixes, `gate-action` can only show the install and the refusal.
+- The action through `uses: ./` with the ax the branch builds, and the gate's end-to-end tests on Windows and macOS, until CI has been started for the branch.
+- A `winget validate` without warnings and the install test, until the pull request's checks have run again.
 - The review of any store, and the safety scan and policy review of Claude Code's plugin directory.
 - A project in a folder of a larger repository: `ax ship --ci` stops there with a message, and the action refuses it. A repository outside the workspace keeps its folder name as prefix; the index does not hold its files.
 - A `--base` option, a Windows runner for the action, AX Admin on winget, a per-platform release asset for the Gemini extension (it would cut that download to a few kilobytes).
