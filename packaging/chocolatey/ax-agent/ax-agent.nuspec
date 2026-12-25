@@ -13,7 +13,7 @@
     <projectUrl>https://getax.wenneker.io/</projectUrl>
     <projectSourceUrl>https://github.com/GaryWenneker/ax</projectSourceUrl>
     <packageSourceUrl>https://github.com/GaryWenneker/ax/tree/main/packaging/chocolatey</packageSourceUrl>
-    <docsUrl>https://getax.wenneker.io/docs/getting-started/installation/</docsUrl>
+    <docsUrl>https://getax.wenneker.io/getting-started/installation/</docsUrl>
     <bugTrackerUrl>https://github.com/GaryWenneker/ax/issues</bugTrackerUrl>
     <tags>ax cli mcp code-intelligence developer-tools ai-agents rust</tags>
     <summary>Headless ax: a code-intelligence CLI and MCP server for AI agents.</summary>
