@@ -1074,6 +1074,18 @@ fn project_path(roots: &[PathBuf], cwd: Option<&str>, path: &str) -> Option<Stri
     (first != ".git" && first != ".ax").then(|| parts.join("/"))
 }
 
+/// The project's folder as ax was given it, and its real path when that is
+/// another one.
+fn roots_of(root: &Path) -> Vec<PathBuf> {
+    let mut roots = vec![root.to_path_buf()];
+    if let Ok(real) = std::fs::canonicalize(root) {
+        if real != root {
+            roots.push(real);
+        }
+    }
+    roots
+}
+
 /// `whole` below one of `roots`. The agent names a file as it opened it and
 /// ax knows the project by its real path, so a path with no root in front of
 /// it is resolved first: a project behind a link, and every path on Windows,
@@ -1164,12 +1176,7 @@ pub fn from_claude_transcript(text: &str, mode: Mode, root: &Path) -> Found {
         return found;
     }
     // The transcript may name the project by its real path, behind a link.
-    let mut roots = vec![root.to_path_buf()];
-    if let Ok(real) = std::fs::canonicalize(root) {
-        if real != root {
-            roots.push(real);
-        }
-    }
+    let roots = roots_of(root);
     let mut calls: HashMap<String, Call> = HashMap::new();
     for raw in text.lines() {
         let Ok(line) = serde_json::from_str::<Value>(raw) else {
@@ -1843,12 +1850,17 @@ whether it passed. Run a check alone, or after `set -o pipefail` when you cut it
     ))
 }
 
+/// `path` as a kept edit names it: below the project, with `/`. A whole path
+/// is placed as an edit's is, so the folder a person stands in can be a link
+/// to the project, and on Windows it never starts with `\\?\` as the
+/// project's real path does. A path outside the project keeps its folders
+/// and matches no edit.
 fn rel_path(root: &Path, path: &str) -> String {
     let p = Path::new(path);
     let rel = if p.is_absolute() {
-        p.strip_prefix(root).unwrap_or(p)
+        below_a_root(&roots_of(root), p).unwrap_or_else(|| p.to_path_buf())
     } else {
-        p
+        p.to_path_buf()
     };
     rel.components()
         .filter_map(|c| match c {
@@ -2706,6 +2718,66 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&abs).unwrap(), "fn now() {}\n");
         let none = format_restore(dir.path(), &all, "c.rs", 8_000);
         assert!(none.starts_with("No kept edit of `c.rs`"), "{none}");
+    }
+
+    fn one_edit_of(path: &str) -> Vec<Edit> {
+        vec![Edit {
+            id: "1#0".into(),
+            session: "s1".into(),
+            at_ms: now_ms(),
+            path: path.into(),
+            tool: "Edit".into(),
+            replaced: "fn before() {}".into(),
+            ..Edit::default()
+        }]
+    }
+
+    #[test]
+    fn restore_finds_a_file_whichever_way_its_project_is_written() {
+        // A temp folder of macOS is a link, and a real path of Windows starts
+        // with `\\?\`: the project and the file can each be written either way.
+        let dir = project("edits");
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/a.rs"), "fn now() {}\n").unwrap();
+        let all = one_edit_of("src/a.rs");
+        let given = dir.path().to_path_buf();
+        let real = std::fs::canonicalize(&given).unwrap();
+        for (root, file) in [
+            (&given, real.join("src").join("a.rs")),
+            (&real, given.join("src").join("a.rs")),
+            (&real, real.join("src").join("a.rs")),
+        ] {
+            let text = format_restore(root, &all, &file.to_string_lossy(), 8_000);
+            assert!(text.contains("fn before() {}"), "{root:?} {file:?}: {text}");
+        }
+        // A file that is gone again is still found by its folder.
+        let gone = given.join("src").join("gone.rs");
+        let text = format_restore(
+            &real,
+            &one_edit_of("src/gone.rs"),
+            &gone.to_string_lossy(),
+            8_000,
+        );
+        assert!(text.contains("fn before() {}"), "{text}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restore_finds_a_file_named_through_a_link_to_the_project() {
+        let dir = project("edits");
+        std::fs::write(dir.path().join("a.rs"), "fn now() {}\n").unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let link = outside.path().join("link");
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        let all = one_edit_of("a.rs");
+        let text = format_restore(&root, &all, &link.join("a.rs").to_string_lossy(), 8_000);
+        assert!(text.contains("fn before() {}"), "{text}");
+        // A file outside the project matches no edit, whatever its name.
+        std::fs::write(outside.path().join("a.rs"), "fn other() {}\n").unwrap();
+        let other = outside.path().join("a.rs");
+        let none = format_restore(&root, &all, &other.to_string_lossy(), 8_000);
+        assert!(none.starts_with("No kept edit of"), "{none}");
     }
 
     #[test]

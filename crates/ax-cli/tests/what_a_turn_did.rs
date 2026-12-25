@@ -247,6 +247,9 @@ fn a_turn_s_commands_and_edits_are_kept_only_when_the_project_asks() {
     let shown = run(repo, home, &["restore", "src/import.rs"], "");
     assert!(shown.contains("    let rows = read(path);"), "{shown}");
     assert!(shown.contains("after the newest commit"), "{shown}");
+    // The whole path, as the system hands out the folder, finds the same edit.
+    let whole = run(repo, home, &["restore", &file.to_string_lossy()], "");
+    assert!(whole.contains("    let rows = read(path);"), "{whole}");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
 
     // The feature's handoff names its checks by exit status.

@@ -74,6 +74,18 @@ Not run: the site build, the AX Admin UI tests, other crates' tests.
 
 After the decisions above were built: format and clippy on `ax-memory`, `ax-mcp` and `ax-cli` are clean; the `intel::actions` tests (19, two new), the library tests of `ax-mcp` (607), the prompt hook's tests (3) and the end-to-end test pass. The end-to-end test now also replays a piped check (one reminder, once), the same check after `set -o pipefail` ending in 101 (kept as failed, no reminder) and a new chat (told once at its start).
 
+## What CI showed on macOS and Windows
+
+CI starts only by hand, not on a pull request. Until 25 December the Rust tests of this phase had run on Linux only. Started for the branch, it found two defects of the feature and one of a test. All three have one root: ax knows a project by its real path, and a transcript or a person names a file as it was opened.
+
+| Where | What it showed | The fix |
+|---|---|---|
+| macOS and Windows, the end-to-end test | No edit was kept. An edit was kept only when the file's path, as the agent wrote it, began with the project's real path. A temp folder of macOS is a link (`/var` to `/private/var`), and a real path of Windows starts with `\\?\`, which no agent writes. So an edit was dropped in every project opened through a link, and always on Windows. | The path is resolved before it is compared (`below_a_root` in `crates/ax-memory/src/intel/actions.rs`). A path that leaves the project behind the link still gives nothing. |
+| Windows, the same test one step further | `ax restore src/import.rs` answered "No kept edit of `Users/RUNNER~1/AppData/...`". The CLI completes a typed path with the folder the person is in, as the system writes it, and that was compared with the project's real path only. On Windows it never matched. On Linux and macOS a relative path worked and a whole path through a link did not. | `ax restore` places a path the way an edit's path is placed (`rel_path`). |
+| Windows, `a_transcript_read_twice_is_kept_once` | Nothing was kept. The test pasted the temp folder into a transcript line as it is, and the backslashes of a Windows path made the line invalid JSON. | The test writes the folder as JSON. |
+
+Each fix was seen failing first in the sandbox: the new unit tests name a file through a link, and the end-to-end test was run with its temporary folder behind a link, where it fails as it did on macOS. After the fixes format and clippy (toolchain 1.101.0, as CI uses) are clean on `ax-memory` and `ax-cli`, and the library tests of `ax-memory` (205, four of them new), the importer tests of `ax-usage` (36) and the end-to-end test pass, the last also behind a link. The pull request has the result of CI on the head that holds both fixes.
+
 ## What is not shown or not built
 
 - **Only Claude Code.** The stop hook and the import read Claude Code transcripts. Codex, Cursor, Copilot CLI and the agents of Phase 1 keep their tool calls in other shapes; none is read. Copilot in VS Code runs the same stop hook; whether its transcript has the same shape was not looked at.
@@ -83,4 +95,4 @@ After the decisions above were built: format and clippy on `ax-memory`, `ax-mcp`
 - **The measure on real session starts.** With the setting off, nothing ax sends an agent changes. With it on, the feature record and `ax_node` gain lines; `measure-on-real-sessions` asks for a replay of real sessions before that is called better. It has not run.
 - **Time of the stop hook.** With the setting on, the hook reads up to 4 MiB of transcript and the kept commands. That was not timed.
 - **AX Admin.** The setting is in the settings schema, in the group of agent settings. The page was not opened.
-- **Windows.** Paths are compared as the transcript writes them; not run on Windows.
+- **Windows and macOS by hand.** CI runs the tests on both, and found the path defects above. The feature was not used by a person on either.
