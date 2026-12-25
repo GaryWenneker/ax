@@ -30,6 +30,39 @@ fn fixture(name: &str) -> String {
     std::fs::read_to_string(Path::new(FIXTURES).join(name)).unwrap()
 }
 
+/// A real path as an agent writes it down. Windows puts `\\?\` in front of
+/// one, and no agent does.
+fn as_written(path: &Path) -> PathBuf {
+    let text = path.display().to_string();
+    PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text))
+}
+
+/// A fixture with the project at `root` where it says `/work/app`, written as
+/// each place asks: a `file://` address with forward slashes, a JSON string
+/// with its backslashes doubled, SQL text and an XML value as they are.
+fn fixture_at(name: &str, root: &str) -> String {
+    let slashed = root.replace('\\', "/");
+    let address = if slashed.starts_with('/') {
+        format!("file://{slashed}")
+    } else {
+        format!("file:///{slashed}")
+    };
+    let quoted = if name.ends_with(".json") || name.ends_with(".jsonl") {
+        serde_json::to_string(root).unwrap()
+    } else {
+        format!("\"{root}\"")
+    };
+    let text = fixture(name)
+        .replace("file:///work/app", &address)
+        .replace("'/work/app'", &format!("'{}'", root.replace('\'', "''")))
+        .replace("\"/work/app\"", &quoted);
+    assert!(
+        !text.contains("/work/app"),
+        "{name} names the project in a place this does not know"
+    );
+    text
+}
+
 fn write(path: &Path, text: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, text).unwrap();
@@ -189,12 +222,12 @@ const NEW_VENDORS: [Vendor; 7] = [
 /// A home folder with a chat of each of the seven agents, all in the project `repo`.
 async fn world() -> World {
     let dir = tempfile::tempdir().unwrap();
-    let base = dir.path().canonicalize().unwrap();
+    let base = as_written(&dir.path().canonicalize().unwrap());
     let root = base.join("repo");
     std::fs::create_dir_all(root.join(".ax")).unwrap();
     let home = SourceHome::at(&base.join("home"));
     let root_text = root.display().to_string();
-    let at_root = |name: &str| fixture(name).replace("/work/app", &root_text);
+    let at_root = |name: &str| fixture_at(name, &root_text);
     let pool = crate::store::open_pool_at(&base.join("usage.db"))
         .await
         .unwrap();
@@ -678,7 +711,43 @@ async fn a_continue_chat_takes_its_start_from_the_list() {
     let data = read(Vendor::Continue, &found[0]).await.unwrap();
     let start = rfc3339_ms("2026-12-06T10:15:00Z").unwrap();
     assert_eq!(data.turns[0].at_ms, start + 1000);
-    assert_eq!(data.cwd.as_deref(), w.root.to_str());
+    // The address has forward slashes on every system: the folders are compared.
+    assert_eq!(data.cwd.as_deref().map(Path::new), Some(w.root.as_path()));
+}
+
+#[test]
+fn a_windows_folder_goes_into_each_fixture_in_a_form_that_reads_back() {
+    let root = r"C:\Users\dev\src\app";
+    for name in [
+        "antigravity_metadata.json",
+        "kiro_cli.json",
+        "kiro_ide_session.json",
+        "continue.json",
+        "continue_sessions.json",
+    ] {
+        let text = fixture_at(name, root);
+        serde_json::from_str::<serde_json::Value>(&text).unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+    for line in fixture_at("antigravity.jsonl", root).lines() {
+        serde_json::from_str::<serde_json::Value>(line).unwrap_or_else(|e| panic!("{line}: {e}"));
+    }
+    let kiro: serde_json::Value = serde_json::from_str(&fixture_at("kiro_cli.json", root)).unwrap();
+    assert_eq!(kiro["cwd"], root);
+    let cont: serde_json::Value = serde_json::from_str(&fixture_at("continue.json", root)).unwrap();
+    assert_eq!(cont["workspaceDirectory"], "file:///C:/Users/dev/src/app");
+    assert_eq!(
+        folder_of("file:///C:/Users/dev/src/app").as_deref(),
+        Some("C:/Users/dev/src/app")
+    );
+    assert!(fixture_at("hermes.sql", root).contains(r"'C:\Users\dev\src\app'"));
+    assert!(
+        fixture_at("jetbrains_recent_projects.xml", root).contains(r#"key="C:\Users\dev\src\app""#)
+    );
+    // A folder of Linux or macOS goes in as it did.
+    assert_eq!(
+        fixture_at("continue.json", "/tmp/x/repo"),
+        fixture("continue.json").replace("/work/app", "/tmp/x/repo")
+    );
 }
 
 #[tokio::test]
