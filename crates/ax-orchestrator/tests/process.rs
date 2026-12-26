@@ -153,13 +153,8 @@ impl ContextProvider for Slow {
 async fn a_slow_context_keeps_the_lease_and_nothing_blocks() {
     let f = fixture(json!([agent("w", json!({}))])).await;
     queue(&f, "w", "task").await;
-    // EXPERIMENT ONLY: the lease comes from the environment, and the test
-    // prints how little of it was ever left and how long its slowest round took.
-    let lease_ms: u64 = std::env::var("AX_PROBE_LEASE_MS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(800);
-    let lease = Duration::from_millis(lease_ms);
+    // Long enough that a slow CI runner (Windows) still renews it in time.
+    let lease = Duration::from_millis(800);
     let options = ExecOptions {
         lease,
         context: Some(std::sync::Arc::new(Slow(lease * 3))),
@@ -169,41 +164,17 @@ async fn a_slow_context_keeps_the_lease_and_nothing_blocks() {
         let pool = f.pool.clone();
         tokio::spawn(async move {
             let mut taken = 0;
-            let mut least_left = i64::MAX;
-            let mut slowest_round = 0u128;
-            for _ in 0..(lease_ms * 3 + 300) / 60 {
-                let round = std::time::Instant::now();
+            for _ in 0..45 {
                 taken += runs::recover_expired(&pool).await.unwrap().len();
-                let expires: Option<Option<i64>> =
-                    sqlx::query_scalar("SELECT lease_expires_at FROM orch_runs LIMIT 1")
-                        .fetch_optional(&pool)
-                        .await
-                        .unwrap();
-                if let Some(expires) = expires.flatten() {
-                    least_left = least_left.min(expires - runs::now_ms());
-                }
                 tokio::time::sleep(Duration::from_millis(60)).await;
-                slowest_round = slowest_round.max(round.elapsed().as_millis());
             }
-            println!(
-                "PROBE lease_ms={lease_ms} least_left_ms={least_left} slowest_round_ms={slowest_round} taken={taken}"
-            );
             taken
         })
     };
-    let done = exec::work_once(&f.registry, &options, Some(&shell("echo ok"))).await;
-    println!(
-        "PROBE outcome={}",
-        match &done {
-            Ok(Some(run)) => format!("{:?}", run.state),
-            Ok(None) => "nothing-claimed".to_string(),
-            Err(error) => format!("error:{error:?}").replace(' ', "_"),
-        }
-    );
-    let taken_early = recovering.await.unwrap();
-    println!("PROBE recovered={taken_early}");
-    let recovering = async move { Ok::<usize, tokio::task::JoinError>(taken_early) };
-    let done = done.unwrap().unwrap();
+    let done = exec::work_once(&f.registry, &options, Some(&shell("echo ok")))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(done.state, RunState::Completed, "{done:?}");
     assert_eq!(recovering.await.unwrap(), 0, "recovery took the run");
     let source = include_str!("../src/exec.rs");
