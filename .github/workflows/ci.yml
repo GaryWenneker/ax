@@ -1,13 +1,14 @@
 name: CI
 
-# EXPERIMENT ONLY, not for main: this branch's copy of the workflow runs one
-# measurement on a Windows runner (scripts/windows_exit_race.py).
+# EXPERIMENT ONLY, not for main: this branch's copy of the workflow rehearses
+# the watcher for test processes that do not exit (scripts/windows_stuck_tests.py)
+# and measures the lease test (scripts/windows_lease_probe.py) on a Windows runner.
 
 on:
   workflow_dispatch:
     inputs:
       only_orchestration:
-        description: "Not used by the measurement"
+        description: "Not used by the rehearsal"
         type: boolean
         default: false
 
@@ -17,30 +18,78 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
-  # Line tables, so that a stack names its functions.
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 concurrency:
-  group: exit-race-${{ github.ref }}
+  group: watcher-rehearsal-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  race:
-    name: windows-exit-race
+  rehearsal:
+    name: windows-watcher-rehearsal
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 75
+    env:
+      # As the real test job: no debug info.
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
-      - name: Race
-        run: python scripts/windows_exit_race.py --seconds 60 --workers 8 --old-toolchain 1.97.0 --out race-out
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
         with:
-          name: windows-exit-race
-          path: race-out/
-          retention-days: 7
+          tool: cargo-nextest
+
+      # nextest ends a test process that is still there after ten minutes, and the
+      # log then shows nothing of where it waited. This watcher writes the thread
+      # stacks of such a process while it is still there (scripts/windows_stuck_tests.py).
+      # No -NoNewWindow and no redirection: either would hand it this step's output
+      # pipe, and the step would then wait for the watcher to end.
+      - name: Watch for test processes that do not exit (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          $temp = $env:RUNNER_TEMP
+          $arguments = "`"$PWD\scripts/windows_stuck_tests.py`" --root `"$PWD\target`" --out `"$temp\stuck-tests`" --log `"$temp\stuck-tests.log`" --stop-file `"$temp\stuck-tests.stop`" --first 40 --second 90"
+          Start-Process -FilePath (Get-Command python).Source -ArgumentList $arguments -WorkingDirectory $PWD -WindowStyle Hidden
+
+      - name: A test that stays 150 s, run by nextest as the real job runs its tests
+        env:
+          AX_TEST_UNIX_SOCKETS: "1"
+        run: cargo nextest run --locked --profile ci -p ax-orchestrator --test zz_exit_probe p9_stays_for_the_watcher
+
+      - name: What the watcher saw (Windows)
+        if: always() && runner.os == 'Windows'
+        run: |
+          New-Item -ItemType File -Force "$env:RUNNER_TEMP\stuck-tests.stop" | Out-Null
+          Start-Sleep -Seconds 5
+          if (Test-Path "$env:RUNNER_TEMP\stuck-tests.log") { Get-Content "$env:RUNNER_TEMP\stuck-tests.log" } else { Write-Output "the watcher wrote no log" }
+          exit 0
+
+      - name: Keep the stacks of a test process that did not exit (Windows)
+        if: always() && runner.os == 'Windows'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: stuck-tests-windows
+          path: ${{ runner.temp }}/stuck-tests
           if-no-files-found: ignore
+
+
+      - name: Whether the watcher is gone, what the build wrote, and the disks
+        if: always()
+        run: |
+          Get-CimInstance Win32_Process -Filter "Name = 'python.exe'" | Select-Object ProcessId, CreationDate, CommandLine | Format-List
+          Write-Output "--- symbol files beside the test programs:"
+          Get-ChildItem target\debug\deps -Filter *.pdb -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum | Format-List Count, Sum
+          Write-Output "--- the test program:"
+          Get-ChildItem target\debug\deps -Filter zz_exit_probe-*.exe | Format-Table Name, Length
+          Write-Output "--- what the artifact folder holds:"
+          Get-ChildItem "$env:RUNNER_TEMP\stuck-tests" -ErrorAction SilentlyContinue | Format-Table Name, Length
+          Write-Output "--- disks:"
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free
+          Write-Output "--- the build folder:"
+          "{0:N0} MB" -f ((Get-ChildItem target -Recurse -File | Measure-Object -Property Length -Sum).Sum / 1MB)
+          exit 0
+
+      - name: The lease test, alone and beside busy processes
+        run: python scripts/windows_lease_probe.py --runs 60

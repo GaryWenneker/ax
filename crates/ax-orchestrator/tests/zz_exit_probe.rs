@@ -54,6 +54,20 @@ fn p0_stays_for_the_capture_check() {
     std::thread::sleep(Duration::from_secs(600));
 }
 
+/// The watcher rehearsal: a test that nextest runs for 150 s, with a second
+/// thread that waits on a lock, so the watcher's two captures have something
+/// to show. EXPERIMENT ONLY.
+#[test]
+fn p9_stays_for_the_watcher() {
+    let held = std::sync::Arc::new(std::sync::Mutex::new(()));
+    let guard = held.lock().unwrap();
+    let other = held.clone();
+    let waiter = std::thread::spawn(move || drop(other.lock().unwrap()));
+    std::thread::sleep(Duration::from_secs(150));
+    drop(guard);
+    waiter.join().unwrap();
+}
+
 /// As the schema tests end: one small pool, not closed, its folder removed.
 #[tokio::test]
 async fn p1_small_pool_left_open() {
