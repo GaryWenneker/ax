@@ -2,7 +2,7 @@ name: CI
 
 # EXPERIMENT ONLY, not for main: this branch's copy of the workflow rehearses
 # the watcher for test processes that do not exit (scripts/windows_stuck_tests.py)
-# and measures the lease test (scripts/windows_lease_probe.py) on a Windows runner.
+# on a Windows runner (third try; the lease test was measured in run 52019317042).
 
 on:
   workflow_dispatch:
@@ -89,9 +89,9 @@ jobs:
           Write-Output "--- python processes still there:"
           Get-CimInstance Win32_Process -Filter "Name = 'python.exe'" | Select-Object ProcessId, CommandLine | Format-List
           Write-Output "--- symbol files beside the test programs:"
-          Get-ChildItem "$target\debug\deps" -Filter *.pdb -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum | Format-List Count, Sum
+          Get-ChildItem $target -Recurse -Filter *.pdb -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum | Format-List Count, Sum
           Write-Output "--- the test program:"
-          Get-ChildItem "$target\debug\deps" -Filter zz_exit_probe-*.exe -ErrorAction SilentlyContinue | Format-Table Name, Length
+          Get-ChildItem $target -Recurse -Filter zz_exit_probe-*.exe -ErrorAction SilentlyContinue | Format-Table FullName, Length
           Write-Output "--- what the artifact folder holds:"
           Get-ChildItem "$env:RUNNER_TEMP\stuck-tests" -ErrorAction SilentlyContinue | Format-Table Name, Length
           Write-Output "--- disks:"
@@ -99,7 +99,3 @@ jobs:
           Write-Output "--- the build folder, MB:"
           [math]::Round((Get-ChildItem $target -Recurse -File -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum / 1MB)
           exit 0
-
-      - name: The lease test, alone and beside busy processes
-        if: always()
-        run: python scripts/windows_lease_probe.py --runs 60

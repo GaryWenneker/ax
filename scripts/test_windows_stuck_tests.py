@@ -11,41 +11,57 @@ module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 
 TARGET = r'D:\a\ax\ax\target-dev'
-TEST = TARGET + r'\debug\deps\schema-0123456789abcdef.exe'
+# Where cargo 1.101 puts a test program, and how nextest starts it.
+TEST = TARGET + r'\debug\build\ax-orchestrator\bf6d3980b28a1744\out\schema-bf6d3980b28a1744.exe'
+RUNS_A_TEST = TEST + ' s11_step_thirteen_adds_node_limits_attempts_and_workflow_targets --exact --nocapture'
 
 
-class TestPrograms(unittest.TestCase):
-    def test_an_executable_in_a_deps_folder_under_the_root_is_a_test_program(self):
+class TestProcesses(unittest.TestCase):
+    def test_an_executable_anywhere_under_the_build_folder_is_a_built_program(self):
         for path in [
             TEST,
-            TARGET + r'\release\deps\ax_cli-0123.exe',
-            TARGET + r'\x86_64-pc-windows-msvc\debug\deps\schema-0123.exe',
+            # The older place for a test program, and one built for a named target.
+            TARGET + r'\debug\deps\schema-0123.exe',
+            TARGET + r'\x86_64-pc-windows-msvc\release\deps\ax_cli-0123.exe',
+            # cargo names the newer place with one forward slash in it.
+            TARGET + r'\debug\build\ax-orchestrator/bf6d3980b28a1744\out\schema-bf6d3980b28a1744.exe',
             # Windows reports a path in the case it was opened with.
             r'd:\A\ax\ax\TARGET-DEV\debug\deps\Schema-0123.EXE',
             'D:/a/ax/ax/target-dev/debug/deps/schema-0123.exe',
         ]:
             with self.subTest(path=path):
-                self.assertTrue(module.is_test_program(path, TARGET))
+                self.assertTrue(module.is_built_program(path, TARGET))
 
-    def test_other_programs_are_left_alone(self):
+    def test_programs_outside_the_build_folder_are_left_alone(self):
         for path in [
-            # The shipped program a test starts, a build script, a library.
-            TARGET + r'\debug\ax.exe',
-            TARGET + r'\debug\build\ring-0123\build-script-build.exe',
-            TARGET + r'\debug\deps\serde_derive-0123.dll',
-            # A folder that only starts like the root, and one outside it.
+            # A folder that only starts like the build folder, and ones outside it.
             r'D:\a\ax\ax\target-dev2\debug\deps\schema-0123.exe',
-            r'C:\tools\deps\cdb.exe',
-            r'C:\Users\runneradmin\.cargo\bin\cargo.exe',
-            # A file named deps is not a deps folder.
-            TARGET + r'\debug\deps.exe',
+            r'C:\Users\runneradmin\.cargo\bin\cargo-nextest.exe',
+            r'C:\Program Files\Git\usr\bin\sleep.exe',
+            # Not a program.
+            TARGET + r'\debug\deps\serde_derive-0123.dll',
         ]:
             with self.subTest(path=path):
-                self.assertFalse(module.is_test_program(path, TARGET))
+                self.assertFalse(module.is_built_program(path, TARGET))
 
-    def test_a_root_given_with_a_closing_separator_is_the_same_root(self):
-        self.assertTrue(module.is_test_program(TEST, TARGET + '\\'))
-        self.assertTrue(module.is_test_program(TEST, 'D:/a/ax/ax/target-dev/'))
+    def test_a_build_folder_given_with_a_closing_separator_is_the_same_folder(self):
+        self.assertTrue(module.is_built_program(TEST, TARGET + '\\'))
+        self.assertTrue(module.is_built_program(TEST, 'D:/a/ax/ax/target-dev/'))
+
+    def test_a_test_process_is_one_started_the_way_nextest_starts_a_test(self):
+        self.assertTrue(module.runs_one_test(RUNS_A_TEST))
+        self.assertTrue(module.runs_one_test(TEST + ' tests::a_unit_test --exact --nocapture --ignored'))
+        for command_line in [
+            # nextest listing the tests of a program, a build script, the shipped
+            # program a test starts, and a command line that could not be read.
+            TEST + ' --list --format terse',
+            TARGET + r'\debug\build\openssl-sys\0123\out\build_script_main-0123.exe',
+            TARGET + r'\debug\ax.exe mcp serve --exact',
+            TARGET + r'\debug\ax.exe explain --exactly --nocapture-all',
+            '',
+        ]:
+            with self.subTest(command_line=command_line):
+                self.assertFalse(module.runs_one_test(command_line))
 
     def test_the_build_folder_is_the_one_cargo_names(self):
         metadata = '{"packages": [], "target_directory": "D:\\\\a\\\\ax\\\\ax\\\\target-dev", "version": 1}'
@@ -75,12 +91,19 @@ class Watching(unittest.TestCase):
     def setUp(self):
         self.captured = []
         self.notes = []
+        self.asked = []
+        # pid -> command line; a pid that is not here has none that can be read.
+        self.command_lines = {7: RUNS_A_TEST, 8: RUNS_A_TEST}
+
+        def command_line(pid):
+            self.asked.append(pid)
+            return self.command_lines.get(pid, '')
 
         def capture(process, age, number):
             self.captured.append((process[0], round(age), number))
             return f'file-{number}'
 
-        self.watch = module.Watch(TARGET, 300, 540, capture, self.notes.append)
+        self.watch = module.Watch(TARGET, 300, 540, command_line, capture, self.notes.append)
 
     def test_a_test_that_ends_in_time_is_never_read(self):
         for age in (1, 59):
@@ -91,7 +114,7 @@ class Watching(unittest.TestCase):
     def test_a_slow_test_gets_a_line_and_no_capture(self):
         self.watch.look(1192, [(7, TEST, 1000.0)])
         self.assertEqual(self.captured, [])
-        self.assertEqual(self.notes, ['pid 7 age 192 s  schema-0123456789abcdef.exe'])
+        self.assertEqual(self.notes, ['pid 7 age 192 s  schema-bf6d3980b28a1744.exe'])
 
     def test_a_process_that_stays_is_read_twice_and_no_more(self):
         for age in (290, 310, 330, 530, 550, 570, 590):
@@ -99,6 +122,8 @@ class Watching(unittest.TestCase):
         self.assertEqual(self.captured, [(7, 310, 1), (7, 550, 2)])
         self.assertIn('pid 7 age 310 s: stacks written to file-1', self.notes)
         self.assertIn('pid 7 age 550 s: stacks written to file-2', self.notes)
+        # What a process runs is asked once, not at every look.
+        self.assertEqual(self.asked, [7])
 
     def test_a_process_id_used_again_is_another_process(self):
         self.watch.look(1310, [(7, TEST, 1000.0)])
@@ -107,21 +132,30 @@ class Watching(unittest.TestCase):
         self.watch.look(5300, [(7, TEST, 4990.0)])
         self.assertEqual(self.captured, [(7, 310, 1), (7, 310, 1)])
 
-    def test_only_test_programs_are_read_however_old(self):
+    def test_only_test_processes_are_read_however_old(self):
+        self.command_lines[2] = TARGET + r'\debug\ax.exe mcp serve'
+        self.command_lines[3] = TARGET + r'\debug\build\openssl-sys\0123\out\build_script_main-0123.exe'
         self.watch.look(9000, [
-            (1, r'C:\Users\runneradmin\.cargo\bin\cargo.exe', 1000.0),
+            # Not from the build folder: its command line is not even asked for.
+            (1, r'C:\Users\runneradmin\.cargo\bin\cargo-nextest.exe', 1000.0),
+            # From the build folder, but no test: the shipped program a test
+            # started, a build script, and one whose command line cannot be read.
             (2, TARGET + r'\debug\ax.exe', 1000.0),
-            (3, TARGET + r'\debug\build\ring-0123\build-script-build.exe', 1000.0),
+            (3, TARGET + r'\debug\build\openssl-sys\0123\out\build_script_main-0123.exe', 1000.0),
+            (4, TEST, 1000.0),
         ])
         self.assertEqual(self.captured, [])
         self.assertEqual(self.notes, [])
+        self.assertEqual(self.asked, [2, 3, 4])
 
     def test_the_closing_line_counts_what_was_seen(self):
-        self.watch.look(1010, [(7, TEST, 1000.0), (8, TEST, 1005.0)])
+        self.command_lines[2] = TARGET + r'\debug\ax.exe mcp serve'
+        self.watch.look(1010, [(7, TEST, 1000.0), (8, TEST, 1005.0), (2, TARGET + r'\debug\ax.exe', 1000.0)])
         self.watch.look(1310, [(7, TEST, 1000.0)])
         self.assertEqual(
             self.watch.summary(),
-            'watcher: 2 looks, 2 test processes seen in them, the oldest 310 s, 1 captured',
+            'watcher: 2 looks, 3 processes from the build folder seen in them, 2 of them a test, '
+            'the oldest test 310 s, 1 captured',
         )
 
 

@@ -4,12 +4,13 @@
 nextest ends a test process that is still there after ten minutes, and the log
 then shows only what the test printed. In December 2026 that happened twice to
 a test that had already printed `test result: ok`, and nothing showed where the
-process waited. This script runs beside the tests. Every 20 seconds it looks at
-the processes started from a `deps` folder under --root (the test programs).
-One older than --first seconds gets its thread stacks written by cdb, the
-debugger of the Windows SDK that the runner image has, and the program is
-copied beside them. cdb does not attach, so the process is left as it is. It
-is read once more after --second seconds, which shows whether anything moved.
+process waited. This script runs beside the tests. Every 20 seconds it looks
+for test processes: programs from the build folder that run one test the way
+nextest starts it (`<program> <test> --exact --nocapture`). One older than
+--first seconds gets its thread stacks written by cdb, the debugger of the
+Windows SDK that the runner image has, and the program is copied beside them.
+cdb does not attach, so the process is left as it is. It is read once more
+after --second seconds, which shows whether anything moved.
 
 The test job builds without debug info, so a frame in the test program is an
 offset into it and only the frames in Windows have a name; the copied program
@@ -19,7 +20,9 @@ and the program are kept: no memory dump and no environment.
     python scripts/windows_stuck_tests.py --out stuck-tests --log stuck-tests.log
 
 Without --root the build folder is the one cargo names (`cargo metadata`):
-this project builds into `target-dev`, not `target`.
+this project builds into `target-dev`, not `target`. Where in that folder a
+test program lies differs between cargo versions (`debug/deps`, or
+`debug/build/<package>/<hash>/out`), so the folders below it are not looked at.
 
 A file appears under --out only when a process was captured. --log gets a line
 for each look that sees a test process older than a minute, and a closing
@@ -61,13 +64,20 @@ CDB_SECONDS = 150
 Process = tuple[int, str, float]
 
 
-def is_test_program(path: str, root: str) -> bool:
-    """An executable in a `deps` folder under root: a test program, not a build script."""
+def is_built_program(path: str, root: str) -> bool:
+    """An executable anywhere under the build folder."""
     path = path.replace("/", "\\").lower()
     root = root.replace("/", "\\").lower().rstrip("\\")
-    if not path.startswith(root + "\\") or not path.endswith(".exe"):
-        return False
-    return "deps" in path[len(root) + 1 :].split("\\")[:-1]
+    return path.startswith(root + "\\") and path.endswith(".exe")
+
+
+def runs_one_test(command_line: str) -> bool:
+    """How nextest starts a test: `<program> <test> --exact --nocapture`.
+
+    A build script, or a program that a test starts itself, has neither word.
+    """
+    words = command_line.split()
+    return "--exact" in words and "--nocapture" in words
 
 
 def capture_due(age: float, taken: int, first: float, second: float) -> bool:
@@ -107,15 +117,17 @@ def ask_cargo() -> str:
 class Watch:
     """What was seen and captured so far; `look` is one pass over the process list."""
 
-    def __init__(self, root: str, first: float, second: float,
+    def __init__(self, root: str, first: float, second: float, command_line: Callable[[int], str],
                  capture: Callable[[Process, float, int], str], note: Callable[[str], None]) -> None:
         self.root = root
         self.first = first
         self.second = second
+        self.command_line = command_line
         self.capture = capture
         self.note = note
         self.taken: dict[tuple[int, float], int] = {}
-        self.seen: set[tuple[int, float]] = set()
+        # Whether a process from the build folder runs a test, asked once for each.
+        self.built: dict[tuple[int, float], bool] = {}
         self.looks = 0
         self.oldest = 0.0
         self.captures = 0
@@ -124,12 +136,15 @@ class Watch:
         self.looks += 1
         for process in processes:
             pid, path, started = process
-            if not is_test_program(path, self.root):
+            if not is_built_program(path, self.root):
                 continue
             # A process id is used again; with its start time it names one process.
             key = (pid, round(started, 1))
+            if key not in self.built:
+                self.built[key] = runs_one_test(self.command_line(pid))
+            if not self.built[key]:
+                continue
             age = now - started
-            self.seen.add(key)
             self.oldest = max(self.oldest, age)
             taken = self.taken.get(key, 0)
             if capture_due(age, taken, self.first, self.second):
@@ -141,8 +156,9 @@ class Watch:
                 self.note(f"pid {pid} age {age:.0f} s  {file_name(path)}")
 
     def summary(self) -> str:
-        return (f"watcher: {self.looks} looks, {len(self.seen)} test processes seen in them, "
-                f"the oldest {self.oldest:.0f} s, {self.captures} captured")
+        tests = sum(self.built.values())
+        return (f"watcher: {self.looks} looks, {len(self.built)} processes from the build folder seen in them, "
+                f"{tests} of them a test, the oldest test {self.oldest:.0f} s, {self.captures} captured")
 
 
 # ---------------------------------------------------------------- Windows only
@@ -322,10 +338,10 @@ def main() -> int:
             root = str(Path("target").resolve())
             note(f"cargo did not name its build folder ({error!r}); looking under {root}")
     watch = Watch(
-        root, args.first, args.second,
+        root, args.first, args.second, command_line,
         lambda process, age, number: write_stacks(cdb, out, symbol_cache, process, age, number), note,
     )
-    note(f"watcher: test programs under {root}, a look every {LOOK_EVERY:.0f} s, stacks at "
+    note(f"watcher: build folder {root}, a look every {LOOK_EVERY:.0f} s, stacks at "
          f"{args.first:.0f} s and {args.second:.0f} s, cdb: {cdb or 'not found'}")
     end = time.monotonic() + args.max_minutes * 60
     next_look = time.monotonic()
