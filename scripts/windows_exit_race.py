@@ -42,19 +42,46 @@ NTDLL_FUNCTIONS = [
     "RtlFlsFree",
     "RtlpWaitCouldDeadlock",
     "RtlDllShutdownInProgress",
+    "RtlpFlsFree",
+    "RtlpFlsAlloc",
+    "RtlpFlsSetValue",
+    "RtlpHpEnvFlsSetValue",
+    "RtlpHpLfhTlsCleanup",
+    "RtlLockProcessHeapOnProcessTerminate",
+    "RtlUnlockProcessHeapOnProcessTerminate",
+    "LdrpDrainWorkQueue",
+    "LdrpDropLastInProgressCount",
+    "LdrpAcquireLoaderLock",
+    "RtlAcquireSRWLockExclusive",
+    "RtlAcquireSRWLockShared",
+    "RtlpWaitOnCriticalSection",
+    "RtlpWaitOnAddress",
+    "RtlWaitOnAddress",
+    "RtlSleepConditionVariableSRW",
 ]
 
-# mode, threads, nanoseconds a thread's destructor runs
+# mode, threads, nanoseconds a thread's destructor runs, further arguments
 VARIANTS = [
-    ("race", 32, 0),
-    ("race", 32, 20_000),
-    ("race", 4, 0),
-    ("race", 4, 20_000),
-    ("rawfls", 32, 0),
-    ("raw", 32, 0),
-    ("join", 32, 0),
-    ("park", 32, 0),
+    # A thread is often inside the lock around per-thread data when it is stopped.
+    ("fls", 2, 0, []),
+    # Control: a lock held by a stopped thread, wanted by a main-thread destructor.
+    ("orphan", 1, 0, []),
+    ("storm", 16, 0, ["e", "return"]),
+    ("storm", 0, 0, ["s", "return"]),
+    ("storm", 0, 0, ["h", "return"]),
+    ("storm", 0, 0, ["l", "return"]),
+    ("storm", 16, 0, ["eshln", "return"]),
+    ("storm", 16, 0, ["eshln", "exit"]),
 ]
+
+# The variants that run again with the older toolchain.
+OLD_VARIANTS = [
+    ("fls", 2, 0, []),
+    ("storm", 0, 0, ["s", "return"]),
+    ("storm", 16, 0, ["eshln", "return"]),
+]
+
+WINDOWS_ONLY = {"raw", "rawfls", "fls", "orphan"}
 
 DELAYS_NS = [0, 0, 0, 5_000, 20_000, 50_000, 100_000, 200_000, 500_000, 1_000_000, 2_000_000]
 
@@ -123,6 +150,18 @@ class Debugger:
             timeout,
         )
 
+    def run_lines(self, pid: int, lines: list[str], timeout: float = 900) -> str:
+        """One command a line on standard input, so one that fails does not stop the rest."""
+        if not self.cdb:
+            return "(no debugger)"
+        text = "\n".join([*lines, "qd", ""]).encode()
+        try:
+            done = subprocess.run([self.cdb, "-pv", "-p", str(pid), "-lines", "-y", self.symbols],
+                                  input=text, capture_output=True, timeout=timeout)
+        except subprocess.TimeoutExpired as error:
+            return f"(timed out after {timeout} s) " + (error.stdout or b"").decode("utf-8", "replace")
+        return (done.stdout + done.stderr).decode("utf-8", "replace")
+
 
 def read_ntdll(debugger: Debugger, program: str) -> None:
     """How this Windows ends a thread and a process: the code, and its calls in order."""
@@ -132,10 +171,16 @@ def read_ntdll(debugger: Debugger, program: str) -> None:
     proc = subprocess.Popen([program, "stay"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
         proc.stdout.readline()
-        commands = ".reload /f ntdll.dll; lmvm ntdll; x ntdll!*Fls*; x ntdll!*ShutdownInProgress*; " + "; ".join(
-            f".echo ##FUNCTION {name}; uf ntdll!{name}" for name in NTDLL_FUNCTIONS
-        )
-        text = debugger.run(proc.pid, commands, 900)
+        lines = [".reload /f ntdll.dll", "lmvm ntdll", "x ntdll!*SRWLock*", "x ntdll!*WaitOnAddress*",
+                 "x ntdll!*CouldDeadlock*", "x ntdll!*OnProcessTerminate*",
+                 # The first words of the process heap: which kind of heap it is.
+                 ".echo ##HEAP", "dd poi(@$peb+30) L8",
+                 # Every place that asks whether a wait could deadlock during the shutdown.
+                 ".echo ##CALLERS", "# RtlpWaitCouldDeadlock ntdll L180000"]
+        for name in NTDLL_FUNCTIONS:
+            lines += [f".echo ##FUNCTION {name}", f"uf ntdll!{name}"]
+        lines.append(".echo ##END")
+        text = debugger.run_lines(proc.pid, lines, 1200)
     finally:
         proc.kill()
         proc.wait()
@@ -143,8 +188,9 @@ def read_ntdll(debugger: Debugger, program: str) -> None:
     log(f"ntdll code: {len(text)} characters in ntdll.txt")
     head, *sections = text.split("##FUNCTION ")
     for line in head.splitlines():
-        if re.search(r"Image name|File version|Product version|Timestamp|ntdll!.*(Fls|ShutdownInProgress)", line):
-            log("   ", line.strip()[:160])
+        if re.search(r"Image name|File version|Product version|Timestamp|ntdll!.*(SRWLock|WaitOnAddress|"
+                     r"CouldDeadlock|OnProcessTerminate)|RtlpWaitCouldDeadlock|^[0-9a-f`]{17}  [0-9a-f]{8} ", line):
+            log("   ", line.strip()[:170])
     interesting = re.compile(
         r"\bcall\b|ShutdownInProgress|LoaderLock|Fls|SRW|CriticalSection|TerminateProcess|PebLock|LockHeap|\bret\b"
     )
@@ -177,11 +223,12 @@ class Tally:
         self.kill_ms: list[float] = []
 
 
-def one_run(program: str, mode: str, threads: int, drop_ns: int, delay_ns: int, stay_seconds: float,
-            tally: Tally, tally_lock: threading.Lock, debugger: Debugger, label: str, captures: int) -> None:
+def one_run(program: str, mode: str, threads: int, drop_ns: int, more: list[str], delay_ns: int,
+            stay_seconds: float, tally: Tally, tally_lock: threading.Lock, debugger: Debugger, label: str,
+            captures: int) -> None:
     started = time.monotonic()
     proc = subprocess.Popen(
-        [program, mode, str(threads), str(delay_ns), str(drop_ns)],
+        [program, mode, str(threads), str(delay_ns), str(drop_ns), *more],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     )
     chunks: list[bytes] = []
@@ -253,9 +300,10 @@ def one_run(program: str, mode: str, threads: int, drop_ns: int, delay_ns: int, 
         tally.seconds.append(took)
 
 
-def variant(program: str, mode: str, threads: int, drop_ns: int, seconds: float, workers: int,
-            stay_seconds: float, debugger: Debugger, captures: int, stop_after: int, tag: str = "") -> Tally:
-    label = f"{tag}{mode}-{threads}-{drop_ns}"
+def variant(program: str, mode: str, threads: int, drop_ns: int, more: list[str], seconds: float,
+            workers: int, stay_seconds: float, debugger: Debugger, captures: int, stop_after: int,
+            tag: str = "") -> Tally:
+    label = "-".join([f"{tag}{mode}", str(threads), str(drop_ns), *more])
     tally = Tally()
     tally_lock = threading.Lock()
     until = time.monotonic() + seconds
@@ -266,7 +314,7 @@ def variant(program: str, mode: str, threads: int, drop_ns: int, seconds: float,
             with tally_lock:
                 if tally.stayed_after_done + tally.stayed_before_done >= stop_after:
                     return
-            one_run(program, mode, threads, drop_ns, rng.choice(DELAYS_NS), stay_seconds,
+            one_run(program, mode, threads, drop_ns, more, rng.choice(DELAYS_NS), stay_seconds,
                     tally, tally_lock, debugger, label, captures)
 
     pool = [threading.Thread(target=work, args=(index,)) for index in range(workers)]
@@ -279,7 +327,7 @@ def variant(program: str, mode: str, threads: int, drop_ns: int, seconds: float,
     codes = ", ".join(f"{code if code is None or code >= 0 else hex(code & 0xFFFFFFFF)}"
                       f"{'' if code is None or code < 0x1000 else ' (' + hex(code) + ')'}: {count}"
                       for code, count in sorted(tally.exit_codes.items(), key=lambda item: -item[1]))
-    log(f"RESULT {label:22s} runs={tally.runs:6d} stayed_after_done={tally.stayed_after_done:4d} "
+    log(f"RESULT {label:30s} runs={tally.runs:6d} stayed_after_done={tally.stayed_after_done:4d} "
         f"stayed_before_done={tally.stayed_before_done:3d} mean_ms={mean:7.1f} max_ms={worst:8.1f} "
         f"exit codes: {codes}")
     if tally.stayed_after_done:
@@ -301,7 +349,7 @@ def main() -> None:
     parser.add_argument("--out", default="race-out")
     parser.add_argument("--only", default="", help="comma-separated modes, for a short run")
     parser.add_argument("--old-toolchain", default="",
-                        help="also run the race modes built with this toolchain, e.g. 1.97.0")
+                        help="also run three of the variants built with this toolchain, e.g. 1.97.0")
     args = parser.parse_args()
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -321,22 +369,22 @@ def main() -> None:
     log(f"######## Runs: {args.seconds:.0f} s per variant, {args.workers} at a time, "
         f"a process counts as stayed after {args.stay_seconds:.0f} s")
     only = {mode for mode in args.only.split(",") if mode}
-    for mode, threads, drop_ns in VARIANTS:
+    for mode, threads, drop_ns, more in VARIANTS:
         if only and mode not in only:
             continue
-        if not WINDOWS and mode.startswith("raw"):
+        if not WINDOWS and mode in WINDOWS_ONLY:
             continue
-        variant(program, mode, threads, drop_ns, args.seconds, args.workers, args.stay_seconds,
+        variant(program, mode, threads, drop_ns, more, args.seconds, args.workers, args.stay_seconds,
                 debugger, args.captures, args.stop_after)
     if args.old_toolchain:
-        log(f"######## The race modes again, built with {args.old_toolchain}")
+        log(f"######## Three of them again, built with {args.old_toolchain}")
         log(run_text(["rustup", "toolchain", "install", args.old_toolchain, "--profile", "minimal",
                       "--no-self-update"], 900)[-600:].strip())
         log(run_text(["rustc", f"+{args.old_toolchain}", "-V"], 60).strip())
         older = build(out, args.old_toolchain)
-        for mode, threads, drop_ns in VARIANTS:
-            if mode == "race" and (not only or mode in only):
-                variant(older, mode, threads, drop_ns, args.seconds, args.workers, args.stay_seconds,
+        for mode, threads, drop_ns, more in OLD_VARIANTS:
+            if (not only or mode in only) and (WINDOWS or mode not in WINDOWS_ONLY):
+                variant(older, mode, threads, drop_ns, more, args.seconds, args.workers, args.stay_seconds,
                         debugger, args.captures, args.stop_after, tag=f"{args.old_toolchain}_")
     log("######## Done")
 
