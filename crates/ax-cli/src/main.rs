@@ -1155,9 +1155,12 @@ enum Commands {
     /// Claude Stop/SubagentStop hook (hidden; reads hook JSON on stdin, may block via decision JSON)
     #[command(hide = true, name = "stop-hook")]
     StopHook,
-    /// Claude PreCompact/SessionStart hook (hidden): a compacted or cleared context gets policy bodies again
+    /// PreCompact/SessionStart hook (hidden): a compacted or cleared context gets policy bodies again, and a compacted chat its task
     #[command(hide = true, name = "context-hook")]
-    ContextHook,
+    ContextHook {
+        /// The event, for an agent whose payload does not name it (Copilot CLI: preCompact)
+        event: Option<String>,
+    },
     /// Agent turn start/end hook for per-turn memories (hidden; reads hook JSON on stdin, prints nothing)
     #[command(hide = true, name = "turn-hook")]
     TurnHook {
@@ -4193,7 +4196,7 @@ async fn async_main() {
         Some(Commands::PromptHook) => commands::prompt_hook::run().await,
         Some(Commands::SessionHook) => commands::session_hook::run().await,
         Some(Commands::StopHook) => commands::stop_hook::run().await,
-        Some(Commands::ContextHook) => commands::context_hook::run().await,
+        Some(Commands::ContextHook { event }) => commands::context_hook::run(event).await,
         Some(Commands::TurnHook { phase }) => commands::turn_hook::run(phase).await,
         Some(Commands::ReadGuard { ide }) => commands::read_guard::run(&ide).await,
         Some(Commands::WatchdogChild {
@@ -4953,7 +4956,7 @@ fn cli_command_name(cmd: &Option<Commands>) -> Option<String> {
         Some(Commands::PromptHook) => None,
         Some(Commands::SessionHook) => None,
         Some(Commands::StopHook) => None,
-        Some(Commands::ContextHook) => None,
+        Some(Commands::ContextHook { .. }) => None,
         Some(Commands::TurnHook { .. }) => None,
         Some(Commands::ReadGuard { .. }) => None,
         Some(Commands::WatchdogChild { .. }) => None,

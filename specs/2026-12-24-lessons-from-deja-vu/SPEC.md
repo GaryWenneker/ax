@@ -4,6 +4,8 @@ Status: **APPROVED** by the owner on 2026-12-24 ("akkoord, begin met fase 0"). W
 
 Spec approval: obtained (owner: "akkoord, begin met fase 0").
 
+Phase 2 is built for Claude Code, Cursor and Copilot CLI and not yet run in a real chat; Codex is left out. `EVIDENCE-phase-2.md` has what is there and what is not shown.
+
 The request (owner, 2026-12-24): compare `vshulcz/deja-vu` with ax, run the LongMemEval and LoCoMo benchmarks for ax, and draw up a plan from what deja-vu has and ax does not.
 
 Goal: ax keeps what it has that deja-vu lacks (the code graph, policy, specs, orchestration, AX Admin) and closes the five gaps where deja-vu is ahead on the one thing both do: giving an agent what earlier sessions already worked out.
