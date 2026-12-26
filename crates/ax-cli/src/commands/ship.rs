@@ -85,7 +85,10 @@ pub async fn run(args: ShipArgs) -> Result<(), String> {
             );
             println!("{json}");
             if !report.quality_gate.passed {
-                std::process::exit(1);
+                // Not `std::process::exit`: when stdout is a pipe or a file,
+                // `main` copies it through a pipe of its own, and a process
+                // that exits here ends before the report has been copied.
+                super::exit_with_status(1);
             }
             return Ok(());
         }

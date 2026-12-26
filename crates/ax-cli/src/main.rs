@@ -479,6 +479,33 @@ enum Commands {
     /// Node details (same as ax_node MCP tool)
     #[command(long_about = help_text::NODE_LONG)]
     Node { name: Option<String> },
+    /// How a tool was run in this project: each kept command line with its runs and exit status (needs history.actions)
+    How {
+        #[arg(help = "The program: cargo, npm, git, pytest ...")]
+        tool: String,
+        #[arg(long, help = "How many command lines (default 12, at most 50)")]
+        limit: Option<u64>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// The command that passed after the same failure, from the kept commands (needs history.actions)
+    Fix {
+        #[arg(required = true, help = "The text of the error")]
+        error: Vec<String>,
+        #[arg(long, help = "How many failures (default 5, at most 20)")]
+        limit: Option<u64>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show what agents replaced in a file in the last 30 days; prints only, never writes (needs history.actions=edits)
+    Restore {
+        #[arg(help = "A file of the project")]
+        path: String,
+        #[arg(long, help = "Most characters to print (default 12000)")]
+        limit: Option<u64>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Print a stored spec or plan body (`id` or `id@version`)
     Spec { spec: String },
     /// Create a specification and its first plan. The argument is the JSON body of POST /api/specs/with-plan.
@@ -3653,6 +3680,31 @@ async fn async_main() {
             }
         },
         Some(Commands::Node { name }) => commands::node::run(name).await,
+        Some(Commands::How { tool, limit, json }) => {
+            let mut args = serde_json::json!({ "action": "how", "tool": tool });
+            if let Some(limit) = limit {
+                args["limit"] = serde_json::json!(limit);
+            }
+            commands::intel_cmd::run_action(args, json).await
+        }
+        Some(Commands::Fix { error, limit, json }) => {
+            let mut args = serde_json::json!({ "action": "fix", "query": error.join(" ") });
+            if let Some(limit) = limit {
+                args["limit"] = serde_json::json!(limit);
+            }
+            commands::intel_cmd::run_action(args, json).await
+        }
+        Some(Commands::Restore { path, limit, json }) => {
+            // A path as the person typed it, from the folder they are in.
+            let path = std::path::absolute(&path)
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or(path);
+            let mut args = serde_json::json!({ "action": "restore", "path": path });
+            if let Some(limit) = limit {
+                args["limit"] = serde_json::json!(limit);
+            }
+            commands::intel_cmd::run_action(args, json).await
+        }
         Some(Commands::Spec { spec }) => commands::spec::show(spec).await,
         Some(Commands::SpecCreate { body }) => commands::spec::create_from_json(body).await,
         Some(Commands::SpecPlan { body }) => commands::spec::alternative_from_json(body).await,
@@ -4855,6 +4907,9 @@ fn cli_command_name(cmd: &Option<Commands>) -> Option<String> {
         Some(Commands::CaptureGit { .. }) => Some("capture-git".into()),
         Some(Commands::Memory { .. }) => Some("memory".into()),
         Some(Commands::Node { .. }) => Some("node".into()),
+        Some(Commands::How { .. }) => Some("how".into()),
+        Some(Commands::Fix { .. }) => Some("fix".into()),
+        Some(Commands::Restore { .. }) => Some("restore".into()),
         Some(Commands::Spec { .. }) => Some("spec".into()),
         Some(Commands::SpecCreate { .. }) => Some("spec-create".into()),
         Some(Commands::SpecPlan { .. }) => Some("spec-plan".into()),

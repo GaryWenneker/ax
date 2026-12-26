@@ -1,0 +1,37 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
+
+PackageIdentifier: GaryWenneker.ax
+PackageVersion: __AX_VERSION__
+PackageLocale: en-US
+Publisher: Gary Wenneker
+PublisherUrl: https://getax.wenneker.io/
+PublisherSupportUrl: https://github.com/__AX_REPO__/issues
+Author: Gary Wenneker
+PackageName: ax
+PackageUrl: https://getax.wenneker.io/
+License: MIT
+LicenseUrl: https://github.com/__AX_REPO__/blob/main/LICENSE
+Copyright: Gary Wenneker and contributors
+ShortDescription: Headless ax, a code-intelligence CLI and MCP server for AI agents.
+Description: |-
+  ax indexes a code base into a local knowledge graph and serves it to AI coding agents
+  through MCP tools and a command line: explore, search, call paths, impact analysis,
+  policy rules and a memory vault.
+
+  This package installs the headless ax (ax.exe, the CLI and MCP server) from the
+  official GitHub release of the same version and puts ax on the PATH.
+Moniker: ax
+Tags:
+- ai-agents
+- cli
+- code-intelligence
+- developer-tools
+- mcp
+ReleaseNotes: |-
+__AX_RELEASE_NOTES__
+ReleaseNotesUrl: https://github.com/__AX_REPO__/releases/tag/v__AX_VERSION__
+Documentations:
+- DocumentLabel: Installation
+  DocumentUrl: https://getax.wenneker.io/getting-started/installation/
+ManifestType: defaultLocale
+ManifestVersion: 1.10.0

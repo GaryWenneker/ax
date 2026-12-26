@@ -4209,6 +4209,18 @@ pub async fn hook_history(ax: &Ax, prompt: &str, session: &str, folder: Option<&
     if let Some(block) = asked_before_block(ax, prompt, session, &out, &alike).await {
         out.push_str(&ax_section("asked_before", &block));
     }
+    // A project that keeps commands tells the chat how a check gets a status
+    // of its own: when the chat starts, and after a check that left none.
+    let (at, chat) = (ax.project_root().to_path_buf(), session.to_string());
+    let hint = tokio::task::spawn_blocking(move || {
+        ax_memory::intel::actions::chat_hint(&at, &chat, new_chat)
+    })
+    .await
+    .ok()
+    .flatten();
+    if let Some(hint) = hint {
+        out.push_str(&ax_section("checks", &hint));
+    }
     if !out.is_empty() {
         out.push('\n');
     }
@@ -10386,7 +10398,9 @@ async fn node(ax: &mut Ax, params: Value) -> Result<Value, String> {
     let text = if signature_only {
         format_node_signatures(&result)
     } else {
-        format_explore_text(&result).replacen("# Explore:", "# Node:", 1)
+        let mut text = format_explore_text(&result).replacen("# Explore:", "# Node:", 1);
+        text.push_str(&symbol_histories(ax.project_root(), &result));
+        text
     };
     let nodes: Vec<&ax_types::Node> = result.entries.iter().map(|e| &e.node).collect();
     Ok(json!({
@@ -10397,6 +10411,42 @@ async fn node(ax: &mut Ax, params: Value) -> Result<Value, String> {
         "entries": result.entries,
         "nodes": nodes,
     }))
+}
+
+/// For a project that keeps edits (`history.actions` is `edits`): under each
+/// symbol, the turns whose edits wrote lines it still holds. The symbol's
+/// lines are read from the file as it is now.
+fn symbol_histories(root: &Path, result: &ax_types::ExploreResult) -> String {
+    use ax_memory::intel::actions;
+    if actions::mode(root) != actions::Mode::Edits {
+        return String::new();
+    }
+    let mut out = String::new();
+    for entry in result.entries.iter().take(3) {
+        let node = &entry.node;
+        let from = usize::try_from(node.start_line.max(1)).unwrap_or(1) - 1;
+        let to = usize::try_from(node.end_line).unwrap_or(0).max(from + 1);
+        let source = std::fs::read_to_string(root.join(&node.file_path))
+            .ok()
+            .map(|file| {
+                file.lines()
+                    .skip(from)
+                    .take(to - from)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .or_else(|| entry.source.clone());
+        let Some(source) = source else {
+            continue;
+        };
+        if let Some(history) = actions::symbol_history(root, &node.file_path, &source, 5) {
+            out.push_str(&format!(
+                "\n\n## Changed by: {}\n{history}",
+                node.qualified_name
+            ));
+        }
+    }
+    out
 }
 
 /// A fully qualified name or node id asks for one symbol; drop the fuzzy neighbours.

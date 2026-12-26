@@ -143,6 +143,58 @@ pub fn git(root: &Path, args: &[&str]) {
     );
 }
 
+/// Write `text` to the file `rel` under `root`, creating the folders above it.
+pub fn write_file(root: &Path, rel: &str, text: &str) {
+    let path = root.join(rel);
+    std::fs::create_dir_all(path.parent().expect("a file under the root")).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+/// Turn `root` into a git repository that holds a small Rust crate on branch
+/// `main` and, on the checked-out branch `change`, the same crate with
+/// `with_tax` computing `tax`. The crate's one test, `tax_is_a_fifth`, sits
+/// in a module of its own, so its full path is `price_test::tax_is_a_fifth`.
+pub fn price_crate_with_a_changed_tax(root: &Path, tax: &str) {
+    price_crate(root, tax, "\n[workspace]\n");
+}
+
+/// The same repository, with a crate that is a member of the Cargo workspace
+/// of a folder above it.
+pub fn member_price_crate_with_a_changed_tax(root: &Path, tax: &str) {
+    price_crate(root, tax, "");
+}
+
+fn price_crate(root: &Path, tax: &str, manifest_end: &str) {
+    let price = |tax: &str| format!("pub fn with_tax(cents: i64) -> i64 {{\n    {tax}\n}}\n");
+    write_file(
+        root,
+        "Cargo.toml",
+        &format!(
+            "[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n{manifest_end}"
+        ),
+    );
+    write_file(
+        root,
+        "src/lib.rs",
+        "pub mod price;\n\n#[cfg(test)]\nmod price_test;\n",
+    );
+    write_file(root, "src/price.rs", &price("cents + cents / 5"));
+    write_file(
+        root,
+        "src/price_test.rs",
+        "use crate::price::with_tax;\n\n#[test]\nfn tax_is_a_fifth() {\n    assert_eq!(with_tax(100), 120);\n}\n",
+    );
+    write_file(root, ".gitignore", "target/\nCargo.lock\n");
+    git(root, &["init", "-q", "-b", "main"]);
+    git(root, &["config", "user.email", "ax@test"]);
+    git(root, &["config", "user.name", "ax"]);
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-q", "-m", "a price with tax"]);
+    git(root, &["checkout", "-q", "-b", "change"]);
+    write_file(root, "src/price.rs", &price(tax));
+    git(root, &["commit", "-q", "-am", "another way to add the tax"]);
+}
+
 /// Turn `root` into a git repository with one commit of its current files.
 pub fn git_init_commit(root: &Path) {
     git(root, &["init", "-q"]);

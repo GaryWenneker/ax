@@ -5,3 +5,8 @@ crates/ax-admin/web-ui/src/generated/answerTools.json text eol=lf
 site/src/content/docs/reference/answer-tools.md text eol=lf
 # Read with include_str! and compared with LF text.
 crates/ax-policy/templates/rules/emoji-moments.mdc text eol=lf
+# Left out of the archives GitHub builds from a commit: the source archive of a
+# release, which `gemini extensions install` unpacks, and the download of the
+# GitHub Action (action.yml). The website's pictures are about 100 MB and only
+# the website shows them.
+/site/public/screenshots export-ignore

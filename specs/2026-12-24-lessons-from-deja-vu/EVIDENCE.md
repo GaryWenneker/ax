@@ -20,7 +20,7 @@ In a cloud sandbox (linux-x64, as root), on the branch `claude/awesome-bell-e88y
 | A second scorer through `store::recall`, on LoCoMo and a fixed tenth of LongMemEval-S | Done (`recall_scorer`): 1,982 LoCoMo questions, 48 LongMemEval-S questions (one in ten by a hash of the id) |
 | Constants of `text_stack` tuned on half of each set, the other half reported as `held_out` | Done (`splits`, `text_stack.constants`) |
 | LoCoMo categories 1 and 3 get their own row | Done (`groups`, every category) |
-| A set from the owner's own history | **Not done.** It needs his sessions, which are not in this sandbox, and his prompts may not be committed without asking (`measure-on-real-sessions`) |
+| A set from the owner's own history | **Not done.** It needs the owner's sessions, which are not in this sandbox, and those prompts may not be committed without asking (`measure-on-real-sessions`) |
 
 ## 1. The refactor did not move the old figures
 

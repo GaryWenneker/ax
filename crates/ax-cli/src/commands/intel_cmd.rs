@@ -243,6 +243,15 @@ pub async fn run_intel(command: IntelCommands, json: bool) -> Result<(), String>
     Ok(())
 }
 
+/// `ax how`, `ax fix` and `ax restore`: one `ax_intel` action each, over what
+/// the project kept of its turns' commands and edits. None of them writes.
+pub async fn run_action(args: Value, json: bool) -> Result<(), String> {
+    let root = super::resolve_project_root(None);
+    let value = ax_mcp::intel_tool::intel_call(&root, None, &args).await?;
+    print(&value, json);
+    Ok(())
+}
+
 /// `ax track …`: the same actions and answers as MCP `ax_track`.
 pub async fn run_track(
     command: TrackCommands,

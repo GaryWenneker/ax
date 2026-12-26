@@ -569,6 +569,26 @@ jobs:
       push: true
     secrets: inherit
 
+  # Writes the winget manifest of headless ax for the published release,
+  # installs it on a Windows runner and sends it to microsoft/winget-pkgs when
+  # the secret WINGET_TOKEN is set.
+  winget:
+    needs: [prepare, release]
+    uses: ./.github/workflows/winget.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+      ref: ${{ needs.prepare.outputs.sha }}
+      submit: true
+    secrets: inherit
+
+  # Runs the GitHub Action of this repository with the release just published,
+  # on a pull request made for it, on a Linux and a macOS runner.
+  gate-action:
+    needs: [prepare, release]
+    uses: ./.github/workflows/gate-action.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+
   # Writes the Homebrew formulas of ax (headless) and ax-admin from the published
   # release, installs both on macOS and Linux runners and commits them to the
   # tap GaryWenneker/homebrew-ax.

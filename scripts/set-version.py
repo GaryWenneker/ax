@@ -9,9 +9,9 @@ A fix on top of a released build may raise the last part (2026.4.1).
   python3 scripts/set-version.py --show      # print the current version
   python3 scripts/set-version.py 2026.5.0    # an explicit version
 
-The version goes on every workspace crate, on the ax-admin web UI package and on
-those crates' entries in Cargo.lock. The old ax (ax-web, ax-desktop-client and the
-Command Center web UI) is left as it is.
+The version goes on every workspace crate, on the ax-admin web UI package, on
+those crates' entries in Cargo.lock and on the agent plugin manifests. The old ax
+(ax-web, ax-desktop-client and the Command Center web UI) is left as it is.
 Fails when a file does not carry exactly one version declaration in the expected place.
 """
 
@@ -27,6 +27,13 @@ PACKAGE_NAME = re.compile(r'(?m)^\[package\]\n(?:[^\[\n].*\n)*?name = "([^"]+)"'
 # The old ax: frozen, never written (see the slim-ax-only rule).
 OLD_AX_CRATES = {"ax-web", "ax-desktop-client"}
 VERSION_RE = re.compile(r"\d+\.\d+\.\d+")
+# The plugins that install ax in an agent are released with it: Gemini CLI takes
+# an update from the release tag and expects the manifest to name the same version.
+PLUGIN_MANIFESTS = (
+    "packaging/claude-code-plugin/.claude-plugin/plugin.json",
+    "packaging/codex-plugin/.codex-plugin/plugin.json",
+    "gemini-extension.json",
+)
 
 
 def crate_name(text: str, path: pathlib.Path) -> str:
@@ -115,8 +122,13 @@ def main() -> None:
     ui = ROOT / "crates/ax-admin/web-ui"
     set_package(ui / "package.json", version, lock=False)
     set_package(ui / "package-lock.json", version, lock=True)
+    for manifest in PLUGIN_MANIFESTS:
+        set_package(ROOT / manifest, version, lock=False)
     locked = set_lock(names, version)
-    print(f"set {version} on {len(names)} crates ({locked} in Cargo.lock) and the ax-admin web UI package")
+    print(
+        f"set {version} on {len(names)} crates ({locked} in Cargo.lock), the ax-admin web UI package "
+        f"and {len(PLUGIN_MANIFESTS)} agent plugin manifests"
+    )
 
 
 if __name__ == "__main__":

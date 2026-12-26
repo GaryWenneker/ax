@@ -1,0 +1,37 @@
+{
+  "name": "ax",
+  "version": "2026.13.14",
+  "description": "Code intelligence and long-term memory for coding agents. This plugin installs the ax program and connects it to Codex.",
+  "author": {
+    "name": "Gary Wenneker",
+    "url": "https://getax.wenneker.io/"
+  },
+  "homepage": "https://getax.wenneker.io/",
+  "repository": "https://github.com/GaryWenneker/ax",
+  "license": "MIT",
+  "keywords": [
+    "code-intelligence",
+    "code-graph",
+    "mcp",
+    "memory"
+  ],
+  "skills": "./skills",
+  "interface": {
+    "displayName": "ax",
+    "shortDescription": "Code graph and memory",
+    "longDescription": "ax indexes a code base into a local knowledge graph and serves it to Codex through MCP tools and a command line: explore, search, call paths, impact analysis, policy rules and a memory that lasts across sessions. This plugin installs the released ax program on your machine and connects it to Codex.",
+    "developerName": "Gary Wenneker",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Interactive",
+      "Read",
+      "Write"
+    ],
+    "defaultPrompt": [
+      "Set up ax on this machine and connect it to Codex"
+    ],
+    "composerIcon": "./assets/icon.png",
+    "logo": "./assets/icon.png",
+    "websiteURL": "https://getax.wenneker.io/"
+  }
+}

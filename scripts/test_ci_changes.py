@@ -40,7 +40,8 @@ class ChangeClassification(unittest.TestCase):
 
     def test_installers_and_their_site_copies_run_installer_tests(self):
         for path in ['install-slim.sh', 'install-admin.ps1', 'site/public/install-slim.sh',
-                     'scripts/test-install-signature.sh', 'scripts/package-slim-release.sh']:
+                     'scripts/test-install-signature.sh', 'scripts/package-slim-release.sh',
+                     'scripts/zip_folder.py']:
             with self.subTest(path=path):
                 self.assertEqual(module.classify([path]), {'backend': False, 'frontend': False, 'installers': True})
 

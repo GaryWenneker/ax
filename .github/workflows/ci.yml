@@ -89,6 +89,16 @@ jobs:
         run: python -m unittest discover -s scripts -p 'test_changed_coverage.py'
       - name: Verify the Chocolatey package preparation
         run: python -m unittest discover -s scripts -p 'test_chocolatey_prepare.py'
+      - name: Verify the winget manifest preparation
+        run: python -m unittest discover -s scripts -p 'test_winget_prepare.py'
+      - name: Verify the Windows archives are zips every reader accepts
+        run: python -m unittest discover -s scripts -p 'test_zip_folder.py'
+      - name: Verify the winget install test of a pull request (its packing and its file server)
+        run: |
+          python -m unittest discover -s scripts -p 'test_winget_local_release.py'
+          python -m unittest discover -s scripts -p 'test_serve_folder.py'
+      - name: Verify the agent plugin manifests
+        run: python -m unittest discover -s scripts -p 'test_agent_plugins.py'
       - name: Verify the Cloudflare tunnel script (skips without pwsh)
         run: python -m unittest discover -s scripts -p 'test_cloudflare_tunnel.py'
       - name: Verify the GitHub Pages status check
@@ -236,6 +246,34 @@ jobs:
         run: |
           cargo build --locked -p ax-cli --no-default-features --features "minimal-grammars mimalloc replication"
           bash docs/specs/agent-orchestration-overhaul/evidence/12/feature-smoke.sh target-dev/debug/ax
+      # The gate action of this repository (action.yml), run as a job of another
+      # repository runs it, on a pull request made for it, with the ax built above.
+      - name: Make a pull request for the gate action to check
+        if: matrix.orchestration == 'without'
+        run: bash packaging/github-action/selftest-fixture.sh "$RUNNER_TEMP/gate-selftest"
+      - name: The gate action passes a change whose test passes
+        id: gate
+        if: matrix.orchestration == 'without'
+        uses: ./
+        with:
+          path: ${{ runner.temp }}/gate-selftest/calc
+          base: main
+          ax-bin: target-dev/debug/ax
+          affected-command: ls -l
+      - name: The action reported what it found
+        if: matrix.orchestration == 'without'
+        env:
+          PASSED: ${{ steps.gate.outputs.passed }}
+          COUNT: ${{ steps.gate.outputs.affected-count }}
+          AFFECTED: ${{ steps.gate.outputs.affected-tests }}
+          AFFECTED_PASSED: ${{ steps.gate.outputs.affected-passed }}
+          COMPARED_WITH: ${{ steps.gate.outputs.base }}
+        run: |
+          test "$PASSED" = true
+          test "$COUNT" = 1
+          test "$AFFECTED" = src/price_test.rs
+          test "$AFFECTED_PASSED" = true
+          test "$COMPARED_WITH" = origin/main
 
   admin-ui:
     name: ax-admin-interface
