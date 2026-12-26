@@ -184,22 +184,24 @@ fn alive(marker: &str) -> bool {
 }
 
 /// A process with this marker in its command line. Windows has no `ps` that
-/// takes `-eo` (the CI log: "timed out waiting for the runtime up"), so the
-/// command lines come from WMI.
+/// takes `-eo`, so the command lines are read in this process. Asking WMI for
+/// them through PowerShell took 15 to 30 s on a busy runner, against the 30 s
+/// a wait allows (the CI log: "timed out waiting for the runtime up").
 #[cfg(windows)]
 fn alive(marker: &str) -> bool {
-    let out = std::process::Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "Get-CimInstance Win32_Process | ForEach-Object { $_.CommandLine }",
-        ])
-        .output()
-        .unwrap();
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .any(|line| line.contains(marker))
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    let mut system = System::new().unwrap();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+    );
+    system.processes().values().any(|process| {
+        process
+            .cmd()
+            .iter()
+            .any(|part| part.to_string_lossy().contains(marker))
+    })
 }
 
 #[derive(Clone, Copy, PartialEq)]

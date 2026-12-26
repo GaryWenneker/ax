@@ -1060,6 +1060,7 @@ dependencies = [
  "serde_yaml",
  "sha2 0.11.3",
  "sqlx",
+ "sysinfo",
  "tempfile",
  "thiserror 1.0.69",
  "tokio",
