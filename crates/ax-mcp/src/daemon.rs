@@ -778,6 +778,9 @@ async fn serve_requests(
     connection: u64,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut line = String::new();
+    // What this connection's client set `AX_MCP_TOOLS` to, once its proxy said
+    // so: the engine is shared, the catalog is each client's own.
+    let mut client_tools: Option<Option<String>> = None;
 
     while session.read_line(&mut line).await? > 0 {
         lifecycle.touch_activity().await;
@@ -806,6 +809,16 @@ async fn serve_requests(
             }
         };
 
+        if crate::transport::is_notification(&req.id) {
+            if let Some(tools) =
+                crate::tool_filter::announced_tools(&req.method, req.params.as_ref())
+            {
+                client_tools = Some(tools);
+                line.clear();
+                continue;
+            }
+        }
+
         // The engine is shared by every connection. Its lock covers the
         // request only and is released before anything is written back, so
         // a client that stops reading cannot stall the other clients.
@@ -815,6 +828,7 @@ async fn serve_requests(
         let outcome = {
             let mut eng = engine.lock().await;
             eng.policy_sessions().set_active(connection);
+            eng.set_client_tools(client_tools.clone());
             handle_request(&mut eng, &req.method, params).await
         };
         if crate::transport::is_notification(&req.id) {
@@ -1359,6 +1373,183 @@ mod tests {
         });
         let connected = connect_any(&root).await;
         assert!(connected.is_some(), "the client did not send the token");
+    }
+
+    /// An indexed project: an unindexed one lists no tools at all.
+    async fn indexed_project() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/lib.rs"), "pub fn listed() -> u32 { 1 }\n").unwrap();
+        let mut ax = ax_core::Ax::init(&root).await.unwrap();
+        ax.index_all(
+            ax_extraction::orchestrator::IndexOptions {
+                quiet: true,
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        drop(ax);
+        (dir, root)
+    }
+
+    /// A client connection to `engine`, past the daemon's hello.
+    async fn client_of(engine: &Arc<Mutex<McpEngine>>, root: &Path) -> DaemonSession {
+        let (client, server) = tokio::io::duplex(4 * 1024 * 1024);
+        let (engine, root) = (engine.clone(), root.to_path_buf());
+        let lifecycle = DaemonLifecycle::new(root.clone(), None);
+        tokio::spawn(async move {
+            let session = DaemonSession::from_io(server);
+            let _ = serve_session(session, engine, &root, 0, None, None, lifecycle).await;
+        });
+        let mut client = DaemonSession::from_io(client);
+        assert_eq!(read_json_line(&mut client).await["type"], "hello");
+        client
+    }
+
+    async fn request(
+        client: &mut DaemonSession,
+        id: u32,
+        method: &str,
+        params: serde_json::Value,
+    ) -> serde_json::Value {
+        let line =
+            serde_json::json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        client
+            .write_bytes(format!("{line}\n").as_bytes())
+            .await
+            .unwrap();
+        // Log lines the daemon sends on the way (notifications, and `ax_log`
+        // lines for the proxy's stderr) are skipped, and none shows a key the
+        // server added to the arguments itself.
+        let reply = loop {
+            let message = read_json_line(client).await;
+            if message.get("id").is_some() && message.get("method").is_none() {
+                break message;
+            }
+            assert!(
+                !message.to_string().contains("__ax"),
+                "a private key in a log line: {message}"
+            );
+        };
+        assert_eq!(reply["id"], id, "{reply}");
+        reply["result"].clone()
+    }
+
+    async fn announce(client: &mut DaemonSession, tools: Option<&str>) {
+        let line = crate::tool_filter::client_announcement(tools);
+        client
+            .write_bytes(format!("{line}\n").as_bytes())
+            .await
+            .unwrap();
+    }
+
+    fn tool_names(list: &serde_json::Value) -> Vec<String> {
+        list["tools"]
+            .as_array()
+            .expect("a tool list")
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap_or_default().to_string())
+            .collect()
+    }
+
+    /// One daemon serves every MCP client of a project on one engine. Each
+    /// client gets the catalog of its own `AX_MCP_TOOLS`, as its proxy
+    /// announced it, whichever client started the daemon.
+    #[tokio::test]
+    async fn each_connection_lists_the_catalog_its_own_client_asked_for() {
+        let _env = crate::test_env::shared().await;
+        let (_dir, root) = indexed_project().await;
+        let engine = Arc::new(Mutex::new(McpEngine::with_project_root(root.clone())));
+        let mut lean = client_of(&engine, &root).await;
+        let mut plain = client_of(&engine, &root).await;
+        let mut all = client_of(&engine, &root).await;
+        announce(&mut lean, Some("lean")).await;
+        announce(&mut all, Some("all")).await;
+        announce(&mut plain, None).await;
+
+        // Interleaved: the engine is shared, the catalog is not.
+        let plain_list = request(&mut plain, 1, "tools/list", serde_json::json!({})).await;
+        let lean_list = request(&mut lean, 1, "tools/list", serde_json::json!({})).await;
+        let all_list = request(&mut all, 1, "tools/list", serde_json::json!({})).await;
+        let plain_again = request(&mut plain, 2, "tools/list", serde_json::json!({})).await;
+        assert_eq!(plain_again, plain_list, "another client's catalog leaked");
+        assert_eq!(tool_names(&lean_list), tool_names(&plain_list));
+        assert!(
+            lean_list.to_string().len() * 4 < plain_list.to_string().len() * 3,
+            "lean {} against default {}",
+            lean_list.to_string().len(),
+            plain_list.to_string().len()
+        );
+        assert!(tool_names(&all_list).len() > tool_names(&plain_list).len() + 40);
+
+        // ax_tool lists what that client's tools/list leaves out.
+        let own_list = |reply: serde_json::Value| {
+            reply["content"][0]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        };
+        let call = serde_json::json!({"name": "ax_tool"});
+        let from_all = own_list(request(&mut all, 2, "tools/call", call.clone()).await);
+        assert!(
+            from_all.starts_with("0 ax tools are not in tools/list."),
+            "{from_all}"
+        );
+        let from_lean = own_list(request(&mut lean, 2, "tools/call", call.clone()).await);
+        assert!(from_lean.contains("Listed in a short form"), "{from_lean}");
+        let from_plain = own_list(request(&mut plain, 3, "tools/call", call).await);
+        assert!(
+            !from_plain.contains("Listed in a short form"),
+            "{from_plain}"
+        );
+        assert!(from_plain.contains("  ax_index "), "{from_plain}");
+
+        // A client that announces again is listed by its new value.
+        announce(&mut lean, None).await;
+        assert_eq!(
+            request(&mut lean, 3, "tools/list", serde_json::json!({})).await,
+            plain_list
+        );
+    }
+
+    /// A connection that announces nothing (an older proxy, the daemon's own
+    /// tools) gets the catalog of the daemon's own environment, as before.
+    #[tokio::test]
+    async fn a_connection_that_announces_nothing_gets_the_daemons_own_catalog() {
+        let _env = crate::test_env::shared().await;
+        let (_dir, root) = indexed_project().await;
+        let engine = Arc::new(Mutex::new(McpEngine::with_project_root(root.clone())));
+        let mut announced = client_of(&engine, &root).await;
+        let mut silent = client_of(&engine, &root).await;
+        announce(&mut announced, Some("all")).await;
+        let all = request(&mut announced, 1, "tools/list", serde_json::json!({})).await;
+        let own = request(&mut silent, 1, "tools/list", serde_json::json!({})).await;
+        let expected = crate::tools::ToolHandler::list_tools_for(
+            ax_policy::policy_tools_enabled(&root),
+            crate::tool_filter::resolve_tool_allowlist(),
+        );
+        assert_eq!(tool_names(&own), tool_names(&expected));
+        assert!(tool_names(&all).len() > tool_names(&own).len());
+        // An announcement that carries an id is an ordinary request, and unknown.
+        let line = serde_json::json!({"jsonrpc": "2.0", "id": 9, "method": crate::tool_filter::CLIENT_METHOD, "params": {"tools": "all"}});
+        silent
+            .write_bytes(format!("{line}\n").as_bytes())
+            .await
+            .unwrap();
+        let reply = read_json_line(&mut silent).await;
+        assert_eq!(
+            reply["error"]["code"],
+            crate::transport::METHOD_NOT_FOUND,
+            "{reply}"
+        );
+        assert_eq!(
+            request(&mut silent, 10, "tools/list", serde_json::json!({})).await,
+            own,
+            "a request is no announcement"
+        );
     }
 
     #[cfg(unix)]

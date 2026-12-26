@@ -2675,6 +2675,10 @@
       "name": "ax_sync"
     },
     {
+      "kind": "internal",
+      "name": "ax_tool"
+    },
+    {
       "answers": "model use, tokens and estimated cost this month",
       "cli": "ax costs",
       "description": "Estimated model use and cost",

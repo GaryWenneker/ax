@@ -51,7 +51,7 @@ pub async fn run_stdio_proxy(project_root: &Path, session: DaemonSession) {
         BufReader::new(tokio::io::stdin()),
         tokio::io::stdout(),
         session,
-        |attempt| connect_or_spawn(project_root, attempt >= FIRST_SPAWNING_ATTEMPT),
+        |attempt| client_session(project_root, attempt >= FIRST_SPAWNING_ATTEMPT),
         RECONNECT_DEADLINE,
     )
     .await;
@@ -59,6 +59,25 @@ pub async fn run_stdio_proxy(project_root: &Path, session: DaemonSession) {
         eprintln!("ax: {reason}");
         std::process::exit(1);
     }
+}
+
+/// A session for this proxy's client: the daemon is told the client's own
+/// `AX_MCP_TOOLS` first, on every connection, so a daemon that another client
+/// started, or that came back after a restart, lists this client's catalog.
+async fn client_session(project_root: &Path, may_spawn: bool) -> Option<DaemonSession> {
+    let session = connect_or_spawn(project_root, may_spawn).await?;
+    announce(
+        session,
+        crate::tool_filter::tools_setting_from_env().as_deref(),
+    )
+    .await
+}
+
+/// `None` when the daemon is gone before it could be told.
+async fn announce(mut session: DaemonSession, tools: Option<&str>) -> Option<DaemonSession> {
+    let line = crate::tool_filter::client_announcement(tools) + "\n";
+    session.write_bytes(line.as_bytes()).await.ok()?;
+    Some(session)
 }
 
 /// A session with a daemon this proxy may use, restarting or spawning one when allowed.
@@ -150,7 +169,7 @@ pub fn spawn_daemon_child(project_root: &Path) -> std::io::Result<u32> {
 /// Serves stdio through the project daemon. `Err` only when no daemon could be reached at
 /// all, so the caller can fall back to an in-process server.
 pub async fn attach_or_spawn(project_root: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let session = connect_or_spawn(project_root, true)
+    let session = client_session(project_root, true)
         .await
         .ok_or("no ax daemon could be reached or started within 10s")?;
     run_stdio_proxy(project_root, session).await;
@@ -322,6 +341,33 @@ mod tests {
     use crate::daemon::{daemon_info_path, DaemonInfo};
     use crate::daemon_conn::DaemonSession;
     use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn a_session_starts_with_what_the_client_set_for_its_catalog() {
+        for tools in [Some("lean"), None] {
+            let (ours, daemon) = tokio::io::duplex(4096);
+            let session = announce(DaemonSession::from_io(ours), tools).await;
+            assert!(session.is_some());
+            let mut daemon = DaemonSession::from_io(daemon);
+            let mut line = String::new();
+            daemon.read_line(&mut line).await.unwrap();
+            assert!(line.ends_with('\n'), "{line:?}");
+            let message: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+            assert_eq!(
+                crate::tool_filter::announced_tools(
+                    message["method"].as_str().unwrap(),
+                    message.get("params")
+                ),
+                Some(tools.map(str::to_owned))
+            );
+        }
+        // A daemon that is gone is not a session.
+        let (ours, daemon) = tokio::io::duplex(4096);
+        drop(daemon);
+        assert!(announce(DaemonSession::from_io(ours), Some("lean"))
+            .await
+            .is_none());
+    }
 
     /// A process that stands in for a daemon's pid; reaped when it exits.
     fn stand_in_pid() -> (u32, std::sync::Arc<std::sync::Mutex<std::process::Child>>) {

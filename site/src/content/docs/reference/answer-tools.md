@@ -160,4 +160,4 @@ Every MCP tool is also on the command line as `ax tool <name> --args '<json>'`; 
 
 **Actions** (they write or change): `ax_index`, `ax_neural_evaluate`, `ax_neural_feedback`, `ax_neural_graph`, `ax_neural_learn`, `ax_neural_promote`, `ax_neural_register`, `ax_neural_rollback`, `ax_policy_capture`, `ax_remember`, `ax_ship`, `ax_spec_amend`, `ax_spec_approve`, `ax_spec_compatibility`, `ax_spec_create`, `ax_spec_flag`, `ax_spec_link`, `ax_spec_plan`, `ax_spec_policy`, `ax_spec_revise`, `ax_spec_select`, `ax_sync`.
 
-**Internal** (an agent's own loop or the answer path): `ax_answer`, `ax_diagnostics`, `ax_durable`, `ax_expand`, `ax_guard`, `ax_neural_agent_eval`, `ax_neural_benchmark`, `ax_neural_benchmark_abc`, `ax_neural_embed_bakeoff`, `ax_neural_rank`, `ax_neural_share`, `ax_preflight`, `ax_session`, `ax_stash`.
+**Internal** (an agent's own loop or the answer path): `ax_answer`, `ax_diagnostics`, `ax_durable`, `ax_expand`, `ax_guard`, `ax_neural_agent_eval`, `ax_neural_benchmark`, `ax_neural_benchmark_abc`, `ax_neural_embed_bakeoff`, `ax_neural_rank`, `ax_neural_share`, `ax_preflight`, `ax_session`, `ax_stash`, `ax_tool`.
