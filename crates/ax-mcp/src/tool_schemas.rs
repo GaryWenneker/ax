@@ -864,7 +864,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                     "cursor": { "type": "string" },
                     "action": { "type": "string", "enum": ["sources", "import", "import_status", "unassigned", "assign", "drop", "default_project", "coverage"] },
                     "clear": { "type": "boolean" },
-                    "vendor": { "type": "string", "description": "all, claude, codex, cursor-cli, copilot-cli, cursor-ide, vscode-copilot, gemini (comma list)" },
+                    "vendor": { "type": "string", "description": "all, or names action=sources lists (comma list)" },
                     "jobId": { "type": "string" },
                     "offset": { "type": "number", "description": "import_status: preview rows from here (with limit)" },
                     "path": { "type": "string", "description": "Commit id: only this file's diff; import: the export file" },

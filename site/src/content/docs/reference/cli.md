@@ -914,7 +914,7 @@ ax history import conversations.json --project ~/code/my-app
 With `--vendor` instead of an export, `ax history import` reads the chats each coding agent keeps on this machine ([Import agent chats](/guides/import-chats/)):
 
 ```text
-ax history import --vendor <all|claude|codex|cursor-cli|cursor-ide|copilot-cli|vscode-copilot|gemini[,…]> [--dry-run | --sources] [--since PERIOD] [--project PATH] [--json] [--quiet]
+ax history import --vendor <all|claude|codex|cursor-cli|cursor-ide|copilot-cli|vscode-copilot|gemini|opencode|antigravity|kiro|continue|zed|hermes|jetbrains[,…]> [--dry-run | --sources] [--since PERIOD] [--project PATH] [--json] [--quiet]
 ```
 
 | Flag | Description |

@@ -1,0 +1,7 @@
+{"version":"v1","kind":"Prompt","data":{"message_id":"p-1","content":[{"kind":"text","data":"Why does the importer skip empty lines?"}],"meta":{"timestamp":1796378400.25}}}
+{"version":"v1","kind":"AssistantMessage","data":{"message_id":"a-1","content":[{"kind":"toolUse","data":{"toolUseId":"t-1","name":"shell","input":{"command":"SECRET_TOOL_INPUT"}}}]}}
+{"version":"v1","kind":"ToolResults","data":{"message_id":"r-1","content":[{"kind":"toolResult","data":{"toolUseId":"t-1","content":[{"kind":"json","data":{"exit_status":"exit status: 0","stdout":"TOOL_OUTPUT_TEXT","stderr":""}},{"kind":"text","data":"TOOL_RESULT_TEXT"}],"status":"success"}}]}}
+{"version":"v1","kind":"AssistantMessage","data":{"message_id":"a-2","content":[{"kind":"text","data":"Empty lines are dropped "}]}}
+{"version":"v1","kind":"AssistantMessage","data":{"message_id":"a-2","content":[{"kind":"text","data":"by the trim in read_line."}]}}
+{"version":"v1","kind":"Prompt","data":{"message_id":"p-2","content":[{"kind":"text","data":"Keep them instead"}],"meta":{"timestamp":1796378460}}}
+{"version":"v1","kind":"AssistantMessage","data":{"message_id":"a-3","content":[{"kind":"text","data":"Empty lines are kept now."}]}}

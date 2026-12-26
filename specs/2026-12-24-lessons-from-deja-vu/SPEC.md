@@ -1,6 +1,6 @@
 # What ax takes from deja-vu
 
-Status: **APPROVED** by the owner on 2026-12-24 ("akkoord, begin met fase 0"). Written that day on his request ("kan je … een plan opstellen om ax beter te maken?"). Phase 0 is built, except its set from the owner's own history; EVIDENCE.md has the figures and what is open. Phases 1 to 5 are not built. The five open decisions at the end were not decided by the approval; their proposals hold until the owner decides.
+Status: **APPROVED** by the owner on 2026-12-24 ("akkoord, begin met fase 0"). Written that day on his request ("kan je … een plan opstellen om ax beter te maken?"). Phase 0 is built, except its set from the owner's own history; EVIDENCE.md has the figures and what is open. Phase 1 is built for the seven agents it names, from the published layout of their stores and not yet run on a real one; Windsurf waits for decision 2. Phases 2 to 5 are not built. The five open decisions at the end were not decided by the approval; their proposals hold until the owner decides.
 
 Spec approval: obtained (owner: "akkoord, begin met fase 0").
 
