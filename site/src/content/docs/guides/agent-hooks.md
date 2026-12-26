@@ -108,7 +108,7 @@ A status line you had before keeps running first with the same input (it gets 3 
 }
 ```
 
-A second install changes nothing. An ax entry that points at an older `ax` path is replaced in place; entries of your own are never touched, even when their text mentions an ax subcommand. A settings file that is not valid JSON is left as it is, with a note in the install report. `ax upgrade` writes the hooks again for the new binary, but only when they were there before.
+A second install changes nothing. An ax entry that points at an older `ax` path is replaced in place; entries of your own are never touched, even when their text mentions an ax subcommand. A settings file that is not valid JSON is left as it is, with a note in the install report. The file is replaced in one step, so a second `ax init` that runs at the same moment reads the old text or the new, never an empty file. `ax upgrade` writes the hooks again for the new binary, but only when they were there before.
 
 ![ax upgrade --help](/screenshots/cli-help-upgrade.png)
 
@@ -249,6 +249,8 @@ Codex gets the MCP server in `~/.codex/config.toml` and one hook, the read guard
   }
 }
 ```
+
+In `config.toml` ax writes only its own `[mcp_servers.ax]` section; the rest of the file is yours and stays as it is. A `config.toml` that cannot be read, for example one that is not UTF-8, is left as it is and reported.
 
 Codex skips a new hook until you trust it: run `/hooks` once in Codex and approve the ax read guard. Codex has no prompt or stop hook for ax, so its turns come from the agent itself: `ax preflight` at the start of each turn closes the previous turn and opens a new one, and `ax turn finish --outcome-stdin` adds the outcome.
 
