@@ -2,7 +2,7 @@ name: CI
 
 # EXPERIMENT ONLY, not for main: this branch's copy of the workflow rehearses
 # the watcher for test processes that do not exit (scripts/windows_stuck_tests.py)
-# on a Windows runner (third try; the lease test was measured in run 52019317042).
+# on a Windows runner (fourth try: the symbol file is copied too; the lease test was measured in run 52019317042).
 
 on:
   workflow_dispatch:

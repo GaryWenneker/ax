@@ -63,6 +63,11 @@ class TestProcesses(unittest.TestCase):
             with self.subTest(command_line=command_line):
                 self.assertFalse(module.runs_one_test(command_line))
 
+    def test_the_symbol_file_lies_beside_the_program(self):
+        self.assertEqual(module.symbol_file(TEST), TEST[:-4] + '.pdb')
+        self.assertEqual(module.symbol_file(TEST.upper()), TEST.upper()[:-4] + '.pdb')
+        self.assertEqual(module.file_name(module.symbol_file(TEST)), 'schema-bf6d3980b28a1744.pdb')
+
     def test_the_build_folder_is_the_one_cargo_names(self):
         metadata = '{"packages": [], "target_directory": "D:\\\\a\\\\ax\\\\ax\\\\target-dev", "version": 1}'
         self.assertEqual(module.build_folder(metadata), TARGET)

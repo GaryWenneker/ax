@@ -8,14 +8,16 @@ process waited. This script runs beside the tests. Every 20 seconds it looks
 for test processes: programs from the build folder that run one test the way
 nextest starts it (`<program> <test> --exact --nocapture`). One older than
 --first seconds gets its thread stacks written by cdb, the debugger of the
-Windows SDK that the runner image has, and the program is copied beside them.
-cdb does not attach, so the process is left as it is. It is read once more
-after --second seconds, which shows whether anything moved.
+Windows SDK that the runner image has. cdb does not attach, so the process is
+left as it is. It is read once more after --second seconds, which shows
+whether anything moved.
 
-The test job builds without debug info, so a frame in the test program is an
-offset into it and only the frames in Windows have a name; the copied program
-is there to look the offsets up. Only stacks, module names, the command line
-and the program are kept: no memory dump and no environment.
+The test job builds without debug info. A frame in Windows or in the Rust
+standard library still has its exact name. A frame in the project's own code
+is named after the nearest public symbol, which can be a neighbour of the
+real function, so the program and its symbol file are copied beside the
+stacks to look such a frame up. Nothing else is kept: no memory dump and no
+environment.
 
     python scripts/windows_stuck_tests.py --out stuck-tests --log stuck-tests.log
 
@@ -96,6 +98,11 @@ def filetime_seconds(low: int, high: int) -> float:
 
 def file_name(path: str) -> str:
     return path.replace("/", "\\").rsplit("\\", 1)[-1]
+
+
+def symbol_file(path: str) -> str:
+    """Where the linker writes the symbols of a program: beside it, as `.pdb`."""
+    return (path[:-4] if path.lower().endswith(".exe") else path) + ".pdb"
 
 
 def build_folder(metadata: str) -> str:
@@ -295,13 +302,15 @@ def write_stacks(cdb: str | None, out: Path, symbol_cache: Path, process: Proces
             text += "\n---- second try ----\n" + read_stacks(cdb, pid, symbols)
         lines.append(text)
     target.write_text("\n".join(lines), encoding="utf-8")
-    copy = out / name
-    if not copy.exists():
+    for source in (path, symbol_file(path)):
+        copy = out / file_name(source)
+        if copy.exists() or not os.path.exists(source):
+            continue
         try:
-            shutil.copy2(path, copy)
+            shutil.copy2(source, copy)
         except OSError as error:
             with target.open("a", encoding="utf-8") as text_file:
-                text_file.write(f"\nthe program was not copied: {error}\n")
+                text_file.write(f"\n{file_name(source)} was not copied: {error}\n")
     return str(target)
 
 
