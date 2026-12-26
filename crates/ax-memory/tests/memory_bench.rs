@@ -97,16 +97,42 @@ fn shape_samples_are_not_reported_as_the_public_sets() {
 /// A public set, or one question in `one_in` of it, through `store::recall`:
 /// one temporary vault per corpus, removed when its questions are ranked.
 async fn recall_run(kind: &str, path: Option<&std::path::Path>, one_in: u64) -> Option<RecallRun> {
+    recall_run_on(kind, path, one_in, None, usize::MAX)
+        .await
+        .map(|(run, _)| run)
+}
+
+/// [`recall_run`] over one half (`Some("tune")`, `Some("held_out")`) or the
+/// whole set, and over at most `max_corpora` vaults. Also returns the time
+/// spent writing and the time spent in `recall`.
+async fn recall_run_on(
+    kind: &str,
+    path: Option<&std::path::Path>,
+    one_in: u64,
+    half: Option<&str>,
+    max_corpora: usize,
+) -> Option<(RecallRun, (std::time::Duration, std::time::Duration))> {
     let cases = load_public_cases(kind, path).unwrap()?;
-    let mut scorer = RecallScorer::default();
+    let tune = tune_half(&cases);
+    let mut scorer = RecallScorer::with_tune_half(tune.clone());
+    let mut vaults = 0;
     for corpus in corpora(&cases) {
         let picked: Vec<&EvidenceCase> = corpus
             .into_iter()
             .filter(|case| in_fixed_sample(&case.id, one_in))
+            .filter(|case| match half {
+                Some("tune") => tune.contains(&case.corpus),
+                Some(_) => !tune.contains(&case.corpus),
+                None => true,
+            })
             .collect();
         if picked.is_empty() {
             continue;
         }
+        if vaults == max_corpora {
+            break;
+        }
+        vaults += 1;
         let dir = tempfile::tempdir().unwrap();
         let db = open_db(dir.path()).await;
         scorer.corpus(db.pool(), &picked).await.unwrap();
@@ -118,7 +144,53 @@ async fn recall_run(kind: &str, path: Option<&std::path::Path>, one_in: u64) -> 
     } else {
         format!("1 in {one_in} by question id")
     };
-    scorer.finish(sample)
+    let timings = scorer.timings();
+    scorer.finish(sample).map(|run| (run, timings))
+}
+
+/// `recall` on a part of a public set, for work on the ranking: it is quick
+/// enough to repeat after every change, and on the tune half it keeps the
+/// held-out half unseen.
+///
+/// `AX_RECALL_PROBE` is `<set>:<half>:<one in>:<vaults>`, for example
+/// `locomo:tune:1:3` (three tune conversations) or `longmemeval:tune:5:1000`
+/// (a fifth of the tune questions). The half is `tune`, `held_out` or `all`.
+#[tokio::test]
+#[ignore]
+async fn recall_probe() {
+    let spec = std::env::var("AX_RECALL_PROBE").expect("AX_RECALL_PROBE is not set");
+    let parts: Vec<&str> = spec.split(':').collect();
+    assert_eq!(
+        parts.len(),
+        4,
+        "AX_RECALL_PROBE is <set>:<half>:<one in>:<vaults>"
+    );
+    let (kind, var) = match parts[0] {
+        "locomo" => ("locomo", "AX_LOCOMO_PATH"),
+        "longmemeval" => ("longmemeval", "AX_LONGMEMEVAL_PATH"),
+        other => panic!("unknown set {other}"),
+    };
+    let half = match parts[1] {
+        "all" => None,
+        half @ ("tune" | "held_out") => Some(half),
+        other => panic!("unknown half {other}"),
+    };
+    let one_in: u64 = parts[2].parse().expect("one in");
+    let vaults: usize = parts[3].parse().expect("vaults");
+    let path = std::env::var_os(var).map(PathBuf::from);
+    let (run, (write, recall)) = recall_run_on(kind, path.as_deref(), one_in, half, vaults)
+        .await
+        .unwrap_or_else(|| panic!("{var} must name the {kind} file"));
+    let mut value = ax_memory::bench::recall_run_value(&run);
+    value["probe"] = serde_json::json!(spec);
+    value["write_seconds"] = serde_json::json!(write.as_secs_f64());
+    value["recall_seconds"] = serde_json::json!(recall.as_secs_f64());
+    let body = format!("{}\n", serde_json::to_string_pretty(&value).unwrap());
+    if let Some(out) = std::env::var_os("AX_RECALL_PROBE_OUT") {
+        std::fs::write(out, &body).unwrap();
+    } else {
+        println!("{body}");
+    }
 }
 
 #[tokio::test]
