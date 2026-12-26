@@ -16,7 +16,10 @@ offset into it and only the frames in Windows have a name; the copied program
 is there to look the offsets up. Only stacks, module names, the command line
 and the program are kept: no memory dump and no environment.
 
-    python scripts/windows_stuck_tests.py --root target --out stuck-tests --log stuck-tests.log
+    python scripts/windows_stuck_tests.py --out stuck-tests --log stuck-tests.log
+
+Without --root the build folder is the one cargo names (`cargo metadata`):
+this project builds into `target-dev`, not `target`.
 
 A file appears under --out only when a process was captured. --log gets a line
 for each look that sees a test process older than a minute, and a closing
@@ -28,6 +31,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 import functools
+import json
 import os
 import shutil
 import subprocess
@@ -82,6 +86,22 @@ def filetime_seconds(low: int, high: int) -> float:
 
 def file_name(path: str) -> str:
     return path.replace("/", "\\").rsplit("\\", 1)[-1]
+
+
+def build_folder(metadata: str) -> str:
+    """The folder cargo builds into, from the output of `cargo metadata`."""
+    folder = json.loads(metadata)["target_directory"]
+    if not isinstance(folder, str) or not folder:
+        raise ValueError("cargo metadata names no target_directory")
+    return folder
+
+
+def ask_cargo() -> str:
+    done = subprocess.run(["cargo", "metadata", "--format-version", "1", "--no-deps"],
+                          capture_output=True, timeout=180)
+    if done.returncode != 0:
+        raise OSError(done.stderr.decode("utf-8", "replace").strip()[-300:])
+    return build_folder(done.stdout.decode("utf-8", "replace"))
 
 
 class Watch:
@@ -271,7 +291,7 @@ def write_stacks(cdb: str | None, out: Path, symbol_cache: Path, process: Proces
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--root", required=True, help="the build folder; its deps folders hold the test programs")
+    parser.add_argument("--root", default="", help="the build folder; without it, the one cargo names")
     parser.add_argument("--out", required=True, help="folder for the stacks; made only when something is captured")
     parser.add_argument("--log", required=True, help="file for one line a slow process and the closing line")
     parser.add_argument("--stop-file", default="", help="the watcher ends when this file exists")
@@ -283,7 +303,6 @@ def main() -> int:
         print("windows_stuck_tests.py reads Windows processes; nothing to do here", file=sys.stderr)
         return 0
 
-    root = str(Path(args.root).resolve())
     out = Path(args.out).resolve()
     log_path = Path(args.log).resolve()
     log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -294,6 +313,14 @@ def main() -> int:
         with log_path.open("a", encoding="utf-8") as log:
             log.write(f"{time.strftime('%H:%M:%S', time.gmtime())} {text}\n")
 
+    if args.root:
+        root = str(Path(args.root).resolve())
+    else:
+        try:
+            root = ask_cargo()
+        except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
+            root = str(Path("target").resolve())
+            note(f"cargo did not name its build folder ({error!r}); looking under {root}")
     watch = Watch(
         root, args.first, args.second,
         lambda process, age, number: write_stacks(cdb, out, symbol_cache, process, age, number), note,

@@ -10,7 +10,7 @@ spec = importlib.util.spec_from_file_location('windows_stuck_tests', Path(__file
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 
-TARGET = r'D:\a\ax\ax\target'
+TARGET = r'D:\a\ax\ax\target-dev'
 TEST = TARGET + r'\debug\deps\schema-0123456789abcdef.exe'
 
 
@@ -21,8 +21,8 @@ class TestPrograms(unittest.TestCase):
             TARGET + r'\release\deps\ax_cli-0123.exe',
             TARGET + r'\x86_64-pc-windows-msvc\debug\deps\schema-0123.exe',
             # Windows reports a path in the case it was opened with.
-            r'd:\A\ax\ax\TARGET\debug\deps\Schema-0123.EXE',
-            'D:/a/ax/ax/target/debug/deps/schema-0123.exe',
+            r'd:\A\ax\ax\TARGET-DEV\debug\deps\Schema-0123.EXE',
+            'D:/a/ax/ax/target-dev/debug/deps/schema-0123.exe',
         ]:
             with self.subTest(path=path):
                 self.assertTrue(module.is_test_program(path, TARGET))
@@ -34,7 +34,7 @@ class TestPrograms(unittest.TestCase):
             TARGET + r'\debug\build\ring-0123\build-script-build.exe',
             TARGET + r'\debug\deps\serde_derive-0123.dll',
             # A folder that only starts like the root, and one outside it.
-            r'D:\a\ax\ax\target2\debug\deps\schema-0123.exe',
+            r'D:\a\ax\ax\target-dev2\debug\deps\schema-0123.exe',
             r'C:\tools\deps\cdb.exe',
             r'C:\Users\runneradmin\.cargo\bin\cargo.exe',
             # A file named deps is not a deps folder.
@@ -45,7 +45,14 @@ class TestPrograms(unittest.TestCase):
 
     def test_a_root_given_with_a_closing_separator_is_the_same_root(self):
         self.assertTrue(module.is_test_program(TEST, TARGET + '\\'))
-        self.assertTrue(module.is_test_program(TEST, 'D:/a/ax/ax/target/'))
+        self.assertTrue(module.is_test_program(TEST, 'D:/a/ax/ax/target-dev/'))
+
+    def test_the_build_folder_is_the_one_cargo_names(self):
+        metadata = '{"packages": [], "target_directory": "D:\\\\a\\\\ax\\\\ax\\\\target-dev", "version": 1}'
+        self.assertEqual(module.build_folder(metadata), TARGET)
+        for broken in ('{"version": 1}', '{"target_directory": ""}', 'not json'):
+            with self.subTest(broken=broken), self.assertRaises((KeyError, ValueError)):
+                module.build_folder(broken)
 
 
 class CaptureTimes(unittest.TestCase):
@@ -129,12 +136,21 @@ class InTheWorkflow(unittest.TestCase):
         return self.CI[start:end if end != -1 else len(self.CI)]
 
     # The line that starts the watcher, not the comment above the step.
-    STARTED = 'windows_stuck_tests.py`" --root'
+    STARTED = 'windows_stuck_tests.py`" --out'
 
     def test_the_watcher_starts_before_the_tests_and_on_windows_only(self):
         self.assertLess(self.CI.index(self.STARTED), self.CI.index('cargo nextest run'))
         self.assertIn("if: runner.os == 'Windows'", self.step(self.STARTED))
         self.assertIn('Start-Process', self.step(self.STARTED))
+        # No build folder is given: the watcher asks cargo, which knows this
+        # project's own (`.cargo/config.toml` sets target-dir).
+        self.assertNotIn('--root', self.CI)
+
+    def test_a_watcher_that_cannot_start_does_not_fail_the_job(self):
+        step = self.step(self.STARTED)
+        self.assertIn('try {', step)
+        self.assertIn('} catch {', step)
+        self.assertRegex(step, r'\n\s+exit 0\n')
 
     def test_both_captures_come_before_nextest_ends_the_process(self):
         settings = (ROOT / '.config' / 'nextest.toml').read_text(encoding='utf-8')

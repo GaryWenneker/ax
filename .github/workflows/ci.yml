@@ -42,16 +42,21 @@ jobs:
           tool: cargo-nextest
 
       # nextest ends a test process that is still there after ten minutes, and the
-      # log then shows nothing of where it waited. This watcher writes the thread
-      # stacks of such a process while it is still there (scripts/windows_stuck_tests.py).
-      # No -NoNewWindow and no redirection: either would hand it this step's output
-      # pipe, and the step would then wait for the watcher to end.
+      # log then shows nothing of where it waited. This watcher runs beside the
+      # tests and writes the thread stacks of such a process while it is still
+      # there. No -NoNewWindow and no redirection: either would hand the watcher
+      # this step's output pipe, and the step would wait for the watcher to end.
       - name: Watch for test processes that do not exit (Windows)
         if: runner.os == 'Windows'
         run: |
-          $temp = $env:RUNNER_TEMP
-          $arguments = "`"$PWD\scripts/windows_stuck_tests.py`" --root `"$PWD\target`" --out `"$temp\stuck-tests`" --log `"$temp\stuck-tests.log`" --stop-file `"$temp\stuck-tests.stop`" --first 40 --second 90"
-          Start-Process -FilePath (Get-Command python).Source -ArgumentList $arguments -WorkingDirectory $PWD -WindowStyle Hidden
+          try {
+            $temp = $env:RUNNER_TEMP
+            $arguments = "`"$PWD\scripts\windows_stuck_tests.py`" --out `"$temp\stuck-tests`" --log `"$temp\stuck-tests.log`" --stop-file `"$temp\stuck-tests.stop`" --first 40 --second 90"
+            Start-Process -FilePath (Get-Command python).Source -ArgumentList $arguments -WorkingDirectory $PWD -WindowStyle Hidden
+          } catch {
+            Write-Output "the watcher did not start: $_"
+          }
+          exit 0
 
       - name: A test that stays 150 s, run by nextest as the real job runs its tests
         env:
@@ -78,18 +83,23 @@ jobs:
       - name: Whether the watcher is gone, what the build wrote, and the disks
         if: always()
         run: |
-          Get-CimInstance Win32_Process -Filter "Name = 'python.exe'" | Select-Object ProcessId, CreationDate, CommandLine | Format-List
+          $ErrorActionPreference = 'Continue'
+          $target = (cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).target_directory
+          Write-Output "build folder: $target"
+          Write-Output "--- python processes still there:"
+          Get-CimInstance Win32_Process -Filter "Name = 'python.exe'" | Select-Object ProcessId, CommandLine | Format-List
           Write-Output "--- symbol files beside the test programs:"
-          Get-ChildItem target\debug\deps -Filter *.pdb -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum | Format-List Count, Sum
+          Get-ChildItem "$target\debug\deps" -Filter *.pdb -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum | Format-List Count, Sum
           Write-Output "--- the test program:"
-          Get-ChildItem target\debug\deps -Filter zz_exit_probe-*.exe | Format-Table Name, Length
+          Get-ChildItem "$target\debug\deps" -Filter zz_exit_probe-*.exe -ErrorAction SilentlyContinue | Format-Table Name, Length
           Write-Output "--- what the artifact folder holds:"
           Get-ChildItem "$env:RUNNER_TEMP\stuck-tests" -ErrorAction SilentlyContinue | Format-Table Name, Length
           Write-Output "--- disks:"
           Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free
-          Write-Output "--- the build folder:"
-          "{0:N0} MB" -f ((Get-ChildItem target -Recurse -File | Measure-Object -Property Length -Sum).Sum / 1MB)
+          Write-Output "--- the build folder, MB:"
+          [math]::Round((Get-ChildItem $target -Recurse -File -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum / 1MB)
           exit 0
 
       - name: The lease test, alone and beside busy processes
+        if: always()
         run: python scripts/windows_lease_probe.py --runs 60

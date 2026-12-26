@@ -159,30 +159,14 @@ fn live(run: &WorkflowRun, id: &str) -> String {
         .unwrap()
 }
 
-// EXPERIMENT ONLY: timings for scripts/windows_exit_probe.py.
-static T0: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-fn probe(line: &str) {
-    let t0 = *T0.get_or_init(Instant::now);
-    eprintln!("PROBE t_ms={} {line}", t0.elapsed().as_millis());
-}
-
 async fn until<F: Fn() -> Fut, Fut: std::future::Future<Output = bool>>(what: &str, f: F) {
-    let started = Instant::now();
     let deadline = Instant::now() + Duration::from_secs(30);
     while Instant::now() < deadline {
         if f().await {
-            probe(&format!(
-                "until what={what:?} waited_ms={}",
-                started.elapsed().as_millis()
-            ));
             return;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    probe(&format!(
-        "until what={what:?} waited_ms={} TIMED_OUT",
-        started.elapsed().as_millis()
-    ));
     panic!("timed out waiting for {what}");
 }
 
@@ -199,55 +183,13 @@ fn alive(marker: &str) -> bool {
     })
 }
 
-/// EXPERIMENT ONLY: the new check (read in this process) or, with
-/// `AX_PROBE_ALIVE=wmi`, the old one (PowerShell and WMI), each with its time.
+/// A process with this marker in its command line. Windows has no `ps` that
+/// takes `-eo`, so the command lines are read in this process: about 10 ms a
+/// look on a CI runner. Asking WMI for them through PowerShell took 0.4 to 1 s
+/// a look there, and 1.5 to 4.7 s beside four busy processes, while a wait
+/// allows 30 s in all (the CI log: "timed out waiting for the runtime up").
 #[cfg(windows)]
 fn alive(marker: &str) -> bool {
-    let started = Instant::now();
-    let wmi = std::env::var("AX_PROBE_ALIVE").as_deref() == Ok("wmi");
-    let (found, detail) = if wmi {
-        alive_wmi(marker)
-    } else {
-        alive_list(marker)
-    };
-    probe(&format!(
-        "alive impl={} marker={marker} found={found} ms={} {detail}",
-        if wmi { "wmi" } else { "list" },
-        started.elapsed().as_millis()
-    ));
-    found
-}
-
-#[cfg(windows)]
-fn alive_wmi(marker: &str) -> (bool, String) {
-    let out = std::process::Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "Get-CimInstance Win32_Process | ForEach-Object { $_.CommandLine }",
-        ])
-        .output()
-        .unwrap();
-    let text = String::from_utf8_lossy(&out.stdout);
-    let matched: Vec<&str> = text.lines().filter(|line| line.contains(marker)).collect();
-    let errors: String = String::from_utf8_lossy(&out.stderr)
-        .chars()
-        .take(300)
-        .collect();
-    (
-        !matched.is_empty(),
-        format!(
-            "exit={:?} stdout_bytes={} lines={} matched={matched:?} stderr={errors:?}",
-            out.status.code(),
-            out.stdout.len(),
-            text.lines().count()
-        ),
-    )
-}
-
-#[cfg(windows)]
-fn alive_list(marker: &str) -> (bool, String) {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
     let mut system = System::new().unwrap();
     system.refresh_processes_specifics(
@@ -255,21 +197,12 @@ fn alive_list(marker: &str) -> (bool, String) {
         true,
         ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
     );
-    let matched: Vec<String> = system
-        .processes()
-        .iter()
-        .filter(|(_, process)| {
-            process
-                .cmd()
-                .iter()
-                .any(|part| part.to_string_lossy().contains(marker))
-        })
-        .map(|(pid, process)| format!("{pid}:{:?}:{:?}", process.name(), process.cmd()))
-        .collect();
-    (
-        !matched.is_empty(),
-        format!("processes={} matched={matched:?}", system.processes().len()),
-    )
+    system.processes().values().any(|process| {
+        process
+            .cmd()
+            .iter()
+            .any(|part| part.to_string_lossy().contains(marker))
+    })
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -299,12 +232,10 @@ async fn stop_mid_workflow(f: &Fixture, how: Stop, marker: &str) -> (String, Str
     .await;
     until("the runtime up", || async { alive(marker) }).await;
     let cut = node(&f.status(&id).await, "work").run_id.clone().unwrap();
-    probe("stop begins");
     match how {
         Stop::Graceful => first.stop().await,
         Stop::Crash => drop(first),
     }
-    probe("stop returned");
     let second = Supervisor::start(f.registry(), f.options("after", "echo ran"));
     (id, cut, second)
 }
@@ -316,7 +247,6 @@ async fn stop_mid_workflow(f: &Fixture, how: Stop, marker: &str) -> (String, Str
 /// all, one per attempt key; nothing else runs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_graceful_restart_retries_the_running_node_and_the_approval_still_waits() {
-    probe("start");
     let f = Fixture::new().await;
     f.save("patient", Some(1)).await;
     let (id, cut, second) = stop_mid_workflow(&f, Stop::Graceful, "36.101").await;
@@ -326,15 +256,6 @@ async fn a_graceful_restart_retries_the_running_node_and_the_approval_still_wait
         RunState::UnknownOutcome,
         "a run the service stop cut off is not a person's cancel"
     );
-    // EXPERIMENT ONLY: how long the marker stays in the list after the stop.
-    #[cfg(windows)]
-    if std::env::var("AX_PROBE_ALIVE").as_deref() != Ok("wmi") {
-        for wait in [0u64, 5, 20, 100, 400] {
-            std::thread::sleep(Duration::from_millis(wait));
-            probe(&format!("after_stop wait_ms={wait}"));
-            let _ = alive("36.101");
-        }
-    }
     // The marker alone: on Windows the command line of `sleep` is its program
     // path and then `36.101`.
     assert!(!alive("36.101"), "the cut-off runtime is stopped");
@@ -380,7 +301,6 @@ async fn a_graceful_restart_retries_the_running_node_and_the_approval_still_wait
 /// the workflow ends `failed`. One run in all.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_graceful_restart_fails_a_node_without_retries_with_the_reason() {
-    probe("start");
     let f = Fixture::new().await;
     f.save("steady", None).await;
     let (id, cut, second) = stop_mid_workflow(&f, Stop::Graceful, "36.202").await;
@@ -428,7 +348,6 @@ async fn a_graceful_restart_fails_a_node_without_retries_with_the_reason() {
 /// its second attempt; the approval still waits and is approved.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn after_a_crash_the_running_node_retries_and_the_approval_still_waits() {
-    probe("start");
     let f = Fixture::new().await;
     f.save("patient", Some(1)).await;
     let (id, cut, second) = stop_mid_workflow(&f, Stop::Crash, "36.303").await;
