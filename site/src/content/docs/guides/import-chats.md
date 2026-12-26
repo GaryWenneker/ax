@@ -1,6 +1,6 @@
 ---
 title: Import agent chats
-description: Bring the chats of every coding agent on this machine (Claude Code, Codex, Cursor, Copilot, Gemini) into ax History, adding only what is not there yet.
+description: Bring the chats of every coding agent on this machine (Claude Code, Codex, Cursor, Copilot, Gemini, opencode, Antigravity, Kiro, Continue, Zed, Hermes, JetBrains) into ax History, adding only what is not there yet.
 ---
 
 ax History shows what you and your agents did. Chats you had before ax ran, or in an agent ax does not hook, can join it. ax reads the requests and answers each agent keeps on this machine and adds the ones History does not have yet. If you import again, ax adds only new chats and new turns. Nothing is added twice.
@@ -18,18 +18,25 @@ ax History shows what you and your agents did. Chats you had before ax ran, or i
 | Copilot CLI | `~/.copilot/session-state/<id>/events.jsonl` (older: `<id>.jsonl`), and VS Code's `github.copilot-chat/session-store.db` | `user.message` and `assistant.message` |
 | VS Code Copilot Chat | `Code/User/workspaceStorage/*/chatSessions/*.jsonl` and `emptyWindowChatSessions` | a request and its markdown answer |
 | Gemini CLI | `~/.gemini/tmp/<project>/chats/session-*.jsonl` (older: `.json`) | a `user` message and the `gemini` text after it |
+| opencode | `~/.local/share/opencode/opencode.db` (or under `$XDG_DATA_HOME`), opencode 1 and 2 | a user message and the `text` parts of the assistant messages after it (subagent sessions left out) |
+| Antigravity | `~/.gemini/antigravity*/brain/<id>/.system_generated/logs/transcript.jsonl`, titles from `conversation_summaries.db` | a `USER_EXPLICIT` step and the `PLANNER_RESPONSE` text after it (subagent chats left out) |
+| Kiro | `~/.kiro/sessions/cli/<id>.jsonl`, `~/.kiro/sessions/<workspace>/sess_<id>/messages.jsonl`, and `kiro-cli/data.sqlite3` | a prompt and the assistant text after it (subagent chats left out) |
+| Continue | `~/.continue/sessions/<id>.json`, start times from `sessions.json` | a `user` message and the `assistant` text after it |
+| Zed | `Zed/threads/threads.db` (`zed/threads/threads.db` on Linux) | a `User` message and the `Text` of the `Agent` messages after it (subagent threads left out) |
+| Hermes Agent | `~/.hermes/state.db` and `~/.hermes/profiles/<profile>/state.db` | a `user` row and the `assistant` text after it (subagent chats and scheduled runs left out) |
+| JetBrains AI Assistant | `JetBrains/<IDE>/workspace/*.xml`, agent chats from `aia-task-history/<id>.events` | a message of yours and the assistant's text after it |
 
-`Cursor/…` and `Code/…` live under `~/Library/Application Support` on macOS, `%APPDATA%` on Windows and `~/.config` on Linux.
+`Cursor/…`, `Code/…` and `JetBrains/…` live under `~/Library/Application Support` on macOS, `%APPDATA%` on Windows and `~/.config` on Linux. Zed's threads and `kiro-cli/data.sqlite3` live under `~/Library/Application Support` on macOS, `%LOCALAPPDATA%` on Windows and `~/.local/share` on Linux. Continue, Zed and JetBrains keep no time per message, so ax spreads the messages of such a chat from the time the chat began. Windsurf keeps each conversation sealed, and ax does not open it.
 
 ![ax history today --limit 1 shows one request and the line with the cursor of the earlier page](/screenshots/cli-history-pages.png)
 
-ax imports only what was said in the conversation. It never reads an agent's settings, sign-in files, skills, rules, plans, checkpoints, memories, tool calls, tool output or thinking. Some files are refused by name: `~/.codex/auth.json`, `config.toml` and `logs_2.sqlite`, `~/.copilot/config.json`, `~/.cursor/mcp.json`, `cli-config.json` and `agent-cli-state.json`, `~/.gemini/oauth_creds.json`, and `~/.claude/.credentials*`. ax never queries `ItemTable` in a `.vscdb` file, because it holds sign-in tokens. Vendor databases are opened read-only and immutable, and ax reads them a page at a time. Chat text is redacted the same way as every other turn ax keeps.
+ax imports only what was said in the conversation. It never reads an agent's settings, sign-in files, skills, rules, plans, checkpoints, memories, tool calls, tool output or thinking. One setting widens that for a project that asks: with `history.actions` set to `commands` or `edits` (off by default), ax also reads the shell commands and file edits of that project's Claude Code transcripts; see [what a turn did](/guides/project-intelligence/). Some files are refused by name: `~/.codex/auth.json`, `config.toml` and `logs_2.sqlite`, `~/.copilot/config.json`, `~/.cursor/mcp.json`, `cli-config.json` and `agent-cli-state.json`, `~/.gemini/oauth_creds.json`, `~/.claude/.credentials*`, opencode's `auth.json`, `~/.hermes/.env` and `config.yaml`, and `~/.continue/.env`, `config.json` and `config.yaml`. ax never queries `ItemTable` in a `.vscdb` file, because it holds sign-in tokens. Vendor databases are opened read-only and immutable, and ax reads them a page or a chat at a time. A JetBrains agent chat that ran Claude Code, Codex, Copilot or opencode is left to that agent's own store, so it is not imported twice. Chat text is redacted the same way as every other turn ax keeps.
 
 ![A turn recorded by the agent hooks](/screenshots/cli-chat-turn.png)
 
 ## Where a chat lands
 
-Each chat goes to the ax project of the folder it ran in. A chat whose folder is in no ax project waits under **Unassigned** on the same panel. From there you can assign it to a project or remove it. Imported turns carry the agent's name (`codex`, `cursor`, `copilot`, `gemini`, `claude`), `source` `import:<vendor>` and `origin` `recovered`. Session ids get a prefix per agent: `cx_`, `cur_`, `curide_`, `cpl_`, `vsc_` and `gem_`. Claude Code keeps its own session id, so a chat the hooks already recorded matches the imported one. For the other agents, ax first looks for a session in the project that already carries the chat's own id (`external_chat_id`), for example the `copilot-<id>` session a Copilot hook registered. When it finds one, the imported turns join that session, and a request the hook already logged is not added again. Only when no such session exists does the import start a prefixed one, and it records the chat id on it.
+Each chat goes to the ax project of the folder it ran in. A chat whose folder is in no ax project waits under **Unassigned** on the same panel. From there you can assign it to a project or remove it. Imported turns carry the agent's name (`codex`, `cursor`, `copilot`, `gemini`, `claude`, `opencode`, `antigravity`, `kiro`, `continue`, `zed`, `hermes`, `jetbrains`), `source` `import:<vendor>` and `origin` `recovered`. Session ids get a prefix per agent: `cx_`, `cur_`, `curide_`, `cpl_`, `vsc_`, `gem_`, `oc_`, `agy_`, `kiro_`, `cont_`, `zed_`, `her_` and `jb_`. Claude Code keeps its own session id, so a chat the hooks already recorded matches the imported one. For the other agents, ax first looks for a session in the project that already carries the chat's own id (`external_chat_id`), for example the `copilot-<id>` session a Copilot hook registered. When it finds one, the imported turns join that session, and a request the hook already logged is not added again. Only when no such session exists does the import start a prefixed one, and it records the chat id on it.
 
 ![ax policy import --from-host copilot --dry-run: a Copilot agent found in .github/agents](/screenshots/cli-policy-import-host.png)
 
@@ -94,7 +101,7 @@ A chat under Unassigned can also be assigned from the terminal: `ax history unas
 
 ![ax history --help](/screenshots/cli-help-history.png)
 
-`--vendor` takes `all`, or one or more of `claude`, `codex`, `cursor-cli`, `cursor-ide`, `copilot-cli`, `vscode-copilot` and `gemini`, separated by commas. `--sources` only counts. `--project <path>` imports only the chats of that project, and `--quiet` prints nothing. `ax history --import-chats` is the same as `--vendor all`.
+`--vendor` takes `all`, or one or more of `claude`, `codex`, `cursor-cli`, `cursor-ide`, `copilot-cli`, `vscode-copilot`, `gemini`, `opencode`, `antigravity`, `kiro`, `continue`, `zed`, `hermes` and `jetbrains`, separated by commas. `--sources` only counts. `--project <path>` imports only the chats of that project, and `--quiet` prints nothing. `ax history --import-chats` is the same as `--vendor all`.
 
 ![A question about a period with nothing in it](/screenshots/ax-admin-detail-history-period-fallback.png)
 

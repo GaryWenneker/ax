@@ -910,6 +910,12 @@ pub async fn intel_call(
                 None => Vec::new(),
             };
             let mut block = intel::handoff::format_handoff(&handoff, intel::RESUME_SESSION_BUDGET_CHARS);
+            // How it ended, verified: the checks by their exit status.
+            if let Some(checks) = intel::actions::feature_checks(root, &handoff.feature, 6) {
+                block.push('\n');
+                block.push_str(&checks);
+                block.push('\n');
+            }
             if !decisions.is_empty() {
                 block.push_str("\nMemories its turns left:\n");
                 for d in &decisions {
@@ -918,6 +924,56 @@ pub async fn intel_call(
             }
             let block = block.trim_end().to_string();
             Ok(json!({ "text": block, "block": block, "feature": handoff, "memories": decisions }))
+        }
+        "how" => {
+            // How a tool was run in this project, from the kept commands.
+            let tool = text(params, "tool");
+            if tool.trim().is_empty() {
+                return Err("give tool: a program such as cargo, npm or git".into());
+            }
+            let limit = number(params, "limit")?.unwrap_or(12).clamp(1, 50) as usize;
+            let at = root.to_path_buf();
+            let block = tokio::task::spawn_blocking(move || {
+                intel::actions::format_how(&intel::actions::commands(&at), &tool, limit)
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+            Ok(json!({ "text": block, "block": block }))
+        }
+        "fix" => {
+            // The command that passed after the same failure.
+            let error = text(params, "query");
+            if error.trim().is_empty() {
+                return Err("give query: the text of the error".into());
+            }
+            let limit = number(params, "limit")?.unwrap_or(5).clamp(1, 20) as usize;
+            let at = root.to_path_buf();
+            let block = tokio::task::spawn_blocking(move || {
+                intel::actions::format_fix(
+                    &intel::actions::commands(&at),
+                    &intel::all_turns(&at),
+                    &error,
+                    limit,
+                )
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+            Ok(json!({ "text": block, "block": block }))
+        }
+        "restore" => {
+            // What agents replaced in a file. It shows; it never writes.
+            let path = text(params, "path");
+            if path.trim().is_empty() {
+                return Err("give path: a file of the project".into());
+            }
+            let budget = number(params, "limit")?.unwrap_or(12_000).clamp(2_000, 200_000) as usize;
+            let at = root.to_path_buf();
+            let block = tokio::task::spawn_blocking(move || {
+                intel::actions::format_restore(&at, &intel::actions::edits(&at), &path, budget)
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+            Ok(json!({ "text": block, "block": block }))
         }
         "subject" => {
             // What every kept turn and recorded chat holds on the subject a

@@ -37,6 +37,7 @@ pub async fn run() -> Result<(), String> {
     let input: serde_json::Value = serde_json::from_str(&raw).unwrap_or(serde_json::Value::Null);
 
     super::turn_hook::end_from_input(&input).await;
+    keep_actions(&input);
 
     if already_blocked(&input) {
         return Ok(());
@@ -251,6 +252,33 @@ async fn ingest_transcript_tail(cwd: &Path, input: &serde_json::Value) {
             let _ = ax_usage::stash_project_text(&root, Some(&tool), &body).await;
             let _ = ax_usage::note_project_tool_if_open(&root, &session, &tool, &body).await;
         }
+    }
+}
+
+/// What the turn did, for a project that asked ax to keep it
+/// (`history.actions`): the commands of the transcript's tail with their exit
+/// status, and with `edits` the text its edits replaced. A call is kept once,
+/// however often its transcript is read.
+fn keep_actions(input: &serde_json::Value) {
+    use ax_memory::intel::actions;
+    let cwd = input
+        .get("cwd")
+        .and_then(|v| v.as_str())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| resolve_project_root(None));
+    let Some(root) = find_project_root(&cwd) else {
+        return;
+    };
+    if actions::mode(&root) == actions::Mode::Off {
+        return;
+    }
+    let named = input
+        .get("transcript_path")
+        .and_then(|v| v.as_str())
+        .map(PathBuf::from)
+        .filter(|p| p.is_file());
+    if let Some(path) = named.or_else(|| newest_claude_jsonl(&cwd)) {
+        let _ = actions::record_claude_tail(&root, &path);
     }
 }
 

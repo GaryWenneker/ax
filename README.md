@@ -323,7 +323,7 @@ Selecting a specification shows its plans. Documents with no stored parent wait 
 | `ax policy stats` | Per rule and skill: how often preflight sent it (body or name), and how often turns used, opened or missed it, for every agent including Copilot CLI (MCP `ax_logs` `quality.items`; AX Admin Rules and Skills). |
 | `ax doctor --capabilities` | Reports transport (MCP), the `ax` executable agents run (on `PATH` or not) and the features exercised through the CLI, separately. Mode stays `full` with MCP down; agents then state `Mode: CLI`. |
 | `ax doctor` (`chat_import` check), `ax history import --vendor all` | When each agent's chats were last imported and when the automatic import last ran; the import report prints the same per agent. |
-| `ax tool <name> --schema` | A tool's description and arguments (types, required, allowed values) from its MCP input schema, without calling it. `ax tool <name> --args '<json>'` calls it. |
+| `ax tool <name> --schema` | A tool's description and arguments (types, required, allowed values) from its MCP input schema, without calling it. `ax tool <name> --args '<json>'` calls it. `ax tool --list --all` names every tool, also those `tools/list` leaves out; an MCP client reaches those through `ax_tool`. |
 
 A separate hierarchy mode stays off until `ax spec-flag on`, and `ax spec-flag off` restores the current list and capture. The commands are in the [CLI reference](https://getax.wenneker.io/reference/cli/#specifications-and-plans).
 

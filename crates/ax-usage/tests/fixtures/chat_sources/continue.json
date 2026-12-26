@@ -1,0 +1,22 @@
+{
+  "sessionId": "cont-1",
+  "title": "Find the slow query",
+  "workspaceDirectory": "file:///work/app",
+  "mode": "agent",
+  "history": [
+    {"message": {"role": "system", "content": "BASE_INSTRUCTIONS_TEXT"}, "contextItems": []},
+    {"message": {"role": "user", "content": "Which query makes the orders page slow?"},
+     "contextItems": [{"name": "orders.rs", "description": "ENVIRONMENT_TEXT", "content": "ENVIRONMENT_TEXT"}]},
+    {"message": {"role": "assistant",
+       "content": [{"type": "text", "text": "Checking the handler first."}, {"type": "imageUrl", "imageUrl": {"url": "data:x"}}],
+       "toolCalls": [{"id": "call_a1", "type": "function", "function": {"name": "read_file", "arguments": "{\"filepath\":\"SECRET_TOOL_INPUT\"}"}}]},
+     "contextItems": [],
+     "toolCallStates": [{"toolCallId": "call_a1", "status": "done", "parsedArgs": {"filepath": "SECRET_TOOL_INPUT"},
+       "output": [{"name": "Tool Result", "content": "TOOL_OUTPUT_TEXT"}]}]},
+    {"message": {"role": "tool", "content": "TOOL_RESULT_TEXT", "toolCallId": "call_a1"}, "contextItems": []},
+    {"message": {"role": "assistant", "content": "The N+1 is in list_orders."}, "contextItems": []},
+    {"message": {"role": "assistant", "content": "SUMMARY_TEXT"}, "contextItems": [], "conversationSummary": "SUMMARY_TEXT"},
+    {"message": {"role": "user", "content": [{"type": "text", "text": "Fix it with a join"}]}, "contextItems": []},
+    {"message": {"role": "assistant", "content": "It is one query with a join now."}, "contextItems": []}
+  ]
+}

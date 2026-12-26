@@ -898,7 +898,7 @@
             "type": "string"
           },
           "vendor": {
-            "description": "all, claude, codex, cursor-cli, copilot-cli, cursor-ide, vscode-copilot, gemini (comma list)",
+            "description": "all, or names action=sources lists (comma list)",
             "type": "string"
           }
         },
@@ -991,6 +991,9 @@
               "resume",
               "features",
               "feature",
+              "how",
+              "fix",
+              "restore",
               "subject",
               "asked",
               "estimate",
@@ -1068,6 +1071,10 @@
             "description": "proposals: model, agent or session-state",
             "type": "string"
           },
+          "path": {
+            "description": "restore: a file of the project",
+            "type": "string"
+          },
           "prompt": {
             "description": "earlier_work: the prompt. resume: the chat's first prompt. subject: the prompt that names the subject. asked: the request to find earlier requests like. estimate: the text of the plan",
             "type": "string"
@@ -1090,6 +1097,10 @@
             "type": "string"
           },
           "title": {
+            "type": "string"
+          },
+          "tool": {
+            "description": "how: a program such as cargo, npm or git",
             "type": "string"
           },
           "topic": {
@@ -2673,6 +2684,10 @@
     {
       "kind": "action",
       "name": "ax_sync"
+    },
+    {
+      "kind": "internal",
+      "name": "ax_tool"
     },
     {
       "answers": "model use, tokens and estimated cost this month",

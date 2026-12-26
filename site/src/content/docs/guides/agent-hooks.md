@@ -30,7 +30,7 @@ Solid arrows are calls, dashed arrows are what comes back. Steps 4 and 12 exist 
 | Before a tool | `read-guard --ide claude` | same as Claude Code | `read-guard --ide copilot-cli` | `read-guard --ide cursor` | `read-guard --ide codex` |
 | Answer written | – | – | – | `turn-hook response` | – |
 | Stop | `stop-hook` (also `SubagentStop`) | same as Claude Code | `turn-hook end` | `turn-hook end` | – |
-| Session start, compaction | `context-hook` | same as Claude Code | – | `./hooks/ax-session-model.sh` (session start) | – |
+| Session start, compaction | `context-hook` | same as Claude Code | `context-hook preCompact` (compaction) | `context-hook` (compaction), `./hooks/ax-session-model.sh` (session start) | – |
 | Status line | `ax statusline` | – | – | – | – |
 
 The hook subcommands are hidden: `ax --help` does not list them, because only an agent runs them. Codex has no turn hooks; it records its turns through `ax turn begin` / `ax turn finish` or `ax preflight` (see [CLI-only mode](/guides/cli-only/)).
@@ -51,14 +51,14 @@ The hook subcommands are hidden: `ax --help` does not list them, because only an
 
 ![A turn recorded by the agent hooks](/screenshots/cli-chat-turn.png)
 
-**`ax turn-hook end`** (Copilot CLI `agentStop`, Cursor `stop`) and **`ax stop-hook`** (Claude Code `Stop`, `SubagentStop`). Closes the turn. When the turn changed files or made a commit, ax writes one `turn` memory with the request, the outcome and the files. The turn is kept for [project intelligence](/guides/project-intelligence/) (`.ax/intel/turns.jsonl`), and a rule you stated in the prompt is added to the topic notes with its source. In Claude Code the stop hook then does two more things:
+**`ax turn-hook end`** (Copilot CLI `agentStop`, Cursor `stop`) and **`ax stop-hook`** (Claude Code `Stop`, `SubagentStop`). Closes the turn. When the turn changed files or made a commit, ax writes one `turn` memory with the request, the outcome and the files. The turn is kept for [project intelligence](/guides/project-intelligence/) (`.ax/intel/turns.jsonl`), and a rule you stated in the prompt is added to the topic notes with its source. In a project whose setting `history.actions` is `commands` or `edits` (off by default), the Claude Code stop hook also reads the end of the transcript the hook names and keeps what the turn did: its build, test and version-control commands with their exit status, and with `edits` the text each edit replaced. In Claude Code the stop hook then does two more things:
 
 ![Everything stays in .ax/ in the project](/screenshots/cli-init-files.png)
 
 - it reads the last 200 lines of the chat's transcript and stores tool results above the context-cache threshold, so a later `ax_expand` finds them ([Token Savings](/guides/token-savings/));
 - it checks up to 40 files changed since the last commit (each up to 2 MB) against the project's critical rules. A violation blocks the stop once with the rule id and the reason, so the agent fixes it before it finishes. Claude Code marks the second stop with `stop_hook_active`, and ax never blocks twice.
 
-**`ax context-hook`** (Claude Code `PreCompact`, `SessionStart`). After a compaction, `/clear` or a resume the model no longer holds the rule bodies preflight sent earlier. The hook notes the time in `.ax/ctx-resets.json`, and the next preflight sends the bodies again instead of references to them.
+**`ax context-hook`** (Claude Code `PreCompact`, `SessionStart`; Cursor and Copilot CLI `preCompact`). After a compaction, `/clear` or a resume the model no longer holds the rule bodies preflight sent earlier. The hook notes the time in `.ax/ctx-resets.json`, and the next preflight sends the bodies again instead of references to them. A compaction also takes the task out of the chat, so for that event the hook notes the chat, its branch, the commit `HEAD` names and the turn it was in (`.ax/ctx-captures.json`). The chat then gets one `<ax_recovery>` block. In Claude Code the hook prints it on the `SessionStart` that follows the compaction, so the agent has it before its next step, also when it was compacted in the middle of a turn; elsewhere the chat's next prompt hook or preflight returns it. The block holds the request the chat was on and whether it got an outcome, the open questions and decisions of its `ax_session` notes, the standing instructions you gave in it, and its last turns. The block is sent once per compaction and holds at most 4,000 characters. It says whether `HEAD` moved since the compaction, and each outcome in it is marked as what the assistant reported, not verified. A cleared or resumed chat gets no block. Codex has no hook that ties a compaction to a chat, so it gets none either.
 
 ![A chat picked up again from its project](/screenshots/cli-session-resume.png)
 
@@ -137,12 +137,16 @@ A second install changes nothing. An ax entry that points at an older `ax` path 
     "agentStop": [
       { "type": "command", "bash": "/Users/you/.local/bin/ax turn-hook end",
         "powershell": "& 'C:\\Users\\you\\.local\\bin\\ax.exe' turn-hook end", "timeoutSec": 30 }
+    ],
+    "preCompact": [
+      { "type": "command", "bash": "/Users/you/.local/bin/ax context-hook preCompact",
+        "powershell": "& 'C:\\Users\\you\\.local\\bin\\ax.exe' context-hook preCompact", "timeoutSec": 10 }
     ]
   }
 }
 ```
 
-The file is written only when its content differs. When another file in that folder already runs ax turns (a hand-written `ax turn begin` script, for example), ax does not add its own turn hooks, so no turn is recorded twice; the read guard is added either way. The Copilot CLI sends `toolName` and `toolArgs` (a JSON text) to `preToolUse` and reads a flat `permissionDecision` back, its own dialect, so the guard runs with `--ide copilot-cli`.
+The file is written only when its content differs. When another file in that folder already runs ax turns (a hand-written `ax turn begin` script, for example), ax does not add its own turn hooks or the compaction hook that builds on them, so no turn is recorded twice; the read guard is added either way. The Copilot CLI's `preCompact` payload names no event, so the command names it. The Copilot CLI sends `toolName` and `toolArgs` (a JSON text) to `preToolUse` and reads a flat `permissionDecision` back, its own dialect, so the guard runs with `--ide copilot-cli`.
 
 ![ax turn --help](/screenshots/cli-help-turn.png)
 
@@ -202,7 +206,7 @@ Each memory file becomes one pending proposal; accept or dismiss it like any oth
 
 ## Cursor
 
-Cursor's user hooks live in `~/.cursor/hooks.json`. `ax install --target cursor` adds the read guard and the three turn hooks; `ax init` adds the session-model script for Token Savings.
+Cursor's user hooks live in `~/.cursor/hooks.json`. `ax install --target cursor` adds the read guard, the three turn hooks and `ax context-hook` on `preCompact`; `ax init` adds the session-model script for Token Savings.
 
 ![Extras ticked: rules and skills open their profiles](/screenshots/ax-admin-init-extras.png)
 
@@ -219,7 +223,8 @@ Cursor's user hooks live in `~/.cursor/hooks.json`. `ax install --target cursor`
       { "command": "/Users/you/.local/bin/ax read-guard --ide cursor", "matcher": "Read|Grep|Shell", "timeout": 5 }
     ],
     "afterAgentResponse": [{ "command": "/Users/you/.local/bin/ax turn-hook response", "timeout": 10 }],
-    "stop": [{ "command": "/Users/you/.local/bin/ax turn-hook end", "timeout": 10 }]
+    "stop": [{ "command": "/Users/you/.local/bin/ax turn-hook end", "timeout": 10 }],
+    "preCompact": [{ "command": "/Users/you/.local/bin/ax context-hook", "timeout": 10 }]
   }
 }
 ```
@@ -264,7 +269,7 @@ Measured on an Apple M4 Pro with a release build of headless ax 2026.11.0 from t
 | `turn-hook response` | Cursor: `afterAgentResponse` | 29 ms |
 | `turn-hook end` | Cursor: `stop`, Copilot CLI: `agentStop` | 82 ms |
 | `read-guard` | every agent: before a guarded tool call | 30 ms |
-| `context-hook` | Claude Code: session start, compaction | 30 ms |
+| `context-hook` | Claude Code: session start, compaction; Cursor, Copilot CLI: compaction | 30 ms |
 | `statusline` | Claude Code: after each response | 28 ms |
 
 For one Claude Code turn that is about 230 ms over the whole turn (prompt hook, turn start, stop hook), plus 28 ms for the status line, and 30 ms for each guarded Read, Grep or Bash call. A Cursor turn costs about 190 ms (start, response, end). On a copy of a real project's history (a 2.3 GB graph database and a 461 MB usage store; headless ax built on 2026-12-24, median of 6 runs) the prompt hook takes 20 ms for a later prompt, about 100 ms for a prompt that names a subject with earlier work, and 62 ms for the first prompt of a chat, which also gets where work was left. That first prompt waits up to 0.5 s longer while chats of other agents are still to be read in; `AX_CHAT_IMPORT_ON_PREFLIGHT=0` turns that read off.
