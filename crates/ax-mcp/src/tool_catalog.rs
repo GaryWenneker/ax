@@ -700,6 +700,76 @@ mod tests {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
     }
 
+    /// The `ax_*` names a text holds, whole: `ax_tool` is not found in
+    /// `ax_tool_economics`.
+    fn tool_names_in(text: &str) -> std::collections::BTreeSet<String> {
+        text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .filter(|word| word.starts_with("ax_"))
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn files_below(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
+            .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            if path.is_dir() {
+                files_below(&path, out);
+            } else {
+                out.push(path);
+            }
+        }
+    }
+
+    /// A seeded rule, skill or bootstrap may tell an agent to call a tool that
+    /// the default list leaves out. It then also names `ax_tool`, the way to
+    /// such a tool: an agent that can only call what its client lists would
+    /// otherwise be told to do what it cannot.
+    #[test]
+    fn seeded_text_that_names_an_unlisted_tool_names_ax_tool() {
+        let listed = crate::tool_filter::resolve_tool_allowlist_from(None);
+        let unlisted: std::collections::BTreeSet<String> = registry()
+            .iter()
+            .filter_map(|t| t["name"].as_str().map(str::to_string))
+            .filter(|name| !crate::tool_filter::tool_allowed(name, &listed))
+            .collect();
+        assert!(unlisted.contains("ax_ship") && !unlisted.contains("ax_tool"));
+
+        let templates = repo().join("crates/ax-policy/templates");
+        let mut files = Vec::new();
+        files_below(&templates, &mut files);
+        assert!(files.len() > 40, "the seeded templates: {}", files.len());
+        let mut naming = 0;
+        let mut silent = Vec::new();
+        for path in files {
+            // A template that is no text names no tool.
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let names = tool_names_in(&text);
+            let outside: Vec<&String> = names.intersection(&unlisted).collect();
+            if outside.is_empty() {
+                continue;
+            }
+            naming += 1;
+            if !names.contains("ax_tool") {
+                let rel = path.strip_prefix(&templates).unwrap_or(&path);
+                silent.push(format!("{}: {outside:?}", rel.display()));
+            }
+        }
+        assert!(
+            naming >= 10,
+            "templates that name an unlisted tool: {naming}"
+        );
+        assert!(
+            silent.is_empty(),
+            "these seeded files name a tool outside the default list and not `ax_tool`: {silent:#?}"
+        );
+    }
+
     #[test]
     fn every_registered_tool_is_classified() {
         let missing: Vec<String> = registry()
