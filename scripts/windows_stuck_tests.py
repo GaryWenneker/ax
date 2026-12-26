@@ -6,18 +6,19 @@ then shows only what the test printed. In December 2026 that happened twice to
 a test that had already printed `test result: ok`, and nothing showed where the
 process waited. This script runs beside the tests. Every 20 seconds it looks
 for test processes: programs from the build folder that run one test the way
-nextest starts it (`<program> <test> --exact --nocapture`). One older than
+nextest starts it (`<program> --exact <test> --nocapture`). One older than
 --first seconds gets its thread stacks written by cdb, the debugger of the
-Windows SDK that the runner image has. cdb does not attach, so the process is
-left as it is. It is read once more after --second seconds, which shows
-whether anything moved.
+Windows SDK that the runner image has. cdb reads the process without
+attaching as its debugger: the threads stand still for the one to four
+seconds that takes and then go on. It is read once more after --second
+seconds, which shows whether anything moved.
 
-The test job builds without debug info. A frame in Windows or in the Rust
-standard library still has its exact name. A frame in the project's own code
-is named after the nearest public symbol, which can be a neighbour of the
-real function, so the program and its symbol file are copied beside the
-stacks to look such a frame up. Nothing else is kept: no memory dump and no
-environment.
+The test job builds without debug info. A frame in Windows or in the prebuilt
+Rust standard library still has its exact name. A frame in code this build
+compiled (the project and the crates it uses) is named after the nearest
+public symbol, which can be a neighbour of the real function, so the program
+and its symbol file are copied beside the stacks to look such a frame up.
+Nothing else is kept: no memory dump and no environment.
 
     python scripts/windows_stuck_tests.py --out stuck-tests --log stuck-tests.log
 
@@ -74,7 +75,7 @@ def is_built_program(path: str, root: str) -> bool:
 
 
 def runs_one_test(command_line: str) -> bool:
-    """How nextest starts a test: `<program> <test> --exact --nocapture`.
+    """How nextest starts a test: `<program> --exact <test> --nocapture`.
 
     A build script, or a program that a test starts itself, has neither word.
     """

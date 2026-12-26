@@ -13,7 +13,7 @@ spec.loader.exec_module(module)
 TARGET = r'D:\a\ax\ax\target-dev'
 # Where cargo 1.101 puts a test program, and how nextest starts it.
 TEST = TARGET + r'\debug\build\ax-orchestrator\bf6d3980b28a1744\out\schema-bf6d3980b28a1744.exe'
-RUNS_A_TEST = TEST + ' s11_step_thirteen_adds_node_limits_attempts_and_workflow_targets --exact --nocapture'
+RUNS_A_TEST = TEST + ' --exact s11_step_thirteen_adds_node_limits_attempts_and_workflow_targets --nocapture'
 
 
 class TestProcesses(unittest.TestCase):
@@ -50,7 +50,8 @@ class TestProcesses(unittest.TestCase):
 
     def test_a_test_process_is_one_started_the_way_nextest_starts_a_test(self):
         self.assertTrue(module.runs_one_test(RUNS_A_TEST))
-        self.assertTrue(module.runs_one_test(TEST + ' tests::a_unit_test --exact --nocapture --ignored'))
+        # Quoted as Windows reports it, and with one more word as for an ignored test.
+        self.assertTrue(module.runs_one_test('"' + TEST + '" --exact tests::a_unit_test --nocapture --ignored'))
         for command_line in [
             # nextest listing the tests of a program, a build script, the shipped
             # program a test starts, and a command line that could not be read.
