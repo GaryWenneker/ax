@@ -499,7 +499,7 @@ ax intel dedupe --apply
 ax intel promote               # add durable lines to the topic notes now (ax does this after every turn)
 ```
 
-The MCP tool `ax_intel` (not in the default tool list: AX Admin, `AX_MCP_TOOLS=all` or the CLI) has the actions `overview`, `topic`, `turns`, `earlier_work`, `resume`, `features`, `feature`, `estimate`, `rebuild_prepare`, `rebuild_score`, `proposals`, `scan_sessions`, `propose`, `accept`, `dismiss`, `edit`, `dedupe` and `promote`. On a remote server the write actions of `ax_intel` and `ax_artifact` need memory write access.
+The MCP tool `ax_intel` (not in the default tool list: `ax_tool`, AX Admin, `AX_MCP_TOOLS=all` or the CLI) has the actions `overview`, `topic`, `turns`, `earlier_work`, `resume`, `features`, `feature`, `estimate`, `rebuild_prepare`, `rebuild_score`, `proposals`, `scan_sessions`, `propose`, `accept`, `dismiss`, `edit`, `dedupe` and `promote`. On a remote server the write actions of `ax_intel` and `ax_artifact` need memory write access.
 
 ![ax tool recall: counts from a terminal](/screenshots/cli-memory-count.png)
 

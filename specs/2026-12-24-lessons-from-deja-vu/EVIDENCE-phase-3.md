@@ -41,7 +41,7 @@ Two things follow, and both are limits of the idea and not of the code:
 
 ## Decisions taken for the owner
 
-The owner left these to the assistant ("jij neemt mijn beslissingen.", 2026-12-24). Each is his to reverse.
+The owner left these to the assistant ("jij neemt mijn beslissingen.", 2026-12-24). Each is the owner's to reverse.
 
 | Question | Decision | Why |
 |---|---|---|

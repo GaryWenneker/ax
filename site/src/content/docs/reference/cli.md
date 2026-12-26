@@ -914,7 +914,7 @@ ax history import conversations.json --project ~/code/my-app
 With `--vendor` instead of an export, `ax history import` reads the chats each coding agent keeps on this machine ([Import agent chats](/guides/import-chats/)):
 
 ```text
-ax history import --vendor <all|claude|codex|cursor-cli|cursor-ide|copilot-cli|vscode-copilot|gemini[,…]> [--dry-run | --sources] [--since PERIOD] [--project PATH] [--json] [--quiet]
+ax history import --vendor <all|claude|codex|cursor-cli|cursor-ide|copilot-cli|vscode-copilot|gemini|opencode|antigravity|kiro|continue|zed|hermes|jetbrains[,…]> [--dry-run | --sources] [--since PERIOD] [--project PATH] [--json] [--quiet]
 ```
 
 | Flag | Description |
@@ -1397,10 +1397,11 @@ ax preflight --model-job pf_1a2b3c4d5e6f --skip   # the standard preflight now
 
 ![ax tool --help](/screenshots/cli-help-tool.png)
 
-Call any MCP tool from the command line through the MCP server's own pipeline (`ax tool <name> --args '<json>'`); `--list` names every tool. `--schema` prints one tool's description and arguments from the same input schema an MCP client reads: each argument's type, whether it is required, its allowed values, default and description, and a call line to start from. It calls nothing. With `--json` it prints the tool's raw definition (`name`, `description`, `inputSchema`). The name may be given without `ax_` (`durable`, `project-memory`). An MCP client reads the same schemas from `tools/list`.
+Call any MCP tool from the command line through the MCP server's own pipeline (`ax tool <name> --args '<json>'`). `--list` names the tools this project's `tools/list` shows, and `--list --all` adds the tools that list leaves out, which are called the same way. `--schema` prints one tool's description and every argument from its full input schema, whatever `AX_MCP_TOOLS` lists or shortens: each argument's type, whether it is required, its allowed values, default and description, and a call line to start from. It calls nothing. With `--json` it prints the tool's raw definition (`name`, `description`, `inputSchema`). The name may be given without `ax_` (`durable`, `project-memory`). An MCP client reads the listed schemas from `tools/list` and the others from [`ax_tool`](/reference/mcp-server/#any-tool-by-name-ax_tool).
 
 ```bash
 ax tool --list
+ax tool --list --all
 ax tool ax_durable --schema
 ax tool durable --schema --json
 ax tool ax_explore --args '{"query":"turn lifecycle"}'

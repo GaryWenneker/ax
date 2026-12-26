@@ -1,0 +1,10 @@
+{"id":"u-1","timestamp":"2026-12-04T11:00:01.000Z","payload":{"type":"user","content":"Add a retry to the upload"}}
+{"id":"e-1-turn-start","timestamp":"2026-12-04T11:00:01.500Z","payload":{"type":"turn_start","executionId":"e-1"}}
+{"id":"s-0-say","timestamp":"2026-12-04T11:00:03.000Z","payload":{"type":"assistant","content":"THINKING_TEXT","operationType":"Reasoning","executionId":"e-1","reasoningSignature":"x"}}
+{"id":"c-1-call","timestamp":"2026-12-04T11:00:05.000Z","payload":{"type":"tool_call","toolCallId":"c-1","toolName":"execute_bash","args":{"command":"SECRET_TOOL_INPUT"},"status":"completed","executionId":"e-1","actionType":"run_command"}}
+{"id":"c-1-result","timestamp":"2026-12-04T11:00:06.000Z","payload":{"type":"tool_result","toolCallId":"c-1","content":"TOOL_RESULT_TEXT","success":true,"executionId":"e-1"}}
+{"id":"s-1-say","timestamp":"2026-12-04T11:00:09.000Z","payload":{"type":"assistant","content":"The upload retries three times.","operationType":"Say","executionId":"e-1"}}
+{"id":"e-1-turn-end","timestamp":"2026-12-04T11:00:09.500Z","payload":{"type":"turn_end","stopReason":"end_turn","executionId":"e-1"}}
+{"timestamp":"2026-12-04T11:05:00.000Z","role":"user","content":"Make it five"}
+{"timestamp":"2026-12-04T11:05:04.000Z","role":"assistant","content":[{"type":"thinking","text":"THINKING_TEXT"},{"type":"text","text":"Five retries now."}]}
+{"id":"start","timestamp":"2026-12-04T11:05:05.000Z","payload":{"type":"session_start","agentType":"vibe","content":"BASE_INSTRUCTIONS_TEXT"}}

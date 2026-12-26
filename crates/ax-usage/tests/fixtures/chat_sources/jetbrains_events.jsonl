@@ -1,0 +1,6 @@
+{"type":"com.intellij.ml.llm.chat.shared.ChatSessionUserPromptEvent","prompt":"Why does the ledger import skip the last row?","attachments":[],"agentId":"local-agent"}
+{"type":"com.intellij.ml.llm.chat.shared.ChatSessionMessageBlockEvent","event":{"kind":"com.intellij.ml.llm.aui.events.api.ThoughtBlockUpdatedEvent","stepId":"st-0","text":"THINKING_TEXT"}}
+{"type":"com.intellij.ml.llm.chat.shared.ChatSessionMessageBlockEvent","event":{"kind":"com.intellij.ml.llm.aui.events.api.TerminalBlockUpdatedEvent","stepId":"st-1","command":"SECRET_TOOL_INPUT","status":"COMPLETED","exitCode":0,"output":"TOOL_OUTPUT_TEXT"}}
+{"type":"com.intellij.ml.llm.chat.shared.ChatSessionMessageBlockEvent","event":{"kind":"com.intellij.ml.llm.aui.events.api.MarkdownBlockUpdatedEvent","stepId":"st-2","textChunk":"The reader stops one line early "}}
+{"type":"com.intellij.ml.llm.chat.shared.ChatSessionMessageBlockEvent","event":{"kind":"com.intellij.ml.llm.aui.events.api.MarkdownBlockUpdatedEvent","stepId":"st-2","textChunk":"because the file has no trailing newline."}}
+{"type":"com.intellij.ml.llm.chat.shared.ChatSessionMessageBlockEvent","event":{"kind":"com.intellij.ml.llm.aui.events.api.ResultBlockUpdatedEvent","stepId":"st-3","title":"Done","result":"Fixed in the reader.<additional_context>ENVIRONMENT_TEXT</additional_context>"}}

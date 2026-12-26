@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="ChangeListManager">
+    <option name="SHOW_DIALOG" value="false" />
+  </component>
+  <component name="ChatSessionStateTemp">
+    <option name="chats">
+      <list>
+        <SerializedChat>
+          <option name="chatModelId" value="chat_mode" />
+          <option name="messages">
+            <list>
+              <SerializedChatMessage>
+                <option name="displayContent" value="Is 3 &lt; 5 &amp; why?&#10;Answer in one line." />
+                <option name="internalContent" value="ENVIRONMENT_TEXT Is 3 &lt; 5 &amp; why?" />
+                <option name="uid" value="m-1001" />
+              </SerializedChatMessage>
+              <SerializedChatMessage>
+                <option name="author" value="Assistant" />
+                <option name="displayContent" value="Yes: three is less than five." />
+                <option name="internalContent" value="Yes: three is less than five." />
+                <option name="uid" value="m-1002" />
+              </SerializedChatMessage>
+            </list>
+          </option>
+          <option name="modifiedAt" value="1796551260000" />
+          <option name="statisticInformation">
+            <ChatStatisticInformation>
+              <option name="sourceActionType" value="NEW_CHAT" />
+              <option name="timestamp" value="1796551200000" />
+            </ChatStatisticInformation>
+          </option>
+          <option name="title">
+            <SerializedChatTitle>
+              <option name="text" value="A small comparison" />
+            </SerializedChatTitle>
+          </option>
+          <option name="uid" value="jb-chat-1" />
+        </SerializedChat>
+        <SerializedChat>
+          <option name="chatModelId" value="agent_acp.registry.local-agent" />
+          <option name="messages">
+            <list>
+              <SerializedChatMessage>
+                <option name="displayContent" value="Why does the ledger import skip the last row?" />
+                <option name="uid" value="m-2001" />
+              </SerializedChatMessage>
+            </list>
+          </option>
+          <option name="modifiedAt" value="1796551490000" />
+          <option name="statisticInformation">
+            <ChatStatisticInformation>
+              <option name="timestamp" value="1796551400000" />
+            </ChatStatisticInformation>
+          </option>
+          <option name="title">
+            <SerializedChatTitle>
+              <option name="text" value="Ledger import drops a row" />
+            </SerializedChatTitle>
+          </option>
+          <option name="uid" value="jb-agent-1" />
+        </SerializedChat>
+        <SerializedChat>
+          <option name="chatModelId" value="agent_acp.registry.codex-acp" />
+          <option name="messages">
+            <list>
+              <SerializedChatMessage>
+                <option name="displayContent" value="SUBAGENT_PROMPT this chat is Codex's own" />
+                <option name="uid" value="m-3001" />
+              </SerializedChatMessage>
+            </list>
+          </option>
+          <option name="modifiedAt" value="1796551600000" />
+          <option name="uid" value="jb-codex-1" />
+        </SerializedChat>
+      </list>
+    </option>
+  </component>
+</project>

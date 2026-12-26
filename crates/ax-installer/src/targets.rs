@@ -1480,7 +1480,9 @@ fn install_copilot_cli_mcp(path: &Path) -> Result<CopilotMcpInstall, String> {
 }
 
 /// The Copilot CLI hook file: `turn-hook start` on `userPromptSubmitted` and
-/// `turn-hook end` on `agentStop` record every turn, and `read-guard --ide
+/// `turn-hook end` on `agentStop` record every turn, `context-hook
+/// preCompact` on `preCompact` notes which chat was compacted (the payload
+/// names no event, so the command does), and `read-guard --ide
 /// copilot-cli` on `preToolUse` points whole-file reads and symbol searches
 /// to the graph (F-030). When a hook of the user's own already records turns,
 /// only the read guard is written. Written only when it differs, so a second
@@ -1507,6 +1509,11 @@ fn install_copilot_cli_hooks(path: &Path) -> Result<Option<FileAction>, String> 
         hooks.insert(
             "agentStop".into(),
             serde_json::json!([entry("turn-hook end", 30)]),
+        );
+        // Only with the turns: the block a compacted chat gets is built from them.
+        hooks.insert(
+            "preCompact".into(),
+            serde_json::json!([entry("context-hook preCompact", 10)]),
         );
     }
     hooks.insert(
@@ -2473,6 +2480,9 @@ mod unparsable_config_tests {
             .unwrap()
             .ends_with("read-guard --ide copilot-cli"));
         assert!(v["hooks"]["userPromptSubmitted"].is_array());
+        // The payload of a compaction names no event: the command does.
+        let compact = v["hooks"]["preCompact"][0]["bash"].as_str().unwrap();
+        assert!(compact.ends_with("context-hook preCompact"), "{compact}");
         assert_eq!(install_copilot_cli_hooks(&path).unwrap(), None);
 
         // The user's own turn hook: only the guard is ours.
@@ -2487,6 +2497,7 @@ mod unparsable_config_tests {
         );
         let v: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert!(v["hooks"]["userPromptSubmitted"].is_null());
+        assert!(v["hooks"]["preCompact"].is_null());
         assert!(v["hooks"]["preToolUse"].is_array());
         let _ = fs::remove_dir_all(home);
     }

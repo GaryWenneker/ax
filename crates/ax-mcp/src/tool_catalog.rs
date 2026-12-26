@@ -513,6 +513,7 @@ pub const CATALOG: &[Entry] = &[
     internal("ax_durable"),
     internal("ax_expand"),
     internal("ax_stash"),
+    internal("ax_tool"),
     internal("ax_diagnostics"),
     internal("ax_answer"),
     internal("ax_neural_rank"),
@@ -539,6 +540,7 @@ pub fn registry() -> Vec<Value> {
         s::guard_tool(),
     ];
     tools.extend(s::extra_tools());
+    tools.push(crate::any_tool::definition());
     tools
 }
 

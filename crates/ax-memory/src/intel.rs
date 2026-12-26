@@ -1785,7 +1785,8 @@ fn one_line(text: &str, max: usize) -> String {
     clip(&text.split_whitespace().collect::<Vec<_>>().join(" "), max)
 }
 
-fn minute_of(ms: i64) -> String {
+/// `ms` as a local date and minute: `2026-12-24 15:40`.
+pub fn minute_of(ms: i64) -> String {
     chrono::DateTime::from_timestamp_millis(ms)
         .map(|t| {
             t.with_timezone(&chrono::Local)

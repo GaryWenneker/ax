@@ -3,13 +3,25 @@
 //! Default (unset): the turn contract (preflight/capture/policy) plus the whole
 //! **graph read surface**, so an agent that trusts `tools/list` can follow the
 //! `explore-before-grep` and `agent-workflow` rules without guessing at tool
-//! names. Heavy ops (index, sync-adjacent rebuilds, lsp, ship, diagnostics,
-//! policy re-index) stay opt-in: set `AX_MCP_TOOLS=all` for the full menu, or a
-//! comma-separated list of short names (`ship,lsp`) / full names (`ax_ship`).
+//! names, the memory tools, and `ax_tool`, which reaches every tool that is not
+//! listed. Heavy ops (index, sync-adjacent rebuilds, lsp, ship, diagnostics,
+//! policy re-index) and the reports in [`ON_REQUEST_TOOLS`] stay out of the
+//! list: set `AX_MCP_TOOLS=all` for the full menu, or a comma-separated list of
+//! short names (`ship,lsp`) / full names (`ax_ship`).
+//!
+//! `AX_MCP_TOOLS=lean` lists the same tools as the default, the eight longest
+//! in a short form (`lean_catalog`). It combines with names: `lean,ship`.
 //!
 //! Unlisted tools remain **callable** — `call_tool` is not filtered. The
-//! allowlist only controls discovery.
+//! allowlist only controls discovery. A client that only lets its model call a
+//! listed tool reaches them through `ax_tool` (`any_tool`).
+//!
+//! The setting is the client's. One daemon serves every MCP client of a
+//! project, so a client's stdio proxy tells the daemon its own value when it
+//! connects ([`client_announcement`]) and gets its own catalog, whichever
+//! client started the daemon.
 
+use serde_json::Value;
 use std::collections::HashSet;
 use std::sync::Mutex;
 
@@ -22,6 +34,8 @@ pub const MCP_TOOLS_ENV: &str = "AX_MCP_TOOLS";
 /// 2. **Graph read surface** — every query tool the CRITICAL policy rules tell
 ///    agents to prefer over `Grep`/`Read`. Hiding these is what pushed agents
 ///    into filesystem sweeps; see `docs/audits/2026-08-19-preflight-graph-only/`.
+///
+/// And `ax_tool`, the way to every tool that is not listed (`any_tool`).
 ///
 /// Nothing here writes to the repo. `ax_sync` is the one entry that mutates the
 /// index, and it is included because `prefer-mcp-ops` mandates it over
@@ -58,6 +72,17 @@ pub const CORE_TOOLS: &[&str] = &[
     "ax_artifact",
     "ax_expand",
     "ax_stash",
+    // Every tool that is not listed, by name
+    "ax_tool",
+];
+
+/// Reports that left the default catalog on 2026-12-24
+/// (`specs/2026-12-24-lessons-from-deja-vu`, phase 4): 4,051 characters of
+/// every turn's `tools/list` for tools an agent's turn rarely calls. They are
+/// callable by name, run through `ax_tool`, and are listed again by naming
+/// them in `AX_MCP_TOOLS` (`cost,neural_status`) or with `all`. The remote
+/// server lists them by grant, as before.
+pub const ON_REQUEST_TOOLS: &[&str] = &[
     "ax_cache_status",
     "ax_tool_economics",
     "ax_optimization_advice",
@@ -71,6 +96,9 @@ pub const CORE_TOOLS: &[&str] = &[
     "ax_neural_model_status",
     "ax_neural_benchmark",
 ];
+
+/// The `AX_MCP_TOOLS` value that asks for the lean catalog.
+pub const LEAN: &str = "lean";
 
 /// Every `ax_*` tool named by the shipped policy rules and IDE bootstrap text
 /// (`crates/ax-policy/templates/rules/`, `templates/skills/`, `src/ide_seed.rs`).
@@ -145,11 +173,50 @@ pub fn is_core_tool(name: &str) -> bool {
     CORE_TOOLS.contains(&name)
 }
 
-/// Parse `AX_MCP_TOOLS`. `None` = lean default (core only). `Some` with `"*"` = everything.
+/// Parse `AX_MCP_TOOLS`. `None` = the default (core only). `Some` with `"*"` =
+/// everything; with [`LEAN`] = the lean catalog (see [`is_lean`]).
 pub fn resolve_tool_allowlist() -> Option<HashSet<String>> {
+    resolve_tool_allowlist_from(tools_setting_from_env().as_deref())
+}
+
+/// `AX_MCP_TOOLS` as this process has it.
+pub fn tools_setting_from_env() -> Option<String> {
     let _guard = env_lock().lock().unwrap_or_else(|e| e.into_inner());
-    let raw = std::env::var(MCP_TOOLS_ENV).ok();
-    resolve_tool_allowlist_from(raw.as_deref())
+    std::env::var(MCP_TOOLS_ENV).ok()
+}
+
+/// The method of the line a stdio proxy sends the project daemon when it
+/// connects: the `AX_MCP_TOOLS` of its client. A notification, so a daemon
+/// that does not know it answers nothing.
+pub const CLIENT_METHOD: &str = "ax/client";
+
+/// The line itself, without the newline.
+pub fn client_announcement(tools: Option<&str>) -> String {
+    serde_json::json!({
+        "jsonrpc": "2.0",
+        "method": CLIENT_METHOD,
+        "params": { "tools": tools }
+    })
+    .to_string()
+}
+
+/// What an announcement says the client's `AX_MCP_TOOLS` is: `Some(None)` when
+/// the client did not set it, `None` when the message is no announcement.
+pub fn announced_tools(method: &str, params: Option<&Value>) -> Option<Option<String>> {
+    (method == CLIENT_METHOD).then(|| {
+        params
+            .and_then(|p| p.get("tools"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    })
+}
+
+/// The catalog of a remote caller: never the lean one. Its short forms point
+/// at `ax_tool`, which a remote server does not offer.
+pub fn without_lean(allowlist: Option<HashSet<String>>) -> Option<HashSet<String>> {
+    let mut set = allowlist?;
+    set.remove(LEAN);
+    (!set.is_empty()).then_some(set)
 }
 
 pub fn resolve_tool_allowlist_from(raw: Option<&str>) -> Option<HashSet<String>> {
@@ -171,6 +238,12 @@ pub fn resolve_tool_allowlist_from(raw: Option<&str>) -> Option<HashSet<String>>
 
 fn canonicalize_tool_token(token: &str) -> String {
     token.trim().trim_start_matches("ax_").to_ascii_lowercase()
+}
+
+/// Whether the allowlist asks for the lean catalog: `lean` is one of its
+/// values. `all` on its own lists every tool in full.
+pub fn is_lean(allowlist: &Option<HashSet<String>>) -> bool {
+    allowlist.as_ref().is_some_and(|set| set.contains(LEAN))
 }
 
 pub fn tool_allowed(name: &str, allowlist: &Option<HashSet<String>>) -> bool {
@@ -287,6 +360,93 @@ mod tests {
         let allow = resolve_tool_allowlist_from(Some("all"));
         assert!(tool_allowed("ax_search", &allow));
         assert!(tool_allowed("ax_ship", &allow));
+        for name in ON_REQUEST_TOOLS {
+            assert!(tool_allowed(name, &allow), "{name}");
+        }
+        assert!(!is_lean(&allow), "all lists every tool in full");
+    }
+
+    #[test]
+    fn the_reports_left_the_default_and_come_back_by_name() {
+        let default = resolve_tool_allowlist_from(None);
+        for name in ON_REQUEST_TOOLS {
+            assert!(
+                !tool_allowed(name, &default),
+                "{name} is listed on request, not by default"
+            );
+            assert!(
+                !CORE_TOOLS.contains(name) && !GATED_BY_DESIGN.contains(name),
+                "{name} is in one list only"
+            );
+        }
+        let unique: HashSet<&&str> = ON_REQUEST_TOOLS.iter().collect();
+        assert_eq!(unique.len(), ON_REQUEST_TOOLS.len());
+        // What reaches them from a client that only calls a listed tool.
+        assert!(tool_allowed("ax_tool", &default));
+        let named = resolve_tool_allowlist_from(Some("cost,ax_neural_status"));
+        assert!(tool_allowed("ax_cost", &named));
+        assert!(tool_allowed("ax_neural_status", &named));
+        assert!(!tool_allowed("ax_cache_status", &named));
+    }
+
+    #[test]
+    fn a_proxy_tells_the_daemon_what_its_client_set() {
+        for tools in [Some("lean"), Some("lean,ship"), Some("all"), None] {
+            let line = client_announcement(tools);
+            assert!(!line.contains('\n'), "one line: {line}");
+            let message: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(message["jsonrpc"], "2.0");
+            assert!(message.get("id").is_none(), "a notification: {line}");
+            let method = message["method"].as_str().unwrap();
+            assert_eq!(
+                announced_tools(method, message.get("params")),
+                Some(tools.map(str::to_owned))
+            );
+        }
+        // Any other message is no announcement, whatever its params say.
+        let params = serde_json::json!({"tools": "all"});
+        assert_eq!(announced_tools("tools/list", Some(&params)), None);
+        // An announcement without a value means the client set nothing.
+        assert_eq!(announced_tools(CLIENT_METHOD, None), Some(None));
+        let other = serde_json::json!({"tools": 3});
+        assert_eq!(announced_tools(CLIENT_METHOD, Some(&other)), Some(None));
+    }
+
+    #[test]
+    fn a_remote_caller_never_gets_the_lean_catalog() {
+        let lean = resolve_tool_allowlist_from(Some("lean"));
+        assert!(is_lean(&lean));
+        assert_eq!(without_lean(lean), None, "lean alone is the default");
+        let with_ship = without_lean(resolve_tool_allowlist_from(Some("lean,ship")));
+        assert!(!is_lean(&with_ship));
+        assert!(tool_allowed("ax_ship", &with_ship));
+        assert!(!tool_allowed("ax_lsp", &with_ship));
+        let all = without_lean(resolve_tool_allowlist_from(Some("all")));
+        assert!(tool_allowed("ax_ship", &all), "all stays all");
+        assert_eq!(without_lean(None), None);
+    }
+
+    #[test]
+    fn lean_lists_what_the_default_lists() {
+        let default = resolve_tool_allowlist_from(None);
+        assert!(!is_lean(&default));
+        for raw in ["lean", " Lean ", "LEAN"] {
+            let lean = resolve_tool_allowlist_from(Some(raw));
+            assert!(is_lean(&lean), "{raw:?}");
+            for name in CORE_TOOLS {
+                assert!(tool_allowed(name, &lean), "{name}");
+            }
+            for name in GATED_BY_DESIGN.iter().chain(ON_REQUEST_TOOLS) {
+                assert!(!tool_allowed(name, &lean), "{name} is not in the lean list");
+            }
+        }
+        // With names it is still lean, and lists those tools too.
+        let with_ship = resolve_tool_allowlist_from(Some("lean,ship"));
+        assert!(is_lean(&with_ship));
+        assert!(tool_allowed("ax_ship", &with_ship));
+        assert!(!tool_allowed("ax_lsp", &with_ship));
+        // A list of names alone is the default catalog plus those names.
+        assert!(!is_lean(&resolve_tool_allowlist_from(Some("ship,lsp"))));
     }
 
     #[test]
