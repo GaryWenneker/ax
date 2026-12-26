@@ -4,11 +4,11 @@ description: Bring the chats of every agent on this machine (Claude Code, Codex,
 triggers: ["import chats", "import my chats", "chat history import", "backfill history", "old chats", "missing chats", "codex chats", "cursor chats", "copilot chats", "gemini chats", "vscode chats"]
 tags: ["history", "import"]
 priority: 40
-seedVersion: 1
+seedVersion: 2
 ---
 # Import agent chats into ax History
 
-ax reads the chats each agent keeps on this machine and adds the requests and answers to History. Only conversation text is read: never the agent's settings, sign-in files, skills, rules, plans or memories. Importing again adds only new chats and turns; nothing is duplicated.
+ax reads the chats each agent keeps on this machine and adds the requests and answers to History. Only conversation text is read: never the agent's settings, sign-in files, skills, rules, plans or memories. One setting widens that for a project that asks: with `history.actions` set to `commands` or `edits` (off by default), ax also reads the shell commands and file edits of that project's Claude Code transcripts. Importing again adds only new chats and turns; nothing is duplicated.
 
 ## Steps
 

@@ -144,11 +144,13 @@ pub const POLICY_REFERENCED_TOOLS: &[&str] = &[
 /// These mutate the index, spawn language servers, or run the quality gate, so
 /// they are opt-in via `AX_MCP_TOOLS`. They stay callable by name.
 ///
-/// Known tension: `prefer-mcp-ops` (CRITICAL) tells agents to use `ax_index`,
-/// `ax_lsp`, `ax_ship`, and `ax_policy_index` instead of the shell, but an agent
-/// reading only `tools/list` will not see them. Documented in
-/// `site/src/content/docs/reference/mcp-server.md` — resolve by promoting them
-/// or by softening the rule, not by letting the two drift silently.
+/// `prefer-mcp-ops` (CRITICAL) tells agents to use `ax_index`, `ax_lsp`,
+/// `ax_ship`, and `ax_policy_index` instead of the shell, and an agent reading
+/// only `tools/list` does not see them. So the rule, and every other seeded
+/// text that names a tool outside the default list, says that such a tool runs
+/// through `ax_tool`: `tool_catalog`'s test
+/// `seeded_text_that_names_an_unlisted_tool_names_ax_tool` holds them to it.
+/// Documented in `site/src/content/docs/reference/mcp-server.md`.
 pub const GATED_BY_DESIGN: &[&str] = &[
     "ax_index",
     "ax_lsp",

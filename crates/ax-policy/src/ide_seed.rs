@@ -16,6 +16,11 @@ pub const WORKING_CONTEXT_SENTENCE: &str =
 pub const SESSION_ID_SENTENCE: &str =
     "Pass the `session` id from `<ax_chat>` to every ax call in this chat";
 
+/// How an agent reaches a tool that its client does not list. Every seeded
+/// surface that tells an agent to call such a tool carries it.
+pub const ANY_TOOL_SENTENCE: &str =
+    "A tool that is not in your tool list still runs: through `ax_tool` (`name`, `arguments`)";
+
 /// The memory procedure as a literal, so the instruction blocks below can
 /// embed it with `concat!` instead of repeating the text.
 macro_rules! memory_procedure {
@@ -129,7 +134,7 @@ Call `ax_preflight` exactly once per turn **before all other work** whenever the
 
 **Version freshness:** Call `ax_status` at session start. If the index is stale or a newer version exists, warn the user and suggest `ax upgrade` or re-index.
 
-**Tool reference:** `ax_explore`/`ax_search`/`ax_node` for code structure, `ax_impact`/`ax_callers`/`ax_callees` for change impact, `ax_affected` for test coverage, `ax_insights`/`ax_report` for whole-graph architecture, `ax_guard` before writes when CRITICAL rules exist, `ax_diagnostics` for IDE/linter correlation, `ax_policy_capture` for durable rules, `ax_context` for task context, **`ax_sync`** / **`ax_index({force:true})`** for re-index, **`ax_lsp`** for LSP status/enrich, **`ax_ship`** for quality-gate evaluate/ci, **`ax_policy_index`** to refresh rules from disk, **`ax_remember`/`ax_recall`** for memory (`triggers` / `--trigger`, `cue` / `--cue`, `depth=archive`, `action=confirm` / `--confirm`). Prefer these MCP tools over shelling out to the CLI when MCP is connected.
+**Tool reference:** `ax_explore`/`ax_search`/`ax_node` for code structure, `ax_impact`/`ax_callers`/`ax_callees` for change impact, `ax_affected` for test coverage, `ax_insights`/`ax_report` for whole-graph architecture, `ax_guard` before writes when CRITICAL rules exist, `ax_diagnostics` for IDE/linter correlation, `ax_policy_capture` for durable rules, `ax_context` for task context, **`ax_sync`** / **`ax_index({force:true})`** for re-index, **`ax_lsp`** for LSP status/enrich, **`ax_ship`** for quality-gate evaluate/ci, **`ax_policy_index`** to refresh rules from disk, **`ax_remember`/`ax_recall`** for memory (`triggers` / `--trigger`, `cue` / `--cue`, `depth=archive`, `action=confirm` / `--confirm`). Prefer these MCP tools over shelling out to the CLI when MCP is connected. A tool that is not in your tool list still runs: through `ax_tool` (`name`, `arguments`), or by its own name where your client allows that. `ax_tool({})` lists those tools.
 
 **CLI-only / MCP unavailable:** Prefer MCP when connected. When MCP is unavailable or the project is CLI-only, use CLI equivalents — do not skip the workflow: `ax preflight` (or `ax turn begin`), `ax explore` / `ax query` / `ax node`, `ax policy guard <path>`, `ax policy capture` / `ax policy skill`, `ax session` / `ax turn`, `ax sync`, `ax remember --trigger` / `ax recall --cue` / `ax history --depth archive` / `ax remember --confirm`. See `.agents/skills/ax-cli/SKILL.md` when present. Any MCP tool is `ax tool <name> --args '<json>'` (`ax tool --list`). Every CLI call joins a registered session (its id is in `<ax_chat session=…>`), so logging, sessions and turns fill as they do over MCP; keep one chat in one session with `--session <id>` or `AX_SESSION=<id>`, `ax preflight` also closes the previous turn, writing its memory, and opens the next; `ax turn finish --outcome-stdin` adds the outcome.
 
@@ -1358,6 +1363,40 @@ mod tests {
             ] {
                 assert!(body.contains(needle), "{name}: missing {needle:?}");
             }
+        }
+    }
+
+    /// The default tool list leaves out the ops tools (`ax_index`, `ax_lsp`,
+    /// `ax_ship`, `ax_policy_index`). A surface that tells an agent to call
+    /// one of them says how a tool outside the list is reached.
+    #[test]
+    fn a_surface_that_names_an_unlisted_tool_says_how_to_reach_it() {
+        let surfaces = [
+            ("cursor bootstrap", CURSOR_RULE_BODY),
+            ("claude bootstrap", CLAUDE_RULE_BODY),
+            ("continue bootstrap", CONTINUE_RULE_BODY),
+            ("cline rules", CLINE_RULE_BODY),
+            ("cline block", CLINE_INSTRUCTIONS_BLOCK),
+            ("agents block", AGENTS_INSTRUCTIONS_BLOCK),
+            (
+                "prefer-mcp-ops rule",
+                include_str!("../templates/rules/prefer-mcp-ops.mdc"),
+            ),
+            (
+                "startup skill",
+                include_str!("../templates/skills/startup/SKILL.md"),
+            ),
+        ];
+        for (name, body) in surfaces {
+            assert!(body.contains("ax_ship"), "{name}: names no ops tool");
+            assert!(
+                body.contains(ANY_TOOL_SENTENCE),
+                "{name}: missing {ANY_TOOL_SENTENCE:?}"
+            );
+            assert!(
+                body.contains("`ax_tool({})`"),
+                "{name}: does not say how to list them"
+            );
         }
     }
 

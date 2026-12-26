@@ -1797,6 +1797,17 @@ check has a status of its own only when it ends its shell call: not piped into a
 not in the background, not before a `;`. Run a check alone, or after `set -o pipefail` when you \
 cut its output: `set -o pipefail; cargo test 2>&1 | tail -20`.";
 
+/// What a new chat can ask of the kept commands, so it asks before it guesses.
+const ASK_COMMANDS: &str = "Ask what was kept before you guess how a tool is run here or work \
+out a failure again: `ax how <tool>` lists that tool's command lines with how often each passed \
+and failed, and `ax fix <error text>` shows kept failures that read like it, each with the run of \
+the same check that passed next. Over MCP: `ax_intel` actions `how` and `fix`, through `ax_tool` \
+where your client does not list `ax_intel`.";
+
+/// The same for the edits, in a project that keeps those too.
+const ASK_EDITS: &str = "`ax restore <path>` (`ax_intel` action `restore`) shows the text agents \
+replaced in a file in the last 30 days; it prints and never writes.";
+
 const HINTS_FILE: &str = "check-hints.json";
 /// Chats whose last reminder is remembered.
 const MAX_HINT_CHATS: usize = 200;
@@ -1814,13 +1825,21 @@ pub fn unsure_check<'a>(all: &'a [Command], session: &str) -> Option<&'a Command
 /// The line about exit status for the prompt of `session`, when the project
 /// keeps commands: once when the chat starts, and once after each check of it
 /// that left no status of its own. `None` otherwise, so a chat whose checks
-/// can be told apart hears nothing more.
+/// can be told apart hears nothing more. A new chat is also told what it can
+/// ask of what the project keeps: no seeded rule says so, because a project
+/// that keeps nothing has no use for it.
 pub fn chat_hint(root: &Path, session: &str, new_chat: bool) -> Option<String> {
-    if session.is_empty() || mode(root) == Mode::Off {
+    let kept = mode(root);
+    if session.is_empty() || kept == Mode::Off {
         return None;
     }
     if new_chat {
-        return Some(OWN_STATUS.to_string());
+        let mut text = format!("{OWN_STATUS} {ASK_COMMANDS}");
+        if kept == Mode::Edits {
+            text.push(' ');
+            text.push_str(ASK_EDITS);
+        }
+        return Some(text);
     }
     let recent: Vec<Command> = read_lines(&file(root, COMMANDS_FILE), Some(HINT_TAIL_BYTES));
     let check = unsure_check(&recent, session)?;
@@ -2554,6 +2573,16 @@ mod tests {
         let root = dir.path();
         let first = chat_hint(root, "s1", true).unwrap();
         assert!(first.contains("set -o pipefail"), "{first}");
+        // It is told what it can ask of what is kept: commands here, no edits.
+        assert!(first.contains("`ax how <tool>`"), "{first}");
+        assert!(first.contains("`ax fix <error text>`"), "{first}");
+        assert!(first.contains("`ax_tool`"), "{first}");
+        assert!(!first.contains("ax restore"), "{first}");
+        let edits = project("edits");
+        let both = chat_hint(edits.path(), "s1", true).unwrap();
+        assert!(both.contains("`ax how <tool>`"), "{both}");
+        assert!(both.contains("`ax restore <path>`"), "{both}");
+        assert!(both.contains("never writes"), "{both}");
         // Nothing more while its checks can be told apart.
         assert_eq!(chat_hint(root, "s1", false), None);
         keep(root, command("a#0", 1_000, "cargo test", Status::Passed));

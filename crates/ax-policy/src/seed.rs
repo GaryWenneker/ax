@@ -1674,6 +1674,39 @@ mod tests {
             .unwrap()
     }
 
+    /// A seeded file is replaced only for a higher `seedVersion`. The files
+    /// below changed with the tools and agents of December 2026; without
+    /// the raise, a project that has them keeps the old text.
+    #[test]
+    fn the_december_text_changes_raise_their_seed_version() {
+        let body = |rel: &str| {
+            TEMPLATES
+                .iter()
+                .find(|t| t.rel == rel)
+                .map(|t| t.body)
+                .unwrap_or_else(|| panic!("{rel} is a seeded template"))
+        };
+        let chats = body("skills/import-chats/SKILL.md");
+        assert!(chats.contains("`opencode`") && chats.contains("`jetbrains`"));
+        assert!(chats.contains("history.actions"), "{chats}");
+        assert!(
+            seed_version(chats) >= 2,
+            "the new agents must bump seedVersion"
+        );
+        let ops = body("rules/prefer-mcp-ops.mdc");
+        assert!(ops.contains(crate::ANY_TOOL_SENTENCE), "{ops}");
+        assert!(
+            seed_version(ops) >= 8,
+            "the ax_tool rule must bump seedVersion"
+        );
+        let startup = body("skills/startup/SKILL.md");
+        assert!(startup.contains(crate::ANY_TOOL_SENTENCE), "{startup}");
+        assert!(
+            seed_version(startup) >= 12,
+            "the ax_tool sentence must bump seedVersion"
+        );
+    }
+
     #[test]
     fn old_coder_rule_requires_the_review_loop() {
         let rule = old_coder_rule();
