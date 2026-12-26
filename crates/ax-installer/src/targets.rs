@@ -897,32 +897,43 @@ fn install_codex_mcp(_project_root: &Path) -> Result<TargetReport, String> {
     let dir = home_dir()?.join(".codex");
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join("config.toml");
-    let content = if path.exists() {
-        fs::read_to_string(&path).unwrap_or_default()
-    } else {
-        String::new()
-    };
-    let block = codex_ax_block(&ax_bin());
-    let out = replace_toml_section(&content, "[mcp_servers.ax]", &block);
-    let action = write_text_action(&path, &out)?;
+    let action = codex_config_with_ax(&path)?;
     report.push_file(path, action);
     install_read_guard(&mut report, dir.join("hooks.json"), GuardIde::Codex);
     report.note("Codex skips new hooks until trusted: run /hooks once in Codex to approve the ax read-guard hook.");
     Ok(report)
 }
 
+/// Puts ax's `[mcp_servers.ax]` section into Codex's `config.toml`. The rest
+/// of the file is the owner's and stays as it is; a file that cannot be read
+/// is an error, never an empty file to start from.
+fn codex_config_with_ax(path: &Path) -> Result<FileAction, String> {
+    let content = read_text_for_edit(path)?;
+    let block = codex_ax_block(&ax_bin());
+    let out = replace_toml_section(&content, "[mcp_servers.ax]", &block);
+    write_text_action(path, &out)
+}
+
 fn uninstall_codex_mcp() -> Result<TargetReport, String> {
     let mut report = TargetReport::new("codex", display_name("codex"));
     uninstall_read_guard(&mut report, home_dir()?.join(".codex").join("hooks.json"));
     let path = home_dir()?.join(".codex").join("config.toml");
-    if !path.exists()
-        || !fs::read_to_string(&path)
-            .unwrap_or_default()
-            .contains("[mcp_servers.ax]")
-    {
-        return Ok(report);
+    if let Some(action) = codex_config_without_ax(&path)? {
+        report.push_file(path, action);
     }
-    let content = fs::read_to_string(&path).unwrap_or_default();
+    Ok(report)
+}
+
+/// Takes ax's section out of Codex's `config.toml`. `None` when the file is
+/// missing, cannot be read, or has no such section: it is not written then.
+fn codex_config_without_ax(path: &Path) -> Result<Option<FileAction>, String> {
+    // Read once: what is written back comes from the text that was checked.
+    let Ok(content) = crate::whole_file::read_whole(path) else {
+        return Ok(None);
+    };
+    if !content.contains("[mcp_servers.ax]") {
+        return Ok(None);
+    }
     let lines: Vec<&str> = content.lines().collect();
     let mut out = Vec::new();
     let mut skip = false;
@@ -941,11 +952,10 @@ fn uninstall_codex_mcp() -> Result<TargetReport, String> {
         out.push(line);
     }
     let new_content = out.join("\n") + "\n";
-    let action = write_text_action(&path, &new_content)?;
-    report.push_file(path, action);
-    Ok(report)
+    write_text_action(path, &new_content).map(Some)
 }
 
+/// Writes a text config in one step (see [`crate::whole_file`]).
 fn write_text_action(path: &Path, content: &str) -> Result<FileAction, String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -957,7 +967,8 @@ fn write_text_action(path: &Path, content: &str) -> Result<FileAction, String> {
             return Ok(FileAction::Unchanged);
         }
     }
-    fs::write(path, content).map_err(|e| e.to_string())?;
+    crate::whole_file::write_whole(path, content.as_bytes())
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     Ok(if existed {
         FileAction::Updated
     } else {
@@ -1842,7 +1853,7 @@ fn uninstall_hermes_mcp() -> Result<TargetReport, String> {
 /// The text of a config file about to be edited; missing is empty, any other
 /// read error is reported so the file is not replaced.
 fn read_text_for_edit(path: &Path) -> Result<String, String> {
-    match fs::read_to_string(path) {
+    match crate::whole_file::read_whole(path) {
         Ok(c) => Ok(c),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
         Err(e) => Err(format!(
@@ -1869,13 +1880,14 @@ fn install_zed_task(report: &mut TargetReport) -> Result<(), String> {
         return Ok(());
     }
     let path = zed_tasks_path()?;
-    let existing = fs::read_to_string(&path).ok();
     let url = format!("http://127.0.0.1:{}", DEFAULT_WEB_PORT);
-    let next = command_center::zed_tasks_with_ax(
-        existing.as_deref(),
-        &command_center::open_url_command(&url),
-    );
-    report.push_file(path.clone(), write_text_action(&path, &next)?);
+    match zed_tasks_file_with_ax(&path, &command_center::open_url_command(&url)) {
+        Ok(action) => report.push_file(path.clone(), action),
+        Err(e) => {
+            report.note(format!("Command Center task not added: {e}"));
+            return Ok(());
+        }
+    }
     report.note(format!(
         "Command Center: run the task \"{}\" (task: spawn).",
         command_center::ZED_TASK_LABEL
@@ -1883,12 +1895,20 @@ fn install_zed_task(report: &mut TargetReport) -> Result<(), String> {
     Ok(())
 }
 
+/// Adds the ax task to Zed's `tasks.json`. The other tasks are the owner's; a
+/// file that cannot be read is an error, never an empty file to start from.
+fn zed_tasks_file_with_ax(path: &Path, open_command: &str) -> Result<FileAction, String> {
+    let existing = read_text_for_edit(path)?;
+    let next = command_center::zed_tasks_with_ax(Some(&existing), open_command);
+    write_text_action(path, &next)
+}
+
 fn uninstall_zed_task(report: &mut TargetReport) -> Result<(), String> {
     if command_center::panels_disabled() {
         return Ok(());
     }
     let path = zed_tasks_path()?;
-    let Ok(existing) = fs::read_to_string(&path) else {
+    let Ok(existing) = crate::whole_file::read_whole(&path) else {
         return Ok(());
     };
     if let Some(next) = command_center::zed_tasks_without_ax(&existing) {
@@ -1988,6 +2008,129 @@ mod mcp_path_tests {
                 Some(PROCESS_CWD)
             );
         }
+    }
+
+    #[test]
+    fn codex_config_gets_the_ax_section_and_loses_it_around_the_owners_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".codex").join("config.toml");
+        assert_eq!(codex_config_without_ax(&path).unwrap(), None);
+        assert_eq!(codex_config_with_ax(&path).unwrap(), FileAction::Created);
+        assert_eq!(codex_config_with_ax(&path).unwrap(), FileAction::Unchanged);
+
+        let theirs = "model = \"o3\"\n\n[mcp_servers.other]\ncommand = \"x\"\n";
+        fs::write(&path, theirs).unwrap();
+        assert_eq!(codex_config_with_ax(&path).unwrap(), FileAction::Updated);
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with(theirs), "{text}");
+        assert!(text.contains("[mcp_servers.ax]\ncommand = "), "{text}");
+        toml::from_str::<toml::Table>(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+
+        assert_eq!(
+            codex_config_without_ax(&path).unwrap(),
+            Some(FileAction::Updated)
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), theirs);
+        assert_eq!(codex_config_without_ax(&path).unwrap(), None);
+    }
+
+    /// Two `ax init` at once: while one wrote Codex's config, the other read
+    /// it empty or cut short and wrote ax's section alone. The owner's own
+    /// settings in the file were gone.
+    #[cfg(unix)]
+    #[test]
+    fn two_installs_at_once_keep_a_text_config_whole_and_its_other_lines() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let theirs = format!("model = \"{}\"\n", "x".repeat(64 * 1024));
+        fs::write(&path, &theirs).unwrap();
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let writers: Vec<_> = (0..2)
+                .map(|_| {
+                    scope.spawn(|| {
+                        for _ in 0..200 {
+                            codex_config_with_ax(&path).unwrap();
+                            codex_config_without_ax(&path).unwrap();
+                        }
+                    })
+                })
+                .collect();
+            let reader = scope.spawn(|| {
+                let mut reads = 0u32;
+                while !done.load(Ordering::Relaxed) {
+                    let raw = fs::read_to_string(&path).unwrap();
+                    assert!(
+                        raw.starts_with(&theirs),
+                        "read {reads} of {} bytes lost the owner's line",
+                        raw.len()
+                    );
+                    reads += 1;
+                }
+            });
+            let written: Vec<_> = writers.into_iter().map(|w| w.join()).collect();
+            done.store(true, Ordering::Relaxed);
+            reader.join().expect("a read saw a file that was not whole");
+            for result in written {
+                result.expect("an install failed");
+            }
+        });
+        assert!(fs::read_to_string(&path).unwrap().starts_with(&theirs));
+    }
+
+    /// A read that fails is not an empty file. A Codex config with one byte
+    /// that is not UTF-8 was replaced by ax's section alone, and Zed's tasks
+    /// by the ax task alone.
+    #[test]
+    fn a_text_config_that_cannot_be_read_is_left_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        // "café" in Latin-1: the last byte is not UTF-8.
+        let theirs: &[u8] = b"# caf\xe9\nmodel = \"o3\"\n";
+
+        let codex = dir.path().join("config.toml");
+        fs::write(&codex, theirs).unwrap();
+        let err = codex_config_with_ax(&codex).unwrap_err();
+        assert!(err.contains("left unchanged"), "{err}");
+        assert_eq!(fs::read(&codex).unwrap(), theirs);
+        assert_eq!(codex_config_without_ax(&codex).unwrap(), None);
+        assert_eq!(fs::read(&codex).unwrap(), theirs);
+
+        let tasks = dir.path().join("tasks.json");
+        fs::write(&tasks, theirs).unwrap();
+        let err = zed_tasks_file_with_ax(&tasks, "open http://127.0.0.1:7070").unwrap_err();
+        assert!(err.contains("left unchanged"), "{err}");
+        assert_eq!(fs::read(&tasks).unwrap(), theirs);
+    }
+
+    #[test]
+    fn zed_tasks_get_the_ax_task_beside_the_owners_tasks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("zed").join("tasks.json");
+        let open = "open http://127.0.0.1:7070";
+        assert_eq!(
+            zed_tasks_file_with_ax(&path, open).unwrap(),
+            FileAction::Created
+        );
+        assert_eq!(
+            zed_tasks_file_with_ax(&path, open).unwrap(),
+            FileAction::Unchanged
+        );
+
+        let theirs = "[\n  { \"label\": \"mine\", \"command\": \"make\" }\n]\n";
+        fs::write(&path, theirs).unwrap();
+        assert_eq!(
+            zed_tasks_file_with_ax(&path, open).unwrap(),
+            FileAction::Updated
+        );
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"label\": \"mine\""), "{text}");
+        assert!(command_center::zed_has_ax_task(&text), "{text}");
+        assert_eq!(
+            command_center::zed_tasks_without_ax(&text).as_deref(),
+            Some(theirs)
+        );
     }
 
     #[test]

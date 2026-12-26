@@ -261,7 +261,7 @@ pub fn uninstall_turn_hooks_file(path: &Path) -> Result<Option<FileAction>, Stri
 
 /// Missing file → `{}`; unreadable or invalid JSON → error (the file is left alone).
 fn read_strict(path: &Path) -> Result<Value, String> {
-    match fs::read_to_string(path) {
+    match crate::whole_file::read_whole(path) {
         Ok(raw) if raw.trim().is_empty() => Ok(json!({})),
         Ok(raw) => serde_json::from_str(&raw)
             .map_err(|e| format!("{} is not valid JSON ({e}); left unchanged", path.display())),
@@ -278,7 +278,10 @@ fn write(path: &Path, before: &Value, after: &Value, existed: bool) -> Result<Fi
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let body = serde_json::to_string_pretty(after).map_err(|e| e.to_string())?;
-    fs::write(path, body).map_err(|e| e.to_string())?;
+    // In one step: another `ax init` that reads this file meanwhile sees the
+    // old content or the new, never an empty or half-written file.
+    crate::whole_file::write_whole(path, body.as_bytes())
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     Ok(if existed {
         FileAction::Updated
     } else {
@@ -527,6 +530,49 @@ mod tests {
         );
         assert_eq!(uninstall_file(&path).unwrap(), Some(FileAction::Updated));
         assert_eq!(uninstall_file(&path).unwrap(), None);
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// Two `ax init` at once: while one wrote the read guard, the other read
+    /// the settings empty or cut short. It then failed on them, or wrote the
+    /// guard alone, and every other key of the file was gone.
+    #[cfg(unix)]
+    #[test]
+    fn two_installs_at_once_keep_the_file_whole_and_its_other_keys() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let path = temp_file("two-at-once");
+        let theirs = "x".repeat(64 * 1024);
+        fs::write(&path, serde_json::json!({ "model": theirs }).to_string()).unwrap();
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let writers: Vec<_> = (0..2)
+                .map(|_| {
+                    scope.spawn(|| {
+                        for _ in 0..200 {
+                            install_file(&path, GuardIde::Claude, BIN).unwrap();
+                            uninstall_file(&path).unwrap();
+                        }
+                    })
+                })
+                .collect();
+            let reader = scope.spawn(|| {
+                let mut reads = 0u32;
+                while !done.load(Ordering::Relaxed) {
+                    let raw = fs::read_to_string(&path).unwrap();
+                    let seen: Value = serde_json::from_str(&raw)
+                        .unwrap_or_else(|e| panic!("read {reads} of {} bytes: {e}", raw.len()));
+                    assert!(seen["model"] == theirs.as_str(), "read {reads} lost a key");
+                    reads += 1;
+                }
+            });
+            let written: Vec<_> = writers.into_iter().map(|w| w.join()).collect();
+            done.store(true, Ordering::Relaxed);
+            reader.join().expect("a read saw a file that was not whole");
+            for result in written {
+                result.expect("an install read a file that was not whole");
+            }
+        });
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 
