@@ -8,11 +8,14 @@
 //! service paths are not covered by this file (SPEC-12 V5).
 #![cfg(unix)]
 
+mod common;
+
 use ax_orchestrator::exec::{ContextProvider, Enforced, ShellRuntime};
 use ax_orchestrator::runs::{self, NewRun, RunState};
 use ax_orchestrator::schedule::{self, Schedule};
 use ax_orchestrator::service::{self, ServiceOptions, ServiceState, Supervisor};
 use ax_orchestrator::{AgentDefinition, ModuleSource, ModuleStatus, Registry, Scope};
+use common::alive;
 use serde_json::json;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::SqlitePool;
@@ -156,20 +159,6 @@ async fn until<F: Fn() -> Fut, Fut: std::future::Future<Output = bool>>(what: &s
 
 fn running(health: &service::Health) -> bool {
     matches!(health.service, ServiceState::Running { .. })
-}
-
-/// A live (not defunct) process with this marker in its command line exists.
-/// `pgrep -f` also matches an unreaped leader the test itself started, so
-/// `ps` is read and zombies are skipped.
-fn alive(marker: &str) -> bool {
-    let out = std::process::Command::new("ps")
-        .args(["-eo", "stat=,args="])
-        .output()
-        .unwrap();
-    String::from_utf8_lossy(&out.stdout).lines().any(|line| {
-        let line = line.trim_start();
-        !line.starts_with('Z') && line.contains(marker)
-    })
 }
 
 // ---------------------------------------------------------------------------

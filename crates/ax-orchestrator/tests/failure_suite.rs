@@ -18,11 +18,14 @@
 //! | `f10` | the service lease is lost to another host |
 //! | `f11` | the kill switch |
 
+mod common;
+
 use ax_orchestrator::exec::{self, Enforced, ExecOptions, ShellRuntime};
 use ax_orchestrator::runs::{self, Fence, NewRun, Outcome, RunState};
 use ax_orchestrator::schedule::{self, Schedule};
 use ax_orchestrator::service::{self, ServiceOptions, ServiceState, Supervisor};
 use ax_orchestrator::{health, AgentDefinition, ModuleStatus, Registry, Scope};
+use common::{asleep, command_lines};
 use serde_json::json;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::SqlitePool;
@@ -174,18 +177,6 @@ fn running(health: &service::Health) -> bool {
     matches!(health.service, ServiceState::Running { .. })
 }
 
-/// A live (not defunct) process with this marker in its command line.
-fn alive(marker: &str) -> bool {
-    let out = std::process::Command::new("ps")
-        .args(["-eo", "stat=,args="])
-        .output()
-        .unwrap();
-    String::from_utf8_lossy(&out.stdout).lines().any(|line| {
-        let line = line.trim_start();
-        !line.starts_with('Z') && line.contains(marker)
-    })
-}
-
 async fn last_message(pool: &SqlitePool, id: &str) -> String {
     runs::events(pool, id)
         .await
@@ -204,11 +195,20 @@ async fn last_message(pool: &SqlitePool, id: &str) -> String {
 async fn f01_a_host_killed_mid_run_leaves_unknown_outcome_and_runs_nothing_again() {
     let f = Fixture::new().await;
     let id = f.queue().await.id;
-    let first = Supervisor::start(f.registry(), f.service_options("first", "sleep 41.0111"));
+    let m = format!(
+        "41.0111{}",
+        std::env::var("AX_PROBE_MARKER").unwrap_or_default()
+    );
+    let first = Supervisor::start(
+        f.registry(),
+        f.service_options("first", &format!("sleep {m}")),
+    );
     until("running", || async {
         f.state(&id).await == RunState::Running
     })
     .await;
+    eprintln!("PROBE at_running {}", command_lines(&m).len());
+    until("the runtime up", || async { asleep(&m) }).await;
     // The kill: the supervisor is dropped, nothing is stopped properly.
     drop(first);
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -224,7 +224,25 @@ async fn f01_a_host_killed_mid_run_leaves_unknown_outcome_and_runs_nothing_again
         1,
         "no rerun"
     );
-    assert!(!alive("sleep 41.0111"), "the killed host's process is gone");
+    let looked = Instant::now();
+    let strict = command_lines(&m);
+    eprintln!("PROBE strict_left={}", strict.len());
+    while !command_lines(&m).is_empty() && looked.elapsed() < Duration::from_secs(5) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    eprintln!(
+        "PROBE gone_after_ms={}",
+        if strict.is_empty() {
+            0
+        } else {
+            looked.elapsed().as_millis()
+        }
+    );
+    assert_eq!(
+        strict,
+        Vec::<String>::new(),
+        "the killed host's processes are gone"
+    );
     next.stop().await;
 }
 
@@ -658,11 +676,20 @@ async fn f10_a_lost_service_lease_makes_the_old_leader_stand_by() {
 async fn f11_the_kill_switch_stops_runs_and_says_why() {
     let f = Fixture::new().await;
     let id = f.queue().await.id;
-    let host = Supervisor::start(f.registry(), f.service_options("host", "sleep 42.0111"));
+    let m = format!(
+        "42.0111{}",
+        std::env::var("AX_PROBE_MARKER").unwrap_or_default()
+    );
+    let host = Supervisor::start(
+        f.registry(),
+        f.service_options("host", &format!("sleep {m}")),
+    );
     until("running", || async {
         f.state(&id).await == RunState::Running
     })
     .await;
+    eprintln!("PROBE at_running {}", command_lines(&m).len());
+    until("the runtime up", || async { asleep(&m) }).await;
     runs::set_kill_switch(&f.pool, true, "gary").await.unwrap();
     until("stopped", || async { f.state(&id).await.is_finished() }).await;
     assert_eq!(f.state(&id).await, RunState::Cancelled);
@@ -702,6 +729,24 @@ async fn f11_the_kill_switch_stops_runs_and_says_why() {
         "{:?}",
         read.blockers
     );
-    assert!(!alive("sleep 42.0111"));
+    let looked = Instant::now();
+    let strict = command_lines(&m);
+    eprintln!("PROBE strict_left={}", strict.len());
+    while !command_lines(&m).is_empty() && looked.elapsed() < Duration::from_secs(5) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    eprintln!(
+        "PROBE gone_after_ms={}",
+        if strict.is_empty() {
+            0
+        } else {
+            looked.elapsed().as_millis()
+        }
+    );
+    assert_eq!(
+        strict,
+        Vec::<String>::new(),
+        "the stopped run's processes are gone"
+    );
     host.stop().await;
 }

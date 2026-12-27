@@ -608,9 +608,12 @@ impl Group {
             pid: child.id(),
             // Named after the run, so a command can tell it is inside it.
             #[cfg(windows)]
-            job: child.raw_handle().and_then(|handle| {
-                ax_utils::group::KillOnCloseJob::assign(handle, Some(&job_name(run_id))).ok()
-            }),
+            job: child
+                .raw_handle()
+                .filter(|_| std::env::var_os("AX_PROBE_NO_JOB").is_none())
+                .and_then(|handle| {
+                    ax_utils::group::KillOnCloseJob::assign(handle, Some(&job_name(run_id))).ok()
+                }),
             stopped: false,
         }
     }
@@ -1292,7 +1295,11 @@ async fn execute_claimed(
     // The run has ended: whatever it left in its process group goes too, so a
     // background process cannot keep the run's output open forever.
     group.stop(&mut child, options.kill_grace).await;
-    let collect = Duration::from_secs(10);
+    let collect = if std::env::var_os("AX_PROBE_NO_JOB").is_some() {
+        Duration::from_millis(1)
+    } else {
+        Duration::from_secs(10)
+    };
     let output = tokio::time::timeout(collect, stdout)
         .await
         .ok()

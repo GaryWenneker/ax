@@ -7,11 +7,14 @@
 //! process gone without stopping anything) are covered. The runtime is a
 //! shell script; no paid runtime runs.
 
+mod common;
+
 use ax_orchestrator::exec::{Enforced, ShellRuntime};
 use ax_orchestrator::runs::{self, RunState};
 use ax_orchestrator::service::{ServiceOptions, Supervisor};
 use ax_orchestrator::workflow::{self, Workflow, WorkflowRun};
 use ax_orchestrator::{AgentDefinition, ModuleStatus, Registry, Scope};
+use common::alive;
 use serde_json::{json, Value};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::SqlitePool;
@@ -168,41 +171,6 @@ async fn until<F: Fn() -> Fut, Fut: std::future::Future<Output = bool>>(what: &s
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     panic!("timed out waiting for {what}");
-}
-
-/// A live (not defunct) process with this marker in its command line.
-#[cfg(unix)]
-fn alive(marker: &str) -> bool {
-    let out = std::process::Command::new("ps")
-        .args(["-eo", "stat=,args="])
-        .output()
-        .unwrap();
-    String::from_utf8_lossy(&out.stdout).lines().any(|line| {
-        let line = line.trim_start();
-        !line.starts_with('Z') && line.contains(marker)
-    })
-}
-
-/// A process with this marker in its command line. Windows has no `ps` that
-/// takes `-eo`, so the command lines are read in this process: about 10 ms a
-/// look on a CI runner. Asking WMI for them through PowerShell took 0.4 to 1 s
-/// a look there, and 1.5 to 4.7 s beside four busy processes, while a wait
-/// allows 30 s in all (the CI log: "timed out waiting for the runtime up").
-#[cfg(windows)]
-fn alive(marker: &str) -> bool {
-    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-    let mut system = System::new().unwrap();
-    system.refresh_processes_specifics(
-        ProcessesToUpdate::All,
-        true,
-        ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
-    );
-    system.processes().values().any(|process| {
-        process
-            .cmd()
-            .iter()
-            .any(|part| part.to_string_lossy().contains(marker))
-    })
 }
 
 #[derive(Clone, Copy, PartialEq)]
