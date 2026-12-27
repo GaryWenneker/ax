@@ -55,7 +55,6 @@ impl Fixture {
         let pool = open(dir.path().join("ax.db")).await;
         let global = open(dir.path().join("global.db")).await;
         let f = Self { dir, pool, global };
-        let _ = PROBE_POOL.set(f.pool.clone());
         let registry = f.registry();
         // `steady` has no retries of its own; `patient` allows one, so a node
         // may ask for one (a node narrows its agent, never widens it).
@@ -98,7 +97,7 @@ impl Fixture {
             enforced: Enforced::default(),
         }));
         options.exec.poll = Duration::from_millis(50);
-        options.exec.lease = Duration::from_millis(probe_lease());
+        options.exec.lease = Duration::from_millis(900);
         options.exec.kill_grace = Duration::from_millis(300);
         options.exec.worktrees = false;
         options
@@ -163,33 +162,6 @@ fn live(run: &WorkflowRun, id: &str) -> String {
         .unwrap()
 }
 
-static PROBE_POOL: std::sync::OnceLock<SqlitePool> = std::sync::OnceLock::new();
-
-fn probe_lease() -> u64 {
-    std::env::var("AX_PROBE_LEASE_MS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(2700)
-}
-
-async fn probe_dump(why: &str) {
-    eprintln!("PROBE dump: {why}");
-    let Some(pool) = PROBE_POOL.get() else {
-        return;
-    };
-    for run in runs::list_runs(pool, None, None, 20).await.unwrap() {
-        let mut line = format!("PROBE run {} {:?}:", run.id, run.state);
-        let mut first = 0;
-        for event in runs::events(pool, &run.id).await.unwrap() {
-            if first == 0 {
-                first = event.at;
-            }
-            line += &format!(" +{}ms {} ({});", event.at - first, event.to, event.message);
-        }
-        eprintln!("{line}");
-    }
-}
-
 async fn until<F: Fn() -> Fut, Fut: std::future::Future<Output = bool>>(what: &str, f: F) {
     let deadline = Instant::now() + Duration::from_secs(30);
     while Instant::now() < deadline {
@@ -198,7 +170,6 @@ async fn until<F: Fn() -> Fut, Fut: std::future::Future<Output = bool>>(what: &s
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    probe_dump(what).await;
     panic!("timed out waiting for {what}");
 }
 
@@ -248,9 +219,6 @@ async fn a_graceful_restart_retries_the_running_node_and_the_approval_still_wait
     f.save("patient", Some(1)).await;
     let (id, cut, second) = stop_mid_workflow(&f, Stop::Graceful, "36.101").await;
     let ended = runs::get_run(&f.pool, &cut).await.unwrap().state;
-    if ended != RunState::UnknownOutcome {
-        probe_dump("the cut-off run").await;
-    }
     assert_eq!(
         ended,
         RunState::UnknownOutcome,

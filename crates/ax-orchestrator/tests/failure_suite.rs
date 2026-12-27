@@ -149,8 +149,8 @@ impl Fixture {
         options.exec.poll = Duration::from_millis(50);
         // The lease is renewed every third of it, so a renewal that lands two
         // thirds of a lease late loses the run ("the worker's lease expired").
-        // With a 900 ms lease that failed f08 in 6 of 82 runs on a Windows
-        // runner and f11 in 5 of 317; with this one, none of 81 and 315.
+        // On a Windows runner f08 failed in 6 of 82 runs with a 900 ms lease
+        // and f11 in 5 of 317; with this one, in none of 81 and 315.
         options.exec.lease = Duration::from_millis(2700);
         options.exec.kill_grace = Duration::from_millis(300);
         options.exec.worktrees = false;

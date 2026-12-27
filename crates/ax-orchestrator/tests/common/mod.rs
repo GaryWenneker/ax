@@ -60,9 +60,12 @@ pub fn alive(marker: &str) -> bool {
     !command_lines(marker).is_empty()
 }
 
-/// The `sleep` of a run's script is up, not only the shell that starts it. On
-/// Windows such a run is three processes (`sh`, `bash`, `sleep`), and only a
-/// stop that comes after the last one shows that it ends all of them.
+/// The `sleep` of a run's script is up, not only the shell that starts it.
+///
+/// Wait for this before a stop. A run is `running` before its process starts,
+/// and on Windows it is three processes (`sh`, `bash`, `sleep`): on a CI
+/// runner the last one was never up yet at that moment (0 of 168 runs), so a
+/// stop right then does not show that all three are ended.
 pub fn asleep(marker: &str) -> bool {
     command_lines(marker)
         .iter()
