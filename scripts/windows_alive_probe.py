@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""EXPERIMENT, not for main: are f01, f11 and f08 as reliable as on main?
+"""EXPERIMENT, not for main: do the restart tests lose their run's lease as well?
 
-Runs main's version of the tests, the new one, and the new one with a longer
-run lease, in turns on the same machine, four at a time as the CI job does.
+Runs them with main's 900 ms lease and with 2,700 ms, in turns on the same
+machine, four at a time as the CI job does.
 """
 from __future__ import annotations
 
@@ -20,20 +20,15 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from windows_alive_load import Load, build, run_test, say
 
 TESTS = {
-    "f01": "f01_a_host_killed_mid_run_leaves_unknown_outcome_and_runs_nothing_again",
-    "f08": "f08_two_hosts_one_leader_and_one_run_per_fire_time",
-    "f11": "f11_the_kill_switch_stops_runs_and_says_why",
+    "graceful-retry": "a_graceful_restart_retries_the_running_node_and_the_approval_still_waits",
+    "graceful-fail": "a_graceful_restart_fails_a_node_without_retries_with_the_reason",
+    "crash": "after_a_crash_the_running_node_retries_and_the_approval_still_waits",
 }
 VARIANTS = {
-    "main (900 ms, no wait)": {"AX_PROBE_OLD": "1", "AX_PROBE_LEASE_MS": "900"},
-    "new, 900 ms": {"AX_PROBE_LEASE_MS": "900"},
-    "new, 2700 ms": {"AX_PROBE_LEASE_MS": "2700"},
+    "900 ms (main)": {"AX_PROBE_LEASE_MS": "900"},
+    "2700 ms": {"AX_PROBE_LEASE_MS": "2700"},
 }
-PLANS = {
-    # f08 has no wait of its own, so main's version and "new, 900 ms" are the same test.
-    "f01-f11": [(v, t) for v in VARIANTS for t in ("f01", "f11", "f11")],
-    "f08": [(v, "f08") for v in ("main (900 ms, no wait)", "new, 2700 ms")],
-}
+PLANS = {"restart": [(v, t) for v in VARIANTS for t in TESTS]}
 
 
 def main() -> int:
@@ -45,7 +40,7 @@ def main() -> int:
     parser.add_argument("--workers", type=int, default=4)
     args = parser.parse_args()
     begun = time.monotonic()
-    suite = build()["failure_suite"]
+    suite = build()["workflows_restart"]
     say(f"built in {time.monotonic() - begun:.0f} s")
     rows: list[tuple[str, str, bool, float, str]] = []
     waiting: list[tuple[str, str]] = []

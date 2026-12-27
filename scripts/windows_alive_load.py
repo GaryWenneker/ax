@@ -73,7 +73,7 @@ class Load:
 
 def build() -> dict[str, str]:
     done = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "ax-orchestrator", "--test", "failure_suite", "--test", "zz_alive_probe",
+        ["cargo", "test", "--locked", "-p", "ax-orchestrator", "--test", "workflows_restart",
          "--no-run", "--message-format", "json"], stdout=subprocess.PIPE, text=True, encoding="utf-8")
     if done.returncode != 0:
         raise SystemExit(f"the build failed: {done.returncode}")
