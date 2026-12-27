@@ -147,7 +147,7 @@ impl Fixture {
         options.max_backoff = Duration::from_millis(400);
         options.runtime = Some(Arc::new(shell(script)));
         options.exec.poll = Duration::from_millis(50);
-        options.exec.lease = Duration::from_millis(900);
+        options.exec.lease = Duration::from_millis(probe_number("AX_PROBE_LEASE_MS", 900));
         options.exec.kill_grace = Duration::from_millis(300);
         options.exec.worktrees = false;
         options
@@ -175,6 +175,41 @@ async fn until<F: Fn() -> Fut, Fut: std::future::Future<Output = bool>>(what: &s
 
 fn running(health: &service::Health) -> bool {
     matches!(health.service, ServiceState::Running { .. })
+}
+
+fn probe_number(name: &str, default: u64) -> u64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
+}
+
+/// Every run with its events, and the schedules, as they are now.
+async fn dump(f: &Fixture, why: &str) {
+    eprintln!("PROBE dump: {why}");
+    for run in runs::list_runs(&f.pool, None, None, 20).await.unwrap() {
+        let mut line = format!(
+            "PROBE run {} {:?} {:?}:",
+            run.id, run.state, run.trigger_ref
+        );
+        let mut first = 0;
+        for event in runs::events(&f.pool, &run.id).await.unwrap() {
+            if first == 0 {
+                first = event.at;
+            }
+            line += &format!(" +{}ms {} ({});", event.at - first, event.to, event.message);
+        }
+        eprintln!("{line}");
+    }
+    let rows: Vec<(String, i64, Option<i64>, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT id, enabled, next_run_at, last_fire_outcome, last_fire_reason FROM orch_schedules",
+    )
+    .fetch_all(&f.pool)
+    .await
+    .unwrap();
+    for row in rows {
+        eprintln!("PROBE schedule {row:?}");
+    }
 }
 
 async fn last_message(pool: &SqlitePool, id: &str) -> String {
@@ -208,7 +243,17 @@ async fn f01_a_host_killed_mid_run_leaves_unknown_outcome_and_runs_nothing_again
     })
     .await;
     eprintln!("PROBE at_running {}", command_lines(&m).len());
-    until("the runtime up", || async { asleep(&m) }).await;
+    if probe_number("AX_PROBE_OLD", 0) == 0 {
+        let waited = Instant::now();
+        while !asleep(&m) {
+            if waited.elapsed() > Duration::from_secs(20) {
+                dump(&f, "the runtime up").await;
+                panic!("timed out waiting for the runtime up");
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        eprintln!("PROBE up_after_ms={}", waited.elapsed().as_millis());
+    }
     // The kill: the supervisor is dropped, nothing is stopped properly.
     drop(first);
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -590,14 +635,24 @@ async fn f08_two_hosts_one_leader_and_one_run_per_fire_time() {
             .await
             .unwrap();
     }
-    until("four completed runs", || async {
-        f.count(
-            "SELECT COUNT(*) FROM orch_runs WHERE schedule_id LIKE 's%' AND state = 'completed'",
-        )
+    let waited = Instant::now();
+    while f
+        .count("SELECT COUNT(*) FROM orch_runs WHERE schedule_id LIKE 's%' AND state = 'completed'")
         .await
-            >= 4
-    })
-    .await;
+        < 4
+    {
+        if waited.elapsed() > Duration::from_secs(20) {
+            dump(&f, "four completed runs").await;
+            eprintln!(
+                "PROBE a={:?} b={:?}",
+                a.health().service,
+                b.health().service
+            );
+            panic!("timed out waiting for four completed runs");
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    eprintln!("PROBE four_after_ms={}", waited.elapsed().as_millis());
     tokio::time::sleep(Duration::from_millis(600)).await;
     assert_eq!(
         f.count("SELECT COUNT(*) FROM orch_runs").await,
@@ -689,9 +744,22 @@ async fn f11_the_kill_switch_stops_runs_and_says_why() {
     })
     .await;
     eprintln!("PROBE at_running {}", command_lines(&m).len());
-    until("the runtime up", || async { asleep(&m) }).await;
+    if probe_number("AX_PROBE_OLD", 0) == 0 {
+        let waited = Instant::now();
+        while !asleep(&m) {
+            if waited.elapsed() > Duration::from_secs(20) {
+                dump(&f, "the runtime up").await;
+                panic!("timed out waiting for the runtime up");
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        eprintln!("PROBE up_after_ms={}", waited.elapsed().as_millis());
+    }
     runs::set_kill_switch(&f.pool, true, "gary").await.unwrap();
     until("stopped", || async { f.state(&id).await.is_finished() }).await;
+    if f.state(&id).await != RunState::Cancelled {
+        dump(&f, "f11 is not cancelled").await;
+    }
     assert_eq!(f.state(&id).await, RunState::Cancelled);
     let refused = runs::create_run(
         &f.registry(),
