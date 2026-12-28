@@ -272,6 +272,9 @@ pub struct McpEngine {
     /// How calls on this engine reach ax, as the call log records it: `mcp`
     /// (default) or `cli` for `ax tool`, which runs the same pipeline in-process.
     transport: &'static str,
+    /// What the client of the current request set `AX_MCP_TOOLS` to, once its
+    /// proxy said so (the inner `None`: not set). `None`: this process's own.
+    client_tools: Option<Option<String>>,
 }
 
 /// True when the project's spool holds events waiting for import. Cheap: it
@@ -365,6 +368,7 @@ impl McpEngine {
             turns: TurnCounter::default(),
             opens: 0,
             transport: "mcp",
+            client_tools: None,
         }
     }
 
@@ -381,6 +385,7 @@ impl McpEngine {
             turns: TurnCounter::default(),
             opens: 0,
             transport: "mcp",
+            client_tools: None,
         }
     }
 
@@ -423,6 +428,34 @@ impl McpEngine {
     /// `x-ax-event-source` header.
     pub fn set_event_source(&mut self, source: crate::event_source::EventSource) {
         self.event_source = source;
+    }
+
+    /// Set per request by the daemon, which serves every client of a project on
+    /// one engine: what this request's client set `AX_MCP_TOOLS` to, when its
+    /// proxy passed that on (`tool_filter::client_announcement`).
+    pub fn set_client_tools(&mut self, tools: Option<Option<String>>) {
+        self.client_tools = tools;
+    }
+
+    /// `AX_MCP_TOOLS` for the caller of this request: the client's own value
+    /// when the daemon knows it, otherwise this process's.
+    pub(crate) fn tools_setting(&self) -> Option<String> {
+        match &self.client_tools {
+            Some(tools) => tools.clone(),
+            None => crate::tool_filter::tools_setting_from_env(),
+        }
+    }
+
+    /// Which tools `tools/list` shows the caller of this request. A remote
+    /// caller never gets the lean catalog (`tool_filter::without_lean`).
+    pub(crate) fn tool_allowlist(&self) -> Option<std::collections::HashSet<String>> {
+        let allowlist =
+            crate::tool_filter::resolve_tool_allowlist_from(self.tools_setting().as_deref());
+        if self.remote {
+            crate::tool_filter::without_lean(allowlist)
+        } else {
+            allowlist
+        }
     }
 
     /// What this engine knows about `chat` that a later process needs to answer

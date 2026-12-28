@@ -415,7 +415,16 @@ pub fn discover(home: &SourceHome, vendors: &[Vendor]) -> Vec<StateFile> {
             Vendor::CursorCli => cursor(home, &mut out),
             Vendor::VscodeCopilot => vscode_copilot(home, &mut out),
             Vendor::Gemini => gemini(home, &mut out),
-            Vendor::Codex | Vendor::CursorIde => {}
+            // These keep no session-state files ax reads.
+            Vendor::Codex
+            | Vendor::CursorIde
+            | Vendor::Opencode
+            | Vendor::Antigravity
+            | Vendor::Kiro
+            | Vendor::Continue
+            | Vendor::Zed
+            | Vendor::Hermes
+            | Vendor::Jetbrains => {}
         }
     }
     out

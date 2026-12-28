@@ -238,7 +238,16 @@ const SHOTS = [
   { name: 'cli-policy-rules.png', title: 'ax policy rules', steps: [{ args: ['policy', 'rules'], show: 18 }] },
   { name: 'cli-policy-skills.png', title: 'ax policy skills', steps: [{ args: ['policy', 'skills'], show: 18 }] },
   { name: 'cli-policy-managers.png', title: 'ax policy managers', steps: [{ args: ['policy', 'managers', 'list'] }, { args: ['policy', 'managers', 'grant', 'nobody'], check: false }] },
-  { name: 'cli-tool-list.png', title: 'ax tool --list', steps: [{ args: ['tool', '--list'], show: 22 }] },
+  // The whole list: its last line says how many tools tools/list leaves out and how to see them.
+  { name: 'cli-tool-list.png', title: 'ax tool --list', steps: [{ args: ['tool', '--list'] }] },
+  // ax_tool as an agent calls it: the tools that are not listed, then the arguments of one of them.
+  {
+    name: 'cli-tool-by-name.png', title: 'ax_tool: a tool that is not in tools/list, by name',
+    steps: [
+      { args: ['tool', 'ax_tool'], show: 12 },
+      { args: ['tool', 'ax_tool', '--args', '{"name":"ax_cost","schema":true}'], show: 12 },
+    ],
+  },
   {
     name: 'cli-agents.png', title: 'ax agent, ax schedule',
     steps: [
@@ -361,7 +370,8 @@ try {
         const result = spawnSync(step.sh[0], step.sh.slice(1), { cwd: step.dir ? path.join(work, step.dir) : project, env, encoding: 'utf8', timeout: 60_000 });
         const out = `${result.stdout}${result.stderr}`.replaceAll(realpathSync(home), '~').replaceAll(home, '~').replaceAll(realpathSync(work), '~').replaceAll(work, '~').replaceAll(os.homedir(), '~').trimEnd();
         if (step.quiet) continue;
-        blocks.push({ command: step.shown, output: out });
+        // `cwd` names the folder in the prompt when the command does not run in the sample project.
+        blocks.push({ command: step.shown, output: out, cwd: step.cwd });
         continue;
       }
       if (step.file) {

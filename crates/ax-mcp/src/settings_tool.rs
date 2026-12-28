@@ -37,6 +37,7 @@ const POLICY_STORAGE: &str = "policy.storage";
 const POLICY_DIR: &str = "policy.agentsDir";
 // Chat style: emoji only at fixed moments (ax.json `chat`, machine config as fallback).
 const CHAT_EMOJI: &str = "chat.emoji";
+const HISTORY_ACTIONS: &str = "history.actions";
 const CHAT_MOMENTS: &str = "chat.emojiMoments";
 // Optional modules: agent orchestration. Machine keys live in ~/.ax/config.json.
 const ORCH_ENABLED: &str = "orchestration.enabled";
@@ -764,6 +765,7 @@ fn in_ship_toml(key: &str) -> bool {
         && key != LANGUAGE
         && !key.starts_with("policy.")
         && !key.starts_with("chat.")
+        && !key.starts_with("history.")
         && !key.starts_with("neural.")
         && !key.starts_with("orchestration.")
 }
@@ -879,6 +881,10 @@ fn current(ship: &ShipConfig, ax_json: &Value, global: Option<&str>) -> Map<Stri
     let style = ax_policy::emoji::EmojiStyle::from_layers(&[Some(ax_json), global_json.as_ref()]);
     map.insert(CHAT_EMOJI.into(), json!(style.mode.as_str()));
     map.insert(CHAT_MOMENTS.into(), style.moments_json());
+    map.insert(
+        HISTORY_ACTIONS.into(),
+        json!(ax_memory::intel::actions::mode_of(ax_json).as_str()),
+    );
     // Read by the code that enforces them, so an invalid stored value shows
     // as the default that actually applies.
     let neural = ax_neural::config::from_ax_json(ax_json);
@@ -973,6 +979,10 @@ fn apply(
             object_at(ax_json, "chat")?.insert("emoji".into(), json!(mode));
         }
         CHAT_MOMENTS => set_moments(key, value, ax_json)?,
+        HISTORY_ACTIONS => {
+            let mode = one_of(key, value, ax_memory::intel::actions::Mode::OPTIONS)?;
+            object_at(ax_json, "history")?.insert("actions".into(), json!(mode));
+        }
         NEURAL_FEEDBACK => {
             let on = boolean(key, value)?;
             neural_section(ax_json, "learning")?.insert("feedback_collection".into(), json!(on));
@@ -1253,6 +1263,7 @@ const SCHEMA: &[Def] = &[
     Def { key: POLICY_DIR, group: "policy", label: "Rules folder", description: "Name of the folder with rules and skills in the project. Saving another name moves that folder on the server machine.", kind: "string", default: || json!(".agents"), options: NO_OPTIONS },
     Def { key: CHAT_EMOJI, group: "chat", label: "Emoji in answers", description: "Whether agents connected to this project may use emoji in their answers, and when.", kind: "enum", default: || json!("moments"), options: ax_policy::emoji::EmojiMode::OPTIONS },
     Def { key: CHAT_MOMENTS, group: "chat", label: "Moment emoji", description: "The emoji for each moment, used while emoji in answers is Moments.", kind: "emojiMap", default: || ax_policy::emoji::EmojiStyle::default().moments_json(), options: NO_OPTIONS },
+    Def { key: HISTORY_ACTIONS, group: "agent", label: "What a turn did", description: "Keep what an agent did in a turn, read from its transcript. Commands: the build, test and version-control commands it ran, each with its exit status. Commands and edits: also the text each edit replaced, for 30 days. Off: ax reads only what was said. Text that looks like a secret is masked, and destructive commands are never kept.", kind: "enum", default: || json!("off"), options: ax_memory::intel::actions::Mode::OPTIONS },
     Def { key: NEURAL_FEEDBACK, group: "neural", label: "Feedback collection", description: "Store what an agent reports after a task: which rules, skills and context it had and how the task ended. Prediction and the statistical graph learn from these rows. They stay in this project's database; text that looks like a secret is refused. Costs a few hundred bytes per report.", kind: "boolean", default: || json!(false), options: NO_OPTIONS },
     Def { key: NEURAL_PREDICTION, group: "neural", label: "Prediction", description: "Predict which rules, skills and context a new task needs from the feedback of earlier tasks like it, and say so in preflight. Needs feedback collection: without stored feedback there is nothing to predict from. Runs on the CPU, no model download.", kind: "boolean", default: || json!(false), options: NO_OPTIONS },
     Def { key: NEURAL_CONFIDENCE, group: "neural", label: "Prediction confidence", description: "How sure a prediction must be before it is shown, from 0 to 1. Lower shows more predictions, with more wrong ones among them.", kind: "number", default: || json!(0.75), options: NO_OPTIONS },
@@ -1527,7 +1538,7 @@ mod tests {
             let out = run(dir.path(), params).unwrap();
             let schema = out["schema"].as_array().unwrap();
             // 25 project rows and 10 rows of the optional orchestration module.
-            assert_eq!(schema.len(), 35);
+            assert_eq!(schema.len(), 36);
             for def in schema {
                 let key = def["key"].as_str().unwrap();
                 assert_eq!(out["settings"][key], def["default"], "{key}");
@@ -1538,7 +1549,7 @@ mod tests {
                     );
                 }
             }
-            assert_eq!(out["settings"].as_object().unwrap().len(), 35);
+            assert_eq!(out["settings"].as_object().unwrap().len(), 36);
             assert_eq!(out["settings"][WEB_PORT], json!(7070));
             assert_eq!(out["settings"][GIT_ROOTS], json!(""));
             assert_eq!(out["settings"][VERBOSE], json!(true));

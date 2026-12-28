@@ -71,6 +71,10 @@ async fn run_family(family: &str, names: &[&str], config: &ShipConfig) -> bool {
     }
     let mut command = tokio::process::Command::from(family_command(family, names, config));
     command.kill_on_drop(true);
+    // The runner reports on our stderr. Our stdout carries data: the JSON of
+    // `ax ship --ci`, and the protocol when the MCP server runs the gate. A
+    // runner that inherits it puts its report in front of that data.
+    command.stdout(std::process::Stdio::from(std::io::stderr()));
     #[cfg(unix)]
     command.process_group(0);
     let Ok(mut child) = command.spawn() else {
@@ -171,17 +175,21 @@ fn family_command(family: &str, names: &[&str], config: &ShipConfig) -> Command 
     }
 }
 
-/// `cargo <args> -- --exact <names>`: cargo takes a single positional
-/// filter, so several names go to libtest after `--`.
+/// `cargo <args> -- <names>`: cargo takes a single positional filter, so
+/// several names go to libtest after `--`. They are name filters, never
+/// libtest's `--exact`: that matches a test's full path (`module::name`),
+/// which a test node does not carry, and a name that is not the full path
+/// runs no test while cargo still exits 0. A filter may run a few more
+/// tests but never none. `ax-tia` builds its runner hints the same way.
 fn cargo_command(args: &[&str], names: &[&str]) -> Command {
     let mut command = Command::new("cargo");
-    command.args(args).args(["--", "--exact"]).args(names);
+    command.args(args).arg("--").args(names);
     command
 }
 
 /// The configured runner (`quality_gate.tests.runner`). A `{filter}` argument
 /// becomes the names joined with `|`; without one the names are appended as
-/// arguments (after `-- --exact` for a cargo runner).
+/// arguments (after `--` for a cargo runner).
 fn configured_command(runner: &str, names: &[&str]) -> Command {
     let filter = names.join("|");
     let mut parts = runner.split_whitespace();
@@ -250,12 +258,20 @@ mod tests {
     /// filters go to libtest after `--`.
     #[test]
     fn cargo_gets_several_filters_after_the_separator() {
-        let command = family_command("cargo", &["a::one", "b::two"], &ShipConfig::default());
+        let command = family_command("cargo", &["one", "two"], &ShipConfig::default());
         assert_eq!(command.get_program().to_string_lossy(), "cargo");
-        assert_eq!(
-            args(&command),
-            vec!["test", "--", "--exact", "a::one", "b::two"]
-        );
+        assert_eq!(args(&command), vec!["test", "--", "one", "two"]);
+    }
+
+    /// A test node carries `tax_is_a_fifth`, not `price_test::tax_is_a_fifth`.
+    /// With `--exact` libtest runs no test for that name and cargo exits 0,
+    /// so the gate would call an impacted test passed without running it.
+    #[test]
+    fn cargo_filters_by_name_and_never_by_exact_path() {
+        let command = family_command("cargo", &["tax_is_a_fifth"], &ShipConfig::default());
+        assert!(!args(&command).iter().any(|arg| arg == "--exact"));
+        let command = configured_command("cargo test --workspace", &["tax_is_a_fifth"]);
+        assert!(!args(&command).iter().any(|arg| arg == "--exact"));
     }
 
     #[test]
@@ -270,10 +286,7 @@ mod tests {
         let command = configured_command("./run-tests.sh --ci", &["a", "b"]);
         assert_eq!(args(&command), vec!["--ci", "a", "b"]);
         let command = configured_command("cargo test --workspace", &["a", "b"]);
-        assert_eq!(
-            args(&command),
-            vec!["test", "--workspace", "--", "--exact", "a", "b"]
-        );
+        assert_eq!(args(&command), vec!["test", "--workspace", "--", "a", "b"]);
     }
 
     #[cfg(unix)]

@@ -1,25 +1,32 @@
-# Example: run ax quality gate in CI (copy into .github/workflows/)
-name: ax-ship
+# Example: the ax quality gate on pull requests (copy into .github/workflows/).
+#
+# The step installs ax, indexes the checkout, compares it with the base branch of
+# the pull request and runs the tests the change impacts. It fails when the gate
+# fails. Every input and output is in action.yml in the root of this repository.
+name: ax-gate
 
 on:
   pull_request:
-  push:
-    branches: [main, master]
+
+permissions:
+  contents: read
 
 jobs:
-  quality-gate:
+  gate:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install ax
-        shell: bash
-        run: |
-          curl -fsSL https://getax.wenneker.io/install.sh | bash
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      # Set up the toolchain and the dependencies of your tests here: the gate
+      # runs the impacted tests with cargo, pytest, jest, vitest or go.
 
-      - name: Index + ship CI
-        run: |
-          ax sync
-          ax ship --ci
+      - id: gate
+        uses: GaryWenneker/ax@main
+        # with:
+        #   affected-command: npx vitest run   # also run the affected test files
+
+      - name: The test files the change affects
+        if: always() && steps.gate.outputs.affected-count != '0'
+        env:
+          AFFECTED: ${{ steps.gate.outputs.affected-tests }}
+        run: printf '%s\n' "$AFFECTED"

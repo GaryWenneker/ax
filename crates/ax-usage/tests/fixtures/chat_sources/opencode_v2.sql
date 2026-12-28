@@ -1,0 +1,16 @@
+CREATE TABLE session_v2(id text primary key, project_id text not null, parent_id text, slug text, directory text not null, title text, version text, time_created integer not null, time_updated integer not null);
+CREATE TABLE session_message(id text primary key, session_id text not null, type text not null, seq integer not null, time_created integer not null, time_updated integer not null, data text not null);
+CREATE TABLE session_part(message_id text not null, session_id text not null, ordinal integer not null, type text not null, call_id text, time_created integer not null, time_updated integer not null, data text not null, primary key(message_id, ordinal));
+INSERT INTO session_v2 VALUES('ses_two1','prj_1',NULL,'quiet-river','/work/app','Paginate the orders page','2.4.2',1796205600000,1796205660000);
+INSERT INTO session_v2 VALUES('ses_two2','prj_1','ses_two1','busy-lake','/work/app','Count the rows','2.4.2',1796205610000,1796205620000);
+INSERT INTO session_message VALUES('msg_t1','ses_two1','user',1,1796205601000,1796205601000,'{"time":{"created":1796205601000},"text":"Paginate the orders page"}');
+INSERT INTO session_message VALUES('msg_t2','ses_two1','system',2,1796205601500,1796205601500,'{"time":{"created":1796205601500},"text":"BASE_INSTRUCTIONS_TEXT"}');
+INSERT INTO session_message VALUES('msg_t3','ses_two1','assistant',3,1796205602000,1796205604000,'{"time":{"created":1796205602000},"agent":"build","content":[{"type":"reasoning","text":"REASONING_TEXT"},{"type":"text","text":"It pages by offset now."},{"type":"tool","id":"call_1","name":"shell","state":{"status":"completed","input":{"command":"SECRET_TOOL_INPUT"},"content":[{"type":"text","text":"TOOL_OUTPUT_TEXT"}]}}]}');
+INSERT INTO session_message VALUES('msg_t4','ses_two1','compaction',4,1796205610000,1796205610000,'{"time":{"created":1796205610000},"reason":"auto","summary":"SUMMARY_TEXT","recent":""}');
+INSERT INTO session_message VALUES('msg_t5','ses_two1','user',5,1796205620000,1796205620000,'{"time":{"created":1796205620000},"text":"Use a cursor instead of an offset"}');
+INSERT INTO session_message VALUES('msg_t6','ses_two1','assistant',6,1796205622000,1796205630000,'{"time":{"created":1796205622000,"completed":1796205630000},"agent":"build","content":[],"finish":"stop"}');
+INSERT INTO session_part VALUES('msg_t6','ses_two1',0,'reasoning',NULL,1796205622000,1796205622000,'{"type":"reasoning","text":"REASONING_TEXT"}');
+INSERT INTO session_part VALUES('msg_t6','ses_two1',1,'text',NULL,1796205623000,1796205623000,'{"type":"text","text":"The page takes a cursor now."}');
+INSERT INTO session_part VALUES('msg_t6','ses_two1',2,'tool','call_2',1796205624000,1796205625000,'{"type":"tool","id":"call_2","name":"shell","state":{"status":"completed","input":{"command":"SECRET_TOOL_INPUT"},"content":[{"type":"text","text":"TOOL_OUTPUT_TEXT"}]}}');
+INSERT INTO session_part VALUES('msg_t6','ses_two1',3,'text',NULL,1796205626000,1796205626000,'{"type":"text","text":"The tests pass."}');
+INSERT INTO session_message VALUES('msg_u1','ses_two2','user',1,1796205611000,1796205611000,'{"time":{"created":1796205611000},"text":"SUBAGENT_PROMPT count the rows"}');

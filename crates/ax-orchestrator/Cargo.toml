@@ -29,3 +29,8 @@ proptest = "1"
 tempfile = "3"
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+
+# tests/common/mod.rs reads the command lines of other processes. Unix
+# has `ps` for that; Windows has no fast command for it.
+[target.'cfg(windows)'.dev-dependencies]
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }

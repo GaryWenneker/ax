@@ -12,6 +12,7 @@ pub mod ide_choice;
 pub mod report;
 pub mod statusline;
 pub mod targets;
+mod whole_file;
 
 use std::path::Path;
 

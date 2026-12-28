@@ -22,6 +22,12 @@ const DENIED: &[(&str, &str)] = &[
     (".gemini", "oauth_creds.json"),
     (".gemini", "google_accounts.json"),
     (".claude", ".credentials*"),
+    ("opencode", "auth.json"),
+    (".hermes", ".env"),
+    (".hermes", "config.yaml"),
+    (".continue", ".env"),
+    (".continue", "config.json"),
+    (".continue", "config.yaml"),
 ];
 
 /// Tables never read.
@@ -185,11 +191,20 @@ mod tests {
             "/h/.cursor/agent-cli-state.json",
             "/h/.gemini/oauth_creds.json",
             "/h/.claude/.credentials.json",
+            "/h/.local/share/opencode/auth.json",
+            "/h/.hermes/.env",
+            "/h/.hermes/config.yaml",
+            "/h/.continue/.env",
+            "/h/.continue/config.json",
+            "/h/.continue/config.yaml",
         ] {
             assert!(check_path(Path::new(path)).is_err(), "{path}");
             assert!(read_text(Path::new(path)).is_err(), "{path}");
         }
         assert!(check_path(Path::new("/h/.codex/sessions/2026/12/01/rollout-a.jsonl")).is_ok());
+        assert!(check_path(Path::new("/h/.local/share/opencode/opencode.db")).is_ok());
+        assert!(check_path(Path::new("/h/.hermes/state.db")).is_ok());
+        assert!(check_path(Path::new("/h/.continue/sessions/sessions.json")).is_ok());
         assert!(check_path(Path::new(
             "/h/.cursor/projects/x/agent-transcripts/a/a.jsonl"
         ))

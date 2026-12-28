@@ -22,9 +22,15 @@ pub fn embed_status() -> EmbedStatus {
     }
 }
 
-/// Hybrid retrieval weights (vector / FTS / graph proximity).
+/// Recall weights (vector / text / graph proximity). The text ranking decides
+/// the order of the memories it found. The vector leg adds the memories it
+/// alone found, and with these weights its best one stands below the first 60
+/// of the text leg. The two legs were summed before, the vector leg at 0.5 and
+/// the text leg at 0.3: a memory the hash happened to place first then
+/// outranked the best text match, and recall scored below plain BM25 on
+/// LongMemEval-S and LoCoMo (`specs/2026-12-24-recall-ranking/EVIDENCE.md`).
 pub const WEIGHT_VECTOR: f64 = 0.5;
-pub const WEIGHT_FTS: f64 = 0.3;
+pub const WEIGHT_FTS: f64 = 1.0;
 pub const WEIGHT_GRAPH: f64 = 0.2;
 
 /// A vector hit at or below this cosine is noise, on the hot set and the archive alike.

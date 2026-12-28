@@ -43,7 +43,7 @@ cd C:\gary\ax
 ax ship --evaluate
 ```
 
-MCP: `ax_ship({ "mode": "evaluate" })`. Fix failures before continuing.
+MCP: `ax_ship({ "mode": "evaluate" })`, or `ax_tool({ "name": "ax_ship", "arguments": { "mode": "evaluate" } })` where your client does not list `ax_ship`. Fix failures before continuing.
 
 ### 2. Commit feature work
 

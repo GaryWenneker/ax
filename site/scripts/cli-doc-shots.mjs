@@ -6,9 +6,10 @@
  * A step is { args } (an ax command), { file, write? } (a file shown as `cat`), { setup } or
  * { args, dir } (an ax command in another folder under the temp work folder).
  */
-import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import os from 'node:os';
 
 const help = (words, show = 40) => ({
   name: `cli-help-${words.join('-')}.png`, title: `ax ${words.join(' ')} --help`,
@@ -27,6 +28,7 @@ export function docShots({ path, work, project, repo }) {
   const installer = path.join(repo, 'install-slim.sh');
   const rel = 'https://github.com/GaryWenneker/ax/releases/latest/download';
   const GUIDE_HAVE = new Set();
+  const newHome = path.join(work, 'new-home');
   return [
     // The terminal side of an AX Admin page, for the docs page of that page.
     help(['agent']), help(['schedule']), help(['run']), help(['workflow']), help(['budget']), help(['audit']),
@@ -471,8 +473,73 @@ export function docShots({ path, work, project, repo }) {
     run('cli-run-bridge-inbox.png', 'ax bridge inbox', ['bridge', 'inbox'], { check: false, show: 30 }),
     run('cli-run-agent-templates.png', 'ax agent templates', ['agent', 'templates'], { check: false, show: 30 }),
     run('cli-run-model-check.png', 'ax model check', ['model', 'check'], { check: false, show: 30 }),
+    // The packages that install ax from inside an agent, and the command their setup step runs.
+    sh('cli-plugin-files.png', 'The packages for Claude Code, Codex and Gemini CLI',
+      'find packaging/claude-code-plugin packaging/codex-plugin packaging/gemini-extension commands gemini-extension.json -type f | sort',
+      ['sh', '-c', `cd '${repo}' && find packaging/claude-code-plugin packaging/codex-plugin packaging/gemini-extension commands gemini-extension.json -type f | LC_ALL=C sort`],
+      { cwd: '~/ax' }),
+    // In a home of its own, so the picture shows a first install whatever the pictures above wrote.
+    sh('cli-install-target-claude.png', 'ax install --yes --target claude', 'ax install --yes --target claude --no-statusline',
+      ['sh', '-c', `mkdir -p '${newHome}' && HOME='${newHome}' ax install --yes --target claude --no-statusline 2>&1 | sed -e 's|${realpathSync(work)}/new-home|~|g' -e 's|${newHome}|~|g'`],
+      { dir: 'shop', cwd: '~/shop' }),
+    // The GitHub Action (action.yml): its script, run as a job runs it, on a pull request of a
+    // small crate. The step's log, the job summary and the outputs are three pictures of one run.
+    {
+      name: 'cli-action-gate.png', title: 'The ax quality gate step of a GitHub Actions job',
+      steps: [
+        { setup: () => pullRequest(path, work) },
+        { sh: ['sh', '-c', gateStep(path, work, repo)], shown: 'bash "$GITHUB_ACTION_PATH/packaging/github-action/gate.sh"', dir: 'calc', cwd: '~/calc' },
+      ],
+    },
+    sh('cli-action-summary.png', 'The job summary the gate step writes', 'cat "$GITHUB_STEP_SUMMARY"', ['cat', path.join(work, 'gate-summary.md')], { cwd: '~/calc' }),
+    sh('cli-action-outputs.png', 'The outputs of the gate step', 'cat "$GITHUB_OUTPUT"', ['cat', path.join(work, 'gate-output.txt')], { cwd: '~/calc' }),
 
   ];
+}
+
+/**
+ * A pull request of a small crate in the temp work folder, checked out as actions/checkout
+ * leaves it: one commit deep and detached. Its branch changes a function that a test covers.
+ */
+function pullRequest(path, work) {
+  const source = path.join(work, 'calc-source');
+  const write = (rel, text) => {
+    mkdirSync(path.dirname(path.join(source, rel)), { recursive: true });
+    writeFileSync(path.join(source, rel), text);
+  };
+  const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=Ax docs', '-c', 'user.email=docs@example.invalid', ...args], { cwd });
+  write('Cargo.toml', '[package]\nname = "calc"\nversion = "0.1.0"\nedition = "2021"\n\n[workspace]\n');
+  write('src/lib.rs', 'pub mod price;\n\n#[cfg(test)]\nmod price_test;\n');
+  write('src/price.rs', 'pub fn with_tax(cents: i64) -> i64 {\n    cents + cents / 5\n}\n');
+  write('src/price_test.rs', 'use crate::price::with_tax;\n\n#[test]\nfn tax_is_a_fifth() {\n    assert_eq!(with_tax(100), 120);\n}\n');
+  write('.gitignore', 'target/\nCargo.lock\n');
+  git(source, 'init', '-q', '-b', 'main', '.');
+  git(source, 'add', '-A');
+  git(source, 'commit', '-q', '-m', 'A price with tax');
+  git(source, 'checkout', '-q', '-b', 'tax-first');
+  write('src/price.rs', 'pub fn with_tax(cents: i64) -> i64 {\n    cents / 5 + cents\n}\n');
+  git(source, 'commit', '-q', '-am', 'Add the tax first');
+  git(work, 'clone', '-q', '--bare', 'calc-source', 'calc-origin.git');
+  git(work, 'clone', '-q', '--depth', '1', '--branch', 'tax-first', `file://${path.join(work, 'calc-origin.git')}`, 'calc');
+  git(path.join(work, 'calc'), 'checkout', '-q', '--detach');
+  mkdirSync(path.join(work, 'runner-temp'), { recursive: true });
+}
+
+/**
+ * The gate step as action.yml runs it, with the files a runner gives a step in the temp work
+ * folder and the ax of this build as its `ax-bin`. The capture runs with a home of its own, so
+ * cargo is pointed at the toolchain of the real one.
+ */
+function gateStep(path, work, repo) {
+  const real = os.homedir();
+  return [
+    `RUNNER_TEMP='${path.join(work, 'runner-temp')}'`, 'GITHUB_WORKSPACE="$PWD"',
+    `GITHUB_OUTPUT='${path.join(work, 'gate-output.txt')}'`, `GITHUB_STEP_SUMMARY='${path.join(work, 'gate-summary.md')}'`,
+    'AX_GATE_BIN="$(command -v ax)"', 'AX_GATE_PR_BASE=main',
+    `CARGO_TARGET_DIR='${path.join(work, 'gate-target')}'`, 'CARGO_NET_OFFLINE=true',
+    `RUSTUP_HOME='${process.env.RUSTUP_HOME || path.join(real, '.rustup')}'`, `CARGO_HOME='${process.env.CARGO_HOME || path.join(real, '.cargo')}'`,
+    `bash '${path.join(repo, 'packaging/github-action/gate.sh')}'`,
+  ].join(' ');
 }
 
 /**

@@ -17,6 +17,17 @@ esac
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT_DIR="${AX_DIST_DIR:-${ROOT}/dist}"
+
+# The first python that runs. On Windows `python3` can be a stand-in that only points
+# at the Store.
+find_python() {
+  local candidate
+  for candidate in python3 python; do
+    if "${candidate}" -c 'import zipfile' >/dev/null 2>&1; then echo "${candidate}"; return 0; fi
+  done
+  return 1
+}
+
 NAME="ax-admin-${BUNDLE}"
 STAGE="${OUT_DIR}/${NAME}"
 
@@ -26,12 +37,11 @@ case "${BUNDLE}" in
   win32-*)
     cp "${BIN}" "${STAGE}/ax-admin.exe"
     rm -f "${OUT_DIR}/${NAME}.zip"
-    if command -v zip >/dev/null 2>&1; then
-      (cd "${OUT_DIR}" && zip -q -r "${NAME}.zip" "${NAME}")
-    else
-      # Git Bash on a Windows runner has no zip.
-      (cd "${OUT_DIR}" && powershell -NoProfile -Command "Compress-Archive -Path '${NAME}' -DestinationPath '${NAME}.zip' -Force")
-    fi
+    # Written by Python on every host. Git Bash on a Windows runner has no zip, and
+    # Windows PowerShell's Compress-Archive names the entry with a backslash, which
+    # the ZIP format forbids and winget refuses.
+    PYTHON="$(find_python)" || { echo "python is needed to write ${NAME}.zip" >&2; exit 1; }
+    (cd "${OUT_DIR}" && "${PYTHON}" "${ROOT}/scripts/zip_folder.py" "${NAME}" "${NAME}.zip")
     ARCHIVE="${NAME}.zip"
     ;;
   *)

@@ -1,0 +1,6 @@
+{
+  "name": "ax",
+  "version": "2026.13.14",
+  "description": "Code intelligence and long-term memory for coding agents. This extension installs the ax program and connects it to Gemini CLI.",
+  "contextFileName": "packaging/gemini-extension/CONTEXT.md"
+}

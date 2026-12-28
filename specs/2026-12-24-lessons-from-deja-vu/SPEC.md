@@ -1,10 +1,16 @@
 # What ax takes from deja-vu
 
-Status: **APPROVED** by the owner on 2026-12-24 ("akkoord, begin met fase 0"). Written that day on his request ("kan je … een plan opstellen om ax beter te maken?"). Phase 0 is built, except its set from the owner's own history; EVIDENCE.md has the figures and what is open. Phases 1 to 5 are not built. The five open decisions at the end were not decided by the approval; their proposals hold until the owner decides.
+Status: **APPROVED** by the owner on 2026-12-24 ("akkoord, begin met fase 0"). Written that day on the owner's request ("kan je … een plan opstellen om ax beter te maken?"). Phase 0 is built, except its set from the owner's own history; EVIDENCE.md has the figures and what is open. Phase 1 is built for the seven agents it names, from the published layout of their stores and not yet run on a real one; Windsurf waits for decision 2. Phases 2 to 5 are built; each has an evidence note beside this spec that says what is shown and what is not. The five open decisions at the end were not decided by the approval; their proposals hold until the owner decides.
 
 Spec approval: obtained (owner: "akkoord, begin met fase 0").
 
+Phase 2 is built for Claude Code, Cursor and Copilot CLI and not yet run in a real chat; Codex is left out. `EVIDENCE-phase-2.md` has what is there and what is not shown.
+
 The request (owner, 2026-12-24): compare `vshulcz/deja-vu` with ax, run the LongMemEval and LoCoMo benchmarks for ax, and draw up a plan from what deja-vu has and ax does not.
+
+Phase 4 is built as an opt-in catalog. The lean list is 13,967 characters against the aim of 12,000, and its replay figure (graph calls per turn) is not measured. `EVIDENCE-phase-4.md` has the figures, the decisions taken and what is not shown.
+
+Phase 5 is built and nothing of it is published: a package for Claude Code, Codex and Gemini CLI, a winget manifest with its workflow, and a GitHub Action. Building the action showed that the quality gate passed a change without running the test that covers it; that is fixed in the same pull request. The phase's measure, installs per channel, has no figure. `EVIDENCE-phase-5.md` has the checks, the decisions taken and what the owner has to do.
 
 Goal: ax keeps what it has that deja-vu lacks (the code graph, policy, specs, orchestration, AX Admin) and closes the five gaps where deja-vu is ahead on the one thing both do: giving an agent what earlier sessions already worked out.
 
@@ -118,6 +124,8 @@ The audit of 2026-08-19 found that hiding graph tools pushed agents into filesys
 ## Open decisions
 
 Each has a proposal that holds until the owner decides.
+
+Decided 2026-12-24: asked for these, the owner answered "jij neemt mijn beslissingen." (you take my decisions). The assistant took each proposal below as the decision. Each stays the owner's to reverse.
 
 1. May ax keep commands and edit spans from an agent's transcript? Proposal: yes, opt-in per project, off by default, commands before edits.
 2. May ax unseal Windsurf's conversation store? Proposal: no, until Windsurf writes a readable transcript.

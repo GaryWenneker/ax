@@ -374,21 +374,17 @@ async fn dispatch(
             &server_instructions(has_policy),
         )),
         "tools/list" => {
-            let mut tools = ToolHandler::list_tools(has_policy).await;
+            let mut tools = ToolHandler::list_tools_for(has_policy, engine.tool_allowlist());
             if modern {
                 crate::protocol::mark_cacheable(&mut tools);
             }
             RequestOutcome::ok(tools)
         }
         "tools/call" => {
-            let name = params
-                .get("name")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let mut args = crate::request_context::public_args(
-                params.get("arguments").cloned().unwrap_or(Value::Null),
-            );
+            let (name, mut args) = match called_tool(engine.is_remote(), &params) {
+                Ok(call) => call,
+                Err(message) => return RequestOutcome::invalid_params(message),
+            };
             if engine.is_remote() && name == "ax_policy_index" && args.is_object() {
                 // Private fields a caller sent are gone (`public_args`), so this
                 // one is the server's: a remote restore stays in the project.
@@ -438,6 +434,23 @@ async fn dispatch(
         "notifications/initialized" => RequestOutcome::ok(Value::Null),
         _ => RequestOutcome::method_not_found(method),
     }
+}
+
+/// The tool a `tools/call` runs and its public arguments.
+///
+/// `ax_tool` running a tool is that tool's call from here on (`any_tool`), so
+/// the server-owned keys are stripped from the arguments the tool gets, and
+/// every later check sees the tool's own name. Never for a remote caller,
+/// whose rights the remote server decided by the name it sent.
+fn called_tool(remote: bool, params: &Value) -> Result<(String, Value), String> {
+    let name = params
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let args = params.get("arguments").cloned().unwrap_or(Value::Null);
+    let (name, args) = crate::any_tool::unwrap(remote, name, args)?;
+    Ok((name, crate::request_context::public_args(args)))
 }
 
 /// Private args key: what this connection's agent already received.
@@ -614,6 +627,12 @@ pub(crate) fn prepare_call_args(
         // The bridge agent is the connection's client, never an argument.
         let mut args = args;
         args[crate::bridge_tool::CLIENT_ARG] = json!(engine.policy_sessions().client_name());
+        args
+    } else if name == crate::any_tool::NAME {
+        // Its list is of the tools this caller's `tools/list` leaves out, so it
+        // gets the caller's catalog, as that request had it.
+        let mut args = args;
+        args[crate::any_tool::CATALOG_ARG] = json!(engine.tools_setting());
         args
     } else {
         args
@@ -3615,6 +3634,371 @@ mod error_codes {
 }
 
 /// ax-admin observes AX: its reads are not AX activity (`event_source`).
+#[cfg(test)]
+mod any_tool_integration {
+    use super::*;
+
+    #[test]
+    fn a_tool_run_through_ax_tool_gets_no_server_owned_key() {
+        let wrapped = json!({
+            "name": "ax_tool",
+            "__axOuter": 1,
+            "arguments": {
+                "name": "ax_session",
+                "__axRemote": true,
+                "arguments": {
+                    "action": "get",
+                    "__axRemote": true,
+                    "__axChat": "another-chat",
+                    "__axProjectOnly": true
+                }
+            }
+        });
+        assert_eq!(
+            called_tool(false, &wrapped),
+            Ok(("ax_session".to_string(), json!({"action": "get"})))
+        );
+        // The same call made directly.
+        let direct = json!({
+            "name": "ax_session",
+            "arguments": {"action": "get", "__axRemote": true, "__axChat": "another-chat"}
+        });
+        assert_eq!(
+            called_tool(false, &direct),
+            Ok(("ax_session".to_string(), json!({"action": "get"})))
+        );
+        // The list and a schema stay with ax_tool, without the private keys.
+        let list = json!({"name": "ax_tool", "arguments": {"__axChat": "x"}});
+        assert_eq!(
+            called_tool(false, &list),
+            Ok(("ax_tool".to_string(), json!({})))
+        );
+    }
+
+    #[test]
+    fn a_remote_call_is_never_unwrapped() {
+        let wrapped = json!({
+            "name": "ax_tool",
+            "arguments": {"name": "ax_index", "arguments": {"force": true}}
+        });
+        assert_eq!(
+            called_tool(true, &wrapped),
+            Err(crate::any_tool::REMOTE_REFUSAL.to_string())
+        );
+        // Any other tool is the remote server's to decide, by its own name.
+        let direct = json!({"name": "ax_index", "arguments": {"force": true}});
+        assert_eq!(
+            called_tool(true, &direct),
+            Ok(("ax_index".to_string(), json!({"force": true})))
+        );
+    }
+
+    async fn fixture() -> (tempfile::TempDir, McpEngine) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(
+            root.join("src/lib.rs"),
+            "pub fn dispatched_fixture() -> u32 { 1 }\n",
+        )
+        .unwrap();
+        {
+            let mut ax = ax_core::Ax::init(&root).await.unwrap();
+            ax.index_all(
+                ax_extraction::orchestrator::IndexOptions {
+                    quiet: true,
+                    ..Default::default()
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        }
+        let mut engine = McpEngine::with_project_root(root);
+        handle_request(
+            &mut engine,
+            "initialize",
+            json!({ "clientInfo": { "name": "gauntlet" } }),
+        )
+        .await;
+        (dir, engine)
+    }
+
+    async fn call(engine: &mut McpEngine, name: &str, args: Value) -> Value {
+        handle_request(
+            engine,
+            "tools/call",
+            json!({ "name": name, "arguments": args }),
+        )
+        .await
+        .result
+        .unwrap_or_else(|error| panic!("{name}: {error}"))
+    }
+
+    fn text(reply: &Value) -> String {
+        reply["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    /// (tool, session) of every call log row of this project, oldest first.
+    async fn call_log(root: &std::path::Path) -> Vec<(String, String)> {
+        let db = std::env::var("AX_USAGE_DB").expect("isolated usage db");
+        // The first row creates the database. A test that runs in a process of
+        // its own, as under nextest, and records nothing has no file to open.
+        if !std::path::Path::new(&db).is_file() {
+            return Vec::new();
+        }
+        let pool =
+            sqlx::SqlitePool::connect_with(sqlx::sqlite::SqliteConnectOptions::new().filename(&db))
+                .await
+                .unwrap();
+        sqlx::query_as(
+            "SELECT tool, COALESCE(session_id, '') FROM mcp_call_log WHERE project = ? ORDER BY id",
+        )
+        .bind(ax_usage::project_key::project_key(
+            &root.display().to_string(),
+        ))
+        .fetch_all(&pool)
+        .await
+        .unwrap_or_default()
+    }
+
+    /// Rows are written by spawned tasks: waits for the call made last.
+    async fn settled(root: &std::path::Path, last: &str) -> Vec<(String, String)> {
+        for _ in 0..400 {
+            if call_log(root).await.iter().any(|(_, s)| s == last) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        call_log(root).await
+    }
+
+    #[tokio::test]
+    async fn a_tool_run_through_ax_tool_answers_and_is_recorded_as_that_tool() {
+        let _env = crate::test_env::shared().await;
+        let (_dir, mut engine) = fixture().await;
+        let root = engine.project_root().unwrap().to_path_buf();
+
+        let direct = call(
+            &mut engine,
+            "ax_search",
+            json!({"query": "dispatched_fixture", "session": "chat-direct"}),
+        )
+        .await;
+        assert_ne!(direct["isError"], json!(true), "{direct}");
+        assert!(text(&direct).contains("dispatched_fixture"), "{direct}");
+
+        // Another chat, so the conversation cache does not answer for it.
+        let through = call(
+            &mut engine,
+            "ax_tool",
+            json!({
+                "name": "search",
+                "arguments": {"query": "dispatched_fixture", "session": "chat-through"}
+            }),
+        )
+        .await;
+        assert_eq!(text(&through), text(&direct));
+        assert_eq!(through["isError"], direct["isError"]);
+
+        // The chat sent next to the name reaches the tool as well.
+        let beside = call(
+            &mut engine,
+            "ax_tool",
+            json!({
+                "name": "ax_search",
+                "arguments": {"query": "dispatched_fixture"},
+                "session": "chat-beside"
+            }),
+        )
+        .await;
+        assert_eq!(text(&beside), text(&direct));
+
+        let log = settled(&root, "chat-beside").await;
+        for chat in ["chat-direct", "chat-through", "chat-beside"] {
+            assert!(
+                log.contains(&("ax_search".to_string(), chat.to_string())),
+                "no ax_search row for {chat}: {log:?}"
+            );
+        }
+        assert!(
+            log.iter().all(|(tool, _)| tool != "ax_tool"),
+            "a run is the tool's own call: {log:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_list_and_a_schema_come_from_ax_tool_itself() {
+        let _env = crate::test_env::shared().await;
+        let (_dir, mut engine) = fixture().await;
+        let root = engine.project_root().unwrap().to_path_buf();
+
+        let list = text(&call(&mut engine, "ax_tool", json!({})).await);
+        assert!(list.contains(" ax tools are not in tools/list."), "{list}");
+        assert!(list.contains("  ax_index "), "{list}");
+
+        let schema = call(
+            &mut engine,
+            "ax_tool",
+            json!({"name": "ax_history", "schema": true}),
+        )
+        .await;
+        assert_ne!(schema["isError"], json!(true), "{schema}");
+        let schema = text(&schema);
+        assert!(schema.starts_with("ax_history\n"), "{schema}");
+        assert!(schema.contains("  vendor (string)"), "{schema}");
+
+        // A call that cannot run is a tool error the agent can read.
+        for (args, why) in [
+            (
+                json!({"name": "ax_no_such_tool"}),
+                "No ax tool named ax_no_such_tool",
+            ),
+            (
+                json!({"name": "ax_tool", "arguments": {"name": "ax_index"}}),
+                "does not run itself",
+            ),
+            (
+                json!({"name": "ax_cost", "arguments": "limits"}),
+                "arguments must be an object",
+            ),
+        ] {
+            let reply = call(&mut engine, "ax_tool", args.clone()).await;
+            assert_eq!(reply["isError"], json!(true), "{args}: {reply}");
+            assert!(text(&reply).contains(why), "{args}: {reply}");
+        }
+
+        let marker = call(
+            &mut engine,
+            "ax_search",
+            json!({"query": "dispatched_fixture", "session": "chat-last"}),
+        )
+        .await;
+        assert_ne!(marker["isError"], json!(true), "{marker}");
+        let log = settled(&root, "chat-last").await;
+        let own = log.iter().filter(|(tool, _)| tool == "ax_tool").count();
+        assert_eq!(own, 5, "the list, the schema and three refusals: {log:?}");
+    }
+
+    async fn listed(engine: &mut McpEngine) -> Value {
+        handle_request(engine, "tools/list", json!({}))
+            .await
+            .result
+            .expect("tools/list")
+    }
+
+    #[tokio::test]
+    async fn the_list_and_ax_tool_follow_the_setting_of_the_request_s_client() {
+        let _env = crate::test_env::shared().await;
+        let (_dir, mut engine) = fixture().await;
+        let default = listed(&mut engine).await;
+        let names = |list: &Value| -> Vec<String> {
+            list["tools"]
+                .as_array()
+                .expect("a tool list")
+                .iter()
+                .map(|tool| tool["name"].as_str().unwrap_or_default().to_string())
+                .collect()
+        };
+
+        engine.set_client_tools(Some(Some("lean".into())));
+        let lean = listed(&mut engine).await;
+        assert_eq!(names(&lean), names(&default));
+        assert!(lean.to_string().len() * 4 < default.to_string().len() * 3);
+        let own = text(&call(&mut engine, "ax_tool", json!({})).await);
+        assert!(own.contains("Listed in a short form"), "{own}");
+        // Without arguments at all, as a client may send it.
+        let bare = handle_request(&mut engine, "tools/call", json!({ "name": "ax_tool" }))
+            .await
+            .result
+            .expect("ax_tool without arguments");
+        assert_eq!(text(&bare), own);
+        let schema = text(
+            &call(
+                &mut engine,
+                "ax_tool",
+                json!({"name": "ax_history", "schema": true}),
+            )
+            .await,
+        );
+        assert!(schema.contains("  vendor (string)"), "{schema}");
+        assert!(
+            schema.contains("Call: ax_history {}, or ax_tool"),
+            "{schema}"
+        );
+
+        engine.set_client_tools(Some(Some("all".into())));
+        assert!(names(&listed(&mut engine).await).len() > names(&default).len() + 40);
+        let own = text(&call(&mut engine, "ax_tool", json!({})).await);
+        assert!(
+            own.starts_with("0 ax tools are not in tools/list."),
+            "{own}"
+        );
+
+        // A client that set nothing gets the default, whatever the last one set.
+        engine.set_client_tools(Some(None));
+        assert_eq!(listed(&mut engine).await, default);
+        // A caller cannot name its own catalog through the private key.
+        let forged = text(&call(&mut engine, "ax_tool", json!({"__axTools": "all"})).await);
+        assert!(!forged.starts_with("0 ax tools"), "{forged}");
+    }
+
+    #[tokio::test]
+    async fn a_remote_caller_gets_full_definitions_whatever_the_setting_says() {
+        let _env = crate::test_env::shared().await;
+        let (dir, mut local) = fixture().await;
+        let root = dir.path().canonicalize().unwrap();
+        let default = listed(&mut local).await;
+        let mut remote = McpEngine::for_remote(root);
+        remote.set_client_tools(Some(Some("lean".into())));
+        // The short forms end in "More arguments: ax_tool.", which no remote caller can call.
+        assert_eq!(listed(&mut remote).await, default);
+        remote.set_client_tools(Some(Some("lean,ship".into())));
+        let with_ship = listed(&mut remote).await;
+        let tools = with_ship["tools"].as_array().expect("a tool list");
+        assert!(tools.iter().any(|tool| tool["name"] == "ax_ship"));
+        let preflight = |list: &Value| {
+            list["tools"]
+                .as_array()
+                .and_then(|tools| tools.iter().find(|tool| tool["name"] == "ax_preflight"))
+                .cloned()
+        };
+        assert_eq!(preflight(&with_ship), preflight(&default));
+    }
+
+    #[tokio::test]
+    async fn a_remote_engine_refuses_ax_tool_before_anything_runs() {
+        let _env = crate::test_env::shared().await;
+        let (dir, _local) = fixture().await;
+        let root = dir.path().canonicalize().unwrap();
+        let mut remote = McpEngine::for_remote(root.clone());
+        for args in [
+            json!({}),
+            json!({"name": "ax_cost", "schema": true}),
+            json!({"name": "ax_index", "arguments": {"force": true}}),
+        ] {
+            let outcome = handle_request(
+                &mut remote,
+                "tools/call",
+                json!({ "name": "ax_tool", "arguments": args }),
+            )
+            .await;
+            assert_eq!(
+                outcome.result,
+                Err(crate::any_tool::REMOTE_REFUSAL.to_string()),
+                "{args}"
+            );
+            assert_eq!(outcome.error_code, INVALID_PARAMS, "{args}");
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(call_log(&root).await, Vec::new(), "nothing ran");
+    }
+}
+
 #[cfg(test)]
 mod event_source_integration {
     use super::*;

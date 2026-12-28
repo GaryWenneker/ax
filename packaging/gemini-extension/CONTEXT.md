@@ -1,0 +1,1 @@
+The ax extension adds one command, `/ax:setup`. It installs the ax program on this machine and connects it to Gemini CLI. Once ax is connected, its tools come from the MCP server `ax` and its instructions from the `GEMINI.md` of the project.

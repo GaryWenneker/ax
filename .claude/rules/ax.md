@@ -52,7 +52,7 @@ ax is actively developed. **Do not rely on cached knowledge of ax features.** `a
 | Store / search memories | `ax_remember` / `ax_recall` |
 | Build task context | `ax_context` |
 
-**Prefer MCP over shell:** When ax MCP is connected, call these tools directly — do **not** run `ax sync` / `ax lsp` / `ax ship --ci` / `ax policy index` / `ax remember` via the terminal. Shell CLI is for CLI-only projects, `Mode: CLI` (MCP unreachable), or ops with no MCP tool (install, upgrade, web, share, ship --watch).
+**Prefer MCP over shell:** When ax MCP is connected, call these tools directly — do **not** run `ax sync` / `ax lsp` / `ax ship --ci` / `ax policy index` / `ax remember` via the terminal. Shell CLI is for CLI-only projects, `Mode: CLI` (MCP unreachable), or ops with no MCP tool (install, upgrade, web, share, ship --watch). A tool that is not in your tool list still runs: through `ax_tool` (`name`, `arguments`), or by its own name where your client allows that. `ax_tool({})` lists those tools.
 
 ## CLI-only / MCP unavailable
 

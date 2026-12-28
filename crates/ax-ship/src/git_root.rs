@@ -257,8 +257,55 @@ fn detect_integration_branch(repo_path: &Path) -> Option<String> {
     symref.strip_prefix("origin/").map(str::to_string)
 }
 
-/// Run `git diff` against each repo's resolved base branch and merge paths as `{repo_name}/{file}`.
+/// What a path inside the repository `root` starts with once it is written
+/// relative to `workspace`, the way the index stores it: nothing for the
+/// workspace's own repository, the folder's path below the workspace for a
+/// repository inside it (`api/`, `services/api/`), and `{repo_name}/` for a
+/// repository elsewhere.
+fn workspace_prefix(workspace: &Path, root: &Path, repo_name: &str) -> String {
+    if is_same_dir(workspace, root) {
+        return String::new();
+    }
+    match path_below(workspace, root) {
+        Some(below) => format!("{below}/"),
+        None => format!("{repo_name}/"),
+    }
+}
+
+/// `dir` as it is written from `base`, with forward slashes, when it lies
+/// below `base`. Both are followed through links and `..` when they exist.
+fn path_below(base: &Path, dir: &Path) -> Option<String> {
+    let followed = base
+        .canonicalize()
+        .ok()
+        .zip(dir.canonicalize().ok())
+        .and_then(|(base, dir)| dir.strip_prefix(&base).ok().map(Path::to_path_buf));
+    let relative = match followed {
+        Some(relative) => relative,
+        None => dir.strip_prefix(base).ok()?.to_path_buf(),
+    };
+    let parts: Vec<&str> = relative
+        .components()
+        .map(|part| match part {
+            std::path::Component::Normal(name) => name.to_str(),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+/// Whether two paths name one directory, also when one of them is written
+/// through a link or with `..` (a `git_roots` entry may be).
+fn is_same_dir(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
+/// Run `git diff` against each repo's resolved base branch and merge the
+/// changed paths, each relative to `workspace`: `{file}` for the workspace's
+/// own repository, `{folder}/{file}` for a repository in a folder of it,
+/// however deep that folder lies.
 pub fn diff_all_repos(
+    workspace: &Path,
     git_roots: &[PathBuf],
     default_base: &str,
     per_repo: &BTreeMap<String, String>,
@@ -275,6 +322,7 @@ pub fn diff_all_repos(
             .and_then(|n| n.to_str())
             .unwrap_or("repo")
             .to_string();
+        let in_workspace = workspace_prefix(workspace, root, &prefix);
         let base = resolve_repo_base_branch(root, default_base, per_repo);
         // A repository without `main` (or any other base) or without a first
         // commit has nothing to diff against: the gate skips it instead of
@@ -299,11 +347,11 @@ pub fn diff_all_repos(
                     repos_with_changes += 1;
                 }
                 for mut file in diff.files {
-                    file.path = format!("{prefix}/{}", file.path);
+                    file.path = format!("{in_workspace}{}", file.path);
                     all_files.push(file);
                 }
                 for mut hunk in diff.hunks {
-                    hunk.path = format!("{prefix}/{}", hunk.path);
+                    hunk.path = format!("{in_workspace}{}", hunk.path);
                     all_hunks.push(hunk);
                 }
             }
@@ -358,17 +406,143 @@ mod tests {
         git(repo, &["config", "user.email", "t@example.com"]);
         git(repo, &["config", "user.name", "t"]);
         git(repo, &["config", "commit.gpgsign", "false"]);
-        let err = diff_all_repos(&[repo.to_path_buf()], "main", &BTreeMap::new())
+        let err = diff_all_repos(repo, &[repo.to_path_buf()], "main", &BTreeMap::new())
             .expect_err("no commits yet");
         assert!(err.contains("base ref"), "{err}");
 
         fs::write(repo.join("a.txt"), "a").unwrap();
         git(repo, &["add", "a.txt"]);
         git(repo, &["commit", "-q", "-m", "init"]);
-        let err = diff_all_repos(&[repo.to_path_buf()], "main", &BTreeMap::new())
+        let err = diff_all_repos(repo, &[repo.to_path_buf()], "main", &BTreeMap::new())
             .expect_err("no main, master or develop");
         // The ship pipeline skips the gate on exactly this text.
         assert!(err.contains("base ref 'main' not found"), "{err}");
+    }
+
+    /// A repository with `main` and a branch `change` that edits `src/a.rs`.
+    fn repo_with_a_change(repo: &Path) {
+        fs::create_dir_all(repo.join("src")).unwrap();
+        git(repo, &["init", "-q", "-b", "main"]);
+        git(repo, &["config", "user.email", "t@example.com"]);
+        git(repo, &["config", "user.name", "t"]);
+        git(repo, &["config", "commit.gpgsign", "false"]);
+        fs::write(repo.join("src/a.rs"), "pub fn a() -> u8 {\n    1\n}\n").unwrap();
+        git(repo, &["add", "."]);
+        git(repo, &["commit", "-q", "-m", "init"]);
+        git(repo, &["checkout", "-q", "-b", "change"]);
+        fs::write(repo.join("src/a.rs"), "pub fn a() -> u8 {\n    2\n}\n").unwrap();
+        git(repo, &["commit", "-q", "-am", "change a"]);
+    }
+
+    fn changed_paths(diff: &MultiRepoDiff) -> (Vec<&str>, Vec<&str>) {
+        (
+            diff.files.iter().map(|f| f.path.as_str()).collect(),
+            diff.hunks.iter().map(|h| h.path.as_str()).collect(),
+        )
+    }
+
+    /// The index stores `src/a.rs`. A path with the repository's folder name
+    /// in front matches no node, so the gate would select no tests.
+    #[test]
+    fn the_workspace_repository_reports_paths_as_the_index_stores_them() {
+        let dir = temp_workspace();
+        let ws = dir.path();
+        repo_with_a_change(ws);
+        let roots = resolve_git_roots(ws, &ShipConfig::default()).unwrap();
+        let diff = diff_all_repos(ws, &roots, "main", &BTreeMap::new()).unwrap();
+        let (files, hunks) = changed_paths(&diff);
+        assert_eq!(files, ["src/a.rs"]);
+        assert_eq!(hunks, ["src/a.rs"]);
+    }
+
+    #[test]
+    fn a_workspace_configured_as_its_own_git_root_reports_the_same_paths() {
+        let dir = temp_workspace();
+        let ws = dir.path();
+        repo_with_a_change(ws);
+        let config = ShipConfig {
+            ship: ax_remote::ShipSection {
+                git_root: Some(".".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let roots = resolve_git_roots(ws, &config).unwrap();
+        let diff = diff_all_repos(ws, &roots, "main", &BTreeMap::new()).unwrap();
+        let (files, hunks) = changed_paths(&diff);
+        assert_eq!(files, ["src/a.rs"]);
+        assert_eq!(hunks, ["src/a.rs"]);
+    }
+
+    #[test]
+    fn a_git_root_written_with_dots_is_still_the_workspace_itself() {
+        let tmp = tempfile::tempdir().unwrap();
+        let workspace = tmp.path().join("shop");
+        std::fs::create_dir_all(&workspace).unwrap();
+        repo_with_a_change(&workspace);
+        let config = ShipConfig {
+            ship: ax_remote::ShipSection {
+                git_roots: vec!["../shop".into()],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let roots = resolve_git_roots(&workspace, &config).unwrap();
+
+        let diff = diff_all_repos(&workspace, &roots, "main", &BTreeMap::new()).unwrap();
+        let (files, hunks) = changed_paths(&diff);
+        assert_eq!(files, ["src/a.rs"]);
+        assert_eq!(hunks, ["src/a.rs"]);
+    }
+
+    #[test]
+    fn a_repository_in_a_folder_of_the_workspace_keeps_its_folder_name() {
+        let dir = temp_workspace();
+        let ws = dir.path();
+        repo_with_a_change(&ws.join("api"));
+        let roots = resolve_git_roots(ws, &ShipConfig::default()).unwrap();
+        let diff = diff_all_repos(ws, &roots, "main", &BTreeMap::new()).unwrap();
+        let (files, hunks) = changed_paths(&diff);
+        assert_eq!(files, ["api/src/a.rs"]);
+        assert_eq!(hunks, ["api/src/a.rs"]);
+    }
+
+    #[test]
+    fn a_repository_two_folders_deep_keeps_its_whole_path() {
+        let dir = temp_workspace();
+        let ws = dir.path();
+        repo_with_a_change(&ws.join("services/api"));
+        let config = ShipConfig {
+            ship: ax_remote::ShipSection {
+                git_roots: vec!["services/api".into()],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let roots = resolve_git_roots(ws, &config).unwrap();
+        let diff = diff_all_repos(ws, &roots, "main", &BTreeMap::new()).unwrap();
+        let (files, hunks) = changed_paths(&diff);
+        assert_eq!(files, ["services/api/src/a.rs"]);
+        assert_eq!(hunks, ["services/api/src/a.rs"]);
+    }
+
+    #[test]
+    fn a_repository_outside_the_workspace_keeps_its_folder_name() {
+        let dir = temp_workspace();
+        let ws = dir.path().join("workspace");
+        fs::create_dir_all(&ws).unwrap();
+        repo_with_a_change(&dir.path().join("elsewhere"));
+        let config = ShipConfig {
+            ship: ax_remote::ShipSection {
+                git_roots: vec!["../elsewhere".into()],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let roots = resolve_git_roots(&ws, &config).unwrap();
+        let diff = diff_all_repos(&ws, &roots, "main", &BTreeMap::new()).unwrap();
+        let (files, _) = changed_paths(&diff);
+        assert_eq!(files, ["elsewhere/src/a.rs"]);
     }
 
     #[test]

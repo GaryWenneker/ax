@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests package-migration-bundles.sh and verify-release-assets.sh on stand-in archives.
-# The Windows archives are written with backslash entry names, as Windows PowerShell's
-# Compress-Archive (used by package-slim-release.sh on the Windows runners) writes them.
+# The Windows archives are packed as the release packs them (scripts/zip_folder.py).
+# One written with a backslash entry name, as Windows PowerShell's Compress-Archive
+# wrote them up to 2026.13.14, has to be refused.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -18,6 +19,13 @@ tarball() { # name file-in-folder content
   (cd "$WORK/stage" && COPYFILE_DISABLE=1 tar -czf "$DIST/$1.tar.gz" "$1")
   rm -rf "$WORK/stage"
 }
+winzip() { # name file-in-folder content
+  local dir="$WORK/stage/$1"
+  mkdir -p "$dir"
+  printf '%s' "$3" > "$dir/$2"
+  python3 "$ROOT/scripts/zip_folder.py" "$dir" "$DIST/$1.zip"
+  rm -rf "$WORK/stage"
+}
 backslash_zip() { # name file-in-folder content
   python3 - "$DIST/$1.zip" "$1\\$2" "$3" <<'PY'
 import sys, zipfile
@@ -31,8 +39,8 @@ for b in linux-x64 linux-arm64 darwin-x64 darwin-arm64; do
   tarball "ax-admin-$b" ax-admin "admin $b"
 done
 for b in win32-x64 win32-arm64; do
-  backslash_zip "ax-slim-$b" ax.exe "headless $b"
-  backslash_zip "ax-admin-$b" ax-admin.exe "admin $b"
+  winzip "ax-slim-$b" ax.exe "headless $b"
+  winzip "ax-admin-$b" ax-admin.exe "admin $b"
 done
 
 bash "$ROOT/scripts/package-migration-bundles.sh" "$DIST" >/dev/null || fail "packing migration bundles"
@@ -50,7 +58,16 @@ echo "ok interface archive required and reproducible"
 bash "$ROOT/scripts/verify-release-assets.sh" "$DIST" >/dev/null || fail "verifying the release"
 names="$(python3 -c 'import sys, zipfile; print(" ".join(zipfile.ZipFile(sys.argv[1]).namelist()))' "$DIST/ax-win32-x64.zip")"
 [[ "$names" == "ax-win32-x64/ax.exe" ]] || fail "Windows migration bundle holds: $names"
-echo "ok backslash Windows archives repacked and verified"
+echo "ok Windows archives repacked and verified"
+
+# A Windows archive with a backslash entry name is refused: winget cannot install it.
+cp "$DIST/ax-slim-win32-x64.zip" "$WORK/keep.zip"
+backslash_zip ax-slim-win32-x64 ax.exe "headless win32-x64"
+refusal="$(bash "$ROOT/scripts/verify-release-assets.sh" "$DIST" 2>&1 >/dev/null)" && fail "a Windows archive with a backslash entry name passed"
+[[ "$refusal" == *"ax-slim-win32-x64.zip"*"backslash"* ]] || fail "the refusal does not name the archive and the backslash: $refusal"
+cp "$WORK/keep.zip" "$DIST/ax-slim-win32-x64.zip"
+bash "$ROOT/scripts/verify-release-assets.sh" "$DIST" >/dev/null || fail "verifying the release after restoring the archive"
+echo "ok Windows archive with a backslash entry name refused"
 
 # A migration bundle with anything besides the headless binary is refused.
 mkdir -p "$WORK/bad/ax-linux-x64/web"

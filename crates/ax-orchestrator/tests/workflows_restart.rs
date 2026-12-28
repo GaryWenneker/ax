@@ -7,11 +7,14 @@
 //! process gone without stopping anything) are covered. The runtime is a
 //! shell script; no paid runtime runs.
 
+mod common;
+
 use ax_orchestrator::exec::{Enforced, ShellRuntime};
 use ax_orchestrator::runs::{self, RunState};
 use ax_orchestrator::service::{ServiceOptions, Supervisor};
 use ax_orchestrator::workflow::{self, Workflow, WorkflowRun};
 use ax_orchestrator::{AgentDefinition, ModuleStatus, Registry, Scope};
+use common::alive;
 use serde_json::{json, Value};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::SqlitePool;
@@ -168,38 +171,6 @@ async fn until<F: Fn() -> Fut, Fut: std::future::Future<Output = bool>>(what: &s
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     panic!("timed out waiting for {what}");
-}
-
-/// A live (not defunct) process with this marker in its command line.
-#[cfg(unix)]
-fn alive(marker: &str) -> bool {
-    let out = std::process::Command::new("ps")
-        .args(["-eo", "stat=,args="])
-        .output()
-        .unwrap();
-    String::from_utf8_lossy(&out.stdout).lines().any(|line| {
-        let line = line.trim_start();
-        !line.starts_with('Z') && line.contains(marker)
-    })
-}
-
-/// A process with this marker in its command line. Windows has no `ps` that
-/// takes `-eo` (the CI log: "timed out waiting for the runtime up"), so the
-/// command lines come from WMI.
-#[cfg(windows)]
-fn alive(marker: &str) -> bool {
-    let out = std::process::Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "Get-CimInstance Win32_Process | ForEach-Object { $_.CommandLine }",
-        ])
-        .output()
-        .unwrap();
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .any(|line| line.contains(marker))
 }
 
 #[derive(Clone, Copy, PartialEq)]

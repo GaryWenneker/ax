@@ -3652,6 +3652,8 @@ fn rewrite_tool_list(
             "ax_agents",
             "ax_graph",
             "ax_answer",
+            // AX Admin's Stats page reads it; a context tool here, on request locally.
+            "ax_cache_status",
         ] {
             if tool_permitted(name, &Value::Null, write)
                 && client_tool_permitted(client, name, &Value::Null)

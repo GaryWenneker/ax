@@ -1,4 +1,5 @@
-//! Measures the `tools/list` payload the default catalog ships every turn.
+//! Measures the `tools/list` payload the default and the lean catalog ship
+//! every turn.
 //!
 //! Expanding the default catalog (audit finding C6) trades tokens for
 //! discoverability. This test records the actual cost so the trade stays visible
@@ -33,13 +34,16 @@ async fn measure() -> (Vec<(String, usize)>, usize) {
     (tools, chars)
 }
 
-/// Both catalogs are measured in one test on purpose: `list_tools` reads the
+/// All three catalogs are measured in one test on purpose: `list_tools` reads the
 /// process-wide `AX_MCP_TOOLS`, so two tests setting it would race inside the
 /// shared test binary and each could report the other's catalog.
 #[tokio::test]
 async fn catalog_payload_is_recorded_and_bounded() {
     std::env::remove_var("AX_MCP_TOOLS");
     let (default_tools, default_chars) = measure().await;
+
+    std::env::set_var("AX_MCP_TOOLS", "lean");
+    let (lean_tools, lean_chars) = measure().await;
 
     std::env::set_var("AX_MCP_TOOLS", "all");
     let (full_tools, full_chars) = measure().await;
@@ -52,6 +56,16 @@ async fn catalog_payload_is_recorded_and_bounded() {
     );
     for (name, size) in &default_tools {
         println!("  {name}: {size} chars");
+    }
+    println!(
+        "lean catalog:    {} tools, {lean_chars} chars, ~{} tokens",
+        lean_tools.len(),
+        approx_tokens(lean_chars)
+    );
+    for ((name, size), (_, default_size)) in lean_tools.iter().zip(&default_tools) {
+        if size != default_size {
+            println!("  {name}: {size} chars (default {default_size})");
+        }
     }
     println!(
         "full catalog:    {} tools, {full_chars} chars, ~{} tokens",
@@ -90,12 +104,36 @@ async fn catalog_payload_is_recorded_and_bounded() {
     // took 1,302 characters; they were cut to 454 (the turn's optional
     // arguments are named in its description, not listed) before the ceiling
     // was raised by that much.
-    const MAX_CHARS: usize = 24_950;
+    // 21_500 on 2026-12-24 (specs/2026-12-24-lessons-from-deja-vu, phase 4):
+    // twelve reports left the default list (4,051 characters) and ax_tool,
+    // which reaches every unlisted tool, joined it (358). Measured: 21,233.
+    const MAX_CHARS: usize = 21_500;
     assert!(
         default_chars <= MAX_CHARS,
         "default tools/list payload is {default_chars} chars (~{} tokens), over the \
          {MAX_CHARS} ceiling. This ships on every turn — either trim a description or \
          raise the ceiling deliberately.",
         approx_tokens(default_chars)
+    );
+
+    // The lean catalog lists the same tools, eight of them in a short form
+    // (`lean_catalog`). Measured on 2026-12-24: 13,967 characters. The spec's
+    // aim is 12,000; see specs/2026-12-24-lessons-from-deja-vu/EVIDENCE-phase-4.md
+    // for why the short forms stop here.
+    let names = |tools: &[(String, usize)]| -> Vec<String> {
+        tools.iter().map(|(name, _)| name.clone()).collect()
+    };
+    assert_eq!(
+        names(&lean_tools),
+        names(&default_tools),
+        "AX_MCP_TOOLS=lean lists the tools the default lists"
+    );
+    const MAX_LEAN_CHARS: usize = 14_200;
+    assert!(
+        lean_chars <= MAX_LEAN_CHARS,
+        "lean tools/list payload is {lean_chars} chars (~{} tokens), over the \
+         {MAX_LEAN_CHARS} ceiling. A tool that grew belongs in a short form, or the \
+         ceiling is raised deliberately.",
+        approx_tokens(lean_chars)
     );
 }

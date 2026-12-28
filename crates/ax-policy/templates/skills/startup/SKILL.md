@@ -4,7 +4,7 @@ description: Runs the mandatory ax session-start sequence (ax_preflight with mat
 triggers: ["session start", "new message", "preflight", "startup", "turn start"]
 tags: ["workflow", "preflight"]
 priority: 100
-seedVersion: 11
+seedVersion: 12
 ---
 # ax Startup Protocol
 
@@ -127,6 +127,8 @@ When ax MCP is connected, call MCP tools for session ops — do **not** shell ou
 | Quality gate | `ax_ship({ "mode": "evaluate"\|"ci" })` |
 | Refresh policy from disk | `ax_policy_index` |
 | Memories | `ax_remember` / `ax_recall` |
+
+A tool that is not in your tool list still runs: through `ax_tool` (`name`, `arguments`), or by its own name where your client allows that. `ax_tool({})` lists those tools.
 
 When MCP is **unavailable** or the project is **CLI-only**, use the matching CLI — do not skip the workflow:
 

@@ -4,7 +4,7 @@ description: At the end of a turn, store what matters in the right ax layer (mem
 triggers: ["turn end", "end of turn", "capture", "remember this", "store this", "write it down", "save the plan", "lessons learned", "next time"]
 tags: ["workflow", "memory", "project-intelligence"]
 priority: 60
-seedVersion: 2
+seedVersion: 3
 ---
 # Capture what matters
 
@@ -67,7 +67,7 @@ ax_artifact({ "action": "update", "slug": "release-plan-2026-12",
   "body": "...the whole new text...", "note": "add the site deploy" })
 ```
 
-ax may also propose memories itself: `ax intel proposals` (or `ax_intel action=proposals` when the client lists that tool). Accept a good one with `ax intel accept <id>` (`ax_intel action=accept`), or dismiss it with `ax intel dismiss <id>`; the person can also review them in AX Admin, Project intelligence.
+ax may also propose memories itself: `ax intel proposals` (or `ax_intel action=proposals`, through `ax_tool` where the client does not list `ax_intel`). Accept a good one with `ax intel accept <id>` (`ax_intel action=accept`), or dismiss it with `ax intel dismiss <id>`; the person can also review them in AX Admin, Project intelligence.
 
 ## What ax adds by itself
 

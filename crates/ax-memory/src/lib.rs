@@ -39,6 +39,7 @@ pub mod store;
 pub mod subject;
 pub mod sync;
 pub mod sync_capture;
+pub mod text_rank;
 pub mod topic_lines;
 pub mod turns;
 pub mod types;

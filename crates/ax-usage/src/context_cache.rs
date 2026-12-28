@@ -35,6 +35,8 @@ const NEVER_STUB: &[&str] = &[
     "ax_optimization_advice",
     // Receipts of an offline upload: the client must read every one of them.
     "ax_offline",
+    // The list or a schema an agent asked for: a stub would only cost a second call.
+    "ax_tool",
 ];
 
 /// Graph answers replace file reads, so they stay inline up to a larger budget

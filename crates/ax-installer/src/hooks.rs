@@ -14,6 +14,7 @@ use crate::report::FileAction;
 
 const MARKER: &str = "read-guard";
 const TURN_MARKER: &str = "turn-hook";
+const CONTEXT_MARKER: &str = "context-hook";
 const GEMINI_NAME: &str = "ax-read-guard";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,6 +85,10 @@ fn is_guard(entry: &Value) -> bool {
 
 fn is_turn_hook(entry: &Value) -> bool {
     command_contains(entry, TURN_MARKER)
+}
+
+fn is_context_hook(entry: &Value) -> bool {
+    command_contains(entry, CONTEXT_MARKER)
 }
 
 fn group_has_guard(group: &Value) -> bool {
@@ -214,7 +219,8 @@ fn remove_marked(config: &mut Value, is_ours: fn(&Value) -> bool) -> bool {
 }
 
 /// Add the Cursor `beforeSubmitPrompt` / `afterAgentResponse` / `stop` entries for
-/// `ax turn-hook start|response|end`.
+/// `ax turn-hook start|response|end`, and `preCompact` for `ax context-hook`: a
+/// compaction takes the task out of the chat, and the hook notes which chat it was.
 pub fn upsert_cursor_turn_hooks(config: &mut Value, bin: &str) -> Result<(), String> {
     if config.get("version").is_none() && config.is_object() {
         config["version"] = json!(1);
@@ -228,12 +234,16 @@ pub fn upsert_cursor_turn_hooks(config: &mut Value, bin: &str) -> Result<(), Str
         let entry = json!({ "command": format!("{bin} {TURN_MARKER} {phase}"), "timeout": 10 });
         replace_or_push(event_array(config, event)?, entry, is_turn_hook);
     }
+    let entry = json!({ "command": format!("{bin} {CONTEXT_MARKER}"), "timeout": 10 });
+    replace_or_push(event_array(config, "preCompact")?, entry, is_context_hook);
     Ok(())
 }
 
-/// Remove every `ax turn-hook` entry. Returns whether anything changed.
+/// Remove every `ax turn-hook` and `ax context-hook` entry. Returns whether anything changed.
 pub fn remove_turn_hooks(config: &mut Value) -> bool {
-    remove_marked(config, is_turn_hook)
+    remove_marked(config, |entry| {
+        is_turn_hook(entry) || is_context_hook(entry)
+    })
 }
 
 pub fn install_cursor_turn_hooks_file(path: &Path, bin: &str) -> Result<FileAction, String> {
@@ -251,7 +261,7 @@ pub fn uninstall_turn_hooks_file(path: &Path) -> Result<Option<FileAction>, Stri
 
 /// Missing file → `{}`; unreadable or invalid JSON → error (the file is left alone).
 fn read_strict(path: &Path) -> Result<Value, String> {
-    match fs::read_to_string(path) {
+    match crate::whole_file::read_whole(path) {
         Ok(raw) if raw.trim().is_empty() => Ok(json!({})),
         Ok(raw) => serde_json::from_str(&raw)
             .map_err(|e| format!("{} is not valid JSON ({e}); left unchanged", path.display())),
@@ -268,7 +278,10 @@ fn write(path: &Path, before: &Value, after: &Value, existed: bool) -> Result<Fi
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let body = serde_json::to_string_pretty(after).map_err(|e| e.to_string())?;
-    fs::write(path, body).map_err(|e| e.to_string())?;
+    // In one step: another `ax init` that reads this file meanwhile sees the
+    // old content or the new, never an empty or half-written file.
+    crate::whole_file::write_whole(path, body.as_bytes())
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     Ok(if existed {
         FileAction::Updated
     } else {
@@ -520,6 +533,49 @@ mod tests {
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 
+    /// Two `ax init` at once: while one wrote the read guard, the other read
+    /// the settings empty or cut short. It then failed on them, or wrote the
+    /// guard alone, and every other key of the file was gone.
+    #[cfg(unix)]
+    #[test]
+    fn two_installs_at_once_keep_the_file_whole_and_its_other_keys() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let path = temp_file("two-at-once");
+        let theirs = "x".repeat(64 * 1024);
+        fs::write(&path, serde_json::json!({ "model": theirs }).to_string()).unwrap();
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let writers: Vec<_> = (0..2)
+                .map(|_| {
+                    scope.spawn(|| {
+                        for _ in 0..200 {
+                            install_file(&path, GuardIde::Claude, BIN).unwrap();
+                            uninstall_file(&path).unwrap();
+                        }
+                    })
+                })
+                .collect();
+            let reader = scope.spawn(|| {
+                let mut reads = 0u32;
+                while !done.load(Ordering::Relaxed) {
+                    let raw = fs::read_to_string(&path).unwrap();
+                    let seen: Value = serde_json::from_str(&raw)
+                        .unwrap_or_else(|e| panic!("read {reads} of {} bytes: {e}", raw.len()));
+                    assert!(seen["model"] == theirs.as_str(), "read {reads} lost a key");
+                    reads += 1;
+                }
+            });
+            let written: Vec<_> = writers.into_iter().map(|w| w.join()).collect();
+            done.store(true, Ordering::Relaxed);
+            reader.join().expect("a read saw a file that was not whole");
+            for result in written {
+                result.expect("an install read a file that was not whole");
+            }
+        });
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
     #[test]
     fn invalid_json_is_never_rewritten() {
         let path = temp_file("invalid");
@@ -540,7 +596,8 @@ mod tests {
             json!({ "version": 1, "hooks": {
                 "beforeSubmitPrompt": [{ "command": "/opt/ax/bin/ax turn-hook start", "timeout": 10 }],
                 "afterAgentResponse": [{ "command": "/opt/ax/bin/ax turn-hook response", "timeout": 10 }],
-                "stop": [{ "command": "/opt/ax/bin/ax turn-hook end", "timeout": 10 }]
+                "stop": [{ "command": "/opt/ax/bin/ax turn-hook end", "timeout": 10 }],
+                "preCompact": [{ "command": "/opt/ax/bin/ax context-hook", "timeout": 10 }]
             } })
         );
         let mut spaced = json!({});
@@ -591,6 +648,7 @@ mod tests {
         assert!(remove_turn_hooks(&mut c));
         assert!(c["hooks"].get("beforeSubmitPrompt").is_none());
         assert!(c["hooks"].get("afterAgentResponse").is_none());
+        assert!(c["hooks"].get("preCompact").is_none());
         assert_eq!(c["hooks"]["stop"], json!([{ "command": "./notify.sh" }]));
         assert_eq!(c["hooks"]["preToolUse"].as_array().unwrap().len(), 1);
         assert!(!remove_turn_hooks(&mut c), "second remove is a no-op");

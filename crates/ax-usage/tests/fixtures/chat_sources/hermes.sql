@@ -1,0 +1,17 @@
+CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT NOT NULL, parent_session_id TEXT, cwd TEXT, model_config TEXT, title TEXT, started_at REAL);
+CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT, tool_call_id TEXT, tool_calls TEXT, tool_name TEXT, timestamp REAL NOT NULL, active INTEGER NOT NULL DEFAULT 1, compacted INTEGER NOT NULL DEFAULT 0);
+INSERT INTO sessions VALUES('20261203_101500_ab12cd','cli',NULL,'/work/app','{"max_iterations":90}','Ledger import skips a row',1796292900.0);
+INSERT INTO sessions VALUES('20261203_101600_sub001','subagent','20261203_101500_ab12cd',NULL,'{"_delegate_from":"20261203_101500_ab12cd"}',NULL,1796292960.0);
+INSERT INTO sessions VALUES('20261203_110000_cron01','cron',NULL,'/work/app','{}',NULL,1796295600.0);
+INSERT INTO sessions VALUES('20261203_120000_branch','cli','20261203_101500_ab12cd',NULL,'{"_branched_from":"20261203_101500_ab12cd"}',NULL,1796299200.0);
+INSERT INTO messages (session_id,role,content,tool_call_id,tool_calls,tool_name,timestamp) VALUES('20261203_101500_ab12cd','user','Why does the ledger import skip the last row?',NULL,NULL,NULL,1796292900.25);
+INSERT INTO messages (session_id,role,content,tool_call_id,tool_calls,tool_name,timestamp) VALUES('20261203_101500_ab12cd','assistant','',NULL,'[{"id":"call_x1","type":"function","function":{"name":"terminal","arguments":"{\"command\": \"SECRET_TOOL_INPUT\"}"}}]',NULL,1796292901.0);
+INSERT INTO messages (session_id,role,content,tool_call_id,tool_calls,tool_name,timestamp) VALUES('20261203_101500_ab12cd','tool','{"output": "TOOL_OUTPUT_TEXT", "exit_code": 0, "error": null}','call_x1',NULL,'terminal',1796292902.5);
+INSERT INTO messages (session_id,role,content,tool_call_id,tool_calls,tool_name,timestamp) VALUES('20261203_101500_ab12cd','assistant','The reader stops one line early: the file has no trailing newline.',NULL,NULL,NULL,1796292903.75);
+INSERT INTO messages (session_id,role,content,tool_call_id,tool_calls,tool_name,timestamp,active,compacted) VALUES('20261203_101500_ab12cd','user','Rewound: forget the last row',NULL,NULL,NULL,1796292910.0,0,0);
+INSERT INTO messages (session_id,role,content,tool_call_id,tool_calls,tool_name,timestamp) VALUES('20261203_101500_ab12cd','user',char(0)||'json:[{"type": "text", "text": "Does this screenshot show the same bug?"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}]',NULL,NULL,NULL,1796292960.0);
+INSERT INTO messages (session_id,role,content,tool_call_id,tool_calls,tool_name,timestamp) VALUES('20261203_101500_ab12cd','assistant','Yes, it is the same missing newline.',NULL,NULL,NULL,1796292965.0);
+INSERT INTO messages (session_id,role,content,tool_call_id,tool_calls,tool_name,timestamp) VALUES('20261203_101600_sub001','user','SUBAGENT_PROMPT count the lines',NULL,NULL,NULL,1796292961.0);
+INSERT INTO messages (session_id,role,content,tool_call_id,tool_calls,tool_name,timestamp) VALUES('20261203_110000_cron01','user','STATUS_TEXT nightly report',NULL,NULL,NULL,1796295600.0);
+INSERT INTO messages (session_id,role,content,tool_call_id,tool_calls,tool_name,timestamp) VALUES('20261203_120000_branch','user','Try it with a trailing newline',NULL,NULL,NULL,1796299201.0);
+INSERT INTO messages (session_id,role,content,tool_call_id,tool_calls,tool_name,timestamp) VALUES('20261203_120000_branch','assistant','With the newline every row is read.',NULL,NULL,NULL,1796299210.0);

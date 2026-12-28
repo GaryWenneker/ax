@@ -1,0 +1,92 @@
+name: ax quality gate
+description: >-
+  Gate a change with ax: index the checkout, find the tests the change
+  impacts, run them, and check the project's policy.
+author: Gary Wenneker
+branding:
+  icon: shield
+  color: blue
+
+inputs:
+  base:
+    description: >-
+      Branch or commit to compare with. Default: the base branch of the pull
+      request, else the default branch of the repository.
+    required: false
+    default: ''
+  path:
+    description: Folder of the checkout to gate. It has to be the root of the repository.
+    required: false
+    default: '.'
+  version:
+    description: 'The ax release to install, for example v2026.14.0. Default: the latest release.'
+    required: false
+    default: ''
+  verify:
+    description: >-
+      How the installer checks the signature of the release: auto (when cosign
+      or a signed-in gh is on the runner), require or off. The checksum is
+      checked in every case.
+    required: false
+    default: auto
+  affected-command:
+    description: >-
+      A command that gets the affected test files as arguments, for example
+      "npx vitest run". Default: the files are listed in the output
+      affected-tests and not run.
+    required: false
+    default: ''
+  cleanup:
+    description: Whether to remove what ax added to the checkout when the step ends (true or false).
+    required: false
+    default: 'true'
+  ax-bin:
+    description: Path of an ax program to use instead of installing a release.
+    required: false
+    default: ''
+  github-token:
+    description: Token for finding the ax release and checking its signature.
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  passed:
+    description: Whether the gate passed (true or false).
+    value: ${{ steps.gate.outputs.passed }}
+  report:
+    description: Path of the gate's JSON report on the runner.
+    value: ${{ steps.gate.outputs.report }}
+  affected-tests:
+    description: The test files the change affects, one per line.
+    value: ${{ steps.gate.outputs.affected-tests }}
+  affected-count:
+    description: How many test files the change affects.
+    value: ${{ steps.gate.outputs.affected-count }}
+  affected-passed:
+    description: Whether the affected-command passed (true or false); empty when it did not run.
+    value: ${{ steps.gate.outputs.affected-passed }}
+  base:
+    description: The ref the gate compared the checked-out commit with.
+    value: ${{ steps.gate.outputs.base }}
+  ax-version:
+    description: The version of ax that ran the gate.
+    value: ${{ steps.gate.outputs.ax-version }}
+
+runs:
+  using: composite
+  steps:
+    - id: gate
+      shell: bash
+      working-directory: ${{ inputs.path }}
+      env:
+        AX_GATE_BASE: ${{ inputs.base }}
+        AX_GATE_PR_BASE: ${{ github.base_ref }}
+        AX_GATE_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        AX_GATE_VERSION: ${{ inputs.version }}
+        AX_GATE_VERIFY: ${{ inputs.verify }}
+        AX_GATE_CLEANUP: ${{ inputs.cleanup }}
+        AX_GATE_AFFECTED_COMMAND: ${{ inputs.affected-command }}
+        AX_GATE_BIN: ${{ inputs.ax-bin }}
+        AX_GATE_INSTALLER: ${{ github.action_path }}/install-slim.sh
+        AX_GATE_GITHUB_TOKEN: ${{ inputs.github-token }}
+      run: bash "$GITHUB_ACTION_PATH/packaging/github-action/gate.sh"

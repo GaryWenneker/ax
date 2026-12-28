@@ -11,10 +11,14 @@ use serde::Deserialize;
 use serde_json::Value;
 use sqlx::SqlitePool;
 
-mod text_stack;
 mod tune;
 
-pub use text_stack::{CorpusIndex, PreparedCase, TextStackParams, TEXT_STACK_LOCKED};
+#[cfg(test)]
+use crate::text_rank::is_stop;
+use crate::text_rank::{tokens, unique};
+pub use crate::text_rank::{
+    CorpusIndex, PreparedCase, TextRankParams as TextStackParams, TEXT_RANK as TEXT_STACK_LOCKED,
+};
 pub use tune::{
     score_prepared, tune_objective, tune_text_stack, TuneOutcome, TuneStep, TUNE_START,
 };
@@ -47,6 +51,13 @@ pub struct Bm25Doc {
     pub text: String,
     /// Turn-level passages when available; ranking may take max-over-passage.
     pub passages: Vec<String>,
+}
+
+impl Bm25Doc {
+    /// The id and the text, as [`CorpusIndex::new`] takes a document.
+    pub fn id_text(&self) -> (&str, &str) {
+        (&self.id, &self.text)
+    }
 }
 
 fn bm25_doc(id: impl Into<String>, text: impl Into<String>) -> Bm25Doc {
@@ -401,24 +412,6 @@ fn dcg(relevant: &[String], ranked: &[String], k: usize) -> f64 {
         .sum()
 }
 
-fn unique(ids: &[String]) -> Vec<String> {
-    let mut seen = BTreeSet::new();
-    let mut out = Vec::new();
-    for id in ids {
-        if seen.insert(id.clone()) {
-            out.push(id.clone());
-        }
-    }
-    out
-}
-
-fn tokens(text: &str) -> Vec<String> {
-    text.split(|ch: char| !ch.is_alphanumeric())
-        .filter(|token| !token.is_empty())
-        .map(|token| token.to_lowercase())
-        .collect()
-}
-
 fn array_items<'a>(value: &'a Value, name: &str) -> Result<Vec<&'a Value>, String> {
     if let Some(items) = value.as_array() {
         return Ok(items.iter().collect());
@@ -599,10 +592,18 @@ pub struct RecallRun {
     pub unanswered: usize,
     /// Results per question, of the 10 asked for.
     pub results_per_question: f64,
+    /// The share of all returned results that are evidence. The sets mark few
+    /// documents per question as evidence, so this is low for any ranking; it
+    /// compares two runs, and says what a floor costs or saves.
+    pub precision: f64,
     pub summary: PublicSummary,
     /// Plain BM25 on the same questions.
     pub bm25_summary: PublicSummary,
     pub groups: Vec<GroupScore>,
+    /// The tune and the held-out half of the questions that were ranked, by
+    /// the split the text stack uses ([`tune_half`] of the whole set). A
+    /// change to `recall` is chosen on the tune half and judged on the other.
+    pub splits: Vec<GroupScore>,
 }
 
 /// In-memory ax text stack (search-text normalization, stemming, dual BM25 mix,
@@ -762,7 +763,10 @@ pub fn prepare_cases(cases: &[EvidenceCase]) -> Vec<(&EvidenceCase, PreparedCase
             continue;
         }
         if current.as_ref().map(|(name, _)| *name) != Some(case.corpus.as_str()) {
-            current = Some((case.corpus.as_str(), CorpusIndex::new(&case.docs)));
+            current = Some((
+                case.corpus.as_str(),
+                CorpusIndex::new(case.docs.iter().map(Bm25Doc::id_text)),
+            ));
         }
         if let Some((_, index)) = &current {
             out.push((case, PreparedCase::new(index, &case.prompt)));
@@ -776,13 +780,32 @@ pub fn prepare_cases(cases: &[EvidenceCase]) -> Vec<(&EvidenceCase, PreparedCase
 #[derive(Debug, Default)]
 pub struct RecallScorer {
     tally: PairTally,
+    tune: BTreeSet<String>,
     corpora: usize,
     documents: usize,
     unanswered: usize,
     results: usize,
+    evidence_results: usize,
+    write_time: std::time::Duration,
+    recall_time: std::time::Duration,
 }
 
 impl RecallScorer {
+    /// A scorer that reports the corpora in `tune` ([`tune_half`]) as the tune
+    /// half and every other corpus as the held-out half.
+    pub fn with_tune_half(tune: BTreeSet<String>) -> Self {
+        Self {
+            tune,
+            ..Self::default()
+        }
+    }
+
+    /// Time spent writing memories and time spent in `recall`, for a probe.
+    /// Not part of a result: it differs from run to run.
+    pub fn timings(&self) -> (std::time::Duration, std::time::Duration) {
+        (self.write_time, self.recall_time)
+    }
+
     /// Write the documents of `cases` (they share one corpus) into the empty
     /// vault behind `pool` as `note` memories, then rank every case with
     /// [`crate::recall`] and with plain BM25. A memory takes the id of its
@@ -796,6 +819,7 @@ impl RecallScorer {
             return Ok(());
         };
         let mut written = BTreeSet::new();
+        let started = std::time::Instant::now();
         for doc in &first.docs {
             if doc.text.trim().is_empty() || !written.insert(doc.id.as_str()) {
                 continue;
@@ -814,23 +838,37 @@ impl RecallScorer {
             )
             .await?;
         }
+        self.write_time += started.elapsed();
         self.corpora += 1;
         self.documents += written.len();
+        let index = CorpusIndex::new(first.docs.iter().map(Bm25Doc::id_text));
         for case in cases {
             if case.relevant.is_empty() {
                 continue;
             }
+            let started = std::time::Instant::now();
             let ranked: Vec<String> = crate::recall(pool, &case.prompt, 10)
                 .await?
                 .into_iter()
                 .map(|hit| hit.memory.id)
                 .collect();
-            let bm25 = bm25_rank(&case.docs, &case.prompt, 10);
+            self.recall_time += started.elapsed();
+            let bm25 = index.bm25_rank(&case.prompt, 10);
             if ranked.is_empty() {
                 self.unanswered += 1;
             }
             self.results += ranked.len();
+            self.evidence_results += ranked
+                .iter()
+                .filter(|id| case.relevant.contains(id))
+                .count();
             self.tally.add(case, &ranked, &bm25);
+            let split = if self.tune.contains(&case.corpus) {
+                SPLIT_TUNE
+            } else {
+                SPLIT_HELD_OUT
+            };
+            self.tally.add_split(split, case, &ranked, &bm25);
         }
         Ok(())
     }
@@ -846,9 +884,15 @@ impl RecallScorer {
             documents: self.documents,
             unanswered: self.unanswered,
             results_per_question: self.results as f64 / self.tally.scorer.questions as f64,
+            precision: if self.results == 0 {
+                0.0
+            } else {
+                self.evidence_results as f64 / self.results as f64
+            },
             summary: self.tally.scorer.summary(),
             bm25_summary: self.tally.bm25.summary(),
             groups: self.tally.groups(),
+            splits: self.tally.splits(),
         })
     }
 }
@@ -876,7 +920,10 @@ pub fn score_public_with_ax(cases: &[EvidenceCase]) -> Result<DatasetScore, AxEr
         }
         // Cases of one corpus follow each other and share their documents.
         if current.as_ref().map(|(name, _)| *name) != Some(case.corpus.as_str()) {
-            current = Some((case.corpus.as_str(), CorpusIndex::new(&case.docs)));
+            current = Some((
+                case.corpus.as_str(),
+                CorpusIndex::new(case.docs.iter().map(Bm25Doc::id_text)),
+            ));
         }
         let Some((_, index)) = &current else {
             continue;
@@ -912,7 +959,7 @@ pub fn score_public_with_ax(cases: &[EvidenceCase]) -> Result<DatasetScore, AxEr
     })
 }
 
-/// The text stack as it was written before [`text_stack`] indexed the
+/// The text stack as it was written before [`crate::text_rank`] indexed the
 /// documents: it tokenizes every document again for every question. Kept as
 /// the reference the indexed ranking is compared with, at the constants it was
 /// written with (`k1=1.8`, `b=0.2`, `cov=1.0`, mix=0.60, sibling
@@ -1099,127 +1146,6 @@ fn score_map(docs: &[Bm25Doc], query: &str, stem: bool, use_lex: bool) -> BTreeM
         }
     }
     out
-}
-
-fn is_stop(term: &str) -> bool {
-    matches!(
-        term,
-        "a" | "an"
-            | "the"
-            | "and"
-            | "or"
-            | "but"
-            | "if"
-            | "then"
-            | "else"
-            | "when"
-            | "at"
-            | "by"
-            | "for"
-            | "with"
-            | "about"
-            | "against"
-            | "between"
-            | "into"
-            | "through"
-            | "during"
-            | "before"
-            | "after"
-            | "above"
-            | "below"
-            | "to"
-            | "from"
-            | "up"
-            | "down"
-            | "in"
-            | "out"
-            | "on"
-            | "off"
-            | "over"
-            | "under"
-            | "again"
-            | "further"
-            | "once"
-            | "here"
-            | "there"
-            | "all"
-            | "any"
-            | "both"
-            | "each"
-            | "few"
-            | "more"
-            | "most"
-            | "other"
-            | "some"
-            | "such"
-            | "no"
-            | "nor"
-            | "not"
-            | "only"
-            | "own"
-            | "same"
-            | "so"
-            | "than"
-            | "too"
-            | "very"
-            | "can"
-            | "will"
-            | "just"
-            | "don"
-            | "should"
-            | "now"
-            | "i"
-            | "me"
-            | "my"
-            | "we"
-            | "our"
-            | "you"
-            | "your"
-            | "he"
-            | "she"
-            | "it"
-            | "they"
-            | "them"
-            | "what"
-            | "which"
-            | "who"
-            | "whom"
-            | "this"
-            | "that"
-            | "these"
-            | "those"
-            | "am"
-            | "is"
-            | "are"
-            | "was"
-            | "were"
-            | "be"
-            | "been"
-            | "being"
-            | "have"
-            | "has"
-            | "had"
-            | "having"
-            | "do"
-            | "does"
-            | "did"
-            | "doing"
-            | "of"
-            | "as"
-            | "until"
-            | "while"
-            | "de"
-            | "het"
-            | "een"
-            | "van"
-            | "en"
-            | "ik"
-            | "je"
-            | "dat"
-            | "die"
-            | "op"
-            | "met"
-    )
 }
 
 pub fn score_shape_text(kind: &str, text: &str) -> Result<DatasetScore, String> {
@@ -1571,6 +1497,7 @@ fn recall_value(run: &RecallRun) -> Value {
         "results_per_question".into(),
         serde_json::json!(run.results_per_question),
     );
+    out.insert("precision".into(), serde_json::json!(run.precision));
     out.insert("questions".into(), serde_json::json!(run.summary.questions));
     summary_fields(&mut out, "", Some(&run.summary));
     summary_fields(&mut out, "bm25_", Some(&run.bm25_summary));
@@ -1578,7 +1505,16 @@ fn recall_value(run: &RecallRun) -> Value {
         "groups".into(),
         Value::Array(run.groups.iter().map(group_value).collect()),
     );
+    out.insert(
+        "splits".into(),
+        Value::Array(run.splits.iter().map(group_value).collect()),
+    );
     Value::Object(out)
+}
+
+/// A recall run as the result file holds it; a probe prints the same.
+pub fn recall_run_value(run: &RecallRun) -> Value {
+    recall_value(run)
 }
 
 fn db_err(err: sqlx::Error) -> AxError {
@@ -1828,7 +1764,7 @@ mod tests {
     #[test]
     fn the_indexed_text_stack_ranks_as_the_reference_does() {
         let docs = mixed_corpus();
-        let index = CorpusIndex::new(&docs);
+        let index = CorpusIndex::new(docs.iter().map(Bm25Doc::id_text));
         for query in [
             "ledger retention policy",
             "which telescope aperture was polished",
@@ -1852,16 +1788,18 @@ mod tests {
                 );
             }
         }
-        assert!(PreparedCase::new(&CorpusIndex::new(&[]), "ledger")
-            .rank(&TEXT_STACK_LOCKED, 10)
-            .is_empty());
+        assert!(
+            PreparedCase::new(&CorpusIndex::new(std::iter::empty()), "ledger")
+                .rank(&TEXT_STACK_LOCKED, 10)
+                .is_empty()
+        );
     }
 
     #[test]
     fn the_constants_change_the_ranking() {
         // "long" names the ledger twice among many other words, "short" once.
         let filler = "alpha beta gamma delta epsilon zeta eta theta iota kappa ".repeat(6);
-        let docs = vec![
+        let docs = [
             doc("long", &format!("ledger ledger {filler}")),
             doc("short", "ledger note"),
             doc("other-1", "soup recipe"),
@@ -1869,7 +1807,7 @@ mod tests {
             doc("other-3", "telescope mirror"),
             doc("other-4", "marathon plan"),
         ];
-        let index = CorpusIndex::new(&docs);
+        let index = CorpusIndex::new(docs.iter().map(Bm25Doc::id_text));
         let case = PreparedCase::new(&index, "ledger");
         let no_length_norm = TextStackParams {
             b: 0.0,
