@@ -252,6 +252,8 @@ Codex gets the MCP server in `~/.codex/config.toml` and one hook, the read guard
 
 In `config.toml` ax writes only its own `[mcp_servers.ax]` section; the rest of the file is yours and stays as it is. A `config.toml` that cannot be read, for example one that is not UTF-8, is left as it is and reported.
 
+![ax install --target codex: a config.toml that is not UTF-8 is reported and left as it is](/screenshots/cli-install-codex-unreadable.png)
+
 Codex skips a new hook until you trust it: run `/hooks` once in Codex and approve the ax read guard. Codex has no prompt or stop hook for ax, so its turns come from the agent itself: `ax preflight` at the start of each turn closes the previous turn and opens a new one, and `ax turn finish --outcome-stdin` adds the outcome.
 
 ![ax turn finish --help](/screenshots/cli-help-turn-finish.png)
