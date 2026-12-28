@@ -18,11 +18,14 @@
 //! | `f10` | the service lease is lost to another host |
 //! | `f11` | the kill switch |
 
+mod common;
+
 use ax_orchestrator::exec::{self, Enforced, ExecOptions, ShellRuntime};
 use ax_orchestrator::runs::{self, Fence, NewRun, Outcome, RunState};
 use ax_orchestrator::schedule::{self, Schedule};
 use ax_orchestrator::service::{self, ServiceOptions, ServiceState, Supervisor};
 use ax_orchestrator::{health, AgentDefinition, ModuleStatus, Registry, Scope};
+use common::{asleep, command_lines};
 use serde_json::json;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::SqlitePool;
@@ -144,7 +147,11 @@ impl Fixture {
         options.max_backoff = Duration::from_millis(400);
         options.runtime = Some(Arc::new(shell(script)));
         options.exec.poll = Duration::from_millis(50);
-        options.exec.lease = Duration::from_millis(900);
+        // The lease is renewed every third of it, so a renewal that lands two
+        // thirds of a lease late loses the run ("the worker's lease expired").
+        // On a Windows runner f08 failed in 6 of 82 runs with a 900 ms lease
+        // and f11 in 5 of 317; with this one, in none of 81 and 315.
+        options.exec.lease = Duration::from_millis(2700);
         options.exec.kill_grace = Duration::from_millis(300);
         options.exec.worktrees = false;
         options
@@ -174,18 +181,6 @@ fn running(health: &service::Health) -> bool {
     matches!(health.service, ServiceState::Running { .. })
 }
 
-/// A live (not defunct) process with this marker in its command line.
-fn alive(marker: &str) -> bool {
-    let out = std::process::Command::new("ps")
-        .args(["-eo", "stat=,args="])
-        .output()
-        .unwrap();
-    String::from_utf8_lossy(&out.stdout).lines().any(|line| {
-        let line = line.trim_start();
-        !line.starts_with('Z') && line.contains(marker)
-    })
-}
-
 async fn last_message(pool: &SqlitePool, id: &str) -> String {
     runs::events(pool, id)
         .await
@@ -209,6 +204,7 @@ async fn f01_a_host_killed_mid_run_leaves_unknown_outcome_and_runs_nothing_again
         f.state(&id).await == RunState::Running
     })
     .await;
+    until("the runtime up", || async { asleep("41.0111") }).await;
     // The kill: the supervisor is dropped, nothing is stopped properly.
     drop(first);
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -224,7 +220,11 @@ async fn f01_a_host_killed_mid_run_leaves_unknown_outcome_and_runs_nothing_again
         1,
         "no rerun"
     );
-    assert!(!alive("sleep 41.0111"), "the killed host's process is gone");
+    assert_eq!(
+        command_lines("41.0111"),
+        Vec::<String>::new(),
+        "the killed host's processes are gone"
+    );
     next.stop().await;
 }
 
@@ -663,6 +663,7 @@ async fn f11_the_kill_switch_stops_runs_and_says_why() {
         f.state(&id).await == RunState::Running
     })
     .await;
+    until("the runtime up", || async { asleep("42.0111") }).await;
     runs::set_kill_switch(&f.pool, true, "gary").await.unwrap();
     until("stopped", || async { f.state(&id).await.is_finished() }).await;
     assert_eq!(f.state(&id).await, RunState::Cancelled);
@@ -702,6 +703,10 @@ async fn f11_the_kill_switch_stops_runs_and_says_why() {
         "{:?}",
         read.blockers
     );
-    assert!(!alive("sleep 42.0111"));
+    assert_eq!(
+        command_lines("42.0111"),
+        Vec::<String>::new(),
+        "the stopped run's processes are gone"
+    );
     host.stop().await;
 }
