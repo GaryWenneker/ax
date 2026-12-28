@@ -1,4 +1,5 @@
 //! Local replication secrets are stored in the OS credential store, never JSON.
+use ax_utils::credential_store;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -9,14 +10,14 @@ pub struct Credentials {
     pub control: String,
 }
 
-fn entry(root: &Path, node_id: &str) -> Result<keyring::Entry, String> {
+fn entry(root: &Path, node_id: &str) -> Result<credential_store::Entry, String> {
     let root = root
         .canonicalize()
         .map_err(|_| "Cannot resolve replication project")?;
     let id = hex::encode(Sha256::digest(
         format!("{}:{node_id}", root.display()).as_bytes(),
     ));
-    keyring::Entry::new("io.wenneker.ax.replication", &id)
+    credential_store::entry("io.wenneker.ax.replication", &id)
         .map_err(|_| "OS credential store unavailable".into())
 }
 
@@ -26,9 +27,9 @@ pub fn usable(root: &Path) -> Result<(), String> {
     usable_entry(&entry(root, "availability-check")?)
 }
 
-fn usable_entry(entry: &keyring::Entry) -> Result<(), String> {
+fn usable_entry(entry: &credential_store::Entry) -> Result<(), String> {
     match entry.get_password() {
-        Ok(_) | Err(keyring::Error::NoEntry) => Ok(()),
+        Ok(_) | Err(credential_store::Error::NoEntry) => Ok(()),
         Err(_) => Err(
             "The OS credential store on this machine cannot be used, so replication cannot be set up here"
                 .into(),
@@ -57,7 +58,7 @@ pub fn replace(
 }
 
 fn replace_entry(
-    entry: &keyring::Entry,
+    entry: &credential_store::Entry,
     credentials: &Credentials,
 ) -> Result<Option<Credentials>, String> {
     let previous = match entry.get_password() {
@@ -70,7 +71,7 @@ fn replace_entry(
                 None
             }
         },
-        Err(keyring::Error::NoEntry) => None,
+        Err(credential_store::Error::NoEntry) => None,
         Err(_) => {
             return Err(
                 "Cannot read replication credential store; unlock it before reconnecting".into(),
@@ -81,7 +82,7 @@ fn replace_entry(
     Ok(previous)
 }
 
-fn write(entry: &keyring::Entry, credentials: &Credentials) -> Result<(), String> {
+fn write(entry: &credential_store::Entry, credentials: &Credentials) -> Result<(), String> {
     let text =
         serde_json::to_string(credentials).map_err(|_| "Cannot encode replication credentials")?;
     entry.set_password(&text).map_err(|_| "Cannot save replication credentials in the OS credential store; no plaintext fallback is used".into())
@@ -89,7 +90,7 @@ fn write(entry: &keyring::Entry, credentials: &Credentials) -> Result<(), String
 
 pub fn remove(root: &Path, node_id: &str) -> Result<(), String> {
     match entry(root, node_id)?.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Ok(()) | Err(credential_store::Error::NoEntry) => Ok(()),
         Err(_) => Err("Cannot remove replication credential from the OS credential store".into()),
     }
 }
@@ -97,34 +98,50 @@ pub fn remove(root: &Path, node_id: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use credential_store::Entry;
+
+    fn mock_entry() -> Entry {
+        Entry::new_with_credential(std::sync::Arc::new(credential_store::mock::Cred {
+            specifiers: ("service".into(), "user".into()),
+            inner: Default::default(),
+        }))
+    }
+
     #[test]
     fn credentials_use_secure_storage_without_plaintext_fallback() {
-        let entry =
-            keyring::Entry::new_with_credential(Box::new(keyring::mock::MockCredential::default()));
-        let mock: &keyring::mock::MockCredential = entry.get_credential().downcast_ref().unwrap();
+        let entry = mock_entry();
+        let mock: &credential_store::mock::Cred = entry.as_any().downcast_ref().unwrap();
         let credentials = Credentials {
             token: "replication-secret".into(),
             control: "local-control-secret".into(),
         };
-        mock.set_error(keyring::Error::Invalid("store".into(), "locked".into()));
+        mock.set_error(credential_store::Error::Invalid(
+            "store".into(),
+            "locked".into(),
+        ));
         assert!(write(&entry, &credentials)
             .unwrap_err()
             .contains("no plaintext fallback"));
-        assert!(matches!(entry.get_password(), Err(keyring::Error::NoEntry)));
+        assert!(matches!(
+            entry.get_password(),
+            Err(credential_store::Error::NoEntry)
+        ));
         write(&entry, &credentials).unwrap();
         let saved: Credentials = serde_json::from_str(&entry.get_password().unwrap()).unwrap();
         assert_eq!(saved.token, credentials.token);
         entry.delete_credential().unwrap();
-        assert!(matches!(entry.get_password(), Err(keyring::Error::NoEntry)));
+        assert!(matches!(
+            entry.get_password(),
+            Err(credential_store::Error::NoEntry)
+        ));
     }
     #[test]
     fn a_store_that_cannot_be_read_is_reported_before_anything_is_stored() {
-        let entry =
-            keyring::Entry::new_with_credential(Box::new(keyring::mock::MockCredential::default()));
+        let entry = mock_entry();
         // Nothing stored yet: usable.
         assert_eq!(usable_entry(&entry), Ok(()));
-        let mock: &keyring::mock::MockCredential = entry.get_credential().downcast_ref().unwrap();
-        mock.set_error(keyring::Error::NoStorageAccess("locked".into()));
+        let mock: &credential_store::mock::Cred = entry.as_any().downcast_ref().unwrap();
+        mock.set_error(credential_store::Error::NoStorageAccess("locked".into()));
         assert!(usable_entry(&entry).unwrap_err().contains("cannot be used"));
         entry.set_password("x").unwrap();
         assert_eq!(usable_entry(&entry), Ok(()));
@@ -132,8 +149,7 @@ mod tests {
 
     #[test]
     fn replace_overwrites_a_stored_value_that_does_not_parse() {
-        let entry =
-            keyring::Entry::new_with_credential(Box::new(keyring::mock::MockCredential::default()));
+        let entry = mock_entry();
         entry.set_password("{\"token\":\"trunc").unwrap();
         let credentials = Credentials {
             token: "replication-secret".into(),

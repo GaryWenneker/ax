@@ -1,6 +1,8 @@
 //! Concurrency, security, and utility primitives for ax.
 
 pub mod child;
+#[cfg(feature = "credential-store")]
+pub mod credential_store;
 pub mod debounce;
 pub mod errors;
 pub mod file_lock;

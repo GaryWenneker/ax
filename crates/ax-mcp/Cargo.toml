@@ -56,7 +56,6 @@ oauth2 = { version = "5", default-features = false, features = ["reqwest", "rust
 url = "2"
 subtle = "2"
 fs2 = { workspace = true }
-keyring = { version = "3", features = ["apple-native", "windows-native", "async-secret-service", "async-io", "crypto-rust"] }
 
 [features]
 default = ["orchestration"]

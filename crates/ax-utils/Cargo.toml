@@ -15,6 +15,25 @@ blake3 = { workspace = true }
 dirs = { workspace = true }
 tempfile = "3"
 serde_json = { workspace = true }
+keyring-core = { version = "1", optional = true }
+
+[features]
+## The `credential_store` module: secrets in the OS credential store.
+credential-store = [
+    "dep:keyring-core",
+    "dep:apple-native-keyring-store",
+    "dep:windows-native-keyring-store",
+    "dep:zbus-secret-service-keyring-store",
+]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { version = "1", features = ["keychain"], optional = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-native-keyring-store = { version = "1", default-features = false, optional = true }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+zbus-secret-service-keyring-store = { version = "2", features = ["crypto-rust"], optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

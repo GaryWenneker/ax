@@ -2,6 +2,7 @@
 //! Windows Credential Manager or the Linux Secret Service), keyed by project
 //! root and share target. Nothing here writes a token to a plain-text file.
 
+use ax_utils::credential_store;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
@@ -45,16 +46,16 @@ pub trait ShareTokenStore: Send + Sync {
     fn delete(&self, key: &str) -> Result<(), SecretError>;
 }
 
-/// The OS credential store, through the `keyring` crate (as ax-admin does).
+/// The OS credential store, through `ax_utils::credential_store` (as ax-admin does).
 pub struct KeyringStore;
 
 const SERVICE: &str = "io.wenneker.ax.share";
 
 const UNAVAILABLE: &str = "OS credential store unavailable";
 
-fn entry(key: &str) -> Result<keyring::Entry, SecretError> {
+fn entry(key: &str) -> Result<credential_store::Entry, SecretError> {
     // No entry can be made at all: there is no credential store backend.
-    keyring::Entry::new(SERVICE, key).map_err(|_| SecretError::Absent(UNAVAILABLE.into()))
+    credential_store::entry(SERVICE, key).map_err(|_| SecretError::Absent(UNAVAILABLE.into()))
 }
 
 /// Sorts a keyring error into "there is no store" and "the store refused".
@@ -62,21 +63,21 @@ fn entry(key: &str) -> Result<keyring::Entry, SecretError> {
 /// store (macOS `errSecInteractionNotAllowed`, a locked Secret Service
 /// collection, which keyring reports as `NoStorageAccess`) is a refusal,
 /// because its tokens come back once it is unlocked.
-fn classify(err: keyring::Error, refused: &str) -> SecretError {
+fn classify(err: credential_store::Error, refused: &str) -> SecretError {
     match err {
         // macOS: no keychain, keychain not available or invalid. keyring
         // reports a read-only keychain (`errSecReadOnly`) the same way, but
         // that keychain still holds and returns its tokens, so it refuses.
         #[cfg(target_os = "macos")]
-        keyring::Error::NoStorageAccess(inner) if !macos_read_only(inner.as_ref()) => {
+        credential_store::Error::NoStorageAccess(inner) if !macos_read_only(inner.as_ref()) => {
             SecretError::Absent(UNAVAILABLE.into())
         }
         // Windows: no logon session, so no credential manager for this
         // process.
         #[cfg(target_os = "windows")]
-        keyring::Error::NoStorageAccess(_) => SecretError::Absent(UNAVAILABLE.into()),
+        credential_store::Error::NoStorageAccess(_) => SecretError::Absent(UNAVAILABLE.into()),
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        err @ keyring::Error::PlatformFailure(_) => {
+        err @ credential_store::Error::PlatformFailure(_) => {
             classify_secret_service(err, refused, session_bus_present())
         }
         _ => SecretError::Refused(refused.into()),
@@ -88,9 +89,13 @@ fn classify(err: keyring::Error, refused: &str) -> SecretError {
 /// Neither is there one on a bus where no program provides
 /// `org.freedesktop.secrets` (containers, WSL, minimal desktops).
 #[cfg_attr(any(target_os = "macos", target_os = "windows"), allow(dead_code))]
-fn classify_secret_service(err: keyring::Error, refused: &str, bus_present: bool) -> SecretError {
+fn classify_secret_service(
+    err: credential_store::Error,
+    refused: &str,
+    bus_present: bool,
+) -> SecretError {
     match err {
-        keyring::Error::PlatformFailure(inner)
+        credential_store::Error::PlatformFailure(inner)
             if !bus_present || no_secret_service(inner.as_ref()) =>
         {
             SecretError::Absent(UNAVAILABLE.into())
@@ -147,7 +152,7 @@ impl ShareTokenStore for KeyringStore {
     fn get(&self, key: &str) -> Result<Option<String>, SecretError> {
         match entry(key)?.get_password() {
             Ok(token) => Ok(Some(token)),
-            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(credential_store::Error::NoEntry) => Ok(None),
             Err(e) => Err(classify(
                 e,
                 "Cannot read the OS credential store; unlock it and try again",
@@ -164,7 +169,7 @@ impl ShareTokenStore for KeyringStore {
     }
     fn delete(&self, key: &str) -> Result<(), SecretError> {
         match entry(key)?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Ok(()) | Err(credential_store::Error::NoEntry) => Ok(()),
             Err(e) => Err(classify(
                 e,
                 "Cannot remove the token from the OS credential store; unlock it and try again",
@@ -240,8 +245,8 @@ mod tests {
     }
     impl std::error::Error for Wrapped {}
 
-    fn platform_failure(text: &'static str) -> keyring::Error {
-        keyring::Error::PlatformFailure(Box::new(Wrapped(text)))
+    fn platform_failure(text: &'static str) -> credential_store::Error {
+        credential_store::Error::PlatformFailure(Box::new(Wrapped(text)))
     }
 
     /// A session bus with no Secret Service on it (containers, WSL, minimal
@@ -265,7 +270,7 @@ mod tests {
         // A Secret Service that is there but fails a call refuses.
         for err in [
             platform_failure("zbus error: org.freedesktop.DBus.Error.NoReply: timed out"),
-            keyring::Error::NoStorageAccess(Box::new(Wrapped("SS Error: object locked"))),
+            credential_store::Error::NoStorageAccess(Box::new(Wrapped("SS Error: object locked"))),
         ] {
             let err = classify_secret_service(err, "no", true);
             assert!(!err.is_absent(), "expected a refusal");
@@ -278,11 +283,14 @@ mod tests {
     #[test]
     fn a_read_only_macos_keychain_is_a_refusal_not_an_absent_store() {
         let read_only = security_framework::base::Error::from_code(-25292);
-        let err = classify(keyring::Error::NoStorageAccess(Box::new(read_only)), "no");
+        let err = classify(
+            credential_store::Error::NoStorageAccess(Box::new(read_only)),
+            "no",
+        );
         assert!(!err.is_absent(), "expected a refusal");
         for absent in [-25291, -25294, -25295] {
             let e = security_framework::base::Error::from_code(absent);
-            let err = classify(keyring::Error::NoStorageAccess(Box::new(e)), "no");
+            let err = classify(credential_store::Error::NoStorageAccess(Box::new(e)), "no");
             assert!(err.is_absent(), "{absent}: expected an absent store");
         }
     }
