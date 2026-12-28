@@ -54,6 +54,15 @@ export function docShots({ path, work, project, repo }) {
     run('cli-install-all.png', 'ax install --yes --all', ['install', '--yes', '--all', '--no-statusline'], { show: 34 }),
     run('cli-install-yes.png', 'ax install --yes', ['install', '--yes', '--no-statusline'], { show: 30 }),
     run('cli-install-cli-only.png', 'ax install --mode cli-only', ['install', '--yes', '--all', '--mode', 'cli-only'], { show: 30 }),
+    {
+      // A home of its own: this Codex config is not UTF-8, so ax reports it and leaves it as it is.
+      name: 'cli-install-codex-unreadable.png', title: 'A config.toml that is not UTF-8 is left as it is',
+      steps: [
+        { setup: () => { mkdirSync(path.join(work, 'codex-home', '.codex'), { recursive: true }); writeFileSync(path.join(work, 'codex-home', '.codex', 'config.toml'), Buffer.from('# caf\xe9\nmodel = "gpt-5"\n', 'latin1')); } },
+        { sh: ['sh', '-c', `HOME='${path.join(work, 'codex-home')}' ax install --yes --target codex 2>&1 | sed 's|/codex-home/|/|'`], shown: 'ax install --yes --target codex' },
+        { file: '../codex-home/.codex/config.toml', label: '~/.codex/config.toml' },
+      ],
+    },
     { name: 'cli-config-scaffold.png', title: 'The global config ax install creates', steps: [{ file: '../home/.ax/config.json', label: '~/.ax/config.json' }] },
     help(['uninstall']), help(['uninit']),
     // Getting started
