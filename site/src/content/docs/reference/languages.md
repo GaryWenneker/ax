@@ -13,7 +13,7 @@ Language support is automatic from the file extension — there's nothing to con
 | Go | `.go` | Full support |
 | Rust | `.rs` | Full support |
 | Java | `.java` | Full support |
-| C# | `.cs` | Full support |
+| C# | `.cs` | Full support (code in every branch of `#if`, `#elif` and `#else`) |
 | PHP | `.php` | Full support |
 | Ruby | `.rb` | Full support |
 | C | `.c`, `.h` | Full support |
