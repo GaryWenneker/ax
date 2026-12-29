@@ -39,7 +39,7 @@ The hook subcommands are hidden: `ax --help` does not list them, because only an
 
 ## What each hook does
 
-**`ax prompt-hook`** (Claude Code `UserPromptSubmit`). Reads your prompt and matches it against the project's rules and skills, the same way [`ax_preflight`](/guides/policy-engine/) does. The matched bodies, a `<ax_capture_hint>` when the prompt states a durable rule, and, when the prompt names code, a short graph answer (at most 16,000 bytes) go back to Claude Code, which puts them in the context before the model sees your prompt. A prompt that is only harness text (a background-task notice) gets nothing.
+**`ax prompt-hook`** (Claude Code `UserPromptSubmit`). Reads your prompt and matches it against the project's rules and skills, the same way [`ax_preflight`](/guides/policy-engine/) does. The matched bodies, a `<ax_capture_hint>` when the prompt states a durable rule, and, when the prompt names code (the name of a C# or C++ namespace alone does not count), a short graph answer (at most 3,000 bytes) go back to Claude Code, which puts them in the context before the model sees your prompt. A prompt that is only harness text (a background-task notice) gets nothing.
 
 ![A re-run keeps the skills, rules and policy that are there](/screenshots/ax-admin-init-keep.png)
 

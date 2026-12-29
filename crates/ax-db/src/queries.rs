@@ -42,6 +42,39 @@ fn cache_put(map: &std::sync::Mutex<HashMap<String, Vec<Node>>>, key: String, no
     }
 }
 
+/// Whether `nodes n` is a namespace, as an SQL condition. C# has the kind `module` for it.
+///
+/// A Ruby module is not one. Those with the same name often hold different code, such as every
+/// `ClassMethods` of a project.
+pub const IS_NAMESPACE: &str =
+    "(n.kind = 'namespace' OR (n.kind = 'module' AND n.language = 'csharp'))";
+
+/// [`IS_NAMESPACE`] for a node that was read.
+pub fn is_namespace(node: &Node) -> bool {
+    match node.kind {
+        NodeKind::Namespace => true,
+        NodeKind::Module => node.language == Language::Csharp,
+        _ => false,
+    }
+}
+
+/// An SQL condition on `nodes n`: of a namespace that several files add to, only the part in the
+/// file with the shortest path.
+///
+/// Every file that adds to a namespace opens it again, and each part is a symbol. Where symbols
+/// are looked up by text, the parts would push out the code inside them: they all have the same
+/// name. `part_filter` holds more conditions, on `part`, for a lookup that cannot return every
+/// part.
+pub fn one_part_per_namespace(part_filter: &str) -> String {
+    format!(
+        "NOT ({IS_NAMESPACE} AND EXISTS (
+            SELECT 1 FROM nodes part
+            WHERE part.name = n.name AND part.kind = n.kind AND part.language = n.language
+              AND (length(part.file_path), part.file_path)
+                < (length(n.file_path), n.file_path){part_filter}))"
+    )
+}
+
 impl QueryBuilder {
     pub fn new(pool: SqlitePool) -> Self {
         Self {
@@ -343,15 +376,6 @@ impl QueryBuilder {
         }
         tx.commit().await.map_err(|e| self.sql_err(e))?;
         Ok(())
-    }
-
-    pub async fn get_nodes_by_lower_name(&self, lower_name: &str) -> Result<Vec<Node>, AxError> {
-        let rows = sqlx::query_as::<_, NodeRow>("SELECT * FROM nodes WHERE lower(name) = lower(?)")
-            .bind(lower_name)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(|e| self.sql_err(e))?;
-        Ok(rows.into_iter().map(|r| r.into_node()).collect())
     }
 
     pub async fn upsert_file(&self, file: &FileRecord) -> Result<(), AxError> {
@@ -902,6 +926,15 @@ impl QueryBuilder {
             .as_ref()
             .map(|l| l.iter().map(|lang| lang.as_str().to_string()).collect());
 
+        // Whoever asks for namespaces by kind gets the part of every file.
+        let mut once = String::new();
+        let mut once_binds: Vec<String> = Vec::new();
+        if kind_filter.is_none() {
+            let mut same_files = String::new();
+            Self::push_path_filters(&mut same_files, &mut once_binds, "part.file_path", opts);
+            once = format!(" AND {}", one_part_per_namespace(&same_files));
+        }
+
         let rows = if query.trim().is_empty() {
             let mut sql = String::from("SELECT * FROM nodes WHERE 1=1");
             let mut binds: Vec<String> = Vec::new();
@@ -946,6 +979,8 @@ impl QueryBuilder {
                     binds.extend(langs.clone());
                 }
                 Self::push_path_filters(&mut sql, &mut binds, "n.file_path", opts);
+                sql.push_str(&once);
+                binds.extend(once_binds.iter().cloned());
                 sql.push_str(" ORDER BY rank LIMIT ? OFFSET ?");
                 // Safe: only `?` placeholder lists are appended; values are bound.
                 let mut q = sqlx::query_as::<_, NodeRow>(sqlx::AssertSqlSafe(sql));
@@ -964,7 +999,7 @@ impl QueryBuilder {
             if rows.is_empty() && query.trim().len() >= 2 {
                 let like = format!("%{}%", query.trim().to_lowercase());
                 let mut sql = String::from(
-                    "SELECT * FROM nodes WHERE (lower(name) LIKE ? OR lower(qualified_name) LIKE ?)",
+                    "SELECT * FROM nodes n WHERE (lower(name) LIKE ? OR lower(qualified_name) LIKE ?)",
                 );
                 let mut binds: Vec<String> = vec![like.clone(), like];
                 if let Some(kinds) = &kind_filter {
@@ -978,6 +1013,8 @@ impl QueryBuilder {
                     binds.extend(langs.clone());
                 }
                 Self::push_path_filters(&mut sql, &mut binds, "file_path", opts);
+                sql.push_str(&once);
+                binds.extend(once_binds.iter().cloned());
                 sql.push_str(" LIMIT ? OFFSET ?");
                 // Safe: only `?` placeholder lists are appended; values are bound.
                 let mut q = sqlx::query_as::<_, NodeRow>(sqlx::AssertSqlSafe(sql));
@@ -1040,13 +1077,26 @@ impl QueryBuilder {
         if !query.trim().is_empty() && !results.is_empty() {
             let mut existing: std::collections::HashSet<String> =
                 results.iter().map(|r| r.node.id.clone()).collect();
+            let sql = format!("SELECT * FROM nodes n WHERE lower(name) = lower(?){once}");
             for term in query.split_whitespace().filter(|t| t.len() >= 2) {
-                let exact = self.get_nodes_by_lower_name(term).await?;
-                for node in exact {
+                // Safe: `once` holds only `?` placeholders; values are bound.
+                let mut q =
+                    sqlx::query_as::<_, NodeRow>(sqlx::AssertSqlSafe(sql.clone())).bind(term);
+                for b in &once_binds {
+                    q = q.bind(b);
+                }
+                let exact = q.fetch_all(&self.pool).await.map_err(|e| self.sql_err(e))?;
+                for node in exact.into_iter().map(NodeRow::into_node) {
                     if passes_filters(&node) && existing.insert(node.id.clone()) {
+                        // The name asked for scores the same when it was no candidate above.
+                        let score = if term == query.trim() {
+                            score_node_for_query(query, &node)
+                        } else {
+                            1.0
+                        };
                         results.push(SearchResult {
                             node,
-                            score: 1.0,
+                            score,
                             highlights: None,
                         });
                     }
@@ -1054,11 +1104,13 @@ impl QueryBuilder {
             }
         }
 
-        // Stable sort: supplement rows keep their place among equal scores.
+        // Stable sort: supplement rows keep their place among equal scores. A namespace goes after
+        // the code with its score, because a lookup of one symbol takes the first row.
         results.sort_by(|a, b| {
             b.score
                 .partial_cmp(&a.score)
                 .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| is_namespace(&a.node).cmp(&is_namespace(&b.node)))
         });
 
         if results.len() > limit as usize {

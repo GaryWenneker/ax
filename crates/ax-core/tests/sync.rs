@@ -4,6 +4,7 @@ use std::path::Path;
 
 use ax_core::Ax;
 use ax_extraction::orchestrator::IndexOptions;
+use ax_types::{NodeKind, SearchOptions};
 
 /// Keep these tests off the developer's real `~/.ax/global.db`: every Ax
 /// opened in this binary uses a per-process path that does not exist.
@@ -56,6 +57,69 @@ async fn sync_without_changes_indexes_nothing() {
     let result = ax.sync(quiet_opts(), None).await.unwrap();
     assert_eq!(result.files_indexed, 0, "no files changed, nothing to sync");
 
+    ax.destroy().await.unwrap();
+}
+
+/// A class and its constructor have one name, and every file opens its namespace again.
+#[tokio::test]
+async fn a_csharp_index_has_the_type_of_a_name_and_a_namespace_is_one_hit() {
+    isolate_global_db();
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["Invoice", "Order", "Refund"] {
+        write(
+            dir.path(),
+            &format!("src/Billing/{name}.cs"),
+            &format!(
+                "namespace Shop.Billing;
+
+public class {name}
+{{
+    public {name}(int id) {{ Store(id); }}
+    void Store(int id) {{ }}
+}}
+"
+            ),
+        );
+    }
+    let mut ax = Ax::init(dir.path()).await.unwrap();
+    ax.index_all(quiet_opts(), None).await.unwrap();
+
+    let search = SearchOptions::default();
+    let found = ax.search_nodes("billing", &search).await.unwrap();
+    let mut symbols: Vec<(&str, &str, i32)> = found
+        .iter()
+        .map(|r| {
+            (
+                r.node.kind.as_str(),
+                r.node.name.as_str(),
+                r.node.start_line,
+            )
+        })
+        .filter(|(kind, _, _)| *kind != "file")
+        .collect();
+    symbols.sort();
+    assert_eq!(
+        symbols,
+        [
+            ("class", "Invoice", 3),
+            ("class", "Order", 3),
+            ("class", "Refund", 3),
+            ("method", "Store", 6),
+            ("method", "Store", 6),
+            ("method", "Store", 6),
+            ("module", "Shop.Billing", 1),
+        ]
+    );
+    let store = found.iter().find(|r| r.node.name == "Store").unwrap();
+    let callers = ax.get_callers(&store.node.id, 1).await.unwrap();
+    assert_eq!(callers.len(), 1);
+    assert_eq!(callers[0].kind, NodeKind::Class, "the constructor's call");
+
+    let parts = SearchOptions {
+        kinds: Some(vec![NodeKind::Module]),
+        ..Default::default()
+    };
+    assert_eq!(ax.search_nodes("billing", &parts).await.unwrap().len(), 3);
     ax.destroy().await.unwrap();
 }
 
@@ -203,6 +267,75 @@ async fn sync_reindexes_everything_on_extractor_version_change() {
         "version metadata is refreshed after reindex"
     );
 
+    ax.destroy().await.unwrap();
+}
+
+/// The records say what changed in the code. Another extractor lists other symbols in the same code.
+#[tokio::test]
+async fn an_upgrade_of_the_extractor_records_no_changed_symbols() {
+    async fn records(ax: &Ax) -> Vec<String> {
+        sqlx::query_scalar("SELECT title FROM memories WHERE kind = 'graph_diff' ORDER BY title")
+            .fetch_all(ax.db_pool())
+            .await
+            .unwrap()
+    }
+    isolate_global_db();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ax = init_project(dir.path()).await;
+
+    // What an older one left: a symbol with another kind, and one that it did not list.
+    for sql in [
+        "UPDATE graph_symbol_state SET fingerprint = replace(fingerprint, 'greet|function', 'greet|method')
+         WHERE fingerprint LIKE 'greet|function|%'",
+        "DELETE FROM graph_symbol_state WHERE fingerprint LIKE 'add|function|%'",
+    ] {
+        let done = sqlx::query(sql).execute(ax.db_pool()).await.unwrap();
+        assert_eq!(done.rows_affected(), 1, "{sql}");
+    }
+    ax.queries()
+        .set_metadata("extraction_version", "0-outdated")
+        .await
+        .unwrap();
+    ax.sync(quiet_opts(), None).await.unwrap();
+    assert_eq!(records(&ax).await, Vec::<String>::new());
+
+    // The next edit is recorded as before.
+    write(
+        dir.path(),
+        "src/util.ts",
+        "export function sum(a: number, b: number) { return a + b; }\n",
+    );
+    ax.sync(quiet_opts(), None).await.unwrap();
+    assert_eq!(
+        records(&ax).await,
+        ["added function sum", "removed function add"]
+    );
+    ax.destroy().await.unwrap();
+}
+
+/// The watcher reads only the saved files. The others are still those of the older extractor.
+#[tokio::test]
+async fn an_outdated_index_stays_outdated_when_only_one_file_is_read_again() {
+    isolate_global_db();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ax = init_project(dir.path()).await;
+    ax.queries()
+        .set_metadata("extraction_version", "0-outdated")
+        .await
+        .unwrap();
+
+    let saved = ["src/app.ts".to_string()];
+    let one = ax
+        .index_files(&saved, quiet_opts(), &mut None)
+        .await
+        .unwrap();
+    assert_eq!(one.files_indexed, 1);
+    let all = ax.sync(quiet_opts(), None).await.unwrap();
+    assert!(
+        all.files_indexed >= 2,
+        "every file is read again, got {}",
+        all.files_indexed
+    );
     ax.destroy().await.unwrap();
 }
 

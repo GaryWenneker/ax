@@ -229,7 +229,9 @@ pub async fn run() -> Result<(), String> {
                                 .get_nodes_by_name(token)
                                 .await
                                 .unwrap_or_default();
-                            if !nodes.is_empty() {
+                            // A namespace often has the name of the product, and a prompt
+                            // that mentions the product is no question about code.
+                            if !nodes.iter().all(ax_db::queries::is_namespace) {
                                 proceed = true;
                                 break;
                             }

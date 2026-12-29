@@ -1495,6 +1495,16 @@ pub async fn capture_graph_episodes_on(
     Ok(written)
 }
 
+/// Forget the stored fingerprints. The next capture stores those of the present graph and records
+/// nothing, as on a new index.
+pub async fn forget_graph_state(pool: &SqlitePool) -> Result<(), AxError> {
+    sqlx::query("DELETE FROM graph_symbol_state")
+        .execute(pool)
+        .await
+        .map_err(|e| db_err_pub(pool, e))?;
+    Ok(())
+}
+
 pub async fn capture_graph_episodes(pool: &SqlitePool) -> Result<usize, AxError> {
     // The vector table is created outside the transaction. sqlite-vec rejects that
     // create inside an open write transaction.

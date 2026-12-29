@@ -9,10 +9,10 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::ops::{Range, RangeInclusive};
 
 use ax_types::{ExtractionResult, Language, NodeKind};
-use tree_sitter::{Parser, Tree};
+use tree_sitter::{Node, Parser, Tree};
 
 use crate::languages::common::{
-    extract_symbols, file_node_id, for_each_node, symbol_spans_from_result,
+    extract_symbols_with, file_node_id, for_each_node, symbol_spans_from_result,
 };
 use crate::languages::refs::{append_lang_call_refs, RefCtx};
 use crate::LanguageExtractor;
@@ -35,23 +35,45 @@ impl LanguageExtractor for CsharpExtractor {
     }
 }
 
+/// The declarations that ax lists.
+///
+/// The database keeps one symbol per name and file: the last one here. A namespace gives way to
+/// all others, and a constructor or property gives way to the type that has its name.
+const DECLARATIONS: &[(NodeKind, &str)] = &[
+    (NodeKind::Module, "namespace_declaration"),
+    (NodeKind::Module, "file_scoped_namespace_declaration"),
+    (NodeKind::Method, "method_declaration"),
+    (NodeKind::Method, "constructor_declaration"),
+    (NodeKind::Method, "property_declaration"),
+    (NodeKind::TypeAlias, "delegate_declaration"),
+    (NodeKind::Class, "class_declaration"),
+    (NodeKind::Class, "record_declaration"),
+    (NodeKind::Struct, "struct_declaration"),
+    (NodeKind::Interface, "interface_declaration"),
+    (NodeKind::Enum, "enum_declaration"),
+];
+
+/// The grammar has one kind of node for `record`, `record class` and `record struct`.
+fn declared_kind(node: Node, kind: NodeKind) -> NodeKind {
+    let mut cursor = node.walk();
+    let is_record_struct = node.kind() == "record_declaration"
+        && node.children(&mut cursor).any(|c| c.kind() == "struct");
+    if is_record_struct {
+        NodeKind::Struct
+    } else {
+        kind
+    }
+}
+
 /// The symbols and calls of the code that `tree` holds.
 fn read_tree(source: &[u8], tree: &Tree, path: &str) -> ExtractionResult {
-    let mut result = extract_symbols(
+    let mut result = extract_symbols_with(
         tree,
         source,
         path,
         Language::Csharp,
-        &[
-            (NodeKind::Module, "namespace_declaration"),
-            (NodeKind::Class, "class_declaration"),
-            (NodeKind::Struct, "struct_declaration"),
-            (NodeKind::Interface, "interface_declaration"),
-            (NodeKind::Enum, "enum_declaration"),
-            (NodeKind::Method, "method_declaration"),
-            (NodeKind::Method, "constructor_declaration"),
-            (NodeKind::Method, "property_declaration"),
-        ],
+        DECLARATIONS,
+        declared_kind,
     );
     let spans = symbol_spans_from_result(&result);
     let file_id = file_node_id(path);
@@ -293,6 +315,185 @@ namespace App {
         );
     }
 
+    /// What is listed, and under which name and kind.
+    #[cfg(not(feature = "minimal-grammars"))]
+    mod declarations {
+        use super::super::DECLARATIONS;
+        use super::later_branches::{calls, extract, parse};
+        use ax_types::{ExtractionResult, NodeKind};
+        use std::collections::BTreeMap;
+
+        /// `line kind name` of what the database keeps, in line order: of the symbols with one
+        /// name, the last.
+        fn kept(result: &ExtractionResult) -> Vec<String> {
+            let mut last = BTreeMap::new();
+            for node in result.nodes.iter().filter(|n| n.kind != NodeKind::File) {
+                last.insert(&node.id, node);
+            }
+            let mut found: Vec<_> = last.into_values().collect();
+            found.sort_by_key(|n| (n.start_line, n.start_column));
+            let text =
+                |n: &ax_types::Node| format!("{} {} {}", n.start_line, n.kind.as_str(), n.name);
+            found.into_iter().map(text).collect()
+        }
+
+        /// A grammar update that renames one of them would leave its symbols out without a word.
+        #[test]
+        fn the_grammar_has_every_declaration_that_ax_lists() {
+            let grammar = parse("").language().to_owned();
+            for (_, node) in DECLARATIONS {
+                assert_ne!(grammar.id_for_node_kind(node, true), 0, "{node}");
+            }
+        }
+
+        #[test]
+        fn records_delegates_and_a_one_line_namespace_are_listed() {
+            let result = extract(
+                "namespace Shop.Orders;
+
+/// <summary>Raised when an order changes.</summary>
+public delegate void OrderChanged(Order order);
+
+public record Order(int Id, decimal Total);
+
+public sealed record class Invoice(int Id) : Document(Next(Id))
+{
+    public decimal Vat { get; init; }
+    public decimal Sum() => Add(Vat);
+}
+
+public readonly record struct Money(decimal Amount, string Currency);
+",
+            );
+            assert_eq!(
+                kept(&result),
+                [
+                    "1 module Shop.Orders",
+                    "4 type_alias OrderChanged",
+                    "6 class Order",
+                    "8 class Invoice",
+                    "10 method Vat",
+                    "11 method Sum",
+                    "14 struct Money",
+                ]
+            );
+            assert_eq!(calls(&result), ["8 Invoice > Next", "11 Sum > Add"]);
+            let delegate = result.nodes.iter().find(|n| n.name == "OrderChanged");
+            assert_eq!(
+                delegate.and_then(|n| n.docstring.as_deref()),
+                Some("<summary>Raised when an order changes.</summary>")
+            );
+        }
+
+        #[test]
+        fn a_one_line_namespace_reaches_to_the_end_of_the_file_like_one_with_braces() {
+            for source in [
+                "using System;\n\nnamespace Shop;\n\nclass Order\n{\n}\n",
+                "using System;\n\nnamespace Shop {\n\nclass Order\n{\n}}\n",
+            ] {
+                let result = extract(source);
+                let shop = result.nodes.iter().find(|n| n.name == "Shop").unwrap();
+                assert_eq!(
+                    (shop.kind, shop.start_line, shop.end_line),
+                    (NodeKind::Module, 3, 7),
+                    "{source}"
+                );
+            }
+        }
+
+        #[test]
+        fn generic_and_nested_delegates_and_records_have_their_plain_name() {
+            let result = extract(
+                "class Mapper
+{
+    public delegate TResult Map<in T, out TResult>(T value) where T : class;
+    [Serializable]
+    private protected abstract record Entry<TKey>(TKey Key) where TKey : notnull;
+    internal record struct Slot<T> { public T Value; }
+}
+",
+            );
+            assert_eq!(
+                kept(&result),
+                [
+                    "1 class Mapper",
+                    "3 type_alias Map",
+                    "4 class Entry",
+                    "6 struct Slot"
+                ]
+            );
+        }
+
+        /// A class has the name of its constructor, and a property often that of its type.
+        #[test]
+        fn a_type_is_listed_and_not_the_constructor_or_property_with_its_name() {
+            let result = extract(
+                "class Reader
+{
+    public Reader(Options options) { Open(); }
+    public Options Options { get; }
+    public Mode Mode { get; }
+}
+
+struct Options
+{
+    public Options(int size) { Check(); }
+}
+
+record Point(int X)
+{
+    public Point() : this(Zero()) { }
+}
+
+enum Mode { Fast }
+",
+            );
+            assert_eq!(
+                kept(&result),
+                [
+                    "1 class Reader",
+                    "8 struct Options",
+                    "13 class Point",
+                    "18 enum Mode"
+                ]
+            );
+            // The calls in a constructor stay with the name that both have.
+            assert_eq!(
+                calls(&result),
+                ["3 Reader > Open", "10 Options > Check", "15 Point > Zero"]
+            );
+        }
+
+        #[test]
+        fn a_namespace_gives_way_to_a_type_with_its_name() {
+            for source in [
+                "namespace Chaos;\nstatic class Chaos { }\n",
+                "namespace Chaos {\nstatic class Chaos { } }\n",
+            ] {
+                assert_eq!(kept(&extract(source)), ["2 class Chaos"], "{source}");
+            }
+        }
+
+        #[test]
+        fn an_else_branch_lists_them_by_the_same_rules() {
+            let result = extract(
+                "#if NET8_0
+public record Order(int Id);
+#else
+public class Order { public Order(int id) { Old(); } }
+public class Legacy { public Legacy() { Older(); } }
+public delegate void Changed();
+#endif
+",
+            );
+            assert_eq!(
+                kept(&result),
+                ["2 class Order", "5 class Legacy", "6 type_alias Changed"]
+            );
+            assert_eq!(calls(&result), ["4 Order > Old", "5 Legacy > Older"]);
+        }
+    }
+
     /// The later branches of `#if` blocks. Every test here parses, so it needs the grammar.
     #[cfg(not(feature = "minimal-grammars"))]
     mod later_branches {
@@ -302,7 +503,7 @@ namespace App {
         use std::collections::HashMap;
         use tree_sitter::{Parser, Tree};
 
-        fn parse(source: &str) -> Tree {
+        pub(super) fn parse(source: &str) -> Tree {
             let grammar = crate::ts_language_for(Language::Csharp).expect("grammar");
             let mut parser = Parser::new();
             parser.set_language(&grammar).expect("grammar loads");
@@ -311,7 +512,7 @@ namespace App {
 
         /// What ax stores for `source`. The database takes only rows whose symbols exist, so
         /// that is checked for every sample.
-        fn extract(source: &str) -> ExtractionResult {
+        pub(super) fn extract(source: &str) -> ExtractionResult {
             let task = ParseTask {
                 file_path: "A.cs".into(),
                 content: source.into(),
@@ -351,7 +552,7 @@ namespace App {
         }
 
         /// `line caller > callee` of every call, in line order.
-        fn calls(result: &ExtractionResult) -> Vec<String> {
+        pub(super) fn calls(result: &ExtractionResult) -> Vec<String> {
             let names = names(result);
             let mut found: Vec<(i32, i32, String)> = result
                 .unresolved_references

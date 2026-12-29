@@ -1465,12 +1465,18 @@ async fn finalize_after_extract(
         db.run_light_maintenance().await?;
     }
     queries
-        .set_metadata("extraction_version", EXTRACTION_VERSION)
-        .await?;
-    queries
         .set_metadata("package_version", env!("CARGO_PKG_VERSION"))
         .await?;
+    // After a scoped run the other files can still be those of an older extractor.
     if scope.is_none() {
+        let stored = queries.get_metadata("extraction_version").await?;
+        if stored.as_deref() != Some(EXTRACTION_VERSION) {
+            // Another extractor lists other symbols in the same code. Those are no changes.
+            ax_memory::forget_graph_state(db.pool()).await?;
+        }
+        queries
+            .set_metadata("extraction_version", EXTRACTION_VERSION)
+            .await?;
         queries.record_full_sync().await?;
     }
     if let Some(paths) = scope {

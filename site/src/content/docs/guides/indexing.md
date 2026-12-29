@@ -32,7 +32,7 @@ The project-wide passes are scoped too. An incremental sync rescans Markdown and
 
 ![ax index --help](/screenshots/cli-help-index.png)
 
-When an ax upgrade changes how files are extracted, the first `ax sync` after it runs a full index instead, so old and new rows never mix. Node ids are a fixed BLAKE3 hash of the file path and the symbol's qualified name, so the same symbol keeps its id across ax builds and Rust toolchains; the upgrade that introduced this hash re-indexes once and gives every node a new id.
+When an ax upgrade changes how files are extracted, the first `ax sync` after it runs a full index instead, so old and new rows never mix. That run records no changed symbols in the memory archive, because a symbol can differ there without an edit. Node ids are a fixed BLAKE3 hash of the file path and the symbol's qualified name, so the same symbol keeps its id across ax builds and Rust toolchains; the upgrade that introduced this hash re-indexes once and gives every node a new id.
 
 ![A folder that was never initialized: Not initialized, with Initialize instead of Start](/screenshots/ax-admin-init-not-initialized.png)
 

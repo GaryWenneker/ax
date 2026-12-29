@@ -452,6 +452,8 @@ ax query "handleRequest" --kind function --limit 10
 ax query auth --json
 ```
 
+A symbol with exactly the name you search for comes first. A C# or C++ namespace that several files add to is one result, from the file with the shortest path. With `--kind module` (C#) or `--kind namespace` (C++) you get every file that adds to it. `ax_search` does the same, with `kind:module` in its `query`.
+
 ### `ax explore [query…]`
 
 ![ax explore --help](/screenshots/cli-help-explore.png)
