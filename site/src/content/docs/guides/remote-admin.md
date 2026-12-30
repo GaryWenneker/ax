@@ -345,7 +345,7 @@ What it can and cannot see:
 
 - Since this version ax stores the list of items with every preflight call (`inject_items` in the call log of the usage database: kind, id and characters per item, a few hundred bytes). Calls logged before that are scored from the first 4 KB of the reply the log kept, and are marked **partial**.
 - Reads and edits an agent makes with its own tools (Read, Edit, Grep) are not in the call log. ax reads them from the agent's own transcript where it can: Claude Code (`~/.claude/projects`) and GitHub Copilot CLI (`~/.copilot/session-state/<session>/events.jsonl`: its tool calls with their arguments, the files it viewed and edited, and its text). For other agents an item counts as used through them only when the agent also called `ax_guard`, a graph tool, or reported it in `used`. Relevance is therefore a lower bound.
-- A hook's `ax turn begin --agent …` runs a preflight whose reply its host never shows the model. Those calls are left out of every figure; a hook that only records the turn can use `ax turn begin --no-preflight`.
+- A hook's `ax turn begin --session <chat id> --agent …` runs a preflight whose reply its host never shows the model. Those calls are left out of every figure (an agent at the CLI, which passes no session or one ax issued, `axs_…`, is counted); a hook that only records the turn can use `ax turn begin --no-preflight`.
 
 The same figures come from `ax_logs` with `quality`:
 

@@ -9,10 +9,11 @@ import ConfirmDialog from '../components/ConfirmDialog';
 import ConnectionForm from '../components/ConnectionForm';
 import CopyBlock from '../components/CopyBlock';
 import DataTable, { type DataColumn } from '../components/DataTable';
-import { actionsFor, connectTarget, environmentFor, healthText, metaOf, ordered, splitStopped, stateBadge, stateSentence, uptime, useLabel } from '../environmentsModel';
+import { actionsFor, connectTarget, environmentFor, dueText, healthText, metaOf, ordered, splitStopped, stateBadge, stateSentence, uptime, useLabel } from '../environmentsModel';
 import Blade from '../ui/Blade';
 import { ActiveConnectionContext } from '../activeConnection';
 import InitBlade from '../components/InitBlade';
+import { INIT_DUE_CHANGED, runDueInit } from '../initDue';
 import Icon from '../ui/Icon';
 import { VirtualItems } from '../ui/VirtualList';
 import { EmptyState, PageCard, PageHero, PageShell, PageStack, Skeleton } from '../ui/Layout';
@@ -55,7 +56,7 @@ export function EnvironmentsView({ compact = false, chosen = null }: {
   useEffect(() => { setShowAll(false); }, [chosen?.id]);
   const [data, setData] = useState<EnvironmentList | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<Record<string, Action | 'remove' | 'use'>>({});
+  const [busy, setBusy] = useState<Record<string, Action | 'remove' | 'use' | 'init'>>({});
   const [note, setNote] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [confirm, setConfirm] = useState<{ env: LocalEnvironment; action: Action; message: string } | null>(null);
   const [removing, setRemoving] = useState<LocalEnvironment | null>(null);
@@ -76,7 +77,9 @@ export function EnvironmentsView({ compact = false, chosen = null }: {
   useEffect(() => {
     void load();
     const timer = window.setInterval(() => { if (document.visibilityState === 'visible') void load(); }, POLL_MS);
-    return () => window.clearInterval(timer);
+    const again = () => void load();
+    window.addEventListener(INIT_DUE_CHANGED, again);
+    return () => { window.clearInterval(timer); window.removeEventListener(INIT_DUE_CHANGED, again); };
   }, [load]);
 
   const host = data?.host;
@@ -137,6 +140,23 @@ export function EnvironmentsView({ compact = false, chosen = null }: {
     }
   };
 
+  /** The `ax init` the installed ax asks for; the project keeps its mode, rules and skills. */
+  const initDue = async (env: LocalEnvironment) => {
+    if (!env.folder) return;
+    const key = keyOf(env);
+    setBusy((b) => ({ ...b, [key]: 'init' }));
+    setNote(null);
+    try {
+      await runDueInit(env.folder);
+      setNote({ kind: 'ok', text: `ax init is done in ${env.name}.` });
+    } catch (e) {
+      setNote({ kind: 'err', text: `${env.name}: ${describe(e)}` });
+    } finally {
+      setBusy((b) => { const { [key]: _, ...rest } = b; return rest; });
+      await load();
+    }
+  };
+
   const remove = async (env: LocalEnvironment) => {
     if (!env.id) return;
     try {
@@ -171,6 +191,7 @@ export function EnvironmentsView({ compact = false, chosen = null }: {
         {e.status.managed && <Badge icon="lock" label={`Managed by ${e.status.managed.by}`} tone="warn" />}
         {e.status.startedHere && <Badge icon="rocket" label="Started here" tone="muted" />}
         {e.id && e.folderExists && !e.initialized && <Badge icon="circle-slash" label="Not initialized" tone="warn" />}
+        {e.initDue && <span title={`ax ${e.initDue.version} is installed; ${dueText(e.initDue)}`}><Badge icon="rocket" label="ax init needed" tone="warn" /></span>}
       </span>
     );
   };
@@ -234,6 +255,7 @@ export function EnvironmentsView({ compact = false, chosen = null }: {
     return (
       <span className="env-actions">
         {initialize && <button type="button" className={style('initialize')} onClick={() => setInitFor({ folder: e.folder ?? undefined, port: e.port })} aria-label={`Initialize ${e.name}`}><Icon name="rocket" /> Initialize</button>}
+        {e.initDue && <button type="button" className="btn btn-subtle btn-sm" disabled={!!doing} onClick={() => void initDue(e)} aria-label={`Run ax init in ${e.name}`} title="Re-run ax init with the installed ax; the project keeps its choices"><Icon name="rocket" /> {doing === 'init' ? 'Running…' : 'Run ax init'}</button>}
         {start && <button type="button" className={style('start')} disabled={!!doing} onClick={() => void run(e, 'start')} aria-label={`Start ${e.name}`}><Icon name="play" /> {doing === 'start' ? 'Starting…' : 'Start'}</button>}
         {!e.id && <button type="button" className={style('add')} onClick={() => addPrefill(e)} aria-label={`Add ${e.name} to the list`} title="Add it to your list, to start, stop and restart it from here"><Icon name="add" /> Add to list</button>}
         {target.kind === 'active' && <Badge icon="plug" label="In use" tone="ok" />}

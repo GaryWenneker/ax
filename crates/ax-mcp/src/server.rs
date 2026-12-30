@@ -1246,6 +1246,7 @@ pub(crate) fn lean_structured(name: &str, value: &Value) -> Option<Value> {
             "pendingFiles": value.get("pendingFiles"),
             "pendingFilesTotal": value.get("pendingFilesTotal"),
             "integrity": value.get("integrity"),
+            "initDue": value.get("initDue"),
             "policy": value.get("policy"),
             "performance": value.get("performance"),
         })),

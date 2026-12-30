@@ -43,6 +43,41 @@ pub async fn run(
     result
 }
 
+/// Offer the `ax init` a newer ax asks for in `root`, as a choice on the terminal.
+/// Off a terminal nothing is asked and nothing runs.
+pub async fn offer_due_init(root: &std::path::Path) -> Result<(), String> {
+    use std::io::IsTerminal;
+    if ax_utils::init_stamp::due(root, env!("CARGO_PKG_VERSION")).is_none()
+        || !std::io::stdin().is_terminal()
+        || !std::io::stdout().is_terminal()
+    {
+        return Ok(());
+    }
+    let choice = dialoguer::Select::new()
+        .with_prompt("Run ax init now")
+        .items([
+            "This project        ax init",
+            "Every ax project    ax init --all",
+            "Later",
+        ])
+        .default(0)
+        .interact_opt()
+        .map_err(|e| e.to_string())?;
+    match choice {
+        Some(0) => {
+            // A project set up with --no-hooks keeps its git hooks as they are.
+            let seeding = crate::commands::seeding_cmd::InitSeeding {
+                no_hooks: !ax_utils::init_stamp::has_sync_hooks(root),
+                ..Default::default()
+            };
+            let root = root.to_string_lossy().to_string();
+            run(Some(root), false, false, seeding).await
+        }
+        Some(1) => refresh_discovered_projects().await,
+        _ => Ok(()),
+    }
+}
+
 /// Refresh every existing ax project under the home directory.
 /// `AX_SKIP_PROJECT_INIT=1` leaves projects untouched.
 pub async fn refresh_discovered_projects() -> Result<(), String> {
@@ -509,6 +544,13 @@ async fn run_inner(
 
     let statusline = extras.has(Extra::Statusline) || statusline_is_ax();
     apply_ide_choice(&root, ides, mode, statusline)?;
+    // From here on this ax version asks for no `ax init` in this project.
+    if let Err(e) = ax_utils::init_stamp::record(&root, env!("CARGO_PKG_VERSION")) {
+        eprintln!(
+            "{}",
+            warn_line(format!("The init version was not recorded: {e}"))
+        );
+    }
     if savings && extras.has(Extra::Savings) {
         run_savings_setup().await;
     }

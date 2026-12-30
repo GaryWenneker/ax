@@ -1450,6 +1450,14 @@ async fn status(ax: &mut Ax) -> Result<Value, String> {
         let text = out["text"].as_str().unwrap_or("");
         out["text"] = serde_json::Value::String(format!("{text}{note}"));
     }
+    if let Some(due) = ax_utils::init_stamp::due(ax.project_root(), env!("CARGO_PKG_VERSION")) {
+        let text = out["text"].as_str().unwrap_or("").trim_end().to_string();
+        out["text"] = json!(format!(
+            "{text}\n\n### `ax init` is due\n{} Tell the user, and run `ax init` only when they agree.\n",
+            due.reason()
+        ));
+        out["initDue"] = due.json();
+    }
     if ax.policy_exists() {
         let policy = ax.policy_status().await.map_err(|e| e.to_string())?;
         out["policy"] = serde_json::to_value(policy).unwrap_or(Value::Null);

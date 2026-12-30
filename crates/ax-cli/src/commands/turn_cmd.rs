@@ -291,6 +291,25 @@ pub(crate) async fn finish_open_cli_turn(root: &std::path::Path, session: &str) 
 }
 
 /// Finish a turn nobody finished, writing its turn memory. Never fails the caller.
+/// What an unfinished turn is closed with: that ax closed it, and its last checkpoint, so
+/// the next preflight can resume from there. A checkpoint is stored redacted already.
+fn auto_closed_outcome(root: &std::path::Path, session: &str, turn_id: &str) -> String {
+    let status = ax_usage::turn_status(root, session, Some(turn_id)).unwrap_or_default();
+    let last = status["events"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .rev()
+        .find(|event| event["kind"] == "checkpoint")
+        .and_then(|event| event["body"].as_str())
+        .map(|body| body.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|body| !body.is_empty());
+    match last {
+        Some(last) => format!("{AUTO_CLOSED} {}{last}", ax_memory::intel::LAST_CHECKPOINT),
+        None => AUTO_CLOSED.into(),
+    }
+}
+
 async fn auto_finish(root: &std::path::Path, session: &str, turn_id: &str) {
     let _spinner = crate::ui::SpinnerGuard::new("closing the previous turn", false);
     let finished = match ax_core::Ax::open(root).await {
@@ -300,7 +319,7 @@ async fn auto_finish(root: &std::path::Path, session: &str, turn_id: &str) {
             session,
             turn_id,
             ax_usage::TurnFinishInput {
-                outcome: AUTO_CLOSED.into(),
+                outcome: auto_closed_outcome(root, session, turn_id),
                 ..ax_usage::TurnFinishInput::default()
             },
         )

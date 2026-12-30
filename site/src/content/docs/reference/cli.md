@@ -153,6 +153,8 @@ ax uninstall
 
 `ax init --all` is what the full ax installer and `ax upgrade` (full ax only) run after the binary is in place. It walks four levels under your home directory, skips hidden folders and dependency folders, and refreshes every directory that already has `.ax/ax.db`. A git repository or other software project without that database is left untouched. It does not prompt. A nested package inside an existing ax project is left to that project. `AX_SKIP_PROJECT_INIT=1` skips the scan. When a project cannot be refreshed, the others are still refreshed and the command ends with exit status 1 and the number of failed projects. A setup step that `ax init` cannot do (for example seeding the default policy into a folder it cannot write) is reported as "skipped" with the reason. After `ax install`, run `ax init` in each directory where you want to use ax. `--all` does not do that.
 
+**After a new ax is installed**, each project needs one `ax init` again, so the rules, skills and agent files ax wrote are brought up to date. A successful `ax init` records its version in `.ax/init-version`. While that version is older than the installed ax, or missing, `ax`, `ax status` and (on a terminal) other commands say so. `ax` without arguments then lets you choose on a terminal: this project, every ax project (`ax init --all`), or later. Nothing runs by itself, and off a terminal nothing is asked. For this project the choice keeps the mode, the rules and skills, and whether it has git hooks. [AX Admin](/admin/system-environments/#after-a-new-ax) offers the same per project.
+
 Initialize a project with only what ax needs to run through MCP or the CLI: create `.ax/` (database, lock, `ship.toml`), index the project, install git hooks, and connect the IDEs found on this computer. Everything else is an **extra** that is off unless you choose it: rules and skills, stack rules, the Cursor savings hook with the savings log import, and the Claude Code status line.
 
 **The hard choice: MCP or CLI.** On a terminal, a new project is asked first how its agents use ax: **MCP** (the ax MCP server, recommended) or **CLI only** (the `ax` command with the instruction files and hooks the agents need, no MCP server; see [`ax install --mode cli-only`](#ax-install)). `--mode mcp` or `--mode cli` answers it up front. The answer is saved in `ax.json` as `agents.mode`, and the next `ax init` uses it without asking. Without a terminal a new project gets MCP.
@@ -405,7 +407,9 @@ Index statistics: node/edge/file counts, **document inventory by extension** (ma
 | Argument / flag | Type | Description |
 |---|---|---|
 | `path` | optional | Project root |
-| `--json` | flag | Machine-readable JSON (`stats.docsByExtension`, `pendingFiles`) |
+| `--json` | flag | Machine-readable JSON (`stats.docsByExtension`, `pendingFiles`, `initDue`) |
+
+`initDue` is `null`, or `{ "lastVersion", "version" }` when the installed ax asks for an [`ax init`](#ax-init-path) in this project; the text then ends with that line.
 
 ```bash
 ax status

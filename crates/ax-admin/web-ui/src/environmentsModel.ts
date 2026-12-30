@@ -1,5 +1,5 @@
 // What the Environments page shows for each local ax, without React.
-import type { EnvironmentList, EnvStatus, LocalEnvironment } from './api';
+import type { EnvironmentList, EnvStatus, InitDue, InitRequest, LocalEnvironment } from './api';
 
 /** `3 d 4 h`, `2 h 5 min`, `4 min`, `12 s`. */
 export function uptime(secs: number | null): string {
@@ -85,6 +85,26 @@ export function environmentFor(list: EnvironmentList | null, connection: { id: s
   return all.find((e) => e.id && e.port === port) ?? linked ?? all.find((e) => e.port === port) ?? null;
 }
 
+
+/** The projects the installed ax asks an `ax init` for: one per folder, saved ones first. */
+export function dueProjects(list: EnvironmentList | null): (LocalEnvironment & { folder: string; initDue: InitDue })[] {
+  const seen = new Set<string>();
+  return ordered([...(list?.environments ?? []), ...(list?.found ?? [])]).flatMap((e) => {
+    if (!e.initDue || !e.folder || seen.has(e.folder)) return [];
+    seen.add(e.folder);
+    return [{ ...e, folder: e.folder, initDue: e.initDue }];
+  });
+}
+
+/** Which version last ran `ax init` in a project, in one phrase. */
+export function dueText(due: InitDue): string {
+  return due.last ? `last initialized with ${due.last}` : 'no version recorded yet';
+}
+
+/** Re-run `ax init` as it is: the mode, rules, skills, git hooks and serving configuration stay what the project has. */
+export function dueRequest(folder: string): InitRequest {
+  return { folder, profile: 'existing', workspace: false, ides: null, rerun: true, servePort: null, statusline: false };
+}
 
 /** One plain sentence for a row that does not run as it should; null for a running one. */
 export function stateSentence(e: LocalEnvironment): string | null {

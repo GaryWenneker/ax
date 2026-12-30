@@ -6,6 +6,7 @@ pub mod errors;
 pub mod file_lock;
 pub mod fs_safe;
 pub mod group;
+pub mod init_stamp;
 pub mod logger;
 pub mod memory;
 pub mod mutex;

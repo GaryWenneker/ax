@@ -26,6 +26,7 @@ pub async fn run(path: Option<String>, json: bool) -> Result<(), String> {
     );
     let incident = ax_core::database_incident_value(&root);
     let notice = ax_core::database_incident_notice(&root);
+    let due = ax_utils::init_stamp::due(&root, env!("CARGO_PKG_VERSION"));
     if json {
         let (pending, pending_total) = ax_core::stats_format::listed_pending(&pending);
         println!(
@@ -36,6 +37,7 @@ pub async fn run(path: Option<String>, json: bool) -> Result<(), String> {
                 "pendingFiles": pending,
                 "pendingFilesTotal": pending_total,
                 "integrity": incident,
+                "initDue": due.as_ref().map(|d| d.json()),
             }))
             .unwrap_or_default()
         );
@@ -45,6 +47,9 @@ pub async fn run(path: Option<String>, json: bool) -> Result<(), String> {
             text.push_str(&note);
         }
         print_colored_status(&text);
+        if let Some(due) = &due {
+            println!("{}", warn_line(crate::commands::welcome::due_line(due)));
+        }
     }
     Ok(())
 }

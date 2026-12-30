@@ -3124,6 +3124,10 @@ async fn async_main() {
     }
     let cmd_name = cli_command_name(&cli.command);
     let should_check_update = should_notify_update(&cli.command);
+    let says_init_due_itself = matches!(
+        cli.command,
+        None | Some(Commands::Init { .. }) | Some(Commands::Status { .. })
+    );
     let started = std::time::Instant::now();
     let busy_notice = spawn_busy_notice(&cli.command);
     // Bind agent-facing commands to a registered session before they run, so the
@@ -3174,7 +3178,7 @@ async fn async_main() {
         .as_ref()
         .and_then(|_| ax_utils::stdout_tap::StdoutTap::start());
     let result = match cli.command {
-        None => commands::welcome::run(),
+        None => commands::welcome::run().await,
         Some(Commands::Install {
             yes,
             all,
@@ -4606,6 +4610,9 @@ async fn async_main() {
         }
     }
 
+    if result.is_ok() && should_check_update && !says_init_due_itself {
+        notify_init_due();
+    }
     if result.is_ok() && should_check_update {
         version_check::maybe_notify_update().await;
     }
@@ -4800,6 +4807,19 @@ fn is_admin(cmd: &Option<Commands>) -> bool {
 /// Whether the command line starts `ax admin` in a build that has it.
 fn names_admin(args: &[String]) -> bool {
     cfg!(feature = "admin") && args.get(1).is_some_and(|a| a == "admin")
+}
+
+/// Tell a person at a terminal that the installed ax asks for an `ax init` in this
+/// project. Pipes stay clean: an agent reads it from `ax status` or `ax_status`.
+fn notify_init_due() {
+    use std::io::IsTerminal;
+    if !std::io::stderr().is_terminal() {
+        return;
+    }
+    let root = commands::resolve_project_root(None);
+    if let Some(due) = ax_utils::init_stamp::due(&root, env!("CARGO_PKG_VERSION")) {
+        eprintln!("{}", ui::warn_line(commands::welcome::due_line(&due)));
+    }
 }
 
 fn should_notify_update(cmd: &Option<Commands>) -> bool {

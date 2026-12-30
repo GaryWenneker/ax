@@ -519,6 +519,11 @@ kbd {
 .update-detail { color: var(--text); }
 .update-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .update-actions a.btn { text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
+.init-due { align-items: flex-start; }
+.init-due-list { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 240px; overflow-y: auto; }
+.init-due-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.init-due-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.init-due-list .update-message { flex-basis: 100%; margin: 0; }
 .update-remote { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
 .update-progress { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
 .update-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }

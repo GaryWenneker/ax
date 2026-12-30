@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { EnvStatus, LocalEnvironment } from './api.ts';
-import { actionsFor, connectTarget, environmentFor, healthText, localPort, metaOf, ordered, splitStopped, stateBadge, stateSentence, uptime, useLabel } from './environmentsModel.ts';
+import { actionsFor, connectTarget, dueProjects, dueRequest, dueText, environmentFor, healthText, localPort, metaOf, ordered, splitStopped, stateBadge, stateSentence, uptime, useLabel } from './environmentsModel.ts';
 
 const STOPPED: EnvStatus = { state: 'stopped', pid: null, program: null, command: null, cwd: null, uptimeSecs: null, version: null, health: null, healthError: 'Connection refused', managed: null, startedHere: false, config: null, log: null };
 const RUNNING: EnvStatus = { ...STOPPED, state: 'running', pid: 42, health: 200, healthError: null, uptimeSecs: 3725 };
 
 function env(over: Partial<LocalEnvironment>): LocalEnvironment {
-  return { id: 'e1', name: 'scratch', folder: '/tmp/s', port: 7291, config: '/tmp/s/.ax/remote-mcp.json', configExists: true, folderExists: true, initialized: true, status: STOPPED, connections: [], projects: [], ...over };
+  return { id: 'e1', name: 'scratch', folder: '/tmp/s', port: 7291, config: '/tmp/s/.ax/remote-mcp.json', configExists: true, folderExists: true, initialized: true, initDue: null, status: STOPPED, connections: [], projects: [], ...over };
 }
 
 test('uptime reads as days, hours, minutes or seconds', () => {
@@ -108,4 +108,22 @@ test('switching reads the same with and without a saved connection; the dialog o
   assert.equal(useLabel({ kind: 'add', url: 'u' }), 'Use in AX Admin…');
   assert.equal(useLabel({ kind: 'none' }), null);
   assert.equal(useLabel({ kind: 'active' }), null);
+});
+
+test('a project whose ax init is due is listed once, and re-run without changing its choices', () => {
+  const due = { last: '2026.13.14', version: '2026.14.0' };
+  const list = {
+    host: {} as never, file: null, suggestedPort: null,
+    environments: [env({ initDue: due }), env({ id: 'e2', name: 'current', folder: '/tmp/c' })],
+    found: [env({ id: null, initDue: due }), env({ id: null, name: 'other', folder: '/tmp/o', initDue: { ...due, last: null } })],
+  };
+  assert.deepEqual(dueProjects(list).map((e) => e.folder), ['/tmp/s', '/tmp/o']);
+  assert.deepEqual(dueProjects(null), []);
+  assert.equal(dueText(due), 'last initialized with 2026.13.14');
+  assert.equal(dueText({ ...due, last: null }), 'no version recorded yet');
+  const request = dueRequest('/tmp/s');
+  assert.equal(request.mode, undefined);
+  assert.equal(request.hooks, undefined);
+  assert.equal(request.profile, 'existing');
+  assert.equal(request.servePort, null);
 });
