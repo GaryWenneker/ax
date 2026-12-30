@@ -53,10 +53,6 @@ pub const MODES: &[&str] = &["mcp", "cli"];
 pub const EXTRAS: &[&str] = &["policy", "stacks", "savings", "statusline"];
 const MAX_LINES: usize = 4000;
 
-fn yes() -> bool {
-    true
-}
-
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Request {
@@ -71,9 +67,10 @@ pub struct Request {
     pub profile: Option<String>,
     #[serde(default)]
     pub workspace: bool,
-    /// Add the git hooks that run `ax sync` (the default); false passes `--no-hooks`.
-    #[serde(default = "yes")]
-    pub hooks: bool,
+    /// Add the git hooks that run `ax sync`; false passes `--no-hooks`. Left out:
+    /// a new project gets them, an existing one keeps having them or not.
+    #[serde(default)]
+    pub hooks: Option<bool>,
     /// IDE ids to connect; empty connects none. Left out: what `ax init`
     /// chooses itself (the saved list, else the IDEs found on this computer).
     #[serde(default)]
@@ -294,6 +291,9 @@ pub fn plan(req: &Request, home: Option<&Path>) -> Result<Plan, PlanError> {
         )));
     }
     let statusline = extras.iter().any(|e| e == "statusline");
+    let hooks = req
+        .hooks
+        .unwrap_or_else(|| !existing || ax_utils::init_stamp::has_sync_hooks(&folder));
     Ok(Plan {
         config: crate::environments::default_config(&folder),
         folder,
@@ -301,7 +301,7 @@ pub fn plan(req: &Request, home: Option<&Path>) -> Result<Plan, PlanError> {
         extras,
         profile,
         workspace: req.workspace,
-        hooks: req.hooks,
+        hooks,
         ides,
         serve_port: req.serve_port,
         statusline,
@@ -667,7 +667,7 @@ mod tests {
             extras: None,
             profile: None,
             workspace: false,
-            hooks: true,
+            hooks: Some(true),
             ides: Some(vec![]),
             rerun: false,
             serve_port: None,
@@ -689,7 +689,7 @@ mod tests {
         assert!(!p.init_args().iter().any(|a| a == "--no-hooks"));
         let quiet = plan(
             &Request {
-                hooks: false,
+                hooks: Some(false),
                 ..req(dir.path())
             },
             None,
@@ -697,7 +697,17 @@ mod tests {
         .unwrap();
         assert!(quiet.init_args().iter().any(|a| a == "--no-hooks"));
         let defaulted: Request = serde_json::from_str(r#"{"folder":"/x"}"#).unwrap();
-        assert!(defaulted.hooks);
+        assert_eq!(defaulted.hooks, None);
+        // Left out, a new project gets the hooks; an existing one without them keeps none.
+        let left_out = |rerun| Request {
+            hooks: None,
+            rerun,
+            ..req(dir.path())
+        };
+        assert!(plan(&left_out(false), None).unwrap().hooks);
+        std::fs::create_dir_all(dir.path().join(".ax")).unwrap();
+        assert!(!plan(&left_out(true), None).unwrap().hooks);
+        std::fs::remove_dir_all(dir.path().join(".ax")).unwrap();
         assert_eq!(p.ides_answer().as_deref(), Some("none"));
         let auto = plan(
             &Request {

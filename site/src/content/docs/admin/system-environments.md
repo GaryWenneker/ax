@@ -67,6 +67,12 @@ On a project that has `.ax`, nothing is added: the command gets `--profile exist
 
 ![A re-run keeps the skills, rules and policy that are there](/screenshots/ax-admin-init-keep.png)
 
+## After a new ax
+
+When a newer ax is installed, a project keeps the rules, skills and agent files of the older one until `ax init` runs in it. AX Admin shows a bar on every page with the projects that still need it: **Run ax init** per project, or **Run for all**. They run one after another. In the list such a project has the badge **ax init needed** and its own **Run ax init** button. The project keeps its MCP or CLI choice, its rules and skills, its git hooks (or having none) and its serving configuration. **Later** hides the bar until the next page load.
+
+![A project that needs ax init after a new ax was installed](/screenshots/ax-admin-init-due.png)
+
 ## Quick start
 
 With no environment yet, the page shows how to start one.

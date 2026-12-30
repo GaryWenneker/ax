@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 
 // Initialize and start ax from AX Admin. Run with tools/ax-admin-init-e2e.sh AX AX_ADMIN:
@@ -95,6 +95,32 @@ test('a new folder is initialized from the connect screen, started and connected
   await expect(page.getByRole('navigation', { name: 'Main navigation' })).toBeVisible({ timeout: 90_000 });
 });
 
+test('after a new ax is installed, the project asks for ax init and runs it on a click', async ({ page }) => {
+  const stamp = `${FOLDER}/.ax/init-version`;
+  const current = readFileSync(stamp, 'utf8');
+  await page.goto('/#/system/environments');
+  await expect(page.getByTestId('environments')).toBeVisible();
+  await expect(page.getByTestId('init-due')).toHaveCount(0);
+  writeFileSync(stamp, '2026.1.0');
+  // On any page, not only on Environments.
+  await page.goto('/#/shared/rules');
+  await page.reload();
+  const banner = page.getByTestId('init-due');
+  await expect(banner).toContainText(`Run ax init for ${current}`, { timeout: 30_000 });
+  await expect(banner).toContainText('last initialized with 2026.1.0');
+  await page.goto('/#/system/environments');
+  await expect(page.getByTestId('environments')).toContainText('ax init needed', { timeout: 30_000 });
+  await shot(page, 'ax-admin-init-due');
+  const config = readFileSync(`${FOLDER}/.ax/remote-mcp.json`, 'utf8');
+  await banner.getByRole('button', { name: /^Run ax init in/ }).click();
+  await expect(banner).toHaveCount(0, { timeout: 120_000 });
+  await expect(page.getByTestId('environments')).not.toContainText('ax init needed');
+  expect(readFileSync(stamp, 'utf8')).toBe(current);
+  // The project keeps its choices: no git hooks were asked for, and serving is as it was.
+  expect(existsSync(`${FOLDER}/.git/hooks/post-commit`)).toBe(false);
+  expect(readFileSync(`${FOLDER}/.ax/remote-mcp.json`, 'utf8')).toBe(config);
+});
+
 test('an existing project is refused until re-run is ticked, and .ax stays as it is', async ({ page }) => {
   const config = readFileSync(`${FOLDER}/.ax/remote-mcp.json`, 'utf8');
   const dbBefore = statSync(`${FOLDER}/.ax/ax.db`).ino;
@@ -114,6 +140,9 @@ test('an existing project is refused until re-run is ticked, and .ax stays as it
   await expect(blade.getByTestId('init-extra-policy')).not.toBeChecked();
   const commands = blade.getByRole('region', { name: 'Commands' });
   await expect(commands).toContainText('--profile existing');
+  // Nor is a CLI-only project switched to MCP: the mode is left to what it saved.
+  await expect(blade.getByTestId('init-mode-keep')).toBeChecked();
+  await expect(commands).not.toContainText('--mode');
   await expect(commands).not.toContainText('--profile clean');
   await expect(commands).not.toContainText('--with');
   await shot(page, 'ax-admin-init-rerun');

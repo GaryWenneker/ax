@@ -57,6 +57,33 @@ pub fn verify_cli_only(project_root: &Path) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Hashes ([`seed_hash`]) of every version of `cli_only_agents_skill.md` ax shipped,
+/// oldest first, the current one last. A copy with one of these was not edited by the
+/// user and may be upgraded. Add the new hash whenever the template changes.
+const AGENTS_SKILL_SHIPPED: &[u64] = &[
+    0xf6c42fa084135ea3,
+    0xa7282c312c96132a,
+    0x3fd788a718e6d253,
+    0xefd8cc20bba15f2c,
+    0x3aa16a4c591a9b05,
+    0x1290e5d466882cbe,
+    0xd6a61b89556b4305,
+    0x0669358cb5045b91,
+];
+
+/// The same for `cli_only_model_wait_skill.md`.
+const MODEL_WAIT_SKILL_SHIPPED: &[u64] = &[0x53206b3907bba28b];
+
+/// FNV-1a over the text, blind to line-ending style and trailing newlines.
+fn seed_hash(text: &str) -> u64 {
+    text.replace("\r\n", "\n")
+        .trim_end_matches('\n')
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        })
+}
+
 fn cli_only_section(content: &str) -> Option<&str> {
     let section = match (content.find(AX_CLI_START), content.find(AX_CLI_END)) {
         (Some(start), Some(end)) if start < end => &content[start..end],
@@ -263,23 +290,18 @@ fn install_one(project_root: &Path, target: &str) -> Result<TargetReport, String
 
 fn install_shared(project_root: &Path) -> Result<TargetReport, String> {
     let mut report = TargetReport::new("shared", "Shared agent instructions");
-    write_file(
+    let skills = project_root.join(".agents").join("skills");
+    write_skill(
         &mut report,
-        project_root
-            .join(".agents")
-            .join("skills")
-            .join("ax-cli")
-            .join("SKILL.md"),
+        skills.join("ax-cli").join("SKILL.md"),
         AGENTS_SKILL,
+        AGENTS_SKILL_SHIPPED,
     )?;
-    write_file(
+    write_skill(
         &mut report,
-        project_root
-            .join(".agents")
-            .join("skills")
-            .join("ax-model-wait")
-            .join("SKILL.md"),
+        skills.join("ax-model-wait").join("SKILL.md"),
         MODEL_WAIT_SKILL,
+        MODEL_WAIT_SKILL_SHIPPED,
     )?;
     upsert_marked_file(
         project_root.join("AGENTS.md"),
@@ -287,6 +309,32 @@ fn install_shared(project_root: &Path) -> Result<TargetReport, String> {
         &mut report,
     )?;
     Ok(report)
+}
+
+/// Write a shared skill unless the user edited it: only a missing file or a copy of a
+/// version ax shipped is written. An edited copy stays, with a note in the report.
+fn write_skill(
+    report: &mut TargetReport,
+    path: PathBuf,
+    body: &str,
+    shipped: &[u64],
+) -> Result<(), String> {
+    if path.exists() {
+        let existing = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let hash = seed_hash(&existing);
+        if hash == seed_hash(body) {
+            report.push_file(path, FileAction::Unchanged);
+            return Ok(());
+        }
+        if !shipped.contains(&hash) {
+            report.note(format!(
+                "Kept your edited {}. For the bundled version, move it away and install again.",
+                path.display()
+            ));
+            return Ok(());
+        }
+    }
+    write_file(report, path, body)
 }
 
 fn write_file(report: &mut TargetReport, path: PathBuf, body: &str) -> Result<(), String> {
@@ -507,6 +555,61 @@ mod tests {
             );
             assert!(!body.contains("ax_recall"), "{name}: names an MCP tool");
         }
+    }
+
+    #[test]
+    fn the_shipped_hashes_end_with_the_current_templates() {
+        assert_eq!(
+            AGENTS_SKILL_SHIPPED.last(),
+            Some(&seed_hash(AGENTS_SKILL)),
+            "cli_only_agents_skill.md changed: append its new hash {:#018x}",
+            seed_hash(AGENTS_SKILL)
+        );
+        assert_eq!(
+            MODEL_WAIT_SKILL_SHIPPED.last(),
+            Some(&seed_hash(MODEL_WAIT_SKILL)),
+            "cli_only_model_wait_skill.md changed: append its new hash {:#018x}",
+            seed_hash(MODEL_WAIT_SKILL)
+        );
+    }
+
+    #[test]
+    fn the_cli_skill_upgrades_shipped_copies_and_keeps_edited_ones() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("SKILL.md");
+        let run = |shipped: &[u64]| {
+            let mut report = TargetReport::new("shared", "Shared");
+            write_skill(&mut report, path.clone(), AGENTS_SKILL, shipped).unwrap();
+            report
+        };
+        // An older shipped version, saved with Windows line endings: upgraded.
+        let old = "---\nname: ax-cli\n---\nold text\n";
+        fs::write(&path, old.replace('\n', "\r\n")).unwrap();
+        assert_eq!(run(&[seed_hash(old)]).files[0].action, FileAction::Updated);
+        assert_eq!(fs::read_to_string(&path).unwrap(), AGENTS_SKILL);
+        assert_eq!(run(&[]).files[0].action, FileAction::Unchanged);
+        // An edited copy: kept, and the report says so.
+        let edited = format!("{AGENTS_SKILL}\n## Team\nkeep me\n");
+        fs::write(&path, &edited).unwrap();
+        let report = run(AGENTS_SKILL_SHIPPED);
+        assert_eq!(fs::read_to_string(&path).unwrap(), edited);
+        assert!(report.files.is_empty());
+        assert!(
+            report.notes[0].contains("Kept your edited"),
+            "{:?}",
+            report.notes
+        );
+    }
+
+    #[test]
+    fn the_cli_skill_teaches_progress_capture_once() {
+        let dir = tempdir().unwrap();
+        install_cli_only(dir.path(), &[]).unwrap();
+        install_cli_only(dir.path(), &[]).unwrap();
+        let skill = fs::read_to_string(dir.path().join(".agents/skills/ax-cli/SKILL.md")).unwrap();
+        assert_eq!(skill.matches("## Progress\n").count(), 1);
+        assert!(skill.contains("checkpoint meaningful milestones"));
+        assert!(skill.contains("ax turn checkpoint --input-stdin"));
     }
 
     #[test]

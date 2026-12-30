@@ -643,16 +643,24 @@ async fn turn_finish_used_feedback_scores_the_turn_without_a_next_preflight() {
     })
     .await
     .unwrap();
-    // A hook-driven agent: no later ax call, only `ax turn finish --used`.
-    record_turn_feedback(
-        std::path::Path::new("/p/app"),
-        "copilot-1",
-        "t1",
-        &["rule:build-gate".into(), "skill:old-coder".into()],
-    )
-    .await
-    .unwrap();
+    // A hook-driven agent: no later ax call, only `ax turn finish --used`, sent twice.
+    for _ in 0..2 {
+        record_turn_feedback(
+            std::path::Path::new("/p/app"),
+            "copilot-1",
+            "t1",
+            &["rule:build-gate".into(), "skill:old-coder".into()],
+        )
+        .await
+        .unwrap();
+    }
     let pool = crate::store::open_pool().await.unwrap();
+    let sent: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM mcp_call_log WHERE tool = ?1")
+        .bind(TURN_FEEDBACK_TOOL)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(sent, 1, "a replayed finish is recorded once");
     let rows = quality_window_in(&pool, "/p/app", 0, None, 0, 10)
         .await
         .unwrap();
@@ -918,6 +926,17 @@ async fn rules_and_skills_are_counted_per_item_and_hook_preflights_are_left_out(
             inject_items: manifest_json(tool, text),
         };
     let rec = |r| async move { record_mcp_call(r).await.unwrap() };
+    // An agent that starts its turns at the CLI and names itself: it reads the reply.
+    for request in [
+        "turn begin --prompt-stdin --agent copilot --json",
+        "turn begin --session axs_1 --prompt-stdin --agent copilot --json",
+    ] {
+        rec(McpCallRecord {
+            project: Some("/p/cli".into()),
+            ..record("ax_preflight", "axs_1", "cli", request, REPLY)
+        })
+        .await;
+    }
     // A Copilot hook's turn begin: its reply reaches no model.
     rec(record(
         "ax_preflight",
@@ -965,6 +984,11 @@ async fn rules_and_skills_are_counted_per_item_and_hook_preflights_are_left_out(
         quality_count_in(&pool, "/p/app", 0, None).await.unwrap(),
         2,
         "the hook's turn begin is not a scored preflight"
+    );
+    assert_eq!(
+        quality_count_in(&pool, "/p/cli", 0, None).await.unwrap(),
+        2,
+        "a CLI agent's own turn begin is one"
     );
     let stats = item_stats_in(&pool, "/p/app", 0, None, None, 1_000)
         .await

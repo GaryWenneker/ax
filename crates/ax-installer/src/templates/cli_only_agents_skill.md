@@ -12,6 +12,7 @@ triggers: ["ax cli", "cli-only", "no mcp", "turn begin", "preflight", "policy gu
 printf '%s' "$PROMPT" | ax turn begin --prompt-stdin --json   # or: ax preflight --prompt-stdin --json
 # graph: ax explore / ax query / ax node
 # before writes: ax policy guard <path>
+# milestone: printf '%s' "$NOTE" | ax turn checkpoint --input-stdin
 # after edits: ax sync ; durable notes: ax remember / ax recall
 printf '%s' '{"outcome":"..."}' | ax turn finish --outcome-stdin --json
 ```
@@ -30,6 +31,10 @@ call log, verbose log, activity, session events and turns are filled:
   `AX_CLI_AUTO_TURN=0` stops `ax preflight` from opening and closing turns. `ax session start` makes its session current; `ax session end`
   closes it, and the next command starts a new one.
 - `AX_AGENT=<name>` records the agent (Claude Code, Cursor, Codex and Gemini are detected).
+
+## Progress
+
+Keep one ax session per chat. Correlate progress with the active turn. During multi-step work, checkpoint meaningful milestones, failed approaches that affect the next action, and blockers before a risky handoff. Record the action, observable result, evidence reference and next step. Finish once with a concise outcome, checks actually run, unresolved issues and next action. Mark failed work accurately. Report persistence failures. Do not copy raw tool output, credentials, personal data or private reasoning. Keep temporary state in the session. Promote only verified reusable knowledge through the existing memory approval process.
 
 ## Rules
 

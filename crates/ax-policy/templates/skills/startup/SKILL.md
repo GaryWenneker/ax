@@ -4,7 +4,7 @@ description: Runs the mandatory ax session-start sequence (ax_preflight with mat
 triggers: ["session start", "new message", "preflight", "startup", "turn start"]
 tags: ["workflow", "preflight"]
 priority: 100
-seedVersion: 12
+seedVersion: 13
 ---
 # ax Startup Protocol
 
@@ -32,6 +32,10 @@ printf '%s' "$PROMPT" | ax preflight --prompt-stdin --json   # joins the current
 - Preflight ends with `<ax_ctx id=…>`. Pass that id back as `ctx` (CLI `--ctx`) on the next preflight in the same context window: bodies you already have then come back as one-line references. After a compaction or `/clear`, and in every subagent, leave `ctx` out so the bodies come again.
 - **Fallback:** If `inject` lacks `<ax_policy>` (some MCP clients filter it), this skill delivers the startup workflow — follow it.
 - `ax_rules` / `ax_skill` are for on-demand loads — preflight already returns full bodies in `inject` on turn start.
+
+## SS-00b — Model advice (after preflight, before substantive work)
+
+Assess whether a lower-cost model can reliably handle the remaining work. For bounded routine work, recommend a verified cheaper available option once, with a short reason, only when expected savings outweigh handoff costs. Respect the user's model choice and host policy. Keep the current model for ambiguous, high-impact or complex work, or when pricing or availability is unknown. Advice alone does not authorize delegation or switching. Never claim a switch without host confirmation.
 
 ## SS-01b — Capture user directives (interview → confirm → save)
 

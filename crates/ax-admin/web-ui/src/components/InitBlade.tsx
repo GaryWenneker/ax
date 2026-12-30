@@ -79,7 +79,9 @@ export default function InitBlade({ host, folder: initialFolder = '', port: init
   const ids = useId();
   const [options, setOptions] = useState<InitOptions | null>(null);
   const [folder, setFolder] = useState(initialFolder);
-  const [mode, setMode] = useState<'mcp' | 'cli'>('mcp');
+  const [mode, setMode] = useState<'keep' | 'mcp' | 'cli'>(initialized ? 'keep' : 'mcp');
+  const [modeTouched, setModeTouched] = useState(false);
+  const chooseMode = (next: 'keep' | 'mcp' | 'cli') => { setMode(next); setModeTouched(true); };
   const [withPolicy, setWithPolicy] = useState(false);
   const [extraOn, setExtraOn] = useState<Record<'stacks' | 'savings' | 'statusline', boolean>>({ stacks: false, savings: false, statusline: false });
   const [profile, setProfile] = useState(initialized ? 'existing' : 'clean');
@@ -143,9 +145,9 @@ export default function InitBlade({ host, folder: initialFolder = '', port: init
   const select = !withPolicy || profile === 'import' ? [] : idsOf(extraIds);
   const team = withPolicy ? sharedPolicy.trim() : '';
   const extras = [...(withPolicy ? ['policy'] : []), ...(['stacks', 'savings', 'statusline'] as const).filter((e) => extraOn[e])];
-  const preview = trimmed ? initCommands(host, trimmed, { mode, extras, profile: effectiveProfile, workspace, hooks, ides: autoIdes ? null : ides, servePort: servePort && Number.isInteger(servePort) ? servePort : null, select, importFile: importFile.trim(), sharedPolicy: team }) : null;
+  const preview = trimmed ? initCommands(host, trimmed, { mode: mode === 'keep' ? null : mode, extras, profile: effectiveProfile, workspace, hooks, ides: autoIdes ? null : ides, servePort: servePort && Number.isInteger(servePort) ? servePort : null, select, importFile: importFile.trim(), sharedPolicy: team }) : null;
   const running = job?.state === 'running';
-  const dirty = !job && (folder !== initialFolder || mode !== 'mcp' || extras.length > 0 || profileTouched || extraIds.trim() !== '' || importFile.trim() !== '' || sharedPolicy.trim() !== '' || workspace || !hooks || !autoIdes);
+  const dirty = !job && (folder !== initialFolder || modeTouched || extras.length > 0 || profileTouched || extraIds.trim() !== '' || importFile.trim() !== '' || sharedPolicy.trim() !== '' || workspace || !hooks || !autoIdes);
 
   const run = async (again = rerun) => {
     if (!trimmed) { setProblem('Choose the folder to initialize'); folderRef.current?.focus(); return; }
@@ -155,7 +157,7 @@ export default function InitBlade({ host, folder: initialFolder = '', port: init
     setProblem(null);
     setLines([]);
     try {
-      const j = await startInit({ folder: trimmed, mode, extras, profile: effectiveProfile, workspace, hooks, ides: autoIdes ? null : ides, rerun: again, servePort: serve ? servePort : null, statusline: extraOn.statusline, select, import: withPolicy && profile === 'import' ? importFile.trim() : null, sharedPolicy: team || null });
+      const j = await startInit({ folder: trimmed, ...(mode === 'keep' ? {} : { mode }), extras, profile: effectiveProfile, workspace, hooks, ides: autoIdes ? null : ides, rerun: again, servePort: serve ? servePort : null, statusline: extraOn.statusline, select, import: withPolicy && profile === 'import' ? importFile.trim() : null, sharedPolicy: team || null });
       remember(trimmed);
       setLines(j.lines);
       setJob(j);
@@ -164,6 +166,7 @@ export default function InitBlade({ host, folder: initialFolder = '', port: init
         setNeedsRerun(true);
         // An existing project keeps its skills, rules and policy unless the user chose otherwise.
         if (!profileTouched) setProfile('existing');
+        if (!modeTouched) setMode('keep');
         setFolderIsAx(true);
         // The option sits under the folder: bring it into view, so the message points at something you can see.
         window.setTimeout(() => { rerunRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' }); rerunRef.current?.focus({ preventScroll: true }); }, 0);
@@ -244,12 +247,18 @@ export default function InitBlade({ host, folder: initialFolder = '', port: init
 
             <div className="admin-field" role="radiogroup" aria-label="How agents use ax">
               <span className="admin-field-label">How agents use ax</span>
+              {(folderIsAx || needsRerun) && (
+                <label className="init-check">
+                  <input type="radio" name={`${ids}-mode`} value="keep" checked={mode === 'keep'} onChange={() => chooseMode('keep')} data-testid="init-mode-keep" />
+                  <span><strong>Keep what the project uses</strong> <span className="hint">MCP or CLI only, as it was initialized.</span></span>
+                </label>
+              )}
               <label className="init-check">
-                <input type="radio" name={`${ids}-mode`} value="mcp" checked={mode === 'mcp'} onChange={() => setMode('mcp')} data-testid="init-mode-mcp" />
+                <input type="radio" name={`${ids}-mode`} value="mcp" checked={mode === 'mcp'} onChange={() => chooseMode('mcp')} data-testid="init-mode-mcp" />
                 <span><strong>MCP</strong> <span className="hint">The ax MCP server, connected to the IDEs below (recommended).</span></span>
               </label>
               <label className="init-check">
-                <input type="radio" name={`${ids}-mode`} value="cli" checked={mode === 'cli'} onChange={() => setMode('cli')} data-testid="init-mode-cli" />
+                <input type="radio" name={`${ids}-mode`} value="cli" checked={mode === 'cli'} onChange={() => chooseMode('cli')} data-testid="init-mode-cli" />
                 <span><strong>CLI only</strong> <span className="hint">The ax command, with the instruction files and hooks the agents need; no MCP server.</span></span>
               </label>
               <span className="admin-field-hint">ax init installs only what this needs. Everything else is an extra below and is off unless you tick it.</span>
@@ -356,6 +365,7 @@ export default function InitBlade({ host, folder: initialFolder = '', port: init
               setNeedsRerun(ax);
               setRerun(false);
               if (!profileTouched) setProfile(ax ? 'existing' : 'clean');
+              if (!modeTouched || (mode === 'keep' && !ax)) setMode(ax ? 'keep' : 'mcp');
               setProblem(null);
             }} />
         )}

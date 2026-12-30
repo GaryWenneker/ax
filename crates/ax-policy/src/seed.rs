@@ -1705,6 +1705,12 @@ mod tests {
             seed_version(startup) >= 12,
             "the ax_tool sentence must bump seedVersion"
         );
+        assert_eq!(startup.matches("## SS-00b — Model advice").count(), 1);
+        assert!(startup.contains("Never claim a switch without host confirmation."));
+        assert!(
+            seed_version(startup) >= 13,
+            "the model advice must bump seedVersion"
+        );
     }
 
     #[test]

@@ -39,17 +39,21 @@ const DAILY: &[Step] = &[
     },
 ];
 
-pub fn run() -> Result<(), String> {
+pub async fn run() -> Result<(), String> {
     let root = resolve_project_root(None);
     let indexed = ax_context::directory::is_initialized(&root);
     if !print_banner(env!("CARGO_PKG_VERSION")) {
         println!("ax {}", env!("CARGO_PKG_VERSION"));
     }
-    print!("{}", render(indexed, &root.display().to_string()));
-    Ok(())
+    let due = ax_utils::init_stamp::due(&root, env!("CARGO_PKG_VERSION"));
+    print!(
+        "{}",
+        render(indexed, &root.display().to_string(), due.as_ref())
+    );
+    crate::commands::init::offer_due_init(&root).await
 }
 
-fn render(indexed: bool, root: &str) -> String {
+fn render(indexed: bool, root: &str, due: Option<&ax_utils::init_stamp::InitDue>) -> String {
     let mut out = String::from("\n");
     if indexed {
         out.push_str(&ok_line(format!("Indexed project: {}", dim(root))));
@@ -58,6 +62,10 @@ fn render(indexed: bool, root: &str) -> String {
             "No index in this directory yet. Run {} to create one.",
             accent("ax init")
         )));
+    }
+    if let Some(due) = due {
+        out.push('\n');
+        out.push_str(&warn_line(due_line(due)));
     }
     out.push_str("\n\n");
     // An indexed project needs the daily commands first; a new one the setup.
@@ -88,6 +96,16 @@ fn render(indexed: bool, root: &str) -> String {
     out
 }
 
+/// What a project whose `ax init` is due says on the terminal.
+pub(crate) fn due_line(due: &ax_utils::init_stamp::InitDue) -> String {
+    format!(
+        "{} Run {} here, or {} for every project.",
+        due.reason(),
+        accent("ax init"),
+        accent("ax init --all")
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,7 +116,7 @@ mod tests {
 
     #[test]
     fn new_directory_is_pointed_at_setup_first() {
-        let text = plain(&render(false, "/tmp/project"));
+        let text = plain(&render(false, "/tmp/project", None));
         assert!(text.contains("No index in this directory yet"));
         let setup = text.find("ax install").unwrap();
         let daily = text.find("ax status").unwrap();
@@ -107,7 +125,7 @@ mod tests {
 
     #[test]
     fn indexed_project_shows_everyday_commands_first() {
-        let text = plain(&render(true, "/tmp/project"));
+        let text = plain(&render(true, "/tmp/project", None));
         assert!(text.contains("Indexed project: /tmp/project"));
         let setup = text.find("ax install").unwrap();
         let daily = text.find("ax status").unwrap();
@@ -116,7 +134,7 @@ mod tests {
 
     #[test]
     fn descriptions_line_up_in_one_column() {
-        let text = plain(&render(false, "/tmp/project"));
+        let text = plain(&render(false, "/tmp/project", None));
         let columns: Vec<usize> = SETUP
             .iter()
             .chain(DAILY)
@@ -126,5 +144,19 @@ mod tests {
             })
             .collect();
         assert!(columns.windows(2).all(|w| w[0] == w[1]), "{columns:?}");
+    }
+
+    #[test]
+    fn a_due_init_is_named_with_both_commands() {
+        let due = ax_utils::init_stamp::InitDue {
+            last: Some("2026.13.14".into()),
+            current: "2026.14.0".into(),
+        };
+        let text = plain(&render(true, "/tmp/project", Some(&due)));
+        assert!(text.contains("last ran here with 2026.13.14"), "{text}");
+        assert!(
+            text.contains("Run ax init here, or ax init --all"),
+            "{text}"
+        );
     }
 }

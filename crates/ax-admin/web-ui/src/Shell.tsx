@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import StartAx from './components/StartAx';
 import { flushSync } from 'react-dom';
 import { ADMIN_RESTARTED, ApiError, callTool, discoverLocal, restartLocal, updateStatus, type Connection, type LocalServer, type RemoteInfo } from './api';
+import InitDueBanner from './components/InitDueBanner';
 import UpdateBanner from './components/UpdateBanner';
 import { footerBadge, type UpdateStatus } from './updateModel';
 import { useAccent } from './accent';
@@ -415,6 +416,7 @@ export default function Shell(props: Props) {
 
               <main ref={main} className="content" id="main-content" tabIndex={-1}>
                 <UpdateBanner status={update} serverVersion={serverVersion} onStatus={setUpdate} focus={updateFocus} />
+                <InitDueBanner />
                 <RestartedBar />
                 {outdated && (
                   <div className="update-bar" role="status">

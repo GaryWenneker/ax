@@ -1164,12 +1164,16 @@ fn preflight_select(manifest: bool) -> String {
 
 /// The preflight calls quality covers. A hook's `ax turn begin --agent …`
 /// runs a preflight whose reply its host never shows the model (F-014): those
-/// rows are left out, as `--no-preflight` would have avoided them.
+/// rows are left out, as `--no-preflight` would have avoided them. A hook passes
+/// its host's own chat id; an agent at the CLI passes none or one ax issued
+/// (`axs_…`), and reads the reply, so its `turn begin --agent` counts.
 const PREFLIGHT_WHERE: &str =
     "c.project = ?1 AND c.tool = 'ax_preflight' AND c.internal = 0 AND c.ok = 1
      AND c.created_at >= ?2 AND (?3 IS NULL OR c.id < ?3)
      AND NOT (COALESCE(c.request_preview, '') LIKE 'turn begin%'
-              AND c.request_preview LIKE '%--agent%')";
+              AND c.request_preview LIKE '%--agent%'
+              AND c.request_preview LIKE '%--session%'
+              AND c.request_preview NOT LIKE '%--session_axs%')";
 
 fn preflight_row(row: &sqlx::sqlite::SqliteRow) -> Result<PreflightRow, sqlx::Error> {
     Ok(PreflightRow {
@@ -1273,6 +1277,21 @@ pub async fn record_turn_feedback(
         "turn": turn_id,
         "used": used.join(","),
     });
+    // A finish that is sent again (a retry, a replay) is the same feedback once.
+    let pool = crate::store::open_pool().await.map_err(|e| e.to_string())?;
+    let known: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM mcp_call_log
+         WHERE session_id = ?1 AND tool = ?2 AND request_preview = ?3)",
+    )
+    .bind(session)
+    .bind(TURN_FEEDBACK_TOOL)
+    .bind(request.to_string())
+    .fetch_one(&pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    if known {
+        return Ok(());
+    }
     crate::savings::record_mcp_call(crate::savings::McpCallRecord {
         tool: TURN_FEEDBACK_TOOL.into(),
         project: Some(project.display().to_string()),

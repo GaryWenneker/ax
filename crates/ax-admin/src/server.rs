@@ -2337,6 +2337,14 @@ async fn list_environments(State(app): State<Arc<App>>) -> Api {
         async move { envs::status(env.port, Some(&env), &app.environments.versions).await }
     }))
     .await;
+    // The ax `ax init` would run with: a project it was not run in yet is due.
+    let installed = match envs::ax_binary() {
+        Some(program) => app.environments.versions.get(&program).await,
+        None => None,
+    };
+    let init_due = |folder: &std::path::Path| {
+        ax_utils::init_stamp::due(folder, installed.as_deref()?).map(|due| due.json())
+    };
     let mut rows = Vec::new();
     for (env, status) in list.iter().zip(statuses) {
         let (conns, projects) = links(env.port);
@@ -2349,6 +2357,7 @@ async fn list_environments(State(app): State<Arc<App>>) -> Api {
             "configExists": env.config.is_file(),
             "folderExists": env.folder.is_dir(),
             "initialized": env.folder.join(".ax").join("ax.db").is_file(),
+            "initDue": init_due(&env.folder),
             "status": status,
             "connections": conns,
             "projects": projects,
@@ -2379,6 +2388,7 @@ async fn list_environments(State(app): State<Arc<App>>) -> Api {
             "port": port,
             "name": name,
             "folder": status.cwd,
+            "initDue": status.cwd.as_deref().and_then(|cwd| init_due(std::path::Path::new(cwd))),
             "config": status.config,
             "status": status,
             "connections": conns,

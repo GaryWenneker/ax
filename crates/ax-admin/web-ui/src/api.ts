@@ -450,6 +450,9 @@ export interface EnvLink { id: string; name: string; url: string; active: boolea
 export interface EnvProject { name: string; url: string; projectId: string }
 
 /** A saved environment (`id` set) or another ax that announces itself (`id` null). */
+/** `last`: the version that last ran `ax init`, null when none was recorded. `version`: the installed ax. */
+export interface InitDue { last: string | null; version: string }
+
 export interface LocalEnvironment {
   id: string | null;
   name: string;
@@ -460,6 +463,8 @@ export interface LocalEnvironment {
   folderExists: boolean;
   /** The folder has `.ax/ax.db`: `ax init` ran there. */
   initialized: boolean;
+  /** The installed ax is newer than the last `ax init` here; null when nothing is due. */
+  initDue: InitDue | null;
   status: EnvStatus;
   connections: EnvLink[];
   projects: EnvProject[];
@@ -498,6 +503,11 @@ function statusFrom(value: unknown): EnvStatus {
 }
 
 /** Reads one row of the environments answer. */
+function initDueFrom(value: unknown): InitDue | null {
+  const d = fields(value);
+  return typeof d.version === 'string' && d.version ? { last: strOrNull(d.lastVersion), version: d.version } : null;
+}
+
 export function environmentFrom(value: unknown): LocalEnvironment | null {
   const e = fields(value);
   const port = num(e.port);
@@ -512,6 +522,7 @@ export function environmentFrom(value: unknown): LocalEnvironment | null {
     configExists: e.configExists !== false,
     folderExists: e.folderExists !== false,
     initialized: e.initialized !== false,
+    initDue: initDueFrom(e.initDue),
     status: statusFrom(e.status),
     connections: list(e.connections, (c) => (typeof c.id === 'string' ? { id: c.id, name: text(c.name), url: text(c.url), active: c.active === true } : null)),
     projects: list(e.projects, (p) => (typeof p.url === 'string' ? { name: text(p.name), url: p.url, projectId: text(p.projectId) } : null)),
@@ -559,7 +570,7 @@ export async function initOptions(): Promise<InitOptions> {
   };
 }
 
-export interface InitRequest { folder: string; mode?: 'mcp' | 'cli'; extras?: string[]; profile: string; workspace: boolean; hooks: boolean; ides: string[] | null; rerun: boolean; servePort: number | null; statusline: boolean; select?: string[]; import?: string | null; sharedPolicy?: string | null }
+export interface InitRequest { folder: string; mode?: 'mcp' | 'cli'; extras?: string[]; profile: string; workspace: boolean; /** Left out: an existing project keeps its git hooks as they are. */ hooks?: boolean; ides: string[] | null; rerun: boolean; servePort: number | null; statusline: boolean; select?: string[]; import?: string | null; sharedPolicy?: string | null }
 
 export interface InitJob {
   id: string;

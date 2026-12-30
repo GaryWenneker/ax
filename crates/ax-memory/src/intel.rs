@@ -352,6 +352,9 @@ fn parse_commit(raw: &str) -> Option<DigestCommit> {
     })
 }
 
+/// Before the last checkpoint in the outcome of a turn ax closed itself.
+pub const LAST_CHECKPOINT: &str = "Last checkpoint: ";
+
 /// The summary ax writes without a model: what was asked, what came of it,
 /// which files changed and which commits were made.
 pub fn deterministic_summary(
@@ -372,17 +375,21 @@ pub fn deterministic_summary(
     if !asked.is_empty() {
         out.push_str(&format!("Asked: {asked}"));
     }
-    // A turn ax closed itself has no outcome of its own.
-    let result = if outcome.starts_with("Closed by ax") {
-        String::new()
+    // A turn ax closed itself has no outcome of its own, at most a last checkpoint.
+    let (label, result) = if outcome.starts_with("Closed by ax") {
+        let last = outcome
+            .split_once(LAST_CHECKPOINT)
+            .map(|(_, note)| clip(note, 200))
+            .unwrap_or_default();
+        ("Not finished; last checkpoint", end(last))
     } else {
-        end(first_sentence(outcome, 200))
+        ("Result", end(first_sentence(outcome, 200)))
     };
     if !result.is_empty() {
         if !out.is_empty() {
             out.push(' ');
         }
-        out.push_str(&format!("Result: {result}"));
+        out.push_str(&format!("{label}: {result}"));
     }
     if !files.is_empty() {
         let shown: Vec<&str> = files.iter().take(3).map(String::as_str).collect();
