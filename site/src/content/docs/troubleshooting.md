@@ -123,7 +123,7 @@ The read-guard hook blocks the first whole-file Read of an indexed source file, 
 
 ![A bridge.message event in the offline spool, imported once](/screenshots/cli-bridge-offline.png)
 
-A phrase, a CSS class, a regex, or a name that is not in the graph is not blocked. Repeating the same search is allowed, so an edit that needs the raw text can proceed. Set `AX_READ_GUARD=off` to disable the hook.
+A phrase, a CSS class, a regex, the name of a C# or C++ namespace, or a name that is not in the graph is not blocked. Repeating the same search is allowed, so an edit that needs the raw text can proceed. Set `AX_READ_GUARD=off` to disable the hook.
 
 ![ax model off --help](/screenshots/cli-help-model-off.png)
 

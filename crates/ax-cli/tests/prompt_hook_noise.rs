@@ -15,7 +15,8 @@ fn ax(dir: &Path, home: &Path) -> Command {
     cmd
 }
 
-/// An initialized project with one Rust function, `capture_affected_paths`.
+/// An initialized project with one Rust function, `capture_affected_paths`, and one C# class,
+/// `OrderService`, in the namespace `AcmeShop`.
 fn project() -> (tempfile::TempDir, tempfile::TempDir) {
     let repo = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
@@ -23,6 +24,11 @@ fn project() -> (tempfile::TempDir, tempfile::TempDir) {
     std::fs::write(
         repo.path().join("src/capture.rs"),
         "pub fn capture_affected_paths() -> usize {\n    0\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.path().join("src/OrderService.cs"),
+        "namespace AcmeShop;\n\npublic class OrderService\n{\n}\n",
     )
     .unwrap();
     let out = ax(repo.path(), home.path())
@@ -87,4 +93,16 @@ fn e_prompt_hook_explores_only_what_the_user_wrote() {
     // E3 through the hook: plain words are not looked up as symbols.
     let plain = hook(repo, home, "Ok");
     assert!(!plain.contains("<ax_context"), "{plain}");
+}
+
+/// Headless ax has no C# grammar.
+#[cfg(not(feature = "minimal-grammars"))]
+#[test]
+fn a_prompt_that_names_only_a_namespace_gets_no_code() {
+    let (repo, home) = project();
+    let (repo, home) = (repo.path(), home.path());
+    let product = hook(repo, home, "Deploy AcmeShop to staging tomorrow");
+    assert!(!product.contains("<ax_context"), "{product}");
+    let class = hook(repo, home, "Deploy OrderService to staging tomorrow");
+    assert!(class.contains("<ax_context"), "{class}");
 }

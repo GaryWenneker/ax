@@ -55,12 +55,15 @@ const SPREAD: f32 = 0.06;
 /// below the model's memory floor.
 const CODE_FLOOR_SLACK: f32 = 0.04;
 
-fn kinds_sql() -> String {
-    KINDS
-        .iter()
-        .map(|k| format!("'{k}'"))
-        .collect::<Vec<_>>()
-        .join(", ")
+/// Which symbols are embedded, as a condition on `nodes n`: those kinds, and one part of a
+/// namespace that many files add to. All its parts read the same and would fill the hits.
+fn embedded_sql() -> String {
+    let kinds: Vec<String> = KINDS.iter().map(|k| format!("'{k}'")).collect();
+    format!(
+        "n.kind IN ({}) AND {}",
+        kinds.join(", "),
+        ax_db::queries::one_part_per_namespace("")
+    )
 }
 
 /// "parseConfigFile" and "parse_config_file" read as "parse config file".
@@ -131,9 +134,9 @@ pub async fn backfill(
          FROM nodes n
          LEFT JOIN neural_embedding e
            ON e.entity_kind = '{ENTITY_KIND}' AND e.entity_id = n.id AND e.model_id = ?
-         WHERE n.kind IN ({})
+         WHERE {}
          ORDER BY (e.content_hash IS NULL) DESC, n.updated_at DESC",
-        kinds_sql()
+        embedded_sql()
     )))
     .bind(spec.id)
     .fetch(pool);
@@ -199,11 +202,12 @@ pub(crate) async fn store(
     .map_err(|e| e.to_string())
 }
 
-/// Drops the vectors of symbols that are no longer in the index.
+/// Drops the vectors of symbols that are no longer in the index, or not embedded any more.
 async fn prune(pool: &SqlitePool) -> Result<u64, String> {
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "DELETE FROM neural_embedding WHERE entity_kind = '{ENTITY_KIND}'
-           AND entity_id NOT IN (SELECT id FROM nodes)"
+           AND entity_id NOT IN (SELECT n.id FROM nodes n WHERE {})",
+        embedded_sql()
     )))
     .execute(pool)
     .await
@@ -214,23 +218,23 @@ async fn prune(pool: &SqlitePool) -> Result<u64, String> {
 /// How many symbols have a vector for `model`, and how many could have one.
 pub async fn coverage(pool: &SqlitePool, model: &str) -> Result<(i64, i64), String> {
     let total: i64 = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT COUNT(*) AS n FROM nodes WHERE kind IN ({})",
-        kinds_sql()
+        "SELECT COUNT(*) AS total FROM nodes n WHERE {}",
+        embedded_sql()
     )))
     .fetch_one(pool)
     .await
     .map_err(|e| e.to_string())?
-    .get("n");
+    .get("total");
     let done: i64 = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT COUNT(*) AS n FROM neural_embedding e JOIN nodes n ON n.id = e.entity_id
-         WHERE e.entity_kind = '{ENTITY_KIND}' AND e.model_id = ? AND n.kind IN ({})",
-        kinds_sql()
+        "SELECT COUNT(*) AS done FROM neural_embedding e JOIN nodes n ON n.id = e.entity_id
+         WHERE e.entity_kind = '{ENTITY_KIND}' AND e.model_id = ? AND {}",
+        embedded_sql()
     )))
     .bind(model)
     .fetch_one(pool)
     .await
     .map_err(|e| e.to_string())?
-    .get("n");
+    .get("done");
     Ok((done.min(total), total))
 }
 
@@ -370,7 +374,8 @@ pub async fn rank(
     let mut rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT e.entity_id, e.embedding FROM neural_embedding e
          JOIN nodes n ON n.id = e.entity_id
-         WHERE e.entity_kind = '{ENTITY_KIND}' AND e.model_id = ? AND e.dim = ?"
+         WHERE e.entity_kind = '{ENTITY_KIND}' AND e.model_id = ? AND e.dim = ? AND {}",
+        embedded_sql()
     )))
     .bind(model)
     .bind(q.len() as i64)
@@ -676,7 +681,8 @@ mod tests {
             .unwrap();
         sqlx::query(
             "CREATE TABLE nodes (id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL,
-                qualified_name TEXT NOT NULL, signature TEXT, docstring TEXT, updated_at INTEGER NOT NULL)",
+                qualified_name TEXT NOT NULL, signature TEXT, docstring TEXT, updated_at INTEGER NOT NULL,
+                file_path TEXT NOT NULL DEFAULT 'a.rs', language TEXT NOT NULL DEFAULT 'rust')",
         )
         .execute(&pool)
         .await
@@ -696,7 +702,7 @@ mod tests {
             ("v1", "variable"),
             ("s1", "struct"),
         ] {
-            sqlx::query("INSERT INTO nodes VALUES (?, ?, ?, ?, NULL, NULL, 0)")
+            sqlx::query("INSERT INTO nodes (id, kind, name, qualified_name, updated_at) VALUES (?, ?, ?, ?, 0)")
                 .bind(id)
                 .bind(kind)
                 .bind(id)
@@ -706,6 +712,30 @@ mod tests {
                 .unwrap();
         }
         pool
+    }
+
+    #[tokio::test]
+    async fn a_namespace_of_many_files_has_one_vector() {
+        let pool = pool().await;
+        for file in ["src/Refund.cs", "src/Order.cs", "src/Invoice.cs"] {
+            sqlx::query(
+                "INSERT INTO nodes (id, kind, name, qualified_name, updated_at, file_path, language)
+                 VALUES (?1, 'module', 'Shop.Billing', ?1 || '::Shop.Billing', 0, ?1, 'csharp')",
+            )
+            .bind(file)
+            .execute(&pool)
+            .await
+            .unwrap();
+            // An earlier version stored one for every file.
+            store(&pool, file, "h", "m", &[1.0, 0.0]).await.unwrap();
+        }
+        let hits = rank(&pool, "m", 0.5, &[1.0, 0.0], 10).await.unwrap();
+        let ids: Vec<&str> = hits.iter().map(|h| h.id.as_str()).collect();
+        assert_eq!(ids, ["src/Order.cs"]);
+        // With the two functions and the struct.
+        assert_eq!(coverage(&pool, "m").await.unwrap(), (1, 4));
+        assert_eq!(prune(&pool).await.unwrap(), 2);
+        assert_eq!(coverage(&pool, "m").await.unwrap(), (1, 4));
     }
 
     #[tokio::test]

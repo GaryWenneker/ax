@@ -1,6 +1,6 @@
 {
   "name": "ax",
-  "version": "2026.13.14",
+  "version": "2026.14.0",
   "description": "Code intelligence and long-term memory for coding agents. This plugin installs the ax program and connects it to Codex.",
   "author": {
     "name": "Gary Wenneker",

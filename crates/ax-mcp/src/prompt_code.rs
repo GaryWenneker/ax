@@ -14,6 +14,8 @@ use std::collections::BTreeSet;
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use ax_db::queries::{one_part_per_namespace, IS_NAMESPACE};
+
 /// Lines in the block, at most.
 pub const MAX_LINES: usize = 8;
 /// Names looked up, at most.
@@ -83,11 +85,13 @@ pub async fn block(pool: &sqlx::SqlitePool, prompt: &str) -> Option<String> {
         }
         for name in symbols.iter().take(MAX_NAMES) {
             // Exact names only, on the `nodes(name)` index; the shortest path
-            // first (the checkout before its copies).
-            let rows: Vec<(String, i64, String)> = sqlx::query_as(
-                "SELECT file_path, start_line, kind FROM nodes WHERE name = ?1
-                 ORDER BY length(file_path), start_line LIMIT 12",
-            )
+            // first (the checkout before its copies). A namespace comes last,
+            // and once: the project's own name is often one.
+            let rows: Vec<(String, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "SELECT file_path, start_line, kind FROM nodes n WHERE name = ?1 AND {}
+                 ORDER BY {IS_NAMESPACE}, length(file_path), start_line LIMIT 12",
+                one_part_per_namespace("")
+            )))
             .bind(name)
             .fetch_all(pool)
             .await
@@ -206,6 +210,48 @@ mod tests {
             files,
             vec!["crates/ax-usage/src/topic_search.rs".to_string()]
         );
+    }
+
+    /// Every file opens the namespace again, so its name alone would fill the block.
+    #[tokio::test]
+    async fn a_namespace_has_one_line_and_leaves_it_to_a_type_with_its_name() {
+        let root = tempfile::tempdir().unwrap();
+        let db = ax_db::Database::open(&root.path().join("ax.db"))
+            .await
+            .unwrap();
+        for (kind, name, path) in [
+            ("module", "Shop", "src/Order.cs"),
+            ("module", "Shop", "src/Refund.cs"),
+            ("module", "Shop", "src/Invoice.cs"),
+            ("module", "Chaos", "a/B.cs"),
+            ("class", "Chaos", "src/docs/Chaos.Index.cs"),
+            ("class", "Chaos", "src/docs/Chaos.Latency.cs"),
+        ] {
+            sqlx::query(
+                "INSERT INTO nodes (id, kind, name, qualified_name, file_path, language,
+                    start_line, end_line, start_column, end_column, updated_at)
+                 VALUES (?1 || ?2, ?3, ?1, ?1, ?2, 'csharp', 1, 9, 0, 0, 0)",
+            )
+            .bind(name)
+            .bind(path)
+            .bind(kind)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        }
+        let text = block(db.pool(), "What do `Shop` and `Chaos` do?")
+            .await
+            .unwrap();
+        let lines: Vec<&str> = text.lines().filter(|l| l.starts_with("- ")).collect();
+        assert_eq!(
+            lines,
+            [
+                "- `Shop` — src/Order.cs:1 (module)",
+                "- `Chaos` — src/docs/Chaos.Index.cs:1 (class)",
+                "- `Chaos` — src/docs/Chaos.Latency.cs:1 (class)",
+            ]
+        );
+        db.close().await;
     }
 
     #[test]

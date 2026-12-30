@@ -12,6 +12,7 @@ use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
 use std::time::Duration;
 
+use ax_db::queries::IS_NAMESPACE;
 use serde_json::{json, Value};
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{Connection, Row, SqliteConnection};
@@ -691,9 +692,10 @@ async fn named_symbols(
     name: &str,
     scope: &str,
 ) -> Option<Vec<Symbol>> {
+    // The graph knows where a namespace is opened, not where it is used.
     let sql = format!(
-        "SELECT qualified_name, kind, file_path, start_line, end_line FROM nodes \
-         WHERE name = ? AND kind NOT IN {NON_SYMBOL_KINDS} \
+        "SELECT qualified_name, kind, file_path, start_line, end_line FROM nodes n \
+         WHERE name = ? AND kind NOT IN {NON_SYMBOL_KINDS} AND NOT {IS_NAMESPACE} \
          AND (? = '' OR file_path = ? OR substr(file_path, 1, length(?)) = ?) \
          ORDER BY file_path, start_line LIMIT {}",
         MAX_LISTED + 1
@@ -1459,7 +1461,8 @@ mod tests {
         let url = format!("sqlite://{}?mode=rwc", db.display());
         let pool = sqlx::SqlitePool::connect(&url).await.unwrap();
         for sql in [
-            "CREATE TABLE nodes (id TEXT PRIMARY KEY, kind TEXT, name TEXT, qualified_name TEXT, file_path TEXT, start_line INTEGER, end_line INTEGER)",
+            "CREATE TABLE nodes (id TEXT PRIMARY KEY, kind TEXT, name TEXT, qualified_name TEXT, file_path TEXT, start_line INTEGER, end_line INTEGER, \
+             language TEXT AS (CASE WHEN file_path LIKE '%.cs' THEN 'csharp' ELSE 'rust' END))",
             "CREATE TABLE files (path TEXT PRIMARY KEY)",
             "INSERT INTO files VALUES ('src/lib.rs')",
             "INSERT INTO nodes VALUES ('1','file','lib.rs','src/lib.rs','src/lib.rs',1,30)",
@@ -1469,6 +1472,7 @@ mod tests {
             "INSERT INTO files VALUES ('docs/guide.md')",
             "INSERT INTO nodes VALUES ('5','doc','guide.md','docs/guide.md','docs/guide.md',1,40)",
             "INSERT INTO nodes VALUES ('6','table','usage_rows','src/lib.rs::usage_rows','src/lib.rs',20,22)",
+            "INSERT INTO nodes VALUES ('7','module','AcmeShop','src/Order.cs::AcmeShop','src/Order.cs',1,9)",
         ] {
             sqlx::query(sql).execute(&pool).await.unwrap();
         }
@@ -1649,6 +1653,11 @@ mod tests {
         assert_eq!(
             evaluate(&search_input(&root, "no_such_symbol", None, "c"), &state, 1).await,
             None
+        );
+        assert_eq!(
+            evaluate(&search_input(&root, "AcmeShop", None, "c"), &state, 1).await,
+            None,
+            "a namespace, often the name of the product"
         );
         let logs = root.join("logs").display().to_string();
         assert_eq!(

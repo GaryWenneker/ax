@@ -33,7 +33,7 @@ async fn indexed_project() -> (tempfile::TempDir, ax_core::Ax) {
 
 async fn has_symbol(ax: &ax_core::Ax, name: &str) -> bool {
     !ax.queries()
-        .get_nodes_by_lower_name(name)
+        .get_nodes_by_name(name)
         .await
         .unwrap()
         .is_empty()
