@@ -20,19 +20,24 @@ test('third-party scripts on admin pages carry Subresource Integrity and stay un
   }
 });
 
-/** The Content-Security-Policy netlify.toml sets for a path pattern. */
+/** The Content-Security-Policy public/_headers sets for a path pattern. */
 function cspFor(pattern: string): string | undefined {
-  const toml = read('netlify.toml');
-  const blocks = toml.split('[[headers]]').slice(1);
-  const block = blocks.find(b => b.includes(`for = "${pattern}"`));
-  return block?.match(/Content-Security-Policy\s*=\s*"([^"]+)"/)?.[1];
+  const lines = read('public/_headers').split('\n').filter(l => !l.startsWith('#'));
+  const from = lines.indexOf(pattern);
+  if (from < 0) return undefined;
+  for (const line of lines.slice(from + 1)) {
+    if (!line.startsWith(' ')) return undefined;
+    const csp = line.match(/^\s+Content-Security-Policy:\s*(.+)$/)?.[1];
+    if (csp) return csp;
+  }
+  return undefined;
 }
 const directive = (csp: string, name: string) =>
   csp.split(';').map(s => s.trim()).find(s => s.startsWith(name + ' '))?.split(/\s+/).slice(1) ?? [];
 
 test('the admin dashboard sends a CSP that only allows its own scripts and the pinned CDN', () => {
   const csp = cspFor('/admin/dashboard/*');
-  assert.ok(csp, 'netlify.toml needs a Content-Security-Policy for /admin/dashboard/*');
+  assert.ok(csp, 'public/_headers needs a Content-Security-Policy for /admin/dashboard/*');
   assert.deepEqual(directive(csp, 'script-src').sort(), ["'self'", 'https://cdn.jsdelivr.net'].sort());
   assert.deepEqual(directive(csp, 'connect-src'), ["'self'"]);
   assert.deepEqual(directive(csp, 'object-src'), ["'none'"]);
@@ -42,7 +47,7 @@ test('the admin dashboard sends a CSP that only allows its own scripts and the p
 
 test('the admin login page sends a CSP that blocks third-party scripts', () => {
   const csp = cspFor('/admin/login/*');
-  assert.ok(csp, 'netlify.toml needs a Content-Security-Policy for /admin/login/*');
+  assert.ok(csp, 'public/_headers needs a Content-Security-Policy for /admin/login/*');
   // Astro inlines the small login script, so 'unsafe-inline' is needed; no other origin is.
   assert.deepEqual(directive(csp, 'script-src').sort(), ["'self'", "'unsafe-inline'"].sort());
   assert.deepEqual(directive(csp, 'connect-src'), ["'self'"]);

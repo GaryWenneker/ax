@@ -597,21 +597,18 @@ mod key_refresh {
         let key = signing_key("k1");
         let (url, hits) = jwks_server(Jwks::Slow(Duration::from_secs(4), key.jwks.clone())).await;
         let verifier = verifier(url, &key, Duration::ZERO);
+        let tokens = ["stranger-a", "stranger-b"].map(|kid| {
+            let key = SigningKey {
+                kid,
+                ..signing_key_clone(&key)
+            };
+            token_with(&key, serde_json::json!({}))
+        });
+        // The clock starts after the signing, which is slow on a busy machine.
         let started = Instant::now();
         let mut calls = Vec::new();
         for i in 0..40 {
-            let verifier = verifier.clone();
-            let token = token_with(
-                &SigningKey {
-                    kid: if i % 2 == 0 {
-                        "stranger-a"
-                    } else {
-                        "stranger-b"
-                    },
-                    ..signing_key_clone(&key)
-                },
-                serde_json::json!({}),
-            );
+            let (verifier, token) = (verifier.clone(), tokens[i % 2].clone());
             calls.push(tokio::spawn(async move { verifier.verify(&token).await }));
         }
         for call in calls {
