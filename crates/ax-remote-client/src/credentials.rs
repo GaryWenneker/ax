@@ -1,4 +1,5 @@
 //! Credential secrets live only in the OS credential store. Disk holds URL/client metadata.
+use ax_utils::credential_store;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -94,9 +95,9 @@ pub fn metadata_path() -> Result<PathBuf, String> {
     Ok(home.join(".ax/remote-connections.json"))
 }
 
-fn entry(url: &str) -> Result<keyring::Entry, String> {
+fn entry(url: &str) -> Result<credential_store::Entry, String> {
     let id = hex::encode(Sha256::digest(url.as_bytes()));
-    keyring::Entry::new("io.wenneker.ax.remote-mcp", &id)
+    credential_store::entry("io.wenneker.ax.remote-mcp", &id)
         .map_err(|_| "OS credential store unavailable".into())
 }
 
@@ -207,7 +208,7 @@ pub fn save(connection: Connection, tokens: &Tokens) -> Result<(), String> {
     written
 }
 
-fn write_tokens(entry: &keyring::Entry, tokens: &Tokens) -> Result<(), String> {
+fn write_tokens(entry: &credential_store::Entry, tokens: &Tokens) -> Result<(), String> {
     let text = serde_json::to_string(tokens).map_err(|_| "Cannot encode credentials")?;
     entry.set_password(&text).map_err(|_| {
         "Cannot save credentials in OS credential store; no plaintext fallback is used".into()
@@ -217,7 +218,7 @@ fn write_tokens(entry: &keyring::Entry, tokens: &Tokens) -> Result<(), String> {
 pub fn remove(url: &str) -> Result<(), String> {
     let _lock = lock_file("remote-connections.lock")?;
     match entry(url)?.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => {}
+        Ok(()) | Err(credential_store::Error::NoEntry) => {}
         Err(_) => return Err("Cannot remove credentials from OS credential store".into()),
     }
     let mut list = read_connections()?;
@@ -265,20 +266,34 @@ pub fn lock_refresh(url: &str) -> Result<std::fs::File, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use credential_store::Entry;
+
+    fn mock_entry() -> Entry {
+        Entry::new_with_credential(std::sync::Arc::new(credential_store::mock::Cred {
+            specifiers: ("service".into(), "user".into()),
+            inner: Default::default(),
+        }))
+    }
+
     #[test]
     fn secure_store_failure_has_no_plaintext_fallback_and_logout_removes_secret() {
-        let entry =
-            keyring::Entry::new_with_credential(Box::new(keyring::mock::MockCredential::default()));
-        let mock: &keyring::mock::MockCredential = entry.get_credential().downcast_ref().unwrap();
+        let entry = mock_entry();
+        let mock: &credential_store::mock::Cred = entry.as_any().downcast_ref().unwrap();
         let tokens = Tokens {
             access_token: "private-access".into(),
             refresh_token: Some("private-refresh".into()),
         };
-        mock.set_error(keyring::Error::Invalid("store".into(), "locked".into()));
+        mock.set_error(credential_store::Error::Invalid(
+            "store".into(),
+            "locked".into(),
+        ));
         assert!(write_tokens(&entry, &tokens)
             .unwrap_err()
             .contains("no plaintext fallback"));
-        assert!(matches!(entry.get_password(), Err(keyring::Error::NoEntry)));
+        assert!(matches!(
+            entry.get_password(),
+            Err(credential_store::Error::NoEntry)
+        ));
         write_tokens(&entry, &tokens).unwrap();
         assert_eq!(
             serde_json::from_str::<Tokens>(&entry.get_password().unwrap())
@@ -287,7 +302,10 @@ mod tests {
             "private-access"
         );
         entry.delete_credential().unwrap();
-        assert!(matches!(entry.get_password(), Err(keyring::Error::NoEntry)));
+        assert!(matches!(
+            entry.get_password(),
+            Err(credential_store::Error::NoEntry)
+        ));
         let connection = Connection {
             url: "https://ax.example/projects/demo/mcp".into(),
             client_id: "native".into(),
@@ -403,83 +421,16 @@ mod tests {
 #[cfg(test)]
 pub(crate) mod store_tests {
     use super::*;
-    use keyring::credential::{Credential, CredentialApi, CredentialBuilderApi};
-    use std::collections::HashMap;
-    use std::sync::{Arc, Mutex, OnceLock};
+    use std::sync::Mutex;
 
-    type Secrets = Arc<Mutex<HashMap<String, Vec<u8>>>>;
-
-    #[derive(Debug)]
-    struct Shared(Secrets, String);
-
-    impl CredentialApi for Shared {
-        fn set_secret(&self, secret: &[u8]) -> keyring::Result<()> {
-            self.0
-                .lock()
-                .unwrap()
-                .insert(self.1.clone(), secret.to_vec());
-            Ok(())
-        }
-        fn get_secret(&self) -> keyring::Result<Vec<u8>> {
-            self.0
-                .lock()
-                .unwrap()
-                .get(&self.1)
-                .cloned()
-                .ok_or(keyring::Error::NoEntry)
-        }
-        fn delete_credential(&self) -> keyring::Result<()> {
-            self.0
-                .lock()
-                .unwrap()
-                .remove(&self.1)
-                .map(|_| ())
-                .ok_or(keyring::Error::NoEntry)
-        }
-        fn as_any(&self) -> &dyn std::any::Any {
-            self
-        }
-    }
-
-    #[derive(Debug)]
-    struct Builder(Secrets);
-
-    impl CredentialBuilderApi for Builder {
-        fn build(
-            &self,
-            _target: Option<&str>,
-            service: &str,
-            user: &str,
-        ) -> keyring::Result<Box<Credential>> {
-            Ok(Box::new(Shared(
-                self.0.clone(),
-                format!("{service}/{user}"),
-            )))
-        }
-        fn as_any(&self) -> &dyn std::any::Any {
-            self
-        }
-    }
-
-    /// The in-memory store, installed once as the default for this process.
-    fn secrets() -> Secrets {
-        static SECRETS: OnceLock<Secrets> = OnceLock::new();
-        SECRETS
-            .get_or_init(|| {
-                let secrets = Secrets::default();
-                keyring::set_default_credential_builder(Box::new(Builder(secrets.clone())));
-                secrets
-            })
-            .clone()
-    }
-
-    /// Serializes the tests that point `AX_HOME_DIR` at a temporary home.
+    /// Serializes the tests that point `AX_HOME_DIR` at a temporary home, and
+    /// gives each an empty in-memory credential store.
     pub(crate) fn temp_home() -> (std::sync::MutexGuard<'static, ()>, tempfile::TempDir) {
         static HOME: Mutex<()> = Mutex::new(());
         let guard = HOME.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         std::env::set_var("AX_HOME_DIR", dir.path());
-        secrets().lock().unwrap().clear();
+        credential_store::set_default_store(credential_store::mock::Store::new().unwrap());
         (guard, dir)
     }
 

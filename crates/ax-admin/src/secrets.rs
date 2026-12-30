@@ -1,4 +1,5 @@
 //! API keys are kept in the OS credential store. There is no plaintext fallback.
+use ax_utils::credential_store::{self, Entry, Error};
 use std::{collections::HashMap, sync::Mutex};
 
 pub trait SecretStore: Send + Sync {
@@ -12,15 +13,15 @@ pub struct KeyringStore;
 
 const SERVICE: &str = "io.wenneker.ax.admin";
 
-fn entry(id: &str) -> Result<keyring::Entry, String> {
-    keyring::Entry::new(SERVICE, id).map_err(|_| "OS credential store unavailable".to_string())
+fn entry(id: &str) -> Result<Entry, String> {
+    credential_store::entry(SERVICE, id).map_err(|_| "OS credential store unavailable".to_string())
 }
 
 impl SecretStore for KeyringStore {
     fn get(&self, id: &str) -> Result<Option<String>, String> {
         match entry(id)?.get_password() {
             Ok(secret) => Ok(Some(secret)),
-            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(Error::NoEntry) => Ok(None),
             Err(_) => Err("Cannot read the OS credential store; unlock it and try again".into()),
         }
     }
@@ -31,7 +32,7 @@ impl SecretStore for KeyringStore {
     }
     fn delete(&self, id: &str) -> Result<(), String> {
         match entry(id)?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Ok(()) | Err(Error::NoEntry) => Ok(()),
             Err(_) => Err("Cannot remove the key from the OS credential store".into()),
         }
     }

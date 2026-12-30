@@ -7,7 +7,7 @@ description = "Set up this Ax as a replication Primary or Replica: settings, cre
 
 [dependencies]
 ax-db = { workspace = true }
-ax-utils = { workspace = true }
+ax-utils = { workspace = true, features = ["credential-store"] }
 blake3 = { workspace = true }
 clap = { workspace = true }
 serde = { workspace = true }
@@ -22,7 +22,6 @@ tempfile = "3"
 if-addrs = "0.16"
 sha2 = "0.11"
 hex = "0.4"
-keyring = { version = "3", features = ["apple-native", "windows-native", "async-secret-service", "async-io", "crypto-rust"] }
 
 [features]
 ## Builds the stand-in service the tests of this crate start. Never enabled in a release.
