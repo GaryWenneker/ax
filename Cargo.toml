@@ -56,7 +56,7 @@ leiden-rs = { version = "0.8", default-features = false }
 pulldown-cmark = { version = "0.13", default-features = false }
 blake3 = "1"
 zstd = "0.14"
-rust-stemmers = "1.2"
+rust-stemmers = "2.0"
 rayon = "1"
 notify = "9"
 walkdir = "3"
