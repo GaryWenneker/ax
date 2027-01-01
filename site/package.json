@@ -14,7 +14,7 @@
   },
   "dependencies": {
     "@astrojs/starlight": "^0.43.4",
-    "@fontsource-variable/archivo": "^5.3.1",
+    "@fontsource-variable/archivo": "^6.0.0",
     "@fontsource-variable/oxanium": "^5.3.1",
     "@fontsource/bebas-neue": "^5.3.1",
     "@fontsource/ibm-plex-mono": "^5.3.2",
